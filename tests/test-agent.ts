@@ -1,0 +1,574 @@
+/**
+ * Tests for qdevBot agent core functionality.
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { loadConfig, parseModelRef, getQdevBotDir, removeUserDir } from "../src/config.js";
+import {
+  loadWorkspaceContext,
+  loadSkills,
+  loadMemory,
+  loadCategorizedMemory,
+} from "../src/context.js";
+import {
+  buildQdevBotSystemPrompt,
+  PromptMode,
+} from "../src/prompts/index.js";
+import { createBaseToolsOverride, createCustomTools } from "../src/tools/index.js";
+import { MemoryManager } from "../src/memory/index.js";
+import {
+  createAutoRecallTransform,
+  extractLastUserText,
+  formatRecalledMemories,
+  sanitizeForSearch,
+} from "../src/memory/auto-recall.js";
+import { resolveAutoRecallConfig, type QdevBotConfig } from "../src/config.js";
+import { resolve, dirname, join } from "path";
+import { fileURLToPath } from "url";
+import { mkdtempSync, rmSync, cpSync } from "fs";
+import { tmpdir } from "os";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+const WORKSPACE_DIR = resolve(__dirname, "..", "workspace");
+
+describe("config", () => {
+  it("should return default config when no config file exists", () => {
+    const config = loadConfig();
+    expect(config).toBeDefined();
+    expect(config.agent).toBeDefined();
+    expect(config.agent.thinkingLevel).toBe("high");
+  });
+
+  it("should parse model references correctly", () => {
+    expect(parseModelRef("anthropic/claude-opus-4-5")).toEqual({
+      provider: "anthropic",
+      modelId: "claude-opus-4-5",
+    });
+
+    expect(parseModelRef("custom-provider/my-model")).toEqual({
+      provider: "custom-provider",
+      modelId: "my-model",
+    });
+
+    // No slash defaults to anthropic
+    expect(parseModelRef("claude-opus-4-5")).toEqual({
+      provider: "anthropic",
+      modelId: "claude-opus-4-5",
+    });
+  });
+
+  it("should return expected qdevbot dir path", () => {
+    const dir = getQdevBotDir();
+    expect(dir).toContain(".qdevbot");
+  });
+
+  it("should export removeUserDir as a function", () => {
+    expect(typeof removeUserDir).toBe("function");
+  });
+});
+
+describe("context", () => {
+  it("should load only core workspace context files", () => {
+    const files = loadWorkspaceContext(WORKSPACE_DIR);
+    expect(files.length).toBe(2);
+
+    const names = files.map((f) => f.name);
+    expect(names).toContain("SOUL.md");
+    expect(names).toContain("AGENTS.md");
+
+    // On-demand files should NOT be loaded
+    expect(names).not.toContain("WORKFLOW.md");
+    expect(names).not.toContain("TOOLS.md");
+    expect(names).not.toContain("INSTRUMENTS.md");
+    expect(names).not.toContain("SAFETY.md");
+  });
+
+  it("should load skills", () => {
+    const skills = loadSkills(WORKSPACE_DIR);
+    expect(skills.length).toBe(2);
+
+    const names = skills.map((s) => s.name);
+    expect(names).toContain("skill:physicist");
+    expect(names).toContain("skill:measureit");
+
+    // Removed skills should NOT be loaded
+    expect(names).not.toContain("skill:instruments");
+    expect(names).not.toContain("skill:safety");
+  });
+
+  it("should return null for legacy MEMORY.md (removed)", () => {
+    const memory = loadMemory(WORKSPACE_DIR);
+    expect(memory).toBeNull();
+  });
+
+  it("should load categorized memory structure", () => {
+    const mem = loadCategorizedMemory(WORKSPACE_DIR);
+    expect(mem).toBeDefined();
+    expect(mem).toHaveProperty("preferences");
+    expect(mem).toHaveProperty("knowledge");
+    expect(mem).toHaveProperty("procedures");
+    expect(mem).toHaveProperty("todayLog");
+    expect(mem).toHaveProperty("yesterdayLog");
+  });
+
+  it("should handle non-existent workspace gracefully", () => {
+    const files = loadWorkspaceContext("/nonexistent/path");
+    expect(files).toEqual([]);
+  });
+});
+
+describe("prompts", () => {
+  it("should build Full mode system prompt with all sections", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash", "edit", "write"],
+      mcpToolNames: [],
+    });
+
+    expect(prompt).toBeDefined();
+    expect(prompt.length).toBeGreaterThan(100);
+
+    // Full mode includes skills, memory, heartbeat
+    expect(prompt).toContain("Domain Skills");
+    expect(prompt).toContain("Memory");
+    expect(prompt).toContain("Heartbeat");
+
+    // Always present sections
+    expect(prompt).toContain("Available Tools");
+    expect(prompt).toContain("Tool Call Instructions");
+    expect(prompt).toContain("instrMCP Usage");
+    expect(prompt).toContain("Interpreting Results");
+    expect(prompt).toContain("Response Style");
+  });
+
+  it("should include memory instructions in Full mode", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash", "edit", "write"],
+      mcpToolNames: [],
+    });
+
+    expect(prompt).toContain("Memory Instructions");
+    expect(prompt).toContain("memory_save");
+    expect(prompt).toContain("memory_search");
+  });
+
+  it("should build Sub mode prompt without skills/memory/heartbeat", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Sub,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash", "edit", "write"],
+      mcpToolNames: [],
+    });
+
+    expect(prompt).toBeDefined();
+    expect(prompt.length).toBeGreaterThan(100);
+
+    // Sub mode excludes skills, memory, heartbeat
+    expect(prompt).not.toContain("Domain Skills");
+    expect(prompt).not.toContain("Heartbeat");
+
+    // Still has core sections
+    expect(prompt).toContain("Available Tools");
+    expect(prompt).toContain("Tool Call Instructions");
+    expect(prompt).toContain("instrMCP Usage");
+  });
+
+  it("should include only core workspace context in prompt", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash", "edit", "write"],
+      mcpToolNames: [],
+    });
+
+    // SOUL.md content
+    expect(prompt).toContain("Physics Persona");
+    // AGENTS.md content
+    expect(prompt).toContain("Agent Operating Instructions");
+    // AGENTS.md should reference on-demand files
+    expect(prompt).toContain("Reference Files");
+
+    // On-demand files should NOT be in the prompt
+    expect(prompt).not.toContain("<!-- WORKFLOW.md -->");
+    expect(prompt).not.toContain("<!-- TOOLS.md -->");
+    expect(prompt).not.toContain("<!-- INSTRUMENTS.md -->");
+    expect(prompt).not.toContain("<!-- SAFETY.md -->");
+  });
+
+  it("should respect section order (SOUL.md before AGENTS.md in context)", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash", "edit", "write"],
+      mcpToolNames: [],
+    });
+
+    const soulIdx = prompt.indexOf("Physics Persona");
+    const agentsIdx = prompt.indexOf("Agent Operating Instructions");
+    expect(soulIdx).toBeLessThan(agentsIdx);
+  });
+
+  it("should list MCP tool names when provided", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: ["qcodes_list", "measureit_sweep1d"],
+    });
+
+    expect(prompt).toContain("qcodes_list");
+    expect(prompt).toContain("measureit_sweep1d");
+  });
+});
+
+describe("tools", () => {
+  let tmpWorkspace: string;
+  let memoryManager: MemoryManager;
+
+  beforeEach(() => {
+    tmpWorkspace = mkdtempSync(join(tmpdir(), "qdevbot-test-ws-"));
+    cpSync(WORKSPACE_DIR, tmpWorkspace, { recursive: true });
+    memoryManager = new MemoryManager(`${tmpWorkspace}/memory`);
+  });
+
+  afterEach(() => {
+    memoryManager.close();
+    rmSync(tmpWorkspace, { recursive: true, force: true });
+  });
+
+  it("should create base tools override with 4 tools", () => {
+    const tools = createBaseToolsOverride("/tmp/test");
+    expect(Object.keys(tools)).toEqual(["read", "bash", "edit", "write"]);
+
+    // Each should be an AgentTool with execute function
+    for (const [name, tool] of Object.entries(tools)) {
+      expect(tool.name).toBe(name);
+      expect(typeof tool.execute).toBe("function");
+    }
+  });
+
+  it("should create custom tools with explicit MemoryManager", () => {
+    const tools = createCustomTools(null, memoryManager);
+    expect(tools.length).toBe(5);
+
+    const names = tools.map((t) => t.name);
+    expect(names).toContain("instrmcp_call");
+    expect(names).toContain("safety_check");
+    expect(names).toContain("measurement_plan");
+    expect(names).toContain("memory_save");
+    expect(names).toContain("memory_search");
+  });
+
+  it("safety_check should pass valid parameters", async () => {
+    const tools = createCustomTools(null, memoryManager);
+    const safetyTool = tools.find((t) => t.name === "safety_check")!;
+
+    const result = await safetyTool.execute(
+      "test-1",
+      {
+        sweep_type: "1d",
+        parameters: [{ name: "Vg1", start: -1.0, stop: 0.0, step: 0.01 }],
+        inter_delay: 0.02,
+      },
+      undefined,
+      undefined,
+      undefined as any,
+    );
+
+    expect(result.content[0]).toHaveProperty("text");
+    expect((result.content[0] as any).text).toContain("PASSED");
+  });
+
+  it("safety_check should warn on unsafe parameters", async () => {
+    const tools = createCustomTools(null, memoryManager);
+    const safetyTool = tools.find((t) => t.name === "safety_check")!;
+
+    const result = await safetyTool.execute(
+      "test-2",
+      {
+        sweep_type: "2d",
+        parameters: [{ name: "Vg1", start: -10.0, stop: 10.0, step: 0.0001 }],
+        inter_delay: 0.005,
+        outer_delay: 0.05,
+      },
+      undefined,
+      undefined,
+      undefined as any,
+    );
+
+    const text = (result.content[0] as any).text;
+    expect(text).toContain("WARNING");
+    expect(text).toContain("inter_delay");
+    expect(text).toContain("outer_delay");
+    expect(text).toContain("CAUTION");
+  });
+
+  it("measurement_plan should return structured plan", async () => {
+    const tools = createCustomTools(null, memoryManager);
+    const planTool = tools.find((t) => t.name === "measurement_plan")!;
+
+    const result = await planTool.execute(
+      "test-3",
+      {
+        task: "Pinch-off characterization",
+        device_type: "quantum_dot",
+        available_gates: ["Vg1", "Vg2"],
+      },
+      undefined,
+      undefined,
+      undefined as any,
+    );
+
+    const plan = JSON.parse((result.content[0] as any).text);
+    expect(plan.task).toBe("Pinch-off characterization");
+    expect(plan.device_type).toBe("quantum_dot");
+    expect(plan.steps).toHaveLength(4);
+  });
+
+  it("memory_save should save and return status", async () => {
+    const tools = createCustomTools(null, memoryManager);
+    const saveTool = tools.find((t) => t.name === "memory_save")!;
+
+    const result = await saveTool.execute(
+      "test-mem-1",
+      {
+        category: "knowledge",
+        content: "QPC1 pinch-off is at -1.2V",
+        tags: ["QPC1", "pinch-off"],
+      },
+      undefined,
+      undefined,
+      undefined as any,
+    );
+
+    const resp = JSON.parse((result.content[0] as any).text);
+    expect(resp.status).toBe("saved");
+    expect(resp.category).toBe("knowledge");
+    expect(resp.tags).toEqual(["QPC1", "pinch-off"]);
+  });
+
+  it("memory_search should return results or no_results", async () => {
+    const tools = createCustomTools(null, memoryManager);
+    const searchTool = tools.find((t) => t.name === "memory_search")!;
+
+    const result = await searchTool.execute(
+      "test-mem-2",
+      {
+        query: "nonexistent query xyz123",
+      },
+      undefined,
+      undefined,
+      undefined as any,
+    );
+
+    const resp = JSON.parse((result.content[0] as any).text);
+    // Either no_results or found — both are valid
+    expect(["no_results", "found"]).toContain(resp.status);
+  });
+});
+
+describe("events", () => {
+  it("subscribeToSession should be importable", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    expect(typeof subscribeToSession).toBe("function");
+  });
+});
+
+describe("mcp", () => {
+  it("InstrMCPManager should be importable", async () => {
+    const { InstrMCPManager } = await import("../src/mcp/manager.js");
+    expect(typeof InstrMCPManager).toBe("function");
+  });
+
+  it("InstrMCPManager should start disconnected", async () => {
+    const { InstrMCPManager } = await import("../src/mcp/manager.js");
+    const mgr = new InstrMCPManager({
+      command: "nonexistent",
+      args: [],
+    });
+    expect(mgr.isConnected()).toBe(false);
+    expect(mgr.getToolNames()).toEqual([]);
+  });
+});
+
+describe("auto-recall", () => {
+  let tmpDir: string;
+  let memoryManager: MemoryManager;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "qdevbot-autorecall-test-"));
+    memoryManager = new MemoryManager(tmpDir);
+  });
+
+  afterEach(() => {
+    memoryManager.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("extractLastUserText should return text from string content", () => {
+    const messages = [
+      { role: "user" as const, content: "What is QPC1?", timestamp: Date.now() },
+    ];
+    expect(extractLastUserText(messages)).toBe("What is QPC1?");
+  });
+
+  it("extractLastUserText should return text from array content", () => {
+    const messages = [
+      {
+        role: "user" as const,
+        content: [{ type: "text" as const, text: "Hello world" }],
+        timestamp: Date.now(),
+      },
+    ];
+    expect(extractLastUserText(messages)).toBe("Hello world");
+  });
+
+  it("extractLastUserText should return null for non-user last message", () => {
+    const messages = [
+      { role: "user" as const, content: "Hello", timestamp: Date.now() },
+      {
+        role: "assistant" as const,
+        content: [{ type: "text" as const, text: "Hi" }],
+        api: "anthropic-messages" as const,
+        provider: "anthropic",
+        model: "test",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "stop" as const,
+        timestamp: Date.now(),
+      },
+    ];
+    expect(extractLastUserText(messages)).toBeNull();
+  });
+
+  it("extractLastUserText should return null for empty messages", () => {
+    expect(extractLastUserText([])).toBeNull();
+  });
+
+  it("formatRecalledMemories should format results", () => {
+    const results = [
+      { file: "knowledge.md", category: "knowledge", timestamp: "2026-02-11T10:00:00", tags: ["QPC1"], content: "QPC1 pinch-off is -1.2V" },
+    ];
+    const formatted = formatRecalledMemories(results);
+    expect(formatted).toContain("<recalled-memories>");
+    expect(formatted).toContain("</recalled-memories>");
+    expect(formatted).toContain("[knowledge]");
+    expect(formatted).toContain("QPC1 pinch-off is -1.2V");
+    expect(formatted).toContain("tags: QPC1");
+  });
+
+  it("transform should inject recalled memories into user message", async () => {
+    memoryManager.save("knowledge", "QPC1 pinch-off voltage is -1.2V", ["QPC1", "pinch-off"]);
+
+    const transform = createAutoRecallTransform(memoryManager, { enabled: true, limit: 3 });
+    const messages = [
+      { role: "user" as const, content: "What is the QPC1 pinch-off?", timestamp: Date.now() },
+    ];
+
+    const result = await transform(messages);
+
+    // Original messages should not be mutated
+    expect((messages[0] as any).content).toBe("What is the QPC1 pinch-off?");
+
+    // Augmented message should contain recalled memories
+    const augmentedContent = (result[result.length - 1] as any).content;
+    expect(augmentedContent).toContain("<recalled-memories>");
+    expect(augmentedContent).toContain("QPC1 pinch-off voltage is -1.2V");
+    expect(augmentedContent).toContain("What is the QPC1 pinch-off?");
+  });
+
+  it("transform should not inject when no results found", async () => {
+    const transform = createAutoRecallTransform(memoryManager, { enabled: true, limit: 3 });
+    const messages = [
+      { role: "user" as const, content: "nonexistent_xyz_12345", timestamp: Date.now() },
+    ];
+
+    const result = await transform(messages);
+    expect(result).toBe(messages); // Same reference — no modification
+  });
+
+  it("transform should skip when last message is not user", async () => {
+    memoryManager.save("knowledge", "Some data");
+
+    const transform = createAutoRecallTransform(memoryManager, { enabled: true, limit: 3 });
+    const messages = [
+      { role: "user" as const, content: "Hello", timestamp: Date.now() },
+      {
+        role: "toolResult" as const,
+        toolCallId: "tc1",
+        toolName: "test",
+        content: [{ type: "text" as const, text: "result" }],
+        isError: false,
+        timestamp: Date.now(),
+      },
+    ];
+
+    const result = await transform(messages);
+    expect(result).toBe(messages); // Same reference — no modification
+  });
+
+  it("transform should be no-op when disabled", async () => {
+    memoryManager.save("knowledge", "QPC1 pinch-off voltage is -1.2V", ["QPC1"]);
+
+    const transform = createAutoRecallTransform(memoryManager, { enabled: false, limit: 3 });
+    const messages = [
+      { role: "user" as const, content: "What is QPC1?", timestamp: Date.now() },
+    ];
+
+    const result = await transform(messages);
+    expect(result).toBe(messages);
+  });
+
+  it("transform should respect limit", async () => {
+    for (let i = 0; i < 5; i++) {
+      memoryManager.save("knowledge", `Entry ${i} about voltage sweep`);
+    }
+
+    const transform = createAutoRecallTransform(memoryManager, { enabled: true, limit: 2 });
+    const messages = [
+      { role: "user" as const, content: "voltage sweep", timestamp: Date.now() },
+    ];
+
+    const result = await transform(messages);
+    const content = (result[result.length - 1] as any).content as string;
+    // Count [knowledge] occurrences — should be at most 2
+    const matches = content.match(/\[knowledge\]/g) || [];
+    expect(matches.length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("config auto-recall", () => {
+  it("resolveAutoRecallConfig should return defaults", () => {
+    const config = { models: { providers: {} }, agent: { defaultModel: "test", workspace: "/tmp", thinkingLevel: "high" as const }, mcp: {} };
+    const result = resolveAutoRecallConfig(config);
+    expect(result.enabled).toBe(true);
+    expect(result.limit).toBe(3);
+  });
+
+  it("resolveAutoRecallConfig should merge user overrides", () => {
+    const config = {
+      models: { providers: {} },
+      agent: { defaultModel: "test", workspace: "/tmp", thinkingLevel: "high" as const },
+      mcp: {},
+      memory: { autoRecall: { enabled: false } },
+    };
+    const result = resolveAutoRecallConfig(config);
+    expect(result.enabled).toBe(false);
+    expect(result.limit).toBe(3); // default preserved
+  });
+
+  it("resolveAutoRecallConfig should allow custom limit", () => {
+    const config = {
+      models: { providers: {} },
+      agent: { defaultModel: "test", workspace: "/tmp", thinkingLevel: "high" as const },
+      mcp: {},
+      memory: { autoRecall: { limit: 5 } },
+    };
+    const result = resolveAutoRecallConfig(config);
+    expect(result.enabled).toBe(true); // default preserved
+    expect(result.limit).toBe(5);
+  });
+});

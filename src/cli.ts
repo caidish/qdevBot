@@ -1,0 +1,344 @@
+#!/usr/bin/env node
+/**
+ * qdevBot CLI entry point.
+ * Supports interactive, JSON, and RPC modes.
+ */
+
+import { resolve, dirname } from "path";
+import { fileURLToPath } from "url";
+import { createQdevBotSession } from "./agent.js";
+import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir } from "./config.js";
+import { startRPCServer } from "./rpc.js";
+import { subscribeToSession } from "./events.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+
+interface CLIArgs {
+  mode: "interactive" | "json" | "rpc";
+  message?: string;
+  model?: string;
+  thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  cwd: string;
+  command: "run" | "onboard" | "setup" | "uninstall" | "help";
+  sessionId?: string;
+  plain?: boolean;
+}
+
+function parseArgs(argv: string[]): CLIArgs {
+  const args: CLIArgs = {
+    mode: "interactive",
+    cwd: process.cwd(),
+    command: "run",
+  };
+
+  let i = 2; // skip node and script
+  while (i < argv.length) {
+    const arg = argv[i];
+    switch (arg) {
+      case "--mode":
+        args.mode = argv[++i] as CLIArgs["mode"];
+        break;
+      case "-m":
+      case "--message":
+        args.message = argv[++i];
+        args.mode = "json"; // single message implies JSON mode
+        break;
+      case "--model":
+        args.model = argv[++i];
+        break;
+      case "--thinking":
+        args.thinkingLevel = argv[++i] as CLIArgs["thinkingLevel"];
+        break;
+      case "--cwd":
+        args.cwd = resolve(argv[++i]);
+        break;
+      case "--session":
+        args.sessionId = argv[++i];
+        break;
+      case "--plain":
+        args.plain = true;
+        break;
+      case "onboard":
+        args.command = "onboard";
+        break;
+      case "setup":
+        args.command = "setup";
+        break;
+      case "uninstall":
+        args.command = "uninstall";
+        break;
+      case "help":
+      case "--help":
+      case "-h":
+        args.command = "help";
+        break;
+      default:
+        // First positional arg treated as command
+        if (!arg.startsWith("-") && i === 2) {
+          args.command = arg as CLIArgs["command"];
+        }
+        break;
+    }
+    i++;
+  }
+
+  return args;
+}
+
+function printHelp(): void {
+  console.log(`
+qdevBot - Quantum Device Measurement Bot
+
+Usage:
+  qdevbot                         Interactive mode (TUI)
+  qdevbot -m "sweep Vtg"          Single-shot message (JSON output)
+  qdevbot --mode rpc              RPC mode (stdin/stdout JSON-RPC)
+  qdevbot onboard                 First-time setup
+  qdevbot setup <run_dir>         Setup workspace in a benchmark run directory
+  qdevbot uninstall               Remove ~/.qdevbot/ (config, sessions, workspace)
+  qdevbot help                    Show this help
+
+Options:
+  --mode <mode>       Mode: interactive, json, rpc (default: interactive)
+  -m, --message <msg> Send single message (implies JSON mode)
+  --model <ref>       Model to use (format: provider/modelId)
+  --thinking <level>  Thinking level: off, minimal, low, medium, high, xhigh
+  --cwd <path>        Working directory
+  --session <id>      Resume session by ID
+  --plain             Use plain readline mode (no TUI)
+  -h, --help          Show this help
+
+Examples:
+  qdevbot -m "Characterize the pinch-off voltage of gate Vg1"
+  qdevbot --model anthropic/claude-opus-4-5 --thinking high
+  qdevbot --mode rpc  # For qdevbench integration
+`);
+}
+
+/**
+ * Run the onboarding process - creates ~/.qdevbot/ with default config and workspace.
+ */
+async function runOnboard(): Promise<void> {
+  const templateDir = resolve(__dirname, "..", "workspace");
+  const refreshing = isInitialized();
+
+  if (refreshing) {
+    console.log("Refreshing workspace (config.json preserved)...\n");
+  } else {
+    console.log("Setting up qdevBot...\n");
+  }
+
+  initializeUserDir(templateDir);
+
+  if (refreshing) {
+    console.log(`Updated ${getQdevBotDir()}/workspace/ from template`);
+    console.log("config.json was preserved.\n");
+  } else {
+    console.log(`Created ${getQdevBotDir()}/`);
+    console.log("  config.json  - Agent configuration");
+    console.log("  workspace/   - Physics domain knowledge");
+    console.log("  sessions/    - Persistent sessions");
+    console.log("  logs/        - Agent logs\n");
+
+    console.log("Next steps:");
+    console.log("  1. Edit ~/.qdevbot/config.json to configure your model provider");
+    console.log("  2. Configure instrMCP in the 'mcp' section if using instruments");
+    console.log("  3. Run 'qdevbot' to start an interactive session");
+  }
+}
+
+/**
+ * Remove ~/.qdevbot/ entirely so the user can start fresh.
+ */
+async function runUninstall(): Promise<void> {
+  if (!isInitialized()) {
+    console.log("Nothing to remove — ~/.qdevbot/ does not exist.");
+    return;
+  }
+
+  const dir = getQdevBotDir();
+  console.log(`This will permanently delete ${dir}/ and all its contents:`);
+  console.log("  config.json, auth.json, models.json");
+  console.log("  workspace/, sessions/, logs/\n");
+
+  const { createInterface } = await import("readline");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+
+  const answer = await new Promise<string>((resolve) => {
+    rl.question("Are you sure? (y/N) ", resolve);
+  });
+  rl.close();
+
+  if (answer.toLowerCase() !== "y") {
+    console.log("Cancelled.");
+    return;
+  }
+
+  removeUserDir();
+  console.log(`Removed ${dir}/`);
+  console.log("Run 'qdevbot onboard' to set up again.");
+}
+
+/**
+ * Setup a benchmark run directory with qdevBot workspace files.
+ */
+async function runSetup(runDir: string): Promise<void> {
+  const templateDir = resolve(__dirname, "..", "workspace");
+  initializeUserDir(templateDir);
+  console.log(`Setup complete in ${runDir}`);
+}
+
+/**
+ * Run in interactive mode — delegates to TUI (Ink) or plain readline.
+ */
+async function runInteractive(args: CLIArgs): Promise<void> {
+  const useTUI = !args.plain && process.stdin.isTTY && process.stdout.isTTY;
+
+  const botSession = await createQdevBotSession({
+    cwd: args.cwd,
+    model: args.model,
+    thinkingLevel: args.thinkingLevel,
+    sessionId: args.sessionId,
+  });
+
+  if (useTUI) {
+    const { renderTUI } = await import("./tui/render.js");
+    await renderTUI(botSession);
+  } else {
+    await runInteractivePlain(botSession);
+  }
+}
+
+/**
+ * Plain readline fallback for non-TTY or --plain mode.
+ */
+async function runInteractivePlain(botSession: Awaited<ReturnType<typeof createQdevBotSession>>): Promise<void> {
+  console.log("qdevBot - Quantum Device Measurement Bot\n");
+
+  const unsubscribe = subscribeToSession(botSession.session, {
+    onTextDelta: (text) => process.stdout.write(text),
+  });
+
+  const { createInterface } = await import("readline");
+  const rl = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+    prompt: "\nqdevbot> ",
+  });
+
+  rl.prompt();
+  rl.on("line", async (line: string) => {
+    const input = line.trim();
+    if (!input) {
+      rl.prompt();
+      return;
+    }
+    if (input === "/quit" || input === "/exit") {
+      unsubscribe();
+      await botSession.dispose();
+      rl.close();
+      process.exit(0);
+    }
+
+    try {
+      await botSession.session.prompt(input);
+    } catch (err: any) {
+      console.error(`\nError: ${err.message}`);
+    }
+    rl.prompt();
+  });
+
+  rl.on("close", async () => {
+    unsubscribe();
+    await botSession.dispose();
+    process.exit(0);
+  });
+}
+
+/**
+ * Run in JSON mode (single message, structured output).
+ */
+async function runJSON(args: CLIArgs): Promise<void> {
+  if (!args.message) {
+    console.error("Error: --message required for JSON mode");
+    process.exit(1);
+  }
+
+  const botSession = await createQdevBotSession({
+    cwd: args.cwd,
+    model: args.model,
+    thinkingLevel: args.thinkingLevel,
+    // Not ephemeral — memory_save needs the user's workspace to persist data
+  });
+
+  const chunks: string[] = [];
+  const unsubscribe = subscribeToSession(botSession.session, {
+    onTextDelta: (text) => chunks.push(text),
+  });
+
+  try {
+    await botSession.session.prompt(args.message);
+    const output = {
+      status: "completed",
+      response: chunks.join(""),
+    };
+    console.log(JSON.stringify(output, null, 2));
+  } catch (err: any) {
+    const output = {
+      status: "error",
+      error: err.message,
+    };
+    console.log(JSON.stringify(output, null, 2));
+    process.exit(1);
+  } finally {
+    unsubscribe();
+    await botSession.dispose();
+  }
+}
+
+/**
+ * Main CLI entry point.
+ */
+async function main(): Promise<void> {
+  const args = parseArgs(process.argv);
+
+  switch (args.command) {
+    case "help":
+      printHelp();
+      break;
+    case "onboard":
+      await runOnboard();
+      break;
+    case "uninstall":
+      await runUninstall();
+      break;
+    case "setup":
+      await runSetup(args.cwd);
+      break;
+    case "run":
+    default:
+      switch (args.mode) {
+        case "rpc":
+          await startRPCServer({
+            cwd: args.cwd,
+            model: args.model,
+            thinkingLevel: args.thinkingLevel,
+          });
+          break;
+        case "json":
+          await runJSON(args);
+          break;
+        case "interactive":
+        default:
+          await runInteractive(args);
+          break;
+      }
+      break;
+  }
+}
+
+main().catch((err) => {
+  console.error(`Fatal: ${err.message}`);
+  process.exit(1);
+});

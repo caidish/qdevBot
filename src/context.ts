@@ -1,0 +1,122 @@
+/**
+ * Workspace context utilities.
+ * Loads workspace markdown files, skills, and memory for use by prompt section builders.
+ */
+
+import { readFileSync, existsSync, readdirSync, statSync } from "fs";
+import { join } from "path";
+import { MemoryManager, type CategorizedMemory } from "./memory/index.js";
+
+export interface ContextFile {
+  name: string;
+  content: string;
+}
+
+/**
+ * Files available for on-demand reading by the agent (not loaded into prompt).
+ */
+const ON_DEMAND_FILES = new Set([
+  "WORKFLOW.md",
+  "TOOLS.md",
+  "INSTRUMENTS.md",
+  "SAFETY.md",
+]);
+
+/**
+ * Priority order for loading workspace files into the system prompt.
+ * Only core files are loaded eagerly; reference files are read on demand.
+ */
+const LOAD_ORDER = [
+  "SOUL.md",
+  "AGENTS.md",
+];
+
+/**
+ * Load all markdown files from the workspace directory.
+ */
+export function loadWorkspaceContext(workspaceDir: string): ContextFile[] {
+  if (!existsSync(workspaceDir)) {
+    return [];
+  }
+
+  const files: ContextFile[] = [];
+  const entries = readdirSync(workspaceDir);
+
+  // Load ordered files first
+  for (const name of LOAD_ORDER) {
+    const filePath = join(workspaceDir, name);
+    if (existsSync(filePath)) {
+      files.push({
+        name,
+        content: readFileSync(filePath, "utf-8").trim(),
+      });
+    }
+  }
+
+  // Load any remaining .md files not in the ordered list
+  for (const entry of entries) {
+    if (
+      entry.endsWith(".md") &&
+      !LOAD_ORDER.includes(entry) &&
+      !ON_DEMAND_FILES.has(entry) &&
+      entry !== "MEMORY.md" // Legacy — memory is now in memory/ subdirectory
+    ) {
+      const filePath = join(workspaceDir, entry);
+      if (statSync(filePath).isFile()) {
+        files.push({
+          name: entry,
+          content: readFileSync(filePath, "utf-8").trim(),
+        });
+      }
+    }
+  }
+
+  return files;
+}
+
+/**
+ * Load skill files from workspace/skills/ subdirectories.
+ * Each skill directory should contain a SKILL.md file.
+ */
+export function loadSkills(workspaceDir: string): ContextFile[] {
+  const skillsDir = join(workspaceDir, "skills");
+  if (!existsSync(skillsDir)) {
+    return [];
+  }
+
+  const skills: ContextFile[] = [];
+  const entries = readdirSync(skillsDir);
+
+  for (const entry of entries) {
+    const skillPath = join(skillsDir, entry, "SKILL.md");
+    if (existsSync(skillPath)) {
+      skills.push({
+        name: `skill:${entry}`,
+        content: readFileSync(skillPath, "utf-8").trim(),
+      });
+    }
+  }
+
+  return skills;
+}
+
+/**
+ * Load categorized memory from the memory/ subdirectory.
+ * Returns structured recent memories for system prompt inclusion.
+ */
+export function loadCategorizedMemory(workspaceDir: string): CategorizedMemory {
+  const memoryDir = join(workspaceDir, "memory");
+  const manager = new MemoryManager(memoryDir);
+  return manager.loadRecentForPrompt();
+}
+
+/**
+ * Load memory file if it exists (legacy — kept for backward compatibility).
+ */
+export function loadMemory(workspaceDir: string): string | null {
+  const memoryPath = join(workspaceDir, "MEMORY.md");
+  if (existsSync(memoryPath)) {
+    return readFileSync(memoryPath, "utf-8").trim();
+  }
+  return null;
+}

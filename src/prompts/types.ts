@@ -1,0 +1,23 @@
+/**
+ * Prompt types for qdevBot system prompt building.
+ */
+
+/** Prompt mode controls which sections are included in the system prompt. */
+export enum PromptMode {
+  /** Full mode: all sections including skills, memory, heartbeats. */
+  Full = "full",
+  /** Sub mode: same as Full minus skills, memory, heartbeats. */
+  Sub = "sub",
+}
+
+/** Context passed to section builders for assembling the system prompt. */
+export interface PromptBuildContext {
+  /** Prompt mode (Full or Sub). */
+  mode: PromptMode;
+  /** Path to workspace directory containing domain knowledge files. */
+  workspaceDir: string;
+  /** Names of active base tools (e.g., ["read", "bash", "edit", "write"]). */
+  activeTools: string[];
+  /** Names of MCP tools discovered from instrMCP server. */
+  mcpToolNames: string[];
+}

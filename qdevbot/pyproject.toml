@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qdevbot"
+version = "0.1.0"
+description = "Python compatibility layer for qdevBot (qdevbench integration)"
+readme = {text = "Python compatibility layer for qdevBot (qdevbench integration)", content-type = "text/plain"}
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = []
+
+[project.optional-dependencies]
+bench = ["qdevbench"]
+dev = ["pytest", "pytest-asyncio"]

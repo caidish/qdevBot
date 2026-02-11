@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+.npm
+
+# Build output
+dist/
+*.js
+*.js.map
+*.d.ts
+!vitest.config.ts
+
+# TypeScript incremental
+*.tsbuildinfo
+
+# Environment
+.env
+.env.*
+
+# User state (created at runtime)
+# ~/.qdevbot/ is outside repo
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Logs
+logs/
+*.log
+
+# Test cache
+.pytest_cache/
+
+# Test coverage
+coverage/
+
+# Archives (plan backups)
+.arxiv/

@@ -1,0 +1,76 @@
+# 4-Phase Measurement Protocol
+
+## Phase 1: Planning
+
+**Goal**: Understand the measurement task and design the approach.
+
+1. Parse the task description to identify:
+   - Target physical quantity (e.g., pinch-off voltage, conductance plateau)
+   - Device type and geometry
+   - Required sweep parameters and ranges
+   - Expected physical behavior
+
+2. Create a measurement plan:
+   - Which parameters to sweep and measure
+   - Sweep ranges, step sizes, and timing
+   - Safety limits and compliance settings
+   - Expected data features to look for
+
+## Phase 2: Preparation
+
+**Goal**: Set up instruments and verify readiness.
+
+1. Initialize the database for data storage
+2. List and verify instrument connections
+3. Read current state of all relevant parameters
+4. Set initial safe values for all gates/voltages
+5. Verify communication with all instruments
+
+**Checklist before proceeding:**
+- [ ] Database initialized
+- [ ] All instruments responding
+- [ ] Initial values are safe
+- [ ] Sweep parameters validated with safety_check
+
+## Phase 3: Execution
+
+**Goal**: Perform the measurement with monitoring.
+
+1. Execute pre-characterization (coarse sweep if needed)
+2. Run the main measurement sweep
+3. Monitor for anomalies during execution:
+   - Current compliance limits
+   - Unexpected jumps or discontinuities
+   - Instrument communication errors
+4. Save data to database
+
+**Timing guidelines:**
+- `inter_delay` >= 0.01s (minimum between points)
+- `outer_delay` >= 0.1s (minimum for 2D outer loop)
+- Lock-in measurements: delay >= 3× time constant
+
+## Phase 4: Analysis
+
+**Goal**: Extract physics from the data.
+
+1. Load measurement data from database
+2. Process and clean data:
+   - Remove outliers if justified
+   - Apply appropriate filtering
+   - Correct for known offsets
+
+3. Extract physical quantities:
+   - Threshold/pinch-off voltages
+   - Conductance values and plateaus
+   - Charging energies, lever arms
+   - Peak positions and widths
+
+4. Visualize results:
+   - Clear axis labels with units
+   - Appropriate color scales for 2D data
+   - Mark extracted features on plots
+
+5. Provide physical interpretation:
+   - What the data tells us about the device
+   - Comparison with expected behavior
+   - Suggestions for next measurements
