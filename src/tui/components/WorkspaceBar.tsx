@@ -15,9 +15,10 @@ import { getWorkspaceDir } from "../../config.js";
 interface WorkspaceBarProps {
   active: boolean;
   onExit: () => void;
+  focused?: boolean;
 }
 
-export function WorkspaceBar({ active, onExit }: WorkspaceBarProps) {
+export function WorkspaceBar({ active, onExit, focused }: WorkspaceBarProps) {
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
 
@@ -60,10 +61,10 @@ export function WorkspaceBar({ active, onExit }: WorkspaceBarProps) {
     return (
       <Box>
         <Box width={2} flexShrink={0}>
-          <Text>{dot}</Text>
+          <Text>{focused ? chalk.cyan.bold("> ") : dot}</Text>
         </Box>
         <Box flexGrow={1}>
-          <Text dimColor>Workspace  {chalk.dim("ctrl+w")}</Text>
+          <Text dimColor={!focused} bold={focused}>Workspace  {chalk.dim("ctrl+w")}</Text>
         </Box>
       </Box>
     );

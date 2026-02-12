@@ -10,6 +10,7 @@ import { MessageList } from "./components/MessageList.js";
 import { InputBox } from "./components/InputBox.js";
 import { WorkspaceBar } from "./components/WorkspaceBar.js";
 import { InstrMCPBar } from "./components/InstrMCPBar.js";
+import { BackgroundBar } from "./components/BackgroundBar.js";
 import { ErrorBanner } from "./components/ErrorBanner.js";
 import { StreamingBar } from "./components/StreamingBar.js";
 import { tuiReducer, initialState } from "./reducer.js";
@@ -33,6 +34,10 @@ export function App({ botSession }: AppProps) {
   const [instrMCPMode, setInstrMCPMode] = useState(false);
   const [instrMCPTab, setInstrMCPTab] = useState<"tools" | "params">("tools");
   const [toolDetailExpanded, setToolDetailExpanded] = useState(false);
+  const [backgroundMode, setBackgroundMode] = useState(false);
+  // Bar navigation: Down from InputBox enters bar-select mode
+  // null = InputBox active, 0..N = index into available bars
+  const [barNavIndex, setBarNavIndex] = useState<number | null>(null);
 
   // Keep phase accessible in stale closures (useInput, handleSubmit)
   const phaseRef = useRef(state.phase);
@@ -62,14 +67,22 @@ export function App({ botSession }: AppProps) {
       toggleWorkspace();
       return;
     }
-    // Ctrl+I / Tab toggles instrMCP — but only when InputBox is NOT active,
-    // otherwise Tab is for slash command completion in InputBox.
-    if ((key.ctrl && _input === "i") || (key.tab && !key.shift)) {
-      const inputBoxActive = !instrMCPMode && !workspaceMode && phaseRef.current !== "initializing";
-      if (!inputBoxActive) {
-        setInstrMCPMode((prev) => !prev);
-        setInstrMCPTab("tools");
+    // Ctrl+B: move current tool execution to background
+    if (key.ctrl && _input === "b") {
+      if (phaseRef.current === "tool_executing" && botSession.bgSignal) {
+        botSession.bgSignal.triggerCurrentBackground();
       }
+      return;
+    }
+    // Ctrl+G: toggle background task panel
+    if (key.ctrl && _input === "g") {
+      setBackgroundMode((prev) => !prev);
+      return;
+    }
+    // Ctrl+I toggles instrMCP panel
+    if (key.ctrl && _input === "i") {
+      setInstrMCPMode((prev) => !prev);
+      setInstrMCPTab("tools");
       return;
     }
     if (key.escape) {
@@ -98,6 +111,40 @@ export function App({ botSession }: AppProps) {
     const modelName = config.agent.defaultModel || "unknown";
     const thinkingLevel = config.agent.thinkingLevel || "off";
     dispatch({ type: "SESSION_READY", modelName, thinkingLevel });
+
+    // Subscribe to background task events
+    let unsubBg: (() => void) | undefined;
+    if (botSession.bgManager) {
+      unsubBg = botSession.bgManager.subscribe((event) => {
+        switch (event.type) {
+          case "created":
+            dispatch({ type: "BG_TASK_CREATED", taskId: event.task.id, toolName: event.task.toolName, startedAt: event.task.startedAt });
+            break;
+          case "completed": {
+            dispatch({ type: "BG_TASK_COMPLETED", taskId: event.task.id });
+            const task = event.task;
+            const status = task.isError ? "failed" : "completed";
+            // Show system message in chat so the user sees it
+            dispatch({ type: "SYSTEM_MESSAGE", text: `Background task ${task.id} (${task.toolName}) ${status}.` });
+            // Auto-notify agent when bg task completes while agent is idle
+            if (phaseRef.current === "ready" && !exitRequested.current) {
+              const notifyMsg =
+                `[Background task ${task.id} (${task.toolName}) ${status}]\n` +
+                `Use check_background({ task_id: "${task.id}" }) to retrieve the result.`;
+              try {
+                botSession.session.prompt(notifyMsg);
+              } catch {
+                // Session may be disposed; ignore
+              }
+            }
+            break;
+          }
+          case "cancelled":
+            dispatch({ type: "BG_TASK_CANCELLED", taskId: event.task.id });
+            break;
+        }
+      });
+    }
 
     const unsubscribe = subscribeToSession(session, {
       onTextDelta: (delta) => {
@@ -130,6 +177,24 @@ export function App({ botSession }: AppProps) {
       },
       onAgentEnd: () => {
         dispatch({ type: "AGENT_END" });
+
+        // Drain completed background tasks and notify the agent via followUp
+        if (botSession.bgManager) {
+          const completed = botSession.bgManager.drainNotifications();
+          if (completed.length > 0 && !exitRequested.current) {
+            const summary = completed
+              .map((t) => `Background task ${t.id} (${t.toolName}) ${t.status}.`)
+              .join("\n");
+            const followUpMsg = `[Background tasks completed]\n${summary}\nUse check_background to retrieve results.`;
+            // Guard: only followUp if session is not disposed
+            try {
+              botSession.session.followUp(followUpMsg);
+            } catch {
+              // Session may be disposed; ignore
+            }
+          }
+        }
+
         if (exitRequested.current) {
           if (exitApproved.current) {
             // Agent approved exit — response is now rendered, exit the app
@@ -147,6 +212,7 @@ export function App({ botSession }: AppProps) {
 
     return () => {
       unsubscribe();
+      unsubBg?.();
     };
   }, [botSession]);
 
@@ -258,10 +324,87 @@ export function App({ botSession }: AppProps) {
     [botSession, exit]
   );
 
+  // Background task actions (k = kill, m = attach)
+  const handleBgKill = useCallback((taskId: string) => {
+    if (botSession.bgManager) {
+      botSession.bgManager.cancel(taskId);
+    }
+  }, [botSession]);
+
+  const handleBgAttach = useCallback((taskId: string) => {
+    // Close the panel and send attach request to agent
+    setBackgroundMode(false);
+    const attachMsg =
+      `[User requested to wait for background task ${taskId}]\n` +
+      `Use check_background({ task_id: "${taskId}", wait: true }) to retrieve the result.`;
+    dispatch({ type: "USER_PROMPT", text: `[attach ${taskId}]` });
+    const phase = phaseRef.current;
+    const isRunning = phase === "streaming" || phase === "tool_executing";
+    try {
+      if (isRunning) {
+        botSession.session.steer(attachMsg);
+      } else {
+        botSession.session.prompt(attachMsg);
+      }
+    } catch {
+      // Session may be disposed; ignore
+    }
+  }, [botSession]);
+
+  // Build list of available bars for arrow-key navigation
+  type BarId = "workspace" | "instrmcp" | "background";
+  const availableBars: BarId[] = [];
+  availableBars.push("workspace");
+  if (botSession.instrMCPAdapter) availableBars.push("instrmcp");
+  if (state.backgroundTasks.length > 0) availableBars.push("background");
+
+  // Handle bar navigation input (when barNavIndex is set)
+  useInput(
+    (_input, key) => {
+      if (barNavIndex == null) return;
+      if (key.escape) {
+        setBarNavIndex(null);
+        return;
+      }
+      if (key.upArrow) {
+        if (barNavIndex === 0) {
+          setBarNavIndex(null); // return to InputBox
+        } else {
+          setBarNavIndex(barNavIndex - 1);
+        }
+        return;
+      }
+      if (key.downArrow) {
+        if (barNavIndex < availableBars.length - 1) {
+          setBarNavIndex(barNavIndex + 1);
+        }
+        return;
+      }
+      if (key.return) {
+        const bar = availableBars[barNavIndex];
+        setBarNavIndex(null);
+        if (bar === "workspace") setWorkspaceMode(true);
+        else if (bar === "instrmcp") { setInstrMCPMode(true); setInstrMCPTab("tools"); }
+        else if (bar === "background") setBackgroundMode(true);
+        return;
+      }
+    },
+    { isActive: barNavIndex != null },
+  );
+
+  const anyPanelActive = instrMCPMode || workspaceMode || backgroundMode;
+
   const isInputDisabled =
-    instrMCPMode ||
-    workspaceMode ||
+    anyPanelActive ||
+    barNavIndex != null ||
     state.phase === "initializing";
+
+  // Called by InputBox when user presses Down past history end
+  const handleNavigateDown = useCallback(() => {
+    if (!anyPanelActive && availableBars.length > 0) {
+      setBarNavIndex(0);
+    }
+  }, [anyPanelActive, availableBars.length]);
 
   const { stdout } = useStdout();
   const termWidth = stdout?.columns ?? 80;
@@ -284,6 +427,7 @@ export function App({ botSession }: AppProps) {
         tokenUsage={state.tokenUsage}
         startedAt={state.currentAssistant?.startedAt}
         isThinking={isCurrentlyThinking(state.currentAssistant)}
+        hasBackgroundTasks={state.backgroundTasks.length > 0}
       />
       {separator}
       <InputBox
@@ -291,14 +435,24 @@ export function App({ botSession }: AppProps) {
         disabled={isInputDisabled}
         workspaceMode={workspaceMode}
         exitHint={exitPending}
+        onNavigateDown={handleNavigateDown}
       />
       {separator}
-      <WorkspaceBar active={workspaceMode} onExit={() => setWorkspaceMode(false)} />
+      <WorkspaceBar active={workspaceMode} onExit={() => setWorkspaceMode(false)} focused={barNavIndex != null && availableBars[barNavIndex] === "workspace"} />
       <InstrMCPBar
         active={instrMCPMode}
         adapter={botSession.instrMCPAdapter}
         onExit={() => setInstrMCPMode(false)}
         initialTab={instrMCPTab}
+        focused={barNavIndex != null && availableBars[barNavIndex] === "instrmcp"}
+      />
+      <BackgroundBar
+        active={backgroundMode}
+        tasks={state.backgroundTasks}
+        onExit={() => setBackgroundMode(false)}
+        focused={barNavIndex != null && availableBars[barNavIndex] === "background"}
+        onKill={handleBgKill}
+        onAttach={handleBgAttach}
       />
       {separator}
       <StatusBar
@@ -308,6 +462,7 @@ export function App({ botSession }: AppProps) {
         mcpStatus={botSession.instrMCPAdapter
           ? (botSession.instrMCPAdapter.isConnected() ? "connected" : "disconnected")
           : undefined}
+        backgroundTaskCount={state.backgroundTasks.filter((t) => t.status === "running").length}
       />
     </>
   );

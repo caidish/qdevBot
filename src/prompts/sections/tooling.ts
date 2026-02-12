@@ -46,6 +46,20 @@ export function buildToolingSection(ctx: PromptBuildContext): string {
   lines.push("- **measurement_plan** — Structure a measurement workflow");
   lines.push("- **memory_save** — Save information to persistent categorized memory");
   lines.push("- **memory_search** — Search past memories by keyword (FTS5 full-text search)");
+  lines.push("- **check_background** — Check status of background tasks, list all, or wait for completion");
+
+  // Background tool execution
+  lines.push("");
+  lines.push("### Background Tool Execution");
+  lines.push("Long-running tool calls (instrmcp measurements, bash commands) automatically move to background");
+  lines.push("after a timeout (instrmcp: 60s, bash: 120s). The user can also press Ctrl+B to move a tool to");
+  lines.push("background manually. When this happens:");
+  lines.push("1. You receive a result with `backgrounded: true` and a `taskId` (e.g., `bg-001`)");
+  lines.push("2. The real execution continues in the background — do NOT re-run the same tool call");
+  lines.push("3. Continue working on other tasks while waiting");
+  lines.push("4. Use `check_background({ task_id: \"bg-001\" })` to check status");
+  lines.push("5. Use `check_background({ task_id: \"bg-001\", wait: true })` to block until done");
+  lines.push("6. Use `check_background({ list: true })` to see all background tasks");
 
   return lines.join("\n");
 }

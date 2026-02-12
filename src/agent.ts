@@ -23,11 +23,14 @@ import {
   parseModelRef,
   isInitialized,
   resolveAutoRecallConfig,
+  resolveBackgroundConfig,
   type QdevBotConfig,
 } from "./config.js";
 import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
 import { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
 import { InstrMCPAdapter } from "./mcp/instrmcp-adapter.js";
+import { BackgroundTaskManager } from "./background/manager.js";
+import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
 import { resolve, dirname } from "path";
@@ -55,7 +58,11 @@ export interface QdevBotSession {
   sessionManager: SessionManager;
   config: QdevBotConfig;
   instrMCPAdapter: InstrMCPAdapter | null;
-  /** Dispose all resources (session, MCP adapter). */
+  /** Background task manager — null when background is disabled. */
+  bgManager: BackgroundTaskManager | null;
+  /** Background signal for Ctrl+B — null when background is disabled. */
+  bgSignal: BackgroundSignal | null;
+  /** Dispose all resources (session, MCP adapter, background tasks). */
   dispose: () => Promise<void>;
 }
 
@@ -149,12 +156,30 @@ export async function createQdevBotSession(
     ? getDefaultWorkspaceTemplate()
     : getWorkspaceDir();
 
+  // --- Background tool execution ---
+  const bgSettings = resolveBackgroundConfig(config);
+  let bgManager: BackgroundTaskManager | null = null;
+  let bgSignal: BackgroundSignal | null = null;
+  let bgConfig: import("./tools/index.js").BackgroundWrapConfig | undefined;
+
+  if (bgSettings.enabled) {
+    bgManager = new BackgroundTaskManager();
+    bgSignal = new BackgroundSignal();
+    bgConfig = {
+      manager: bgManager,
+      signal: bgSignal,
+      instrMcpTimeoutMs: bgSettings.instrMcpTimeoutMs,
+      bashTimeoutMs: bgSettings.bashTimeoutMs,
+      enabled: true,
+    };
+  }
+
   // --- Build our tools ---
   const memoryDir = `${workspaceDir}/memory`;
   const memoryManager = new MemoryManager(memoryDir);
 
-  const baseToolsOverride = createBaseToolsOverride(cwd);
-  const customTools = createCustomTools(instrMCPAdapter, memoryManager);
+  const baseToolsOverride = createBaseToolsOverride(cwd, bgConfig);
+  const customTools = createCustomTools(instrMCPAdapter, memoryManager, bgConfig);
   const activeToolNames = Object.keys(baseToolsOverride);
 
   // --- Build our system prompt ---
@@ -224,12 +249,14 @@ export async function createQdevBotSession(
   // --- Dispose function ---
   async function dispose(): Promise<void> {
     session.dispose();
+    if (bgManager) bgManager.dispose();
+    if (bgSignal) bgSignal.dispose();
     if (instrMCPAdapter) {
       await instrMCPAdapter.disconnect();
     }
   }
 
-  return { session, sessionManager, config, instrMCPAdapter, dispose };
+  return { session, sessionManager, config, instrMCPAdapter, bgManager, bgSignal, dispose };
 }
 
 /**

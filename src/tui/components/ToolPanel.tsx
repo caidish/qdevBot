@@ -161,6 +161,11 @@ function compactHeader(tool: ToolExecution, maxWidth: number): string {
 
 function compactResultSummary(tool: ToolExecution): string | null {
   if (tool.status === "running") return null;
+  if (tool.status === "backgrounded") {
+    return tool.backgroundTaskId
+      ? `\u2192 ${tool.backgroundTaskId} (running in background)`
+      : "running in background";
+  }
 
   const args = tool.args as Record<string, unknown> | null;
   const result = resultAsString(tool.result);
@@ -329,6 +334,8 @@ export function ToolPanel({ tool, expanded }: ToolPanelProps) {
         return <Text>{theme.toolSuccess(figures.tick)}</Text>;
       case "error":
         return <Text>{theme.toolError(figures.cross)}</Text>;
+      case "backgrounded":
+        return <Text color="cyan">{"\u21E1"}</Text>;
     }
   }, [tool.status]);
 
@@ -347,7 +354,11 @@ export function ToolPanel({ tool, expanded }: ToolPanelProps) {
         <Box>
           {statusIcon}
           <Text> </Text>
-          <Text>{tool.status === "error" ? theme.toolError(headerLine) : theme.toolName(headerLine)}</Text>
+          <Text>{tool.status === "error"
+            ? theme.toolError(headerLine)
+            : tool.status === "backgrounded"
+              ? theme.toolName(headerLine)
+              : theme.toolName(headerLine)}</Text>
         </Box>
         {summary && (
           <Box marginLeft={3}>

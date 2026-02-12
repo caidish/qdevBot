@@ -18,9 +18,10 @@ interface InputBoxProps {
   disabled?: boolean;
   workspaceMode?: boolean;
   exitHint?: boolean;
+  onNavigateDown?: () => void;
 }
 
-export function InputBox({ onSubmit, disabled, workspaceMode, exitHint }: InputBoxProps) {
+export function InputBox({ onSubmit, disabled, workspaceMode, exitHint, onNavigateDown }: InputBoxProps) {
   const buffer = useInputBuffer();
   const [initialHistory] = useState(() => loadHistory());
   const history = useCommandHistory(initialHistory);
@@ -119,7 +120,11 @@ export function InputBox({ onSubmit, disabled, workspaceMode, exitHint }: InputB
           return;
         }
         const next = history.navigateDown();
-        if (next !== null) buffer.setValue(next);
+        if (next !== null) {
+          buffer.setValue(next);
+        } else if (buffer.value === "" && onNavigateDown) {
+          onNavigateDown();
+        }
         return;
       }
 

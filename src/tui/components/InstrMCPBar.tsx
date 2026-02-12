@@ -19,6 +19,7 @@ interface InstrMCPBarProps {
   onExit: () => void;
   /** If set, open directly to this tab */
   initialTab?: "tools" | "params";
+  focused?: boolean;
 }
 
 type Tab = "tools" | "params";
@@ -44,7 +45,7 @@ interface InstrumentEntry {
   configured: boolean;
 }
 
-export function InstrMCPBar({ active, adapter, onExit, initialTab }: InstrMCPBarProps) {
+export function InstrMCPBar({ active, adapter, onExit, initialTab, focused }: InstrMCPBarProps) {
   const [tab, setTab] = useState<Tab>(initialTab || "tools");
 
   // --- Tools tab state ---
@@ -319,10 +320,10 @@ export function InstrMCPBar({ active, adapter, onExit, initialTab }: InstrMCPBar
     return (
       <Box>
         <Box width={2} flexShrink={0}>
-          <Text>{dot}</Text>
+          <Text>{focused ? chalk.cyan.bold("> ") : dot}</Text>
         </Box>
         <Box flexGrow={1}>
-          <Text dimColor>instrMCP  {chalk.dim("ctrl+i")}</Text>
+          <Text dimColor={!focused} bold={focused}>instrMCP  {chalk.dim("ctrl+i")}</Text>
         </Box>
       </Box>
     );

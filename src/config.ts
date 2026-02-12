@@ -12,6 +12,12 @@ export interface AutoRecallConfig {
   limit: number;
 }
 
+export interface BackgroundConfig {
+  enabled: boolean;
+  instrMcpTimeoutMs: number;
+  bashTimeoutMs: number;
+}
+
 export interface QdevBotConfig {
   models: {
     providers: Record<string, ProviderConfig>;
@@ -25,6 +31,7 @@ export interface QdevBotConfig {
   memory?: {
     autoRecall?: Partial<AutoRecallConfig>;
   };
+  background?: Partial<BackgroundConfig>;
   paramFilter?: {
     enabled?: boolean;
     drivers?: Record<string, { hidden: string[] }>;
@@ -191,6 +198,12 @@ const DEFAULT_AUTO_RECALL: AutoRecallConfig = {
   limit: 3,
 };
 
+const DEFAULT_BACKGROUND: BackgroundConfig = {
+  enabled: true,
+  instrMcpTimeoutMs: 60_000,
+  bashTimeoutMs: 120_000,
+};
+
 /**
  * Resolve auto-recall config with defaults.
  */
@@ -198,6 +211,16 @@ export function resolveAutoRecallConfig(config: QdevBotConfig): AutoRecallConfig
   return {
     ...DEFAULT_AUTO_RECALL,
     ...config.memory?.autoRecall,
+  };
+}
+
+/**
+ * Resolve background execution config with defaults.
+ */
+export function resolveBackgroundConfig(config: QdevBotConfig): BackgroundConfig {
+  return {
+    ...DEFAULT_BACKGROUND,
+    ...config.background,
   };
 }
 

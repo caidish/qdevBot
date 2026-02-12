@@ -14,10 +14,12 @@ export interface ToolExecution {
   id: string;
   toolName: string;
   args: unknown;
-  status: "running" | "completed" | "error";
+  status: "running" | "completed" | "error" | "backgrounded";
   result?: unknown;
   startTime: number;
   endTime?: number;
+  /** Set when status is "backgrounded" — the background task ID. */
+  backgroundTaskId?: string;
 }
 
 export type AssistantSegment =
@@ -62,6 +64,13 @@ export interface AssistantMessageData {
 
 export type MessageData = UserMessageData | AssistantMessageData | SystemMessageData;
 
+export interface BackgroundTaskSummaryTUI {
+  id: string;
+  toolName: string;
+  status: string;
+  startedAt: number;
+}
+
 export interface TUIState {
   phase: SessionPhase;
   modelName: string;
@@ -70,6 +79,7 @@ export interface TUIState {
   currentAssistant: AssistantMessageData | null;
   error: string | null;
   tokenUsage: { input: number; output: number } | null;
+  backgroundTasks: BackgroundTaskSummaryTUI[];
 }
 
 export type TUIAction =
@@ -85,4 +95,7 @@ export type TUIAction =
   | { type: "SESSION_ERROR"; error: string }
   | { type: "USAGE_UPDATE"; input: number; output: number }
   | { type: "CLEAR_MESSAGES" }
-  | { type: "SYSTEM_MESSAGE"; text: string; sections?: ContextSection[] };
+  | { type: "SYSTEM_MESSAGE"; text: string; sections?: ContextSection[] }
+  | { type: "BG_TASK_CREATED"; taskId: string; toolName: string; startedAt: number }
+  | { type: "BG_TASK_COMPLETED"; taskId: string }
+  | { type: "BG_TASK_CANCELLED"; taskId: string };

@@ -228,7 +228,6 @@ Defined in `src/tui/theme.ts` using chalk:
 | `Escape`          | Exit-pending         | Force exit immediately                                        |
 | `Escape`          | Dropdown visible     | Dismiss completion dropdown                                   |
 | `Tab`             | InputBox (slash cmd) | Cycle through slash command completions                       |
-| `Tab`             | InputBox inactive    | Toggle InstrMCPBar                                            |
 | `Ctrl+T`          | Global               | Toggle tool detail expanded/collapsed                         |
 | `Ctrl+W`          | Global               | Toggle workspace file browser                                 |
 | `Ctrl+I`          | Global               | Toggle InstrMCP panel                                         |

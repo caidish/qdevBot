@@ -100,6 +100,15 @@ export function formatHelpText(): string {
     const aliases = cmd.aliases.length > 0 ? ` (${cmd.aliases.join(", ")})` : "";
     lines.push(`  ${cmd.name}${aliases} - ${cmd.description}`);
   }
+  lines.push("");
+  lines.push("Keybindings:");
+  lines.push("  ctrl+b  - Move current tool to background");
+  lines.push("  ctrl+g  - Toggle background task panel");
+  lines.push("  ctrl+w  - Toggle workspace panel");
+  lines.push("  ctrl+i  - Toggle instrMCP panel");
+  lines.push("  ctrl+t  - Toggle tool detail view");
+  lines.push("  esc     - Abort running agent / close panel");
+  lines.push("  ↓       - Navigate to status bar panels");
   return lines.join("\n");
 }
 

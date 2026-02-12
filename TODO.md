@@ -301,6 +301,26 @@
 - [x] TypeScript compilation clean (`npx tsc` — 0 errors)
 - [x] All vitest tests pass (353 total — 343 existing + 10 new)
 
+## Phase 21: Background Tool Execution — Interleave Mode
+- [x] `src/background/types.ts` — BackgroundTask, BackgroundTaskStatus, BackgroundTriggerReason, BackgroundEvent types
+- [x] `src/background/manager.ts` — BackgroundTaskManager class (create, complete, cancel, events, drain, waitFor, dispose)
+- [x] `src/background/signal.ts` — BackgroundSignal class (Ctrl+B communication from TUI to wrapper)
+- [x] `src/background/wrapper.ts` — wrapToolForBackground (AgentTool) + wrapToolDefinitionForBackground (ToolDefinition)
+- [x] `src/background/index.ts` — Re-exports
+- [x] `src/tools/check-background.ts` — check_background tool (list, check, wait, wait_timeout)
+- [x] `src/tools/index.ts` — BackgroundWrapConfig, wrap instrmcp/bash tools, add check_background
+- [x] `src/agent.ts` — Create bgManager/bgSignal, pass bgConfig to tool factories, expose on QdevBotSession, dispose cleanup
+- [x] `src/config.ts` — BackgroundConfig interface, `background?` config field, resolveBackgroundConfig()
+- [x] `src/tui/types.ts` — `"backgrounded"` tool status, `backgroundTaskId`, `BackgroundTaskSummaryTUI`, BG_TASK_* actions
+- [x] `src/tui/reducer.ts` — BG_TASK_CREATED/COMPLETED/CANCELLED, TOOL_END detects backgrounded, TOOL_UPDATE ignores backgrounded, extractBackgroundTaskId()
+- [x] `src/tui/App.tsx` — Ctrl+B handler, bgManager event subscription, followUp on drain, cleanup
+- [x] `src/tui/components/ToolPanel.tsx` — Backgrounded status icon (⇡), result summary with task ID
+- [x] `src/tui/components/StatusBar.tsx` — `backgroundTaskCount` prop, cyan "N bg" indicator
+- [x] `src/prompts/sections/tooling.ts` — Background execution instructions for agent prompt
+- [x] `tests/test-background.ts` — 43 tests (manager, signal, wrapper, check_background, TUI reducer, config)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (396 total — 353 existing + 43 new)
+
 ## Documentation
 - [x] `ARCHITECTURE.md` - Full agent loop documentation (updated for direct construction, memory system, auto-recall)
 - [x] `README.md` - Memory system section with auto-recall, updated project structure and test counts

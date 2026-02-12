@@ -13,11 +13,12 @@ interface StatusBarProps {
   thinkingLevel: string;
   phase: SessionPhase;
   mcpStatus?: "connected" | "disconnected";
+  backgroundTaskCount?: number;
 }
 
 const DOT_FRAMES = [".", "..", "..."];
 
-export function StatusBar({ modelName, thinkingLevel, phase, mcpStatus }: StatusBarProps) {
+export function StatusBar({ modelName, thinkingLevel, phase, mcpStatus, backgroundTaskCount }: StatusBarProps) {
   const [dotIndex, setDotIndex] = useState(0);
 
   const isActive = phase === "streaming" || phase === "tool_executing";
@@ -77,6 +78,9 @@ export function StatusBar({ modelName, thinkingLevel, phase, mcpStatus }: Status
         )}
         <Text>{theme.separator(" | ")}</Text>
         {renderPhase()}
+        {backgroundTaskCount != null && backgroundTaskCount > 0 && (
+          <Text>{theme.separator(" | ")}<Text color="cyan">{backgroundTaskCount} bg</Text></Text>
+        )}
       </Box>
     </Box>
   );

@@ -36,6 +36,7 @@ export const initialState: TUIState = {
   currentAssistant: null,
   error: null,
   tokenUsage: null,
+  backgroundTasks: [],
 };
 
 export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
@@ -159,6 +160,10 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
 
     case "TOOL_UPDATE": {
       if (!state.currentAssistant) return state;
+      // Ignore updates for tools already moved to background
+      const targetTool = state.currentAssistant.tools.find((t) => t.id === action.toolCallId);
+      if (targetTool?.status === "backgrounded") return state;
+
       const updatedTools = state.currentAssistant.tools.map((t) =>
         t.id === action.toolCallId
           ? { ...t, result: action.partialResult }
@@ -181,16 +186,23 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
 
     case "TOOL_END": {
       if (!state.currentAssistant) return state;
-      const endedStatus = action.isError ? ("error" as const) : ("completed" as const);
+
+      // Detect if the result indicates the tool was moved to background
+      const bgTaskId = extractBackgroundTaskId(action.result);
+      const endedStatus = bgTaskId
+        ? ("backgrounded" as const)
+        : action.isError
+          ? ("error" as const)
+          : ("completed" as const);
       const endTime = Date.now();
       const tools = state.currentAssistant.tools.map((t) =>
         t.id === action.toolCallId
-          ? { ...t, status: endedStatus, result: action.result, endTime }
+          ? { ...t, status: endedStatus, result: action.result, endTime, ...(bgTaskId ? { backgroundTaskId: bgTaskId } : {}) }
           : t
       );
       const segments = state.currentAssistant.segments.map((seg) =>
         seg.type === "tool" && seg.tool.id === action.toolCallId
-          ? { ...seg, tool: { ...seg.tool, status: endedStatus, result: action.result, endTime } }
+          ? { ...seg, tool: { ...seg.tool, status: endedStatus, result: action.result, endTime, ...(bgTaskId ? { backgroundTaskId: bgTaskId } : {}) } }
           : seg
       );
       const anyRunning = tools.some((t) => t.status === "running");
@@ -210,6 +222,7 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
         return { ...state, phase: "ready" };
       }
       // Force-complete any tools still marked "running" (safety net)
+      // Skip tools already "backgrounded" — they're still running in background
       const finalTools = state.currentAssistant.tools.map((t) =>
         t.status === "running"
           ? { ...t, status: "completed" as const, endTime: Date.now() }
@@ -270,7 +283,55 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
         ],
       };
 
+    case "BG_TASK_CREATED":
+      return {
+        ...state,
+        backgroundTasks: [
+          ...state.backgroundTasks,
+          { id: action.taskId, toolName: action.toolName, status: "running", startedAt: action.startedAt },
+        ],
+      };
+
+    case "BG_TASK_COMPLETED":
+      return {
+        ...state,
+        backgroundTasks: state.backgroundTasks.map((t) =>
+          t.id === action.taskId ? { ...t, status: "completed" } : t
+        ),
+      };
+
+    case "BG_TASK_CANCELLED":
+      return {
+        ...state,
+        backgroundTasks: state.backgroundTasks.map((t) =>
+          t.id === action.taskId ? { ...t, status: "cancelled" } : t
+        ),
+      };
+
     default:
       return state;
   }
+}
+
+/**
+ * Extract background task ID from a tool result if it's a backgrounded result.
+ * The wrapper returns: { content: [{ type: "text", text: JSON.stringify({ backgrounded: true, taskId, ... }) }] }
+ */
+function extractBackgroundTaskId(result: unknown): string | undefined {
+  if (result == null || typeof result !== "object") return undefined;
+  const obj = result as Record<string, unknown>;
+  if (!Array.isArray(obj.content)) return undefined;
+  for (const item of obj.content as Array<Record<string, unknown>>) {
+    if (item.type === "text" && typeof item.text === "string") {
+      try {
+        const parsed = JSON.parse(item.text);
+        if (parsed?.backgrounded === true && typeof parsed.taskId === "string") {
+          return parsed.taskId;
+        }
+      } catch {
+        // Not JSON, skip
+      }
+    }
+  }
+  return undefined;
 }

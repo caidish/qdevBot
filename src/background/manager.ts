@@ -1,0 +1,164 @@
+/**
+ * BackgroundTaskManager — manages background tool execution lifecycle.
+ * In-memory store with auto-incrementing IDs and event notification.
+ */
+
+import type {
+  BackgroundTask,
+  BackgroundTaskStatus,
+  BackgroundTaskSummary,
+  BackgroundEvent,
+  BackgroundEventListener,
+  BackgroundTriggerReason,
+} from "./types.js";
+
+export interface CreateTaskOptions {
+  toolCallId: string;
+  toolName: string;
+  args: unknown;
+  triggerReason: BackgroundTriggerReason;
+}
+
+export class BackgroundTaskManager {
+  private tasks = new Map<string, BackgroundTask>();
+  private counter = 0;
+  private listeners = new Set<BackgroundEventListener>();
+  private pendingNotifications: BackgroundTask[] = [];
+
+  /** Create a new background task and emit "created" event. */
+  create(opts: CreateTaskOptions): BackgroundTask {
+    const id = `bg-${String(++this.counter).padStart(3, "0")}`;
+    const task: BackgroundTask = {
+      id,
+      toolCallId: opts.toolCallId,
+      toolName: opts.toolName,
+      args: opts.args,
+      status: "running",
+      triggerReason: opts.triggerReason,
+      startedAt: Date.now(),
+    };
+    this.tasks.set(id, task);
+    this.emit({ type: "created", task });
+    return task;
+  }
+
+  /** Mark a task as completed with its result. */
+  complete(id: string, result: unknown, isError = false): void {
+    const task = this.tasks.get(id);
+    if (!task || task.status !== "running") return;
+
+    task.status = isError ? "error" : "completed";
+    task.result = result;
+    task.isError = isError;
+    task.completedAt = Date.now();
+
+    this.pendingNotifications.push(task);
+    this.emit({ type: "completed", task });
+  }
+
+  /** Cancel a running task. */
+  cancel(id: string): void {
+    const task = this.tasks.get(id);
+    if (!task || task.status !== "running") return;
+
+    task.status = "cancelled";
+    task.completedAt = Date.now();
+    this.emit({ type: "cancelled", task });
+  }
+
+  /** Cancel all running tasks. */
+  cancelAll(): void {
+    for (const task of this.tasks.values()) {
+      if (task.status === "running") {
+        this.cancel(task.id);
+      }
+    }
+  }
+
+  /** Get a task by ID. */
+  get(id: string): BackgroundTask | undefined {
+    return this.tasks.get(id);
+  }
+
+  /** Get all tasks. */
+  getAll(): BackgroundTask[] {
+    return Array.from(this.tasks.values());
+  }
+
+  /** Get all tasks with status "running". */
+  getRunning(): BackgroundTask[] {
+    return this.getAll().filter((t) => t.status === "running");
+  }
+
+  /** Get summary list for all tasks. */
+  getSummaries(): BackgroundTaskSummary[] {
+    return this.getAll().map((t) => ({
+      id: t.id,
+      toolName: t.toolName,
+      status: t.status,
+      startedAt: t.startedAt,
+      completedAt: t.completedAt,
+      durationMs: t.completedAt ? t.completedAt - t.startedAt : undefined,
+    }));
+  }
+
+  /** Drain completed notifications since last drain. Returns tasks and clears buffer. */
+  drainNotifications(): BackgroundTask[] {
+    const drained = [...this.pendingNotifications];
+    this.pendingNotifications = [];
+    return drained;
+  }
+
+  /** Subscribe to background events. Returns unsubscribe function. */
+  subscribe(listener: BackgroundEventListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /** Wait for a specific task to complete. Resolves immediately if already done. */
+  waitFor(id: string, timeoutMs = 300_000): Promise<BackgroundTask | undefined> {
+    const task = this.tasks.get(id);
+    if (!task) return Promise.resolve(undefined);
+    if (task.status !== "running") return Promise.resolve(task);
+
+    return new Promise<BackgroundTask | undefined>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      const unsub = this.subscribe((event) => {
+        if (event.task.id === id && event.type !== "created") {
+          cleanup();
+          resolve(event.task);
+        }
+      });
+
+      function cleanup() {
+        unsub();
+        if (timer) clearTimeout(timer);
+      }
+
+      timer = setTimeout(() => {
+        cleanup();
+        resolve(task); // Return current state on timeout
+      }, timeoutMs);
+    });
+  }
+
+  /** Clear all listeners and tasks. For cleanup on dispose. */
+  dispose(): void {
+    this.cancelAll();
+    this.listeners.clear();
+    this.pendingNotifications = [];
+  }
+
+  private emit(event: BackgroundEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // Swallow listener errors
+      }
+    }
+  }
+}

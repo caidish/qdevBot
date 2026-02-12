@@ -23,6 +23,7 @@ import { AssistantMessage, formatDuration } from "../src/tui/components/Assistan
 import { ErrorBanner } from "../src/tui/components/ErrorBanner.js";
 import { MessageList } from "../src/tui/components/MessageList.js";
 import { ToolPanel } from "../src/tui/components/ToolPanel.js";
+import { BackgroundBar } from "../src/tui/components/BackgroundBar.js";
 import { InputBox } from "../src/tui/components/InputBox.js";
 import { StreamingBar, formatTokens } from "../src/tui/components/StreamingBar.js";
 import type { TUIState, TUIAction, AssistantMessageData, ToolExecution, ContextSection } from "../src/tui/types.js";
@@ -3633,5 +3634,678 @@ describe("formatTokens", () => {
     expect(formatTokens(10000)).toBe("10k");
     expect(formatTokens(12345)).toBe("12k");
     expect(formatTokens(100000)).toBe("100k");
+  });
+});
+
+// ─── Background Tool Execution — TUI Tests ────────────────────────────
+
+import { BackgroundSignal } from "../src/background/signal.js";
+
+describe("BG: ToolPanel renders backgrounded status", () => {
+  it("shows ⇡ icon for backgrounded tool", () => {
+    const tool: ToolExecution = {
+      id: "tc-bg-1",
+      toolName: "instrmcp",
+      args: { tool: "wait_for_sweep" },
+      status: "backgrounded",
+      result: {
+        content: [{ type: "text", text: JSON.stringify({ backgrounded: true, taskId: "bg-001", message: "..." }) }],
+        details: {},
+      },
+      startTime: 1000,
+      endTime: 2000,
+      backgroundTaskId: "bg-001",
+    };
+    const { lastFrame } = render(
+      React.createElement(ToolPanel, { tool })
+    );
+    const output = stripAnsi(lastFrame()!);
+    // ⇡ is the unicode char used for backgrounded status
+    expect(output).toContain("\u21E1");
+    expect(output).toContain("instrMCP");
+  });
+
+  it("shows background task ID in result summary", () => {
+    const tool: ToolExecution = {
+      id: "tc-bg-2",
+      toolName: "bash",
+      args: { command: "sleep 300" },
+      status: "backgrounded",
+      startTime: 1000,
+      endTime: 2000,
+      backgroundTaskId: "bg-002",
+    };
+    const { lastFrame } = render(
+      React.createElement(ToolPanel, { tool })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("bg-002");
+    expect(output).toContain("running in background");
+  });
+
+  it("shows generic background message when no taskId", () => {
+    const tool: ToolExecution = {
+      id: "tc-bg-3",
+      toolName: "bash",
+      args: { command: "long-cmd" },
+      status: "backgrounded",
+      startTime: 1000,
+      endTime: 2000,
+    };
+    const { lastFrame } = render(
+      React.createElement(ToolPanel, { tool })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("running in background");
+  });
+});
+
+describe("BG: StatusBar shows background task count", () => {
+  it("shows 'N bg' when backgroundTaskCount > 0", () => {
+    const { lastFrame } = render(
+      React.createElement(StatusBar, {
+        modelName: "test-model",
+        thinkingLevel: "off",
+        phase: "ready" as const,
+        backgroundTaskCount: 2,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("2 bg");
+  });
+
+  it("does not show bg indicator when count is 0", () => {
+    const { lastFrame } = render(
+      React.createElement(StatusBar, {
+        modelName: "test-model",
+        thinkingLevel: "off",
+        phase: "ready" as const,
+        backgroundTaskCount: 0,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).not.toContain("bg");
+  });
+
+  it("does not show bg indicator when prop is undefined", () => {
+    const { lastFrame } = render(
+      React.createElement(StatusBar, {
+        modelName: "test-model",
+        thinkingLevel: "off",
+        phase: "ready" as const,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).not.toContain("bg");
+  });
+});
+
+describe("BG: Reducer → Render pipeline for backgrounded tool", () => {
+  function applyActions(actions: TUIAction[]): TUIState {
+    return actions.reduce((state, action) => tuiReducer(state, action), initialState);
+  }
+
+  it("renders backgrounded tool in AssistantMessage with ⇡ icon", () => {
+    const bgResult = {
+      content: [{ type: "text", text: JSON.stringify({ backgrounded: true, taskId: "bg-001", message: "..." }) }],
+      details: {},
+    };
+    const state = applyActions([
+      { type: "STREAM_START" },
+      { type: "TEXT_DELTA", delta: "Starting measurement" },
+      { type: "TOOL_START", toolCallId: "tc-1", toolName: "instrmcp", args: { tool: "wait_for_sweep" } },
+      { type: "TOOL_END", toolCallId: "tc-1", result: bgResult, isError: false },
+      { type: "TEXT_DELTA", delta: "Tool moved to background, continuing" },
+      { type: "AGENT_END" },
+    ]);
+
+    const msg = state.messages[0] as AssistantMessageData;
+    expect(msg.tools[0].status).toBe("backgrounded");
+    expect(msg.tools[0].backgroundTaskId).toBe("bg-001");
+
+    const { lastFrame } = render(
+      React.createElement(AssistantMessage, { message: msg })
+    );
+    const output = stripAnsi(lastFrame()!);
+
+    // Verify content renders in order
+    const pos1 = output.indexOf("Starting measurement");
+    const pos2 = output.indexOf("instrMCP");
+    const pos3 = output.indexOf("continuing");
+    expect(pos1).toBeGreaterThan(-1);
+    expect(pos2).toBeGreaterThan(pos1);
+    expect(pos3).toBeGreaterThan(pos2);
+
+    // Verify background indicator
+    expect(output).toContain("\u21E1");
+    expect(output).toContain("bg-001");
+    expect(output).toContain("running in background");
+  });
+
+  it("renders normal completed tool without ⇡", () => {
+    const normalResult = {
+      content: [{ type: "text", text: JSON.stringify({ data: "measurement data" }) }],
+      details: {},
+    };
+    const state = applyActions([
+      { type: "STREAM_START" },
+      { type: "TOOL_START", toolCallId: "tc-1", toolName: "instrmcp", args: { tool: "get_result" } },
+      { type: "TOOL_END", toolCallId: "tc-1", result: normalResult, isError: false },
+      { type: "AGENT_END" },
+    ]);
+
+    const msg = state.messages[0] as AssistantMessageData;
+    expect(msg.tools[0].status).toBe("completed");
+    expect(msg.tools[0].backgroundTaskId).toBeUndefined();
+
+    const { lastFrame } = render(
+      React.createElement(AssistantMessage, { message: msg })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).not.toContain("\u21E1");
+    expect(output).not.toContain("running in background");
+  });
+});
+
+/**
+ * Harness that mimics App.tsx's Ctrl+B background behavior.
+ * During tool_executing phase, Ctrl+B triggers bgSignal.triggerCurrentBackground().
+ */
+function CtrlBHarness({ bgSignal }: { bgSignal: BackgroundSignal }) {
+  const [state, dispatch] = React.useReducer(tuiReducer, initialState);
+  const phaseRef = React.useRef(state.phase);
+  phaseRef.current = state.phase;
+
+  // Track signal triggers
+  const [triggered, setTriggered] = React.useState(false);
+
+  // Start with a running tool on mount
+  React.useEffect(() => {
+    dispatch({ type: "SESSION_READY", modelName: "test", thinkingLevel: "off" });
+    dispatch({ type: "STREAM_START" });
+    dispatch({ type: "TOOL_START", toolCallId: "tc-bg", toolName: "instrmcp", args: { tool: "sweep" } });
+  }, []);
+
+  useInput((_input, key) => {
+    if (key.ctrl && _input === "b") {
+      if (phaseRef.current === "tool_executing") {
+        const didTrigger = bgSignal.triggerCurrentBackground();
+        if (didTrigger) setTriggered(true);
+      }
+    }
+  });
+
+  return React.createElement(Box, { flexDirection: "column" },
+    React.createElement(Text, null, `phase:${state.phase}`),
+    React.createElement(Text, null, `triggered:${triggered}`),
+    React.createElement(Text, null, `bgTasks:${state.backgroundTasks.length}`),
+  );
+}
+
+describe("interactive: Ctrl+B moves tool to background (stdin.write)", () => {
+  it("Ctrl+B during tool_executing triggers background signal", async () => {
+    const bgSignal = new BackgroundSignal();
+    let signalFired = false;
+    // Register a listener on the signal for the tool call ID used in the harness
+    bgSignal.onBackground("tc-bg", () => { signalFired = true; });
+
+    const { lastFrame, stdin } = render(
+      React.createElement(CtrlBHarness, { bgSignal })
+    );
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Verify initial state: tool_executing
+    let output = stripAnsi(lastFrame()!);
+    expect(output).toContain("phase:tool_executing");
+    expect(output).toContain("triggered:false");
+
+    // Simulate Ctrl+B (0x02)
+    stdin.write("\x02");
+    await new Promise((r) => setTimeout(r, 50));
+
+    output = stripAnsi(lastFrame()!);
+    expect(output).toContain("triggered:true");
+    expect(signalFired).toBe(true);
+  });
+
+  it("Ctrl+B during non-tool phase does nothing", async () => {
+    const bgSignal = new BackgroundSignal();
+
+    // Custom harness that starts in ready (no tool executing)
+    function ReadyHarness() {
+      const [state, dispatch] = React.useReducer(tuiReducer, initialState);
+      const phaseRef = React.useRef(state.phase);
+      phaseRef.current = state.phase;
+      const [triggered, setTriggered] = React.useState(false);
+
+      React.useEffect(() => {
+        dispatch({ type: "SESSION_READY", modelName: "test", thinkingLevel: "off" });
+      }, []);
+
+      useInput((_input, key) => {
+        if (key.ctrl && _input === "b") {
+          if (phaseRef.current === "tool_executing") {
+            bgSignal.triggerCurrentBackground();
+            setTriggered(true);
+          }
+        }
+      });
+
+      return React.createElement(Box, { flexDirection: "column" },
+        React.createElement(Text, null, `phase:${state.phase}`),
+        React.createElement(Text, null, `triggered:${triggered}`),
+      );
+    }
+
+    const { lastFrame, stdin } = render(React.createElement(ReadyHarness));
+    await new Promise((r) => setTimeout(r, 50));
+
+    let output = stripAnsi(lastFrame()!);
+    expect(output).toContain("phase:ready");
+
+    // Ctrl+B should be ignored
+    stdin.write("\x02");
+    await new Promise((r) => setTimeout(r, 50));
+
+    output = stripAnsi(lastFrame()!);
+    expect(output).toContain("triggered:false");
+  });
+});
+
+describe("BG: Reducer backgroundTasks tracking for StatusBar", () => {
+  function applyActions(actions: TUIAction[]): TUIState {
+    return actions.reduce((state, action) => tuiReducer(state, action), initialState);
+  }
+
+  it("BG_TASK_CREATED increments, BG_TASK_COMPLETED marks done, count reflects running only", () => {
+    const state = applyActions([
+      { type: "BG_TASK_CREATED", taskId: "bg-001", toolName: "instrmcp", startedAt: 1000 },
+      { type: "BG_TASK_CREATED", taskId: "bg-002", toolName: "bash", startedAt: 2000 },
+    ]);
+    // Both running
+    const runningCount = state.backgroundTasks.filter((t) => t.status === "running").length;
+    expect(runningCount).toBe(2);
+
+    // Complete one
+    const state2 = tuiReducer(state, { type: "BG_TASK_COMPLETED", taskId: "bg-001" });
+    const runningCount2 = state2.backgroundTasks.filter((t) => t.status === "running").length;
+    expect(runningCount2).toBe(1);
+    expect(state2.backgroundTasks.find((t) => t.id === "bg-001")!.status).toBe("completed");
+    expect(state2.backgroundTasks.find((t) => t.id === "bg-002")!.status).toBe("running");
+  });
+
+  it("StatusBar renders correct count from reducer state", () => {
+    const state = applyActions([
+      { type: "BG_TASK_CREATED", taskId: "bg-001", toolName: "instrmcp", startedAt: 1000 },
+      { type: "BG_TASK_CREATED", taskId: "bg-002", toolName: "bash", startedAt: 2000 },
+      { type: "BG_TASK_COMPLETED", taskId: "bg-001" },
+    ]);
+
+    const runningCount = state.backgroundTasks.filter((t) => t.status === "running").length;
+    expect(runningCount).toBe(1);
+
+    const { lastFrame } = render(
+      React.createElement(StatusBar, {
+        modelName: "test",
+        thinkingLevel: "off",
+        phase: "ready" as const,
+        backgroundTaskCount: runningCount,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("1 bg");
+  });
+});
+
+// ── BackgroundBar ──────────────────────────────────────────────────
+
+describe("BackgroundBar", () => {
+  afterEach(cleanup);
+
+  const noop = () => {};
+
+  it("renders nothing when no tasks", () => {
+    const { lastFrame } = render(
+      React.createElement(BackgroundBar, { active: false, tasks: [], onExit: noop })
+    );
+    expect(lastFrame()).toBe("");
+  });
+
+  it("collapsed: shows summary with ctrl+g hint when tasks exist", () => {
+    const { lastFrame } = render(
+      React.createElement(BackgroundBar, {
+        active: false,
+        tasks: [{ id: "bg-001", toolName: "instrmcp", status: "running", startedAt: Date.now() - 5000 }],
+        onExit: noop,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("Background");
+    expect(output).toContain("1 running");
+    expect(output).toContain("ctrl+g");
+  });
+
+  it("expanded: shows task list with id, tool name, and running status", () => {
+    const { lastFrame } = render(
+      React.createElement(BackgroundBar, {
+        active: true,
+        tasks: [{ id: "bg-001", toolName: "instrmcp", status: "running", startedAt: Date.now() - 5000 }],
+        onExit: noop,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("bg-001");
+    expect(output).toContain("instrmcp");
+    expect(output).toContain("running");
+    expect(output).toContain("Background Tasks");
+  });
+
+  it("expanded: shows completed task with done status", () => {
+    const { lastFrame } = render(
+      React.createElement(BackgroundBar, {
+        active: true,
+        tasks: [{ id: "bg-001", toolName: "bash", status: "completed", startedAt: Date.now() - 10000 }],
+        onExit: noop,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("bg-001");
+    expect(output).toContain("bash");
+    expect(output).toContain("done");
+  });
+
+  it("expanded: shows multiple tasks", () => {
+    const { lastFrame } = render(
+      React.createElement(BackgroundBar, {
+        active: true,
+        tasks: [
+          { id: "bg-001", toolName: "instrmcp", status: "running", startedAt: Date.now() - 5000 },
+          { id: "bg-002", toolName: "bash", status: "completed", startedAt: Date.now() - 30000 },
+        ],
+        onExit: noop,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("bg-001");
+    expect(output).toContain("bg-002");
+    expect(output).toContain("instrmcp");
+    expect(output).toContain("bash");
+  });
+
+  it("expanded: shows elapsed time for running tasks", () => {
+    const { lastFrame } = render(
+      React.createElement(BackgroundBar, {
+        active: true,
+        tasks: [{ id: "bg-001", toolName: "instrmcp", status: "running", startedAt: Date.now() - 65000 }],
+        onExit: noop,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    // 65 seconds = 1m5s
+    expect(output).toMatch(/1m/);
+  });
+
+  it("expanded: shows cancelled task with status", () => {
+    const { lastFrame } = render(
+      React.createElement(BackgroundBar, {
+        active: true,
+        tasks: [{ id: "bg-001", toolName: "bash", status: "cancelled", startedAt: Date.now() - 3000 }],
+        onExit: noop,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("cancelled");
+  });
+
+  it("shows up-arrow icon", () => {
+    const { lastFrame } = render(
+      React.createElement(BackgroundBar, {
+        active: false,
+        tasks: [{ id: "bg-001", toolName: "instrmcp", status: "running", startedAt: Date.now() }],
+        onExit: noop,
+      })
+    );
+    // ⇡ = \u21E1
+    expect(lastFrame()!).toContain("\u21E1");
+  });
+
+  it("collapsed: shows done count for completed tasks", () => {
+    const { lastFrame } = render(
+      React.createElement(BackgroundBar, {
+        active: false,
+        tasks: [
+          { id: "bg-001", toolName: "instrmcp", status: "running", startedAt: Date.now() },
+          { id: "bg-002", toolName: "bash", status: "completed", startedAt: Date.now() },
+        ],
+        onExit: noop,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("1 running");
+    expect(output).toContain("1 done");
+  });
+});
+
+// ─── BackgroundBar full e2e: Ctrl+G toggle, k kill, m attach ────────────
+
+/**
+ * Full integration harness mimicking App.tsx background behavior.
+ * Includes: Ctrl+B to background a tool, Ctrl+G to toggle panel,
+ * k to kill, m to attach. Tracks all session calls.
+ */
+function BgFullHarness({
+  onPrompt,
+  onSteer,
+  onKill,
+}: {
+  onPrompt: (msg: string) => void;
+  onSteer: (msg: string) => void;
+  onKill: (taskId: string) => void;
+}) {
+  const [state, dispatch] = React.useReducer(tuiReducer, initialState);
+  const phaseRef = React.useRef(state.phase);
+  phaseRef.current = state.phase;
+
+  const [bgMode, setBgMode] = React.useState(false);
+
+  // Initialize: ready + two bg tasks (one running, one completed)
+  React.useEffect(() => {
+    dispatch({ type: "SESSION_READY", modelName: "test", thinkingLevel: "off" });
+    dispatch({ type: "BG_TASK_CREATED", taskId: "bg-001", toolName: "bash", startedAt: Date.now() - 30000 });
+    dispatch({ type: "BG_TASK_CREATED", taskId: "bg-002", toolName: "instrmcp", startedAt: Date.now() - 10000 });
+    dispatch({ type: "BG_TASK_COMPLETED", taskId: "bg-001" });
+  }, []);
+
+  const handleAttach = React.useCallback((taskId: string) => {
+    setBgMode(false);
+    const attachMsg =
+      `[User requested to wait for background task ${taskId}]\n` +
+      `Use check_background({ task_id: "${taskId}", wait: true }) to retrieve the result.`;
+    dispatch({ type: "USER_PROMPT", text: `[attach ${taskId}]` });
+    const phase = phaseRef.current;
+    const isRunning = phase === "streaming" || phase === "tool_executing";
+    if (isRunning) {
+      onSteer(attachMsg);
+    } else {
+      onPrompt(attachMsg);
+    }
+  }, [onPrompt, onSteer]);
+
+  const handleKill = React.useCallback((taskId: string) => {
+    onKill(taskId);
+    // Simulate what bgManager.cancel does — dispatch cancelled
+    dispatch({ type: "BG_TASK_CANCELLED", taskId });
+  }, [onKill]);
+
+  // Global Ctrl+G toggles background panel
+  useInput((_input, key) => {
+    if (key.ctrl && _input === "g") {
+      setBgMode((prev) => !prev);
+    }
+  });
+
+  return React.createElement(Box, { flexDirection: "column" },
+    React.createElement(Text, null, `phase:${state.phase}`),
+    React.createElement(Text, null, `bgMode:${bgMode}`),
+    React.createElement(Text, null, `tasks:${state.backgroundTasks.map((t) => `${t.id}=${t.status}`).join(",")}`),
+    React.createElement(BackgroundBar, {
+      active: bgMode,
+      tasks: state.backgroundTasks,
+      onExit: () => setBgMode(false),
+      onAttach: handleAttach,
+      onKill: handleKill,
+    }),
+  );
+}
+
+describe("interactive: BackgroundBar full e2e (Ctrl+G, k, m)", () => {
+  afterEach(cleanup);
+
+  it("Ctrl+G opens panel, m attaches selected task, panel closes", async () => {
+    const prompted: string[] = [];
+    const steered: string[] = [];
+    const killed: string[] = [];
+
+    const { lastFrame, stdin } = render(
+      React.createElement(BgFullHarness, {
+        onPrompt: (msg: string) => prompted.push(msg),
+        onSteer: (msg: string) => steered.push(msg),
+        onKill: (id: string) => killed.push(id),
+      })
+    );
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Initial: panel closed, tasks visible in state
+    let output = stripAnsi(lastFrame()!);
+    expect(output).toContain("phase:ready");
+    expect(output).toContain("bgMode:false");
+    expect(output).toContain("bg-001=completed");
+    expect(output).toContain("bg-002=running");
+
+    // Ctrl+G opens background panel (0x07 = Ctrl+G)
+    stdin.write("\x07");
+    await new Promise((r) => setTimeout(r, 50));
+
+    output = stripAnsi(lastFrame()!);
+    expect(output).toContain("bgMode:true");
+    expect(output).toContain("Background Tasks");
+    // First task (bg-001) should be selected by default
+    expect(output).toContain("bg-001");
+
+    // Press m to attach bg-001
+    stdin.write("m");
+    await new Promise((r) => setTimeout(r, 50));
+
+    output = stripAnsi(lastFrame()!);
+    // Panel should close
+    expect(output).toContain("bgMode:false");
+    // prompt() should have been called (agent is idle/ready)
+    expect(prompted).toHaveLength(1);
+    expect(prompted[0]).toContain("bg-001");
+    expect(prompted[0]).toContain("check_background");
+    expect(steered).toHaveLength(0);
+  });
+
+  it("Ctrl+G opens panel, navigate down, k kills running task", async () => {
+    const prompted: string[] = [];
+    const steered: string[] = [];
+    const killed: string[] = [];
+
+    const { lastFrame, stdin } = render(
+      React.createElement(BgFullHarness, {
+        onPrompt: (msg: string) => prompted.push(msg),
+        onSteer: (msg: string) => steered.push(msg),
+        onKill: (id: string) => killed.push(id),
+      })
+    );
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Ctrl+G opens panel
+    stdin.write("\x07");
+    await new Promise((r) => setTimeout(r, 50));
+
+    let output = stripAnsi(lastFrame()!);
+    expect(output).toContain("bgMode:true");
+
+    // Navigate down to bg-002 (the running task)
+    stdin.write("\x1B[B"); // Down arrow
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Press k to kill bg-002
+    stdin.write("k");
+    await new Promise((r) => setTimeout(r, 50));
+
+    output = stripAnsi(lastFrame()!);
+    expect(killed).toHaveLength(1);
+    expect(killed[0]).toBe("bg-002");
+    // Task should show as cancelled in state
+    expect(output).toContain("bg-002=cancelled");
+  });
+
+  it("k on completed task does nothing", async () => {
+    const killed: string[] = [];
+
+    const { lastFrame, stdin } = render(
+      React.createElement(BgFullHarness, {
+        onPrompt: () => {},
+        onSteer: () => {},
+        onKill: (id: string) => killed.push(id),
+      })
+    );
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Ctrl+G opens panel — bg-001 (completed) is selected first
+    stdin.write("\x07");
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Press k on bg-001 (completed) — should be ignored
+    stdin.write("k");
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(killed).toHaveLength(0);
+  });
+
+  it("Ctrl+G toggles panel closed", async () => {
+    const { lastFrame, stdin } = render(
+      React.createElement(BgFullHarness, {
+        onPrompt: () => {},
+        onSteer: () => {},
+        onKill: () => {},
+      })
+    );
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Open
+    stdin.write("\x07");
+    await new Promise((r) => setTimeout(r, 50));
+    let output = stripAnsi(lastFrame()!);
+    expect(output).toContain("bgMode:true");
+
+    // Close
+    stdin.write("\x07");
+    await new Promise((r) => setTimeout(r, 50));
+    output = stripAnsi(lastFrame()!);
+    expect(output).toContain("bgMode:false");
+  });
+
+  it("escape closes panel", async () => {
+    const { lastFrame, stdin } = render(
+      React.createElement(BgFullHarness, {
+        onPrompt: () => {},
+        onSteer: () => {},
+        onKill: () => {},
+      })
+    );
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Open
+    stdin.write("\x07");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("bgMode:true");
+
+    // Escape closes
+    stdin.write("\x1B");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("bgMode:false");
   });
 });

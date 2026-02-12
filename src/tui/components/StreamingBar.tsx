@@ -13,6 +13,7 @@ export interface StreamingBarProps {
   tokenUsage: { input: number; output: number } | null;
   startedAt?: number;
   isThinking: boolean;
+  hasBackgroundTasks?: boolean;
 }
 
 export function formatTokens(n: number): string {
@@ -21,7 +22,7 @@ export function formatTokens(n: number): string {
   return `${Math.round(n / 1000)}k`;
 }
 
-export function StreamingBar({ phase, tokenUsage, startedAt, isThinking }: StreamingBarProps) {
+export function StreamingBar({ phase, tokenUsage, startedAt, isThinking, hasBackgroundTasks }: StreamingBarProps) {
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
@@ -49,10 +50,22 @@ export function StreamingBar({ phase, tokenUsage, startedAt, isThinking }: Strea
 
   if (parts.length === 0) return null;
 
+  // Keybinding hints during tool execution
+  const hints: string[] = [];
+  if (phase === "tool_executing") {
+    hints.push("ctrl+b bg");
+  }
+  if (hasBackgroundTasks) {
+    hints.push("ctrl+g tasks");
+  }
+
   return (
     <Box paddingLeft={2}>
       <Spinner label="" />
       <Text color="yellow">{" " + parts.join(" | ")}</Text>
+      {hints.length > 0 && (
+        <Text dimColor>{"  " + hints.join("  ")}</Text>
+      )}
     </Box>
   );
 }
