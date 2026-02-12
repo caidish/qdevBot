@@ -1,26 +1,47 @@
 /**
  * InstrMCPManager: MCP lifecycle management for instrMCP server.
  * Handles connect/disconnect, tool discovery, and tool call proxying.
+ * Supports both STDIO and HTTP transports via auto-detection.
  */
 
-import { MCPTransport, type MCPTransportOptions } from "./transport.js";
+import type { IMCPTransport, MCPToolInfo, MCPResource, ToolAnnotations } from "./types.js";
+import { MCPTransport } from "./transport.js";
+import { HttpMCPTransport } from "./http-transport.js";
+import type { MCPServerConfig } from "../config.js";
 
-interface MCPToolInfo {
-  name: string;
-  description?: string;
-  inputSchema?: Record<string, unknown>;
+/**
+ * Create the appropriate transport from config.
+ * - url present → HttpMCPTransport
+ * - command present → MCPTransport (STDIO)
+ */
+export function createTransportFromConfig(config: MCPServerConfig): IMCPTransport {
+  if (config.url) {
+    return new HttpMCPTransport({
+      url: config.url,
+      headers: config.headers,
+    });
+  }
+  if (config.command) {
+    return new MCPTransport({
+      command: config.command,
+      args: config.args || [],
+      env: config.env,
+    });
+  }
+  throw new Error("MCPServerConfig must have either 'url' (HTTP) or 'command' (STDIO)");
 }
 
 /**
  * Manages the instrMCP MCP server connection lifecycle.
  */
 export class InstrMCPManager {
-  private transport: MCPTransport;
+  private transport: IMCPTransport;
   private tools: MCPToolInfo[] = [];
+  private annotations = new Map<string, ToolAnnotations>();
   private connected = false;
 
-  constructor(private options: MCPTransportOptions) {
-    this.transport = new MCPTransport(options);
+  constructor(config: MCPServerConfig) {
+    this.transport = createTransportFromConfig(config);
   }
 
   /**
@@ -36,11 +57,20 @@ export class InstrMCPManager {
       clientInfo: { name: "qdevbot", version: "0.1.0" },
     });
 
-    // Discover available tools
+    // Discover available tools (annotations included in response)
     const result = (await this.transport.request("tools/list")) as {
       tools: MCPToolInfo[];
     };
     this.tools = result.tools || [];
+
+    // Store annotations indexed by tool name
+    this.annotations.clear();
+    for (const tool of this.tools) {
+      if (tool.annotations) {
+        this.annotations.set(tool.name, tool.annotations);
+      }
+    }
+
     this.connected = true;
   }
 
@@ -85,5 +115,38 @@ export class InstrMCPManager {
    */
   isConnected(): boolean {
     return this.connected && this.transport.isRunning;
+  }
+
+  /**
+   * Get annotations map (tool name → annotations).
+   */
+  getAnnotations(): Map<string, ToolAnnotations> {
+    return new Map(this.annotations);
+  }
+
+  /**
+   * List available MCP resources.
+   */
+  async listResources(): Promise<MCPResource[]> {
+    if (!this.connected) {
+      throw new Error("InstrMCPManager not connected");
+    }
+    const result = (await this.transport.request("resources/list")) as {
+      resources?: MCPResource[];
+    };
+    return result.resources || [];
+  }
+
+  /**
+   * Read a specific MCP resource by URI.
+   */
+  async readResource(uri: string): Promise<string> {
+    if (!this.connected) {
+      throw new Error("InstrMCPManager not connected");
+    }
+    const result = (await this.transport.request("resources/read", { uri })) as {
+      contents?: Array<{ text?: string }>;
+    };
+    return result.contents?.[0]?.text || "";
   }
 }

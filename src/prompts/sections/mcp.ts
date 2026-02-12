@@ -1,41 +1,64 @@
 /**
  * instrMCP usage instructions for the system prompt.
+ * Includes proxy operations, concise mode, tool safety annotations, and resources.
  */
 
-export function buildMCPSection(mcpToolNames: string[]): string {
+import type { ToolAnnotations } from "../../mcp/types.js";
+
+export function buildMCPSection(
+  mcpToolNames: string[],
+  annotations?: Map<string, ToolAnnotations>,
+  disabledTools?: Set<string>,
+): string {
   const lines: string[] = [
-    "## instrMCP Usage",
+    "## instrMCP",
     "",
-    "Use `instrmcp_call` to proxy tool calls to the instrMCP MCP server.",
-    "Pass the tool name and arguments as JSON.",
+    "Use `instrmcp` to interact with lab instruments via the instrMCP server.",
+    "",
+    "### Operations",
+    "- `instrmcp({ status: true })` — Check connection and list tool categories",
+    '- `instrmcp({ search: "keyword" })` — Find tools by name or description',
+    '- `instrmcp({ describe: "tool_name" })` — Get tool parameters and schema',
+    '- `instrmcp({ tool: "tool_name", args: {...} })` — Execute a tool',
+    "- `instrmcp({ resources: true })` — List available resources (templates, examples)",
+    '- `instrmcp({ resource_uri: "..." })` — Read a specific resource',
+    "",
+    "### Concise Mode",
+    "Most instrMCP tools accept `detailed: false` (default) for compact output.",
+    "Use `detailed: true` only when you need full schema or verbose results.",
+    "When exploring, always use concise mode first.",
     "",
     "### Tool Categories",
-    "- **qcodes_*** — Instrument control (list, get_info, get, set, snapshot)",
-    "- **notebook_*** — Jupyter control (execute_cell, get_variables, get_variable_value)",
-    "- **measureit_*** — Sweep measurements (sweep1d, sweep2d, sweep0d)",
-    "- **database_*** — Data management (initialize, get_runs, get_run_data)",
-    "",
-    "### Calling Convention",
-    '```',
-    "instrmcp_call({",
-    '  tool_name: "qcodes_get_parameter",',
-    '  arguments: { instrument: "dac", parameter: "ch01.voltage" }',
-    "})",
-    '```',
-    "",
-    "### Important",
-    "- Always verify instrument connections before sweeping.",
-    "- Use `qcodes_snapshot` to inspect station state.",
-    "- Save data to database after measurements.",
+    "- `qcodes_*` — Instrument control (info, parameters, values)",
+    "- `notebook_*` — Jupyter control (cells, variables, execution)",
+    "- `measureit_*` — Sweep measurements (1d, 2d, status, wait)",
+    "- `database_*` — Data management (experiments, datasets, stats)",
+    "- `mcp_*` — MCP resources (list, get)",
   ];
 
-  if (mcpToolNames.length > 0) {
+  // Tool safety classification from annotations
+  if (annotations && annotations.size > 0) {
+    const readOnly: string[] = [];
+    const destructive: string[] = [];
+
+    for (const [name, ann] of annotations) {
+      if (disabledTools?.has(name)) continue;
+      if (ann.readOnlyHint) readOnly.push(name);
+      if (ann.destructiveHint) destructive.push(name);
+    }
+
     lines.push("");
-    lines.push("### Discovered MCP Tools");
-    for (const name of mcpToolNames) {
-      lines.push(`- ${name}`);
+    lines.push("### Tool Safety");
+    if (readOnly.length > 0) {
+      lines.push(`Read-only (safe to call freely): ${readOnly.join(", ")}`);
+    }
+    if (destructive.length > 0) {
+      lines.push(`Destructive (require user confirmation): ${destructive.join(", ")}`);
     }
   }
+
+  lines.push("");
+  lines.push("Always search for tools before calling. Always describe before first use.");
 
   return lines.join("\n");
 }

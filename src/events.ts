@@ -28,6 +28,8 @@ export interface QdevBotEventCallbacks {
   onAgentStart?: () => void;
   /** Called on agent end. */
   onAgentEnd?: () => void;
+  /** Called when live token usage is updated during streaming. */
+  onUsageUpdate?: (usage: { input: number; output: number }) => void;
   /** Called periodically during tool execution (heartbeat). */
   onHeartbeat?: () => void;
 }
@@ -90,6 +92,11 @@ export function subscribeToSession(
           callbacks.onTextDelta?.(ame.delta);
         } else if (ame.type === "thinking_delta") {
           callbacks.onThinkingDelta?.(ame.delta);
+        }
+        // Forward live usage from partial AssistantMessage
+        if ("partial" in ame && (ame as any).partial?.usage) {
+          const usage = (ame as any).partial.usage;
+          callbacks.onUsageUpdate?.({ input: usage.input, output: usage.output });
         }
         break;
       }

@@ -38,8 +38,8 @@
     "cli-truncate": "^4.0.0",
     "figures": "^6.1.0",
     "ink": "^6.0.0",
+    "cli-highlight": "^2.1.11",
     "marked": "^15.0.0",
-    "marked-terminal": "^7.3.0",
     "react": "^19.0.0",
     "strip-ansi": "^7.1.0"
   },

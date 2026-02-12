@@ -1,9 +1,12 @@
 /**
  * State reducer for qdevBot TUI.
  * All state transitions are handled here via useReducer.
+ *
+ * Maintains an ordered `segments[]` array for chronological rendering,
+ * plus legacy flat arrays (textChunks, thinkingChunks, tools) for backward compat.
  */
 
-import type { TUIState, TUIAction, AssistantMessageData } from "./types.js";
+import type { TUIState, TUIAction, AssistantMessageData, AssistantSegment, ToolExecution } from "./types.js";
 
 let messageCounter = 0;
 
@@ -11,11 +14,18 @@ function newAssistantMessage(): AssistantMessageData {
   return {
     id: `assistant-${++messageCounter}`,
     role: "assistant",
+    segments: [],
     textChunks: [],
     thinkingChunks: [],
     tools: [],
     isStreaming: true,
+    startedAt: Date.now(),
   };
+}
+
+/** Return the last segment or undefined. */
+function lastSegment(msg: AssistantMessageData): AssistantSegment | undefined {
+  return msg.segments.length > 0 ? msg.segments[msg.segments.length - 1] : undefined;
 }
 
 export const initialState: TUIState = {
@@ -25,6 +35,7 @@ export const initialState: TUIState = {
   messages: [],
   currentAssistant: null,
   error: null,
+  tokenUsage: null,
 };
 
 export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
@@ -55,6 +66,7 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
         phase: "streaming",
         currentAssistant: msg,
         error: null,
+        tokenUsage: null,
       };
     }
 
@@ -62,13 +74,30 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
       if (!state.currentAssistant) {
         const msg = newAssistantMessage();
         msg.textChunks.push(action.delta);
+        msg.segments.push({ type: "text", chunks: [action.delta] });
         return { ...state, phase: "streaming", currentAssistant: msg };
+      }
+      const last = lastSegment(state.currentAssistant);
+      let newSegments: AssistantSegment[];
+      if (last && last.type === "text") {
+        // Append to existing text segment
+        newSegments = [
+          ...state.currentAssistant.segments.slice(0, -1),
+          { type: "text", chunks: [...last.chunks, action.delta] },
+        ];
+      } else {
+        // Create new text segment (after tool/thinking/empty)
+        newSegments = [
+          ...state.currentAssistant.segments,
+          { type: "text", chunks: [action.delta] },
+        ];
       }
       return {
         ...state,
         currentAssistant: {
           ...state.currentAssistant,
           textChunks: [...state.currentAssistant.textChunks, action.delta],
+          segments: newSegments,
         },
       };
     }
@@ -77,27 +106,44 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
       if (!state.currentAssistant) {
         const msg = newAssistantMessage();
         msg.thinkingChunks.push(action.delta);
+        msg.segments.push({ type: "thinking", chunks: [action.delta] });
         return { ...state, phase: "streaming", currentAssistant: msg };
+      }
+      const last = lastSegment(state.currentAssistant);
+      let newSegments: AssistantSegment[];
+      if (last && last.type === "thinking") {
+        newSegments = [
+          ...state.currentAssistant.segments.slice(0, -1),
+          { type: "thinking", chunks: [...last.chunks, action.delta] },
+        ];
+      } else {
+        newSegments = [
+          ...state.currentAssistant.segments,
+          { type: "thinking", chunks: [action.delta] },
+        ];
       }
       return {
         ...state,
         currentAssistant: {
           ...state.currentAssistant,
           thinkingChunks: [...state.currentAssistant.thinkingChunks, action.delta],
+          segments: newSegments,
         },
       };
     }
 
     case "TOOL_START": {
+      const toolExec: ToolExecution = {
+        id: action.toolCallId,
+        toolName: action.toolName,
+        args: action.args,
+        status: "running",
+        startTime: Date.now(),
+      };
       if (!state.currentAssistant) {
         const msg = newAssistantMessage();
-        msg.tools.push({
-          id: action.toolCallId,
-          toolName: action.toolName,
-          args: action.args,
-          status: "running",
-          startTime: Date.now(),
-        });
+        msg.tools.push(toolExec);
+        msg.segments.push({ type: "tool", tool: toolExec });
         return { ...state, phase: "tool_executing", currentAssistant: msg };
       }
       return {
@@ -105,46 +151,47 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
         phase: "tool_executing",
         currentAssistant: {
           ...state.currentAssistant,
-          tools: [
-            ...state.currentAssistant.tools,
-            {
-              id: action.toolCallId,
-              toolName: action.toolName,
-              args: action.args,
-              status: "running",
-              startTime: Date.now(),
-            },
-          ],
+          tools: [...state.currentAssistant.tools, toolExec],
+          segments: [...state.currentAssistant.segments, { type: "tool", tool: toolExec }],
         },
       };
     }
 
     case "TOOL_UPDATE": {
       if (!state.currentAssistant) return state;
+      const updatedTools = state.currentAssistant.tools.map((t) =>
+        t.id === action.toolCallId
+          ? { ...t, result: action.partialResult }
+          : t
+      );
+      const updatedSegments = state.currentAssistant.segments.map((seg) =>
+        seg.type === "tool" && seg.tool.id === action.toolCallId
+          ? { ...seg, tool: { ...seg.tool, result: action.partialResult } }
+          : seg
+      );
       return {
         ...state,
         currentAssistant: {
           ...state.currentAssistant,
-          tools: state.currentAssistant.tools.map((t) =>
-            t.id === action.toolCallId
-              ? { ...t, result: action.partialResult }
-              : t
-          ),
+          tools: updatedTools,
+          segments: updatedSegments,
         },
       };
     }
 
     case "TOOL_END": {
       if (!state.currentAssistant) return state;
+      const endedStatus = action.isError ? ("error" as const) : ("completed" as const);
+      const endTime = Date.now();
       const tools = state.currentAssistant.tools.map((t) =>
         t.id === action.toolCallId
-          ? {
-              ...t,
-              status: action.isError ? ("error" as const) : ("completed" as const),
-              result: action.result,
-              endTime: Date.now(),
-            }
+          ? { ...t, status: endedStatus, result: action.result, endTime }
           : t
+      );
+      const segments = state.currentAssistant.segments.map((seg) =>
+        seg.type === "tool" && seg.tool.id === action.toolCallId
+          ? { ...seg, tool: { ...seg.tool, status: endedStatus, result: action.result, endTime } }
+          : seg
       );
       const anyRunning = tools.some((t) => t.status === "running");
       return {
@@ -153,6 +200,7 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
         currentAssistant: {
           ...state.currentAssistant,
           tools,
+          segments,
         },
       };
     }
@@ -167,18 +215,32 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
           ? { ...t, status: "completed" as const, endTime: Date.now() }
           : t
       );
+      const finalSegments = state.currentAssistant.segments.map((seg) =>
+        seg.type === "tool" && seg.tool.status === "running"
+          ? { ...seg, tool: { ...seg.tool, status: "completed" as const, endTime: Date.now() } }
+          : seg
+      );
       const finalized: AssistantMessageData = {
         ...state.currentAssistant,
         tools: finalTools,
+        segments: finalSegments,
         isStreaming: false,
+        completedAt: Date.now(),
       };
       return {
         ...state,
         phase: "ready",
         messages: [...state.messages, finalized],
         currentAssistant: null,
+        tokenUsage: null,
       };
     }
+
+    case "USAGE_UPDATE":
+      return {
+        ...state,
+        tokenUsage: { input: action.input, output: action.output },
+      };
 
     case "SESSION_ERROR":
       return {
@@ -199,7 +261,12 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
         ...state,
         messages: [
           ...state.messages,
-          { id: `user-${++messageCounter}`, role: "user", text: action.text },
+          {
+            id: `sys-${++messageCounter}`,
+            role: "system" as const,
+            text: action.text,
+            ...(action.sections ? { sections: action.sections } : {}),
+          },
         ],
       };
 

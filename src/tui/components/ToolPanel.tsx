@@ -1,6 +1,6 @@
 /**
- * Displays a tool execution.
- * Compact mode (default): single line like "bash("echo test") (2.3s)"
+ * Displays a tool execution with Claude Code-style informative summaries.
+ * Compact mode (default): header line + result summary + optional diff preview.
  * Expanded mode (ctrl+t): full args + result output.
  */
 
@@ -18,48 +18,277 @@ interface ToolPanelProps {
 }
 
 const MAX_RESULT_LINES = 8;
+const MAX_DIFF_LINES = 3;
+
+// ── Utility helpers ──
+
+function basename(filePath: string): string {
+  const parts = filePath.replace(/\\/g, "/").split("/");
+  return parts[parts.length - 1] || filePath;
+}
+
+function getPath(args: unknown): string {
+  if (args == null || typeof args !== "object" || Array.isArray(args)) return "";
+  const obj = args as Record<string, unknown>;
+  const p = obj.file_path ?? obj.path;
+  return typeof p === "string" ? p : "";
+}
 
 /**
- * Build a concise one-line summary like: bash("echo test")
+ * Extract the text content from a tool result.
+ * Pi-Agent results are AgentToolResult: { content: [{type: "text", text: "..."}], details: {} }
+ * Falls back to JSON.stringify for other shapes.
  */
-function compactSummary(tool: ToolExecution, maxWidth: number): string {
-  const name = tool.toolName;
-  const args = tool.args;
-
-  // Extract the most meaningful single arg value
-  let argSnippet = "";
-  if (args != null && typeof args === "object" && !Array.isArray(args)) {
-    const obj = args as Record<string, unknown>;
-    // Pick the first string-valued key (command, path, pattern, query, etc.)
-    for (const val of Object.values(obj)) {
-      if (typeof val === "string") {
-        argSnippet = val;
-        break;
-      }
+function resultAsString(result: unknown): string {
+  if (result == null) return "";
+  if (typeof result === "string") return result;
+  // Extract text from AgentToolResult content array
+  if (typeof result === "object" && !Array.isArray(result)) {
+    const obj = result as Record<string, unknown>;
+    if (Array.isArray(obj.content)) {
+      const textParts = (obj.content as Array<Record<string, unknown>>)
+        .filter((c) => c.type === "text" && typeof c.text === "string")
+        .map((c) => c.text as string);
+      if (textParts.length > 0) return textParts.join("\n");
     }
-    // Fallback: JSON if no string value found
-    if (!argSnippet) {
-      try {
-        argSnippet = JSON.stringify(args);
-      } catch {
-        argSnippet = String(args);
-      }
-    }
-  } else if (typeof args === "string") {
-    argSnippet = args;
   }
-
-  // Format: name("argSnippet")
-  const overhead = name.length + 4; // name + '("' + '")'
-  const available = maxWidth - overhead;
-  if (argSnippet && available > 3) {
-    const truncated = argSnippet.length > available
-      ? argSnippet.slice(0, available - 1) + "\u2026"
-      : argSnippet;
-    return `${name}("${truncated}")`;
+  try {
+    return JSON.stringify(result);
+  } catch {
+    return String(result);
   }
-  return name;
 }
+
+/**
+ * Parse the tool result as a JSON object.
+ * Handles both raw strings and AgentToolResult wrappers.
+ */
+function resultAsObject(result: unknown): Record<string, unknown> | null {
+  const text = resultAsString(result);
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text);
+    return typeof parsed === "object" && parsed !== null ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function truncate(s: string, maxLen: number): string {
+  if (s.length <= maxLen) return s;
+  return s.slice(0, maxLen - 1) + "\u2026";
+}
+
+// ── Compact header (tool name + key arg) ──
+
+function compactHeader(tool: ToolExecution, maxWidth: number): string {
+  const args = tool.args as Record<string, unknown> | null;
+
+  switch (tool.toolName) {
+    case "bash": {
+      const cmd = (args?.command as string) || "";
+      const available = maxWidth - 6; // "Bash(" + ")"
+      return `Bash(${truncate(cmd, available)})`;
+    }
+    case "read": {
+      const p = getPath(args);
+      const name = basename(p) || "?";
+      const offset = args?.offset as number | undefined;
+      const limit = args?.limit as number | undefined;
+      if (offset != null && limit != null) {
+        return `Read(${name}:${offset}-${offset + limit - 1})`;
+      }
+      if (offset != null) {
+        return `Read(${name}:${offset})`;
+      }
+      return `Read(${name})`;
+    }
+    case "edit": {
+      const p = getPath(args);
+      return `Edit(${basename(p) || "?"})`;
+    }
+    case "write": {
+      const p = getPath(args);
+      return `Write(${basename(p) || "?"})`;
+    }
+    case "instrmcp": {
+      if (args == null) return "instrMCP()";
+      if (args.search != null) return `instrMCP(search: ${args.search})`;
+      if (args.describe != null) return `instrMCP(describe: ${args.describe})`;
+      if (args.tool != null) return `instrMCP(call: ${args.tool})`;
+      if (args.resource_uri != null) return `instrMCP(resource: ${args.resource_uri})`;
+      if (args.resources != null) return `instrMCP(resources)`;
+      if (args.status != null) return `instrMCP(status)`;
+      if (args.param_config != null) return `instrMCP(param_config)`;
+      if (args.param_hide != null) return `instrMCP(param_hide: ${args.param_hide})`;
+      if (args.param_show != null) return `instrMCP(param_show: ${args.param_show})`;
+      return "instrMCP()";
+    }
+    case "memory_save": {
+      const cat = (args?.category as string) || "?";
+      return `MemorySave(${cat})`;
+    }
+    case "memory_search": {
+      const q = (args?.query as string) || "?";
+      return `MemorySearch("${truncate(q, maxWidth - 16)}")`;
+    }
+    case "safety_check": {
+      const st = (args?.sweep_type as string) || "?";
+      return `SafetyCheck(${st})`;
+    }
+    default: {
+      // Fallback: ToolName("first_string_arg")
+      const name = tool.toolName;
+      let argSnippet = "";
+      if (args != null && typeof args === "object") {
+        for (const val of Object.values(args)) {
+          if (typeof val === "string") {
+            argSnippet = val;
+            break;
+          }
+        }
+      }
+      if (argSnippet) {
+        const available = maxWidth - name.length - 4;
+        return `${name}("${truncate(argSnippet, available)}")`;
+      }
+      return name;
+    }
+  }
+}
+
+// ── Compact result summary (second line with ⎿ prefix) ──
+
+function compactResultSummary(tool: ToolExecution): string | null {
+  if (tool.status === "running") return null;
+
+  const args = tool.args as Record<string, unknown> | null;
+  const result = resultAsString(tool.result);
+
+  switch (tool.toolName) {
+    case "bash": {
+      if (!result || result.trim() === "") return "(no output)";
+      const lines = result.split("\n").filter((l) => l !== "");
+      if (lines.length === 1) return truncate(lines[0], 60);
+      return `${lines.length} lines of output`;
+    }
+    case "read": {
+      if (!result) return null;
+      const lineCount = result.split("\n").length;
+      return `${lineCount} lines`;
+    }
+    case "edit": {
+      const oldText = (args?.oldText ?? args?.old_text ?? "") as string;
+      const newText = (args?.newText ?? args?.new_text ?? "") as string;
+      const removed = oldText ? oldText.split("\n").length : 0;
+      const added = newText ? newText.split("\n").length : 0;
+      if (removed === 0 && added === 0) return "Changed";
+      if (removed === added) return `Changed ${removed} lines`;
+      return `Added ${added} lines, removed ${removed} lines`;
+    }
+    case "write": {
+      const content = (args?.content as string) || "";
+      if (!content) return null;
+      const lineCount = content.split("\n").length;
+      return `${lineCount} lines`;
+    }
+    case "instrmcp": {
+      const parsed = resultAsObject(tool.result);
+      if (!parsed) return null;
+      if (parsed.error) return truncate(String(parsed.error), 60);
+      // status: { connected, toolCount, ... }
+      if (parsed.connected != null) {
+        return parsed.connected ? `Connected (${parsed.toolCount ?? "?"} tools)` : "Disconnected";
+      }
+      // search: { search, results: [...] }
+      if (Array.isArray(parsed.results)) {
+        const count = parsed.results.length;
+        return count === 0 ? "No tools found" : `Found ${count} tools`;
+      }
+      // describe: { name, description, inputSchema }
+      if (parsed.name && parsed.inputSchema) return `Schema for ${parsed.name}`;
+      // resources list: { resources: [...] }
+      if (Array.isArray(parsed.resources)) return `${parsed.resources.length} resources`;
+      // resource read: { uri, content }
+      if (parsed.uri && parsed.content != null) {
+        const content = String(parsed.content);
+        const lines = content.split("\n").length;
+        return `${lines} lines`;
+      }
+      // call results — try to summarize
+      if (parsed.instruments) return `${(parsed.instruments as unknown[]).length} instruments`;
+      if (parsed.parameters) return `${(parsed.parameters as unknown[]).length} parameters`;
+      if (parsed.variables) return `${(parsed.variables as unknown[]).length} variables`;
+      // param_config/param_hide/param_show
+      if (parsed.hidden != null && parsed.filter) return `Hidden: ${parsed.hidden}`;
+      if (parsed.shown != null && parsed.filter) return `Shown: ${parsed.shown}`;
+      if (parsed.drivers) return "Parameter config";
+      // Generic: show number of top-level keys
+      const keys = Object.keys(parsed);
+      if (keys.length <= 3) return keys.join(", ");
+      return `${keys.length} fields`;
+    }
+    case "memory_search": {
+      const parsed = resultAsObject(tool.result);
+      if (parsed?.count != null) {
+        return parsed.count === 0 ? "No results" : `Found ${parsed.count} results`;
+      }
+      return null;
+    }
+    case "memory_save": {
+      const parsed = resultAsObject(tool.result);
+      if (parsed?.category) return `Saved to ${parsed.category}`;
+      return null;
+    }
+    case "safety_check": {
+      if (!result) return null;
+      const lower = result.toLowerCase();
+      if (lower.includes("safe") && !lower.includes("warning") && !lower.includes("unsafe")) return "Safe";
+      const warnMatch = result.match(/(\d+)\s*warning/i);
+      if (warnMatch) return `${warnMatch[1]} warnings`;
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+// ── Edit diff preview ──
+
+function editDiffPreview(tool: ToolExecution): string[] | null {
+  if (tool.toolName !== "edit" || tool.status !== "completed") return null;
+
+  const args = tool.args as Record<string, unknown> | null;
+  if (!args) return null;
+
+  const oldText = ((args.oldText ?? args.old_text ?? "") as string).trimEnd();
+  const newText = ((args.newText ?? args.new_text ?? "") as string).trimEnd();
+  if (!oldText && !newText) return null;
+
+  const removedLines = oldText ? oldText.split("\n") : [];
+  const addedLines = newText ? newText.split("\n") : [];
+  const lines: string[] = [];
+
+  const showRemoved = removedLines.slice(0, MAX_DIFF_LINES);
+  for (const l of showRemoved) {
+    lines.push(`- ${l}`);
+  }
+  if (removedLines.length > MAX_DIFF_LINES) {
+    lines.push(`  ... ${removedLines.length - MAX_DIFF_LINES} more removed`);
+  }
+
+  const showAdded = addedLines.slice(0, MAX_DIFF_LINES);
+  for (const l of showAdded) {
+    lines.push(`+ ${l}`);
+  }
+  if (addedLines.length > MAX_DIFF_LINES) {
+    lines.push(`  ... ${addedLines.length - MAX_DIFF_LINES} more added`);
+  }
+
+  return lines.length > 0 ? lines : null;
+}
+
+// ── Formatting helpers (for expanded view) ──
 
 function formatArgs(args: unknown): string {
   if (args == null) return "";
@@ -87,6 +316,8 @@ function formatDuration(tool: ToolExecution): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+// ── Component ──
+
 export function ToolPanel({ tool, expanded }: ToolPanelProps) {
   const cols = process.stdout.columns || 80;
 
@@ -106,19 +337,41 @@ export function ToolPanel({ tool, expanded }: ToolPanelProps) {
 
   // ── Compact view (default) ──
   if (!expanded) {
-    const summary = compactSummary(tool, cols - 10);
-    const line = summary + durationSuffix;
+    const header = compactHeader(tool, cols - 10);
+    const headerLine = header + durationSuffix;
+    const summary = compactResultSummary(tool);
+    const diffLines = editDiffPreview(tool);
+
     return (
-      <Box>
-        {statusIcon}
-        <Text> </Text>
-        <Text>{tool.status === "error" ? theme.toolError(line) : theme.toolName(line)}</Text>
+      <Box flexDirection="column">
+        <Box>
+          {statusIcon}
+          <Text> </Text>
+          <Text>{tool.status === "error" ? theme.toolError(headerLine) : theme.toolName(headerLine)}</Text>
+        </Box>
+        {summary && (
+          <Box marginLeft={3}>
+            <Text>{theme.muted(`⎿  ${summary}`)}</Text>
+          </Box>
+        )}
+        {diffLines && diffLines.map((line, i) => (
+          <Box key={i} marginLeft={3}>
+            <Text>
+              {line.startsWith("+ ")
+                ? theme.toolSuccess(`   ${line}`)
+                : line.startsWith("- ")
+                  ? theme.toolError(`   ${line}`)
+                  : theme.muted(`   ${line}`)}
+            </Text>
+          </Box>
+        ))}
       </Box>
     );
   }
 
   // ── Expanded view ──
-  const headerText = `${tool.toolName}${durationSuffix}`;
+  const header = compactHeader(tool, cols - 10);
+  const headerText = `${header}${durationSuffix}`;
   const argsStr = formatArgs(tool.args);
 
   return (

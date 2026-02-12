@@ -1,0 +1,403 @@
+/**
+ * InstrMCPAdapter: Token-efficient proxy adapter for instrMCP.
+ * Inspired by pi-mcp-adapter — single proxy tool with on-demand discovery.
+ * Supports lazy connection, metadata caching, and search/describe/call operations.
+ */
+
+import { join } from "path";
+import { homedir } from "os";
+import { InstrMCPManager } from "./manager.js";
+import { ToolMetadataCache } from "./tool-cache.js";
+import {
+  loadParamFilter,
+  saveParamFilter,
+  filterInstrumentInfo,
+  filterInstrumentList,
+  isParameterHidden,
+  type ParamFilterConfig,
+} from "./param-filter.js";
+import type { MCPToolInfo, MCPResource, ToolAnnotations } from "./types.js";
+import { loadConfig, saveConfig, type MCPServerConfig } from "../config.js";
+
+export interface AdapterStatus {
+  connected: boolean;
+  serverUrl: string | null;
+  toolCount: number;
+  categories: Record<string, number>;
+  cacheAvailable: boolean;
+}
+
+export interface ToolSearchResult {
+  name: string;
+  description: string;
+}
+
+export interface ToolDescription {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+const CACHE_DIR = join(homedir(), ".qdevbot", "mcp-cache");
+
+/**
+ * Token-efficient adapter for instrMCP server.
+ * Provides proxy operations: status, search, describe, call.
+ */
+export class InstrMCPAdapter {
+  private manager: InstrMCPManager;
+  private cache: ToolMetadataCache;
+  private config: MCPServerConfig;
+  private paramFilter: ParamFilterConfig;
+  private disabledTools: Set<string>;
+  private instrumentDriverMap: Map<string, string> = new Map(); // "dac1" → "MockDAC"
+  private discoveryPromise: Promise<void> | null = null;
+
+  constructor(config: MCPServerConfig) {
+    this.config = config;
+    this.manager = new InstrMCPManager(config);
+    const cachePath = join(CACHE_DIR, "instrMCP.json");
+    this.cache = new ToolMetadataCache(cachePath, config.url || "stdio");
+    this.paramFilter = loadParamFilter();
+    this.disabledTools = new Set(loadConfig().disabledTools || []);
+  }
+
+  /**
+   * Explicitly connect to the instrMCP server.
+   */
+  async connect(): Promise<void> {
+    await this.manager.connect();
+    // Update cache with fresh tool metadata
+    const tools = this.manager.getTools();
+    this.cache.save([...tools]);
+    // Discover instruments in background — awaited by call() before filtering
+    this.discoveryPromise = this.discoverInstruments().catch(() => {});
+  }
+
+  /**
+   * Discover instruments and build instanceName → driverType map.
+   */
+  async discoverInstruments(): Promise<void> {
+    const result = await this.manager.callTool("qcodes_instrument_info", { name: "*" });
+    const data = unwrapMCPResult(result);
+    if (data && typeof data === "object" && Array.isArray((data as any).instruments)) {
+      for (const instr of (data as any).instruments) {
+        if (instr.name && instr.type) {
+          this.instrumentDriverMap.set(instr.name, instr.type);
+        }
+      }
+    }
+  }
+
+  /**
+   * Connect if not already connected (lazy connection).
+   */
+  async ensureConnected(): Promise<void> {
+    if (!this.manager.isConnected()) {
+      await this.connect();
+    }
+  }
+
+  /**
+   * Disconnect from the instrMCP server.
+   */
+  async disconnect(): Promise<void> {
+    await this.manager.disconnect();
+  }
+
+  /**
+   * Get adapter status. Works without connection (uses cache).
+   */
+  status(): AdapterStatus {
+    const tools = this.manager.isConnected()
+      ? [...this.manager.getTools()]
+      : this.cache.getTools();
+
+    const categories: Record<string, number> = {};
+    for (const tool of tools) {
+      const prefix = tool.name.split("_")[0];
+      categories[prefix] = (categories[prefix] || 0) + 1;
+    }
+
+    return {
+      connected: this.manager.isConnected(),
+      serverUrl: this.config.url || null,
+      toolCount: tools.length,
+      categories,
+      cacheAvailable: this.cache.hasCache(),
+    };
+  }
+
+  /**
+   * Search tools by keyword. Works from cache (no connection needed).
+   */
+  search(query: string): ToolSearchResult[] {
+    // Prefer live tools if connected, otherwise use cache
+    const tools = this.manager.isConnected()
+      ? [...this.manager.getTools()]
+      : this.cache.getTools();
+
+    if (tools.length === 0) {
+      return [];
+    }
+
+    // Search through available tools, excluding disabled ones
+    const terms = query.toLowerCase().split(/[\s_-]+/).filter(Boolean);
+    return tools
+      .filter((tool) => {
+        if (this.disabledTools.has(tool.name)) return false;
+        const text = `${tool.name} ${tool.description || ""}`.toLowerCase();
+        return terms.every((term) => text.includes(term));
+      })
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description || "",
+      }));
+  }
+
+  /**
+   * Get full description and schema for a tool.
+   * Works from cache if available, connects if not.
+   */
+  async describe(toolName: string): Promise<ToolDescription | null> {
+    // Try cache first
+    const cachedTools = this.cache.getTools();
+    let tool = cachedTools.find((t) => t.name === toolName);
+
+    // If not in cache, try connecting
+    if (!tool) {
+      await this.ensureConnected();
+      const liveTools = this.manager.getTools();
+      tool = liveTools.find((t) => t.name === toolName);
+    }
+
+    if (!tool) return null;
+
+    return {
+      name: tool.name,
+      description: tool.description || "",
+      inputSchema: tool.inputSchema || {},
+    };
+  }
+
+  /**
+   * Call an MCP tool. Connects lazily if needed.
+   * Applies parameter filter to qcodes_instrument_info results.
+   */
+  async call(toolName: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    if (this.disabledTools.has(toolName)) {
+      return { content: [{ type: "text", text: JSON.stringify({
+        error: `Tool "${toolName}" is disabled. Enable it via the TUI (Ctrl+I → Tools tab).`,
+      }) }] };
+    }
+    await this.ensureConnected();
+    const result = await this.manager.callTool(toolName, args);
+
+    if (this.paramFilter.enabled) {
+      // Ensure driver map is populated before filtering
+      if (this.discoveryPromise) {
+        await this.discoveryPromise;
+      }
+
+      if (toolName === "qcodes_instrument_info") {
+        if (args.name === "*") {
+          return filterInstrumentList(result, this.paramFilter);
+        } else {
+          const driverType = this.instrumentDriverMap.get(args.name as string);
+          if (driverType) {
+            return filterInstrumentInfo(result, this.paramFilter, driverType);
+          }
+        }
+      }
+
+      // Block qcodes_get_parameter_info for hidden parameters
+      if (toolName === "qcodes_get_parameter_info" || toolName === "qcodes_get_parameter_values") {
+        const instrName = args.instrument as string | undefined;
+        const paramName = args.parameter as string | undefined;
+        if (instrName && paramName) {
+          const driverType = this.instrumentDriverMap.get(instrName);
+          if (driverType && isParameterHidden(driverType, paramName, this.paramFilter)) {
+            return { content: [{ type: "text", text: JSON.stringify({
+              error: `Parameter "${paramName}" is hidden by parameter filter for ${driverType}`,
+            }) }] };
+          }
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Call an MCP tool without applying parameter filter.
+   * Used by TUI to show all parameters (including hidden ones) for configuration.
+   */
+  async callUnfiltered(toolName: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    await this.ensureConnected();
+    return this.manager.callTool(toolName, args);
+  }
+
+  /**
+   * Get tool names (from cache or live).
+   */
+  getToolNames(): string[] {
+    const names = this.manager.isConnected()
+      ? this.manager.getToolNames()
+      : this.cache.getTools().map((t) => t.name);
+    return names.filter((n) => !this.disabledTools.has(n));
+  }
+
+  /**
+   * Get tool count (from cache or live).
+   */
+  getToolCount(): number {
+    if (this.manager.isConnected()) {
+      return this.manager.getTools().length;
+    }
+    return this.cache.getTools().length;
+  }
+
+  /**
+   * Whether the adapter is connected.
+   */
+  isConnected(): boolean {
+    return this.manager.isConnected();
+  }
+
+  /**
+   * Get tool annotations map (tool name → annotations).
+   * Returns live annotations if connected, otherwise extracts from cache.
+   */
+  getAnnotations(): Map<string, ToolAnnotations> {
+    if (this.manager.isConnected()) {
+      return this.manager.getAnnotations();
+    }
+    // Build from cache
+    const map = new Map<string, ToolAnnotations>();
+    for (const tool of this.cache.getTools()) {
+      if (tool.annotations) {
+        map.set(tool.name, tool.annotations);
+      }
+    }
+    return map;
+  }
+
+  /**
+   * List available MCP resources. Requires connection.
+   */
+  async listResources(): Promise<MCPResource[]> {
+    await this.ensureConnected();
+    return this.manager.listResources();
+  }
+
+  /**
+   * Read a specific MCP resource by URI. Requires connection.
+   */
+  async readResource(uri: string): Promise<string> {
+    await this.ensureConnected();
+    return this.manager.readResource(uri);
+  }
+
+  /**
+   * Get the current parameter filter config.
+   */
+  getParamFilter(): ParamFilterConfig {
+    return this.paramFilter;
+  }
+
+  /**
+   * Set and persist the parameter filter config.
+   */
+  setParamFilter(config: ParamFilterConfig): void {
+    this.paramFilter = config;
+    saveParamFilter(config);
+  }
+
+  /**
+   * Reload parameter filter from disk.
+   */
+  reloadParamFilter(): void {
+    this.paramFilter = loadParamFilter();
+  }
+
+  /**
+   * Get the instrument → driver type map.
+   */
+  getInstrumentDriverMap(): Map<string, string> {
+    return this.instrumentDriverMap;
+  }
+
+  /**
+   * Lookup driver type for an instance name.
+   */
+  getDriverType(instanceName: string): string | undefined {
+    return this.instrumentDriverMap.get(instanceName);
+  }
+
+  /**
+   * Search tools including disabled ones (for TUI display).
+   */
+  searchAll(query: string): ToolSearchResult[] {
+    const tools = this.manager.isConnected()
+      ? [...this.manager.getTools()]
+      : this.cache.getTools();
+
+    if (tools.length === 0) return [];
+
+    const terms = query.toLowerCase().split(/[\s_-]+/).filter(Boolean);
+    return tools
+      .filter((tool) => {
+        const text = `${tool.name} ${tool.description || ""}`.toLowerCase();
+        return terms.every((term) => text.includes(term));
+      })
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description || "",
+      }));
+  }
+
+  /**
+   * Check if a tool is disabled.
+   */
+  isToolDisabled(toolName: string): boolean {
+    return this.disabledTools.has(toolName);
+  }
+
+  /**
+   * Toggle a tool's disabled state. Returns true if tool is now disabled.
+   * Persists to config immediately.
+   */
+  toggleTool(toolName: string): boolean {
+    if (this.disabledTools.has(toolName)) {
+      this.disabledTools.delete(toolName);
+    } else {
+      this.disabledTools.add(toolName);
+    }
+    const config = loadConfig();
+    config.disabledTools = [...this.disabledTools];
+    saveConfig(config);
+    return this.disabledTools.has(toolName);
+  }
+
+  /**
+   * Get list of disabled tool names.
+   */
+  getDisabledTools(): string[] {
+    return [...this.disabledTools];
+  }
+}
+
+/**
+ * Unwrap MCP text content wrapper to get the inner JSON object.
+ */
+function unwrapMCPResult(result: unknown): unknown {
+  if (!result || typeof result !== "object") return result;
+  const obj = result as Record<string, unknown>;
+  if (Array.isArray(obj.content)) {
+    for (const item of obj.content as Array<Record<string, unknown>>) {
+      if (item.type === "text" && typeof item.text === "string") {
+        try { return JSON.parse(item.text as string); } catch { return item.text; }
+      }
+    }
+  }
+  return result;
+}

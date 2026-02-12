@@ -9,6 +9,8 @@ import { Box, Text, useInput } from "ink";
 import chalk from "chalk";
 import { listWorkspaceFiles, openFile } from "../workspace.js";
 import type { WorkspaceFile } from "../workspace.js";
+import { checkWorkspaceIntegrity } from "../../context.js";
+import { getWorkspaceDir } from "../../config.js";
 
 interface WorkspaceBarProps {
   active: boolean;
@@ -51,14 +53,18 @@ export function WorkspaceBar({ active, onExit }: WorkspaceBarProps) {
     { isActive: active }
   );
 
-  // Collapsed state — compact hint line
+  // Collapsed state — gutter dot with integrity indicator
   if (!active) {
+    const integrity = checkWorkspaceIntegrity(getWorkspaceDir());
+    const dot = integrity.healthy ? chalk.green("\u25CF") : chalk.yellow("\u25CF");
     return (
       <Box>
-        <Text dimColor>
-          {"  Workspace  "}
-          {chalk.dim("ctrl+w to explore")}
-        </Text>
+        <Box width={2} flexShrink={0}>
+          <Text>{dot}</Text>
+        </Box>
+        <Box flexGrow={1}>
+          <Text dimColor>Workspace  {chalk.dim("ctrl+w")}</Text>
+        </Box>
       </Box>
     );
   }

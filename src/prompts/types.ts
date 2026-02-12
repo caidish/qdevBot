@@ -2,6 +2,8 @@
  * Prompt types for qdevBot system prompt building.
  */
 
+import type { ToolAnnotations } from "../mcp/types.js";
+
 /** Prompt mode controls which sections are included in the system prompt. */
 export enum PromptMode {
   /** Full mode: all sections including skills, memory, heartbeats. */
@@ -20,4 +22,8 @@ export interface PromptBuildContext {
   activeTools: string[];
   /** Names of MCP tools discovered from instrMCP server. */
   mcpToolNames: string[];
+  /** Tool annotations from instrMCP (tool name → annotations). */
+  mcpAnnotations?: Map<string, ToolAnnotations>;
+  /** Set of disabled tool names to exclude from prompt. */
+  disabledTools?: Set<string>;
 }

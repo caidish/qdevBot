@@ -1,10 +1,11 @@
 /**
- * STDIO JSON-RPC transport for instrMCP.
- * Spawns an instrMCP subprocess and communicates via MCP protocol.
+ * STDIO JSON-RPC transport for MCP servers.
+ * Spawns a subprocess and communicates via MCP protocol over stdin/stdout.
  */
 
 import { spawn, type ChildProcess } from "child_process";
 import { createInterface, type Interface } from "readline";
+import type { IMCPTransport, JSONRPCRequest, JSONRPCResponse } from "./types.js";
 
 export interface MCPTransportOptions {
   command: string;
@@ -12,25 +13,11 @@ export interface MCPTransportOptions {
   env?: Record<string, string>;
 }
 
-interface JSONRPCRequest {
-  jsonrpc: "2.0";
-  id: number;
-  method: string;
-  params?: Record<string, unknown>;
-}
-
-interface JSONRPCResponse {
-  jsonrpc: "2.0";
-  id: number;
-  result?: unknown;
-  error?: { code: number; message: string; data?: unknown };
-}
-
 /**
  * STDIO-based MCP transport.
  * Manages a child process and provides request/response JSON-RPC communication.
  */
-export class MCPTransport {
+export class MCPTransport implements IMCPTransport {
   private process: ChildProcess | null = null;
   private readline: Interface | null = null;
   private nextId = 1;

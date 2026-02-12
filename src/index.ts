@@ -9,6 +9,7 @@ export { loadConfig, saveConfig, initializeUserDir, removeUserDir, isInitialized
 export { loadWorkspaceContext, loadSkills, loadMemory, type ContextFile } from "./context.js";
 export { buildQdevBotSystemPrompt, PromptMode, type PromptBuildContext } from "./prompts/index.js";
 export { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
+export { InstrMCPAdapter } from "./mcp/instrmcp-adapter.js";
 export { InstrMCPManager } from "./mcp/manager.js";
 export { subscribeToSession, type QdevBotEventCallbacks, type SubscribeOptions } from "./events.js";
 export { startRPCServer } from "./rpc.js";

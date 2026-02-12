@@ -174,8 +174,6 @@ export function InputBox({ onSubmit, disabled, workspaceMode, exitHint }: InputB
     { isActive: !disabled && !workspaceMode }
   );
 
-  if (disabled) return null;
-
   // Compute completion hint for single-match prefix
   const getCompletionHint = (): string => {
     const { value } = buffer;
@@ -192,7 +190,6 @@ export function InputBox({ onSubmit, disabled, workspaceMode, exitHint }: InputB
     const { value, cursorOffset } = buffer;
 
     if (value.length === 0) {
-      // Show cursor on placeholder
       const placeholder = exitHint
         ? "Type /exit to force quit, or wait for agent..."
         : "Type your message...";
@@ -220,17 +217,17 @@ export function InputBox({ onSubmit, disabled, workspaceMode, exitHint }: InputB
     );
   };
 
+  const prefix = disabled
+    ? chalk.gray("> ")
+    : chalk.cyan.bold("> ");
+
   return (
     <>
-      <Box
-        marginTop={1}
-        borderStyle="round"
-        borderColor="green"
-        paddingLeft={1}
-        paddingRight={1}
-      >
-        <Text>{chalk.green.bold("qdevbot> ")}</Text>
-        {renderWithCursor()}
+      <Box marginTop={0}>
+        <Text>{prefix}</Text>
+        {disabled
+          ? <Text dimColor>...</Text>
+          : renderWithCursor()}
       </Box>
       {completionMatches.length > 1 && (
         <CompletionList matches={completionMatches} selectedIndex={completionIndex} />

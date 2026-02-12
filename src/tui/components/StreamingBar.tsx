@@ -1,0 +1,58 @@
+/**
+ * Yellow info bar showing live streaming metrics.
+ * Visible only during streaming/tool_executing phases; hidden when idle.
+ */
+
+import React, { useState, useEffect } from "react";
+import { Box, Text } from "ink";
+import { Spinner } from "@inkjs/ui";
+import type { SessionPhase } from "../types.js";
+
+export interface StreamingBarProps {
+  phase: SessionPhase;
+  tokenUsage: { input: number; output: number } | null;
+  startedAt?: number;
+  isThinking: boolean;
+}
+
+export function formatTokens(n: number): string {
+  if (n < 1000) return `${n}`;
+  if (n < 10000) return `${(n / 1000).toFixed(1)}k`;
+  return `${Math.round(n / 1000)}k`;
+}
+
+export function StreamingBar({ phase, tokenUsage, startedAt, isThinking }: StreamingBarProps) {
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    if (phase !== "streaming" && phase !== "tool_executing") return;
+    const timer = setInterval(() => setNow(Date.now()), 100);
+    return () => clearInterval(timer);
+  }, [phase]);
+
+  if (phase !== "streaming" && phase !== "tool_executing") return null;
+
+  const parts: string[] = [];
+
+  if (tokenUsage) {
+    parts.push(`in: ${formatTokens(tokenUsage.input)} / out: ${formatTokens(tokenUsage.output)}`);
+  }
+
+  if (startedAt) {
+    const elapsed = (now - startedAt) / 1000;
+    parts.push(`${elapsed.toFixed(1)}s`);
+  }
+
+  if (isThinking) {
+    parts.push("thinking...");
+  }
+
+  if (parts.length === 0) return null;
+
+  return (
+    <Box paddingLeft={2}>
+      <Spinner label="" />
+      <Text color="yellow">{" " + parts.join(" | ")}</Text>
+    </Box>
+  );
+}

@@ -125,20 +125,184 @@
 - [x] `tests/test-memory.ts` - 2 new tests (reindex throttle, throttled search)
 - [x] Build verification (0 errors, 149 tests pass)
 
-## Phase 12: instrMCP HTTP Connection (TDD)
-- [ ] `src/mcp/http-transport.ts` - HttpMCPTransport class (Streamable HTTP + SSE)
-- [ ] `src/mcp/http-transport.ts` - SSE response parsing (`event: message\ndata: {json}\n\n`)
-- [ ] `src/mcp/http-transport.ts` - Session management (`Mcp-Session-Id` header)
-- [ ] `src/config.ts` - `MCPServerConfig.url` field for HTTP mode
-- [ ] `src/mcp/manager.ts` - Detect HTTP vs STDIO from config, use appropriate transport
-- [ ] `src/agent.ts` - Wire HTTP transport when `url` field present in MCP config
-- [ ] `~/.qdevbot/config.json` - Add `instrMCP` entry with URL
-- [ ] End-to-end: `npx qdevbot -m "what instrmcp tool you can see?"` lists tools
-- [ ] End-to-end: `npx qdevbot -m "what device is on my setup"` calls `qcodes_instrument_info`
-- [ ] TypeScript compilation clean (`npx tsc` — 0 errors)
-- [ ] All vitest tests pass (149+ existing + new)
-- [ ] TDD test plan: `manual_test.md` (13 tests written, ready for implementation)
+## Phase 12: instrMCP HTTP Connection + Proxy Adapter
+- [x] `src/mcp/types.ts` - IMCPTransport interface, MCPToolInfo, JSON-RPC types
+- [x] `src/mcp/http-transport.ts` - HttpMCPTransport class (Streamable HTTP + SSE)
+- [x] `src/mcp/http-transport.ts` - SSE response parsing (`event: message\ndata: {json}\n\n`)
+- [x] `src/mcp/http-transport.ts` - Session management (`Mcp-Session-Id` header)
+- [x] `src/config.ts` - `MCPServerConfig.url` + `headers` fields for HTTP mode
+- [x] `src/mcp/manager.ts` - `createTransportFromConfig()` auto-detects HTTP vs STDIO
+- [x] `src/mcp/tool-cache.ts` - ToolMetadataCache (save/load/search, disk persistence)
+- [x] `src/mcp/instrmcp-adapter.ts` - InstrMCPAdapter (lazy connect, proxy operations)
+- [x] `src/tools/instrmcp.ts` - Proxy tool `instrmcp` (status/search/describe/call)
+- [x] `src/prompts/sections/mcp.ts` - Compact proxy instructions (~200 tokens)
+- [x] `src/agent.ts` - Wire InstrMCPAdapter with lazy connection
+- [x] `~/.qdevbot/config.json` - Added `instrMCP` entry with URL
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (176 = 149 existing + 27 new)
+- [x] Manual tests: 10/10 pass (HTTP transport, adapter, cache, graceful degradation)
+- [ ] pi-mcp-adapter integration for generic MCP servers (Phase 12D)
+- [x] instrMCP parameter screening (Phase 15)
+- [ ] instrMCP database discovery (Phase 12E)
+
+## Phase 13: Deep instrMCP Integration
+- [x] `src/mcp/types.ts` — `ToolAnnotations`, `MCPResource` interfaces, annotations field on `MCPToolInfo`
+- [x] `src/mcp/manager.ts` — Store annotations from `tools/list`; add `getAnnotations()`, `listResources()`, `readResource()`
+- [x] `src/mcp/instrmcp-adapter.ts` — Add `getAnnotations()`, `listResources()`, `readResource()`
+- [x] `src/agent.ts` — Eager connect with try/catch; pass `mcpAnnotations` to system prompt
+- [x] `src/tui/commands.ts` — `/mcp` command with subcommands: status, tools, search, describe, resources, reconnect
+- [x] `src/tui/App.tsx` — Handle `/mcp` command; add `Ctrl+I` toggle; render `InstrMCPBar`; pass `mcpStatus` to StatusBar
+- [x] `src/tui/components/InstrMCPBar.tsx` — Toggleable instrMCP panel with tool browser and detail view
+- [x] `src/tui/components/StatusBar.tsx` — MCP connection indicator (green/dim)
+- [x] `src/prompts/types.ts` — Add `mcpAnnotations` to `PromptBuildContext`
+- [x] `src/prompts/sections/mcp.ts` — Concise mode, resource operations, annotation-based tool safety
+- [x] `src/tools/instrmcp.ts` — Add `resources` and `resource_uri` operations to proxy tool
+- [x] `src/tui/reducer.ts` — Fix `segments` field in `newAssistantMessage()`
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (191 = 176 existing + 15 new)
+- [ ] Manual tests (see manual_test.md)
+
+## Phase 14: TUI Turn-Based Rendering
+- [x] `src/tui/types.ts` — `AssistantSegment` union type, `segments` field on `AssistantMessageData`
+- [x] `src/tui/reducer.ts` — Segment-aware state transitions, dual-write segments + legacy arrays
+- [x] `src/tui/components/AssistantMessage.tsx` — Non-streaming segment-based rendering (segments appear complete, not streamed)
+- [x] `src/tui/markdown.ts` — Post-process: strip `###` from h3+ headings, replace `-` bullets with `•`
+- [x] `tests/test-tui.tsx` — 234 tests total (segment ordering, rendering, markdown, interactive keybinding)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (234)
+- [x] Manual tests pass (7/7, see manual_test.md TUI-Test 1–7)
+- [ ] Remove legacy `textChunks`/`thinkingChunks`/`tools` fields (follow-up)
+
+## Phase 15: instrMCP Parameter Screening
+- [x] Fix Ctrl+I InstrMCPBar toggle — detect `key.tab` alongside `key.ctrl && input === "i"`
+- [x] `src/mcp/param-filter.ts` — ParamFilterConfig types, load/save (via config.json), matchPattern, isParameterHidden, filterInstrumentInfo
+- [x] `src/config.ts` — Add `paramFilter` field to QdevBotConfig (no separate file)
+- [x] `src/mcp/instrmcp-adapter.ts` — Load param filter on init, intercept `qcodes_instrument_info` in `call()`, add getParamFilter/setParamFilter/reloadParamFilter
+- [x] `src/tui/components/InstrMCPBar.tsx` — Tabbed UI: Tools (list + detail) + Params (instrument list + parameter toggles + pattern input), left/right arrows switch tabs
+- [x] `src/tui/commands.ts` — Register `/instrmcp-config` command with `/params` alias
+- [x] `src/tui/App.tsx` — `/params` opens InstrMCPBar in Params tab; removed separate ParamConfigPanel
+- [x] `src/tools/instrmcp.ts` — Add param_config, param_hide, param_show proxy operations
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (227 total)
+- [ ] Manual tests (see manual_test.md)
+
+### Phase 15 Redesign: Driver-Type Based Config
+- [x] `src/mcp/param-filter.ts` — Rewrite: `drivers` key replaces `instruments`, add `filterInstrumentList()` for list responses, `filterInstrumentInfo()` takes `driverType` param
+- [x] `src/config.ts` — Change `paramFilter.instruments` → `paramFilter.drivers` in QdevBotConfig
+- [x] `src/mcp/instrmcp-adapter.ts` — Add `instrumentDriverMap`, `discoverInstruments()`, `getDriverType()`, `getInstrumentDriverMap()`; update `call()` for list vs detail filtering
+- [x] `src/tools/instrmcp.ts` — `param_hide`/`param_show` use `DriverType.pattern` format (e.g., `MockDAC.*.smc`)
+- [x] `src/tui/components/InstrMCPBar.tsx` — `parseInstrumentList()` handles `{instruments: [{name, type, all_parameters}]}` format; shows driver type in list
+- [x] `tests/test-mcp.ts` — All param screening tests rewritten with real MCP response fixtures and driver-type config
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (259 total — 17 new InstrMCPBar ink-testing-library tests, 2 flat array filter tests)
+- [x] Manual tests pass (10/10, archived to .arxiv/manual_test_2026-02-12.md)
+
+## Phase 16: Code Block Syntax Highlighting
+- [x] `src/tui/markdown.ts` — Add `highlightCode` callback using cli-highlight with forced-color Chalk theme
+- [x] `package.json` — Add `cli-highlight` dependency, remove unused `marked-terminal`
+- [x] Delete `src/tui/declarations.d.ts` (only had `marked-terminal` declaration)
+- [x] `tests/test-tui.tsx` — 12 syntax highlighting tests (Python, JSON, YAML, Bash, TS, aliases, fallbacks, mixed markdown)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (271 total — 259 existing + 12 new)
+
+## Phase 17: Tool Disable Feature
+- [x] `src/config.ts` — Add `disabledTools?: string[]` to QdevBotConfig
+- [x] `src/mcp/instrmcp-adapter.ts` — Add `disabledTools` Set, `isToolDisabled()`, `toggleTool()`, `getDisabledTools()`, `searchAll()`; filter in `search()`, `call()`, `getToolNames()`
+- [x] `src/tui/components/InstrMCPBar.tsx` — Detail view shows `[ENABLED]`/`[DISABLED]` badge with space toggle; list view shows `[disabled]` badge with dimmed name
+- [x] `src/prompts/types.ts` — Add `disabledTools?: Set<string>` to PromptBuildContext
+- [x] `src/prompts/sections/mcp.ts` — Filter disabled tools from safety classification
+- [x] `src/prompts/index.ts` — Pass `disabledTools` to `buildMCPSection()`
+- [x] `src/agent.ts` — Pass `disabledTools` from adapter to prompt context
+- [x] `tests/test-mcp.ts` — 3 new tests (search excludes, call rejects, getToolNames excludes)
+- [x] `tests/test-tui.tsx` — 4 new tests (ENABLED badge, DISABLED badge, space toggle, list badge)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (282 total — 271 existing + 11 new)
+
+## Phase 18: Informative ToolPanel — Claude Code-Style Tool Summaries
+- [x] `src/tui/components/ToolPanel.tsx` — Utility helpers (`basename`, `getPath`, `resultAsString`, `resultAsObject`, `truncate`)
+- [x] `src/tui/components/ToolPanel.tsx` — `compactHeader()` with tool-type-specific formatting (Bash, Read, Edit, Write, instrMCP, MemorySave, MemorySearch, SafetyCheck, fallback)
+- [x] `src/tui/components/ToolPanel.tsx` — `compactResultSummary()` with `⎿` prefix (line counts, output previews, diff stats, MCP results)
+- [x] `src/tui/components/ToolPanel.tsx` — `resultAsString()` extracts text from AgentToolResult `content` array; `resultAsObject()` parses inner JSON
+- [x] `src/tui/components/ToolPanel.tsx` — instrMCP summaries: status (connected/toolCount), search (result count), describe (schema), resources (count), resource_uri (lines), call (instruments/parameters/variables), param_config/hide/show
+- [x] `src/tui/components/ToolPanel.tsx` — `editDiffPreview()` with colored +/- lines (max 3 per side)
+- [x] `src/tui/components/ToolPanel.tsx` — Updated compact JSX (header + summary + diff) and expanded view using formatted header
+- [x] `src/tui/types.ts` — Added `SystemMessageData` (role: "system") for slash command output
+- [x] `src/tui/reducer.ts` — `SYSTEM_MESSAGE` creates system-role message (was user-role)
+- [x] `src/tui/components/SystemMessage.tsx` — Renders slash command output with `MarkdownText`
+- [x] `src/tui/components/MessageList.tsx` — Routes system messages to `SystemMessage` component
+- [x] `tests/test-tui.tsx` — Updated existing tests + 16 new tests (instrMCP status/search/call/resources/describe/resource, AgentToolResult wrapper format)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (298 total — 282 existing + 16 new)
+
+## Phase 19: Escape-to-Abort + Always-Visible InputBox + Message Queuing
+- [x] `src/tui/App.tsx` — Add `phaseRef` for stale closure safety in `useInput`/`handleSubmit`
+- [x] `src/tui/App.tsx` — Escape key aborts running agent (`session.abort()` + `AGENT_END` dispatch)
+- [x] `src/tui/App.tsx` — Update `isInputDisabled` — allow input during streaming/tool_executing
+- [x] `src/tui/App.tsx` — Message queuing via `session.steer()` when agent is running
+- [x] `src/tui/components/InputBox.tsx` — Remove `if (disabled) return null` — InputBox always visible
+- [x] `src/tui/components/InputBox.tsx` — Dim gray border + "Input paused" text when disabled
+- [x] `tests/test-tui.tsx` — 3 reducer tests (abort partial stream, abort running tools, queue during streaming)
+- [x] `tests/test-tui.tsx` — 7 interactive tests (stdin.write): Escape-to-abort during streaming, Escape no-op when ready, InputBox visible+active during streaming, InputBox dimmed when disabled, steer on submit during streaming, multiple queued steer messages
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (304 total — 294 existing + 10 new)
+
+## Phase 20: Interactive /context + Markdown Spacing Fix
+- [x] `src/tui/markdown.ts` — Collapse 3+ consecutive newlines to 2 in `postProcess()` (fixes double blank lines)
+- [x] `src/tui/types.ts` — Add `ContextSection` interface, `sections?` field on `SystemMessageData` and `SYSTEM_MESSAGE` action
+- [x] `src/tui/reducer.ts` — Pass `sections` through `SYSTEM_MESSAGE` to state
+- [x] `src/tui/commands.ts` — `buildContextSections()` with categorized memory (replaces legacy `loadMemory()`)
+- [x] `src/tui/components/SystemMessage.tsx` — Structured compact/expanded section rendering (Ctrl+T toggle)
+- [x] `src/tui/components/MessageList.tsx` — Forward `toolDetailExpanded` to `SystemMessage`
+- [x] `src/tui/App.tsx` — `/context` dispatches `sections` alongside `text`
+- [x] `tests/test-tui.tsx` — 21 new tests (reducer sections passthrough, buildContextSections, compact/expanded rendering, MessageList forwarding)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (325 total — 304 existing + 21 new)
+
+## TUI Gutter Redesign — Consistent 2-char Left Indicator Column
+- [x] `src/tui/components/AssistantMessage.tsx` — 2-column gutter layout (❯ in gutter, text on same line)
+- [x] `src/tui/components/UserMessage.tsx` — 2-column gutter layout (> in gutter)
+- [x] `src/tui/components/InputBox.tsx` — Remove paddingLeft, align with gutter
+- [x] `src/tui/components/SystemMessage.tsx` — paddingLeft={2} for consistent alignment
+- [x] `src/tui/components/ErrorBanner.tsx` — paddingLeft={2} for consistent alignment
+- [x] `src/tui/components/StatusBar.tsx` — MCP dot (●) in gutter, removed trailing MCP text
+- [x] `src/tui/components/InstrMCPBar.tsx` — Collapsed state uses 2-char gutter for dot
+- [x] `UIdesign.md` — Updated layout overview with gutter design
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (325 total)
+
+## Workspace Indicator + Indicator Subarea Redesign
+- [x] `src/context.ts` — `EXPECTED_WORKSPACE_FILES` constant + `checkWorkspaceIntegrity()` function
+- [x] `src/tui/components/WorkspaceBar.tsx` — Collapsed state uses gutter dot with green/yellow integrity indicator
+- [x] `UIdesign.md` — Restructured InputBox Area into User Input + Indicator subareas with design standard
+- [x] `tests/test-agent.ts` — 3 new tests (healthy, missing file, empty file)
+- [x] `tests/test-tui.tsx` — 1 new test (dot indicator in collapsed state)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (329 total — 325 existing + 4 new)
+
+## StatusBar Animation + Response Completion Annotation
+- [x] `src/tui/types.ts` — Add `startedAt?`, `completedAt?` fields to `AssistantMessageData`
+- [x] `src/tui/reducer.ts` — Set `startedAt` in `newAssistantMessage()`, `completedAt` in `AGENT_END`
+- [x] `src/tui/theme.ts` — Add `statusReady` (green), `statusActive` (yellow) color helpers
+- [x] `src/tui/components/StatusBar.tsx` — Spinner, animated dots, phase-colored text (green ready, yellow active)
+- [x] `src/tui/components/AssistantMessage.tsx` — Physics formula + duration footer on completed messages
+- [x] `tests/test-tui.tsx` — 12 new tests (reducer timing, StatusBar phases, footer rendering, formatDuration)
+- [x] `UIdesign.md` — Updated StatusBar section with phase colors and completion annotation
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (343 total)
+
+## Streaming Info Bar
+- [x] `src/events.ts` — `onUsageUpdate` callback + extraction from `message_update` partial
+- [x] `src/tui/types.ts` — `tokenUsage` state field, `USAGE_UPDATE` action
+- [x] `src/tui/reducer.ts` — Handle `USAGE_UPDATE`, reset in `STREAM_START`/`AGENT_END`
+- [x] `src/tui/components/StreamingBar.tsx` — Yellow streaming info bar (spinner + tokens + elapsed + thinking)
+- [x] `src/tui/App.tsx` — Wire `StreamingBar`, dispatch `USAGE_UPDATE`, `isCurrentlyThinking` helper
+- [x] `tests/test-tui.tsx` — 10 new tests (reducer: 3, component: 4, formatTokens: 3)
+- [x] `UIdesign.md` — StreamingBar documentation
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (353 total — 343 existing + 10 new)
 
 ## Documentation
 - [x] `ARCHITECTURE.md` - Full agent loop documentation (updated for direct construction, memory system, auto-recall)
 - [x] `README.md` - Memory system section with auto-recall, updated project structure and test counts
+- [x] `UIdesign.md` - TUI layout, components, color theme, keyboard shortcuts, state machine reference
+- [x] `src/tui/App.tsx` - Dim gray separator lines between MessageList/InputBox and InputBox/StatusBar

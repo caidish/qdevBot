@@ -30,7 +30,7 @@ export function buildQdevBotSystemPrompt(ctx: PromptBuildContext): string {
   sections.push(buildToolCallSection());
 
   // 3. MCP instructions
-  sections.push(buildMCPSection(ctx.mcpToolNames));
+  sections.push(buildMCPSection(ctx.mcpToolNames, ctx.mcpAnnotations, ctx.disabledTools));
 
   // 4. Skills (Full mode only)
   if (ctx.mode === PromptMode.Full) {

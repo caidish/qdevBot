@@ -12,7 +12,7 @@ interface ErrorBannerProps {
 
 export function ErrorBanner({ error }: ErrorBannerProps) {
   return (
-    <Box marginY={1}>
+    <Box marginY={1} paddingLeft={2}>
       <Text>{theme.error("Error: ")}{theme.errorText(error)}</Text>
     </Box>
   );

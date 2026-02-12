@@ -38,19 +38,10 @@ export function buildToolingSection(ctx: PromptBuildContext): string {
     }
   }
 
-  // MCP tools
-  if (ctx.mcpToolNames.length > 0) {
-    lines.push("");
-    lines.push("### instrMCP Tools (via instrmcp_call)");
-    for (const name of ctx.mcpToolNames) {
-      lines.push(`- ${name}`);
-    }
-  }
-
-  // Custom tools (always present when instrMCP is configured)
+  // Custom tools (always present)
   lines.push("");
   lines.push("### Domain Tools");
-  lines.push("- **instrmcp_call** — Proxy MCP tool calls to instrMCP server");
+  lines.push("- **instrmcp** — Proxy to instrMCP server (status/search/describe/call operations)");
   lines.push("- **safety_check** — Validate measurement parameters before execution");
   lines.push("- **measurement_plan** — Structure a measurement workflow");
   lines.push("- **memory_save** — Save information to persistent categorized memory");

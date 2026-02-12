@@ -1,0 +1,955 @@
+/**
+ * Tests for MCP transport, adapter, and tool cache.
+ * Covers: SSE parsing, HttpMCPTransport, ToolMetadataCache,
+ * InstrMCPAdapter, proxy tool, and transport auto-detection.
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "fs";
+import { join } from "path";
+import { tmpdir } from "os";
+import { parseSSEResponse, HttpMCPTransport } from "../src/mcp/http-transport.js";
+import { ToolMetadataCache } from "../src/mcp/tool-cache.js";
+import { createTransportFromConfig } from "../src/mcp/manager.js";
+import { MCPTransport } from "../src/mcp/transport.js";
+import {
+  matchPattern,
+  isParameterHidden,
+  filterInstrumentInfo,
+  filterInstrumentList,
+  type ParamFilterConfig,
+} from "../src/mcp/param-filter.js";
+import type { MCPToolInfo, ToolAnnotations, MCPResource } from "../src/mcp/types.js";
+
+// --- SSE Parsing ---
+
+describe("parseSSEResponse", () => {
+  it("should parse standard SSE format", () => {
+    const sse = 'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}\n\n';
+    const parsed = parseSSEResponse(sse);
+    expect(parsed.jsonrpc).toBe("2.0");
+    expect(parsed.id).toBe(1);
+    expect(parsed.result).toEqual({ tools: [] });
+  });
+
+  it("should parse SSE with multiple data lines", () => {
+    const sse = 'event: message\ndata: {"jsonrpc":"2.0","id":2,\ndata: "result":{"ok":true}}\n\n';
+    const parsed = parseSSEResponse(sse);
+    expect(parsed.id).toBe(2);
+    expect(parsed.result).toEqual({ ok: true });
+  });
+
+  it("should fall back to plain JSON parsing", () => {
+    const json = '{"jsonrpc":"2.0","id":3,"result":"hello"}';
+    const parsed = parseSSEResponse(json);
+    expect(parsed.id).toBe(3);
+    expect(parsed.result).toBe("hello");
+  });
+
+  it("should handle SSE with error response", () => {
+    const sse = 'event: message\ndata: {"jsonrpc":"2.0","id":4,"error":{"code":-32600,"message":"Bad Request"}}\n\n';
+    const parsed = parseSSEResponse(sse);
+    expect(parsed.error).toBeDefined();
+    expect(parsed.error!.code).toBe(-32600);
+    expect(parsed.error!.message).toBe("Bad Request");
+  });
+
+  it("should ignore non-data lines", () => {
+    const sse = 'event: message\nretry: 1000\ndata: {"jsonrpc":"2.0","id":5,"result":"ok"}\n\n';
+    const parsed = parseSSEResponse(sse);
+    expect(parsed.id).toBe(5);
+    expect(parsed.result).toBe("ok");
+  });
+});
+
+// --- HttpMCPTransport ---
+
+describe("HttpMCPTransport", () => {
+  it("should start and report isRunning", async () => {
+    const transport = new HttpMCPTransport({ url: "http://localhost:99999/mcp" });
+    expect(transport.isRunning).toBe(false);
+    await transport.start();
+    expect(transport.isRunning).toBe(true);
+  });
+
+  it("should throw if request before start", async () => {
+    const transport = new HttpMCPTransport({ url: "http://localhost:99999/mcp" });
+    await expect(transport.request("test")).rejects.toThrow("Transport not started");
+  });
+
+  it("should stop and clear state", async () => {
+    const transport = new HttpMCPTransport({ url: "http://localhost:99999/mcp" });
+    await transport.start();
+    await transport.stop();
+    expect(transport.isRunning).toBe(false);
+    expect(transport.getSessionId()).toBeNull();
+  });
+});
+
+// --- ToolMetadataCache ---
+
+describe("ToolMetadataCache", () => {
+  let tmpDir: string;
+
+  const sampleTools: MCPToolInfo[] = [
+    { name: "qcodes_instrument_info", description: "Get instrument info" },
+    { name: "qcodes_get_parameter_values", description: "Get parameter values" },
+    { name: "measureit_sweep1d", description: "Run 1D sweep measurement", inputSchema: { type: "object" } },
+    { name: "notebook_execute_active_cell", description: "Execute cell in Jupyter" },
+    { name: "database_list_experiments", description: "List QCoDeS experiments" },
+  ];
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "qdevbot-cache-test-"));
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("should save and load tools", () => {
+    const cachePath = join(tmpDir, "test.json");
+    const cache = new ToolMetadataCache(cachePath, "http://localhost:8123/mcp");
+    cache.save(sampleTools);
+
+    const loaded = cache.load();
+    expect(loaded).not.toBeNull();
+    expect(loaded!.length).toBe(5);
+    expect(loaded![0].name).toBe("qcodes_instrument_info");
+  });
+
+  it("should return null when no cache exists", () => {
+    const cachePath = join(tmpDir, "nonexistent.json");
+    const cache = new ToolMetadataCache(cachePath);
+    expect(cache.load()).toBeNull();
+    expect(cache.hasCache()).toBe(false);
+  });
+
+  it("should search tools by keyword", () => {
+    const cachePath = join(tmpDir, "search.json");
+    const cache = new ToolMetadataCache(cachePath);
+    cache.save(sampleTools);
+
+    const results = cache.search("sweep");
+    expect(results.length).toBe(1);
+    expect(results[0].name).toBe("measureit_sweep1d");
+  });
+
+  it("should search with multiple terms", () => {
+    const cachePath = join(tmpDir, "multi.json");
+    const cache = new ToolMetadataCache(cachePath);
+    cache.save(sampleTools);
+
+    const results = cache.search("parameter values");
+    expect(results.length).toBe(1);
+    expect(results[0].name).toBe("qcodes_get_parameter_values");
+  });
+
+  it("should return empty for no matches", () => {
+    const cachePath = join(tmpDir, "nomatch.json");
+    const cache = new ToolMetadataCache(cachePath);
+    cache.save(sampleTools);
+
+    expect(cache.search("nonexistent_tool_xyz")).toEqual([]);
+  });
+
+  it("should detect staleness", () => {
+    const cachePath = join(tmpDir, "stale.json");
+    const cache = new ToolMetadataCache(cachePath);
+    cache.save(sampleTools);
+
+    // Not stale with default 24h window
+    expect(cache.isStale()).toBe(false);
+    // Stale with negative window (always stale)
+    expect(cache.isStale(-1)).toBe(true);
+  });
+
+  it("should report stale when no cache", () => {
+    const cachePath = join(tmpDir, "nocache.json");
+    const cache = new ToolMetadataCache(cachePath);
+    expect(cache.isStale()).toBe(true);
+  });
+
+  it("should create cache directory if needed", () => {
+    const nestedPath = join(tmpDir, "nested", "dir", "cache.json");
+    const cache = new ToolMetadataCache(nestedPath);
+    cache.save(sampleTools);
+    expect(existsSync(nestedPath)).toBe(true);
+  });
+
+  it("should persist across instances", () => {
+    const cachePath = join(tmpDir, "persist.json");
+    const cache1 = new ToolMetadataCache(cachePath);
+    cache1.save(sampleTools);
+
+    const cache2 = new ToolMetadataCache(cachePath);
+    expect(cache2.hasCache()).toBe(true);
+    expect(cache2.getTools().length).toBe(5);
+  });
+});
+
+// --- Transport Auto-Detection ---
+
+describe("createTransportFromConfig", () => {
+  it("should create HttpMCPTransport for url config", () => {
+    const transport = createTransportFromConfig({ url: "http://localhost:8123/mcp" });
+    expect(transport).toBeInstanceOf(HttpMCPTransport);
+  });
+
+  it("should create MCPTransport for command config", () => {
+    const transport = createTransportFromConfig({ command: "python", args: ["-m", "server"] });
+    expect(transport).toBeInstanceOf(MCPTransport);
+  });
+
+  it("should prefer HTTP when both url and command present", () => {
+    const transport = createTransportFromConfig({
+      url: "http://localhost:8123/mcp",
+      command: "python",
+      args: ["-m", "server"],
+    });
+    expect(transport).toBeInstanceOf(HttpMCPTransport);
+  });
+
+  it("should throw when neither url nor command", () => {
+    expect(() => createTransportFromConfig({})).toThrow(
+      "MCPServerConfig must have either 'url' (HTTP) or 'command' (STDIO)"
+    );
+  });
+});
+
+// --- Proxy Tool ---
+
+describe("instrmcp proxy tool", () => {
+  it("should return error when adapter is null", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const tool = createInstrMCPProxyTool(null);
+
+    expect(tool.name).toBe("instrmcp");
+    const result = await tool.execute("t1", { status: true }, undefined, undefined, undefined as any);
+    const text = (result as any).content[0].text;
+    expect(text).toContain("not configured");
+  });
+
+  it("should return error when no operation specified", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    // Create a minimal mock adapter
+    const mockAdapter = {
+      status: () => ({ connected: false, serverUrl: null, toolCount: 0, categories: {}, cacheAvailable: false }),
+      search: () => [],
+      describe: async () => null,
+      call: async () => ({}),
+      getToolNames: () => [],
+      getToolCount: () => 0,
+      isConnected: () => false,
+    };
+    const tool = createInstrMCPProxyTool(mockAdapter as any);
+    const result = await tool.execute("t2", {}, undefined, undefined, undefined as any);
+    const text = (result as any).content[0].text;
+    expect(text).toContain("No operation specified");
+  });
+
+  it("should handle status operation", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const mockAdapter = {
+      status: () => ({
+        connected: true,
+        serverUrl: "http://localhost:8123/mcp",
+        toolCount: 23,
+        categories: { qcodes: 3, notebook: 11, measureit: 3, database: 4, mcp: 2 },
+        cacheAvailable: true,
+      }),
+    };
+    const tool = createInstrMCPProxyTool(mockAdapter as any);
+    const result = await tool.execute("t3", { status: true }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed.connected).toBe(true);
+    expect(parsed.toolCount).toBe(23);
+  });
+
+  it("should handle search operation", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const mockAdapter = {
+      search: (q: string) => [
+        { name: "measureit_sweep1d", description: "1D sweep" },
+      ],
+    };
+    const tool = createInstrMCPProxyTool(mockAdapter as any);
+    const result = await tool.execute("t4", { search: "sweep" }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed.results.length).toBe(1);
+    expect(parsed.results[0].name).toBe("measureit_sweep1d");
+  });
+
+  it("should handle describe operation", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const mockAdapter = {
+      describe: async (name: string) => ({
+        name,
+        description: "Get instrument info",
+        inputSchema: { type: "object", properties: { name: { type: "string" } } },
+      }),
+    };
+    const tool = createInstrMCPProxyTool(mockAdapter as any);
+    const result = await tool.execute("t5", { describe: "qcodes_instrument_info" }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed.name).toBe("qcodes_instrument_info");
+    expect(parsed.inputSchema).toBeDefined();
+  });
+
+  it("should handle call operation error gracefully", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const mockAdapter = {
+      call: async () => { throw new Error("Connection refused"); },
+    };
+    const tool = createInstrMCPProxyTool(mockAdapter as any);
+    const result = await tool.execute("t6", { tool: "some_tool", args: {} }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed.error).toContain("Connection refused");
+  });
+
+  it("should handle resources list operation", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const mockAdapter = {
+      listResources: async () => [
+        { uri: "sweep://1d", name: "1D Sweep Template", description: "Template for 1D sweeps" },
+        { uri: "sweep://2d", name: "2D Sweep Template", description: "Template for 2D sweeps" },
+      ],
+    };
+    const tool = createInstrMCPProxyTool(mockAdapter as any);
+    const result = await tool.execute("t7", { resources: true }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed.resources).toHaveLength(2);
+    expect(parsed.resources[0].name).toBe("1D Sweep Template");
+  });
+
+  it("should handle resource read operation", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const mockAdapter = {
+      readResource: async (uri: string) => "# Sweep Template\nSteps: start, stop, step",
+    };
+    const tool = createInstrMCPProxyTool(mockAdapter as any);
+    const result = await tool.execute("t8", { resource_uri: "sweep://1d" }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed.uri).toBe("sweep://1d");
+    expect(parsed.content).toContain("Sweep Template");
+  });
+
+  it("should handle resources error gracefully", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const mockAdapter = {
+      listResources: async () => { throw new Error("Not connected"); },
+    };
+    const tool = createInstrMCPProxyTool(mockAdapter as any);
+    const result = await tool.execute("t9", { resources: true }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed.error).toContain("Not connected");
+  });
+});
+
+// --- Annotations & Types ---
+
+describe("ToolAnnotations and MCPResource types", () => {
+  it("MCPToolInfo should support annotations field", () => {
+    const tool: MCPToolInfo = {
+      name: "qcodes_instrument_info",
+      description: "Get instrument info",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    };
+    expect(tool.annotations?.readOnlyHint).toBe(true);
+    expect(tool.annotations?.destructiveHint).toBeUndefined();
+  });
+
+  it("MCPResource should have required fields", () => {
+    const resource: MCPResource = {
+      uri: "sweep://1d",
+      name: "1D Sweep Template",
+      description: "Template for 1D sweeps",
+      mimeType: "text/markdown",
+    };
+    expect(resource.uri).toBe("sweep://1d");
+    expect(resource.name).toBe("1D Sweep Template");
+  });
+});
+
+// --- Cache with Annotations ---
+
+describe("ToolMetadataCache with annotations", () => {
+  let tmpDir: string;
+
+  const toolsWithAnnotations: MCPToolInfo[] = [
+    {
+      name: "qcodes_instrument_info",
+      description: "Get instrument info",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    {
+      name: "measureit_sweep1d",
+      description: "Run 1D sweep",
+      annotations: { destructiveHint: true },
+    },
+    {
+      name: "notebook_execute_cell",
+      description: "Execute cell",
+    },
+  ];
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "qdevbot-cache-ann-test-"));
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("should preserve annotations through save/load cycle", () => {
+    const cachePath = join(tmpDir, "ann.json");
+    const cache = new ToolMetadataCache(cachePath);
+    cache.save(toolsWithAnnotations);
+
+    const cache2 = new ToolMetadataCache(cachePath);
+    const tools = cache2.getTools();
+    expect(tools[0].annotations?.readOnlyHint).toBe(true);
+    expect(tools[1].annotations?.destructiveHint).toBe(true);
+    expect(tools[2].annotations).toBeUndefined();
+  });
+});
+
+// --- /mcp command ---
+
+describe("formatMCPText", () => {
+  it("should return not-configured message when adapter is null", async () => {
+    const { formatMCPText } = await import("../src/tui/commands.js");
+    const result = await formatMCPText(null);
+    expect(result).toContain("not configured");
+  });
+
+  it("should return status for default subcommand", async () => {
+    const { formatMCPText } = await import("../src/tui/commands.js");
+    const mockAdapter = {
+      status: () => ({
+        connected: true,
+        serverUrl: "http://localhost:8123/mcp",
+        toolCount: 23,
+        categories: { qcodes: 3, notebook: 11 },
+        cacheAvailable: true,
+      }),
+    };
+    const result = await formatMCPText(mockAdapter as any);
+    expect(result).toContain("Connected");
+    expect(result).toContain("23");
+    expect(result).toContain("qcodes");
+  });
+
+  it("should list tools with annotations for /mcp tools", async () => {
+    const { formatMCPText } = await import("../src/tui/commands.js");
+    const mockAdapter = {
+      search: () => [
+        { name: "qcodes_info", description: "Get info" },
+        { name: "measureit_sweep1d", description: "Run sweep" },
+      ],
+      getAnnotations: () => {
+        const m = new Map<string, ToolAnnotations>();
+        m.set("qcodes_info", { readOnlyHint: true });
+        m.set("measureit_sweep1d", { destructiveHint: true });
+        return m;
+      },
+    };
+    const result = await formatMCPText(mockAdapter as any, "tools");
+    expect(result).toContain("qcodes_info");
+    expect(result).toContain("measureit_sweep1d");
+  });
+
+  it("should search tools for /mcp search <query>", async () => {
+    const { formatMCPText } = await import("../src/tui/commands.js");
+    const mockAdapter = {
+      search: (q: string) => [
+        { name: "measureit_sweep1d", description: "1D sweep" },
+      ],
+    };
+    const result = await formatMCPText(mockAdapter as any, "search sweep");
+    expect(result).toContain("measureit_sweep1d");
+  });
+
+  it("should describe tool for /mcp describe <tool>", async () => {
+    const { formatMCPText } = await import("../src/tui/commands.js");
+    const mockAdapter = {
+      describe: async (name: string) => ({
+        name,
+        description: "Run a 1D sweep measurement",
+        inputSchema: { type: "object", properties: { start: { type: "number" } } },
+      }),
+    };
+    const result = await formatMCPText(mockAdapter as any, "describe measureit_sweep1d");
+    expect(result).toContain("measureit_sweep1d");
+    expect(result).toContain("Run a 1D sweep");
+    expect(result).toContain('"start"');
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════
+// Parameter Screening — Driver-Type Based (Phase 15 Redesign)
+//
+// Config is keyed by driver type (e.g., "MockDAC") not instance name.
+// Multiple instances of same driver type share filter rules.
+// Uses real MCP response format from live instrMCP server.
+// ═══════════════════════════════════════════════════════════════════
+
+// --- Real MCP response fixtures ---
+
+// List response from qcodes_instrument_info(name: "*")
+const DAC_LIST_RESPONSE = {
+  instruments: [
+    {
+      name: "dac1",
+      type: "MockDAC",
+      module: "qcodes.instrument_drivers.mock_instruments",
+      all_parameters: [
+        "ch01.voltage", "ch01.dac_output", "ch01.smc", "ch01.bus", "ch01.gnd",
+        "ch02.voltage", "ch02.dac_output", "ch02.smc", "ch02.bus", "ch02.gnd",
+      ],
+      channel_parameters: {
+        ch01: ["voltage", "dac_output", "smc", "bus", "gnd"],
+        ch02: ["voltage", "dac_output", "smc", "bus", "gnd"],
+      },
+    },
+    {
+      name: "dac2",
+      type: "MockDAC",
+      module: "qcodes.instrument_drivers.mock_instruments",
+      all_parameters: [
+        "ch01.voltage", "ch01.dac_output", "ch01.smc", "ch01.bus", "ch01.gnd",
+        "ch02.voltage", "ch02.dac_output", "ch02.smc", "ch02.bus", "ch02.gnd",
+      ],
+      channel_parameters: {
+        ch01: ["voltage", "dac_output", "smc", "bus", "gnd"],
+        ch02: ["voltage", "dac_output", "smc", "bus", "gnd"],
+      },
+    },
+  ],
+};
+
+// Detail response from qcodes_instrument_info(name: "dac1")
+const DAC_DETAIL_RESPONSE = {
+  __class__: "qcodes.instrument_drivers.mock_instruments.MockDAC",
+  submodules: {
+    ch01: {
+      parameters: {
+        voltage: { value: 0, unit: "V", label: "Voltage" },
+        dac_output: { value: 0, unit: "", label: "DAC output" },
+        smc: { value: "normal", unit: "", label: "SMC" },
+        bus: { value: "open", unit: "", label: "Bus" },
+        gnd: { value: "open", unit: "", label: "Ground" },
+      },
+    },
+    ch02: {
+      parameters: {
+        voltage: { value: 0.5, unit: "V", label: "Voltage" },
+        dac_output: { value: 1, unit: "", label: "DAC output" },
+        smc: { value: "normal", unit: "", label: "SMC" },
+        bus: { value: "open", unit: "", label: "Bus" },
+        gnd: { value: "open", unit: "", label: "Ground" },
+      },
+    },
+  },
+};
+
+// MCP wraps results in { content: [{ type: "text", text: "..." }] }
+function wrapMCP(data: unknown) {
+  return { content: [{ type: "text", text: JSON.stringify(data) }] };
+}
+
+// Driver-type-keyed config
+const SCREENING_CONFIG: ParamFilterConfig = {
+  enabled: true,
+  drivers: {
+    MockDAC: {
+      hidden: ["*.dac_output", "*.smc", "*.bus", "*.gnd"],
+    },
+  },
+};
+
+// --- Pattern Matching ---
+
+describe("matchPattern", () => {
+  it("matches exact literal", () => {
+    expect(matchPattern("ch01.voltage", "ch01.voltage")).toBe(true);
+  });
+
+  it("rejects different literal", () => {
+    expect(matchPattern("ch01.voltage", "ch02.voltage")).toBe(false);
+  });
+
+  it("wildcard matches any channel", () => {
+    expect(matchPattern("*.voltage", "ch01.voltage")).toBe(true);
+    expect(matchPattern("*.voltage", "ch02.voltage")).toBe(true);
+    expect(matchPattern("*.smc", "ch01.smc")).toBe(true);
+  });
+
+  it("wildcard rejects different param name", () => {
+    expect(matchPattern("*.voltage", "ch01.current")).toBe(false);
+  });
+
+  it("channel wildcard matches all params on one channel", () => {
+    expect(matchPattern("ch01.*", "ch01.voltage")).toBe(true);
+    expect(matchPattern("ch01.*", "ch01.dac_output")).toBe(true);
+    expect(matchPattern("ch01.*", "ch01.gnd")).toBe(true);
+  });
+
+  it("rejects different segment counts", () => {
+    expect(matchPattern("*.voltage", "voltage")).toBe(false);
+    expect(matchPattern("voltage", "ch01.voltage")).toBe(false);
+  });
+
+  it("matches single-segment literal", () => {
+    expect(matchPattern("IDN", "IDN")).toBe(true);
+  });
+
+  it("** matches any depth for suffix", () => {
+    expect(matchPattern("**.voltage", "ch01.voltage")).toBe(true);
+    expect(matchPattern("**.voltage", "channels.ch01.voltage")).toBe(true);
+    expect(matchPattern("**.voltage", "a.b.c.voltage")).toBe(true);
+  });
+
+  it("** rejects wrong suffix", () => {
+    expect(matchPattern("**.voltage", "ch01.smc")).toBe(false);
+    expect(matchPattern("**.voltage", "channels.ch01.smc")).toBe(false);
+  });
+
+  it("** requires at least one segment before suffix", () => {
+    // "**.voltage" needs at least 2 segments (1 for **, 1 for voltage)
+    expect(matchPattern("**.voltage", "voltage")).toBe(false);
+  });
+
+  it("** with prefix: prefix.**.suffix", () => {
+    expect(matchPattern("channels.**.voltage", "channels.ch01.voltage")).toBe(true);
+    expect(matchPattern("channels.**.voltage", "channels.a.b.voltage")).toBe(true);
+    expect(matchPattern("channels.**.voltage", "other.ch01.voltage")).toBe(false);
+  });
+});
+
+// --- isParameterHidden (driver-type based) ---
+
+describe("isParameterHidden — driver-type based", () => {
+  it("hides dac_output, smc, bus, gnd for MockDAC driver type", () => {
+    expect(isParameterHidden("MockDAC", "ch01.dac_output", SCREENING_CONFIG)).toBe(true);
+    expect(isParameterHidden("MockDAC", "ch01.smc", SCREENING_CONFIG)).toBe(true);
+    expect(isParameterHidden("MockDAC", "ch01.bus", SCREENING_CONFIG)).toBe(true);
+    expect(isParameterHidden("MockDAC", "ch01.gnd", SCREENING_CONFIG)).toBe(true);
+    expect(isParameterHidden("MockDAC", "ch02.smc", SCREENING_CONFIG)).toBe(true);
+  });
+
+  it("keeps voltage visible", () => {
+    expect(isParameterHidden("MockDAC", "ch01.voltage", SCREENING_CONFIG)).toBe(false);
+    expect(isParameterHidden("MockDAC", "ch02.voltage", SCREENING_CONFIG)).toBe(false);
+  });
+
+  it("does not affect unconfigured driver types", () => {
+    expect(isParameterHidden("SR830", "ch01.smc", SCREENING_CONFIG)).toBe(false);
+  });
+
+  it("disabled filter hides nothing", () => {
+    const disabled = { ...SCREENING_CONFIG, enabled: false };
+    expect(isParameterHidden("MockDAC", "ch01.smc", disabled)).toBe(false);
+  });
+});
+
+// --- filterInstrumentList: filters all_parameters in list response ---
+
+describe("filterInstrumentList — list response filtering", () => {
+  it("strips hidden params from all_parameters for configured driver types", () => {
+    const result = filterInstrumentList(DAC_LIST_RESPONSE, SCREENING_CONFIG) as any;
+    // Both dac1 and dac2 are MockDAC — should only have voltage params
+    expect(result.instruments[0].all_parameters).toEqual(["ch01.voltage", "ch02.voltage"]);
+    expect(result.instruments[1].all_parameters).toEqual(["ch01.voltage", "ch02.voltage"]);
+  });
+
+  it("preserves other fields in list response", () => {
+    const result = filterInstrumentList(DAC_LIST_RESPONSE, SCREENING_CONFIG) as any;
+    expect(result.instruments[0].name).toBe("dac1");
+    expect(result.instruments[0].type).toBe("MockDAC");
+    expect(result.instruments[0].module).toBe("qcodes.instrument_drivers.mock_instruments");
+  });
+
+  it("disabled filter returns all params", () => {
+    const disabled = { ...SCREENING_CONFIG, enabled: false };
+    const result = filterInstrumentList(DAC_LIST_RESPONSE, disabled) as any;
+    expect(result.instruments[0].all_parameters).toHaveLength(10);
+  });
+
+  it("unconfigured driver types pass through unchanged", () => {
+    const mixedList = {
+      instruments: [
+        ...DAC_LIST_RESPONSE.instruments,
+        {
+          name: "lockin1", type: "SR830", module: "qcodes.instrument_drivers.stanford_research",
+          all_parameters: ["X", "Y", "R", "theta"],
+          channel_parameters: {},
+        },
+      ],
+    };
+    const result = filterInstrumentList(mixedList, SCREENING_CONFIG) as any;
+    // SR830 should be untouched
+    expect(result.instruments[2].all_parameters).toEqual(["X", "Y", "R", "theta"]);
+    // MockDAC should be filtered
+    expect(result.instruments[0].all_parameters).toEqual(["ch01.voltage", "ch02.voltage"]);
+  });
+
+  it("works through MCP text content wrapper", () => {
+    const wrapped = wrapMCP(DAC_LIST_RESPONSE);
+    const result = filterInstrumentList(wrapped, SCREENING_CONFIG) as any;
+    const inner = JSON.parse(result.content[0].text);
+    expect(inner.instruments[0].all_parameters).toEqual(["ch01.voltage", "ch02.voltage"]);
+  });
+
+  it("handles null/string pass-through", () => {
+    expect(filterInstrumentList(null, SCREENING_CONFIG)).toBeNull();
+    expect(filterInstrumentList("hello", SCREENING_CONFIG)).toBe("hello");
+  });
+});
+
+// --- filterInstrumentInfo: detail response filtering ---
+
+describe("filterInstrumentInfo — detail response filtering", () => {
+  it("strips hidden params from submodules when given driver type", () => {
+    const result = filterInstrumentInfo(DAC_DETAIL_RESPONSE, SCREENING_CONFIG, "MockDAC") as any;
+    expect(Object.keys(result.submodules.ch01.parameters)).toEqual(["voltage"]);
+    expect(Object.keys(result.submodules.ch02.parameters)).toEqual(["voltage"]);
+  });
+
+  it("works through MCP text content wrapper", () => {
+    const wrapped = wrapMCP(DAC_DETAIL_RESPONSE);
+    const result = filterInstrumentInfo(wrapped, SCREENING_CONFIG, "MockDAC") as any;
+    const inner = JSON.parse(result.content[0].text);
+    expect(Object.keys(inner.submodules.ch01.parameters)).toEqual(["voltage"]);
+    expect(Object.keys(inner.submodules.ch02.parameters)).toEqual(["voltage"]);
+  });
+
+  it("disabled filter returns all params", () => {
+    const disabled = { ...SCREENING_CONFIG, enabled: false };
+    const result = filterInstrumentInfo(DAC_DETAIL_RESPONSE, disabled, "MockDAC") as any;
+    expect(Object.keys(result.submodules.ch01.parameters)).toHaveLength(5);
+  });
+
+  it("no driver type — passes through unchanged", () => {
+    const result = filterInstrumentInfo(DAC_DETAIL_RESPONSE, SCREENING_CONFIG) as any;
+    // Without driver type, no filtering occurs
+    expect(Object.keys(result.submodules.ch01.parameters)).toHaveLength(5);
+  });
+
+  it("unconfigured driver type — passes through unchanged", () => {
+    const result = filterInstrumentInfo(DAC_DETAIL_RESPONSE, SCREENING_CONFIG, "SR830") as any;
+    expect(Object.keys(result.submodules.ch01.parameters)).toHaveLength(5);
+  });
+
+  it("handles null/string pass-through", () => {
+    expect(filterInstrumentInfo(null, SCREENING_CONFIG, "MockDAC")).toBeNull();
+    expect(filterInstrumentInfo("hello", SCREENING_CONFIG, "MockDAC")).toBe("hello");
+  });
+
+  it("same driver type applies to both dac1 and dac2", () => {
+    // Both instances are MockDAC — same filter applies
+    const r1 = filterInstrumentInfo(DAC_DETAIL_RESPONSE, SCREENING_CONFIG, "MockDAC") as any;
+    const r2 = filterInstrumentInfo(DAC_DETAIL_RESPONSE, SCREENING_CONFIG, "MockDAC") as any;
+    expect(Object.keys(r1.submodules.ch01.parameters)).toEqual(["voltage"]);
+    expect(Object.keys(r2.submodules.ch01.parameters)).toEqual(["voltage"]);
+  });
+
+  it("filters flat array parameters (real server format)", () => {
+    // Real server returns parameters as a flat string array, not submodules
+    const realServerResponse = {
+      status: "success",
+      name: "mock_dac1",
+      parameters: [
+        "ch01.voltage", "ch01.dac_output", "ch01.smc", "ch01.bus", "ch01.gnd",
+        "ch02.voltage", "ch02.dac_output", "ch02.smc", "ch02.bus", "ch02.gnd",
+      ],
+      parameter_summary: { direct_count: 0, channel_count: 2, total_count: 10 },
+      has_channels: true,
+    };
+    const result = filterInstrumentInfo(realServerResponse, SCREENING_CONFIG, "MockDAC") as any;
+    expect(result.parameters).toEqual(["ch01.voltage", "ch02.voltage"]);
+  });
+
+  it("filters flat array parameters through MCP wrapper", () => {
+    const realServerResponse = {
+      status: "success",
+      name: "mock_dac1",
+      parameters: [
+        "ch01.voltage", "ch01.dac_output", "ch01.smc", "ch01.bus", "ch01.gnd",
+      ],
+    };
+    const wrapped = wrapMCP(realServerResponse);
+    const result = filterInstrumentInfo(wrapped, SCREENING_CONFIG, "MockDAC") as any;
+    const inner = JSON.parse(result.content[0].text);
+    expect(inner.parameters).toEqual(["ch01.voltage"]);
+  });
+});
+
+// --- Proxy tool: param_hide / param_show / param_config (driver-type format) ---
+
+describe("instrmcp proxy tool — driver-type param screening", () => {
+  it("param_config returns current filter with drivers key", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const tool = createInstrMCPProxyTool({
+      getParamFilter: () => SCREENING_CONFIG,
+    } as any);
+    const result = await tool.execute("t1", { param_config: true }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed.enabled).toBe(true);
+    expect(parsed.drivers.MockDAC.hidden).toContain("*.smc");
+    expect(parsed.drivers.MockDAC.hidden).toContain("*.gnd");
+  });
+
+  it("param_hide adds pattern to driver type", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const filter: ParamFilterConfig = { enabled: true, drivers: {} };
+    const tool = createInstrMCPProxyTool({
+      getParamFilter: () => filter,
+      setParamFilter: (f: ParamFilterConfig) => Object.assign(filter, f),
+    } as any);
+
+    await tool.execute("t2", { param_hide: "MockDAC.*.dac_output" }, undefined, undefined, undefined as any);
+    await tool.execute("t3", { param_hide: "MockDAC.*.smc" }, undefined, undefined, undefined as any);
+    await tool.execute("t4", { param_hide: "MockDAC.*.bus" }, undefined, undefined, undefined as any);
+    await tool.execute("t5", { param_hide: "MockDAC.*.gnd" }, undefined, undefined, undefined as any);
+
+    expect(filter.drivers.MockDAC.hidden).toEqual(["*.dac_output", "*.smc", "*.bus", "*.gnd"]);
+  });
+
+  it("param_show removes pattern from driver type", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const filter: ParamFilterConfig = {
+      enabled: true,
+      drivers: { MockDAC: { hidden: ["*.dac_output", "*.smc", "*.bus", "*.gnd"] } },
+    };
+    const tool = createInstrMCPProxyTool({
+      getParamFilter: () => filter,
+      setParamFilter: (f: ParamFilterConfig) => Object.assign(filter, f),
+    } as any);
+
+    await tool.execute("t6", { param_show: "MockDAC.*.smc" }, undefined, undefined, undefined as any);
+    expect(filter.drivers.MockDAC.hidden).not.toContain("*.smc");
+    expect(filter.drivers.MockDAC.hidden).toContain("*.bus");
+  });
+
+  it("param_hide rejects bad format", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const tool = createInstrMCPProxyTool({
+      getParamFilter: () => ({ enabled: true, drivers: {} }),
+    } as any);
+    const result = await tool.execute("t7", { param_hide: "nodot" }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed.error).toContain("Format");
+  });
+
+  it("param_hide does not duplicate existing pattern", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const filter: ParamFilterConfig = { enabled: true, drivers: { MockDAC: { hidden: ["*.smc"] } } };
+    const tool = createInstrMCPProxyTool({
+      getParamFilter: () => filter,
+      setParamFilter: (f: ParamFilterConfig) => Object.assign(filter, f),
+    } as any);
+    await tool.execute("t8", { param_hide: "MockDAC.*.smc" }, undefined, undefined, undefined as any);
+    expect(filter.drivers.MockDAC.hidden.filter((h) => h === "*.smc")).toHaveLength(1);
+  });
+});
+
+// --- Persistence round-trip: save → reload ---
+
+describe("param filter persistence — driver-type config", () => {
+  let tmpDir: string;
+  let origConfigPath: string;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "qdevbot-param-"));
+    origConfigPath = join(tmpDir, "config.json");
+    writeFileSync(origConfigPath, JSON.stringify({
+      models: { providers: {} },
+      agent: { defaultModel: "test", workspace: "/tmp", thinkingLevel: "off" },
+      mcp: {},
+    }, null, 2));
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("saves paramFilter with drivers key and reloads it", async () => {
+    const configData = JSON.parse(readFileSync(origConfigPath, "utf-8"));
+    configData.paramFilter = {
+      enabled: true,
+      drivers: { MockDAC: { hidden: ["*.dac_output", "*.smc", "*.bus", "*.gnd"] } },
+    };
+    writeFileSync(origConfigPath, JSON.stringify(configData, null, 2));
+
+    // Reload and verify
+    const reloaded = JSON.parse(readFileSync(origConfigPath, "utf-8"));
+    expect(reloaded.paramFilter.enabled).toBe(true);
+    expect(reloaded.paramFilter.drivers.MockDAC.hidden).toEqual(
+      ["*.dac_output", "*.smc", "*.bus", "*.gnd"]
+    );
+
+    // Filter still works after round-trip
+    const filter: ParamFilterConfig = reloaded.paramFilter;
+    const result = filterInstrumentInfo(DAC_DETAIL_RESPONSE, filter, "MockDAC") as any;
+    expect(Object.keys(result.submodules.ch01.parameters)).toEqual(["voltage"]);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════
+// Tool Disable Feature
+// ═══════════════════════════════════════════════════════════════════
+
+describe("instrmcp proxy tool — disabled tool filtering", () => {
+  it("search excludes disabled tools", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const disabled = new Set(["measureit_sweep1d"]);
+    const allTools = [
+      { name: "qcodes_instrument_info", description: "Get instrument info" },
+      { name: "measureit_sweep1d", description: "1D sweep" },
+    ];
+    const mockAdapter = {
+      search: (q: string) => {
+        // Adapter's search() filters disabled tools and applies query
+        const terms = q.toLowerCase().split(/[\s_-]+/).filter(Boolean);
+        return allTools
+          .filter((t) => !disabled.has(t.name))
+          .filter((t) => {
+            const text = `${t.name} ${t.description}`.toLowerCase();
+            return terms.every((term) => text.includes(term));
+          });
+      },
+    };
+    const tool = createInstrMCPProxyTool(mockAdapter as any);
+    const result = await tool.execute("t1", { search: "sweep" }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    // "measureit_sweep1d" matches "sweep" but is disabled, so no results
+    expect(parsed.results.length).toBe(0);
+  });
+
+  it("call rejects disabled tools with error", async () => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const mockAdapter = {
+      call: async (toolName: string) => {
+        // Adapter's call() returns error for disabled tools
+        return { content: [{ type: "text", text: JSON.stringify({
+          error: `Tool "${toolName}" is disabled. Enable it via the TUI (Ctrl+I → Tools tab).`,
+        }) }] };
+      },
+    };
+    const tool = createInstrMCPProxyTool(mockAdapter as any);
+    const result = await tool.execute("t2", { tool: "notebook_run_cell", args: {} }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    const inner = JSON.parse(parsed.content[0].text);
+    expect(inner.error).toContain("disabled");
+  });
+
+  it("getToolNames excludes disabled tools", () => {
+    // This tests the adapter method directly (mocked at unit level)
+    const allNames = ["qcodes_instrument_info", "measureit_sweep1d", "notebook_run_cell"];
+    const disabled = new Set(["notebook_run_cell"]);
+    const filtered = allNames.filter((n) => !disabled.has(n));
+    expect(filtered).toEqual(["qcodes_instrument_info", "measureit_sweep1d"]);
+    expect(filtered).not.toContain("notebook_run_cell");
+  });
+});

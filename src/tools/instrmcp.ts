@@ -1,36 +1,77 @@
 /**
- * instrMCP bridge tools: instrmcp_call, safety_check, measurement_plan.
- * Refactored to use InstrMCPManager for actual MCP communication.
+ * instrMCP proxy tool and measurement tools.
+ * Token-efficient proxy pattern: single tool with status/search/describe/call operations.
  */
 
 import { Type, type Static } from "@sinclair/typebox";
 import type { AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
-import type { InstrMCPManager } from "../mcp/manager.js";
+import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 
 /**
- * Create the instrmcp_call tool that proxies MCP calls via InstrMCPManager.
+ * Create the instrmcp proxy tool.
+ * Single tool (~200 tokens) with 4 operations: status, search, describe, call.
  */
-export function createInstrMCPCallTool(mcpManager: InstrMCPManager | null): ToolDefinition {
+export function createInstrMCPProxyTool(adapter: InstrMCPAdapter | null): ToolDefinition {
   const params = Type.Object({
-    tool_name: Type.String({
-      description:
-        "The MCP tool name to call (e.g., 'qcodes_get_parameter', 'measureit_sweep1d')",
-    }),
-    arguments: Type.Optional(
+    status: Type.Optional(
+      Type.Boolean({
+        description: "Check connection status and list tool categories",
+      })
+    ),
+    search: Type.Optional(
+      Type.String({
+        description: "Search tools by keyword (e.g., 'sweep voltage')",
+      })
+    ),
+    describe: Type.Optional(
+      Type.String({
+        description: "Get full schema for a tool (e.g., 'measureit_sweep1d')",
+      })
+    ),
+    tool: Type.Optional(
+      Type.String({
+        description: "Tool name to execute (e.g., 'qcodes_get_parameter_values')",
+      })
+    ),
+    args: Type.Optional(
       Type.Record(Type.String(), Type.Unknown(), {
-        description: "Arguments to pass to the MCP tool",
+        description: "Arguments for tool execution",
+      })
+    ),
+    resources: Type.Optional(
+      Type.Boolean({
+        description: "List available MCP resources (templates, examples)",
+      })
+    ),
+    resource_uri: Type.Optional(
+      Type.String({
+        description: "Read a specific resource by URI",
+      })
+    ),
+    param_config: Type.Optional(
+      Type.Boolean({
+        description: "View current parameter filter configuration",
+      })
+    ),
+    param_hide: Type.Optional(
+      Type.String({
+        description: "Hide parameters matching pattern (e.g., 'MockDAC.*.smc'). Format: 'DriverType.pattern'",
+      })
+    ),
+    param_show: Type.Optional(
+      Type.String({
+        description: "Show (unhide) parameters matching pattern (e.g., 'MockDAC.*.voltage'). Format: 'DriverType.pattern'",
       })
     ),
   });
 
   return {
-    name: "instrmcp_call",
-    label: "instrMCP Call",
+    name: "instrmcp",
+    label: "instrMCP",
     description:
-      "Execute an instrMCP MCP tool call. Proxies the call to the instrMCP server " +
-      "running in a Jupyter kernel. Available tool categories: qcodes_* (instrument control), " +
-      "notebook_* (Jupyter control), measureit_* (sweep measurements), database_* (data management).",
+      "Proxy to instrMCP server for lab instrument control. " +
+      "Operations: status, search, describe, call, resources, resource_uri, param_config, param_hide, param_show.",
     parameters: params,
     async execute(
       _toolCallId: string,
@@ -38,31 +79,121 @@ export function createInstrMCPCallTool(mcpManager: InstrMCPManager | null): Tool
       _signal?: AbortSignal,
       _onUpdate?: AgentToolUpdateCallback,
     ): Promise<AgentToolResult<unknown>> {
-      const toolName = p.tool_name;
-      const args = p.arguments || {};
-
-      if (!mcpManager || !mcpManager.isConnected()) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                status: "not_connected",
-                message: `instrMCP tool '${toolName}' called but MCP server not connected. Run 'qdevbot onboard' to configure.`,
-                tool: toolName,
-                args,
-              }),
-            },
-          ],
-          details: {},
-        };
+      if (!adapter) {
+        return textResult({
+          error: "instrMCP not configured. Run 'qdevbot onboard' and set mcp.instrMCP in config.",
+        });
       }
 
-      const result = await mcpManager.callTool(toolName, args);
-      return {
-        content: [{ type: "text", text: JSON.stringify(result) }],
-        details: {},
-      };
+      // Status operation
+      if (p.status) {
+        const s = adapter.status();
+        return textResult(s);
+      }
+
+      // Search operation
+      if (p.search !== undefined) {
+        const results = adapter.search(p.search);
+        if (results.length === 0) {
+          return textResult({ search: p.search, results: [], message: "No tools found matching query." });
+        }
+        return textResult({ search: p.search, results });
+      }
+
+      // Describe operation
+      if (p.describe !== undefined) {
+        const desc = await adapter.describe(p.describe);
+        if (!desc) {
+          return textResult({ error: `Tool '${p.describe}' not found.` });
+        }
+        return textResult(desc);
+      }
+
+      // Resources list operation
+      if (p.resources) {
+        try {
+          const resources = await adapter.listResources();
+          return textResult({ resources });
+        } catch (err) {
+          return textResult({
+            error: `Failed to list resources: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      }
+
+      // Resource read operation
+      if (p.resource_uri !== undefined) {
+        try {
+          const content = await adapter.readResource(p.resource_uri);
+          return textResult({ uri: p.resource_uri, content });
+        } catch (err) {
+          return textResult({
+            error: `Failed to read resource: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      }
+
+      // Parameter filter config view
+      if (p.param_config) {
+        const filter = adapter.getParamFilter();
+        return textResult(filter);
+      }
+
+      // Parameter hide operation
+      if (p.param_hide !== undefined) {
+        const dotIdx = p.param_hide.indexOf(".");
+        if (dotIdx === -1) {
+          return textResult({ error: "Format: 'DriverType.pattern' (e.g., 'MockDAC.*.smc')" });
+        }
+        const driverType = p.param_hide.slice(0, dotIdx);
+        const pattern = p.param_hide.slice(dotIdx + 1);
+        const filter = adapter.getParamFilter();
+        if (!filter.drivers[driverType]) {
+          filter.drivers[driverType] = { hidden: [] };
+        }
+        if (!filter.drivers[driverType].hidden.includes(pattern)) {
+          filter.drivers[driverType].hidden.push(pattern);
+        }
+        adapter.setParamFilter(filter);
+        return textResult({ hidden: p.param_hide, filter: filter.drivers[driverType] });
+      }
+
+      // Parameter show (unhide) operation
+      if (p.param_show !== undefined) {
+        const dotIdx = p.param_show.indexOf(".");
+        if (dotIdx === -1) {
+          return textResult({ error: "Format: 'DriverType.pattern' (e.g., 'MockDAC.*.voltage')" });
+        }
+        const driverType = p.param_show.slice(0, dotIdx);
+        const pattern = p.param_show.slice(dotIdx + 1);
+        const filter = adapter.getParamFilter();
+        if (filter.drivers[driverType]) {
+          filter.drivers[driverType].hidden = filter.drivers[driverType].hidden.filter(
+            (p) => p !== pattern,
+          );
+        }
+        adapter.setParamFilter(filter);
+        return textResult({ shown: p.param_show, filter: filter.drivers[driverType] || { hidden: [] } });
+      }
+
+      // Call operation
+      if (p.tool !== undefined) {
+        const args = p.args || {};
+        try {
+          const result = await adapter.call(p.tool, args);
+          return textResult(result);
+        } catch (err) {
+          return textResult({
+            error: `Tool call failed: ${err instanceof Error ? err.message : String(err)}`,
+            tool: p.tool,
+            args,
+          });
+        }
+      }
+
+      return textResult({
+        error: "No operation specified. Use: status, search, describe, or tool+args.",
+      });
     },
   } as ToolDefinition;
 }
@@ -241,4 +372,11 @@ export function createMeasurementPlanTool(): ToolDefinition {
       };
     },
   } as ToolDefinition;
+}
+
+function textResult(data: unknown): AgentToolResult<unknown> {
+  return {
+    content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+    details: {},
+  };
 }

@@ -9,6 +9,8 @@ import {
   loadSkills,
   loadMemory,
   loadCategorizedMemory,
+  checkWorkspaceIntegrity,
+  EXPECTED_WORKSPACE_FILES,
 } from "../src/context.js";
 import {
   buildQdevBotSystemPrompt,
@@ -25,7 +27,7 @@ import {
 import { resolveAutoRecallConfig, type QdevBotConfig } from "../src/config.js";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { mkdtempSync, rmSync, cpSync } from "fs";
+import { mkdtempSync, rmSync, cpSync, writeFileSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -138,7 +140,7 @@ describe("prompts", () => {
     // Always present sections
     expect(prompt).toContain("Available Tools");
     expect(prompt).toContain("Tool Call Instructions");
-    expect(prompt).toContain("instrMCP Usage");
+    expect(prompt).toContain("## instrMCP");
     expect(prompt).toContain("Interpreting Results");
     expect(prompt).toContain("Response Style");
   });
@@ -174,7 +176,7 @@ describe("prompts", () => {
     // Still has core sections
     expect(prompt).toContain("Available Tools");
     expect(prompt).toContain("Tool Call Instructions");
-    expect(prompt).toContain("instrMCP Usage");
+    expect(prompt).toContain("## instrMCP");
   });
 
   it("should include only core workspace context in prompt", () => {
@@ -212,7 +214,7 @@ describe("prompts", () => {
     expect(soulIdx).toBeLessThan(agentsIdx);
   });
 
-  it("should list MCP tool names when provided", () => {
+  it("should include compact instrMCP proxy instructions", () => {
     const prompt = buildQdevBotSystemPrompt({
       mode: PromptMode.Full,
       workspaceDir: WORKSPACE_DIR,
@@ -220,8 +222,67 @@ describe("prompts", () => {
       mcpToolNames: ["qcodes_list", "measureit_sweep1d"],
     });
 
-    expect(prompt).toContain("qcodes_list");
+    // Proxy pattern: compact instructions instead of full tool list
+    expect(prompt).toContain("instrmcp({ status: true })");
+    expect(prompt).toContain("instrmcp({ search:");
+    expect(prompt).toContain("instrmcp({ describe:");
+    expect(prompt).toContain("instrmcp({ tool:");
+  });
+
+  it("should include concise mode instructions", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: [],
+    });
+
+    expect(prompt).toContain("Concise Mode");
+    expect(prompt).toContain("detailed: false");
+    expect(prompt).toContain("detailed: true");
+  });
+
+  it("should include resource operations", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: [],
+    });
+
+    expect(prompt).toContain("instrmcp({ resources: true })");
+    expect(prompt).toContain("instrmcp({ resource_uri:");
+  });
+
+  it("should include tool safety annotations when provided", () => {
+    const annotations = new Map<string, import("../src/mcp/types.js").ToolAnnotations>();
+    annotations.set("qcodes_instrument_info", { readOnlyHint: true });
+    annotations.set("measureit_sweep1d", { destructiveHint: true });
+
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: ["qcodes_instrument_info", "measureit_sweep1d"],
+      mcpAnnotations: annotations,
+    });
+
+    expect(prompt).toContain("Tool Safety");
+    expect(prompt).toContain("Read-only");
+    expect(prompt).toContain("qcodes_instrument_info");
+    expect(prompt).toContain("Destructive");
     expect(prompt).toContain("measureit_sweep1d");
+  });
+
+  it("should not include tool safety section when no annotations", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: [],
+    });
+
+    expect(prompt).not.toContain("Tool Safety");
   });
 });
 
@@ -256,7 +317,7 @@ describe("tools", () => {
     expect(tools.length).toBe(5);
 
     const names = tools.map((t) => t.name);
-    expect(names).toContain("instrmcp_call");
+    expect(names).toContain("instrmcp");
     expect(names).toContain("safety_check");
     expect(names).toContain("measurement_plan");
     expect(names).toContain("memory_save");
@@ -570,5 +631,54 @@ describe("config auto-recall", () => {
     const result = resolveAutoRecallConfig(config);
     expect(result.enabled).toBe(true); // default preserved
     expect(result.limit).toBe(5);
+  });
+});
+
+describe("workspace integrity", () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "qdevbot-integrity-test-"));
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("returns healthy when all expected files exist and are non-empty", () => {
+    for (const name of EXPECTED_WORKSPACE_FILES) {
+      writeFileSync(join(tmpDir, name), `# ${name}\nContent here.\n`);
+    }
+    const result = checkWorkspaceIntegrity(tmpDir);
+    expect(result.healthy).toBe(true);
+    expect(result.missing).toEqual([]);
+    expect(result.empty).toEqual([]);
+  });
+
+  it("reports missing file", () => {
+    // Write all except SAFETY.md
+    for (const name of EXPECTED_WORKSPACE_FILES) {
+      if (name !== "SAFETY.md") {
+        writeFileSync(join(tmpDir, name), `# ${name}\n`);
+      }
+    }
+    const result = checkWorkspaceIntegrity(tmpDir);
+    expect(result.healthy).toBe(false);
+    expect(result.missing).toEqual(["SAFETY.md"]);
+    expect(result.empty).toEqual([]);
+  });
+
+  it("reports empty file", () => {
+    for (const name of EXPECTED_WORKSPACE_FILES) {
+      if (name === "TOOLS.md") {
+        writeFileSync(join(tmpDir, name), ""); // empty
+      } else {
+        writeFileSync(join(tmpDir, name), `# ${name}\n`);
+      }
+    }
+    const result = checkWorkspaceIntegrity(tmpDir);
+    expect(result.healthy).toBe(false);
+    expect(result.missing).toEqual([]);
+    expect(result.empty).toEqual(["TOOLS.md"]);
   });
 });

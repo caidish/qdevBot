@@ -13,6 +13,37 @@ export interface ContextFile {
 }
 
 /**
+ * All expected workspace files (core + on-demand).
+ * Used by checkWorkspaceIntegrity() to verify workspace health.
+ */
+export const EXPECTED_WORKSPACE_FILES = [
+  "SOUL.md",
+  "AGENTS.md",
+  "WORKFLOW.md",
+  "TOOLS.md",
+  "INSTRUMENTS.md",
+  "SAFETY.md",
+];
+
+/**
+ * Check workspace integrity: all expected files exist and are non-empty.
+ */
+export function checkWorkspaceIntegrity(workspaceDir: string): { healthy: boolean; missing: string[]; empty: string[] } {
+  const missing: string[] = [];
+  const empty: string[] = [];
+  for (const name of EXPECTED_WORKSPACE_FILES) {
+    const filePath = join(workspaceDir, name);
+    if (!existsSync(filePath)) {
+      missing.push(name);
+    } else {
+      const stat = statSync(filePath);
+      if (stat.size === 0) empty.push(name);
+    }
+  }
+  return { healthy: missing.length === 0 && empty.length === 0, missing, empty };
+}
+
+/**
  * Files available for on-demand reading by the agent (not loaded into prompt).
  */
 const ON_DEMAND_FILES = new Set([

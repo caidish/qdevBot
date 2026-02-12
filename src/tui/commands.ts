@@ -6,7 +6,9 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 import { getWorkspaceDir } from "../config.js";
-import { loadWorkspaceContext, loadSkills, loadMemory } from "../context.js";
+import { loadWorkspaceContext, loadSkills, loadMemory, loadCategorizedMemory } from "../context.js";
+import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
+import type { ContextSection } from "./types.js";
 
 export interface SlashCommand {
   name: string;
@@ -20,6 +22,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/clear", aliases: [], description: "Clear conversation" },
   { name: "/memory", aliases: [], description: "Show workspace memory" },
   { name: "/context", aliases: [], description: "Show agent context" },
+  { name: "/mcp", aliases: [], description: "instrMCP status and tools" },
+  { name: "/instrmcp-config", aliases: ["/params"], description: "Configure instrMCP parameter visibility" },
 ];
 
 export interface CommandMatch {
@@ -207,5 +211,215 @@ export function formatContextText(info: ContextInfo): string {
     lines.push("- (not connected)");
   }
 
+  return lines.join("\n");
+}
+
+/**
+ * Build structured context sections for the interactive /context display.
+ * Uses categorized memory instead of legacy MEMORY.md.
+ */
+export function buildContextSections(info: ContextInfo): ContextSection[] {
+  const workspaceDir = getWorkspaceDir();
+  const sections: ContextSection[] = [];
+
+  // Config
+  sections.push({
+    title: "Config",
+    summary: `${info.modelName} | ${info.thinkingLevel}`,
+    details: [
+      `Model: ${info.modelName}`,
+      `Thinking: ${info.thinkingLevel}`,
+      `Workspace: ${workspaceDir}`,
+    ],
+  });
+
+  // Workspace files
+  const contextFiles = loadWorkspaceContext(workspaceDir);
+  const totalChars = contextFiles.reduce((sum, f) => sum + f.content.length, 0);
+  sections.push({
+    title: "Workspace files",
+    summary: `${contextFiles.length} files (${totalChars} chars)`,
+    details: contextFiles.length > 0
+      ? contextFiles.map((f) => `${f.name} (${f.content.length} chars)`)
+      : ["(none)"],
+  });
+
+  // On-demand files
+  const onDemandNames = ["WORKFLOW.md", "TOOLS.md", "INSTRUMENTS.md", "SAFETY.md"];
+  const onDemandPresent = onDemandNames.filter((n) => existsSync(join(workspaceDir, n)));
+  if (onDemandPresent.length > 0) {
+    sections.push({
+      title: "On-demand files",
+      summary: `${onDemandPresent.length} available`,
+      details: onDemandPresent,
+    });
+  }
+
+  // Skills
+  const skills = loadSkills(workspaceDir);
+  if (skills.length > 0) {
+    sections.push({
+      title: "Skills",
+      summary: `${skills.length} skills`,
+      details: skills.map((s) => `${s.name} (${s.content.length} chars)`),
+    });
+  }
+
+  // Memory (categorized)
+  const memory = loadCategorizedMemory(workspaceDir);
+  const memDetails: string[] = [];
+  let catCount = 0;
+  if (memory.preferences) {
+    const lines = memory.preferences.split("\n").length;
+    memDetails.push(`preferences (${lines} lines)`);
+    catCount++;
+  }
+  if (memory.knowledge) {
+    memDetails.push("knowledge (last 20 lines)");
+    catCount++;
+  }
+  if (memory.procedures) {
+    memDetails.push("procedures (last 20 lines)");
+    catCount++;
+  }
+  if (memory.todayLog) {
+    memDetails.push("today log");
+    catCount++;
+  }
+  if (memory.yesterdayLog) {
+    memDetails.push("yesterday log");
+    catCount++;
+  }
+  sections.push({
+    title: "Memory",
+    summary: catCount > 0 ? `${catCount} categories` : "empty",
+    details: memDetails.length > 0 ? memDetails : ["(no memory files)"],
+  });
+
+  // Active tools
+  sections.push({
+    title: "Active tools",
+    summary: `${info.activeToolNames.length} tools`,
+    details: info.activeToolNames.length > 0 ? info.activeToolNames : ["(none)"],
+  });
+
+  // MCP tools
+  if (info.mcpToolNames.length > 0) {
+    sections.push({
+      title: "MCP tools",
+      summary: `Connected (${info.mcpToolNames.length})`,
+      details: info.mcpToolNames,
+    });
+  } else {
+    sections.push({
+      title: "MCP tools",
+      summary: "Not connected",
+      details: ["(not connected)"],
+    });
+  }
+
+  return sections;
+}
+
+/**
+ * Format instrMCP status/tool info for the /mcp command.
+ * Subcommands: status (default), tools, search <q>, describe <tool>, resources, reconnect.
+ */
+export async function formatMCPText(
+  adapter: InstrMCPAdapter | null,
+  subcommand?: string,
+): Promise<string> {
+  if (!adapter) {
+    return "instrMCP not configured. Set mcp.instrMCP in ~/.qdevbot/config.json.";
+  }
+
+  const sub = (subcommand || "status").trim();
+
+  // /mcp reconnect
+  if (sub === "reconnect") {
+    try {
+      await adapter.disconnect();
+      await adapter.connect();
+      const s = adapter.status();
+      return `Reconnected to instrMCP.\nTools: ${s.toolCount} | URL: ${s.serverUrl || "N/A"}`;
+    } catch (err: any) {
+      return `Reconnect failed: ${err.message}`;
+    }
+  }
+
+  // /mcp resources
+  if (sub === "resources") {
+    try {
+      const resources = await adapter.listResources();
+      if (resources.length === 0) {
+        return "No MCP resources available.";
+      }
+      const lines = ["## MCP Resources", ""];
+      for (const r of resources) {
+        lines.push(`- **${r.name}** \`${r.uri}\``);
+        if (r.description) lines.push(`  ${r.description}`);
+      }
+      return lines.join("\n");
+    } catch (err: any) {
+      return `Failed to list resources: ${err.message}`;
+    }
+  }
+
+  // /mcp describe <tool>
+  if (sub.startsWith("describe ")) {
+    const toolName = sub.slice(9).trim();
+    const desc = await adapter.describe(toolName);
+    if (!desc) return `Tool '${toolName}' not found.`;
+    const lines = [`## ${desc.name}`, ""];
+    if (desc.description) lines.push(desc.description, "");
+    lines.push("```json", JSON.stringify(desc.inputSchema, null, 2), "```");
+    return lines.join("\n");
+  }
+
+  // /mcp search <query>
+  if (sub.startsWith("search ")) {
+    const query = sub.slice(7).trim();
+    const results = adapter.search(query);
+    if (results.length === 0) return `No tools matching '${query}'.`;
+    const lines = [`## Search: ${query}`, ""];
+    for (const r of results) {
+      lines.push(`- **${r.name}** — ${r.description}`);
+    }
+    return lines.join("\n");
+  }
+
+  // /mcp tools
+  if (sub === "tools") {
+    const tools = adapter.search(""); // empty search returns all
+    const annotations = adapter.getAnnotations();
+    if (tools.length === 0) return "No tools available.";
+    const lines = ["## instrMCP Tools", ""];
+    for (const t of tools) {
+      const ann = annotations.get(t.name);
+      let markers = "";
+      if (ann?.readOnlyHint) markers += " \u{1F512}";
+      if (ann?.destructiveHint) markers += " \u26A0\uFE0F";
+      lines.push(`- **${t.name}**${markers} — ${t.description}`);
+    }
+    return lines.join("\n");
+  }
+
+  // /mcp or /mcp status (default)
+  const s = adapter.status();
+  const statusDot = s.connected ? "\u{1F7E2}" : "\u{1F534}";
+  const lines = [
+    `## instrMCP ${statusDot}`,
+    "",
+    `**Status:** ${s.connected ? "Connected" : "Disconnected"}`,
+    `**URL:** ${s.serverUrl || "N/A"}`,
+    `**Tools:** ${s.toolCount}`,
+    `**Cache:** ${s.cacheAvailable ? "Available" : "None"}`,
+  ];
+  if (Object.keys(s.categories).length > 0) {
+    lines.push("", "### Categories");
+    for (const [cat, count] of Object.entries(s.categories)) {
+      lines.push(`- ${cat}: ${count}`);
+    }
+  }
   return lines.join("\n");
 }

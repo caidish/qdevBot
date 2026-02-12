@@ -25,6 +25,11 @@ export interface QdevBotConfig {
   memory?: {
     autoRecall?: Partial<AutoRecallConfig>;
   };
+  paramFilter?: {
+    enabled?: boolean;
+    drivers?: Record<string, { hidden: string[] }>;
+  };
+  disabledTools?: string[];
 }
 
 export interface ProviderConfig {
@@ -43,8 +48,12 @@ export interface ProviderConfig {
 }
 
 export interface MCPServerConfig {
-  command: string;
-  args: string[];
+  // HTTP mode (Streamable HTTP)
+  url?: string;
+  headers?: Record<string, string>;
+  // STDIO mode
+  command?: string;
+  args?: string[];
   env?: Record<string, string>;
 }
 

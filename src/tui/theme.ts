@@ -38,6 +38,8 @@ export const theme = {
   // Status
   statusModel: chalk.blue.bold,
   statusPhase: chalk.dim,
+  statusReady: chalk.green,
+  statusActive: chalk.yellow,
   statusThinking: chalk.magenta,
 
   // Errors

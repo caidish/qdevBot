@@ -27,7 +27,7 @@ import {
 } from "./config.js";
 import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
 import { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
-import { InstrMCPManager } from "./mcp/manager.js";
+import { InstrMCPAdapter } from "./mcp/instrmcp-adapter.js";
 import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
 import { resolve, dirname } from "path";
@@ -54,8 +54,8 @@ export interface QdevBotSession {
   session: AgentSession;
   sessionManager: SessionManager;
   config: QdevBotConfig;
-  mcpManager: InstrMCPManager | null;
-  /** Dispose all resources (session, MCP manager). */
+  instrMCPAdapter: InstrMCPAdapter | null;
+  /** Dispose all resources (session, MCP adapter). */
   dispose: () => Promise<void>;
 }
 
@@ -131,20 +131,16 @@ export async function createQdevBotSession(
     }
   }
 
-  // --- InstrMCP Manager ---
-  let mcpManager: InstrMCPManager | null = null;
+  // --- InstrMCP Adapter (eager connection) ---
+  let instrMCPAdapter: InstrMCPAdapter | null = null;
   const mcpConfig = config.mcp?.instrMCP;
-  if (mcpConfig) {
-    mcpManager = new InstrMCPManager({
-      command: mcpConfig.command,
-      args: mcpConfig.args,
-      env: mcpConfig.env,
-    });
+  if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
+    instrMCPAdapter = new InstrMCPAdapter(mcpConfig);
     try {
-      await mcpManager.connect();
-    } catch {
-      // MCP connection is optional; continue without it
-      mcpManager = null;
+      await instrMCPAdapter.connect();
+    } catch (err: any) {
+      // Log warning but don't crash — degrade gracefully
+      console.error(`instrMCP: ${err.message}`);
     }
   }
 
@@ -158,7 +154,7 @@ export async function createQdevBotSession(
   const memoryManager = new MemoryManager(memoryDir);
 
   const baseToolsOverride = createBaseToolsOverride(cwd);
-  const customTools = createCustomTools(mcpManager, memoryManager);
+  const customTools = createCustomTools(instrMCPAdapter, memoryManager);
   const activeToolNames = Object.keys(baseToolsOverride);
 
   // --- Build our system prompt ---
@@ -167,7 +163,9 @@ export async function createQdevBotSession(
     mode,
     workspaceDir,
     activeTools: activeToolNames,
-    mcpToolNames: mcpManager?.getToolNames() ?? [],
+    mcpToolNames: instrMCPAdapter?.getToolNames() ?? [],
+    mcpAnnotations: instrMCPAdapter?.getAnnotations(),
+    disabledTools: instrMCPAdapter ? new Set(instrMCPAdapter.getDisabledTools()) : undefined,
   });
 
   // --- Resource Loader (injects our prompt) ---
@@ -226,12 +224,12 @@ export async function createQdevBotSession(
   // --- Dispose function ---
   async function dispose(): Promise<void> {
     session.dispose();
-    if (mcpManager) {
-      await mcpManager.disconnect();
+    if (instrMCPAdapter) {
+      await instrMCPAdapter.disconnect();
     }
   }
 
-  return { session, sessionManager, config, mcpManager, dispose };
+  return { session, sessionManager, config, instrMCPAdapter, dispose };
 }
 
 /**

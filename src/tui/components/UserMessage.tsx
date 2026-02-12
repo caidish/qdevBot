@@ -13,7 +13,12 @@ interface UserMessageProps {
 export function UserMessage({ text }: UserMessageProps) {
   return (
     <Box marginY={0}>
-      <Text>{theme.userPrefix("> ")}{theme.userText(text)}</Text>
+      <Box width={2} flexShrink={0}>
+        <Text>{theme.userPrefix(">")}</Text>
+      </Box>
+      <Box flexGrow={1}>
+        <Text>{theme.userText(text)}</Text>
+      </Box>
     </Box>
   );
 }

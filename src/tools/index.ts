@@ -5,14 +5,14 @@
 
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
-import type { InstrMCPManager } from "../mcp/manager.js";
+import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import { MemoryManager } from "../memory/index.js";
 import { createReadTool } from "./read.js";
 import { createBashTool } from "./bash.js";
 import { createEditTool } from "./edit.js";
 import { createWriteTool } from "./write.js";
 import {
-  createInstrMCPCallTool,
+  createInstrMCPProxyTool,
   createSafetyCheckTool,
   createMeasurementPlanTool,
 } from "./instrmcp.js";
@@ -36,16 +36,16 @@ export function createBaseToolsOverride(cwd: string): Record<string, AgentTool> 
 
 /**
  * Create custom domain tools for AgentSessionConfig.customTools.
- * Includes instrMCP bridge, safety check, measurement plan, and memory tools.
+ * Includes instrMCP proxy, safety check, measurement plan, and memory tools.
  *
  * Accepts an explicit MemoryManager so it can be shared with auto-recall.
  */
 export function createCustomTools(
-  mcpManager: InstrMCPManager | null,
+  adapter: InstrMCPAdapter | null,
   memoryManager: MemoryManager,
 ): ToolDefinition[] {
   return [
-    createInstrMCPCallTool(mcpManager),
+    createInstrMCPProxyTool(adapter),
     createSafetyCheckTool(),
     createMeasurementPlanTool(),
     createMemorySaveTool(memoryManager),
@@ -58,7 +58,7 @@ export { createBashTool } from "./bash.js";
 export { createEditTool } from "./edit.js";
 export { createWriteTool } from "./write.js";
 export {
-  createInstrMCPCallTool,
+  createInstrMCPProxyTool,
   createSafetyCheckTool,
   createMeasurementPlanTool,
 } from "./instrmcp.js";
