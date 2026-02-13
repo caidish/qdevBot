@@ -15,7 +15,7 @@ import { ErrorBanner } from "./components/ErrorBanner.js";
 import { StreamingBar } from "./components/StreamingBar.js";
 import { tuiReducer, initialState } from "./reducer.js";
 import { subscribeToSession } from "../events.js";
-import { isQuitCommand, formatHelpText, formatMemoryText, formatContextText, buildContextSections, formatMCPText } from "./commands.js";
+import { isQuitCommand, formatHelpText, formatMemoryText, formatContextText, buildContextSections, formatMCPText, formatModelText } from "./commands.js";
 import type { QdevBotSession } from "../agent.js";
 
 function isCurrentlyThinking(msg: import("./types.js").AssistantMessageData | null): boolean {
@@ -169,14 +169,46 @@ export function App({ botSession }: AppProps) {
       onToolEndWithId: (toolCallId, _toolName, result, isError) => {
         dispatch({ type: "TOOL_END", toolCallId, result, isError });
       },
-      onUsageUpdate: ({ input, output }) => {
-        dispatch({ type: "USAGE_UPDATE", input, output });
+      onUsageUpdate: (usage) => {
+        dispatch({ type: "USAGE_UPDATE", ...usage });
       },
       onAgentStart: () => {
         dispatch({ type: "STREAM_START" });
       },
       onAgentEnd: () => {
         dispatch({ type: "AGENT_END" });
+
+        // Update context usage after each agent turn
+        const usage = botSession.getContextUsage();
+        if (usage) {
+          dispatch({ type: "CONTEXT_USAGE_UPDATE", tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent });
+
+          // Auto-compaction check
+          const { compactionConfig } = botSession;
+          if (
+            compactionConfig.enabled &&
+            usage.percent >= compactionConfig.autoThreshold &&
+            !botSession.session.isCompacting &&
+            botSession.session.pendingMessageCount === 0 &&
+            !exitRequested.current
+          ) {
+            dispatch({ type: "COMPACTION_START" });
+            dispatch({ type: "SYSTEM_MESSAGE", text: `Context at ${Math.round(usage.percent)}% — auto-compacting...` });
+            botSession.compact()
+              .then(() => {
+                dispatch({ type: "COMPACTION_END" });
+                dispatch({ type: "SYSTEM_MESSAGE", text: "Auto-compaction complete." });
+                const newUsage = botSession.getContextUsage();
+                if (newUsage) {
+                  dispatch({ type: "CONTEXT_USAGE_UPDATE", tokens: newUsage.tokens, contextWindow: newUsage.contextWindow, percent: newUsage.percent });
+                }
+              })
+              .catch((err: any) => {
+                dispatch({ type: "COMPACTION_END" });
+                dispatch({ type: "SYSTEM_MESSAGE", text: `Auto-compaction failed: ${err.message}` });
+              });
+          }
+        }
 
         // Drain completed background tasks and notify the agent via followUp
         if (botSession.bgManager) {
@@ -284,10 +316,106 @@ export function App({ botSession }: AppProps) {
             thinkingLevel: config.agent.thinkingLevel || "off",
             mcpToolNames: botSession.instrMCPAdapter?.getToolNames() ?? [],
             activeToolNames: botSession.session.getActiveToolNames?.() ?? [],
+            contextUsage: botSession.getContextUsage() ?? state.contextUsage,
           };
           const sections = buildContextSections(contextInfo);
           const contextText = formatContextText(contextInfo);
           dispatch({ type: "SYSTEM_MESSAGE", text: contextText, sections });
+          return;
+        }
+
+        if (text === "/compact" || text.startsWith("/compact ")) {
+          const userInstructions = text.slice(8).trim() || undefined;
+          dispatch({ type: "COMPACTION_START" });
+          dispatch({ type: "SYSTEM_MESSAGE", text: "Compacting conversation context..." });
+          botSession.compact(userInstructions)
+            .then(() => {
+              dispatch({ type: "COMPACTION_END" });
+              dispatch({ type: "SYSTEM_MESSAGE", text: "Compaction complete." });
+              // Refresh context usage after compaction
+              const usage = botSession.getContextUsage();
+              if (usage) {
+                dispatch({ type: "CONTEXT_USAGE_UPDATE", tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent });
+              }
+            })
+            .catch((err: any) => {
+              dispatch({ type: "COMPACTION_END" });
+              dispatch({ type: "SYSTEM_MESSAGE", text: `Compaction failed: ${err.message}` });
+            });
+          return;
+        }
+
+        if (text === "/model" || text.startsWith("/model ")) {
+          const sub = text.slice(6).trim();
+
+          // /model thinking <level>
+          if (sub.startsWith("thinking ")) {
+            const level = sub.slice(9).trim() as "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+            const validLevels = ["off", "minimal", "low", "medium", "high", "xhigh"];
+            if (!validLevels.includes(level)) {
+              dispatch({ type: "SYSTEM_MESSAGE", text: `Invalid thinking level: ${level}\nValid: ${validLevels.join(", ")}` });
+              return;
+            }
+            botSession.session.setThinkingLevel(level);
+            dispatch({ type: "SESSION_READY", modelName: state.modelName, thinkingLevel: level });
+            dispatch({ type: "SYSTEM_MESSAGE", text: `Thinking level set to: ${level}` });
+            return;
+          }
+
+          // /model <provider/modelId>
+          if (sub) {
+            const registry = botSession.session.modelRegistry;
+            const slashIdx = sub.indexOf("/");
+            let provider: string;
+            let modelId: string;
+            if (slashIdx === -1) {
+              provider = "anthropic";
+              modelId = sub;
+            } else {
+              provider = sub.slice(0, slashIdx);
+              modelId = sub.slice(slashIdx + 1);
+            }
+            const model = registry.find(provider, modelId);
+            if (!model) {
+              dispatch({ type: "SYSTEM_MESSAGE", text: `Model not found: ${sub}\nUse /model to see available models.` });
+              return;
+            }
+            try {
+              await botSession.session.setModel(model);
+              const newName = `${model.provider}/${model.id}`;
+              dispatch({ type: "SESSION_READY", modelName: newName, thinkingLevel: botSession.session.thinkingLevel });
+              dispatch({ type: "SYSTEM_MESSAGE", text: `Model switched to: ${newName}` });
+            } catch (err: any) {
+              dispatch({ type: "SYSTEM_MESSAGE", text: `Failed to switch model: ${err.message}` });
+            }
+            return;
+          }
+
+          // /model (no args) — show info
+          const currentModel = botSession.session.model;
+          if (!currentModel) {
+            dispatch({ type: "SYSTEM_MESSAGE", text: "No model currently selected." });
+            return;
+          }
+          const registry = botSession.session.modelRegistry;
+          const available = registry.getAvailable().map((m) => ({
+            id: m.id,
+            name: m.name,
+            provider: m.provider,
+          }));
+          const info = {
+            currentModel: {
+              id: currentModel.id,
+              name: currentModel.name,
+              provider: currentModel.provider,
+              contextWindow: currentModel.contextWindow,
+              reasoning: currentModel.reasoning,
+              cost: currentModel.cost,
+            },
+            thinkingLevel: botSession.session.thinkingLevel,
+            availableModels: available,
+          };
+          dispatch({ type: "SYSTEM_MESSAGE", text: formatModelText(info) });
           return;
         }
 
@@ -397,7 +525,8 @@ export function App({ botSession }: AppProps) {
   const isInputDisabled =
     anyPanelActive ||
     barNavIndex != null ||
-    state.phase === "initializing";
+    state.phase === "initializing" ||
+    state.isCompacting;
 
   // Called by InputBox when user presses Down past history end
   const handleNavigateDown = useCallback(() => {
@@ -456,13 +585,13 @@ export function App({ botSession }: AppProps) {
       />
       {separator}
       <StatusBar
-        modelName={state.modelName}
-        thinkingLevel={state.thinkingLevel}
         phase={state.phase}
         mcpStatus={botSession.instrMCPAdapter
           ? (botSession.instrMCPAdapter.isConnected() ? "connected" : "disconnected")
           : undefined}
         backgroundTaskCount={state.backgroundTasks.filter((t) => t.status === "running").length}
+        contextUsage={state.contextUsage}
+        isCompacting={state.isCompacting}
       />
     </>
   );

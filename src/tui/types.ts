@@ -71,6 +71,12 @@ export interface BackgroundTaskSummaryTUI {
   startedAt: number;
 }
 
+export interface ContextUsageTUI {
+  tokens: number;
+  contextWindow: number;
+  percent: number;
+}
+
 export interface TUIState {
   phase: SessionPhase;
   modelName: string;
@@ -78,8 +84,10 @@ export interface TUIState {
   messages: MessageData[];
   currentAssistant: AssistantMessageData | null;
   error: string | null;
-  tokenUsage: { input: number; output: number } | null;
+  tokenUsage: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number } | null;
   backgroundTasks: BackgroundTaskSummaryTUI[];
+  contextUsage: ContextUsageTUI | null;
+  isCompacting: boolean;
 }
 
 export type TUIAction =
@@ -93,9 +101,12 @@ export type TUIAction =
   | { type: "TOOL_END"; toolCallId: string; result: unknown; isError: boolean }
   | { type: "AGENT_END" }
   | { type: "SESSION_ERROR"; error: string }
-  | { type: "USAGE_UPDATE"; input: number; output: number }
+  | { type: "USAGE_UPDATE"; input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number }
   | { type: "CLEAR_MESSAGES" }
   | { type: "SYSTEM_MESSAGE"; text: string; sections?: ContextSection[] }
   | { type: "BG_TASK_CREATED"; taskId: string; toolName: string; startedAt: number }
   | { type: "BG_TASK_COMPLETED"; taskId: string }
-  | { type: "BG_TASK_CANCELLED"; taskId: string };
+  | { type: "BG_TASK_CANCELLED"; taskId: string }
+  | { type: "CONTEXT_USAGE_UPDATE"; tokens: number; contextWindow: number; percent: number }
+  | { type: "COMPACTION_START" }
+  | { type: "COMPACTION_END" };

@@ -22,7 +22,9 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/clear", aliases: [], description: "Clear conversation" },
   { name: "/memory", aliases: [], description: "Show workspace memory" },
   { name: "/context", aliases: [], description: "Show agent context" },
+  { name: "/compact", aliases: [], description: "Compact conversation context" },
   { name: "/mcp", aliases: [], description: "instrMCP status and tools" },
+  { name: "/model", aliases: [], description: "Show or change model and thinking level" },
   { name: "/instrmcp-config", aliases: ["/params"], description: "Configure instrMCP parameter visibility" },
 ];
 
@@ -136,6 +138,7 @@ export interface ContextInfo {
   thinkingLevel: string;
   mcpToolNames: string[];
   activeToolNames: string[];
+  contextUsage?: { tokens: number; contextWindow: number; percent: number } | null;
 }
 
 /**
@@ -150,6 +153,14 @@ export function formatContextText(info: ContextInfo): string {
   lines.push(`**Model:** ${info.modelName}`);
   lines.push(`**Thinking:** ${info.thinkingLevel}`);
   lines.push(`**Workspace:** ${workspaceDir}`);
+
+  // Context usage
+  if (info.contextUsage) {
+    const u = info.contextUsage;
+    const tokensK = (u.tokens / 1000).toFixed(1);
+    const windowK = (u.contextWindow / 1000).toFixed(0);
+    lines.push(`**Context:** ${tokensK}k / ${windowK}k tokens (${Math.round(u.percent)}%)`);
+  }
 
   // Workspace files loaded into system prompt
   const contextFiles = loadWorkspaceContext(workspaceDir);
@@ -232,14 +243,24 @@ export function buildContextSections(info: ContextInfo): ContextSection[] {
   const sections: ContextSection[] = [];
 
   // Config
+  const configDetails = [
+    `Model: ${info.modelName}`,
+    `Thinking: ${info.thinkingLevel}`,
+    `Workspace: ${workspaceDir}`,
+  ];
+  let configSummary = `${info.modelName} | ${info.thinkingLevel}`;
+  if (info.contextUsage) {
+    const u = info.contextUsage;
+    const tokensK = (u.tokens / 1000).toFixed(1);
+    const windowK = (u.contextWindow / 1000).toFixed(0);
+    const usageLine = `Context: ${tokensK}k / ${windowK}k tokens (${Math.round(u.percent)}%)`;
+    configDetails.push(usageLine);
+    configSummary += ` | ${Math.round(u.percent)}% ctx`;
+  }
   sections.push({
     title: "Config",
-    summary: `${info.modelName} | ${info.thinkingLevel}`,
-    details: [
-      `Model: ${info.modelName}`,
-      `Thinking: ${info.thinkingLevel}`,
-      `Workspace: ${workspaceDir}`,
-    ],
+    summary: configSummary,
+    details: configDetails,
   });
 
   // Workspace files
@@ -328,6 +349,54 @@ export function buildContextSections(info: ContextInfo): ContextSection[] {
   }
 
   return sections;
+}
+
+/**
+ * Info needed to display model details via /model command.
+ */
+export interface ModelInfo {
+  currentModel: {
+    id: string;
+    name: string;
+    provider: string;
+    contextWindow: number;
+    reasoning: boolean;
+    cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  };
+  thinkingLevel: string;
+  availableModels: Array<{ id: string; name: string; provider: string }>;
+}
+
+/**
+ * Format model info text for the /model command.
+ */
+export function formatModelText(info: ModelInfo): string {
+  const m = info.currentModel;
+  const ctxK = Math.round(m.contextWindow / 1000);
+  const lines: string[] = [
+    "## Current Model",
+    "",
+    `**Model:** ${m.provider}/${m.id}`,
+    `**Name:** ${m.name}`,
+    `**Thinking:** ${info.thinkingLevel}`,
+    `**Context window:** ${ctxK}k tokens`,
+    `**Reasoning:** ${m.reasoning ? "yes" : "no"}`,
+    `**Cost:** $${m.cost.input}/M input, $${m.cost.output}/M output`,
+  ];
+
+  if (info.availableModels.length > 0) {
+    lines.push("", "### Available models");
+    for (const am of info.availableModels) {
+      const marker = am.id === m.id && am.provider === m.provider ? " *(current)*" : "";
+      lines.push(`- ${am.provider}/${am.id}${marker}`);
+    }
+  }
+
+  lines.push("", "### Usage");
+  lines.push("- `/model <provider/modelId>` — switch model");
+  lines.push("- `/model thinking <level>` — change thinking (off|minimal|low|medium|high|xhigh)");
+
+  return lines.join("\n");
 }
 
 /**

@@ -6,6 +6,11 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync } from "fs";
 import { join, resolve } from "path";
 import { homedir } from "os";
+import {
+  type CompactionConfig,
+  type ToolResultPruningConfig,
+  resolveCompactionConfig,
+} from "./compaction/index.js";
 
 export interface AutoRecallConfig {
   enabled: boolean;
@@ -32,12 +37,15 @@ export interface QdevBotConfig {
     autoRecall?: Partial<AutoRecallConfig>;
   };
   background?: Partial<BackgroundConfig>;
+  compaction?: Partial<CompactionConfig> & { toolResultPruning?: Partial<ToolResultPruningConfig> };
   paramFilter?: {
     enabled?: boolean;
     drivers?: Record<string, { hidden: string[] }>;
   };
   disabledTools?: string[];
 }
+
+export type { CompactionConfig, ToolResultPruningConfig };
 
 export interface ProviderConfig {
   baseUrl: string;
@@ -223,6 +231,11 @@ export function resolveBackgroundConfig(config: QdevBotConfig): BackgroundConfig
     ...config.background,
   };
 }
+
+/**
+ * Resolve compaction config with defaults.
+ */
+export { resolveCompactionConfig };
 
 function ensureDir(dir: string): void {
   if (!existsSync(dir)) {

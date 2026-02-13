@@ -321,6 +321,40 @@
 - [x] TypeScript compilation clean (`npx tsc` — 0 errors)
 - [x] All vitest tests pass (396 total — 353 existing + 43 new)
 
+## Phase 22: Conversation Compactification
+- [x] `workspace/compaction/COMPACT.md` — User-editable compaction prompt with physics-domain sections
+- [x] `src/compaction/index.ts` — CompactionConfig interface, DEFAULT_COMPACTION_CONFIG, resolveCompactionConfig()
+- [x] `src/compaction/prompt-loader.ts` — loadCompactPrompt (workspace + profile), buildCompactInstructions
+- [x] `src/compaction/tool-result-pruner.ts` — Reversible tool result compression (keeps recent N, never prunes safety_check)
+- [x] `src/config.ts` — Add `compaction?` field to QdevBotConfig, re-export resolveCompactionConfig
+- [x] `src/agent.ts` — Compose transformContext (pruner → auto-recall), disable SDK auto-compact, expose getContextUsage/compact on QdevBotSession
+- [x] `src/tui/types.ts` — ContextUsageTUI, contextUsage/isCompacting state, CONTEXT_USAGE_UPDATE/COMPACTION_START/COMPACTION_END actions
+- [x] `src/tui/reducer.ts` — Handle compaction actions, initialState with contextUsage/isCompacting
+- [x] `src/tui/commands.ts` — `/compact` command in SLASH_COMMANDS registry
+- [x] `src/tui/App.tsx` — `/compact [instructions]` handler, auto-compaction on agent_end, context usage tracking, input blocked during compaction
+- [x] `src/tui/components/StatusBar.tsx` — Context usage indicator (green/yellow/red), compacting phase display
+- [x] `tests/test-compaction.ts` — 28 tests (config resolution, prompt loader, tool result pruner, TUI reducer, workspace templates, command registry)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (455 total)
+
+### Phase 22b: Compaction State File Generation & Auto-Loading
+- [x] `workspace/compaction/COMPACT.md` — Add XML extraction tags (`<safety-boundaries>`, `<device-state>`, `<data-files>`)
+- [x] `src/compaction/state-extractor.ts` — `extractStateFiles()` parses XML tags from summary, writes to workspace files
+- [x] `src/compaction/state-loader.ts` — `createStateLoaderTransform()` reads state files, injects `<compaction-state>` block
+- [x] `src/compaction/index.ts` — Export state-extractor and state-loader
+- [x] `src/agent.ts` — Wire state loader in transformContext chain (pruner → state loader → auto-recall), call extractStateFiles after compact
+- [x] `tests/test-compaction.ts` — 19 new tests (extractTag, extractStateFiles, loadStateBlock, createStateLoaderTransform)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (474 total)
+
+## Phase 23: /model Command + StatusBar Slim-Down
+- [x] `src/tui/components/StatusBar.tsx` — Remove `modelName` and `thinkingLevel` props; slim bar to `● qdevBot | <phase> | ctx: ...`
+- [x] `src/tui/commands.ts` — Register `/model` command, add `ModelInfo` interface and `formatModelText()` helper
+- [x] `src/tui/App.tsx` — Handle `/model` (show info), `/model <provider/id>` (switch model), `/model thinking <level>` (switch thinking); remove model/thinking from StatusBar props
+- [x] `tests/test-tui.tsx` — Updated StatusBar tests, added 5 formatModelText tests
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (484 total)
+
 ## Documentation
 - [x] `ARCHITECTURE.md` - Full agent loop documentation (updated for direct construction, memory system, auto-recall)
 - [x] `README.md` - Memory system section with auto-recall, updated project structure and test counts

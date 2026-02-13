@@ -5,6 +5,7 @@
  */
 
 import { Agent } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import {
   AgentSession,
   SessionManager,
@@ -24,7 +25,9 @@ import {
   isInitialized,
   resolveAutoRecallConfig,
   resolveBackgroundConfig,
+  resolveCompactionConfig,
   type QdevBotConfig,
+  type CompactionConfig,
 } from "./config.js";
 import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
 import { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
@@ -33,6 +36,7 @@ import { BackgroundTaskManager } from "./background/manager.js";
 import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
+import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform } from "./compaction/index.js";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 
@@ -53,15 +57,26 @@ export interface CreateQdevBotSessionOptions {
   promptMode?: PromptMode;
 }
 
+export interface ContextUsageInfo {
+  tokens: number;
+  contextWindow: number;
+  percent: number;
+}
+
 export interface QdevBotSession {
   session: AgentSession;
   sessionManager: SessionManager;
   config: QdevBotConfig;
+  compactionConfig: CompactionConfig;
   instrMCPAdapter: InstrMCPAdapter | null;
   /** Background task manager — null when background is disabled. */
   bgManager: BackgroundTaskManager | null;
   /** Background signal for Ctrl+B — null when background is disabled. */
   bgSignal: BackgroundSignal | null;
+  /** Get current context window usage. Returns undefined if not available. */
+  getContextUsage: () => ContextUsageInfo | undefined;
+  /** Manually compact the session with physics-aware instructions. */
+  compact: (userInstructions?: string) => Promise<void>;
   /** Dispose all resources (session, MCP adapter, background tasks). */
   dispose: () => Promise<void>;
 }
@@ -78,6 +93,7 @@ export async function createQdevBotSession(
   const agentDir = getQdevBotDir();
   const config = loadConfig();
   const mode = opts.promptMode ?? PromptMode.Full;
+  const compactionConfig = resolveCompactionConfig(config.compaction);
 
   if (!opts.ephemeral && !isInitialized()) {
     throw new Error(
@@ -221,7 +237,20 @@ export async function createQdevBotSession(
 
   const thinkingLevel = opts.thinkingLevel || config.agent.thinkingLevel;
   const autoRecallConfig = resolveAutoRecallConfig(config);
-  const transformContext = createAutoRecallTransform(memoryManager, autoRecallConfig);
+
+  // --- Compose transformContext: pruner → state loader → auto-recall ---
+  const pruner = createToolResultPruner(compactionConfig.toolResultPruning);
+  const stateLoader = createStateLoaderTransform(workspaceDir);
+  const autoRecall = createAutoRecallTransform(memoryManager, autoRecallConfig);
+
+  const transformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
+    // Phase 1: prune old large tool results
+    const pruned = pruner(messages);
+    // Phase 2: inject compaction state files
+    const withState = stateLoader(pruned);
+    // Phase 3: inject auto-recalled memories
+    return autoRecall(withState, signal);
+  };
 
   const agent = new Agent({
     initialState: {
@@ -246,6 +275,26 @@ export async function createQdevBotSession(
     cwd,
   });
 
+  // --- Disable SDK auto-compaction (we manage it ourselves) ---
+  session.setAutoCompactionEnabled(false);
+
+  // --- Context usage helper ---
+  function getContextUsage(): ContextUsageInfo | undefined {
+    const usage = session.getContextUsage();
+    if (!usage) return undefined;
+    return { tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent };
+  }
+
+  // --- Manual compact helper ---
+  async function compactSession(userInstructions?: string): Promise<void> {
+    const instructions = buildCompactInstructions(workspaceDir, compactionConfig, userInstructions);
+    const result = await session.compact(instructions);
+    // Extract structured state files from the compaction summary
+    if (result?.summary) {
+      extractStateFiles(result.summary, workspaceDir);
+    }
+  }
+
   // --- Dispose function ---
   async function dispose(): Promise<void> {
     session.dispose();
@@ -256,7 +305,18 @@ export async function createQdevBotSession(
     }
   }
 
-  return { session, sessionManager, config, instrMCPAdapter, bgManager, bgSignal, dispose };
+  return {
+    session,
+    sessionManager,
+    config,
+    compactionConfig,
+    instrMCPAdapter,
+    bgManager,
+    bgSignal,
+    getContextUsage,
+    compact: compactSession,
+    dispose,
+  };
 }
 
 /**

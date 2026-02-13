@@ -10,7 +10,7 @@ import type { SessionPhase } from "../types.js";
 
 export interface StreamingBarProps {
   phase: SessionPhase;
-  tokenUsage: { input: number; output: number } | null;
+  tokenUsage: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number } | null;
   startedAt?: number;
   isThinking: boolean;
   hasBackgroundTasks?: boolean;
@@ -36,7 +36,17 @@ export function StreamingBar({ phase, tokenUsage, startedAt, isThinking, hasBack
   const parts: string[] = [];
 
   if (tokenUsage) {
-    parts.push(`in: ${formatTokens(tokenUsage.input)} / out: ${formatTokens(tokenUsage.output)}`);
+    const { input, output, cacheRead, totalTokens } = tokenUsage;
+    // Show whichever numbers are meaningful
+    if (totalTokens > 0) {
+      let usage = `${formatTokens(totalTokens)} tokens`;
+      if (cacheRead > 0) {
+        usage += ` (${formatTokens(cacheRead)} cached)`;
+      }
+      parts.push(usage);
+    } else if (input > 0 || output > 0) {
+      parts.push(`in: ${formatTokens(input)} / out: ${formatTokens(output)}`);
+    }
   }
 
   if (startedAt) {

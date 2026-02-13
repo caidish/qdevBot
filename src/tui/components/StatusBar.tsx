@@ -1,30 +1,49 @@
 /**
- * Status bar showing model, thinking level, and session phase.
+ * Status bar showing model, thinking level, session phase, and context usage.
  */
 
 import React, { useState, useEffect } from "react";
 import { Text, Box } from "ink";
 import { Spinner } from "@inkjs/ui";
 import { theme } from "../theme.js";
-import type { SessionPhase } from "../types.js";
+import type { SessionPhase, ContextUsageTUI } from "../types.js";
 
 interface StatusBarProps {
-  modelName: string;
-  thinkingLevel: string;
   phase: SessionPhase;
   mcpStatus?: "connected" | "disconnected";
   backgroundTaskCount?: number;
+  contextUsage?: ContextUsageTUI | null;
+  isCompacting?: boolean;
 }
 
 const DOT_FRAMES = [".", "..", "..."];
 
-export function StatusBar({ modelName, thinkingLevel, phase, mcpStatus, backgroundTaskCount }: StatusBarProps) {
+/**
+ * Format token count for display (e.g., "45k", "1.2M").
+ */
+function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
+  return `${tokens}`;
+}
+
+/**
+ * Get color for context usage percentage.
+ * Green < warningThreshold, yellow warning..auto, red >= auto.
+ */
+function usageColor(percent: number): "green" | "yellow" | "red" {
+  if (percent >= 90) return "red";
+  if (percent >= 70) return "yellow";
+  return "green";
+}
+
+export function StatusBar({ phase, mcpStatus, backgroundTaskCount, contextUsage, isCompacting }: StatusBarProps) {
   const [dotIndex, setDotIndex] = useState(0);
 
   const isActive = phase === "streaming" || phase === "tool_executing";
 
   useEffect(() => {
-    if (!isActive) {
+    if (!isActive && !isCompacting) {
       setDotIndex(0);
       return;
     }
@@ -32,9 +51,17 @@ export function StatusBar({ modelName, thinkingLevel, phase, mcpStatus, backgrou
       setDotIndex((i) => (i + 1) % DOT_FRAMES.length);
     }, 500);
     return () => clearInterval(timer);
-  }, [isActive]);
+  }, [isActive, isCompacting]);
 
   function renderPhase() {
+    if (isCompacting) {
+      return (
+        <Box>
+          <Spinner label="" />
+          <Text>{theme.statusActive("compacting" + DOT_FRAMES[dotIndex])}</Text>
+        </Box>
+      );
+    }
     switch (phase) {
       case "ready":
         return <Text>{theme.statusReady("ready")}</Text>;
@@ -70,16 +97,18 @@ export function StatusBar({ modelName, thinkingLevel, phase, mcpStatus, backgrou
       </Box>
       <Box flexGrow={1}>
         <Text>{theme.statusModel("qdevBot")}</Text>
-        {modelName && (
-          <Text>{theme.separator(" | ")}{theme.textDim(modelName)}</Text>
-        )}
-        {thinkingLevel && thinkingLevel !== "off" && (
-          <Text>{theme.separator(" | ")}{theme.statusThinking(`thinking: ${thinkingLevel}`)}</Text>
-        )}
         <Text>{theme.separator(" | ")}</Text>
         {renderPhase()}
         {backgroundTaskCount != null && backgroundTaskCount > 0 && (
           <Text>{theme.separator(" | ")}<Text color="cyan">{backgroundTaskCount} bg</Text></Text>
+        )}
+        {contextUsage && (
+          <Text>
+            {theme.separator(" | ")}
+            <Text color={usageColor(contextUsage.percent)}>
+              ctx: {formatTokenCount(contextUsage.tokens)}/{formatTokenCount(contextUsage.contextWindow)} ({Math.round(contextUsage.percent)}%)
+            </Text>
+          </Text>
         )}
       </Box>
     </Box>

@@ -10,7 +10,8 @@ import { Text, Box, useInput } from "ink";
 import { tuiReducer, initialState } from "../src/tui/reducer.js";
 import { renderMarkdown } from "../src/tui/markdown.js";
 import { bufferReducer, initialBufferState } from "../src/tui/hooks/useInputBuffer.js";
-import { matchCommands, matchCommandsWithInfo, isQuitCommand, isKnownCommand, formatHelpText, formatContextText, buildContextSections, SLASH_COMMANDS } from "../src/tui/commands.js";
+import { matchCommands, matchCommandsWithInfo, isQuitCommand, isKnownCommand, formatHelpText, formatContextText, buildContextSections, formatModelText, SLASH_COMMANDS } from "../src/tui/commands.js";
+import type { ModelInfo } from "../src/tui/commands.js";
 import { SystemMessage } from "../src/tui/components/SystemMessage.js";
 import { CompletionList } from "../src/tui/components/CompletionList.js";
 import { WorkspaceBar } from "../src/tui/components/WorkspaceBar.js";
@@ -336,39 +337,22 @@ describe("markdown rendering", () => {
 // ─── Component Rendering Tests ─────────────────────────────────────────
 
 describe("StatusBar component", () => {
-  it("renders model name and phase", () => {
+  it("renders label and phase without model name", () => {
     const { lastFrame } = render(
       React.createElement(StatusBar, {
-        modelName: "claude-sonnet-4-5",
-        thinkingLevel: "high",
         phase: "ready",
       })
     );
     const output = stripAnsi(lastFrame()!);
     expect(output).toContain("qdevBot");
-    expect(output).toContain("claude-sonnet-4-5");
-    expect(output).toContain("thinking: high");
     expect(output).toContain("ready");
-  });
-
-  it("hides thinking when off", () => {
-    const { lastFrame } = render(
-      React.createElement(StatusBar, {
-        modelName: "test",
-        thinkingLevel: "off",
-        phase: "streaming",
-      })
-    );
-    const output = stripAnsi(lastFrame()!);
+    expect(output).not.toContain("claude");
     expect(output).not.toContain("thinking");
-    expect(output).toContain("responding");
   });
 
   it("ready phase shows 'ready' text", () => {
     const { lastFrame } = render(
       React.createElement(StatusBar, {
-        modelName: "test",
-        thinkingLevel: "off",
         phase: "ready",
       })
     );
@@ -379,8 +363,6 @@ describe("StatusBar component", () => {
   it("streaming phase shows 'responding' text", () => {
     const { lastFrame } = render(
       React.createElement(StatusBar, {
-        modelName: "test",
-        thinkingLevel: "off",
         phase: "streaming",
       })
     );
@@ -391,8 +373,6 @@ describe("StatusBar component", () => {
   it("tool_executing phase shows 'running tool' text", () => {
     const { lastFrame } = render(
       React.createElement(StatusBar, {
-        modelName: "test",
-        thinkingLevel: "off",
         phase: "tool_executing",
       })
     );
@@ -1245,11 +1225,12 @@ describe("command registry", () => {
     expect(matches[0].description).toBe("Exit qdevBot");
   });
 
-  it("matchCommandsWithInfo narrows to /memory and /mcp for /m prefix", () => {
+  it("matchCommandsWithInfo narrows to /memory, /model, and /mcp for /m prefix", () => {
     const matches = matchCommandsWithInfo("/m");
-    expect(matches).toHaveLength(2);
+    expect(matches).toHaveLength(3);
     const names = matches.map((m) => m.name);
     expect(names).toContain("/memory");
+    expect(names).toContain("/model");
     expect(names).toContain("/mcp");
   });
 
@@ -1325,6 +1306,57 @@ describe("command registry", () => {
     });
     const mcp = sections.find((s) => s.title === "MCP tools")!;
     expect(mcp.summary).toBe("Not connected");
+  });
+});
+
+// ─── /model command tests ──────────────────────────────────────────────
+
+describe("formatModelText", () => {
+  const sampleInfo: ModelInfo = {
+    currentModel: {
+      id: "claude-sonnet-4-5",
+      name: "Claude Sonnet 4.5",
+      provider: "anthropic",
+      contextWindow: 200000,
+      reasoning: true,
+      cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+    },
+    thinkingLevel: "high",
+    availableModels: [
+      { id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", provider: "anthropic" },
+      { id: "claude-haiku-4-5", name: "Claude Haiku 4.5", provider: "anthropic" },
+    ],
+  };
+
+  it("shows current model details", () => {
+    const text = formatModelText(sampleInfo);
+    expect(text).toContain("anthropic/claude-sonnet-4-5");
+    expect(text).toContain("Claude Sonnet 4.5");
+    expect(text).toContain("high");
+    expect(text).toContain("200k");
+    expect(text).toContain("yes"); // reasoning
+  });
+
+  it("lists available models with current marker", () => {
+    const text = formatModelText(sampleInfo);
+    expect(text).toContain("claude-sonnet-4-5");
+    expect(text).toContain("*(current)*");
+    expect(text).toContain("claude-haiku-4-5");
+  });
+
+  it("shows usage instructions", () => {
+    const text = formatModelText(sampleInfo);
+    expect(text).toContain("/model <provider/modelId>");
+    expect(text).toContain("/model thinking <level>");
+  });
+
+  it("isKnownCommand recognizes /model", () => {
+    expect(isKnownCommand("/model")).toBe(true);
+  });
+
+  it("matchCommands returns /model for /mo prefix", () => {
+    const matches = matchCommands("/mo");
+    expect(matches).toContain("/model");
   });
 });
 
@@ -3704,8 +3736,6 @@ describe("BG: StatusBar shows background task count", () => {
   it("shows 'N bg' when backgroundTaskCount > 0", () => {
     const { lastFrame } = render(
       React.createElement(StatusBar, {
-        modelName: "test-model",
-        thinkingLevel: "off",
         phase: "ready" as const,
         backgroundTaskCount: 2,
       })
@@ -3717,8 +3747,6 @@ describe("BG: StatusBar shows background task count", () => {
   it("does not show bg indicator when count is 0", () => {
     const { lastFrame } = render(
       React.createElement(StatusBar, {
-        modelName: "test-model",
-        thinkingLevel: "off",
         phase: "ready" as const,
         backgroundTaskCount: 0,
       })
@@ -3730,8 +3758,6 @@ describe("BG: StatusBar shows background task count", () => {
   it("does not show bg indicator when prop is undefined", () => {
     const { lastFrame } = render(
       React.createElement(StatusBar, {
-        modelName: "test-model",
-        thinkingLevel: "off",
         phase: "ready" as const,
       })
     );
@@ -3946,8 +3972,6 @@ describe("BG: Reducer backgroundTasks tracking for StatusBar", () => {
 
     const { lastFrame } = render(
       React.createElement(StatusBar, {
-        modelName: "test",
-        thinkingLevel: "off",
         phase: "ready" as const,
         backgroundTaskCount: runningCount,
       })

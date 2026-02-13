@@ -37,6 +37,8 @@ export const initialState: TUIState = {
   error: null,
   tokenUsage: null,
   backgroundTasks: [],
+  contextUsage: null,
+  isCompacting: false,
 };
 
 export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
@@ -252,7 +254,13 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
     case "USAGE_UPDATE":
       return {
         ...state,
-        tokenUsage: { input: action.input, output: action.output },
+        tokenUsage: {
+          input: action.input,
+          output: action.output,
+          cacheRead: action.cacheRead,
+          cacheWrite: action.cacheWrite,
+          totalTokens: action.totalTokens,
+        },
       };
 
     case "SESSION_ERROR":
@@ -306,6 +314,28 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
         backgroundTasks: state.backgroundTasks.map((t) =>
           t.id === action.taskId ? { ...t, status: "cancelled" } : t
         ),
+      };
+
+    case "CONTEXT_USAGE_UPDATE":
+      return {
+        ...state,
+        contextUsage: {
+          tokens: action.tokens,
+          contextWindow: action.contextWindow,
+          percent: action.percent,
+        },
+      };
+
+    case "COMPACTION_START":
+      return {
+        ...state,
+        isCompacting: true,
+      };
+
+    case "COMPACTION_END":
+      return {
+        ...state,
+        isCompacting: false,
       };
 
     default:
