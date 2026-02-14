@@ -24,6 +24,9 @@ import {
   createMemorySearchTool,
 } from "./memory.js";
 import { createCheckBackgroundTool } from "./check-background.js";
+import { createEnterPlanModeTool, createExitPlanModeTool } from "./plan.js";
+import type { PlanManager } from "../planning/manager.js";
+import { wrapWriteForPlanMode, wrapEditForPlanMode, wrapBashForPlanMode } from "../planning/sandbox.js";
 
 export interface BackgroundWrapConfig {
   manager: BackgroundTaskManager;
@@ -37,10 +40,12 @@ export interface BackgroundWrapConfig {
  * Create the base tools override map for AgentSessionConfig.baseToolsOverride.
  * These replace Pi-Agent's default tools entirely.
  * When background config is provided, wraps bash for background execution.
+ * When planManager is provided, wraps write/edit/bash with plan mode sandbox.
  */
 export function createBaseToolsOverride(
   cwd: string,
   bgConfig?: BackgroundWrapConfig,
+  planManager?: PlanManager | null,
 ): Record<string, AgentTool> {
   let bash: AgentTool = createBashTool(cwd);
   if (bgConfig?.enabled && bgConfig.bashTimeoutMs > 0) {
@@ -51,11 +56,21 @@ export function createBaseToolsOverride(
     });
   }
 
+  let edit: AgentTool = createEditTool(cwd);
+  let write: AgentTool = createWriteTool(cwd);
+
+  // Plan mode sandbox: wrap write/edit/bash to enforce plan-file-only writes
+  if (planManager) {
+    write = wrapWriteForPlanMode(write, planManager, cwd);
+    edit = wrapEditForPlanMode(edit, planManager, cwd);
+    bash = wrapBashForPlanMode(bash, planManager);
+  }
+
   return {
     read: createReadTool(cwd),
     bash,
-    edit: createEditTool(cwd),
-    write: createWriteTool(cwd),
+    edit,
+    write,
   };
 }
 
@@ -68,8 +83,9 @@ export function createCustomTools(
   adapter: InstrMCPAdapter | null,
   memoryManager: MemoryManager,
   bgConfig?: BackgroundWrapConfig,
+  planManager?: PlanManager | null,
 ): ToolDefinition[] {
-  let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter);
+  let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter, planManager);
   if (bgConfig?.enabled && bgConfig.instrMcpTimeoutMs > 0) {
     instrmcp = wrapToolDefinitionForBackground(instrmcp, {
       autoBackgroundMs: bgConfig.instrMcpTimeoutMs,
@@ -90,6 +106,11 @@ export function createCustomTools(
     tools.push(createCheckBackgroundTool(bgConfig.manager));
   }
 
+  if (planManager) {
+    tools.push(createEnterPlanModeTool(planManager));
+    tools.push(createExitPlanModeTool(planManager));
+  }
+
   return tools;
 }
 
@@ -106,3 +127,7 @@ export {
   createMemorySaveTool,
   createMemorySearchTool,
 } from "./memory.js";
+export {
+  createEnterPlanModeTool,
+  createExitPlanModeTool,
+} from "./plan.js";

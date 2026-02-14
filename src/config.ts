@@ -1,9 +1,17 @@
 /**
  * Config loading and user state directory management.
  * Handles ~/.qdevbot/ directory creation and config file loading.
+ *
+ * Config is stored in ~/.qdevbot/config/ as 4 focused files:
+ *   model.json     — defaultModel, thinkingLevel, providers
+ *   instrmcp.json  — instrMCP connection, paramFilter, disabledTools
+ *   mcp.json       — generic MCP servers
+ *   setting.json   — memory, background, compaction
+ *
+ * Auto-migrates from legacy single config.json on first load.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync, unlinkSync } from "fs";
 import { join, resolve } from "path";
 import { homedir } from "os";
 import {
@@ -72,20 +80,67 @@ export interface MCPServerConfig {
   env?: Record<string, string>;
 }
 
+// --- Split config interfaces ---
+
+export interface ModelConfig {
+  defaultModel: string;
+  thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  providers: Record<string, ProviderConfig>;
+}
+
+export interface InstrMCPConfig {
+  url?: string;
+  headers?: Record<string, string>;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  paramFilter?: {
+    enabled?: boolean;
+    drivers?: Record<string, { hidden: string[] }>;
+  };
+  disabledTools?: string[];
+}
+
+export interface GenericMCPConfig {
+  [serverName: string]: MCPServerConfig;
+}
+
+export interface SettingConfig {
+  memory?: {
+    autoRecall?: Partial<AutoRecallConfig>;
+  };
+  background?: Partial<BackgroundConfig>;
+  compaction?: Partial<CompactionConfig> & { toolResultPruning?: Partial<ToolResultPruningConfig> };
+}
+
+// --- Path constants ---
+
 const QDEVBOT_DIR = join(homedir(), ".qdevbot");
-const CONFIG_PATH = join(QDEVBOT_DIR, "config.json");
+const LEGACY_CONFIG_PATH = join(QDEVBOT_DIR, "config.json");
+const CONFIG_DIR = join(QDEVBOT_DIR, "config");
+const MODEL_CONFIG_PATH = join(CONFIG_DIR, "model.json");
+const INSTRMCP_CONFIG_PATH = join(CONFIG_DIR, "instrmcp.json");
+const MCP_CONFIG_PATH = join(CONFIG_DIR, "mcp.json");
+const SETTING_CONFIG_PATH = join(CONFIG_DIR, "setting.json");
 const HISTORY_PATH = join(QDEVBOT_DIR, "history.json");
 const SESSIONS_DIR = join(QDEVBOT_DIR, "sessions");
 const WORKSPACE_DIR = join(QDEVBOT_DIR, "workspace");
 const MEMORY_DIR = join(WORKSPACE_DIR, "memory");
 const LOGS_DIR = join(QDEVBOT_DIR, "logs");
 
+// --- Path getters ---
+
 export function getQdevBotDir(): string {
   return QDEVBOT_DIR;
 }
 
+export function getConfigDir(): string {
+  return CONFIG_DIR;
+}
+
+/** @deprecated Use getConfigDir() — kept for backward compatibility. */
 export function getConfigPath(): string {
-  return CONFIG_PATH;
+  return LEGACY_CONFIG_PATH;
 }
 
 export function getHistoryPath(): string {
@@ -108,36 +163,210 @@ export function getMemoryDir(): string {
   return MEMORY_DIR;
 }
 
+// --- JSON file helpers ---
+
+function loadJsonFile<T>(path: string, fallback: T): T {
+  if (existsSync(path)) {
+    try {
+      return JSON.parse(readFileSync(path, "utf-8")) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+function saveJsonFile(path: string, data: unknown): void {
+  ensureDir(CONFIG_DIR);
+  writeFileSync(path, JSON.stringify(data, null, 2), "utf-8");
+}
+
+// --- Individual config load/save ---
+
+export function loadModelConfig(): ModelConfig {
+  return loadJsonFile<ModelConfig>(MODEL_CONFIG_PATH, getDefaultModelConfig());
+}
+
+export function saveModelConfig(config: ModelConfig): void {
+  saveJsonFile(MODEL_CONFIG_PATH, config);
+}
+
+export function loadInstrMCPConfig(): InstrMCPConfig {
+  return loadJsonFile<InstrMCPConfig>(INSTRMCP_CONFIG_PATH, {});
+}
+
+export function saveInstrMCPConfig(config: InstrMCPConfig): void {
+  saveJsonFile(INSTRMCP_CONFIG_PATH, config);
+}
+
+export function loadGenericMCPConfig(): GenericMCPConfig {
+  return loadJsonFile<GenericMCPConfig>(MCP_CONFIG_PATH, {});
+}
+
+export function saveGenericMCPConfig(config: GenericMCPConfig): void {
+  saveJsonFile(MCP_CONFIG_PATH, config);
+}
+
+export function loadSettingConfig(): SettingConfig {
+  return loadJsonFile<SettingConfig>(SETTING_CONFIG_PATH, {});
+}
+
+export function saveSettingConfig(config: SettingConfig): void {
+  saveJsonFile(SETTING_CONFIG_PATH, config);
+}
+
+// --- Split / Compose ---
+
 /**
- * Load config from ~/.qdevbot/config.json.
- * Returns default config if file doesn't exist.
+ * Split a composite QdevBotConfig into 4 focused config objects.
+ * Pure function — no filesystem access.
+ */
+export function splitOldConfig(old: QdevBotConfig): {
+  model: ModelConfig;
+  instrMcp: InstrMCPConfig;
+  genericMcp: GenericMCPConfig;
+  setting: SettingConfig;
+} {
+  const { instrMCP, ...otherMcp } = old.mcp || {};
+
+  const instrMcp: InstrMCPConfig = { ...(instrMCP || {}) };
+  if (old.paramFilter) instrMcp.paramFilter = old.paramFilter;
+  if (old.disabledTools && old.disabledTools.length > 0) instrMcp.disabledTools = old.disabledTools;
+
+  const setting: SettingConfig = {};
+  if (old.memory) setting.memory = old.memory;
+  if (old.background) setting.background = old.background;
+  if (old.compaction) setting.compaction = old.compaction;
+
+  return {
+    model: {
+      defaultModel: old.agent.defaultModel,
+      thinkingLevel: old.agent.thinkingLevel,
+      providers: old.models.providers,
+    },
+    instrMcp,
+    genericMcp: otherMcp,
+    setting,
+  };
+}
+
+/**
+ * Compose 4 focused config objects back into a composite QdevBotConfig.
+ * Pure function — no filesystem access.
+ */
+export function composeConfig(
+  model: ModelConfig,
+  instrMcp: InstrMCPConfig,
+  genericMcp: GenericMCPConfig,
+  setting: SettingConfig,
+): QdevBotConfig {
+  const { paramFilter, disabledTools, ...instrMcpConnection } = instrMcp;
+
+  const mcp: Record<string, MCPServerConfig> = { ...genericMcp };
+  if (Object.keys(instrMcpConnection).length > 0) {
+    mcp.instrMCP = instrMcpConnection;
+  }
+
+  const config: QdevBotConfig = {
+    models: { providers: model.providers },
+    agent: {
+      defaultModel: model.defaultModel,
+      workspace: WORKSPACE_DIR,
+      thinkingLevel: model.thinkingLevel,
+    },
+    mcp,
+  };
+
+  if (paramFilter) config.paramFilter = paramFilter;
+  if (disabledTools && disabledTools.length > 0) config.disabledTools = disabledTools;
+  if (setting.memory) config.memory = setting.memory;
+  if (setting.background) config.background = setting.background;
+  if (setting.compaction) config.compaction = setting.compaction;
+
+  return config;
+}
+
+// --- Migration ---
+
+/**
+ * Auto-migrate legacy config.json → config/ directory.
+ * Only runs if old file exists and config/ dir doesn't.
+ */
+export function migrateConfigIfNeeded(): void {
+  if (existsSync(LEGACY_CONFIG_PATH) && !existsSync(CONFIG_DIR)) {
+    const raw = readFileSync(LEGACY_CONFIG_PATH, "utf-8");
+    const old = JSON.parse(raw) as QdevBotConfig;
+    const { model, instrMcp, genericMcp, setting } = splitOldConfig(old);
+
+    ensureDir(CONFIG_DIR);
+    saveJsonFile(MODEL_CONFIG_PATH, model);
+    saveJsonFile(INSTRMCP_CONFIG_PATH, instrMcp);
+    saveJsonFile(MCP_CONFIG_PATH, genericMcp);
+    saveJsonFile(SETTING_CONFIG_PATH, setting);
+    unlinkSync(LEGACY_CONFIG_PATH);
+  }
+}
+
+// --- Composite config load/save ---
+
+/**
+ * Load config from ~/.qdevbot/config/ (4 files) or legacy config.json.
+ * Auto-migrates legacy format on first load.
+ * Returns default config if nothing exists.
  */
 export function loadConfig(): QdevBotConfig {
-  if (existsSync(CONFIG_PATH)) {
-    const raw = readFileSync(CONFIG_PATH, "utf-8");
-    return JSON.parse(raw) as QdevBotConfig;
+  migrateConfigIfNeeded();
+
+  if (existsSync(CONFIG_DIR)) {
+    return composeConfig(
+      loadModelConfig(),
+      loadInstrMCPConfig(),
+      loadGenericMCPConfig(),
+      loadSettingConfig(),
+    );
   }
+
+  // Fallback: legacy config.json (shouldn't happen post-migration)
+  if (existsSync(LEGACY_CONFIG_PATH)) {
+    return JSON.parse(readFileSync(LEGACY_CONFIG_PATH, "utf-8")) as QdevBotConfig;
+  }
+
   return getDefaultConfig();
 }
 
 /**
- * Save config to ~/.qdevbot/config.json.
+ * Save config to ~/.qdevbot/config/ (4 files).
+ * Splits composite config and writes individual files.
  */
 export function saveConfig(config: QdevBotConfig): void {
-  ensureDir(QDEVBOT_DIR);
-  writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), "utf-8");
+  const { model, instrMcp, genericMcp, setting } = splitOldConfig(config);
+  ensureDir(CONFIG_DIR);
+  saveJsonFile(MODEL_CONFIG_PATH, model);
+  saveJsonFile(INSTRMCP_CONFIG_PATH, instrMcp);
+  saveJsonFile(MCP_CONFIG_PATH, genericMcp);
+  saveJsonFile(SETTING_CONFIG_PATH, setting);
 }
 
 /**
  * Initialize the ~/.qdevbot/ directory structure.
  * Copies workspace template from the package's workspace/ directory.
- * Always preserves config.json if it already exists.
+ * Always preserves existing config (migrates if needed).
  */
 export function initializeUserDir(templateDir: string): void {
-  // Back up config.json before touching anything
-  let savedConfig: QdevBotConfig | null = null;
-  if (existsSync(CONFIG_PATH)) {
-    savedConfig = JSON.parse(readFileSync(CONFIG_PATH, "utf-8"));
+  // Migrate legacy config.json → config/ if needed
+  migrateConfigIfNeeded();
+
+  // Back up existing config from config/ dir
+  let savedModel: ModelConfig | null = null;
+  let savedInstrMcp: InstrMCPConfig | null = null;
+  let savedGenericMcp: GenericMCPConfig | null = null;
+  let savedSetting: SettingConfig | null = null;
+
+  if (existsSync(CONFIG_DIR)) {
+    savedModel = loadModelConfig();
+    savedInstrMcp = loadInstrMCPConfig();
+    savedGenericMcp = loadGenericMCPConfig();
+    savedSetting = loadSettingConfig();
   }
 
   ensureDir(QDEVBOT_DIR);
@@ -152,10 +381,18 @@ export function initializeUserDir(templateDir: string): void {
   ensureDir(join(MEMORY_DIR, "log"));
 
   // Restore backed-up config or write defaults
-  if (savedConfig) {
-    writeFileSync(CONFIG_PATH, JSON.stringify(savedConfig, null, 2), "utf-8");
+  ensureDir(CONFIG_DIR);
+  if (savedModel) {
+    saveJsonFile(MODEL_CONFIG_PATH, savedModel);
+    saveJsonFile(INSTRMCP_CONFIG_PATH, savedInstrMcp || {});
+    saveJsonFile(MCP_CONFIG_PATH, savedGenericMcp || {});
+    saveJsonFile(SETTING_CONFIG_PATH, savedSetting || {});
   } else {
-    saveConfig(getDefaultConfig());
+    const defaults = splitOldConfig(getDefaultConfig());
+    saveJsonFile(MODEL_CONFIG_PATH, defaults.model);
+    saveJsonFile(INSTRMCP_CONFIG_PATH, defaults.instrMcp);
+    saveJsonFile(MCP_CONFIG_PATH, defaults.genericMcp);
+    saveJsonFile(SETTING_CONFIG_PATH, defaults.setting);
   }
 }
 
@@ -168,9 +405,10 @@ export function removeUserDir(): void {
 
 /**
  * Check if ~/.qdevbot/ has been initialized.
+ * Accepts either config/ directory or legacy config.json.
  */
 export function isInitialized(): boolean {
-  return existsSync(QDEVBOT_DIR) && existsSync(CONFIG_PATH) && existsSync(WORKSPACE_DIR);
+  return existsSync(QDEVBOT_DIR) && (existsSync(CONFIG_DIR) || existsSync(LEGACY_CONFIG_PATH)) && existsSync(WORKSPACE_DIR);
 }
 
 /**
@@ -198,6 +436,14 @@ function getDefaultConfig(): QdevBotConfig {
       thinkingLevel: "high",
     },
     mcp: {},
+  };
+}
+
+function getDefaultModelConfig(): ModelConfig {
+  return {
+    defaultModel: "anthropic/claude-sonnet-4-5",
+    thinkingLevel: "high",
+    providers: {},
   };
 }
 

@@ -2,10 +2,10 @@
  * Parameter filter/screening for instrMCP.
  * Blocklist approach: everything visible by default, user hides what they don't need.
  * Config keyed by driver type (e.g., "MockDAC") so multiple instances share rules.
- * Stored in ~/.qdevbot/config.json under "paramFilter" key.
+ * Stored in ~/.qdevbot/config/instrmcp.json under "paramFilter" key.
  */
 
-import { loadConfig, saveConfig } from "../config.js";
+import { loadInstrMCPConfig, saveInstrMCPConfig } from "../config.js";
 
 export interface ParamFilterConfig {
   enabled: boolean;
@@ -21,23 +21,23 @@ export interface DriverFilter {
  * Returns default (enabled, empty) config if not set.
  */
 export function loadParamFilter(): ParamFilterConfig {
-  const config = loadConfig();
+  const instrConfig = loadInstrMCPConfig();
   return {
-    enabled: config.paramFilter?.enabled ?? true,
-    drivers: config.paramFilter?.drivers ?? {},
+    enabled: instrConfig.paramFilter?.enabled ?? true,
+    drivers: instrConfig.paramFilter?.drivers ?? {},
   };
 }
 
 /**
- * Save parameter filter to config.json.
+ * Save parameter filter to config/instrmcp.json.
  */
 export function saveParamFilter(filter: ParamFilterConfig): void {
-  const config = loadConfig();
-  config.paramFilter = {
+  const instrConfig = loadInstrMCPConfig();
+  instrConfig.paramFilter = {
     enabled: filter.enabled,
     drivers: filter.drivers,
   };
-  saveConfig(config);
+  saveInstrMCPConfig(instrConfig);
 }
 
 /**

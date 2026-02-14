@@ -355,6 +355,64 @@
 - [x] TypeScript compilation clean (`npx tsc` — 0 errors)
 - [x] All vitest tests pass (484 total)
 
+## Phase 24: Planning System
+- [x] `src/planning/types.ts` — Plan, PlanTask, PlanStatus, PlanEvent types
+- [x] `src/planning/manager.ts` — PlanManager class (enter/exit plan mode, plan file I/O, event-driven)
+- [x] `src/planning/sandbox.ts` — Plan mode sandbox wrappers (write/edit restricted to plans dir, bash blocked)
+- [x] `src/planning/index.ts` — Re-exports
+- [x] `src/tools/plan.ts` — `enter_plan_mode` tool (agent-initiated, returns plan mode instructions)
+- [x] `src/tools/plan.ts` — `exit_plan_mode` tool (approve or abandon plan)
+- [x] `src/tools/index.ts` — Register plan tools in `createCustomTools()`, apply sandbox wrappers in `createBaseToolsOverride()`
+- [x] `src/agent.ts` — Create PlanManager, expose on QdevBotSession, pass to tool factory
+- [x] `tests/test-agent.ts` — 23 new tests (PlanManager lifecycle, sandbox enforcement, plan tools, integration)
+- [x] `src/tui/types.ts` — `inPlanMode` state, `PLAN_MODE_ENTERED`/`PLAN_MODE_EXITED` actions
+- [x] `src/tui/reducer.ts` — Handle plan mode actions
+- [x] `src/tui/commands.ts` — `/plan` command registered in SLASH_COMMANDS
+- [x] `src/tui/App.tsx` — `/plan <task>` enters plan mode AND prompts agent immediately; `/plan` toggles exit; PlanManager event subscription
+- [x] `src/tui/components/StatusBar.tsx` — Yellow `plan` indicator when in plan mode
+- [x] `src/prompts/sections/tooling.ts` — System prompt: plan tools listed, plan mode usage criteria
+- [x] `src/tools/instrmcp.ts` — Plan mode gate: block call/param_hide/param_show during plan mode (read-only ops allowed)
+- [x] `src/tools/index.ts` — Pass planManager to `createInstrMCPProxyTool()`
+- [x] `src/tools/plan.ts` — Updated plan mode instructions to list allowed/blocked instrMCP operations
+- [x] `tests/test-planning-e2e.ts` — 14 new instrMCP plan mode tests (read-only allowed, call/param_hide/param_show blocked, lift after exit)
+- [x] `src/tools/instrmcp.ts` — Annotation-based plan mode gate: `isReadOnlyTool()` checks `readOnlyHint`/`destructiveHint`/`openWorldHint`, read-only tools allowed during plan mode, destructive/unknown blocked with reasons
+- [x] `src/tools/plan.ts` — Updated plan mode instructions for annotation-aware tool access
+- [x] `tests/test-planning-e2e.ts` — 15 new annotation tests (7 PLAN-MCP-ANN + 8 isReadOnlyTool unit tests)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (587 total)
+- [x] `tests/test-tui.tsx` — 7 new ink-test e2e tests: PlanFlowHarness (enter+prompt, enter no args, regular prompts, exit with path, full flow, duplicate entry, approved status)
+- [x] Manual tests for TUI plan mode flow — 8/8 pass (archived .arxiv/manual_test_2026-02-13b.md)
+- [x] `src/planning/manager.ts` — `reenterPlanMode()` for revising an existing plan (reactivates, removes status marker)
+- [x] `src/tui/App.tsx` — Plan exit menu: 1=clear context & execute, 2=execute, 3=revise (re-enter), 4=do nothing; useInput handler, input disabled during menu
+- [x] `tests/test-tui.tsx` — 7 new ink-test exit menu tests: dismiss with 4, dismiss with Escape, execute, clear+execute, revise re-enters plan mode, status marker removed on revise, ignores non-1234 keys
+- [ ] `src/planning/context-transform.ts` — transformContext hook to inject plan state during plan mode
+- [ ] `workspace/planning/PLAN_PROMPT.md` — User-editable planning instructions (like COMPACT.md)
+
+## Fix: instrMCP Call Result Unwrapping
+- [x] `src/mcp/instrmcp-adapter.ts` — Export `unwrapMCPResult` (was module-private)
+- [x] `src/tools/instrmcp.ts` — Unwrap MCP envelope in `call` handler before `textResult()` (fixes "content, isError" display)
+- [x] `tests/test-mcp.ts` — Update disabled-tool test for single-wrap result format
+- [x] `tests/test-tui.tsx` — Add MT-8 test verifying unwrapped call result shows data, not MCP envelope keys
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (508 total)
+
+## Phase 25: Split config.json into config/ Directory
+- [x] `src/config.ts` — New types (ModelConfig, InstrMCPConfig, GenericMCPConfig, SettingConfig), config/ paths, loadJsonFile/saveJsonFile helpers
+- [x] `src/config.ts` — Individual load/save (loadModelConfig, loadInstrMCPConfig, loadGenericMCPConfig, loadSettingConfig + save variants)
+- [x] `src/config.ts` — Pure splitOldConfig/composeConfig functions for split ↔ composite conversion
+- [x] `src/config.ts` — migrateConfigIfNeeded() auto-migration (legacy config.json → config/ dir, deletes old file)
+- [x] `src/config.ts` — Rewritten loadConfig (migrate → load 4 files → compose), saveConfig (split → write 4 files)
+- [x] `src/config.ts` — Rewritten initializeUserDir (migrate first, back up from config/ dir, write 4 files)
+- [x] `src/config.ts` — isInitialized accepts config/ dir or legacy config.json
+- [x] `src/mcp/param-filter.ts` — Use loadInstrMCPConfig/saveInstrMCPConfig (was loadConfig/saveConfig)
+- [x] `src/mcp/instrmcp-adapter.ts` — Use loadInstrMCPConfig/saveInstrMCPConfig for disabledTools and toggleTool
+- [x] `src/cli.ts` — Onboard messages reference config/model.json and config/instrmcp.json
+- [x] `src/tui/commands.ts` — MCP error message references ~/.qdevbot/config/instrmcp.json
+- [x] `src/index.ts` — Export new types and functions (getConfigDir, split/compose, individual loaders)
+- [x] `tests/test-agent.ts` — 7 new tests (splitOldConfig field distribution, empty config, composeConfig round-trip, edge cases)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (524 total)
+
 ## Documentation
 - [x] `ARCHITECTURE.md` - Full agent loop documentation (updated for direct construction, memory system, auto-recall)
 - [x] `README.md` - Memory system section with auto-recall, updated project structure and test counts

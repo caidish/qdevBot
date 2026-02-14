@@ -88,6 +88,8 @@ export interface TUIState {
   backgroundTasks: BackgroundTaskSummaryTUI[];
   contextUsage: ContextUsageTUI | null;
   isCompacting: boolean;
+  /** Whether the agent is currently in plan mode. */
+  inPlanMode: boolean;
 }
 
 export type TUIAction =
@@ -109,4 +111,6 @@ export type TUIAction =
   | { type: "BG_TASK_CANCELLED"; taskId: string }
   | { type: "CONTEXT_USAGE_UPDATE"; tokens: number; contextWindow: number; percent: number }
   | { type: "COMPACTION_START" }
-  | { type: "COMPACTION_END" };
+  | { type: "COMPACTION_END" }
+  | { type: "PLAN_MODE_ENTERED" }
+  | { type: "PLAN_MODE_EXITED" };

@@ -37,6 +37,7 @@ import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
 import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform } from "./compaction/index.js";
+import { PlanManager } from "./planning/index.js";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 
@@ -73,6 +74,8 @@ export interface QdevBotSession {
   bgManager: BackgroundTaskManager | null;
   /** Background signal for Ctrl+B — null when background is disabled. */
   bgSignal: BackgroundSignal | null;
+  /** Plan manager for plan mode. */
+  planManager: PlanManager;
   /** Get current context window usage. Returns undefined if not available. */
   getContextUsage: () => ContextUsageInfo | undefined;
   /** Manually compact the session with physics-aware instructions. */
@@ -193,9 +196,10 @@ export async function createQdevBotSession(
   // --- Build our tools ---
   const memoryDir = `${workspaceDir}/memory`;
   const memoryManager = new MemoryManager(memoryDir);
+  const planManager = new PlanManager(workspaceDir);
 
-  const baseToolsOverride = createBaseToolsOverride(cwd, bgConfig);
-  const customTools = createCustomTools(instrMCPAdapter, memoryManager, bgConfig);
+  const baseToolsOverride = createBaseToolsOverride(cwd, bgConfig, planManager);
+  const customTools = createCustomTools(instrMCPAdapter, memoryManager, bgConfig, planManager);
   const activeToolNames = Object.keys(baseToolsOverride);
 
   // --- Build our system prompt ---
@@ -313,6 +317,7 @@ export async function createQdevBotSession(
     instrMCPAdapter,
     bgManager,
     bgSignal,
+    planManager,
     getContextUsage,
     compact: compactSession,
     dispose,

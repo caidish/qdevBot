@@ -29,9 +29,12 @@ import { InputBox } from "../src/tui/components/InputBox.js";
 import { StreamingBar, formatTokens } from "../src/tui/components/StreamingBar.js";
 import type { TUIState, TUIAction, AssistantMessageData, ToolExecution, ContextSection } from "../src/tui/types.js";
 import stripAnsi from "strip-ansi";
-import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync } from "fs";
+import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "fs";
 import { loadHistory, saveHistory } from "../src/tui/history.js";
 import { getHistoryPath, getQdevBotDir } from "../src/config.js";
+import { PlanManager } from "../src/planning/index.js";
+import { tmpdir } from "os";
+import { join } from "path";
 
 afterEach(() => {
   cleanup();
@@ -420,7 +423,7 @@ describe("AssistantMessage component", () => {
     expect(output).toContain("Hello, world!");
   });
 
-  it("renders thinking spinner while actively thinking (no content yet)", () => {
+  it("renders thinking spinner with content while actively thinking", () => {
     const msg: AssistantMessageData = {
       id: "a2",
       role: "assistant",
@@ -434,12 +437,12 @@ describe("AssistantMessage component", () => {
       React.createElement(AssistantMessage, { message: msg })
     );
     const output = stripAnsi(lastFrame()!);
-    // Active thinking shows spinner + label, but NOT content (non-streaming mode)
+    // Active thinking always shows spinner + label + content (even without thinkingExpanded)
     expect(output).toContain("thinking");
-    expect(output).not.toContain("Let me analyze this...");
+    expect(output).toContain("Let me analyze this...");
   });
 
-  it("renders full thinking content when complete", () => {
+  it("renders collapsed thinking label when complete and not expanded", () => {
     const msg: AssistantMessageData = {
       id: "a2b",
       role: "assistant",
@@ -453,6 +456,26 @@ describe("AssistantMessage component", () => {
       React.createElement(AssistantMessage, { message: msg })
     );
     const output = stripAnsi(lastFrame()!);
+    // Collapsed: shows label only, not full content
+    expect(output).toContain("thinking");
+    expect(output).not.toContain("Let me analyze this...");
+  });
+
+  it("renders full thinking content when complete and thinkingExpanded", () => {
+    const msg: AssistantMessageData = {
+      id: "a2c",
+      role: "assistant",
+      segments: [{ type: "thinking", chunks: ["Let me analyze this..."] }],
+      textChunks: [],
+      thinkingChunks: ["Let me analyze this..."],
+      tools: [],
+      isStreaming: false,
+    };
+    const { lastFrame } = render(
+      React.createElement(AssistantMessage, { message: msg, thinkingExpanded: true })
+    );
+    const output = stripAnsi(lastFrame()!);
+    // Expanded: shows label and full content
     expect(output).toContain("thinking");
     expect(output).toContain("Let me analyze this...");
   });
@@ -1002,6 +1025,7 @@ describe("E2E echo rendering", () => {
       React.createElement(MessageList, {
         messages: state.messages,
         currentStreaming: state.currentAssistant,
+        thinkingExpanded: true,
       })
     );
     const output = stripAnsi(lastFrame()!);
@@ -1845,7 +1869,7 @@ describe("segment rendering (visual order)", () => {
     if (msg.role !== "assistant") return;
 
     const { lastFrame } = render(
-      React.createElement(AssistantMessage, { message: msg })
+      React.createElement(AssistantMessage, { message: msg, thinkingExpanded: true })
     );
     const output = stripAnsi(lastFrame()!);
     const thinkingIdx = output.indexOf("Let me analyze");
@@ -2073,6 +2097,58 @@ describe("interactive keybinding tests (stdin.write)", () => {
     output = stripAnsi(lastFrame()!);
     expect(output).toContain("COMPACT");
     expect(output).not.toContain("file1");
+  });
+});
+
+// ─── Ctrl+E Thinking Toggle Tests ─────────────────────────────────────
+
+function ThinkingToggleHarness({ message }: { message: AssistantMessageData }) {
+  const [expanded, setExpanded] = useState(false);
+  useInput((_input, key) => {
+    if (key.ctrl && _input === "e") {
+      setExpanded((prev) => !prev);
+    }
+  });
+  return React.createElement(Box, { flexDirection: "column" },
+    React.createElement(Text, null, expanded ? "THINK_EXPANDED" : "THINK_COLLAPSED"),
+    React.createElement(AssistantMessage, { message, thinkingExpanded: expanded }),
+  );
+}
+
+describe("Ctrl+E thinking toggle (stdin.write)", () => {
+  it("Ctrl+E toggles thinking between collapsed label and full content", async () => {
+    let state = tuiReducer(initialState, { type: "STREAM_START" });
+    state = tuiReducer(state, { type: "THINKING_DELTA", delta: "Analyzing the quantum dot..." });
+    state = tuiReducer(state, { type: "TEXT_DELTA", delta: "Here is the result." });
+    state = tuiReducer(state, { type: "AGENT_END" });
+    const msg = state.messages[0] as AssistantMessageData;
+
+    const { lastFrame, stdin } = render(
+      React.createElement(ThinkingToggleHarness, { message: msg })
+    );
+
+    // Initial: collapsed — "thinking" label but no content
+    let output = stripAnsi(lastFrame()!);
+    expect(output).toContain("THINK_COLLAPSED");
+    expect(output).toContain("thinking");
+    expect(output).not.toContain("Analyzing the quantum dot");
+
+    // Ctrl+E (0x05)
+    stdin.write("\x05");
+    await new Promise((r) => setTimeout(r, 50));
+
+    // After toggle: expanded — full thinking content visible
+    output = stripAnsi(lastFrame()!);
+    expect(output).toContain("THINK_EXPANDED");
+    expect(output).toContain("Analyzing the quantum dot");
+
+    // Toggle back
+    stdin.write("\x05");
+    await new Promise((r) => setTimeout(r, 50));
+
+    output = stripAnsi(lastFrame()!);
+    expect(output).toContain("THINK_COLLAPSED");
+    expect(output).not.toContain("Analyzing the quantum dot");
   });
 });
 
@@ -3242,6 +3318,25 @@ describe("MT: instrMCP ToolPanel with AgentToolResult wrapper", () => {
     expect(output).toContain("instrMCP(call: notebook_list_variables)");
     expect(output).toContain("2 variables");
   });
+
+  it("MT-8: instrMCP call result shows unwrapped data, not 'content, isError'", () => {
+    // After the fix, call results are unwrapped from MCP envelope before textResult(),
+    // so ToolPanel sees actual data (e.g. experiments array) instead of {content, isError}.
+    const tool: ToolExecution = {
+      id: "mt8-unwrap", toolName: "instrmcp",
+      args: { tool: "database_list_experiments", args: {} },
+      status: "completed",
+      result: agentToolResult({ experiments: [{ id: 1, name: "pinchoff" }, { id: 2, name: "stability" }], count: 2 }),
+      startTime: 1000, endTime: 1020,
+    };
+    const { lastFrame } = render(React.createElement(ToolPanel, { tool }));
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("instrMCP(call: database_list_experiments)");
+    // Should NOT show "content, isError" (the old MCP envelope keys)
+    expect(output).not.toContain("content, isError");
+    // Should show actual field summary
+    expect(output).toContain("experiments");
+  });
 });
 
 describe("MT: full pipeline instrMCP via reducer → render", () => {
@@ -4331,5 +4426,1004 @@ describe("interactive: BackgroundBar full e2e (Ctrl+G, k, m)", () => {
     stdin.write("\x1B");
     await new Promise((r) => setTimeout(r, 50));
     expect(stripAnsi(lastFrame()!)).toContain("bgMode:false");
+  });
+});
+
+describe("Plan mode — reducer", () => {
+  it("PLAN_MODE_ENTERED sets inPlanMode to true", () => {
+    const state = tuiReducer(initialState, { type: "SESSION_READY", modelName: "test", thinkingLevel: "off" });
+    expect(state.inPlanMode).toBe(false);
+    const entered = tuiReducer(state, { type: "PLAN_MODE_ENTERED" });
+    expect(entered.inPlanMode).toBe(true);
+  });
+
+  it("PLAN_MODE_EXITED sets inPlanMode to false", () => {
+    let state = tuiReducer(initialState, { type: "SESSION_READY", modelName: "test", thinkingLevel: "off" });
+    state = tuiReducer(state, { type: "PLAN_MODE_ENTERED" });
+    expect(state.inPlanMode).toBe(true);
+    state = tuiReducer(state, { type: "PLAN_MODE_EXITED" });
+    expect(state.inPlanMode).toBe(false);
+  });
+
+  it("initialState has inPlanMode false", () => {
+    expect(initialState.inPlanMode).toBe(false);
+  });
+});
+
+describe("Plan mode — StatusBar indicator", () => {
+  it("shows 'plan' when inPlanMode is true", () => {
+    const { lastFrame } = render(
+      React.createElement(StatusBar, {
+        phase: "ready" as const,
+        inPlanMode: true,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("plan");
+    expect(output).toContain("ready");
+  });
+
+  it("does not show 'plan' when inPlanMode is false", () => {
+    const { lastFrame } = render(
+      React.createElement(StatusBar, {
+        phase: "ready" as const,
+        inPlanMode: false,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    expect(output).not.toContain("plan");
+  });
+
+  it("does not show 'plan' when inPlanMode is undefined", () => {
+    const { lastFrame } = render(
+      React.createElement(StatusBar, {
+        phase: "ready" as const,
+      })
+    );
+    const output = stripAnsi(lastFrame()!);
+    // "plan" should not appear (only "qdevBot | ready")
+    // But "ready" contains no "plan" substring, so this is fine
+    expect(output).toContain("qdevBot");
+    expect(output).toContain("ready");
+  });
+});
+
+describe("Plan mode — /plan command registration", () => {
+  it("/plan is in SLASH_COMMANDS", () => {
+    const planCmd = SLASH_COMMANDS.find((c) => c.name === "/plan");
+    expect(planCmd).toBeDefined();
+    expect(planCmd!.description).toContain("plan mode");
+  });
+
+  it("matchCommands returns /plan for /pl prefix", () => {
+    const matches = matchCommands("/pl");
+    expect(matches).toContain("/plan");
+  });
+
+  it("isKnownCommand recognizes /plan", () => {
+    expect(isKnownCommand("/plan")).toBe(true);
+  });
+
+  it("formatHelpText includes /plan", () => {
+    const help = formatHelpText();
+    expect(help).toContain("/plan");
+  });
+});
+
+describe("Plan mode — PlanManager event → reducer integration", () => {
+  let tmpDir: string;
+  let planManager: PlanManager;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "plan-tui-test-"));
+    planManager = new PlanManager(tmpDir);
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("PlanManager events map to correct TUI actions", () => {
+    const actions: TUIAction[] = [];
+    planManager.subscribe((event) => {
+      if (event.type === "plan_mode_entered") {
+        actions.push({ type: "PLAN_MODE_ENTERED" });
+      } else if (event.type === "plan_mode_exited") {
+        actions.push({ type: "PLAN_MODE_EXITED" });
+      }
+    });
+
+    planManager.enterPlanMode("Test task");
+    planManager.exitPlanMode(true);
+
+    expect(actions).toHaveLength(2);
+    expect(actions[0].type).toBe("PLAN_MODE_ENTERED");
+    expect(actions[1].type).toBe("PLAN_MODE_EXITED");
+
+    // Apply to reducer
+    let state = initialState;
+    state = tuiReducer(state, actions[0]);
+    expect(state.inPlanMode).toBe(true);
+    state = tuiReducer(state, actions[1]);
+    expect(state.inPlanMode).toBe(false);
+  });
+
+  it("plan file is created on disk during enter", () => {
+    const plan = planManager.enterPlanMode("Characterize device");
+    expect(existsSync(plan.filePath)).toBe(true);
+    const content = readFileSync(plan.filePath, "utf-8");
+    expect(content).toContain("Characterize device");
+  });
+
+  it("/plan toggle: enter sets inPlanMode, exit clears it", () => {
+    // Simulate what /plan does in App.tsx
+    let state = tuiReducer(initialState, { type: "SESSION_READY", modelName: "test", thinkingLevel: "off" });
+
+    // /plan (enter)
+    planManager.enterPlanMode("User-initiated plan mode");
+    state = tuiReducer(state, { type: "PLAN_MODE_ENTERED" });
+    expect(state.inPlanMode).toBe(true);
+
+    // /plan (exit)
+    planManager.exitPlanMode(true);
+    state = tuiReducer(state, { type: "PLAN_MODE_EXITED" });
+    expect(state.inPlanMode).toBe(false);
+  });
+});
+
+// ─── Plan mode — /plan command e2e flow ─────────────────────────────────
+// Harness component mimics App.tsx /plan handler logic for ink-testing-library.
+// Uses a module-level callback so tests can trigger handleSubmit synchronously.
+
+let _planHarnessSubmit: ((text: string) => Promise<void>) | null = null;
+
+function PlanFlowHarness({ planManager }: { planManager: PlanManager }) {
+  const [state, dispatch] = React.useReducer(tuiReducer,
+    tuiReducer(initialState, { type: "SESSION_READY", modelName: "test", thinkingLevel: "off" }));
+  const [promptCalls, setPromptCalls] = useState<string[]>([]);
+  const [systemMsgs, setSystemMsgs] = useState<string[]>([]);
+
+  // Subscribe to PlanManager events (mirrors App.tsx useEffect)
+  React.useEffect(() => {
+    const unsub = planManager.subscribe((event) => {
+      if (event.type === "plan_mode_entered") dispatch({ type: "PLAN_MODE_ENTERED" });
+      else if (event.type === "plan_mode_exited") dispatch({ type: "PLAN_MODE_EXITED" });
+    });
+    return unsub;
+  }, [planManager]);
+
+  // handleSubmit mirrors App.tsx /plan handler + normal prompt path
+  const handleSubmit = useCallback(async (text: string) => {
+    if (text === "/plan" || text.startsWith("/plan ")) {
+      const pm = planManager;
+      const taskDesc = text.slice(5).trim();
+
+      if (pm.inPlanMode && !taskDesc) {
+        // Exit plan mode
+        const planPath = pm.currentPlan?.filePath;
+        pm.exitPlanMode(true);
+        setSystemMsgs(prev => [...prev, `EXIT:${planPath || "none"}`]);
+      } else if (!pm.inPlanMode) {
+        // Enter plan mode
+        const plan = pm.enterPlanMode(taskDesc || "User-initiated plan mode");
+        setSystemMsgs(prev => [...prev, `ENTER:${plan.filePath}`]);
+
+        // If task provided, prompt the agent (record the call)
+        if (taskDesc) {
+          dispatch({ type: "USER_PROMPT", text: taskDesc });
+          setPromptCalls(prev => [...prev, `PLAN:${taskDesc}:${plan.filePath}`]);
+        }
+      } else {
+        setSystemMsgs(prev => [...prev, "ALREADY"]);
+      }
+    } else {
+      // Normal message during plan mode or idle — dispatched as prompt
+      dispatch({ type: "USER_PROMPT", text });
+      setPromptCalls(prev => [...prev, `MSG:${text}`]);
+    }
+  }, [planManager]);
+
+  React.useEffect(() => {
+    _planHarnessSubmit = handleSubmit;
+    return () => { _planHarnessSubmit = null; };
+  }, [handleSubmit]);
+
+  return (
+    <Box flexDirection="column">
+      <Text>planMode:{state.inPlanMode ? "on" : "off"}</Text>
+      <Text>promptCount:{promptCalls.length}</Text>
+      <Text>lastPrompt:{promptCalls[promptCalls.length - 1] || "none"}</Text>
+      <Text>systemMsgs:{systemMsgs.join("|")}</Text>
+      <StatusBar phase={state.phase} inPlanMode={state.inPlanMode} />
+    </Box>
+  );
+}
+
+describe("Plan mode — /plan command e2e flow", () => {
+  let tmpDir: string;
+  let planManager: PlanManager;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "plan-flow-test-"));
+    planManager = new PlanManager(tmpDir);
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("/plan <task> enters plan mode, creates file, and prompts the agent", async () => {
+    const { lastFrame } = render(
+      React.createElement(PlanFlowHarness, { planManager })
+    );
+
+    // Initially not in plan mode
+    let output = stripAnsi(lastFrame()!);
+    expect(output).toContain("planMode:off");
+    expect(output).toContain("promptCount:0");
+
+    // Enter plan mode with task
+    await _planHarnessSubmit!("/plan study dac1.ch01 and dac2.ch02 relationship");
+    await new Promise((r) => setTimeout(r, 50));
+
+    output = stripAnsi(lastFrame()!);
+    // Plan mode active
+    expect(output).toContain("planMode:on");
+    // Agent was prompted (promptCount incremented)
+    expect(output).toContain("promptCount:1");
+    // Prompt contains task description and plan file path
+    expect(output).toContain("PLAN:study dac1.ch01 and dac2.ch02 relationship:");
+    // System message includes ENTER: with plan file path
+    expect(output).toContain("ENTER:");
+    // StatusBar shows plan indicator
+    expect(output).toContain("plan");
+
+    // Plan file was created on disk
+    expect(planManager.currentPlan).not.toBeNull();
+    expect(existsSync(planManager.currentPlan!.filePath)).toBe(true);
+    const planContent = readFileSync(planManager.currentPlan!.filePath, "utf-8");
+    expect(planContent).toContain("study dac1.ch01 and dac2.ch02 relationship");
+  });
+
+  it("/plan (no args) enters plan mode without prompting the agent", async () => {
+    const { lastFrame } = render(
+      React.createElement(PlanFlowHarness, { planManager })
+    );
+
+    await _planHarnessSubmit!("/plan");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("planMode:on");
+    // No prompt sent (no task description)
+    expect(output).toContain("promptCount:0");
+    expect(output).toContain("ENTER:");
+  });
+
+  it("regular prompts work during plan mode", async () => {
+    const { lastFrame } = render(
+      React.createElement(PlanFlowHarness, { planManager })
+    );
+
+    // Enter plan mode
+    await _planHarnessSubmit!("/plan");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("planMode:on");
+
+    // Send a regular prompt during plan mode
+    await _planHarnessSubmit!("add safety checks for gate voltage limits");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const output = stripAnsi(lastFrame()!);
+    // Prompt was dispatched
+    expect(output).toContain("promptCount:1");
+    expect(output).toContain("MSG:add safety checks for gate voltage limits");
+    // Still in plan mode
+    expect(output).toContain("planMode:on");
+  });
+
+  it("/plan (no args) while in plan mode exits and includes plan file path", async () => {
+    const { lastFrame } = render(
+      React.createElement(PlanFlowHarness, { planManager })
+    );
+
+    // Enter plan mode with a task
+    await _planHarnessSubmit!("/plan measure gate sweep");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("planMode:on");
+
+    // Capture plan file path before exit
+    const planPath = planManager.currentPlan!.filePath;
+    expect(planPath).toBeTruthy();
+
+    // Exit plan mode
+    await _planHarnessSubmit!("/plan");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const output = stripAnsi(lastFrame()!);
+    // Plan mode off
+    expect(output).toContain("planMode:off");
+    // System message includes EXIT: (path may wrap across lines in terminal)
+    expect(output).toContain("EXIT:");
+    // Verify plan path via PlanManager directly (avoids terminal wrapping)
+    expect(planPath).toContain("/plans/plan-");
+    // StatusBar (last non-empty line) no longer shows plan indicator
+    const lines = output.split("\n").filter(l => l.trim());
+    const statusBarLine = lines[lines.length - 1];
+    expect(statusBarLine).toContain("ready");
+    expect(statusBarLine).not.toContain("plan");
+  });
+
+  it("full flow: enter with task → agent prompted → plan file exists → exit → plan file preserved", async () => {
+    const { lastFrame } = render(
+      React.createElement(PlanFlowHarness, { planManager })
+    );
+
+    // 1. Enter with task description
+    const task = "characterize quantum dot by sweeping dac1.ch01 from 0 to 1V";
+    await _planHarnessSubmit!(`/plan ${task}`);
+    await new Promise((r) => setTimeout(r, 50));
+
+    let output = stripAnsi(lastFrame()!);
+    expect(output).toContain("planMode:on");
+    expect(output).toContain("promptCount:1");
+
+    const planPath = planManager.currentPlan!.filePath;
+
+    // 2. Plan file exists and contains task
+    expect(existsSync(planPath)).toBe(true);
+    let content = readFileSync(planPath, "utf-8");
+    expect(content).toContain(task);
+
+    // 3. Simulate agent writing plan content (like a real agent would)
+    planManager.writePlanContent(
+      `# Quantum Dot Characterization\n\n` +
+      `## Task\n${task}\n\n` +
+      `## Plan\n` +
+      `1. Set dac1.ch01 to 0V\n` +
+      `2. Sweep dac1.ch01 from 0V to 1V in 10mV steps\n` +
+      `3. Record current at each step\n`
+    );
+
+    // 4. Send a regular prompt to refine the plan
+    await _planHarnessSubmit!("also add a safety check before the sweep");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("promptCount:2");
+
+    // 5. Exit plan mode
+    await _planHarnessSubmit!("/plan");
+    await new Promise((r) => setTimeout(r, 50));
+
+    output = stripAnsi(lastFrame()!);
+    expect(output).toContain("planMode:off");
+    // EXIT: present (full path may wrap in terminal, verify via fs directly)
+    expect(output).toContain("EXIT:");
+    expect(planPath).toContain("/plans/plan-");
+
+    // 6. Plan file is still on disk and readable after exit
+    expect(existsSync(planPath)).toBe(true);
+    content = readFileSync(planPath, "utf-8");
+    expect(content).toContain("Quantum Dot Characterization");
+    expect(content).toContain("Sweep dac1.ch01 from 0V to 1V");
+
+    // 7. PlanManager is no longer in plan mode
+    expect(planManager.inPlanMode).toBe(false);
+  });
+
+  it("/plan <task> while already in plan mode shows 'already' message", async () => {
+    const { lastFrame } = render(
+      React.createElement(PlanFlowHarness, { planManager })
+    );
+
+    // Enter plan mode
+    await _planHarnessSubmit!("/plan first task");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("planMode:on");
+
+    // Try to enter again with a different task
+    await _planHarnessSubmit!("/plan second task");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("planMode:on");
+    expect(output).toContain("ALREADY");
+    // Only 1 prompt (from first entry), not 2
+    expect(output).toContain("promptCount:1");
+  });
+
+  it("plan file gets 'approved' status marker after exit", async () => {
+    render(React.createElement(PlanFlowHarness, { planManager }));
+
+    await _planHarnessSubmit!("/plan test plan status");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const planPath = planManager.currentPlan!.filePath;
+
+    // Exit (approved=true)
+    await _planHarnessSubmit!("/plan");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const content = readFileSync(planPath, "utf-8");
+    expect(content).toContain("**approved**");
+  });
+});
+
+// ─── Plan mode — exit menu ──────────────────────────────────────────────
+// Harness that mimics the post-plan-exit menu (1=clear+execute, 2=execute, 3=revise, 4=nothing).
+// Uses useInput for key-press handling, matching the real App.tsx flow.
+
+function PlanExitMenuHarness({ planManager }: { planManager: PlanManager }) {
+  const [state, dispatch] = React.useReducer(tuiReducer,
+    tuiReducer(initialState, { type: "SESSION_READY", modelName: "test", thinkingLevel: "off" }));
+  const [menuActive, setMenuActive] = useState(false);
+  const [menuPlanPath, setMenuPlanPath] = useState("");
+  const [actions, setActions] = useState<string[]>([]);
+
+  React.useEffect(() => {
+    const unsub = planManager.subscribe((event) => {
+      if (event.type === "plan_mode_entered") dispatch({ type: "PLAN_MODE_ENTERED" });
+      else if (event.type === "plan_mode_exited") dispatch({ type: "PLAN_MODE_EXITED" });
+    });
+    return unsub;
+  }, [planManager]);
+
+  // Menu key handler (mirrors App.tsx useInput for planExitMenu)
+  useInput((_input, key) => {
+    if (!menuActive) return;
+    if (_input === "1") {
+      setMenuActive(false);
+      setActions(prev => [...prev, `CLEAR_EXEC:${menuPlanPath}`]);
+    } else if (_input === "2") {
+      setMenuActive(false);
+      setActions(prev => [...prev, `EXEC:${menuPlanPath}`]);
+    } else if (_input === "3") {
+      setMenuActive(false);
+      const plan = planManager.reenterPlanMode();
+      if (plan) {
+        setActions(prev => [...prev, `REVISE:${plan.filePath}`]);
+      }
+    } else if (_input === "4" || key.escape) {
+      setMenuActive(false);
+      setActions(prev => [...prev, "NOTHING"]);
+    }
+  }, { isActive: menuActive });
+
+  // Expose an enter+exit flow via module-level fn
+  React.useEffect(() => {
+    _planExitMenuEnter = (task: string) => {
+      planManager.enterPlanMode(task);
+    };
+    _planExitMenuExit = () => {
+      const planPath = planManager.currentPlan?.filePath || "";
+      planManager.exitPlanMode(true);
+      setMenuPlanPath(planPath);
+      setMenuActive(true);
+    };
+    return () => { _planExitMenuEnter = null; _planExitMenuExit = null; };
+  }, [planManager]);
+
+  return (
+    <Box flexDirection="column">
+      <Text>planMode:{state.inPlanMode ? "on" : "off"}</Text>
+      <Text>menu:{menuActive ? "on" : "off"}</Text>
+      <Text>actions:{actions.join("|") || "none"}</Text>
+      <StatusBar phase={state.phase} inPlanMode={state.inPlanMode} />
+    </Box>
+  );
+}
+
+let _planExitMenuEnter: ((task: string) => void) | null = null;
+let _planExitMenuExit: (() => void) | null = null;
+
+describe("Plan mode — exit menu", () => {
+  let tmpDir: string;
+  let planManager: PlanManager;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "plan-menu-test-"));
+    planManager = new PlanManager(tmpDir);
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("menu appears after exit, pressing '4' dismisses", async () => {
+    const { lastFrame, stdin } = render(
+      React.createElement(PlanExitMenuHarness, { planManager })
+    );
+
+    // Enter and exit plan mode to trigger menu
+    _planExitMenuEnter!("test task");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("planMode:on");
+
+    _planExitMenuExit!();
+    await new Promise((r) => setTimeout(r, 50));
+
+    let output = stripAnsi(lastFrame()!);
+    expect(output).toContain("planMode:off");
+    expect(output).toContain("menu:on");
+
+    // Press '4' — do nothing
+    stdin.write("4");
+    await new Promise((r) => setTimeout(r, 50));
+
+    output = stripAnsi(lastFrame()!);
+    expect(output).toContain("menu:off");
+    expect(output).toContain("NOTHING");
+  });
+
+  it("pressing Escape dismisses menu (same as option 4)", async () => {
+    const { lastFrame, stdin } = render(
+      React.createElement(PlanExitMenuHarness, { planManager })
+    );
+
+    _planExitMenuEnter!("test");
+    await new Promise((r) => setTimeout(r, 50));
+    _planExitMenuExit!();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("menu:on");
+
+    stdin.write("\x1B"); // Escape
+    await new Promise((r) => setTimeout(r, 50));
+
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("menu:off");
+    expect(output).toContain("NOTHING");
+  });
+
+  it("pressing '2' triggers execute action", async () => {
+    const { lastFrame, stdin } = render(
+      React.createElement(PlanExitMenuHarness, { planManager })
+    );
+
+    _planExitMenuEnter!("sweep measurement");
+    await new Promise((r) => setTimeout(r, 50));
+    _planExitMenuExit!();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("menu:on");
+
+    stdin.write("2");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("menu:off");
+    expect(output).toContain("EXEC:");
+    expect(output).toContain("/plans/plan-");
+  });
+
+  it("pressing '1' triggers clear context & execute action", async () => {
+    const { lastFrame, stdin } = render(
+      React.createElement(PlanExitMenuHarness, { planManager })
+    );
+
+    _planExitMenuEnter!("complex measurement");
+    await new Promise((r) => setTimeout(r, 50));
+    _planExitMenuExit!();
+    await new Promise((r) => setTimeout(r, 50));
+
+    stdin.write("1");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("menu:off");
+    expect(output).toContain("CLEAR_EXEC:");
+  });
+
+  it("pressing '3' re-enters plan mode (revise)", async () => {
+    const { lastFrame, stdin } = render(
+      React.createElement(PlanExitMenuHarness, { planManager })
+    );
+
+    _planExitMenuEnter!("revise this plan");
+    await new Promise((r) => setTimeout(r, 50));
+    const planPath = planManager.currentPlan!.filePath;
+
+    _planExitMenuExit!();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("planMode:off");
+    expect(stripAnsi(lastFrame()!)).toContain("menu:on");
+
+    // Press '3' — revise
+    stdin.write("3");
+    await new Promise((r) => setTimeout(r, 50));
+
+    const output = stripAnsi(lastFrame()!);
+    expect(output).toContain("menu:off");
+    expect(output).toContain("planMode:on"); // re-entered
+    expect(output).toContain("REVISE:");
+    // Same plan, not a new one
+    expect(planManager.currentPlan!.filePath).toBe(planPath);
+  });
+
+  it("revise removes 'approved' status from plan file", async () => {
+    render(React.createElement(PlanExitMenuHarness, { planManager }));
+
+    _planExitMenuEnter!("status test");
+    await new Promise((r) => setTimeout(r, 50));
+    const planPath = planManager.currentPlan!.filePath;
+
+    _planExitMenuExit!();
+    await new Promise((r) => setTimeout(r, 50));
+
+    // After exit, file has approved status
+    let content = readFileSync(planPath, "utf-8");
+    expect(content).toContain("**approved**");
+
+    // Revise via reenterPlanMode
+    planManager.reenterPlanMode();
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Status line should be removed
+    content = readFileSync(planPath, "utf-8");
+    expect(content).not.toContain("**approved**");
+    expect(content).not.toContain("> Status:");
+  });
+
+  it("menu ignores non-1234 keys", async () => {
+    const { lastFrame, stdin } = render(
+      React.createElement(PlanExitMenuHarness, { planManager })
+    );
+
+    _planExitMenuEnter!("ignore test");
+    await new Promise((r) => setTimeout(r, 50));
+    _planExitMenuExit!();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("menu:on");
+
+    // Type random keys — menu stays active
+    stdin.write("a");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("menu:on");
+
+    stdin.write("x");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("menu:on");
+
+    // Finally dismiss
+    stdin.write("4");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(stripAnsi(lastFrame()!)).toContain("menu:off");
+  });
+});
+
+// ─── Plan mode — annotation-based instrMCP tool access TUI e2e ──────────
+// Verifies that entering plan mode + calling instrMCP tools renders correctly
+// in the TUI: read-only tools show results, destructive tools show blocked errors,
+// and the StatusBar displays the plan mode indicator throughout.
+
+import { createInstrMCPProxyTool, isReadOnlyTool } from "../src/tools/instrmcp.js";
+import type { ToolAnnotations } from "../src/mcp/types.js";
+import type { InstrMCPAdapter } from "../src/mcp/instrmcp-adapter.js";
+
+/** Create a mock InstrMCPAdapter for TUI tests. */
+function createTuiMockAdapter(
+  tools: Array<{ name: string; annotations?: ToolAnnotations }>,
+  callResults?: Record<string, unknown>,
+): InstrMCPAdapter {
+  const annotationsMap = new Map<string, ToolAnnotations>();
+  for (const t of tools) {
+    if (t.annotations) annotationsMap.set(t.name, t.annotations);
+  }
+  return {
+    getAnnotations: () => annotationsMap,
+    call: async (toolName: string) => {
+      const result = callResults?.[toolName] ?? { ok: true };
+      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    },
+    status: () => ({
+      connected: true,
+      serverUrl: "http://mock:8123/mcp",
+      toolCount: tools.length,
+      categories: { qcodes: 3, notebook: 4, measureit: 2, database: 4, mcp: 2 },
+      cacheAvailable: false,
+    }),
+    search: (query: string) => tools
+      .filter((t) => t.name.includes(query))
+      .map((t) => ({ name: t.name, description: `Mock ${t.name}` })),
+    describe: async (name: string) => {
+      const t = tools.find((x) => x.name === name);
+      return t ? { name: t.name, description: `Mock ${t.name}`, inputSchema: {} } : null;
+    },
+    getParamFilter: () => ({ enabled: false, drivers: {} }),
+    setParamFilter: () => {},
+    listResources: async () => [],
+    readResource: async () => "",
+  } as unknown as InstrMCPAdapter;
+}
+
+describe("Plan mode — annotation-based instrMCP tool access (TUI e2e)", () => {
+  let tmpDir: string;
+  let planManager: PlanManager;
+  let adapter: InstrMCPAdapter;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "plan-ann-tui-"));
+    planManager = new PlanManager(tmpDir);
+    adapter = createTuiMockAdapter(
+      [
+        { name: "qcodes_instrument_info", annotations: { readOnlyHint: true } },
+        { name: "qcodes_get_parameter_values", annotations: { readOnlyHint: true } },
+        { name: "database_list_experiments", annotations: { readOnlyHint: true } },
+        { name: "notebook_delete_cell", annotations: { destructiveHint: true } },
+        { name: "notebook_execute_active_cell", annotations: { openWorldHint: true } },
+        { name: "measureit_kill_sweep", annotations: { destructiveHint: true } },
+        { name: "custom_unknown_tool" }, // no annotations
+      ],
+      {
+        qcodes_instrument_info: { instruments: [{ name: "dac1", type: "MockDAC" }] },
+        qcodes_get_parameter_values: { values: { "dac1.ch01": 0.5, "dac1.ch02": -1.2 } },
+        database_list_experiments: { experiments: ["exp001", "exp002"] },
+      },
+    );
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("enter plan mode, call read-only tool, verify result renders in TUI", async () => {
+    // 1. Enter plan mode
+    planManager.enterPlanMode("Characterize QPC1");
+    expect(planManager.inPlanMode).toBe(true);
+
+    // 2. Call read-only tool through the proxy
+    const proxyTool = createInstrMCPProxyTool(adapter, planManager);
+    const result = await proxyTool.execute(
+      "tc-ro",
+      { tool: "qcodes_instrument_info", args: { name: "*" } },
+      undefined, undefined,
+    );
+    const resultText = (result as any).content[0].text;
+    const resultData = JSON.parse(resultText);
+
+    // Should succeed (not blocked)
+    expect(resultData).not.toHaveProperty("error", "plan_mode_restricted");
+    expect(resultData.instruments).toBeDefined();
+    expect(resultData.instruments[0].name).toBe("dac1");
+
+    // 3. Build TUI state with tool result rendered
+    let state = tuiReducer(initialState, { type: "SESSION_READY", modelName: "test", thinkingLevel: "off" });
+    state = tuiReducer(state, { type: "PLAN_MODE_ENTERED" });
+    state = tuiReducer(state, { type: "STREAM_START" });
+    state = tuiReducer(state, { type: "TEXT_DELTA", delta: "Let me check the instruments." });
+    state = tuiReducer(state, {
+      type: "TOOL_START", toolCallId: "tc-ro", toolName: "instrmcp",
+      args: { tool: "qcodes_instrument_info", args: { name: "*" } },
+    });
+    state = tuiReducer(state, {
+      type: "TOOL_END", toolCallId: "tc-ro", result: resultText, isError: false,
+    });
+    state = tuiReducer(state, { type: "TEXT_DELTA", delta: "Found dac1 instrument." });
+    state = tuiReducer(state, { type: "AGENT_END" });
+
+    // Verify plan mode is set
+    expect(state.inPlanMode).toBe(true);
+
+    // 4. Render the assistant message
+    const msg = state.messages[0] as AssistantMessageData;
+    const { lastFrame } = render(
+      React.createElement(Box, { flexDirection: "column" },
+        React.createElement(AssistantMessage, { message: msg }),
+        React.createElement(StatusBar, { phase: state.phase, inPlanMode: state.inPlanMode }),
+      )
+    );
+    const output = stripAnsi(lastFrame()!);
+
+    // Assistant text rendered
+    expect(output).toContain("Let me check the instruments");
+    expect(output).toContain("Found dac1 instrument");
+    // Tool call rendered (compact header shows instrMCP)
+    expect(output).toContain("instrMCP");
+    // StatusBar shows plan indicator
+    expect(output).toContain("plan");
+  });
+
+  it("enter plan mode, call destructive tool, verify blocked error renders", async () => {
+    // 1. Enter plan mode
+    planManager.enterPlanMode("Delete notebook cells");
+    expect(planManager.inPlanMode).toBe(true);
+
+    // 2. Call destructive tool — should be blocked
+    const proxyTool = createInstrMCPProxyTool(adapter, planManager);
+    const result = await proxyTool.execute(
+      "tc-dest",
+      { tool: "notebook_delete_cell", args: { index: 0 } },
+      undefined, undefined,
+    );
+    const resultText = (result as any).content[0].text;
+    const resultData = JSON.parse(resultText);
+
+    // Should be blocked with reasons
+    expect(resultData.error).toBe("plan_mode_restricted");
+    expect(resultData.tool).toBe("notebook_delete_cell");
+    expect(resultData.reasons).toContain("destructiveHint: true");
+
+    // 3. Build TUI state with blocked tool result
+    let state = tuiReducer(initialState, { type: "SESSION_READY", modelName: "test", thinkingLevel: "off" });
+    state = tuiReducer(state, { type: "PLAN_MODE_ENTERED" });
+    state = tuiReducer(state, { type: "STREAM_START" });
+    state = tuiReducer(state, { type: "TEXT_DELTA", delta: "I'll delete the cell." });
+    state = tuiReducer(state, {
+      type: "TOOL_START", toolCallId: "tc-dest", toolName: "instrmcp",
+      args: { tool: "notebook_delete_cell", args: { index: 0 } },
+    });
+    state = tuiReducer(state, {
+      type: "TOOL_END", toolCallId: "tc-dest", result: resultText, isError: false,
+    });
+    state = tuiReducer(state, { type: "TEXT_DELTA", delta: "The tool was blocked during plan mode." });
+    state = tuiReducer(state, { type: "AGENT_END" });
+
+    // 4. Render
+    const msg = state.messages[0] as AssistantMessageData;
+    const { lastFrame } = render(
+      React.createElement(Box, { flexDirection: "column" },
+        React.createElement(AssistantMessage, { message: msg }),
+        React.createElement(StatusBar, { phase: state.phase, inPlanMode: state.inPlanMode }),
+      )
+    );
+    const output = stripAnsi(lastFrame()!);
+
+    // Blocked error visible in rendered output
+    expect(output).toContain("plan_mode_restricted");
+    // StatusBar shows plan indicator
+    expect(output).toContain("plan");
+    // Agent text rendered
+    expect(output).toContain("blocked during plan mode");
+  });
+
+  it("status/search/describe remain available during plan mode", async () => {
+    planManager.enterPlanMode("Explore available tools");
+
+    const proxyTool = createInstrMCPProxyTool(adapter, planManager);
+
+    // Status — always allowed (not a tool call)
+    const statusResult = await proxyTool.execute(
+      "tc-s", { status: true }, undefined, undefined,
+    );
+    const statusData = JSON.parse((statusResult as any).content[0].text);
+    expect(statusData.connected).toBe(true);
+    expect(statusData.toolCount).toBe(7);
+
+    // Search — always allowed
+    const searchResult = await proxyTool.execute(
+      "tc-q", { search: "qcodes" }, undefined, undefined,
+    );
+    const searchData = JSON.parse((searchResult as any).content[0].text);
+    expect(searchData.results.length).toBeGreaterThan(0);
+
+    // Describe — always allowed
+    const descResult = await proxyTool.execute(
+      "tc-d", { describe: "qcodes_instrument_info" }, undefined, undefined,
+    );
+    const descData = JSON.parse((descResult as any).content[0].text);
+    expect(descData.name).toBe("qcodes_instrument_info");
+  });
+
+  it("multiple read-only tools allowed, destructive blocked, in sequence during plan mode", async () => {
+    planManager.enterPlanMode("Survey instruments and data");
+
+    const proxyTool = createInstrMCPProxyTool(adapter, planManager);
+
+    // Read-only: qcodes_instrument_info — allowed
+    const r1 = await proxyTool.execute(
+      "tc1", { tool: "qcodes_instrument_info", args: { name: "*" } },
+      undefined, undefined,
+    );
+    expect(JSON.parse((r1 as any).content[0].text).instruments).toBeDefined();
+
+    // Read-only: database_list_experiments — allowed
+    const r2 = await proxyTool.execute(
+      "tc2", { tool: "database_list_experiments", args: {} },
+      undefined, undefined,
+    );
+    expect(JSON.parse((r2 as any).content[0].text).experiments).toBeDefined();
+
+    // Read-only: qcodes_get_parameter_values — allowed
+    const r3 = await proxyTool.execute(
+      "tc3", { tool: "qcodes_get_parameter_values", args: { instrument: "dac1" } },
+      undefined, undefined,
+    );
+    expect(JSON.parse((r3 as any).content[0].text).values).toBeDefined();
+
+    // Destructive: measureit_kill_sweep — blocked
+    const r4 = await proxyTool.execute(
+      "tc4", { tool: "measureit_kill_sweep", args: {} },
+      undefined, undefined,
+    );
+    const d4 = JSON.parse((r4 as any).content[0].text);
+    expect(d4.error).toBe("plan_mode_restricted");
+    expect(d4.reasons).toContain("destructiveHint: true");
+
+    // Open-world: notebook_execute_active_cell — blocked
+    const r5 = await proxyTool.execute(
+      "tc5", { tool: "notebook_execute_active_cell", args: {} },
+      undefined, undefined,
+    );
+    const d5 = JSON.parse((r5 as any).content[0].text);
+    expect(d5.error).toBe("plan_mode_restricted");
+    expect(d5.reasons).toContain("openWorldHint: true");
+
+    // Unknown: custom_unknown_tool — blocked (no annotations)
+    const r6 = await proxyTool.execute(
+      "tc6", { tool: "custom_unknown_tool", args: {} },
+      undefined, undefined,
+    );
+    const d6 = JSON.parse((r6 as any).content[0].text);
+    expect(d6.error).toBe("plan_mode_restricted");
+    expect(d6.reasons).toContain("no annotations (unknown safety)");
+  });
+
+  it("full TUI flow: enter plan mode, explore instruments, see results rendered", async () => {
+    // Simulate the full agent flow through the TUI reducer
+    let state = tuiReducer(initialState, { type: "SESSION_READY", modelName: "test", thinkingLevel: "off" });
+
+    // Agent enters plan mode
+    state = tuiReducer(state, { type: "PLAN_MODE_ENTERED" });
+    expect(state.inPlanMode).toBe(true);
+
+    // Agent turn 1: call read-only tool
+    planManager.enterPlanMode("Survey instruments");
+    const proxyTool = createInstrMCPProxyTool(adapter, planManager);
+    const readOnlyResult = await proxyTool.execute(
+      "tc-ro", { tool: "qcodes_get_parameter_values", args: { instrument: "dac1" } },
+      undefined, undefined,
+    );
+    const readOnlyText = (readOnlyResult as any).content[0].text;
+
+    state = tuiReducer(state, { type: "STREAM_START" });
+    state = tuiReducer(state, { type: "TEXT_DELTA", delta: "Reading parameter values from dac1..." });
+    state = tuiReducer(state, {
+      type: "TOOL_START", toolCallId: "tc-ro", toolName: "instrmcp",
+      args: { tool: "qcodes_get_parameter_values", args: { instrument: "dac1" } },
+    });
+    state = tuiReducer(state, {
+      type: "TOOL_END", toolCallId: "tc-ro", result: readOnlyText, isError: false,
+    });
+
+    // Agent turn 1 continued: try destructive tool (gets blocked)
+    const destructiveResult = await proxyTool.execute(
+      "tc-d", { tool: "measureit_kill_sweep", args: {} },
+      undefined, undefined,
+    );
+    const destructiveText = (destructiveResult as any).content[0].text;
+
+    state = tuiReducer(state, { type: "TEXT_DELTA", delta: "Attempting to kill sweep..." });
+    state = tuiReducer(state, {
+      type: "TOOL_START", toolCallId: "tc-d", toolName: "instrmcp",
+      args: { tool: "measureit_kill_sweep", args: {} },
+    });
+    state = tuiReducer(state, {
+      type: "TOOL_END", toolCallId: "tc-d", result: destructiveText, isError: false,
+    });
+    state = tuiReducer(state, {
+      type: "TEXT_DELTA", delta: "The kill_sweep tool is blocked. I'll include it in the plan instead.",
+    });
+    state = tuiReducer(state, { type: "AGENT_END" });
+
+    // Verify state
+    expect(state.inPlanMode).toBe(true);
+    expect(state.messages).toHaveLength(1);
+
+    // Render the full message
+    const msg = state.messages[0] as AssistantMessageData;
+    const { lastFrame } = render(
+      React.createElement(Box, { flexDirection: "column" },
+        React.createElement(AssistantMessage, { message: msg, toolDetailExpanded: true }),
+        React.createElement(StatusBar, { phase: state.phase, inPlanMode: state.inPlanMode }),
+      )
+    );
+    const output = stripAnsi(lastFrame()!);
+
+    // Both tool calls visible
+    expect(output).toContain("instrMCP");
+    // Text segments visible
+    expect(output).toContain("Reading parameter values");
+    expect(output).toContain("include it in the plan");
+    // The blocked error is visible in expanded tool detail
+    expect(output).toContain("plan_mode_restricted");
+    // StatusBar shows plan
+    expect(output).toContain("plan");
   });
 });

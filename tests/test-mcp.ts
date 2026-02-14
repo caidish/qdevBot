@@ -940,8 +940,9 @@ describe("instrmcp proxy tool — disabled tool filtering", () => {
     const tool = createInstrMCPProxyTool(mockAdapter as any);
     const result = await tool.execute("t2", { tool: "notebook_run_cell", args: {} }, undefined, undefined, undefined as any);
     const parsed = JSON.parse((result as any).content[0].text);
-    const inner = JSON.parse(parsed.content[0].text);
-    expect(inner.error).toContain("disabled");
+    // After unwrapMCPResult fix, the MCP envelope is unwrapped before textResult(),
+    // so parsed is the inner error object directly (no double-wrapping)
+    expect(parsed.error).toContain("disabled");
   });
 
   it("getToolNames excludes disabled tools", () => {

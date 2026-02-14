@@ -124,7 +124,7 @@ async function runOnboard(): Promise<void> {
   const refreshing = isInitialized();
 
   if (refreshing) {
-    console.log("Refreshing workspace (config.json preserved)...\n");
+    console.log("Refreshing workspace (config preserved)...\n");
   } else {
     console.log("Setting up qdevBot...\n");
   }
@@ -133,17 +133,21 @@ async function runOnboard(): Promise<void> {
 
   if (refreshing) {
     console.log(`Updated ${getQdevBotDir()}/workspace/ from template`);
-    console.log("config.json was preserved.\n");
+    console.log("config/ was preserved.\n");
   } else {
     console.log(`Created ${getQdevBotDir()}/`);
-    console.log("  config.json  - Agent configuration");
+    console.log("  config/      - Split configuration files");
+    console.log("    model.json     - Model provider settings");
+    console.log("    instrmcp.json  - instrMCP connection & parameter filter");
+    console.log("    mcp.json       - Generic MCP servers");
+    console.log("    setting.json   - Memory, background, compaction");
     console.log("  workspace/   - Physics domain knowledge");
     console.log("  sessions/    - Persistent sessions");
     console.log("  logs/        - Agent logs\n");
 
     console.log("Next steps:");
-    console.log("  1. Edit ~/.qdevbot/config.json to configure your model provider");
-    console.log("  2. Configure instrMCP in the 'mcp' section if using instruments");
+    console.log("  1. Edit ~/.qdevbot/config/model.json to configure your model provider");
+    console.log("  2. Edit ~/.qdevbot/config/instrmcp.json to configure instrMCP connection");
     console.log("  3. Run 'qdevbot' to start an interactive session");
   }
 }
@@ -159,7 +163,7 @@ async function runUninstall(): Promise<void> {
 
   const dir = getQdevBotDir();
   console.log(`This will permanently delete ${dir}/ and all its contents:`);
-  console.log("  config.json, auth.json, models.json");
+  console.log("  config/, auth.json, models.json");
   console.log("  workspace/, sessions/, logs/\n");
 
   const { createInterface } = await import("readline");

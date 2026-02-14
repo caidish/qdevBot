@@ -17,7 +17,7 @@ import {
   type ParamFilterConfig,
 } from "./param-filter.js";
 import type { MCPToolInfo, MCPResource, ToolAnnotations } from "./types.js";
-import { loadConfig, saveConfig, type MCPServerConfig } from "../config.js";
+import { loadInstrMCPConfig, saveInstrMCPConfig, type MCPServerConfig } from "../config.js";
 
 export interface AdapterStatus {
   connected: boolean;
@@ -59,7 +59,7 @@ export class InstrMCPAdapter {
     const cachePath = join(CACHE_DIR, "instrMCP.json");
     this.cache = new ToolMetadataCache(cachePath, config.url || "stdio");
     this.paramFilter = loadParamFilter();
-    this.disabledTools = new Set(loadConfig().disabledTools || []);
+    this.disabledTools = new Set(loadInstrMCPConfig().disabledTools || []);
   }
 
   /**
@@ -372,9 +372,9 @@ export class InstrMCPAdapter {
     } else {
       this.disabledTools.add(toolName);
     }
-    const config = loadConfig();
-    config.disabledTools = [...this.disabledTools];
-    saveConfig(config);
+    const instrConfig = loadInstrMCPConfig();
+    instrConfig.disabledTools = [...this.disabledTools];
+    saveInstrMCPConfig(instrConfig);
     return this.disabledTools.has(toolName);
   }
 
@@ -389,7 +389,7 @@ export class InstrMCPAdapter {
 /**
  * Unwrap MCP text content wrapper to get the inner JSON object.
  */
-function unwrapMCPResult(result: unknown): unknown {
+export function unwrapMCPResult(result: unknown): unknown {
   if (!result || typeof result !== "object") return result;
   const obj = result as Record<string, unknown>;
   if (Array.isArray(obj.content)) {

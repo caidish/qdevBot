@@ -14,9 +14,10 @@ interface MessageListProps {
   messages: MessageData[];
   currentStreaming: AssistantMessageData | null;
   toolDetailExpanded?: boolean;
+  thinkingExpanded?: boolean;
 }
 
-export function MessageList({ messages, currentStreaming, toolDetailExpanded }: MessageListProps) {
+export function MessageList({ messages, currentStreaming, toolDetailExpanded, thinkingExpanded }: MessageListProps) {
   return (
     <Box flexDirection="column">
       {messages.map((msg) => {
@@ -33,9 +34,9 @@ export function MessageList({ messages, currentStreaming, toolDetailExpanded }: 
             />
           );
         }
-        return <AssistantMessage key={msg.id} message={msg} toolDetailExpanded={toolDetailExpanded} />;
+        return <AssistantMessage key={msg.id} message={msg} toolDetailExpanded={toolDetailExpanded} thinkingExpanded={thinkingExpanded} />;
       })}
-      {currentStreaming && <AssistantMessage message={currentStreaming} toolDetailExpanded={toolDetailExpanded} />}
+      {currentStreaming && <AssistantMessage message={currentStreaming} toolDetailExpanded={toolDetailExpanded} thinkingExpanded={thinkingExpanded} />}
     </Box>
   );
 }

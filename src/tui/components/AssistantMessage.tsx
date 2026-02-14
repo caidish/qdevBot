@@ -18,6 +18,7 @@ import type { AssistantMessageData, AssistantSegment } from "../types.js";
 interface AssistantMessageProps {
   message: AssistantMessageData;
   toolDetailExpanded?: boolean;
+  thinkingExpanded?: boolean;
 }
 
 const PHYSICS_FORMULAS = [
@@ -58,7 +59,7 @@ function pickFormula(id: string): string {
   return PHYSICS_FORMULAS[Math.abs(hash) % PHYSICS_FORMULAS.length];
 }
 
-export function AssistantMessage({ message, toolDetailExpanded }: AssistantMessageProps) {
+export function AssistantMessage({ message, toolDetailExpanded, thinkingExpanded }: AssistantMessageProps) {
   const { segments, isStreaming } = message;
 
   const hasAnyRunningTool = segments.some(
@@ -83,22 +84,17 @@ export function AssistantMessage({ message, toolDetailExpanded }: AssistantMessa
 
           switch (seg.type) {
             case "thinking":
-              if (isActive) {
+              if (!thinkingExpanded && !isActive) {
                 return (
-                  <Box key={key}>
-                    <Spinner label="" />
-                    <Text>{theme.thinking(" thinking")}</Text>
-                  </Box>
+                  <Text key={key} dimColor italic>{"thinking"}</Text>
                 );
               }
               return (
-                <Box key={key} flexDirection="column">
-                  <Text dimColor>thinking</Text>
-                  <ThinkingIndicator
-                    chunks={seg.chunks}
-                    isActive={false}
-                  />
-                </Box>
+                <ThinkingIndicator
+                  key={key}
+                  chunks={seg.chunks}
+                  isActive={isActive}
+                />
               );
 
             case "text":

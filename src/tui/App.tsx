@@ -34,7 +34,10 @@ export function App({ botSession }: AppProps) {
   const [instrMCPMode, setInstrMCPMode] = useState(false);
   const [instrMCPTab, setInstrMCPTab] = useState<"tools" | "params">("tools");
   const [toolDetailExpanded, setToolDetailExpanded] = useState(false);
+  const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [backgroundMode, setBackgroundMode] = useState(false);
+  // Plan exit menu: shown after /plan exits, stores plan file path
+  const [planExitMenu, setPlanExitMenu] = useState<string | null>(null);
   // Bar navigation: Down from InputBox enters bar-select mode
   // null = InputBox active, 0..N = index into available bars
   const [barNavIndex, setBarNavIndex] = useState<number | null>(null);
@@ -57,10 +60,18 @@ export function App({ botSession }: AppProps) {
     setToolDetailExpanded((prev) => !prev);
   }, []);
 
+  const toggleThinking = useCallback(() => {
+    setThinkingExpanded((prev) => !prev);
+  }, []);
+
   // Global shortcuts — always active, even during streaming/tool execution
   useInput((_input, key) => {
     if (key.ctrl && _input === "t") {
       toggleToolDetail();
+      return;
+    }
+    if (key.ctrl && _input === "e") {
+      toggleThinking();
       return;
     }
     if (key.ctrl && _input === "w") {
@@ -79,10 +90,15 @@ export function App({ botSession }: AppProps) {
       setBackgroundMode((prev) => !prev);
       return;
     }
-    // Ctrl+I toggles instrMCP panel
-    if (key.ctrl && _input === "i") {
-      setInstrMCPMode((prev) => !prev);
-      setInstrMCPTab("tools");
+    // Ctrl+I toggles instrMCP panel (Ctrl+I sends Tab byte in terminals)
+    if ((key.ctrl && _input === "i") || (key.tab && !key.shift)) {
+      // Only toggle when InputBox is disabled — otherwise Tab is for slash completion
+      const inputActive = !instrMCPMode && !workspaceMode && !backgroundMode
+        && barNavIndex == null && phaseRef.current !== "initializing";
+      if (!inputActive) {
+        setInstrMCPMode((prev) => !prev);
+        setInstrMCPTab("tools");
+      }
       return;
     }
     if (key.escape) {
@@ -111,6 +127,18 @@ export function App({ botSession }: AppProps) {
     const modelName = config.agent.defaultModel || "unknown";
     const thinkingLevel = config.agent.thinkingLevel || "off";
     dispatch({ type: "SESSION_READY", modelName, thinkingLevel });
+
+    // Subscribe to plan mode events
+    let unsubPlan: (() => void) | undefined;
+    if (botSession.planManager) {
+      unsubPlan = botSession.planManager.subscribe((event) => {
+        if (event.type === "plan_mode_entered") {
+          dispatch({ type: "PLAN_MODE_ENTERED" });
+        } else if (event.type === "plan_mode_exited") {
+          dispatch({ type: "PLAN_MODE_EXITED" });
+        }
+      });
+    }
 
     // Subscribe to background task events
     let unsubBg: (() => void) | undefined;
@@ -245,6 +273,7 @@ export function App({ botSession }: AppProps) {
     return () => {
       unsubscribe();
       unsubBg?.();
+      unsubPlan?.();
     };
   }, [botSession]);
 
@@ -419,6 +448,57 @@ export function App({ botSession }: AppProps) {
           return;
         }
 
+        if (text === "/plan" || text.startsWith("/plan ")) {
+          const pm = botSession.planManager;
+          const taskDesc = text.slice(5).trim();
+
+          if (pm.inPlanMode && !taskDesc) {
+            // /plan with no args while in plan mode → exit + show action menu
+            const planPath = pm.currentPlan?.filePath || "";
+            pm.exitPlanMode(true);
+            setPlanExitMenu(planPath);
+            dispatch({
+              type: "SYSTEM_MESSAGE",
+              text: `Plan complete. Full tool access restored.\nPlan file: ${planPath}\n\n` +
+                `  1  Clear context & execute\n` +
+                `  2  Execute\n` +
+                `  3  Revise (re-enter plan mode)\n` +
+                `  4  Do nothing\n\n` +
+                `Press 1-4 to choose:`,
+            });
+          } else if (!pm.inPlanMode) {
+            // Enter plan mode directly
+            const plan = pm.enterPlanMode(taskDesc || "User-initiated plan mode");
+            dispatch({
+              type: "SYSTEM_MESSAGE",
+              text: `Plan mode active. Sandbox enforced — only the plan file can be modified.\nPlan file: ${plan.filePath}`,
+            });
+
+            // If task description provided, prompt the agent to start planning immediately
+            if (taskDesc) {
+              dispatch({ type: "USER_PROMPT", text: taskDesc });
+              try {
+                await botSession.session.prompt(
+                  `[Plan mode activated]\n\n` +
+                  `Task: ${taskDesc}\n` +
+                  `Plan file: ${plan.filePath}\n\n` +
+                  `You are in plan mode. Explore the current state using read and instrmcp tools, ` +
+                  `then write a detailed measurement plan to the plan file. ` +
+                  `Only the plan file can be modified — bash, write, and edit are restricted to the plans directory.\n` +
+                  `Include specific instrument names, parameter values, sweep ranges, and safety checks.\n\n` +
+                  `When the plan is complete, call exit_plan_mode.`
+                );
+              } catch (err: any) {
+                dispatch({ type: "SESSION_ERROR", error: err.message });
+              }
+            }
+          } else {
+            // Already in plan mode, user provided new task description
+            dispatch({ type: "SYSTEM_MESSAGE", text: "Already in plan mode. Use /plan (no args) to exit." });
+          }
+          return;
+        }
+
         if (text === "/instrmcp-config" || text === "/params") {
           setInstrMCPTab("params");
           setInstrMCPMode(true);
@@ -520,13 +600,70 @@ export function App({ botSession }: AppProps) {
     { isActive: barNavIndex != null },
   );
 
+  // Plan exit menu: handle 1/2/3/4/Escape to choose post-plan action
+  useInput(
+    (_input, key) => {
+      if (!planExitMenu) return;
+      const planPath = planExitMenu;
+
+      if (_input === "1") {
+        // Clear context & execute
+        setPlanExitMenu(null);
+        dispatch({ type: "COMPACTION_START" });
+        dispatch({ type: "SYSTEM_MESSAGE", text: "Compacting context before execution..." });
+        botSession.compact()
+          .then(() => {
+            dispatch({ type: "COMPACTION_END" });
+            dispatch({ type: "SYSTEM_MESSAGE", text: "Context compacted. Executing plan..." });
+            dispatch({ type: "USER_PROMPT", text: "Execute the plan" });
+            return botSession.session.prompt(
+              `Execute the measurement plan at: ${planPath}\n` +
+              `Read the plan file and execute it step by step. Full tool access is restored.`
+            );
+          })
+          .catch((err: any) => {
+            dispatch({ type: "COMPACTION_END" });
+            dispatch({ type: "SESSION_ERROR", error: err.message });
+          });
+      } else if (_input === "2") {
+        // Execute immediately
+        setPlanExitMenu(null);
+        dispatch({ type: "USER_PROMPT", text: "Execute the plan" });
+        botSession.session.prompt(
+          `Execute the measurement plan at: ${planPath}\n` +
+          `Read the plan file and execute it step by step. Full tool access is restored.`
+        ).catch((err: any) => {
+          dispatch({ type: "SESSION_ERROR", error: err.message });
+        });
+      } else if (_input === "3") {
+        // Revise — re-enter plan mode with the same plan
+        setPlanExitMenu(null);
+        const plan = botSession.planManager.reenterPlanMode();
+        if (plan) {
+          dispatch({
+            type: "SYSTEM_MESSAGE",
+            text: `Re-entered plan mode for revision.\nPlan file: ${plan.filePath}`,
+          });
+        } else {
+          dispatch({ type: "SYSTEM_MESSAGE", text: "No plan to revise." });
+        }
+      } else if (_input === "4" || key.escape) {
+        // Do nothing
+        setPlanExitMenu(null);
+        dispatch({ type: "SYSTEM_MESSAGE", text: "Plan saved. You can execute it later." });
+      }
+    },
+    { isActive: !!planExitMenu },
+  );
+
   const anyPanelActive = instrMCPMode || workspaceMode || backgroundMode;
 
   const isInputDisabled =
     anyPanelActive ||
     barNavIndex != null ||
     state.phase === "initializing" ||
-    state.isCompacting;
+    state.isCompacting ||
+    !!planExitMenu;
 
   // Called by InputBox when user presses Down past history end
   const handleNavigateDown = useCallback(() => {
@@ -549,6 +686,7 @@ export function App({ botSession }: AppProps) {
         messages={state.messages}
         currentStreaming={state.currentAssistant}
         toolDetailExpanded={toolDetailExpanded}
+        thinkingExpanded={thinkingExpanded}
       />
       {state.error && <ErrorBanner error={state.error} />}
       <StreamingBar
@@ -592,6 +730,7 @@ export function App({ botSession }: AppProps) {
         backgroundTaskCount={state.backgroundTasks.filter((t) => t.status === "running").length}
         contextUsage={state.contextUsage}
         isCompacting={state.isCompacting}
+        inPlanMode={state.inPlanMode}
       />
     </>
   );

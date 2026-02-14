@@ -39,6 +39,7 @@ export const initialState: TUIState = {
   backgroundTasks: [],
   contextUsage: null,
   isCompacting: false,
+  inPlanMode: false,
 };
 
 export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
@@ -336,6 +337,18 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
       return {
         ...state,
         isCompacting: false,
+      };
+
+    case "PLAN_MODE_ENTERED":
+      return {
+        ...state,
+        inPlanMode: true,
+      };
+
+    case "PLAN_MODE_EXITED":
+      return {
+        ...state,
+        inPlanMode: false,
       };
 
     default:

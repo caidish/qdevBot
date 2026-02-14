@@ -47,6 +47,21 @@ export function buildToolingSection(ctx: PromptBuildContext): string {
   lines.push("- **memory_save** — Save information to persistent categorized memory");
   lines.push("- **memory_search** — Search past memories by keyword (FTS5 full-text search)");
   lines.push("- **check_background** — Check status of background tasks, list all, or wait for completion");
+  lines.push("- **enter_plan_mode** — Enter plan mode for complex tasks (restricts to read-only + plan file)");
+  lines.push("- **exit_plan_mode** — Exit plan mode after plan is complete");
+
+  // Plan mode instructions
+  lines.push("");
+  lines.push("### Plan Mode");
+  lines.push("Use `enter_plan_mode` proactively when the task involves:");
+  lines.push("- Multi-step measurements with dependencies between steps");
+  lines.push("- Safety-critical operations near device limits");
+  lines.push("- New device characterization with unknown parameter ranges");
+  lines.push("- Complex sweep configurations (2D sweeps, adaptive measurements)");
+  lines.push("- Any operation where a mistake could damage the device");
+  lines.push("During plan mode, only the plan file can be written. Read, instrmcp (status/search/describe),");
+  lines.push("and memory_search remain available for exploration. Bash and file writes outside the plan are blocked.");
+  lines.push("The user can also type `/plan` to request plan mode.");
 
   // Background tool execution
   lines.push("");

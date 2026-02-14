@@ -26,6 +26,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/mcp", aliases: [], description: "instrMCP status and tools" },
   { name: "/model", aliases: [], description: "Show or change model and thinking level" },
   { name: "/instrmcp-config", aliases: ["/params"], description: "Configure instrMCP parameter visibility" },
+  { name: "/plan", aliases: [], description: "Enter or exit plan mode" },
 ];
 
 export interface CommandMatch {
@@ -108,7 +109,7 @@ export function formatHelpText(): string {
   lines.push("  ctrl+g  - Toggle background task panel");
   lines.push("  ctrl+w  - Toggle workspace panel");
   lines.push("  ctrl+i  - Toggle instrMCP panel");
-  lines.push("  ctrl+t  - Toggle tool detail view");
+  lines.push("  ctrl+t  - Toggle detail view (tool args + thinking)");
   lines.push("  esc     - Abort running agent / close panel");
   lines.push("  ↓       - Navigate to status bar panels");
   return lines.join("\n");
@@ -408,7 +409,7 @@ export async function formatMCPText(
   subcommand?: string,
 ): Promise<string> {
   if (!adapter) {
-    return "instrMCP not configured. Set mcp.instrMCP in ~/.qdevbot/config.json.";
+    return "instrMCP not configured. Set connection details in ~/.qdevbot/config/instrmcp.json.";
   }
 
   const sub = (subcommand || "status").trim();

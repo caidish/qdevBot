@@ -5,7 +5,16 @@
  */
 
 export { createQdevBotSession, type CreateQdevBotSessionOptions, type QdevBotSession } from "./agent.js";
-export { loadConfig, saveConfig, initializeUserDir, removeUserDir, isInitialized, type QdevBotConfig } from "./config.js";
+export {
+  loadConfig, saveConfig, initializeUserDir, removeUserDir, isInitialized,
+  getConfigDir,
+  loadModelConfig, saveModelConfig,
+  loadInstrMCPConfig, saveInstrMCPConfig,
+  loadGenericMCPConfig, saveGenericMCPConfig,
+  loadSettingConfig, saveSettingConfig,
+  splitOldConfig, composeConfig, migrateConfigIfNeeded,
+  type QdevBotConfig, type ModelConfig, type InstrMCPConfig, type GenericMCPConfig, type SettingConfig,
+} from "./config.js";
 export { loadWorkspaceContext, loadSkills, loadMemory, type ContextFile } from "./context.js";
 export { buildQdevBotSystemPrompt, PromptMode, type PromptBuildContext } from "./prompts/index.js";
 export { createBaseToolsOverride, createCustomTools } from "./tools/index.js";

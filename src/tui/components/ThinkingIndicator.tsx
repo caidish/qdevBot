@@ -6,7 +6,6 @@
 import React, { useMemo } from "react";
 import { Text, Box } from "ink";
 import { Spinner } from "@inkjs/ui";
-import { theme } from "../theme.js";
 
 interface ThinkingIndicatorProps {
   chunks: string[];
@@ -31,10 +30,10 @@ export function ThinkingIndicator({ chunks, isActive }: ThinkingIndicatorProps) 
     <Box flexDirection="column" marginBottom={1}>
       <Box>
         {isActive && <Spinner label="" />}
-        <Text>{theme.thinking(" thinking")}</Text>
+        <Text dimColor italic>{" thinking"}</Text>
       </Box>
       <Box marginLeft={2}>
-        <Text>{theme.thinking(display)}</Text>
+        <Text dimColor italic>{display}</Text>
       </Box>
     </Box>
   );

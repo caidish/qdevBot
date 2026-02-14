@@ -3,7 +3,11 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { loadConfig, parseModelRef, getQdevBotDir, removeUserDir } from "../src/config.js";
+import {
+  loadConfig, parseModelRef, getQdevBotDir, removeUserDir,
+  splitOldConfig, composeConfig,
+  type QdevBotConfig, type ModelConfig, type InstrMCPConfig, type GenericMCPConfig, type SettingConfig,
+} from "../src/config.js";
 import {
   loadWorkspaceContext,
   loadSkills,
@@ -18,6 +22,8 @@ import {
 } from "../src/prompts/index.js";
 import { createBaseToolsOverride, createCustomTools } from "../src/tools/index.js";
 import { MemoryManager } from "../src/memory/index.js";
+import { PlanManager } from "../src/planning/index.js";
+import { wrapWriteForPlanMode, wrapEditForPlanMode, wrapBashForPlanMode } from "../src/planning/sandbox.js";
 import {
   createAutoRecallTransform,
   extractLastUserText,
@@ -67,6 +73,118 @@ describe("config", () => {
 
   it("should export removeUserDir as a function", () => {
     expect(typeof removeUserDir).toBe("function");
+  });
+});
+
+describe("config split/compose", () => {
+  const fullConfig: QdevBotConfig = {
+    models: {
+      providers: {
+        "custom-anthropic": {
+          baseUrl: "https://example.com",
+          apiKey: "sk-test",
+          api: "anthropic-messages",
+          models: [{ id: "test-model", name: "Test", reasoning: true, input: ["text"], cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1 }, contextWindow: 200000, maxTokens: 8192 }],
+        },
+      },
+    },
+    agent: {
+      defaultModel: "custom-anthropic/test-model",
+      workspace: "/tmp/workspace",
+      thinkingLevel: "high",
+    },
+    mcp: {
+      instrMCP: { url: "http://localhost:8123/mcp" },
+      otherServer: { command: "npx", args: ["other-server"] },
+    },
+    memory: { autoRecall: { enabled: true, limit: 5 } },
+    background: { enabled: true, instrMcpTimeoutMs: 30000 },
+    compaction: { enabled: true, autoThreshold: 85 },
+    paramFilter: { enabled: true, drivers: { MockDAC: { hidden: ["*.smc"] } } },
+    disabledTools: ["dangerous_tool"],
+  };
+
+  it("splitOldConfig distributes fields correctly", () => {
+    const { model, instrMcp, genericMcp, setting } = splitOldConfig(fullConfig);
+
+    // Model
+    expect(model.defaultModel).toBe("custom-anthropic/test-model");
+    expect(model.thinkingLevel).toBe("high");
+    expect(model.providers).toHaveProperty("custom-anthropic");
+
+    // InstrMCP: connection + paramFilter + disabledTools
+    expect(instrMcp.url).toBe("http://localhost:8123/mcp");
+    expect(instrMcp.paramFilter).toEqual({ enabled: true, drivers: { MockDAC: { hidden: ["*.smc"] } } });
+    expect(instrMcp.disabledTools).toEqual(["dangerous_tool"]);
+
+    // Generic MCP: everything except instrMCP
+    expect(genericMcp).not.toHaveProperty("instrMCP");
+    expect(genericMcp).toHaveProperty("otherServer");
+    expect((genericMcp as any).otherServer.command).toBe("npx");
+
+    // Settings
+    expect(setting.memory).toEqual({ autoRecall: { enabled: true, limit: 5 } });
+    expect(setting.background).toEqual({ enabled: true, instrMcpTimeoutMs: 30000 });
+    expect(setting.compaction).toEqual({ enabled: true, autoThreshold: 85 });
+  });
+
+  it("splitOldConfig handles empty config", () => {
+    const minimal: QdevBotConfig = {
+      models: { providers: {} },
+      agent: { defaultModel: "anthropic/claude-sonnet-4-5", workspace: "/tmp", thinkingLevel: "high" },
+      mcp: {},
+    };
+    const { model, instrMcp, genericMcp, setting } = splitOldConfig(minimal);
+
+    expect(model.providers).toEqual({});
+    expect(instrMcp).toEqual({});
+    expect(genericMcp).toEqual({});
+    expect(setting).toEqual({});
+  });
+
+  it("composeConfig round-trips with splitOldConfig", () => {
+    const { model, instrMcp, genericMcp, setting } = splitOldConfig(fullConfig);
+    const reassembled = composeConfig(model, instrMcp, genericMcp, setting);
+
+    // Core fields match
+    expect(reassembled.agent.defaultModel).toBe(fullConfig.agent.defaultModel);
+    expect(reassembled.agent.thinkingLevel).toBe(fullConfig.agent.thinkingLevel);
+    expect(reassembled.models.providers).toEqual(fullConfig.models.providers);
+    expect(reassembled.mcp.instrMCP).toEqual(fullConfig.mcp.instrMCP);
+    expect(reassembled.mcp.otherServer).toEqual(fullConfig.mcp.otherServer);
+    expect(reassembled.paramFilter).toEqual(fullConfig.paramFilter);
+    expect(reassembled.disabledTools).toEqual(fullConfig.disabledTools);
+    expect(reassembled.memory).toEqual(fullConfig.memory);
+    expect(reassembled.background).toEqual(fullConfig.background);
+    expect(reassembled.compaction).toEqual(fullConfig.compaction);
+  });
+
+  it("composeConfig omits instrMCP from mcp when no connection details", () => {
+    const model: ModelConfig = { defaultModel: "test", thinkingLevel: "high", providers: {} };
+    const instrMcp: InstrMCPConfig = { paramFilter: { enabled: true, drivers: {} } };
+    const result = composeConfig(model, instrMcp, {}, {});
+
+    expect(result.mcp).not.toHaveProperty("instrMCP");
+    expect(result.paramFilter).toEqual({ enabled: true, drivers: {} });
+  });
+
+  it("composeConfig omits disabledTools when empty array", () => {
+    const model: ModelConfig = { defaultModel: "test", thinkingLevel: "high", providers: {} };
+    const instrMcp: InstrMCPConfig = { disabledTools: [] };
+    const result = composeConfig(model, instrMcp, {}, {});
+
+    expect(result.disabledTools).toBeUndefined();
+  });
+
+  it("composeConfig omits optional setting fields when empty", () => {
+    const model: ModelConfig = { defaultModel: "test", thinkingLevel: "high", providers: {} };
+    const result = composeConfig(model, {}, {}, {});
+
+    expect(result.memory).toBeUndefined();
+    expect(result.background).toBeUndefined();
+    expect(result.compaction).toBeUndefined();
+    expect(result.paramFilter).toBeUndefined();
+    expect(result.disabledTools).toBeUndefined();
   });
 });
 
@@ -680,5 +798,268 @@ describe("workspace integrity", () => {
     expect(result.healthy).toBe(false);
     expect(result.missing).toEqual([]);
     expect(result.empty).toEqual(["TOOLS.md"]);
+  });
+});
+
+describe("PlanManager", () => {
+  let tmpDir: string;
+  let planManager: PlanManager;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "qdevbot-plan-test-"));
+    planManager = new PlanManager(tmpDir);
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("starts not in plan mode", () => {
+    expect(planManager.inPlanMode).toBe(false);
+    expect(planManager.currentPlan).toBeNull();
+  });
+
+  it("enterPlanMode creates a plan and sets state", () => {
+    const plan = planManager.enterPlanMode("Characterize QPC1 pinch-off");
+    expect(planManager.inPlanMode).toBe(true);
+    expect(plan.id).toMatch(/^plan-/);
+    expect(plan.task).toBe("Characterize QPC1 pinch-off");
+    expect(plan.status).toBe("active");
+    expect(plan.filePath).toContain("plans/");
+  });
+
+  it("enterPlanMode creates plan file on disk", () => {
+    const plan = planManager.enterPlanMode("Test task");
+    const { existsSync, readFileSync } = require("fs");
+    expect(existsSync(plan.filePath)).toBe(true);
+    const content = readFileSync(plan.filePath, "utf-8");
+    expect(content).toContain("Test task");
+  });
+
+  it("exitPlanMode with approved=true sets approved status", () => {
+    planManager.enterPlanMode("Test task");
+    const plan = planManager.exitPlanMode(true);
+    expect(plan).not.toBeNull();
+    expect(plan!.status).toBe("approved");
+    expect(planManager.inPlanMode).toBe(false);
+  });
+
+  it("exitPlanMode with approved=false sets abandoned status", () => {
+    planManager.enterPlanMode("Test task");
+    const plan = planManager.exitPlanMode(false);
+    expect(plan!.status).toBe("abandoned");
+    expect(planManager.inPlanMode).toBe(false);
+  });
+
+  it("exitPlanMode returns null when not in plan mode", () => {
+    expect(planManager.exitPlanMode()).toBeNull();
+  });
+
+  it("emits plan_mode_entered and plan_mode_exited events", () => {
+    const events: string[] = [];
+    planManager.subscribe((e) => events.push(e.type));
+    planManager.enterPlanMode("Task");
+    planManager.exitPlanMode();
+    expect(events).toEqual(["plan_mode_entered", "plan_mode_exited"]);
+  });
+
+  it("writePlanContent updates the plan file", () => {
+    const plan = planManager.enterPlanMode("Task");
+    planManager.writePlanContent("# Custom Plan\n\nStep 1: Do something");
+    const content = planManager.readPlanFile();
+    expect(content).toBe("# Custom Plan\n\nStep 1: Do something");
+  });
+});
+
+describe("plan mode sandbox", () => {
+  let tmpDir: string;
+  let planManager: PlanManager;
+  const cwd = "/tmp/test-cwd";
+
+  // Minimal mock AgentTool for write
+  function mockTool(name: string): any {
+    return {
+      name,
+      label: name,
+      description: `Mock ${name}`,
+      parameters: {},
+      execute: async (_id: string, params: any) => ({
+        content: [{ type: "text", text: JSON.stringify({ ok: true, params }) }],
+        details: {},
+      }),
+    };
+  }
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "qdevbot-sandbox-test-"));
+    planManager = new PlanManager(tmpDir);
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("write tool passes through when not in plan mode", async () => {
+    const wrapped = wrapWriteForPlanMode(mockTool("write"), planManager, cwd);
+    const result = await wrapped.execute("tc1", { path: "/some/file.txt", content: "hello" });
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.ok).toBe(true);
+  });
+
+  it("write tool blocks writes outside plans dir during plan mode", async () => {
+    planManager.enterPlanMode("Test task");
+    const wrapped = wrapWriteForPlanMode(mockTool("write"), planManager, cwd);
+    const result = await wrapped.execute("tc1", { path: "/some/file.txt", content: "hello" });
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.error).toBe("plan_mode_restricted");
+    expect(data.message).toContain("plan mode");
+  });
+
+  it("write tool allows writes inside plans dir during plan mode", async () => {
+    const plan = planManager.enterPlanMode("Test task");
+    const wrapped = wrapWriteForPlanMode(mockTool("write"), planManager, cwd);
+    const result = await wrapped.execute("tc1", { path: plan.filePath, content: "updated plan" });
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.ok).toBe(true);
+  });
+
+  it("edit tool blocks edits outside plans dir during plan mode", async () => {
+    planManager.enterPlanMode("Test task");
+    const wrapped = wrapEditForPlanMode(mockTool("edit"), planManager, cwd);
+    const result = await wrapped.execute("tc1", { path: "/src/main.ts", oldText: "a", newText: "b" });
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.error).toBe("plan_mode_restricted");
+  });
+
+  it("edit tool allows edits inside plans dir during plan mode", async () => {
+    const plan = planManager.enterPlanMode("Test task");
+    const wrapped = wrapEditForPlanMode(mockTool("edit"), planManager, cwd);
+    const result = await wrapped.execute("tc1", { path: plan.filePath, oldText: "a", newText: "b" });
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.ok).toBe(true);
+  });
+
+  it("bash tool is fully blocked during plan mode", async () => {
+    planManager.enterPlanMode("Test task");
+    const wrapped = wrapBashForPlanMode(mockTool("bash"), planManager);
+    const result = await wrapped.execute("tc1", { command: "ls -la" });
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.error).toBe("plan_mode_restricted");
+    expect(data.message).toContain("Bash is not available");
+  });
+
+  it("bash tool passes through when not in plan mode", async () => {
+    const wrapped = wrapBashForPlanMode(mockTool("bash"), planManager);
+    const result = await wrapped.execute("tc1", { command: "ls -la" });
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.ok).toBe(true);
+  });
+
+  it("sandbox is released after exitPlanMode", async () => {
+    planManager.enterPlanMode("Test task");
+    const wrappedWrite = wrapWriteForPlanMode(mockTool("write"), planManager, cwd);
+    const wrappedBash = wrapBashForPlanMode(mockTool("bash"), planManager);
+
+    // Blocked during plan mode
+    let r = await wrappedWrite.execute("tc1", { path: "/src/file.ts", content: "x" });
+    expect(JSON.parse((r.content[0] as any).text).error).toBe("plan_mode_restricted");
+
+    // Exit plan mode
+    planManager.exitPlanMode(true);
+
+    // Now both should pass through
+    r = await wrappedWrite.execute("tc2", { path: "/src/file.ts", content: "x" });
+    expect(JSON.parse((r.content[0] as any).text).ok).toBe(true);
+
+    r = await wrappedBash.execute("tc3", { command: "echo hi" });
+    expect(JSON.parse((r.content[0] as any).text).ok).toBe(true);
+  });
+});
+
+describe("plan tools", () => {
+  let tmpDir: string;
+  let planManager: PlanManager;
+  let memoryManager: MemoryManager;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "qdevbot-plan-tools-test-"));
+    cpSync(WORKSPACE_DIR, tmpDir, { recursive: true });
+    planManager = new PlanManager(tmpDir);
+    memoryManager = new MemoryManager(`${tmpDir}/memory`);
+  });
+
+  afterEach(() => {
+    memoryManager.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("createCustomTools includes plan tools when planManager provided", () => {
+    const tools = createCustomTools(null, memoryManager, undefined, planManager);
+    const names = tools.map((t) => t.name);
+    expect(names).toContain("enter_plan_mode");
+    expect(names).toContain("exit_plan_mode");
+  });
+
+  it("createCustomTools omits plan tools when no planManager", () => {
+    const tools = createCustomTools(null, memoryManager);
+    const names = tools.map((t) => t.name);
+    expect(names).not.toContain("enter_plan_mode");
+    expect(names).not.toContain("exit_plan_mode");
+  });
+
+  it("enter_plan_mode tool creates plan and returns instructions", async () => {
+    const tools = createCustomTools(null, memoryManager, undefined, planManager);
+    const enterTool = tools.find((t) => t.name === "enter_plan_mode")!;
+
+    const result = await enterTool.execute(
+      "tc1",
+      { task: "Characterize QPC1" },
+      undefined, undefined, undefined as any,
+    );
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.status).toBe("plan_mode_active");
+    expect(data.plan_id).toMatch(/^plan-/);
+    expect(data.instructions).toContain("plan mode");
+    expect(planManager.inPlanMode).toBe(true);
+  });
+
+  it("enter_plan_mode returns already_in_plan_mode if called twice", async () => {
+    const tools = createCustomTools(null, memoryManager, undefined, planManager);
+    const enterTool = tools.find((t) => t.name === "enter_plan_mode")!;
+
+    await enterTool.execute("tc1", { task: "Task 1" }, undefined, undefined, undefined as any);
+    const result = await enterTool.execute("tc2", { task: "Task 2" }, undefined, undefined, undefined as any);
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.status).toBe("already_in_plan_mode");
+  });
+
+  it("exit_plan_mode tool exits plan mode", async () => {
+    const tools = createCustomTools(null, memoryManager, undefined, planManager);
+    const enterTool = tools.find((t) => t.name === "enter_plan_mode")!;
+    const exitTool = tools.find((t) => t.name === "exit_plan_mode")!;
+
+    await enterTool.execute("tc1", { task: "Task" }, undefined, undefined, undefined as any);
+    const result = await exitTool.execute("tc2", { approved: true }, undefined, undefined, undefined as any);
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.status).toBe("plan_approved");
+    expect(planManager.inPlanMode).toBe(false);
+  });
+
+  it("exit_plan_mode returns not_in_plan_mode when not active", async () => {
+    const tools = createCustomTools(null, memoryManager, undefined, planManager);
+    const exitTool = tools.find((t) => t.name === "exit_plan_mode")!;
+
+    const result = await exitTool.execute("tc1", {}, undefined, undefined, undefined as any);
+    const data = JSON.parse((result.content[0] as any).text);
+    expect(data.status).toBe("not_in_plan_mode");
+  });
+
+  it("createBaseToolsOverride applies sandbox wrappers with planManager", () => {
+    const tools = createBaseToolsOverride("/tmp/test", undefined, planManager);
+    expect(Object.keys(tools)).toEqual(["read", "bash", "edit", "write"]);
+    // All tools should still have execute functions
+    for (const tool of Object.values(tools)) {
+      expect(typeof tool.execute).toBe("function");
+    }
   });
 });
