@@ -1,6 +1,6 @@
 # qdevBot
 
-Quantum device measurement bot built on [Pi-Agent](https://github.com/badlogic/pi-mono) SDK. Wraps Pi-Agent with physics-domain knowledge, instrument control via [instrMCP](https://github.com/your-org/instrmcp) (MCP), and [qdevbench](https://github.com/your-org/qdevbench) benchmark integration.
+Quantum device measurement bot built on [Pi-Agent](https://github.com/badlogic/pi-mono) SDK. Wraps Pi-Agent with physics-domain knowledge, instrument control via [instrMCP](https://github.com/caidish/instrMCP) (MCP), and qdevbench benchmark integration.
 
 ## Prerequisites
 
@@ -221,7 +221,7 @@ await botSession.dispose();
 ## Python / qdevbench Integration
 
 ```bash
-source ~/miniforge3/etc/profile.d/conda.sh && conda activate instrMCPdev
+conda activate instrMCPdev  # or your preferred Python environment
 cd qdevbot && pip install -e ".[bench]"
 ```
 
@@ -246,7 +246,7 @@ npm run dev
 npm test
 
 # Python tests
-source ~/miniforge3/etc/profile.d/conda.sh && conda activate instrMCPdev
+conda activate instrMCPdev  # or your preferred Python environment
 cd qdevbot && pip install -e .
 pytest ../tests/test_compat.py
 ```

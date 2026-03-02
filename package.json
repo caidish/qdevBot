@@ -25,6 +25,10 @@
     "mcp"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/caidish/qdevBot.git"
+  },
   "engines": {
     "node": ">=18"
   },

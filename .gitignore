@@ -48,5 +48,11 @@ logs/
 # Test coverage
 coverage/
 
-# Archives (plan backups)
-.arxiv/
+# Claude Code (user-local settings)
+.claude/settings.json
+.claude/settings.local.json
+
+# Stale artifact
+undefined/
+
+# Archives (prompt & plan history — shared)
