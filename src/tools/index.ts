@@ -25,7 +25,9 @@ import {
 } from "./memory.js";
 import { createCheckBackgroundTool } from "./check-background.js";
 import { createEnterPlanModeTool, createExitPlanModeTool } from "./plan.js";
+import { createDelegateTool } from "./delegate.js";
 import type { PlanManager } from "../planning/manager.js";
+import type { SubagentRunner } from "../subagent/runner.js";
 import { wrapWriteForPlanMode, wrapEditForPlanMode, wrapBashForPlanMode } from "../planning/sandbox.js";
 
 export interface BackgroundWrapConfig {
@@ -84,6 +86,7 @@ export function createCustomTools(
   memoryManager: MemoryManager,
   bgConfig?: BackgroundWrapConfig,
   planManager?: PlanManager | null,
+  subagentRunner?: SubagentRunner | null,
 ): ToolDefinition[] {
   let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter, planManager);
   if (bgConfig?.enabled && bgConfig.instrMcpTimeoutMs > 0) {
@@ -111,6 +114,12 @@ export function createCustomTools(
     tools.push(createExitPlanModeTool(planManager));
   }
 
+  // Delegate tool — NOT bg-wrapped: subagents have their own budget enforcement
+  // (maxTurns/maxTokens) and auto-backgrounding loses results in single-message mode.
+  if (subagentRunner) {
+    tools.push(createDelegateTool(subagentRunner));
+  }
+
   return tools;
 }
 
@@ -131,3 +140,4 @@ export {
   createEnterPlanModeTool,
   createExitPlanModeTool,
 } from "./plan.js";
+export { createDelegateTool } from "./delegate.js";

@@ -38,6 +38,9 @@ import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
 import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform } from "./compaction/index.js";
 import { PlanManager } from "./planning/index.js";
+import { SubagentRunner } from "./subagent/runner.js";
+import { resolveSubagentConfig } from "./config.js";
+import { resolveModelFromConfig } from "./model-resolver.js";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 
@@ -76,6 +79,8 @@ export interface QdevBotSession {
   bgSignal: BackgroundSignal | null;
   /** Plan manager for plan mode. */
   planManager: PlanManager;
+  /** Subagent runner for delegation — null when subagents are disabled. */
+  subagentRunner: SubagentRunner | null;
   /** Get current context window usage. Returns undefined if not available. */
   getContextUsage: () => ContextUsageInfo | undefined;
   /** Manually compact the session with physics-aware instructions. */
@@ -193,13 +198,42 @@ export async function createQdevBotSession(
     };
   }
 
+  // --- API key resolver (shared by parent Agent and SubagentRunner) ---
+  const configApiKeyResolver = async (_prov: string): Promise<string | undefined> => {
+    // Exact provider name match
+    const exact = config.models.providers[_prov];
+    if (exact?.apiKey) return exact.apiKey;
+    // Fallback: return first available API key from any configured provider
+    for (const pc of Object.values(config.models.providers)) {
+      if (pc.apiKey) return pc.apiKey;
+    }
+    return undefined;
+  };
+
   // --- Build our tools ---
   const memoryDir = `${workspaceDir}/memory`;
   const memoryManager = new MemoryManager(memoryDir);
   const planManager = new PlanManager(workspaceDir);
 
+  // --- Subagent runner ---
+  const subagentConfig = resolveSubagentConfig(config);
+  let subagentRunner: SubagentRunner | null = null;
+  if (subagentConfig.enabled) {
+    subagentRunner = new SubagentRunner({
+      config,
+      subagentConfig,
+      workspaceDir,
+      parentAdapter: instrMCPAdapter,
+      mcpConfig: config.mcp?.instrMCP,
+      memoryManager,
+      modelRegistry,
+      authStorage,
+      getApiKey: configApiKeyResolver,
+    });
+  }
+
   const baseToolsOverride = createBaseToolsOverride(cwd, bgConfig, planManager);
-  const customTools = createCustomTools(instrMCPAdapter, memoryManager, bgConfig, planManager);
+  const customTools = createCustomTools(instrMCPAdapter, memoryManager, bgConfig, planManager, subagentRunner);
   const activeToolNames = Object.keys(baseToolsOverride);
 
   // --- Build our system prompt ---
@@ -211,6 +245,7 @@ export async function createQdevBotSession(
     mcpToolNames: instrMCPAdapter?.getToolNames() ?? [],
     mcpAnnotations: instrMCPAdapter?.getAnnotations(),
     disabledTools: instrMCPAdapter ? new Set(instrMCPAdapter.getDisabledTools()) : undefined,
+    hasDelegate: subagentRunner !== null,
   });
 
   // --- Resource Loader (injects our prompt) ---
@@ -227,18 +262,6 @@ export async function createQdevBotSession(
   await resourceLoader.reload();
 
   // --- Core Agent (LLM loop engine) ---
-  // Resolve API key directly from config.json — the only auth source.
-  const configApiKeyResolver = async (_prov: string): Promise<string | undefined> => {
-    // Exact provider name match
-    const exact = config.models.providers[_prov];
-    if (exact?.apiKey) return exact.apiKey;
-    // Fallback: return first available API key from any configured provider
-    for (const pc of Object.values(config.models.providers)) {
-      if (pc.apiKey) return pc.apiKey;
-    }
-    return undefined;
-  };
-
   const thinkingLevel = opts.thinkingLevel || config.agent.thinkingLevel;
   const autoRecallConfig = resolveAutoRecallConfig(config);
 
@@ -318,63 +341,13 @@ export async function createQdevBotSession(
     bgManager,
     bgSignal,
     planManager,
+    subagentRunner,
     getContextUsage,
     compact: compactSession,
     dispose,
   };
 }
 
-/**
- * Resolve a model from config providers first, then fall back to built-in.
- * Config providers have the correct baseUrl and apiKey, so they must be preferred.
- *
- * Resolution order:
- * 1. Exact match in config provider (provider + modelId)
- * 2. modelId in any config provider (handles provider name mismatch)
- * 3. Prefix match in any config provider (e.g., "claude-sonnet-4-5" ↔ "claude-sonnet-4-5-20250929")
- * 4. First model from first config provider (final fallback)
- * 5. Built-in model from registry (last resort)
- */
-function resolveModelFromConfig(
-  registry: ModelRegistry,
-  config: QdevBotConfig,
-  provider: string,
-  modelId: string
-): ReturnType<ModelRegistry["find"]> {
-  // 1. Exact match in config provider
-  const configProvider = config.models.providers[provider];
-  if (configProvider) {
-    const m = registry.find(provider, modelId);
-    if (m) return m;
-  }
-
-  // 2. Try modelId in each config provider
-  for (const providerName of Object.keys(config.models.providers)) {
-    const m = registry.find(providerName, modelId);
-    if (m) return m;
-  }
-
-  // 3. Prefix match in config providers
-  for (const [providerName, providerConfig] of Object.entries(config.models.providers)) {
-    for (const cm of providerConfig.models) {
-      if (modelId.startsWith(cm.id) || cm.id.startsWith(modelId)) {
-        const m = registry.find(providerName, cm.id);
-        if (m) return m;
-      }
-    }
-  }
-
-  // 4. First model from first config provider
-  for (const [providerName, providerConfig] of Object.entries(config.models.providers)) {
-    if (providerConfig.models.length > 0) {
-      const m = registry.find(providerName, providerConfig.models[0].id);
-      if (m) return m;
-    }
-  }
-
-  // 5. Built-in model (last resort)
-  return registry.find(provider, modelId);
-}
 
 /**
  * Get path to the default workspace template bundled with the package.

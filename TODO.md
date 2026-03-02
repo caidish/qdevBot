@@ -413,6 +413,36 @@
 - [x] TypeScript compilation clean (`npx tsc` — 0 errors)
 - [x] All vitest tests pass (524 total)
 
+## Phase 26: Subagent System
+- [x] `src/subagent/types.ts` — SubagentRole, RoleConfig, SubagentResult, SubagentRunOptions, SubagentConfig, MCPAccessMode
+- [x] `src/subagent/role-registry.ts` — DEFAULT_ROLES for 4 roles (scout, worker, analyst, planner), resolveRoleConfig()
+- [x] `src/subagent/transcript.ts` — TranscriptLogger class (event capture → markdown file, auto-cleanup)
+- [x] `src/subagent/tool-factory.ts` — createSubagentTools(), read-only MCP proxy wrapper, role-scoped tool creation
+- [x] `src/subagent/prompt-builder.ts` — buildSubagentPrompt(), buildTaskMessage(), {WORKSPACE_DIR} resolution
+- [x] `src/subagent/runner.ts` — SubagentRunner (ephemeral Agent+Session, submit_result capture, transcript fallback, token budget enforcement, double-submit guard)
+- [x] `src/subagent/index.ts` — Re-exports
+- [x] `src/tools/submit-result.ts` — submit_result tool with callback pattern (subagent-only)
+- [x] `src/tools/delegate.ts` — delegate tool (bg-wrappable via BackgroundTaskManager)
+- [x] `src/tools/index.ts` — Register delegate tool, accept SubagentRunner, bg-wrap
+- [x] `src/agent.ts` — Create SubagentRunner, pass to tool factory, expose on QdevBotSession, dispose
+- [x] `src/config.ts` — SubagentConfig in SettingConfig, resolveSubagentConfig(), wired into splitOldConfig/composeConfig
+- [x] `src/prompts/sections/tooling.ts` — Delegate tool usage guidance, conditional on hasDelegate
+- [x] `src/prompts/types.ts` — hasDelegate flag in PromptBuildContext
+- [x] `workspace/subagent/SCOUT.md` — Instrument exploration role instructions (77 lines)
+- [x] `workspace/subagent/WORKER.md` — Safety-first measurement execution (97 lines)
+- [x] `workspace/subagent/ANALYST.md` — Python data analysis and visualization (119 lines)
+- [x] `workspace/subagent/PLANNER.md` — Measurement design and safety analysis (123 lines)
+- [x] `src/tui/types.ts` — SUBAGENT_START/SUBAGENT_END actions, activeSubagents state
+- [x] `src/tui/reducer.ts` — Handle subagent TUI actions (increment/decrement counter)
+- [x] `src/tui/components/ToolPanel.tsx` — Delegate tool compact header + result summary rendering
+- [x] `src/tui/components/StatusBar.tsx` — Magenta "N sub" indicator for active subagents
+- [x] `src/tui/App.tsx` — Derive SUBAGENT_START/END from delegate tool callbacks
+- [x] `tests/test-subagent.ts` — 60 unit tests (types, config, registry, transcript, submit_result, tool factory, prompt builder)
+- [x] `tests/test-subagent-runner.ts` — 7 runner lifecycle tests
+- [x] `tests/test-subagent-e2e.ts` — 24 E2E + TUI integration tests (delegate tool, reducer, ToolPanel, StatusBar)
+- [x] TypeScript compilation clean (`npx tsc` — 0 errors)
+- [x] All vitest tests pass (681 total — 587 existing + 94 new)
+
 ## Documentation
 - [x] `ARCHITECTURE.md` - Full agent loop documentation (updated for direct construction, memory system, auto-recall)
 - [x] `README.md` - Memory system section with auto-recall, updated project structure and test counts

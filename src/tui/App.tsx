@@ -90,15 +90,10 @@ export function App({ botSession }: AppProps) {
       setBackgroundMode((prev) => !prev);
       return;
     }
-    // Ctrl+I toggles instrMCP panel (Ctrl+I sends Tab byte in terminals)
-    if ((key.ctrl && _input === "i") || (key.tab && !key.shift)) {
-      // Only toggle when InputBox is disabled — otherwise Tab is for slash completion
-      const inputActive = !instrMCPMode && !workspaceMode && !backgroundMode
-        && barNavIndex == null && phaseRef.current !== "initializing";
-      if (!inputActive) {
-        setInstrMCPMode((prev) => !prev);
-        setInstrMCPTab("tools");
-      }
+    // Ctrl+P toggles instrMCP panel
+    if (key.ctrl && _input === "p") {
+      setInstrMCPMode((prev) => !prev);
+      setInstrMCPTab("tools");
       return;
     }
     if (key.escape) {
@@ -190,12 +185,46 @@ export function App({ botSession }: AppProps) {
       },
       onToolStartWithId: (toolCallId, toolName, args) => {
         dispatch({ type: "TOOL_START", toolCallId, toolName, args });
+        if (toolName === "delegate" && args && typeof args === "object") {
+          const a = args as Record<string, unknown>;
+          dispatch({
+            type: "SUBAGENT_START",
+            role: (a.role as string) || "?",
+            task: (a.task as string) || "",
+            toolCallId,
+          });
+        }
       },
       onToolUpdate: (toolCallId, _toolName, partialResult) => {
         dispatch({ type: "TOOL_UPDATE", toolCallId, partialResult });
       },
-      onToolEndWithId: (toolCallId, _toolName, result, isError) => {
+      onToolEndWithId: (toolCallId, toolName, result, isError) => {
         dispatch({ type: "TOOL_END", toolCallId, result, isError });
+        if (toolName === "delegate") {
+          // Extract result details for SUBAGENT_END
+          let role = "?", status = "?", findingsCount = 0, warningsCount = 0, tokenUsage = "";
+          try {
+            const text = typeof result === "string" ? result
+              : (result as any)?.content?.[0]?.text;
+            if (text) {
+              const parsed = JSON.parse(text);
+              role = parsed.role || "?";
+              status = parsed.status || "?";
+              findingsCount = Array.isArray(parsed.findings) ? parsed.findings.length : 0;
+              warningsCount = Array.isArray(parsed.warnings) ? parsed.warnings.length : 0;
+              tokenUsage = parsed.usage || "";
+            }
+          } catch { /* ignore parse errors */ }
+          dispatch({
+            type: "SUBAGENT_END",
+            role,
+            status,
+            findingsCount,
+            warningsCount,
+            tokenUsage,
+            toolCallId,
+          });
+        }
       },
       onUsageUpdate: (usage) => {
         dispatch({ type: "USAGE_UPDATE", ...usage });
@@ -727,6 +756,7 @@ export function App({ botSession }: AppProps) {
         mcpStatus={botSession.instrMCPAdapter
           ? (botSession.instrMCPAdapter.isConnected() ? "connected" : "disconnected")
           : undefined}
+        activeSubagents={state.activeSubagents}
         backgroundTaskCount={state.backgroundTasks.filter((t) => t.status === "running").length}
         contextUsage={state.contextUsage}
         isCompacting={state.isCompacting}

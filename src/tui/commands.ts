@@ -108,7 +108,7 @@ export function formatHelpText(): string {
   lines.push("  ctrl+b  - Move current tool to background");
   lines.push("  ctrl+g  - Toggle background task panel");
   lines.push("  ctrl+w  - Toggle workspace panel");
-  lines.push("  ctrl+i  - Toggle instrMCP panel");
+  lines.push("  ctrl+p  - Toggle instrMCP panel");
   lines.push("  ctrl+t  - Toggle detail view (tool args + thinking)");
   lines.push("  esc     - Abort running agent / close panel");
   lines.push("  ↓       - Navigate to status bar panels");

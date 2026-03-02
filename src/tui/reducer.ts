@@ -40,6 +40,7 @@ export const initialState: TUIState = {
   contextUsage: null,
   isCompacting: false,
   inPlanMode: false,
+  activeSubagents: 0,
 };
 
 export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
@@ -349,6 +350,18 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
       return {
         ...state,
         inPlanMode: false,
+      };
+
+    case "SUBAGENT_START":
+      return {
+        ...state,
+        activeSubagents: state.activeSubagents + 1,
+      };
+
+    case "SUBAGENT_END":
+      return {
+        ...state,
+        activeSubagents: Math.max(0, state.activeSubagents - 1),
       };
 
     default:

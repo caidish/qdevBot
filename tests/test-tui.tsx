@@ -2284,7 +2284,7 @@ describe("InstrMCPBar — P15 driver-type param screening", () => {
     );
     const output = stripAnsi(lastFrame()!);
     expect(output).toContain("instrMCP");
-    expect(output).toContain("ctrl+i");
+    expect(output).toContain("ctrl+p");
   });
 
   it("P15-T1: Ctrl+I (Tab) triggers onExit when at top level", async () => {

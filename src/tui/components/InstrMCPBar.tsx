@@ -2,7 +2,7 @@
  * instrMCP exploration bar with tabbed interface.
  * Tab 1 (Tools): Navigable tool list with Enter for detail.
  * Tab 2 (Params): Parameter visibility configuration (driver-type based).
- * Ctrl+I toggles open/close, Tab switches tabs.
+ * Ctrl+P toggles open/close, Tab switches tabs.
  */
 
 import React, { useState, useEffect, useCallback } from "react";
@@ -323,7 +323,7 @@ export function InstrMCPBar({ active, adapter, onExit, initialTab, focused }: In
           <Text>{focused ? chalk.cyan.bold("> ") : dot}</Text>
         </Box>
         <Box flexGrow={1}>
-          <Text dimColor={!focused} bold={focused}>instrMCP  {chalk.dim("ctrl+i")}</Text>
+          <Text dimColor={!focused} bold={focused}>instrMCP  {chalk.dim("ctrl+p")}</Text>
         </Box>
       </Box>
     );

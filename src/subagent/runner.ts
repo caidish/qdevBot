@@ -1,0 +1,321 @@
+/**
+ * SubagentRunner — core orchestration for subagent delegation.
+ * Creates an ephemeral Agent + AgentSession per call with role-scoped tools,
+ * captures results via submit_result tool callback, and saves transcripts.
+ */
+
+import { Agent } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import {
+  AgentSession,
+  SessionManager,
+  SettingsManager,
+  DefaultResourceLoader,
+  ModelRegistry,
+  AuthStorage,
+  convertToLlm,
+} from "@mariozechner/pi-coding-agent";
+
+import type { QdevBotConfig, MCPServerConfig } from "../config.js";
+import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
+import type { MemoryManager } from "../memory/index.js";
+import { createToolResultPruner } from "../compaction/index.js";
+import { parseModelRef } from "../config.js";
+import { resolveModelFromConfig } from "../model-resolver.js";
+import { resolveRoleConfig } from "./role-registry.js";
+import { createSubagentTools } from "./tool-factory.js";
+import { buildSubagentPrompt, buildTaskMessage } from "./prompt-builder.js";
+import { TranscriptLogger } from "./transcript.js";
+import type {
+  SubagentRole,
+  SubagentResult,
+  SubagentRunOptions,
+  SubagentConfig,
+  RoleConfig,
+} from "./types.js";
+import type { SubmitResultPayload } from "../tools/submit-result.js";
+
+export interface SubagentRunnerDeps {
+  config: QdevBotConfig;
+  subagentConfig: SubagentConfig;
+  workspaceDir: string;
+  parentAdapter: InstrMCPAdapter | null;
+  mcpConfig?: MCPServerConfig;
+  memoryManager: MemoryManager;
+  modelRegistry: ModelRegistry;
+  authStorage: AuthStorage;
+  getApiKey: (provider: string) => Promise<string | undefined>;
+}
+
+export class SubagentRunner {
+  private deps: SubagentRunnerDeps;
+
+  constructor(deps: SubagentRunnerDeps) {
+    this.deps = deps;
+  }
+
+  /**
+   * Run a subagent with the specified role and task.
+   * Creates an ephemeral Agent+Session, runs to completion, and returns structured results.
+   */
+  async run(options: SubagentRunOptions): Promise<SubagentResult> {
+    const { role, task, context, roleOverrides } = options;
+    const { config, subagentConfig, workspaceDir, parentAdapter, mcpConfig, memoryManager, modelRegistry, authStorage, getApiKey } = this.deps;
+
+    // 1. Resolve role config
+    const roleConfig = resolveRoleConfig(role, subagentConfig.roles, roleOverrides);
+
+    // 2. Result capture via callback (first-wins: ignore subsequent calls)
+    let capturedResult: SubmitResultPayload | null = null;
+    const resultCallback = (payload: SubmitResultPayload): void => {
+      if (!capturedResult) capturedResult = payload;
+    };
+
+    // 3. Create role-scoped tools
+    const toolSet = await createSubagentTools(roleConfig, {
+      cwd: process.cwd(),
+      parentAdapter,
+      mcpConfig,
+      memoryManager,
+      resultCallback,
+    });
+
+    // 4. Transcript logger
+    const transcript = new TranscriptLogger(
+      role,
+      task,
+      subagentConfig.logDir,
+      subagentConfig.maxLogFiles,
+    );
+
+    // 5. Token usage tracking
+    const tokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 };
+
+    // 6. Budget enforcement — uses session.abort() to stop the running agent
+    let budgetExceeded = false;
+
+    // Session declared outside try for proper cleanup in finally
+    let session: AgentSession | null = null;
+
+    try {
+      // 7. Build system prompt
+      const systemPrompt = buildSubagentPrompt(roleConfig, workspaceDir, task, context);
+
+      // 8. Create ephemeral session + settings managers
+      const sessionManager = SessionManager.inMemory(process.cwd());
+      type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+      const thinkingLevel = (roleConfig.thinkingLevel || config.agent.thinkingLevel) as ThinkingLevel;
+      const settingsManager = SettingsManager.inMemory({
+        defaultThinkingLevel: thinkingLevel,
+      });
+
+      // 9. Resolve model (use role override or parent default)
+      //    Uses shared 5-step resolution to support custom providers (e.g. custom-anthropic)
+      const modelRef = roleConfig.model || config.agent.defaultModel;
+      const { provider, modelId } = parseModelRef(modelRef);
+      const model = resolveModelFromConfig(modelRegistry, config, provider, modelId);
+
+      // Auth fallback (best-effort): ensure authStorage has the API key for the resolved model's provider.
+      // getApiKey callback is the primary auth path; this just pre-populates authStorage.
+      try {
+        if (model && !authStorage.hasAuth(model.provider)) {
+          const firstKey = Object.values(config.models.providers).find(p => p.apiKey)?.apiKey;
+          if (firstKey) {
+            authStorage.setRuntimeApiKey(model.provider, firstKey);
+          }
+        }
+      } catch {
+        // authStorage may not support hasAuth (e.g., minimal mock in tests)
+      }
+
+      // 10. Create Agent with toolResultPruner only (no auto-recall, no state loader)
+      const pruner = createToolResultPruner({ enabled: true, keepRecentResults: 3, minResultSizeBytes: 500, neverPruneTools: ["safety_check"] });
+      const transformContext = async (messages: AgentMessage[]): Promise<AgentMessage[]> => {
+        return pruner(messages);
+      };
+
+      const agent = new Agent({
+        initialState: {
+          model: model || undefined,
+          thinkingLevel,
+        },
+        convertToLlm,
+        getApiKey,
+        transformContext,
+      });
+
+      // 11. Resource loader with our subagent system prompt
+      const resourceLoader = new DefaultResourceLoader({
+        cwd: process.cwd(),
+        agentDir: process.cwd(), // Not used for subagent
+        settingsManager,
+        systemPrompt,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+      });
+      await resourceLoader.reload();
+
+      // 12. Create AgentSession
+      const activeToolNames = Object.keys(toolSet.baseToolsOverride);
+      session = new AgentSession({
+        agent,
+        baseToolsOverride: toolSet.baseToolsOverride,
+        customTools: toolSet.customTools,
+        resourceLoader,
+        sessionManager,
+        settingsManager,
+        modelRegistry,
+        initialActiveToolNames: activeToolNames,
+        cwd: process.cwd(),
+      });
+
+      // Disable auto-compaction for subagent
+      session.setAutoCompactionEnabled(false);
+
+      // 13. Subscribe for transcript capture + token counting + budget enforcement
+      session.subscribe((event) => {
+        switch (event.type) {
+          case "turn_start":
+            tokenUsage.turns++;
+            // Turn budget check — abort the session to enforce the limit
+            if (tokenUsage.turns >= roleConfig.maxTurns && !budgetExceeded) {
+              budgetExceeded = true;
+              session!.abort();
+            }
+            break;
+          case "turn_end": {
+            // Token budget check on turn boundary
+            const usage = session?.getContextUsage();
+            if (usage) {
+              tokenUsage.inputTokens = usage.tokens;
+              tokenUsage.totalTokens = usage.tokens;
+              if (usage.tokens >= roleConfig.maxTokens && !budgetExceeded) {
+                budgetExceeded = true;
+                session!.abort();
+              }
+            }
+            break;
+          }
+          case "message_update": {
+            const ame = event.assistantMessageEvent;
+            // Track output tokens from usage updates
+            if ("partial" in ame && (ame as any).partial?.usage) {
+              const u = (ame as any).partial.usage;
+              if (u.output) tokenUsage.outputTokens = u.output;
+              if (u.totalTokens) tokenUsage.totalTokens = u.totalTokens;
+              // Token budget check during streaming
+              if (u.totalTokens && u.totalTokens >= roleConfig.maxTokens && !budgetExceeded) {
+                budgetExceeded = true;
+                session!.abort();
+              }
+            }
+            break;
+          }
+          case "tool_execution_start":
+            transcript.logToolCall(event.toolName, event.args);
+            break;
+          case "tool_execution_end":
+            transcript.logToolResult(event.toolName, JSON.stringify(event.result));
+            break;
+        }
+      });
+
+      // 14. Send task message — blocks until done or budget exceeded
+      const taskMessage = buildTaskMessage(task, context);
+      transcript.logUser(taskMessage);
+
+      await session.prompt(taskMessage);
+
+      // 15. Capture final token usage from context
+      const ctxUsage = session.getContextUsage();
+      if (ctxUsage) {
+        tokenUsage.inputTokens = ctxUsage.tokens;
+        tokenUsage.totalTokens = ctxUsage.tokens;
+      }
+
+      // 15b. Budget enforcement post-prompt check:
+      // session.abort() resolves prompt() normally (doesn't throw),
+      // so we must check here if budget was exceeded without a result.
+      if (budgetExceeded && !capturedResult) {
+        const budgetType = tokenUsage.turns >= roleConfig.maxTurns ? "turn" : "token";
+        capturedResult = {
+          status: "partial",
+          findings: [`Subagent ${budgetType} budget exceeded after ${tokenUsage.turns} turns / ${tokenUsage.totalTokens} tokens.`],
+          warnings: [`Budget limit reached (${budgetType}). Results may be incomplete.`],
+          dataPaths: [],
+        };
+      }
+
+    } catch (err) {
+      // Handle errors gracefully — budget abort is an expected path
+      if (budgetExceeded) {
+        if (!capturedResult) {
+          const budgetType = tokenUsage.turns >= roleConfig.maxTurns ? "turn" : "token";
+          capturedResult = {
+            status: "partial",
+            findings: [`Subagent ${budgetType} budget exceeded after ${tokenUsage.turns} turns / ${tokenUsage.totalTokens} tokens.`],
+            warnings: [`Budget limit reached (${budgetType}). Results may be incomplete.`],
+            dataPaths: [],
+          };
+        }
+      } else {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        if (!capturedResult) {
+          capturedResult = {
+            status: "error",
+            findings: [],
+            warnings: [],
+            dataPaths: [],
+            errorMessage: errorMsg,
+          };
+        }
+      }
+    } finally {
+      // 16. Dispose session
+      if (session) {
+        try { session.dispose(); } catch { /* ignore */ }
+      }
+
+      // 17. Dispose own MCP adapter (Worker only)
+      if (toolSet.ownAdapter) {
+        try {
+          await toolSet.ownAdapter.disconnect();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    }
+
+    // 18. Save transcript
+    const transcriptPath = transcript.save();
+
+    // 19. Build final result
+    if (capturedResult) {
+      return {
+        role,
+        task,
+        status: capturedResult.status,
+        findings: capturedResult.findings,
+        warnings: capturedResult.warnings,
+        dataPaths: capturedResult.dataPaths,
+        tokenUsage,
+        transcriptPath,
+        errorMessage: capturedResult.errorMessage,
+      };
+    }
+
+    // Fallback: submit_result was never called
+    return {
+      role,
+      task,
+      status: "partial",
+      findings: [`Subagent did not call submit_result. See transcript: ${transcriptPath}`],
+      warnings: ["submit_result tool was not called — result may be incomplete"],
+      dataPaths: [],
+      tokenUsage,
+      transcriptPath,
+    };
+  }
+}

@@ -90,6 +90,8 @@ export interface TUIState {
   isCompacting: boolean;
   /** Whether the agent is currently in plan mode. */
   inPlanMode: boolean;
+  /** Number of currently running subagent delegations. */
+  activeSubagents: number;
 }
 
 export type TUIAction =
@@ -113,4 +115,6 @@ export type TUIAction =
   | { type: "COMPACTION_START" }
   | { type: "COMPACTION_END" }
   | { type: "PLAN_MODE_ENTERED" }
-  | { type: "PLAN_MODE_EXITED" };
+  | { type: "PLAN_MODE_EXITED" }
+  | { type: "SUBAGENT_START"; role: string; task: string; toolCallId: string }
+  | { type: "SUBAGENT_END"; role: string; status: string; findingsCount: number; warningsCount: number; tokenUsage: string; toolCallId: string };

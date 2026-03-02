@@ -26,4 +26,6 @@ export interface PromptBuildContext {
   mcpAnnotations?: Map<string, ToolAnnotations>;
   /** Set of disabled tool names to exclude from prompt. */
   disabledTools?: Set<string>;
+  /** Whether the delegate tool is available (subagents enabled). */
+  hasDelegate?: boolean;
 }

@@ -50,6 +50,22 @@ export function buildToolingSection(ctx: PromptBuildContext): string {
   lines.push("- **enter_plan_mode** — Enter plan mode for complex tasks (restricts to read-only + plan file)");
   lines.push("- **exit_plan_mode** — Exit plan mode after plan is complete");
 
+  // Delegate tool (only when subagents are enabled)
+  if (ctx.hasDelegate) {
+    lines.push("- **delegate** — Delegate a task to a specialized subagent (scout/worker/analyst/planner)");
+
+    lines.push("");
+    lines.push("### Delegation");
+    lines.push("Use `delegate` to offload specialized subtasks to isolated subagents:");
+    lines.push("- **scout**: Explore instruments, discover parameters, query databases (read-only MCP access)");
+    lines.push("- **worker**: Execute measurements safely with full instrument access (own MCP session)");
+    lines.push("- **analyst**: Analyze data with Python, create plots, extract insights (read-only MCP)");
+    lines.push("- **planner**: Design measurement plans, analyze safety constraints (read-only MCP)");
+    lines.push("Subagents run in isolation with bounded context (200k tokens, 100 turns).");
+    lines.push("They return structured results via `submit_result` tool. Full transcript saved to disk.");
+    lines.push("Long-running delegates (e.g., worker sweeps) automatically background after timeout.");
+  }
+
   // Plan mode instructions
   lines.push("");
   lines.push("### Plan Mode");

@@ -136,6 +136,14 @@ function compactHeader(tool: ToolExecution, maxWidth: number): string {
       const st = (args?.sweep_type as string) || "?";
       return `SafetyCheck(${st})`;
     }
+    case "delegate": {
+      const role = (args?.role as string) || "?";
+      const task = (args?.task as string) || "";
+      const available = maxWidth - role.length - 14; // "delegate(" + ") " + truncated task
+      return task
+        ? `delegate("${role}") ${truncate(task, available)}`
+        : `delegate("${role}")`;
+    }
     default: {
       // Fallback: ToolName("first_string_arg")
       const name = tool.toolName;
@@ -252,6 +260,27 @@ function compactResultSummary(tool: ToolExecution): string | null {
       const warnMatch = result.match(/(\d+)\s*warning/i);
       if (warnMatch) return `${warnMatch[1]} warnings`;
       return null;
+    }
+    case "delegate": {
+      const parsed = resultAsObject(tool.result);
+      if (!parsed) return null;
+      if (parsed.error) return truncate(String(parsed.error), 60);
+      const role = (parsed.role as string) || "?";
+      const status = (parsed.status as string) || "?";
+      const findings = Array.isArray(parsed.findings) ? parsed.findings.length : 0;
+      const warnings = Array.isArray(parsed.warnings) ? parsed.warnings.length : 0;
+      const usage = (parsed.usage as string) || "";
+      if (status === "completed" || status === "partial") {
+        const parts = [`${role} \u2192 ${status === "partial" ? "partial" : `${findings} findings`}`];
+        if (warnings > 0) parts.push(`${warnings} warnings`);
+        if (usage) parts.push(`(${usage})`);
+        return parts.join(", ");
+      }
+      if (status === "error") {
+        const errMsg = (parsed.error as string) || "unknown error";
+        return `${role} \u2192 error: ${truncate(errMsg, 40)}`;
+      }
+      return `${role} \u2192 ${status}`;
     }
     default:
       return null;

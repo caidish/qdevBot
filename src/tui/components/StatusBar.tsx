@@ -12,6 +12,7 @@ interface StatusBarProps {
   phase: SessionPhase;
   mcpStatus?: "connected" | "disconnected";
   backgroundTaskCount?: number;
+  activeSubagents?: number;
   contextUsage?: ContextUsageTUI | null;
   isCompacting?: boolean;
   inPlanMode?: boolean;
@@ -38,7 +39,7 @@ function usageColor(percent: number): "green" | "yellow" | "red" {
   return "green";
 }
 
-export function StatusBar({ phase, mcpStatus, backgroundTaskCount, contextUsage, isCompacting, inPlanMode }: StatusBarProps) {
+export function StatusBar({ phase, mcpStatus, backgroundTaskCount, activeSubagents, contextUsage, isCompacting, inPlanMode }: StatusBarProps) {
   const [dotIndex, setDotIndex] = useState(0);
 
   const isActive = phase === "streaming" || phase === "tool_executing";
@@ -102,6 +103,9 @@ export function StatusBar({ phase, mcpStatus, backgroundTaskCount, contextUsage,
         {renderPhase()}
         {inPlanMode && (
           <Text>{theme.separator(" | ")}<Text color="yellow">plan</Text></Text>
+        )}
+        {activeSubagents != null && activeSubagents > 0 && (
+          <Text>{theme.separator(" | ")}<Text color="magenta">{activeSubagents} sub</Text></Text>
         )}
         {backgroundTaskCount != null && backgroundTaskCount > 0 && (
           <Text>{theme.separator(" | ")}<Text color="cyan">{backgroundTaskCount} bg</Text></Text>

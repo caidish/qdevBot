@@ -19,6 +19,7 @@ import {
   type ToolResultPruningConfig,
   resolveCompactionConfig,
 } from "./compaction/index.js";
+import type { SubagentConfig, SubagentRole, RoleConfig } from "./subagent/types.js";
 
 export interface AutoRecallConfig {
   enabled: boolean;
@@ -46,6 +47,7 @@ export interface QdevBotConfig {
   };
   background?: Partial<BackgroundConfig>;
   compaction?: Partial<CompactionConfig> & { toolResultPruning?: Partial<ToolResultPruningConfig> };
+  subagent?: Partial<SubagentConfig>;
   paramFilter?: {
     enabled?: boolean;
     drivers?: Record<string, { hidden: string[] }>;
@@ -111,6 +113,7 @@ export interface SettingConfig {
   };
   background?: Partial<BackgroundConfig>;
   compaction?: Partial<CompactionConfig> & { toolResultPruning?: Partial<ToolResultPruningConfig> };
+  subagent?: Partial<SubagentConfig>;
 }
 
 // --- Path constants ---
@@ -237,6 +240,7 @@ export function splitOldConfig(old: QdevBotConfig): {
   if (old.memory) setting.memory = old.memory;
   if (old.background) setting.background = old.background;
   if (old.compaction) setting.compaction = old.compaction;
+  if (old.subagent) setting.subagent = old.subagent;
 
   return {
     model: {
@@ -282,6 +286,7 @@ export function composeConfig(
   if (setting.memory) config.memory = setting.memory;
   if (setting.background) config.background = setting.background;
   if (setting.compaction) config.compaction = setting.compaction;
+  if (setting.subagent) config.subagent = setting.subagent;
 
   return config;
 }
@@ -482,6 +487,29 @@ export function resolveBackgroundConfig(config: QdevBotConfig): BackgroundConfig
  * Resolve compaction config with defaults.
  */
 export { resolveCompactionConfig };
+
+const DEFAULT_SUBAGENT: SubagentConfig = {
+  enabled: true,
+  logDir: join(homedir(), ".qdevbot", "subagent-logs"),
+  maxLogFiles: 100,
+  roles: {},
+};
+
+/**
+ * Resolve subagent config with defaults.
+ */
+export function resolveSubagentConfig(config: QdevBotConfig): SubagentConfig {
+  return {
+    ...DEFAULT_SUBAGENT,
+    ...config.subagent,
+    roles: {
+      ...DEFAULT_SUBAGENT.roles,
+      ...config.subagent?.roles,
+    },
+  };
+}
+
+export type { SubagentConfig, SubagentRole, RoleConfig };
 
 function ensureDir(dir: string): void {
   if (!existsSync(dir)) {
