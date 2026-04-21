@@ -8,6 +8,8 @@ import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { UserMessage } from "@mariozechner/pi-ai";
+import type { TodoManager } from "../todos/manager.js";
+import type { Todo, TodoStatus } from "../todos/types.js";
 
 /** State files to load, with their section labels. */
 const STATE_FILES: Array<{ file: string; label: string }> = [
@@ -76,4 +78,27 @@ export function createStateLoaderTransform(
 
     return augmented;
   };
+}
+
+/**
+ * Parse a todos.md file written by the compaction extractor and restore
+ * entries into the given TodoManager. The expected format is one todo per
+ * line: `- [status] content`, where status is pending|in_progress|completed.
+ * Cancelled todos are not stored across compaction.
+ */
+export function restoreTodosFromCompaction(
+  workspaceDir: string,
+  manager: TodoManager,
+): void {
+  const filePath = join(workspaceDir, "compaction", "todos.md");
+  if (!existsSync(filePath)) return;
+  const text = readFileSync(filePath, "utf-8");
+  const todos: Todo[] = [];
+  for (const line of text.split("\n")) {
+    const m = line.match(/^- \[(pending|in_progress|completed)\]\s+(.+)$/);
+    if (m) {
+      todos.push({ status: m[1] as TodoStatus, content: m[2].trim() });
+    }
+  }
+  if (todos.length > 0) manager.replaceAll(todos);
 }

@@ -36,7 +36,7 @@ import { BackgroundTaskManager } from "./background/manager.js";
 import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
-import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform } from "./compaction/index.js";
+import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform, restoreTodosFromCompaction } from "./compaction/index.js";
 import { PlanManager } from "./planning/index.js";
 import { TodoManager, createPendingTodosTransform } from "./todos/index.js";
 import { SubagentRunner } from "./subagent/runner.js";
@@ -333,6 +333,7 @@ export async function createQdevBotSession(
     // Extract structured state files from the compaction summary
     if (result?.summary) {
       extractStateFiles(result.summary, workspaceDir);
+      restoreTodosFromCompaction(workspaceDir, todoManager);
     }
   }
 
