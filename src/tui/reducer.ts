@@ -39,8 +39,9 @@ export const initialState: TUIState = {
   backgroundTasks: [],
   contextUsage: null,
   isCompacting: false,
-  inPlanMode: false,
   activeSubagents: 0,
+  todoActiveCount: 0,
+  todoTotalCount: 0,
 };
 
 export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
@@ -340,17 +341,16 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
         isCompacting: false,
       };
 
-    case "PLAN_MODE_ENTERED":
+    case "TODOS_UPDATED": {
+      const active = action.todos.filter(
+        (t) => t.status === "pending" || t.status === "in_progress",
+      ).length;
       return {
         ...state,
-        inPlanMode: true,
+        todoActiveCount: active,
+        todoTotalCount: action.todos.length,
       };
-
-    case "PLAN_MODE_EXITED":
-      return {
-        ...state,
-        inPlanMode: false,
-      };
+    }
 
     case "SUBAGENT_START":
       return {

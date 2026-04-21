@@ -12,6 +12,7 @@ const TAG_FILE_MAP: Record<string, string> = {
   "safety-boundaries": "safety.md",
   "device-state": "device-state.md",
   "data-files": "data-file.md",
+  "todos": "todos.md",
 };
 
 /**

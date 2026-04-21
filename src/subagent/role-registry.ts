@@ -46,7 +46,7 @@ export const DEFAULT_ROLES: Record<SubagentRole, RoleConfig> = {
     promptFile: "subagent/PLANNER.md",
     workspaceFiles: ["SOUL.md", "SAFETY.md", "INSTRUMENTS.md", "WORKFLOW.md", "TOOLS.md"],
     baseTools: ["read"],
-    customTools: ["instrmcp", "safety_check", "memory_search", "submit_result"],
+    customTools: ["instrmcp", "safety_check", "memory_search", "submit_result", "plan"],
     mcpAccess: "shared-readonly",
     maxTurns: 100,
     maxTokens: 200_000,

@@ -772,10 +772,11 @@ describe("agent.ts compaction state wiring", () => {
   it("transformContext chain includes stateLoader between pruner and autoRecall", () => {
     const agentSource = readFileSync(join(__dirname, "..", "src", "agent.ts"), "utf-8");
 
-    // Verify the chain: pruner → stateLoader → autoRecall
+    // Verify the chain: pruner → stateLoader → autoRecall → pendingTodos
     expect(agentSource).toContain("const pruned = pruner(messages)");
     expect(agentSource).toContain("const withState = stateLoader(pruned)");
-    expect(agentSource).toContain("return autoRecall(withState, signal)");
+    expect(agentSource).toContain("const withMem = await autoRecall(withState, signal)");
+    expect(agentSource).toContain("return pendingTodos(withMem)");
   });
 
   it("createStateLoaderTransform is imported and instantiated", () => {

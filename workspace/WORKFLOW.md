@@ -16,6 +16,21 @@
    - Safety limits and compliance settings
    - Expected data features to look for
 
+## Planning workflow
+
+For strategic plans (multi-step measurements, safety-critical operations, new device characterization):
+
+1. Use `delegate(role="planner", task="<task>")` to spawn the planner subagent. The planner researches the device, validates safety, and writes a versioned plan file at `plans/{date}-{slug}-v1.md`.
+2. Read the returned plan file via the `read` tool.
+3. Execute the plan step-by-step.
+4. Use `todo_write` to track your progress on each step.
+
+For lighter session task tracking (no need for a durable artifact):
+
+- Use `todo_write` directly with the multi-step task list.
+- Each turn, the agent receives an automatic reminder of any pending or in-progress todos.
+- Mark todos `completed` as you finish them, or `cancelled` if no longer relevant.
+
 ## Phase 2: Preparation
 
 **Goal**: Set up instruments and verify readiness.

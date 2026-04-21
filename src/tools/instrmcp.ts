@@ -7,7 +7,6 @@ import { Type, type Static } from "@sinclair/typebox";
 import type { AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { unwrapMCPResult, type InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
-import type { PlanManager } from "../planning/manager.js";
 import type { ToolAnnotations } from "../mcp/types.js";
 
 /**
@@ -22,73 +21,11 @@ export function isReadOnlyTool(annotations: ToolAnnotations | undefined): boolea
   return annotations.readOnlyHint === true;
 }
 
-/** Build a plan-mode rejection for param_hide/param_show. */
-function planModeBlocked(operation: string): AgentToolResult<unknown> {
-  return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        error: "plan_mode_restricted",
-        operation,
-        message: `instrMCP "${operation}" is not available during plan mode. ` +
-          "param_hide/param_show modify configuration and are blocked.",
-        hint: "Use exit_plan_mode to leave plan mode before modifying parameter filters.",
-      }),
-    }],
-    details: {},
-  };
-}
-
-/** Build a plan-mode rejection when adapter is not configured (can't check annotations). */
-function planModeBlockedNoAdapter(toolName: string): AgentToolResult<unknown> {
-  return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        error: "plan_mode_restricted",
-        tool: toolName,
-        message: `Cannot call tool "${toolName}" during plan mode: instrMCP adapter is not configured, ` +
-          "so tool annotations cannot be verified.",
-        hint: "Configure instrMCP connection or use exit_plan_mode first.",
-      }),
-    }],
-    details: {},
-  };
-}
-
-/** Build a plan-mode rejection for a non-read-only tool (with annotation reasons). */
-function planModeBlockedTool(toolName: string, annotations: ToolAnnotations | undefined): AgentToolResult<unknown> {
-  const reasons: string[] = [];
-  if (!annotations) {
-    reasons.push("no annotations (unknown safety)");
-  } else {
-    if (annotations.destructiveHint) reasons.push("destructiveHint: true");
-    if (annotations.openWorldHint) reasons.push("openWorldHint: true");
-    if (!annotations.readOnlyHint) reasons.push("readOnlyHint not set");
-  }
-  return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({
-        error: "plan_mode_restricted",
-        tool: toolName,
-        reasons,
-        message: `Tool "${toolName}" is blocked during plan mode. ` +
-          `Only read-only tools (readOnlyHint: true) are allowed. Reasons: ${reasons.join(", ")}.`,
-        hint: `Use instrmcp({ describe: "${toolName}" }) to inspect the tool's annotations, ` +
-          "or exit_plan_mode to leave plan mode.",
-      }),
-    }],
-    details: {},
-  };
-}
-
 /**
  * Create the instrmcp proxy tool.
  * Single tool (~200 tokens) with operations: status, search, describe, call, resources, param_config, param_hide, param_show.
- * When planManager is provided, call/param_hide/param_show are blocked during plan mode.
  */
-export function createInstrMCPProxyTool(adapter: InstrMCPAdapter | null, planManager?: PlanManager | null): ToolDefinition {
+export function createInstrMCPProxyTool(adapter: InstrMCPAdapter | null): ToolDefinition {
   const params = Type.Object({
     status: Type.Optional(
       Type.Boolean({
@@ -155,19 +92,6 @@ export function createInstrMCPProxyTool(adapter: InstrMCPAdapter | null, planMan
       _signal?: AbortSignal,
       _onUpdate?: AgentToolUpdateCallback,
     ): Promise<AgentToolResult<unknown>> {
-      // Plan mode gate: annotation-aware restrictions
-      if (planManager?.inPlanMode) {
-        if (p.param_hide !== undefined) return planModeBlocked("param_hide");
-        if (p.param_show !== undefined) return planModeBlocked("param_show");
-        if (p.tool !== undefined) {
-          if (!adapter) return planModeBlockedNoAdapter(p.tool);
-          const annotations = adapter.getAnnotations().get(p.tool);
-          if (!isReadOnlyTool(annotations))
-            return planModeBlockedTool(p.tool, annotations);
-          // read-only tool — fall through to normal execution
-        }
-      }
-
       if (!adapter) {
         return textResult({
           error: "instrMCP not configured. Run 'qdevbot onboard' and set mcp.instrMCP in config.",

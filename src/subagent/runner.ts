@@ -78,6 +78,7 @@ export class SubagentRunner {
       mcpConfig,
       memoryManager,
       resultCallback,
+      workspaceDir,
     });
 
     // 4. Transcript logger
