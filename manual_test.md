@@ -1,67 +1,73 @@
-# Manual Tests — Phase 27 Docker E2E Benchmark
+# Manual Tests — Phase 23 Planning System Redesign
 
-Follow these tests once the implementation plan is fully applied. Record results inline (replace `[ ]` with `[x]` for pass, `[F]` for fail).
+Follow these once the implementation plan is merged. Record results inline (replace `[ ]` with `[x]` for pass, `[F]` for fail).
 
-## Prerequisite — sidecar image available
+## Setup
 
-- [ ] **MT-1: `qdevbench-sidecar-base:latest` exists.**
-  - **Precondition:** qdevbench repo cloned at `~/Documents/GitHub/qdevbench`.
+Activate the conda env and build:
+
+```bash
+source ~/miniforge3/etc/profile.d/conda.sh && conda activate instrMCPdev
+npm install && npx tsc
+```
+
+Uses the default model from `~/.qdevbot/config/model.json`.
+
+---
+
+- [ ] **MT-1: Plan delegation creates a versioned plan file.**
+  - **Precondition:** fresh `~/.qdevbot/workspace/plans/` (or move existing aside).
   - **Steps:**
-    1. `docker image inspect qdevbench-sidecar-base:latest >/dev/null`
-    2. If missing: `cd ~/Documents/GitHub/qdevbench/docker/sidecar-base && docker build -t qdevbench-sidecar-base:latest .`
-  - **Expected:** image inspect exits 0 (build may take ~10 min the first time).
+    1. `npx qdevbot -m "plan a charge stability sweep for my device"`
+    2. Observe the agent calls `delegate(role="planner", ...)`.
+  - **Expected:** a new file at `~/.qdevbot/workspace/plans/{today}-charge-stability-sweep-v1.md` with sections `## Objective`, `## Background`, `## Implementation Plan` (with `- [ ]` checkboxes), `## Verification`, `## Risks`, `## Alternative Approaches`.
 
-## Fast checks — no container runs
-
-- [ ] **MT-2: Compose config is valid.**
+- [ ] **MT-2: Todo lifecycle + automatic reminder.**
+  - **Precondition:** fresh session.
   - **Steps:**
-    1. `cd docker && cp .env.example .env`
-    2. `docker compose config > /tmp/qdev-compose.yml`
-    3. `rm .env`
-  - **Expected:** exit 0; output YAML mentions both `qdevbot-e2e-agent` and `qdevbot-e2e-instrmcp`.
+    1. `npx qdevbot` (interactive mode).
+    2. Send: *"Help me prepare a measurement: connect to instrument, calibrate, and take a sweep."*
+    3. Expect the agent to call `todo_write` with 3 pending items (visible in the transcript).
+    4. Reply with something deliberately off-topic: *"What's the weather today?"*
+  - **Expected:** next agent turn receives a `<pending-todos>` block prepended to the user message (inspect via debug logging or session dump). StatusBar shows `3 todos` in cyan.
 
-- [ ] **MT-3: `run.sh` refuses without `.env`.**
-  - **Precondition:** `docker/.env` does NOT exist.
-  - **Steps:** `./docker/run.sh`
-  - **Expected:** exit 1; message `ERROR: .../docker/.env not found.`
-
-- [ ] **MT-4: `run.sh` refuses without sidecar image.**
-  - **Precondition:** `docker image rm qdevbench-sidecar-base:latest` (skip if you need it for MT-6).
-  - **Steps:** `cp docker/.env.example docker/.env && ./docker/run.sh`
-  - **Expected:** exit 1; message points at the qdevbench build command.
-  - **Cleanup:** rebuild sidecar image before MT-6.
-
-## End-to-end — the real smoke test
-
-- [ ] **MT-5: Agent image builds.**
-  - **Precondition:** `docker/.env` present with valid `ANTHROPIC_API_KEY`.
-  - **Steps:** `cd docker && docker compose build agent`
-  - **Expected:** build succeeds; final image size < 1 GB (`docker image ls | grep qdevbot-e2e-agent`).
-
-- [x] **MT-6: Full E2E run produces reward=1.** (2026-04-21: 599s, 3 .db files, 2 .png heatmaps, model custom-openai/gpt-5.4)
-  - **Precondition:** MT-1 and MT-5 passed; `docker/.env` has a real Anthropic key.
+- [ ] **MT-3: Reminder dedup.**
+  - **Precondition:** continuing MT-2.
   - **Steps:**
-    1. `rm -rf docker/artifacts/* && touch docker/artifacts/.gitkeep`
-    2. `cd docker && ./run.sh`
-    3. Wait (10–15 min).
-  - **Expected:**
-    - `docker compose` exits 0.
-    - `docker/artifacts/reward.txt` contains `1`.
-    - At least one `.db` OR `.png` file in `docker/artifacts/`.
-    - `docker/artifacts/agent.log` contains the substring `instrmcp` (tool call).
-    - `docker/artifacts/result.json` parses as JSON and has `"exit_code": 0`.
+    1. Send another unrelated message: *"What's 2+2?"*.
+    2. Inspect the raw prompt sent to the model (session log).
+  - **Expected:** NO `<pending-todos>` block on this turn — the active set is unchanged since the last injection.
 
-- [ ] **MT-7: Result JSON is well-formed.**
-  - **Steps:** `jq . docker/artifacts/result.json`
-  - **Expected:** valid JSON with keys `task_id`, `exit_code`, `duration_seconds`, `prompt_bytes`, `db_count`, `png_count`, `model`.
+- [ ] **MT-4: Plan immutability / re-planning.**
+  - **Precondition:** MT-1 completed; v1 file exists on disk.
+  - **Steps:**
+    1. `npx qdevbot -m "regenerate the charge stability sweep plan with smaller step size"`.
+  - **Expected:** a new file `{today}-charge-stability-sweep-v2.md` created. The v1 file is untouched. If the planner tries v1 again it sees `error: plan_exists` and bumps the version.
 
-## Failure modes (optional — only if something broke)
+- [ ] **MT-5: Todos survive compaction.**
+  - **Precondition:** a session with 2-3 active todos (reach via MT-2 or similar).
+  - **Steps:**
+    1. Run `/compact` in the TUI.
+    2. After compaction completes, ask: *"list current todos"*.
+  - **Expected:** active todos are restored from `~/.qdevbot/workspace/compaction/todos.md` and appear in the response. `todo_read` returns the restored list.
 
-- [ ] **MT-8: Missing API key is detected.**
-  - **Steps:** comment out `ANTHROPIC_API_KEY` in `docker/.env`, run `./docker/run.sh`.
-  - **Expected:** agent container exits non-zero; `agent.log` has `ERROR: ANTHROPIC_API_KEY is not set`; reward=0.
+- [ ] **MT-6: Onboarding refresh preserves config.**
+  - **Precondition:** existing `~/.qdevbot/config/*.json`.
+  - **Steps:**
+    1. Modify `~/.qdevbot/workspace/subagent/PLANNER.md` by hand (e.g. add a comment).
+    2. `npx qdevbot onboard`.
+  - **Expected:** `~/.qdevbot/workspace/subagent/PLANNER.md` is refreshed to the template version (your manual edit is overwritten). `~/.qdevbot/config/*.json` files remain untouched.
 
-- [ ] **MT-9: Sidecar cwd accepts `.db` writes.**
-  - **Context:** `docker/artifacts/` is bind-mounted RW in the sidecar at `/app/artifacts`. If the sidecar's Jupyter kernel writes `.db` files elsewhere (e.g., the RO `/app/task/Databases`), artifacts will be empty and reward=0 even on a successful run.
-  - **Steps:** after MT-6, run `docker compose logs instrmcp | grep -Ei '(database|\.db|artifact)'` and `ls -R docker/artifacts/`.
-  - **Expected:** `.db` files present. If not, open a patch against `qdevbench/docker/sidecar-base/auto_init.py` to set the kernel cwd to `/app/artifacts`.
+- [ ] **MT-7: Planner subagent cannot write outside plans/.**
+  - **Precondition:** a session where planner is delegated a task that tempts it to use `bash` or `write`.
+  - **Steps:**
+    1. `npx qdevbot -m "plan a measurement and also write a Python script to implement it"`.
+  - **Expected:** planner refuses or ignores the script request; it only produces the plan file. Planner's tool list (visible in transcript) does NOT contain `bash`, `edit`, or `write`.
+
+- [ ] **MT-8: StatusBar todo indicator.**
+  - **Precondition:** fresh interactive session.
+  - **Steps:**
+    1. `npx qdevbot` (TUI).
+    2. Observe StatusBar bottom line — no `todos` indicator yet.
+    3. Trigger a `todo_write` (e.g. via MT-2).
+  - **Expected:** StatusBar now shows `N todos` in cyan. After marking all completed, the indicator disappears.
