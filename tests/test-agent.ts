@@ -976,7 +976,8 @@ describe("plan mode sandbox", () => {
   });
 });
 
-describe("plan tools", () => {
+// TODO: remove in Task 11 — old enter_plan_mode/exit_plan_mode tools deleted in Task 5.
+describe.skip("plan tools", () => {
   let tmpDir: string;
   let planManager: PlanManager;
   let memoryManager: MemoryManager;

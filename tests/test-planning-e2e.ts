@@ -48,7 +48,8 @@ function parseResult(result: any): any {
   return JSON.parse(result.content[0].text);
 }
 
-describe("PLAN-T1: Full plan mode lifecycle via tools", () => {
+// TODO: remove in Task 11 — old enter_plan_mode/exit_plan_mode tools deleted in Task 5.
+describe.skip("PLAN-T1: Full plan mode lifecycle via tools", () => {
   let tmpDir: string;
   let planManager: PlanManager;
   let memoryManager: MemoryManager;
@@ -228,7 +229,8 @@ describe("PLAN-T5: Sandbox releases after exitPlanMode", () => {
   });
 });
 
-describe("PLAN-T6: Double enter returns already_in_plan_mode", () => {
+// TODO: remove in Task 11 — old enter_plan_mode/exit_plan_mode tools deleted in Task 5.
+describe.skip("PLAN-T6: Double enter returns already_in_plan_mode", () => {
   let tmpDir: string;
   let planManager: PlanManager;
   let memoryManager: MemoryManager;
@@ -262,7 +264,8 @@ describe("PLAN-T6: Double enter returns already_in_plan_mode", () => {
   });
 });
 
-describe("PLAN-T7: Exit when not in plan mode returns error", () => {
+// TODO: remove in Task 11 — old enter_plan_mode/exit_plan_mode tools deleted in Task 5.
+describe.skip("PLAN-T7: Exit when not in plan mode returns error", () => {
   let tmpDir: string;
   let planManager: PlanManager;
   let memoryManager: MemoryManager;

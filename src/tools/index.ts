@@ -24,7 +24,7 @@ import {
   createMemorySearchTool,
 } from "./memory.js";
 import { createCheckBackgroundTool } from "./check-background.js";
-import { createEnterPlanModeTool, createExitPlanModeTool } from "./plan.js";
+import { createPlanTool } from "./plan.js";
 import { createDelegateTool } from "./delegate.js";
 import type { PlanManager } from "../planning/manager.js";
 import type { TodoManager } from "../todos/manager.js";
@@ -112,11 +112,6 @@ export function createCustomTools(
     tools.push(createCheckBackgroundTool(bgConfig.manager));
   }
 
-  if (planManager) {
-    tools.push(createEnterPlanModeTool(planManager));
-    tools.push(createExitPlanModeTool(planManager));
-  }
-
   if (todoManager) {
     tools.push(createTodoWriteTool(todoManager));
     tools.push(createTodoReadTool(todoManager));
@@ -144,8 +139,5 @@ export {
   createMemorySaveTool,
   createMemorySearchTool,
 } from "./memory.js";
-export {
-  createEnterPlanModeTool,
-  createExitPlanModeTool,
-} from "./plan.js";
+export { createPlanTool } from "./plan.js";
 export { createDelegateTool } from "./delegate.js";
