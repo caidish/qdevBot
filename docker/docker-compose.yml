@@ -1,0 +1,32 @@
+# qdevBot E2E — agent + instrmcp sidecar.
+# Run from this directory: `./run.sh` (or docker compose up --build --abort-on-container-exit).
+
+services:
+  instrmcp:
+    image: qdevbench-sidecar-base:latest
+    container_name: qdevbot-e2e-instrmcp
+    volumes:
+      - ../benchmark/silver/QDB_11I1RKMGG:/app/task:ro
+      - ./artifacts:/app/artifacts
+    healthcheck:
+      test: ["CMD", "bash", "/app/healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  agent:
+    build:
+      context: ..
+      dockerfile: docker/agent/Dockerfile
+    container_name: qdevbot-e2e-agent
+    depends_on:
+      instrmcp:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - QDEVBOT_TIMEOUT_SEC=900
+    volumes:
+      - ../benchmark/silver/QDB_11I1RKMGG:/task:ro
+      - ./artifacts:/artifacts
