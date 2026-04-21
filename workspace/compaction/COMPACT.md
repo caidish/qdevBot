@@ -39,3 +39,15 @@ Wrap the data files section in XML tags for automated extraction:
 <instrument-state>
 JSON snapshot of key instrument parameter values at time of compaction.
 </instrument-state>
+
+## Active todos
+
+If the session has active or in-progress todos, emit them inside a `<todos>` block in the summary so they survive compaction:
+
+<todos>
+- [pending] Description of pending task
+- [in_progress] Description of currently-working task
+- [completed] Description of finished task
+</todos>
+
+Skip cancelled todos. Use the literal status labels (`pending`, `in_progress`, `completed`).

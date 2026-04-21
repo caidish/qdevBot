@@ -47,8 +47,8 @@ export function buildToolingSection(ctx: PromptBuildContext): string {
   lines.push("- **memory_save** — Save information to persistent categorized memory");
   lines.push("- **memory_search** — Search past memories by keyword (FTS5 full-text search)");
   lines.push("- **check_background** — Check status of background tasks, list all, or wait for completion");
-  lines.push("- **enter_plan_mode** — Enter plan mode for complex tasks (restricts to read-only + plan file)");
-  lines.push("- **exit_plan_mode** — Exit plan mode after plan is complete");
+  lines.push("- **todo_write** — Create, update, or cancel session todos. Use frequently — pending items trigger an automatic reminder.");
+  lines.push("- **todo_read** — View the current todo list (useful after compaction or a subagent call).");
 
   // Delegate tool (only when subagents are enabled)
   if (ctx.hasDelegate) {
@@ -66,18 +66,15 @@ export function buildToolingSection(ctx: PromptBuildContext): string {
     lines.push("Long-running delegates (e.g., worker sweeps) automatically background after timeout.");
   }
 
-  // Plan mode instructions
+  // Planning workflow
   lines.push("");
-  lines.push("### Plan Mode");
-  lines.push("Use `enter_plan_mode` proactively when the task involves:");
-  lines.push("- Multi-step measurements with dependencies between steps");
-  lines.push("- Safety-critical operations near device limits");
-  lines.push("- New device characterization with unknown parameter ranges");
-  lines.push("- Complex sweep configurations (2D sweeps, adaptive measurements)");
-  lines.push("- Any operation where a mistake could damage the device");
-  lines.push("During plan mode, only the plan file can be written. Read, instrmcp (status/search/describe),");
-  lines.push("and memory_search remain available for exploration. Bash and file writes outside the plan are blocked.");
-  lines.push("The user can also type `/plan` to request plan mode.");
+  lines.push("### Planning Workflow");
+  lines.push("For strategic plans (multi-step measurements, safety-critical operations, new device characterization),");
+  lines.push("use `delegate(role=\"planner\", task=\"<task>\")` to spawn the planner subagent. The planner has read-only");
+  lines.push("MCP access, validates safety, and writes a versioned plan file to `plans/{date}-{slug}-v1.md`. Read the");
+  lines.push("returned plan and execute it step-by-step, tracking progress with `todo_write`.");
+  lines.push("For lighter session task tracking, call `todo_write` directly. Pending items trigger an automatic reminder");
+  lines.push("at the start of subsequent turns; mark `completed` as you finish or `cancelled` if no longer relevant.");
 
   // Background tool execution
   lines.push("");

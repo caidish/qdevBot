@@ -45,3 +45,23 @@
 1. `database_get_runs` to find the run
 2. `database_get_run_data` to retrieve data
 3. `notebook_execute_cell` for Python analysis and plotting
+
+## Planning & Todos
+
+### `todo_write`
+
+Insert, update, or remove items in the session todo list.
+
+**Args:** `todos: Array<{content, status}>` where status is `pending | in_progress | completed | cancelled`.
+
+Content acts as a unique key — re-use to update; status `cancelled` removes.
+
+Use frequently. Pending items trigger an automatic reminder at the start of subsequent turns.
+
+### `todo_read`
+
+Returns the current todo list. Use after compaction or after a subagent call to re-orient.
+
+### `delegate(role="planner", ...)`
+
+Spawn the planner subagent for strategic plans. The planner has read-only access to instruments and writes the plan to `plans/{date}-{slug}-v1.md`. See WORKFLOW.md.
