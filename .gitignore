@@ -15,6 +15,11 @@ dist/
 # Environment
 .env
 .env.*
+!docker/.env.example
+
+# Python bytecode (imported benchmark dirs)
+__pycache__/
+*.pyc
 
 # User state (created at runtime)
 # ~/.qdevbot/ is outside repo
