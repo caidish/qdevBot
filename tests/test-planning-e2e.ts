@@ -418,7 +418,8 @@ describe("PLAN-T10: Plan file content readable after lifecycle", () => {
 // Read-only ops (status, search, describe, resources, param_config) are allowed.
 // Mutating ops (call, param_hide, param_show) are blocked with plan_mode_restricted.
 
-describe("PLAN-MCP-T1: instrMCP read-only ops work during plan mode", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-T1: instrMCP read-only ops work during plan mode", () => {
   let tmpDir: string;
   let planManager: PlanManager;
   let memoryManager: MemoryManager;
@@ -477,7 +478,8 @@ describe("PLAN-MCP-T1: instrMCP read-only ops work during plan mode", () => {
   });
 });
 
-describe("PLAN-MCP-T2: instrMCP call blocked during plan mode", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-T2: instrMCP call blocked during plan mode", () => {
   let tmpDir: string;
   let planManager: PlanManager;
   let memoryManager: MemoryManager;
@@ -515,7 +517,8 @@ describe("PLAN-MCP-T2: instrMCP call blocked during plan mode", () => {
   });
 });
 
-describe("PLAN-MCP-T3: instrMCP param_hide/param_show blocked during plan mode", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-T3: instrMCP param_hide/param_show blocked during plan mode", () => {
   let tmpDir: string;
   let planManager: PlanManager;
   let memoryManager: MemoryManager;
@@ -568,7 +571,8 @@ describe("PLAN-MCP-T3: instrMCP param_hide/param_show blocked during plan mode",
   });
 });
 
-describe("PLAN-MCP-T4: instrMCP restrictions lift after exit plan mode", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-T4: instrMCP restrictions lift after exit plan mode", () => {
   let tmpDir: string;
   let planManager: PlanManager;
   let memoryManager: MemoryManager;
@@ -614,7 +618,8 @@ describe("PLAN-MCP-T4: instrMCP restrictions lift after exit plan mode", () => {
   });
 });
 
-describe("PLAN-MCP-T5: bash + instrmcp combined plan mode behavior", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-T5: bash + instrmcp combined plan mode behavior", () => {
   let tmpDir: string;
   let planManager: PlanManager;
   let memoryManager: MemoryManager;
@@ -856,7 +861,8 @@ function createMockAdapter(
 
 // ─── PLAN-MCP-ANN: Annotation-based plan mode restrictions ──────────────
 
-describe("PLAN-MCP-ANN-T1: Read-only tool allowed during plan mode", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-ANN-T1: Read-only tool allowed during plan mode", () => {
   let tmpDir: string;
   let planManager: PlanManager;
 
@@ -890,7 +896,8 @@ describe("PLAN-MCP-ANN-T1: Read-only tool allowed during plan mode", () => {
   });
 });
 
-describe("PLAN-MCP-ANN-T2: Destructive tool blocked during plan mode", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-ANN-T2: Destructive tool blocked during plan mode", () => {
   let tmpDir: string;
   let planManager: PlanManager;
 
@@ -925,7 +932,8 @@ describe("PLAN-MCP-ANN-T2: Destructive tool blocked during plan mode", () => {
   });
 });
 
-describe("PLAN-MCP-ANN-T3: Open-world tool blocked during plan mode", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-ANN-T3: Open-world tool blocked during plan mode", () => {
   let tmpDir: string;
   let planManager: PlanManager;
 
@@ -959,7 +967,8 @@ describe("PLAN-MCP-ANN-T3: Open-world tool blocked during plan mode", () => {
   });
 });
 
-describe("PLAN-MCP-ANN-T4: Tool with no annotations blocked (deny by default)", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-ANN-T4: Tool with no annotations blocked (deny by default)", () => {
   let tmpDir: string;
   let planManager: PlanManager;
 
@@ -993,7 +1002,8 @@ describe("PLAN-MCP-ANN-T4: Tool with no annotations blocked (deny by default)", 
   });
 });
 
-describe("PLAN-MCP-ANN-T5: Conflicting annotations — destructive wins over readOnly", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-ANN-T5: Conflicting annotations — destructive wins over readOnly", () => {
   let tmpDir: string;
   let planManager: PlanManager;
 
@@ -1026,7 +1036,8 @@ describe("PLAN-MCP-ANN-T5: Conflicting annotations — destructive wins over rea
   });
 });
 
-describe("PLAN-MCP-ANN-T6: Mixed calls — read-only allowed, then destructive blocked", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-ANN-T6: Mixed calls — read-only allowed, then destructive blocked", () => {
   let tmpDir: string;
   let planManager: PlanManager;
 
@@ -1070,7 +1081,8 @@ describe("PLAN-MCP-ANN-T6: Mixed calls — read-only allowed, then destructive b
   });
 });
 
-describe("PLAN-MCP-ANN-T7: After exitPlanMode, destructive tools allowed", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("PLAN-MCP-ANN-T7: After exitPlanMode, destructive tools allowed", () => {
   let tmpDir: string;
   let planManager: PlanManager;
 

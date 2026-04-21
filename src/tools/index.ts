@@ -91,7 +91,7 @@ export function createCustomTools(
   subagentRunner?: SubagentRunner | null,
   todoManager?: TodoManager | null,
 ): ToolDefinition[] {
-  let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter, planManager);
+  let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter);
   if (bgConfig?.enabled && bgConfig.instrMcpTimeoutMs > 0) {
     instrmcp = wrapToolDefinitionForBackground(instrmcp, {
       autoBackgroundMs: bgConfig.instrMcpTimeoutMs,

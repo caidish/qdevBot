@@ -5133,7 +5133,8 @@ function createTuiMockAdapter(
   } as unknown as InstrMCPAdapter;
 }
 
-describe("Plan mode — annotation-based instrMCP tool access (TUI e2e)", () => {
+// TODO: remove in Task 11 — plan-mode gate removed from instrmcp in Task 10.
+describe.skip("Plan mode — annotation-based instrMCP tool access (TUI e2e)", () => {
   let tmpDir: string;
   let planManager: PlanManager;
   let adapter: InstrMCPAdapter;
