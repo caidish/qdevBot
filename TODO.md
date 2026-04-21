@@ -448,3 +448,20 @@
 - [x] `README.md` - Memory system section with auto-recall, updated project structure and test counts
 - [x] `UIdesign.md` - TUI layout, components, color theme, keyboard shortcuts, state machine reference
 - [x] `src/tui/App.tsx` - Dim gray separator lines between MessageList/InputBox and InputBox/StatusBar
+
+## Phase 27: Docker E2E Benchmark
+- [x] `docs/superpowers/specs/2026-04-21-docker-e2e-benchmark-design.md` — Design spec (agent-in-Docker parity with qdevbench)
+- [x] `docs/superpowers/plans/2026-04-21-docker-e2e-benchmark.md` — 13-task implementation plan
+- [x] `.dockerignore` — root ignore for agent image build
+- [x] `docker/.gitignore` — ignore `.env`, `artifacts/*` except `.gitkeep`
+- [x] `benchmark/silver/QDB_11I1RKMGG/` — imported verbatim from qdevbench/benchmark_silver
+- [x] `benchmark/silver/QDB_11I1RKMGG/instruction.md` — agent-facing prompt extracted from task.json
+- [x] `benchmark/silver/QDB_11I1RKMGG/agent_memory.md` — MeasureIt workflow hints
+- [x] `docker/.env.example` — ANTHROPIC_API_KEY + optional QDEVBOT_MODEL template
+- [x] `docker/agent/Dockerfile` — node:22-slim + qdevBot source + npm link
+- [x] `docker/agent/entrypoint.sh` — env check → onboard → config → prompt → qdevbot → artifacts → reward
+- [x] `docker/docker-compose.yml` — agent + instrmcp services, healthcheck gating, shared artifacts mount
+- [x] `docker/run.sh` — .env + image sanity, invokes docker compose, prints reward
+- [x] `docker/README.md` — prereqs, run, outputs, troubleshooting
+- [x] `manual_test.md` — E2E smoke test plan
+- [ ] First end-to-end run: `reward.txt == 1`, at least one .db or .png in artifacts/, agent.log shows instrmcp tool calls
