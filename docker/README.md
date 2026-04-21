@@ -1,0 +1,61 @@
+# qdevBot Docker E2E Benchmark
+
+End-to-end test that runs qdevBot against the `QDB_11I1RKMGG` silver task
+with a live instrMCP sidecar. Smoke-only: pass = agent exited cleanly
+and produced at least one measurement artifact (`.db` or `.png`).
+
+## Prerequisites
+
+1. Docker + `docker compose` v2.
+2. The sidecar image, built once from the sibling qdevbench repo:
+
+   ```bash
+   cd ~/Documents/GitHub/qdevbench/docker/sidecar-base
+   docker build -t qdevbench-sidecar-base:latest .
+   ```
+
+3. An Anthropic API key.
+
+## Run
+
+```bash
+cd docker
+cp .env.example .env
+$EDITOR .env          # set ANTHROPIC_API_KEY (and optionally QDEVBOT_MODEL)
+./run.sh
+```
+
+The run takes roughly 10–15 minutes: image build (~3 min, first time
+only), sidecar startup (~1 min), agent measurement loop (~5–10 min).
+
+## Outputs
+
+All outputs land in `docker/artifacts/`:
+
+- `reward.txt` — `1` on success, `0` on failure.
+- `result.json` — exit code, duration, model, artifact counts.
+- `agent.log` — full agent stdout/stderr.
+- `*.db` / `*.png` — measurement artifacts from the sidecar.
+
+## Troubleshooting
+
+**`ERROR: docker/.env not found.`** — copy from `.env.example` and set
+`ANTHROPIC_API_KEY`.
+
+**`ERROR: required image qdevbench-sidecar-base:latest is not available.`**
+— run the `docker build` in Prerequisites.
+
+**`reward=0` with no `.db`/`.png`** — check `artifacts/agent.log`:
+
+- Agent connecting? Look for `instrmcp` tool calls in the log.
+- Sidecar healthy? `docker compose logs instrmcp | head -50`.
+- Timeout? Default cap is 900 s (raise via `QDEVBOT_TIMEOUT_SEC` in `.env`).
+
+**Stale artifacts.** `run.sh` deletes `reward.txt`, `result.json`, and
+`agent.log` at the start of each run but keeps `.db` / `.png` files so
+you can inspect history. Wipe `docker/artifacts/*` manually for a clean
+slate.
+
+## Design reference
+
+`docs/superpowers/specs/2026-04-21-docker-e2e-benchmark-design.md`.
