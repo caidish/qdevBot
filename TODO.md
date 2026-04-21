@@ -465,3 +465,25 @@
 - [x] `docker/README.md` — prereqs, run, outputs, troubleshooting
 - [x] `manual_test.md` — E2E smoke test plan
 - [x] First end-to-end run: `reward.txt == 1`, 3 `.db` files (one with 5 MeasureIt runs) + 2 `.png` heatmaps, agent completed in 599s with model `custom-openai/gpt-5.4`
+
+## Phase 23: Planning System Redesign — Complete
+- [x] `docs/superpowers/specs/2026-04-21-planning-system-redesign-design.md` — design spec
+- [x] `docs/superpowers/plans/2026-04-21-planning-system-redesign.md` — 15-task implementation plan
+- [x] `src/todos/` — TodoManager (content-keyed upsert, active-set hash, replaceAll for compaction restore)
+- [x] `src/tools/todos.ts` — `todo_write` + `todo_read` tools
+- [x] `src/todos/pending-reminder.ts` — `createPendingTodosTransform` (4th stage in transformContext)
+- [x] `src/agent.ts` — TodoManager wired; transformContext chain is pruner → state-loader → auto-recall → pending-todos
+- [x] `src/tools/plan.ts` — rewritten as immutable versioned writer (`{date}-{slug}-{version}.md`, refuses overwrite)
+- [x] `src/subagent/role-registry.ts` + `tool-factory.ts` — planner gets exclusive `plan` tool; workspaceDir threaded through deps
+- [x] `workspace/subagent/PLANNER.md` — rewritten to mandate `plan` tool + fixed structure (Objective / Implementation Plan / Verification / Risks / Alternative Approaches)
+- [x] `src/compaction/state-extractor.ts` + `state-loader.ts` — `<todos>` XML block round-trip via `restoreTodosFromCompaction`
+- [x] `workspace/compaction/COMPACT.md`, `WORKFLOW.md`, `TOOLS.md` — docs refreshed
+- [x] `src/prompts/sections/tooling.ts` — stale `enter_plan_mode`/`exit_plan_mode` guidance replaced
+- [x] `src/tools/instrmcp.ts` — legacy plan-mode readonly gate removed
+- [x] `src/planning/` — **deleted** (PlanManager, sandbox wrappers, types — 2977 LOC removed)
+- [x] `src/tui/` — `inPlanMode` + `PLAN_MODE_*` actions gone; `TODOS_UPDATED` + `{N} todos` StatusBar indicator added; `/plan` command removed
+- [x] `tests/test-todo-manager.ts` (9), `test-todos-tool.ts` (3), `test-pending-reminder.ts` (5), `test-plan-tool.ts` (4), `test-todos-compaction-roundtrip.ts` (2), `test-planner-delegate-e2e.ts` (4) — 27 new tests
+- [x] Legacy plan-mode tests deleted (test-planning-e2e.ts) or updated (subagent forbidden-tool lists)
+- [x] `manual_test.md` — 8 manual tests for the new planning flow
+- [x] TypeScript compilation clean (`npx tsc --noEmit` — 0 errors)
+- [x] All vitest tests pass (678 total, 0 skipped, 0 failed)
