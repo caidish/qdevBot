@@ -277,8 +277,45 @@ async function runJSON(args: CLIArgs): Promise<void> {
   });
 
   const chunks: string[] = [];
+  const toolCalls: Array<{
+    id: string;
+    name: string;
+    args: string;
+    result: string;
+    isError: boolean;
+    duration_ms: number;
+  }> = [];
+  const pending = new Map<string, { name: string; args: string; startedAt: number }>();
+
+  const MAX_SNIPPET = 800;
+  function snippet(value: unknown): string {
+    let s: string;
+    try {
+      s = typeof value === "string" ? value : JSON.stringify(value);
+    } catch {
+      s = String(value);
+    }
+    if (s.length > MAX_SNIPPET) s = s.slice(0, MAX_SNIPPET) + `... [truncated ${s.length - MAX_SNIPPET}B]`;
+    return s;
+  }
+
   const unsubscribe = subscribeToSession(botSession.session, {
     onTextDelta: (text) => chunks.push(text),
+    onToolStartWithId: (id, name, toolArgs) => {
+      pending.set(id, { name, args: snippet(toolArgs), startedAt: Date.now() });
+    },
+    onToolEndWithId: (id, name, result, isError) => {
+      const started = pending.get(id);
+      pending.delete(id);
+      toolCalls.push({
+        id,
+        name,
+        args: started?.args ?? "",
+        result: snippet(result),
+        isError,
+        duration_ms: started ? Date.now() - started.startedAt : 0,
+      });
+    },
   });
 
   try {
@@ -286,12 +323,14 @@ async function runJSON(args: CLIArgs): Promise<void> {
     const output = {
       status: "completed",
       response: chunks.join(""),
+      tool_calls: toolCalls,
     };
     console.log(JSON.stringify(output, null, 2));
   } catch (err: any) {
     const output = {
       status: "error",
       error: err.message,
+      tool_calls: toolCalls,
     };
     console.log(JSON.stringify(output, null, 2));
     process.exit(1);
