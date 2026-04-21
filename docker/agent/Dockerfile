@@ -6,15 +6,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       bash coreutils ca-certificates jq \
     && rm -rf /var/lib/apt/lists/*
 
-ENV NODE_ENV=production
 WORKDIR /app
 
-# Install deps first so layer caches across source edits.
+# Install deps (including devDependencies — we need typescript to build the CLI).
 COPY package.json package-lock.json tsconfig.json ./
-RUN npm ci
+RUN npm ci --include=dev
 
 # Build + link the CLI.
+# `workspace/` is the default template that `qdevbot onboard` copies into
+# $HOME/.qdevbot/workspace — it MUST ship with the image.
 COPY src ./src
+COPY workspace ./workspace
 RUN npx tsc && npm link
 
 # Entrypoint lives under docker/agent/ in the repo.

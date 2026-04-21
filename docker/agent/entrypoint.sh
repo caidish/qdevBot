@@ -24,18 +24,30 @@ fail() {
   exit 1
 }
 
-# 1. Env validation.
-if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
-  fail "ANTHROPIC_API_KEY is not set"
+# 1. Credentials sanity check.
+# Accept either: (a) mounted host config at /host-config with a model.json, or
+# (b) ANTHROPIC_API_KEY env var. At least one must be usable.
+HOST_CONFIG_DIR="/host-config"
+HAS_HOST_CONFIG=0
+if [[ -d "$HOST_CONFIG_DIR" && -f "$HOST_CONFIG_DIR/model.json" ]]; then
+  HAS_HOST_CONFIG=1
+fi
+if [[ $HAS_HOST_CONFIG -eq 0 && -z "${ANTHROPIC_API_KEY:-}" ]]; then
+  fail "no credentials: neither /host-config/model.json nor ANTHROPIC_API_KEY is available"
 fi
 
-# 2. Workspace onboard (idempotent; writes defaults to ~/.qdevbot/).
+# 2. Workspace onboard (idempotent; writes defaults, preserves existing configs).
 log "Running qdevbot onboard"
 qdevbot onboard >> "$LOG_FILE" 2>&1 || fail "qdevbot onboard failed"
-
-# 3. Config override.
 mkdir -p "$CONFIG_DIR"
-log "Writing instrmcp.json pointing at sidecar"
+
+# 3. Config propagation + override.
+if [[ $HAS_HOST_CONFIG -eq 1 ]]; then
+  log "Copying host config from $HOST_CONFIG_DIR into $CONFIG_DIR"
+  cp "$HOST_CONFIG_DIR"/*.json "$CONFIG_DIR/" 2>/dev/null || true
+fi
+
+log "Writing instrmcp.json pointing at sidecar (overrides any host value)"
 cat > "$CONFIG_DIR/instrmcp.json" <<'JSON'
 {
   "url": "http://instrmcp:8456/mcp"
@@ -43,12 +55,7 @@ cat > "$CONFIG_DIR/instrmcp.json" <<'JSON'
 JSON
 
 if [[ -n "${QDEVBOT_MODEL:-}" ]]; then
-  log "Overriding model to $QDEVBOT_MODEL"
-  cat > "$CONFIG_DIR/model.json" <<JSON
-{
-  "model": "$QDEVBOT_MODEL"
-}
-JSON
+  log "QDEVBOT_MODEL=$QDEVBOT_MODEL (not overwriting full model.json; set in model.json directly if needed)"
 fi
 
 # 4. Prompt assembly.
