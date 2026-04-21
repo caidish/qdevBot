@@ -27,6 +27,8 @@ import { createCheckBackgroundTool } from "./check-background.js";
 import { createEnterPlanModeTool, createExitPlanModeTool } from "./plan.js";
 import { createDelegateTool } from "./delegate.js";
 import type { PlanManager } from "../planning/manager.js";
+import type { TodoManager } from "../todos/manager.js";
+import { createTodoWriteTool, createTodoReadTool } from "./todos.js";
 import type { SubagentRunner } from "../subagent/runner.js";
 import { wrapWriteForPlanMode, wrapEditForPlanMode, wrapBashForPlanMode } from "../planning/sandbox.js";
 
@@ -87,6 +89,7 @@ export function createCustomTools(
   bgConfig?: BackgroundWrapConfig,
   planManager?: PlanManager | null,
   subagentRunner?: SubagentRunner | null,
+  todoManager?: TodoManager | null,
 ): ToolDefinition[] {
   let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter, planManager);
   if (bgConfig?.enabled && bgConfig.instrMcpTimeoutMs > 0) {
@@ -112,6 +115,11 @@ export function createCustomTools(
   if (planManager) {
     tools.push(createEnterPlanModeTool(planManager));
     tools.push(createExitPlanModeTool(planManager));
+  }
+
+  if (todoManager) {
+    tools.push(createTodoWriteTool(todoManager));
+    tools.push(createTodoReadTool(todoManager));
   }
 
   // Delegate tool — NOT bg-wrapped: subagents have their own budget enforcement

@@ -38,6 +38,7 @@ import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
 import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform } from "./compaction/index.js";
 import { PlanManager } from "./planning/index.js";
+import { TodoManager, createPendingTodosTransform } from "./todos/index.js";
 import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig } from "./config.js";
 import { resolveModelFromConfig } from "./model-resolver.js";
@@ -79,6 +80,8 @@ export interface QdevBotSession {
   bgSignal: BackgroundSignal | null;
   /** Plan manager for plan mode. */
   planManager: PlanManager;
+  /** Todo manager for the session todo list. */
+  todoManager: TodoManager;
   /** Subagent runner for delegation — null when subagents are disabled. */
   subagentRunner: SubagentRunner | null;
   /** Get current context window usage. Returns undefined if not available. */
@@ -214,6 +217,7 @@ export async function createQdevBotSession(
   const memoryDir = `${workspaceDir}/memory`;
   const memoryManager = new MemoryManager(memoryDir);
   const planManager = new PlanManager(workspaceDir);
+  const todoManager = new TodoManager();
 
   // --- Subagent runner ---
   const subagentConfig = resolveSubagentConfig(config);
@@ -233,7 +237,14 @@ export async function createQdevBotSession(
   }
 
   const baseToolsOverride = createBaseToolsOverride(cwd, bgConfig, planManager);
-  const customTools = createCustomTools(instrMCPAdapter, memoryManager, bgConfig, planManager, subagentRunner);
+  const customTools = createCustomTools(
+    instrMCPAdapter,
+    memoryManager,
+    bgConfig,
+    planManager,
+    subagentRunner,
+    todoManager,
+  );
   const activeToolNames = Object.keys(baseToolsOverride);
 
   // --- Build our system prompt ---
@@ -265,10 +276,11 @@ export async function createQdevBotSession(
   const thinkingLevel = opts.thinkingLevel || config.agent.thinkingLevel;
   const autoRecallConfig = resolveAutoRecallConfig(config);
 
-  // --- Compose transformContext: pruner → state loader → auto-recall ---
+  // --- Compose transformContext: pruner → state-loader → auto-recall → pending-todos ---
   const pruner = createToolResultPruner(compactionConfig.toolResultPruning);
   const stateLoader = createStateLoaderTransform(workspaceDir);
   const autoRecall = createAutoRecallTransform(memoryManager, autoRecallConfig);
+  const pendingTodos = createPendingTodosTransform(todoManager);
 
   const transformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
     // Phase 1: prune old large tool results
@@ -276,7 +288,9 @@ export async function createQdevBotSession(
     // Phase 2: inject compaction state files
     const withState = stateLoader(pruned);
     // Phase 3: inject auto-recalled memories
-    return autoRecall(withState, signal);
+    const withMem = await autoRecall(withState, signal);
+    // Phase 4: inject pending-todos reminder
+    return pendingTodos(withMem);
   };
 
   const agent = new Agent({
@@ -341,6 +355,7 @@ export async function createQdevBotSession(
     bgManager,
     bgSignal,
     planManager,
+    todoManager,
     subagentRunner,
     getContextUsage,
     compact: compactSession,
