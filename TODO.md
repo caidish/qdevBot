@@ -464,4 +464,4 @@
 - [x] `docker/run.sh` — .env + image sanity, invokes docker compose, prints reward
 - [x] `docker/README.md` — prereqs, run, outputs, troubleshooting
 - [x] `manual_test.md` — E2E smoke test plan
-- [ ] First end-to-end run: `reward.txt == 1`, at least one .db or .png in artifacts/, agent.log shows instrmcp tool calls
+- [x] First end-to-end run: `reward.txt == 1`, 3 `.db` files (one with 5 MeasureIt runs) + 2 `.png` heatmaps, agent completed in 599s with model `custom-openai/gpt-5.4`

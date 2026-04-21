@@ -38,7 +38,7 @@ Follow these tests once the implementation plan is fully applied. Record results
   - **Steps:** `cd docker && docker compose build agent`
   - **Expected:** build succeeds; final image size < 1 GB (`docker image ls | grep qdevbot-e2e-agent`).
 
-- [ ] **MT-6: Full E2E run produces reward=1.**
+- [x] **MT-6: Full E2E run produces reward=1.** (2026-04-21: 599s, 3 .db files, 2 .png heatmaps, model custom-openai/gpt-5.4)
   - **Precondition:** MT-1 and MT-5 passed; `docker/.env` has a real Anthropic key.
   - **Steps:**
     1. `rm -rf docker/artifacts/* && touch docker/artifacts/.gitkeep`
