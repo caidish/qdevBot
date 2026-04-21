@@ -1,3 +1,8 @@
+/**
+ * TodoManager — in-memory session-scoped todo list with hash-based dedup
+ * for the pending-reminder transformContext stage and TUI subscribers.
+ */
+
 import { createHash } from "crypto";
 import type { Todo, TodoStatus, TodoEventListener } from "./types.js";
 
@@ -5,7 +10,11 @@ export class TodoManager {
   private _todos: Map<string, Todo> = new Map();
   private _listeners: TodoEventListener[] = [];
   /** Hash of the last set we injected as a reminder. Mutated by pending-reminder transform. */
-  lastInjectedHash: string | null = null;
+  private _lastInjectedHash: string | null = null;
+
+  get lastInjectedHash(): string | null {
+    return this._lastInjectedHash;
+  }
 
   /** Insert / update / cancel todos. Returns the full updated list. */
   upsert(items: Array<{ content: string; status: TodoStatus }>): Todo[] {
@@ -37,7 +46,7 @@ export class TodoManager {
   }
 
   /** Stable hash of the active set (sorted by content). */
-  getHash(): string {
+  getActiveHash(): string {
     const active = this.getActive()
       .map((t) => `${t.content}:${t.status}`)
       .sort()
@@ -46,14 +55,14 @@ export class TodoManager {
   }
 
   markInjected(hash: string): void {
-    this.lastInjectedHash = hash;
+    this._lastInjectedHash = hash;
   }
 
   /** Replace the entire todo set (used after compaction restore). */
   replaceAll(todos: Todo[]): void {
     this._todos.clear();
     for (const t of todos) this._todos.set(t.content, t);
-    this.lastInjectedHash = null;
+    this._lastInjectedHash = null;
     this._emit();
   }
 

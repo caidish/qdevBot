@@ -1,2 +1,2 @@
 export { TodoManager } from "./manager.js";
-export type { Todo, TodoStatus, TodoEvent, TodoEventListener } from "./types.js";
+export type { Todo, TodoStatus, TodoEventListener } from "./types.js";

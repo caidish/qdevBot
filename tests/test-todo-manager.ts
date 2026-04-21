@@ -43,17 +43,17 @@ describe("TodoManager", () => {
       { content: "a", status: "pending" },
       { content: "b", status: "in_progress" },
     ]);
-    const h1 = m.getHash();
+    const h1 = m.getActiveHash();
     m.upsert([{ content: "a", status: "pending" }]); // no-op
-    expect(m.getHash()).toBe(h1);
+    expect(m.getActiveHash()).toBe(h1);
   });
 
   it("hash changes when active set changes", () => {
     const m = new TodoManager();
     m.upsert([{ content: "a", status: "pending" }]);
-    const h1 = m.getHash();
+    const h1 = m.getActiveHash();
     m.upsert([{ content: "a", status: "completed" }]);
-    expect(m.getHash()).not.toBe(h1);
+    expect(m.getActiveHash()).not.toBe(h1);
   });
 
   it("subscribe receives updates and unsubscribe stops them", () => {
@@ -65,5 +65,21 @@ describe("TodoManager", () => {
     unsub();
     m.upsert([{ content: "c", status: "pending" }]);
     expect(events).toEqual([1, 2]);
+  });
+
+  it("tracks the last injected hash", () => {
+    const m = new TodoManager();
+    m.upsert([{ content: "a", status: "pending" }]);
+    const h = m.getActiveHash();
+    m.markInjected(h);
+    expect(m.lastInjectedHash).toBe(h);
+  });
+
+  it("replaceAll resets lastInjectedHash to null", () => {
+    const m = new TodoManager();
+    m.upsert([{ content: "a", status: "pending" }]);
+    m.markInjected(m.getActiveHash());
+    m.replaceAll([{ content: "b", status: "pending" }]);
+    expect(m.lastInjectedHash).toBeNull();
   });
 });
