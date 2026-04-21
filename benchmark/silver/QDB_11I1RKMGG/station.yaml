@@ -1,0 +1,67 @@
+instruments:
+  qdb_11i1rkmgg:
+    type: generations.devices.QDB_11I1RKMGG.device.Device_QDB_11I1RKMGG
+    init:
+      name: qdb_11i1rkmgg
+      data_file: .data/QDB-11I1RKMGG_panel_a.csv
+    parameters:
+      E:
+        initial_value: 0.718105
+        limits:
+        - 0.46643
+        - 0.96978
+        unit: V/nm
+        monitor: true
+      nu:
+        initial_value: 1.310075
+        limits:
+        - 0.1203
+        - 2.49985
+        unit: ''
+        monitor: true
+      R_xx:
+        unit: Ohm
+      feature_reference_nu:
+        initial_value: 1.310075
+        limits:
+        - 0.1203
+        - 2.49985
+        unit: ''
+        monitor: true
+      feature_search_halfwidth:
+        initial_value: 1.1897755
+        limits:
+        - 1.0e-06
+        - 2.37955
+        unit: ''
+        monitor: true
+      analysis_window_E:
+        initial_value: 0.251675
+        limits:
+        - 0.0
+        - 0.50335
+        unit: V/nm
+        monitor: true
+      feature_detection_threshold:
+        initial_value: 1000000000.0
+        limits:
+        - 0.0
+        - 1.747554e10
+        unit: Ohm
+        monitor: true
+      R_xx_at_reference_nu:
+        unit: Ohm
+      feature_present:
+        unit: ''
+      feature_sign:
+        unit: ''
+      feature_prominence:
+        unit: Ohm
+      feature_center_nu:
+        unit: ''
+      feature_width_nu:
+        unit: ''
+      feature_R_xx:
+        unit: Ohm
+      feature_baseline_R_xx:
+        unit: Ohm
