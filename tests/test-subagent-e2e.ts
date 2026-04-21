@@ -548,7 +548,6 @@ describe("StatusBar — activeSubagents display", () => {
         phase: "streaming" as const,
         activeSubagents: 1,
         backgroundTaskCount: 2,
-        inPlanMode: false,
       }),
     );
 

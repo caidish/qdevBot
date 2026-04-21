@@ -291,6 +291,16 @@ export function App({ botSession }: AppProps) {
     };
   }, [botSession]);
 
+  // Subscribe to todo manager updates for active-count indicator
+  useEffect(() => {
+    if (!botSession.todoManager) return;
+    const unsub = botSession.todoManager.subscribe((todos) => {
+      dispatch({ type: "TODOS_UPDATED", todos });
+    });
+    dispatch({ type: "TODOS_UPDATED", todos: botSession.todoManager.getAll() });
+    return unsub;
+  }, [botSession]);
+
   // Handle user prompt submission
   const handleSubmit = useCallback(
     async (text: string) => {
@@ -637,7 +647,7 @@ export function App({ botSession }: AppProps) {
         backgroundTaskCount={state.backgroundTasks.filter((t) => t.status === "running").length}
         contextUsage={state.contextUsage}
         isCompacting={state.isCompacting}
-        inPlanMode={state.inPlanMode}
+        todoActiveCount={state.todoActiveCount}
       />
     </>
   );

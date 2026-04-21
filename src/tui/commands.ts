@@ -26,7 +26,6 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/mcp", aliases: [], description: "instrMCP status and tools" },
   { name: "/model", aliases: [], description: "Show or change model and thinking level" },
   { name: "/instrmcp-config", aliases: ["/params"], description: "Configure instrMCP parameter visibility" },
-  { name: "/plan", aliases: [], description: "Enter or exit plan mode" },
 ];
 
 export interface CommandMatch {

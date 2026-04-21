@@ -88,10 +88,12 @@ export interface TUIState {
   backgroundTasks: BackgroundTaskSummaryTUI[];
   contextUsage: ContextUsageTUI | null;
   isCompacting: boolean;
-  /** Whether the agent is currently in plan mode. */
-  inPlanMode: boolean;
   /** Number of currently running subagent delegations. */
   activeSubagents: number;
+  /** Number of pending + in_progress todos. */
+  todoActiveCount: number;
+  /** Total number of todos in the session. */
+  todoTotalCount: number;
 }
 
 export type TUIAction =
@@ -114,7 +116,6 @@ export type TUIAction =
   | { type: "CONTEXT_USAGE_UPDATE"; tokens: number; contextWindow: number; percent: number }
   | { type: "COMPACTION_START" }
   | { type: "COMPACTION_END" }
-  | { type: "PLAN_MODE_ENTERED" }
-  | { type: "PLAN_MODE_EXITED" }
+  | { type: "TODOS_UPDATED"; todos: Array<{ content: string; status: string }> }
   | { type: "SUBAGENT_START"; role: string; task: string; toolCallId: string }
   | { type: "SUBAGENT_END"; role: string; status: string; findingsCount: number; warningsCount: number; tokenUsage: string; toolCallId: string };
