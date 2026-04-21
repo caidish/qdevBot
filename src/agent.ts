@@ -37,7 +37,6 @@ import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
 import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform, restoreTodosFromCompaction } from "./compaction/index.js";
-import { PlanManager } from "./planning/index.js";
 import { TodoManager, createPendingTodosTransform } from "./todos/index.js";
 import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig } from "./config.js";
@@ -78,8 +77,6 @@ export interface QdevBotSession {
   bgManager: BackgroundTaskManager | null;
   /** Background signal for Ctrl+B — null when background is disabled. */
   bgSignal: BackgroundSignal | null;
-  /** Plan manager for plan mode. */
-  planManager: PlanManager;
   /** Todo manager for the session todo list. */
   todoManager: TodoManager;
   /** Subagent runner for delegation — null when subagents are disabled. */
@@ -216,7 +213,6 @@ export async function createQdevBotSession(
   // --- Build our tools ---
   const memoryDir = `${workspaceDir}/memory`;
   const memoryManager = new MemoryManager(memoryDir);
-  const planManager = new PlanManager(workspaceDir);
   const todoManager = new TodoManager();
 
   // --- Subagent runner ---
@@ -236,12 +232,11 @@ export async function createQdevBotSession(
     });
   }
 
-  const baseToolsOverride = createBaseToolsOverride(cwd, bgConfig, planManager);
+  const baseToolsOverride = createBaseToolsOverride(cwd, bgConfig);
   const customTools = createCustomTools(
     instrMCPAdapter,
     memoryManager,
     bgConfig,
-    planManager,
     subagentRunner,
     todoManager,
   );
@@ -355,7 +350,6 @@ export async function createQdevBotSession(
     instrMCPAdapter,
     bgManager,
     bgSignal,
-    planManager,
     todoManager,
     subagentRunner,
     getContextUsage,

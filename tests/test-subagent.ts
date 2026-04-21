@@ -259,8 +259,8 @@ describe("DEFAULT_ROLES", () => {
     expect(p.workspaceFiles).toEqual(["SOUL.md", "SAFETY.md", "INSTRUMENTS.md", "WORKFLOW.md", "TOOLS.md"]);
   });
 
-  it("no role includes delegate, enter_plan_mode, exit_plan_mode, check_background, measurement_plan", () => {
-    const forbidden = ["delegate", "enter_plan_mode", "exit_plan_mode", "check_background", "measurement_plan"];
+  it("no role includes delegate, check_background, measurement_plan", () => {
+    const forbidden = ["delegate", "check_background", "measurement_plan"];
     for (const [role, config] of Object.entries(DEFAULT_ROLES)) {
       for (const tool of forbidden) {
         expect(config.baseTools).not.toContain(tool);
@@ -732,8 +732,8 @@ describe("Tool factory — role tool sets", () => {
     }
   });
 
-  it("no plan_mode, check_background, measurement_plan tools in any role", async () => {
-    const forbidden = ["enter_plan_mode", "exit_plan_mode", "check_background", "measurement_plan"];
+  it("no check_background, measurement_plan tools in any role", async () => {
+    const forbidden = ["check_background", "measurement_plan"];
     for (const role of ["scout", "worker", "analyst", "planner"] as SubagentRole[]) {
       const toolSet = await createSubagentTools(DEFAULT_ROLES[role], makeDeps());
       const allToolNames = [

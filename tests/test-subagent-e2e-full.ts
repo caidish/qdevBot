@@ -663,8 +663,8 @@ describe("Part 2: Tool Availability Per Role", () => {
       }
     });
 
-    it("no role has check_background or enter_plan_mode or exit_plan_mode", async () => {
-      const parentOnly = ["check_background", "enter_plan_mode", "exit_plan_mode"];
+    it("no role has check_background", async () => {
+      const parentOnly = ["check_background"];
       for (const role of ["scout", "worker", "analyst", "planner"] as SubagentRole[]) {
         const toolSet = await createSubagentTools(DEFAULT_ROLES[role], makeDeps());
         const allNames = [
