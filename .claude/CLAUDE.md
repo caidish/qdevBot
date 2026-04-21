@@ -110,3 +110,9 @@ Use `.claude/agents/` experts for domain knowledge:
 - `instrmcp-expert` - instrMCP MCP tools and instrument control
 - `measureit-expert` - MeasureIt sweep patterns and timing
 - `qdevbench-expert` - Benchmark structure and evaluation
+
+## Docker E2E (Phase 27)
+- `docker/` + `benchmark/silver/QDB_11I1RKMGG/` — Docker harness that runs a silver qdevbench task against qdevBot + instrMCP sidecar. Entry point: `./docker/run.sh` → writes `docker/artifacts/reward.txt` (1 = smoke pass), plus `.db` / `.png` / `agent.log` / `result.json`.
+- Python wrapper: `from qdevbot import run_e2e`. `run_e2e()` shells out to `docker/run.sh` and returns an `E2EResult` (reward, exit_code, duration_seconds, db_files, png_files, notebook, agent_log, result_json).
+- Prereqs: `docker/.env` (copied from `.env.example`) and `qdevbench-sidecar-base:latest` built once from `~/Documents/GitHub/qdevbench/docker/sidecar-base/`.
+- Setup details: `docker/README.md`. Design: `docs/superpowers/specs/2026-04-21-docker-e2e-benchmark-design.md`.
