@@ -61,3 +61,6 @@ coverage/
 undefined/
 
 # Archives (prompt & plan history — shared)
+
+# Reference clones (read-only external repos kept locally for study)
+.ref_*/
