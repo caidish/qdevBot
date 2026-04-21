@@ -533,6 +533,7 @@ describe("Read-only MCP wrapper", () => {
       parentAdapter: adapter,
       memoryManager,
       resultCallback: vi.fn(),
+      workspaceDir: tmpDir,
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -565,6 +566,7 @@ describe("Read-only MCP wrapper", () => {
       parentAdapter: adapter,
       memoryManager,
       resultCallback: vi.fn(),
+      workspaceDir: tmpDir,
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -588,6 +590,7 @@ describe("Read-only MCP wrapper", () => {
       parentAdapter: adapter,
       memoryManager,
       resultCallback: vi.fn(),
+      workspaceDir: tmpDir,
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -613,6 +616,7 @@ describe("Read-only MCP wrapper", () => {
       parentAdapter: adapter,
       memoryManager,
       resultCallback: vi.fn(),
+      workspaceDir: tmpDir,
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -635,6 +639,7 @@ describe("Read-only MCP wrapper", () => {
       parentAdapter: adapter,
       memoryManager,
       resultCallback: vi.fn(),
+      workspaceDir: tmpDir,
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -669,6 +674,7 @@ describe("Tool factory — role tool sets", () => {
       parentAdapter: adapter ?? null,
       memoryManager,
       resultCallback: vi.fn(),
+      workspaceDir: tmpDir,
     };
   }
 

@@ -18,6 +18,7 @@ import { createWriteTool } from "../tools/write.js";
 import { createInstrMCPProxyTool, createSafetyCheckTool, isReadOnlyTool } from "../tools/instrmcp.js";
 import { createMemorySearchTool } from "../tools/memory.js";
 import { createSubmitResultTool } from "../tools/submit-result.js";
+import { createPlanTool } from "../tools/plan.js";
 import { InstrMCPAdapter as InstrMCPAdapterClass } from "../mcp/instrmcp-adapter.js";
 
 export interface SubagentToolSet {
@@ -33,6 +34,7 @@ export interface ToolFactoryDeps {
   mcpConfig?: MCPServerConfig;
   memoryManager: MemoryManager;
   resultCallback: (payload: SubmitResultPayload) => void;
+  workspaceDir: string;
 }
 
 /**
@@ -43,7 +45,7 @@ export async function createSubagentTools(
   roleConfig: RoleConfig,
   deps: ToolFactoryDeps,
 ): Promise<SubagentToolSet> {
-  const { cwd, parentAdapter, mcpConfig, memoryManager, resultCallback } = deps;
+  const { cwd, parentAdapter, mcpConfig, memoryManager, resultCallback, workspaceDir } = deps;
 
   // --- Base tools (from roleConfig.baseTools) ---
   const baseToolsOverride: Record<string, AgentTool> = {};
@@ -100,6 +102,11 @@ export async function createSubagentTools(
   // submit_result (always included for subagents)
   if (roleConfig.customTools.includes("submit_result")) {
     customTools.push(createSubmitResultTool(resultCallback));
+  }
+
+  // plan (planner only — produces immutable versioned plan files)
+  if (roleConfig.customTools.includes("plan")) {
+    customTools.push(createPlanTool(workspaceDir));
   }
 
   return { baseToolsOverride, customTools, ownAdapter };

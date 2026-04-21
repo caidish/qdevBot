@@ -469,6 +469,7 @@ describe("Part 2: Tool Availability Per Role", () => {
       parentAdapter: adapter ?? null,
       memoryManager,
       resultCallback: vi.fn(),
+      workspaceDir: tmpDir,
     };
   }
 
@@ -702,6 +703,7 @@ describe("Part 3: Behavior Boundaries", () => {
       parentAdapter: adapter ?? null,
       memoryManager,
       resultCallback: vi.fn(),
+      workspaceDir: tmpDir,
     };
   }
 
@@ -1229,6 +1231,7 @@ describe("Part 6: Tool Scoping — baseTools exactly match roleConfig", () => {
       parentAdapter: adapter ?? null,
       memoryManager,
       resultCallback: vi.fn(),
+      workspaceDir: tmpDir,
     };
   }
 
