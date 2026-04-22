@@ -52,3 +52,4 @@ export { createTodoReadTool } from "./tool-todo-read.js";
 export { createPlanTool } from "./tool-plan.js";
 export { extractTodosBlock, restoreFromCompaction } from "./compaction.js";
 export { TodoPanel } from "./ui-panel.js";
+export { TodoInline } from "./ui-inline.js";

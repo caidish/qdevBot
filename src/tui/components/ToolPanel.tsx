@@ -11,6 +11,7 @@ import figures from "figures";
 import cliTruncate from "cli-truncate";
 import { theme } from "../theme.js";
 import type { ToolExecution } from "../types.js";
+import { TodoInline } from "../../planning/index.js";
 
 interface ToolPanelProps {
   tool: ToolExecution;
@@ -370,6 +371,19 @@ export function ToolPanel({ tool, expanded }: ToolPanelProps) {
 
   const duration = formatDuration(tool);
   const durationSuffix = duration ? ` (${duration})` : "";
+
+  if (tool.toolName === "todo_write" && tool.status === "completed") {
+    return (
+      <Box flexDirection="column">
+        <Box>
+          {statusIcon}
+          <Text> </Text>
+          <Text>{theme.toolName(`todo_write${durationSuffix}`)}</Text>
+        </Box>
+        <TodoInline tool={tool} />
+      </Box>
+    );
+  }
 
   // ── Compact view (default) ──
   if (!expanded) {
