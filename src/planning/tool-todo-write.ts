@@ -45,8 +45,8 @@ export function createTodoWriteTool(manager: TodoManager): ToolDefinition {
       _toolCallId: string,
       p: Static<typeof params>,
     ): Promise<AgentToolResult<unknown>> {
-      const updated = manager.upsert(p.todos);
-      return ok({ todos: updated });
+      const result = manager.upsertWithDiff(p.todos);
+      return ok(result);
     },
   } as ToolDefinition;
 }

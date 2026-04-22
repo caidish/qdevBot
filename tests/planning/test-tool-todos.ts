@@ -17,7 +17,7 @@ describe("todo_write tool", () => {
       ],
     });
     const out = parseResult(res);
-    expect(out.todos).toHaveLength(2);
+    expect(out.after).toHaveLength(2);
     expect(m.getAll()).toHaveLength(2);
   });
 
