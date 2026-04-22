@@ -40,9 +40,6 @@ function usageColor(percent: number): "green" | "yellow" | "red" {
 }
 
 export function StatusBar({ phase, mcpStatus, backgroundTaskCount, activeSubagents, contextUsage, isCompacting, todos }: StatusBarProps) {
-  const todoActiveCount = todos
-    ? todos.filter((t) => t.status === "pending" || t.status === "in_progress").length
-    : 0;
   const [dotIndex, setDotIndex] = useState(0);
 
   const isActive = phase === "streaming" || phase === "tool_executing";
@@ -104,9 +101,25 @@ export function StatusBar({ phase, mcpStatus, backgroundTaskCount, activeSubagen
         <Text>{theme.statusModel("qdevBot")}</Text>
         <Text>{theme.separator(" | ")}</Text>
         {renderPhase()}
-        {todoActiveCount != null && todoActiveCount > 0 && (
-          <Text>{theme.separator(" | ")}<Text color="cyan">{todoActiveCount} todos</Text></Text>
-        )}
+        {todos && todos.length > 0 && (() => {
+          const counts = { completed: 0, in_progress: 0, pending: 0 };
+          for (const t of todos) {
+            if (t.status === "completed") counts.completed++;
+            else if (t.status === "in_progress") counts.in_progress++;
+            else if (t.status === "pending") counts.pending++;
+          }
+          if (counts.completed + counts.in_progress + counts.pending === 0) return null;
+          return (
+            <Text>
+              {theme.separator(" | ")}
+              <Text color="green">✓{counts.completed}</Text>
+              <Text> </Text>
+              <Text color="cyan">⏵{counts.in_progress}</Text>
+              <Text> </Text>
+              <Text color="white">○{counts.pending}</Text>
+            </Text>
+          );
+        })()}
         {activeSubagents != null && activeSubagents > 0 && (
           <Text>{theme.separator(" | ")}<Text color="magenta">{activeSubagents} sub</Text></Text>
         )}
