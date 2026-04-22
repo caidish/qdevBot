@@ -36,8 +36,9 @@ import { BackgroundTaskManager } from "./background/manager.js";
 import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
-import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform, restoreTodosFromCompaction } from "./compaction/index.js";
-import { TodoManager, createPendingTodosTransform } from "./planning/index.js";
+import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform } from "./compaction/index.js";
+import { createPlanningSystem } from "./planning/index.js";
+import type { TodoManager } from "./planning/index.js";
 import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig } from "./config.js";
 import { resolveModelFromConfig } from "./model-resolver.js";
@@ -213,7 +214,11 @@ export async function createQdevBotSession(
   // --- Build our tools ---
   const memoryDir = `${workspaceDir}/memory`;
   const memoryManager = new MemoryManager(memoryDir);
-  const todoManager = new TodoManager();
+  const planning = createPlanningSystem({
+    workspaceDir,
+    config: { pendingReminderEnabled: true },
+  });
+  const todoManager = planning.manager;
 
   // --- Subagent runner ---
   const subagentConfig = resolveSubagentConfig(config);
@@ -275,7 +280,7 @@ export async function createQdevBotSession(
   const pruner = createToolResultPruner(compactionConfig.toolResultPruning);
   const stateLoader = createStateLoaderTransform(workspaceDir);
   const autoRecall = createAutoRecallTransform(memoryManager, autoRecallConfig);
-  const pendingTodos = createPendingTodosTransform(todoManager);
+  const pendingTodos = planning.transform;
 
   const transformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
     // Phase 1: prune old large tool results
@@ -328,7 +333,7 @@ export async function createQdevBotSession(
     // Extract structured state files from the compaction summary
     if (result?.summary) {
       extractStateFiles(result.summary, workspaceDir);
-      restoreTodosFromCompaction(workspaceDir, todoManager);
+      planning.compaction.restore();
     }
   }
 
