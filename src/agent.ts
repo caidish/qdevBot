@@ -82,6 +82,8 @@ export interface QdevBotSession {
   todoManager: TodoManager;
   /** Subagent runner for delegation — null when subagents are disabled. */
   subagentRunner: SubagentRunner | null;
+  /** Absolute path to the workspace directory (used by TUI for plan-file display). */
+  workspaceDir: string;
   /** Get current context window usage. Returns undefined if not available. */
   getContextUsage: () => ContextUsageInfo | undefined;
   /** Manually compact the session with physics-aware instructions. */
@@ -357,6 +359,7 @@ export async function createQdevBotSession(
     bgSignal,
     todoManager,
     subagentRunner,
+    workspaceDir,
     getContextUsage,
     compact: compactSession,
     dispose,

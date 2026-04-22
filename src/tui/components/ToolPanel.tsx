@@ -4,14 +4,15 @@
  * Expanded mode (ctrl+t): full args + result output.
  */
 
-import React, { useMemo } from "react";
+import React, { useMemo, useContext } from "react";
 import { Text, Box } from "ink";
 import { Spinner } from "@inkjs/ui";
 import figures from "figures";
 import cliTruncate from "cli-truncate";
 import { theme } from "../theme.js";
 import type { ToolExecution } from "../types.js";
-import { TodoInline } from "../../planning/index.js";
+import { TodoInline, PlanInline } from "../../planning/index.js";
+import { WorkspaceDirContext } from "../App.js";
 
 interface ToolPanelProps {
   tool: ToolExecution;
@@ -354,6 +355,7 @@ function formatDuration(tool: ToolExecution): string {
 // ── Component ──
 
 export function ToolPanel({ tool, expanded }: ToolPanelProps) {
+  const workspaceDir = useContext(WorkspaceDirContext);
   const cols = process.stdout.columns || 80;
 
   const statusIcon = useMemo(() => {
@@ -381,6 +383,19 @@ export function ToolPanel({ tool, expanded }: ToolPanelProps) {
           <Text>{theme.toolName(`todo_write${durationSuffix}`)}</Text>
         </Box>
         <TodoInline tool={tool} />
+      </Box>
+    );
+  }
+
+  if (tool.toolName === "plan" && tool.status === "completed") {
+    return (
+      <Box flexDirection="column">
+        <Box>
+          {statusIcon}
+          <Text> </Text>
+          <Text>{theme.toolName(`plan${durationSuffix}`)}</Text>
+        </Box>
+        <PlanInline tool={tool} workspaceDir={workspaceDir} />
       </Box>
     );
   }
