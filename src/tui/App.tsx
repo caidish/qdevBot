@@ -12,6 +12,7 @@ import { WorkspaceBar } from "./components/WorkspaceBar.js";
 import { InstrMCPBar } from "./components/InstrMCPBar.js";
 import { BackgroundBar } from "./components/BackgroundBar.js";
 import { ErrorBanner } from "./components/ErrorBanner.js";
+import { TodoPanel } from "../planning/index.js";
 import { StreamingBar } from "./components/StreamingBar.js";
 import { tuiReducer, initialState } from "./reducer.js";
 import { subscribeToSession } from "../events.js";
@@ -66,6 +67,10 @@ export function App({ botSession }: AppProps) {
   useInput((_input, key) => {
     if (key.ctrl && _input === "t") {
       toggleToolDetail();
+      return;
+    }
+    if (key.ctrl && _input === "\\") {
+      dispatch({ type: "PANEL_TOGGLED" });
       return;
     }
     if (key.ctrl && _input === "e") {
@@ -612,6 +617,7 @@ export function App({ botSession }: AppProps) {
         isThinking={isCurrentlyThinking(state.currentAssistant)}
         hasBackgroundTasks={state.backgroundTasks.length > 0}
       />
+      <TodoPanel todos={state.todos} collapsed={state.panelCollapsed} />
       {separator}
       <InputBox
         onSubmit={handleSubmit}
