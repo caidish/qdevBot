@@ -18,7 +18,7 @@ import { createWriteTool } from "../tools/write.js";
 import { createInstrMCPProxyTool, createSafetyCheckTool, isReadOnlyTool } from "../tools/instrmcp.js";
 import { createMemorySearchTool } from "../tools/memory.js";
 import { createSubmitResultTool } from "../tools/submit-result.js";
-import { createPlanTool } from "../tools/plan.js";
+import { createPlanTool } from "../planning/tool-plan.js";
 import { InstrMCPAdapter as InstrMCPAdapterClass } from "../mcp/instrmcp-adapter.js";
 
 export interface SubagentToolSet {
@@ -105,6 +105,8 @@ export async function createSubagentTools(
   }
 
   // plan (planner only — produces immutable versioned plan files)
+  // Intentionally a sibling factory call rather than the facade's planning.tools.plan:
+  // subagents are spawned in isolated context and createPlanTool is stateless (file-writing only).
   if (roleConfig.customTools.includes("plan")) {
     customTools.push(createPlanTool(workspaceDir));
   }

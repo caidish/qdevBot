@@ -24,10 +24,8 @@ import {
   createMemorySearchTool,
 } from "./memory.js";
 import { createCheckBackgroundTool } from "./check-background.js";
-import { createPlanTool } from "./plan.js";
+import { createPlanTool } from "../planning/tool-plan.js";
 import { createDelegateTool } from "./delegate.js";
-import type { TodoManager } from "../todos/manager.js";
-import { createTodoWriteTool, createTodoReadTool } from "./todos.js";
 import type { SubagentRunner } from "../subagent/runner.js";
 
 export interface BackgroundWrapConfig {
@@ -69,12 +67,17 @@ export function createBaseToolsOverride(
  * Includes instrMCP proxy, safety check, measurement plan, memory, and check_background tools.
  * When background config is provided, wraps instrmcp for background execution.
  */
+export interface PlanningTools {
+  todo_write: ToolDefinition;
+  todo_read: ToolDefinition;
+}
+
 export function createCustomTools(
   adapter: InstrMCPAdapter | null,
   memoryManager: MemoryManager,
   bgConfig?: BackgroundWrapConfig,
   subagentRunner?: SubagentRunner | null,
-  todoManager?: TodoManager | null,
+  planningTools?: PlanningTools | null,
 ): ToolDefinition[] {
   let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter);
   if (bgConfig?.enabled && bgConfig.instrMcpTimeoutMs > 0) {
@@ -97,9 +100,9 @@ export function createCustomTools(
     tools.push(createCheckBackgroundTool(bgConfig.manager));
   }
 
-  if (todoManager) {
-    tools.push(createTodoWriteTool(todoManager));
-    tools.push(createTodoReadTool(todoManager));
+  if (planningTools) {
+    tools.push(planningTools.todo_write);
+    tools.push(planningTools.todo_read);
   }
 
   // Delegate tool — NOT bg-wrapped: subagents have their own budget enforcement
@@ -124,5 +127,5 @@ export {
   createMemorySaveTool,
   createMemorySearchTool,
 } from "./memory.js";
-export { createPlanTool } from "./plan.js";
+export { createPlanTool } from "../planning/tool-plan.js";
 export { createDelegateTool } from "./delegate.js";

@@ -90,10 +90,10 @@ export interface TUIState {
   isCompacting: boolean;
   /** Number of currently running subagent delegations. */
   activeSubagents: number;
-  /** Number of pending + in_progress todos. */
-  todoActiveCount: number;
-  /** Total number of todos in the session. */
-  todoTotalCount: number;
+  /** Full session todo list. Used by TodoPanel and StatusBar. */
+  todos: Array<{ content: string; status: string }>;
+  /** Whether the persistent TodoPanel is collapsed (single-line summary). */
+  panelCollapsed: boolean;
 }
 
 export type TUIAction =
@@ -117,5 +117,6 @@ export type TUIAction =
   | { type: "COMPACTION_START" }
   | { type: "COMPACTION_END" }
   | { type: "TODOS_UPDATED"; todos: Array<{ content: string; status: string }> }
+  | { type: "PANEL_TOGGLED" }
   | { type: "SUBAGENT_START"; role: string; task: string; toolCallId: string }
   | { type: "SUBAGENT_END"; role: string; status: string; findingsCount: number; warningsCount: number; tokenUsage: string; toolCallId: string };

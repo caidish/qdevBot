@@ -2,7 +2,7 @@ import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { createPlanTool } from "../src/tools/plan.js";
+import { createPlanTool } from "../../src/planning/tool-plan.js";
 
 function parseResult(r: any): any {
   return JSON.parse(r.content[0].text);

@@ -1,73 +1,66 @@
-# Manual Tests — Phase 23 Planning System Redesign
+# Manual Tests — Planning Frontend (2026-04-22)
 
-Follow these once the implementation plan is merged. Record results inline (replace `[ ]` with `[x]` for pass, `[F]` for fail).
+All tests must run against a real LLM in a real terminal — no mocks.
 
-## Setup
+## Test 1: Multi-step todo lifecycle (real conversation)
+**Precondition:** clean session, `npx qdevbot` interactive in a real terminal (not --plain).
+**Steps:**
+1. Prompt: `Calculate 1+1, then 1+2, then 1+3. Use the todo system to track each calculation as a separate task.`
+2. Observe agent calls `todo_write` with 3 pending items.
+**Expected immediately after first todo_write:**
+- TodoPanel above input box shows all 3 items, all with `○` (white).
+- Inline render in conversation under the `todo_write` line shows `(new)` suffix on each.
+- StatusBar shows `○3` (no completed/in_progress yet).
+3. Wait for the agent to mark item 1 in_progress, then completed, then item 2, etc.
+**Expected after each transition:**
+- TodoPanel updates live (in_progress is `⏵` cyan bold; completed is `✓` green strikethrough).
+- Inline diff appears in the conversation showing only the changed item with `(was X)` suffix.
+- StatusBar count updates each time.
+**Pass/Fail:** [ ]
 
-Activate the conda env and build:
+## Test 2: ctrl+\ panel toggle
+**Precondition:** session from Test 1 with active todos, panel visible.
+**Steps:**
+1. Press `ctrl+\`.
+**Expected:** Panel collapses to single line `─── todos: ✓N ⏵N ○N (ctrl+\ to expand) ───`.
+2. Press `ctrl+\` again.
+**Expected:** Panel re-expands to full list.
+**Pass/Fail:** [ ]
 
-```bash
-source ~/miniforge3/etc/profile.d/conda.sh && conda activate instrMCPdev
-npm install && npx tsc
-```
+## Test 3: Plan-file toast (real subagent delegation)
+**Precondition:** clean session.
+**Steps:**
+1. Prompt: `Plan a charge stability sweep of gate Vg1 with reasonable parameters.`
+2. Wait for `delegate("planner", ...)` call to complete.
+**Expected:**
+- Conversation shows `📋 Plan written: plans/2026-04-22-charge-stability-...-v1.md` in cyan.
+- File exists on disk at the indicated path.
+- File contains sections: `## Objective`, `## Implementation Plan`, `## Verification`, `## Risks`.
+**Pass/Fail:** [ ]
 
-Uses the default model from `~/.qdevbot/config/model.json`.
+## Test 4: Empty-state hiding
+**Precondition:** session with all todos completed (or no todos).
+**Steps:**
+1. From a session with 1+ todos, mark all completed via further prompts; then start a new session.
+**Expected:**
+- TodoPanel auto-hides when there are no non-cancelled todos.
+- StatusBar omits the todo breakdown entirely (no `✓N` slot).
+**Pass/Fail:** [ ]
 
----
+## Test 5: Compaction round-trip with real LLM
+**Precondition:** session with 3+ active todos at varying statuses, near 70%+ context usage.
+**Steps:**
+1. Trigger `/compact`.
+2. Wait for compaction to complete.
+3. Observe the panel.
+**Expected:** Panel shows the same todos with the same statuses (restored from `compaction/todos.md`).
+**Pass/Fail:** [ ]
 
-- [ ] **MT-1: Plan delegation creates a versioned plan file.**
-  - **Precondition:** fresh `~/.qdevbot/workspace/plans/` (or move existing aside).
-  - **Steps:**
-    1. `npx qdevbot -m "plan a charge stability sweep for my device"`
-    2. Observe the agent calls `delegate(role="planner", ...)`.
-  - **Expected:** a new file at `~/.qdevbot/workspace/plans/{today}-charge-stability-sweep-v1.md` with sections `## Objective`, `## Background`, `## Implementation Plan` (with `- [ ]` checkboxes), `## Verification`, `## Risks`, `## Alternative Approaches`.
-
-- [ ] **MT-2: Todo lifecycle + automatic reminder.**
-  - **Precondition:** fresh session.
-  - **Steps:**
-    1. `npx qdevbot` (interactive mode).
-    2. Send: *"Help me prepare a measurement: connect to instrument, calibrate, and take a sweep."*
-    3. Expect the agent to call `todo_write` with 3 pending items (visible in the transcript).
-    4. Reply with something deliberately off-topic: *"What's the weather today?"*
-  - **Expected:** next agent turn receives a `<pending-todos>` block prepended to the user message (inspect via debug logging or session dump). StatusBar shows `3 todos` in cyan.
-
-- [ ] **MT-3: Reminder dedup.**
-  - **Precondition:** continuing MT-2.
-  - **Steps:**
-    1. Send another unrelated message: *"What's 2+2?"*.
-    2. Inspect the raw prompt sent to the model (session log).
-  - **Expected:** NO `<pending-todos>` block on this turn — the active set is unchanged since the last injection.
-
-- [ ] **MT-4: Plan immutability / re-planning.**
-  - **Precondition:** MT-1 completed; v1 file exists on disk.
-  - **Steps:**
-    1. `npx qdevbot -m "regenerate the charge stability sweep plan with smaller step size"`.
-  - **Expected:** a new file `{today}-charge-stability-sweep-v2.md` created. The v1 file is untouched. If the planner tries v1 again it sees `error: plan_exists` and bumps the version.
-
-- [ ] **MT-5: Todos survive compaction.**
-  - **Precondition:** a session with 2-3 active todos (reach via MT-2 or similar).
-  - **Steps:**
-    1. Run `/compact` in the TUI.
-    2. After compaction completes, ask: *"list current todos"*.
-  - **Expected:** active todos are restored from `~/.qdevbot/workspace/compaction/todos.md` and appear in the response. `todo_read` returns the restored list.
-
-- [ ] **MT-6: Onboarding refresh preserves config.**
-  - **Precondition:** existing `~/.qdevbot/config/*.json`.
-  - **Steps:**
-    1. Modify `~/.qdevbot/workspace/subagent/PLANNER.md` by hand (e.g. add a comment).
-    2. `npx qdevbot onboard`.
-  - **Expected:** `~/.qdevbot/workspace/subagent/PLANNER.md` is refreshed to the template version (your manual edit is overwritten). `~/.qdevbot/config/*.json` files remain untouched.
-
-- [ ] **MT-7: Planner subagent cannot write outside plans/.**
-  - **Precondition:** a session where planner is delegated a task that tempts it to use `bash` or `write`.
-  - **Steps:**
-    1. `npx qdevbot -m "plan a measurement and also write a Python script to implement it"`.
-  - **Expected:** planner refuses or ignores the script request; it only produces the plan file. Planner's tool list (visible in transcript) does NOT contain `bash`, `edit`, or `write`.
-
-- [ ] **MT-8: StatusBar todo indicator.**
-  - **Precondition:** fresh interactive session.
-  - **Steps:**
-    1. `npx qdevbot` (TUI).
-    2. Observe StatusBar bottom line — no `todos` indicator yet.
-    3. Trigger a `todo_write` (e.g. via MT-2).
-  - **Expected:** StatusBar now shows `N todos` in cyan. After marking all completed, the indicator disappears.
+## Test 6: Docker E2E (regression)
+**Precondition:** `docker/.env` configured, `qdevbench-sidecar-base:latest` built.
+**Steps:**
+1. Run `./docker/run.sh`.
+**Expected:**
+- `docker/artifacts/reward.txt` contains `1`.
+- The agent log (`docker/artifacts/agent.log`) shows at least one `delegate(planner)` and one `todo_write` call firing.
+**Pass/Fail:** [ ]

@@ -3,7 +3,7 @@
  * Bridges QdevBotSession events to React state via useReducer.
  */
 
-import React, { useReducer, useEffect, useCallback, useState, useRef } from "react";
+import React, { useReducer, useEffect, useCallback, useState, useRef, createContext } from "react";
 import { useApp, useInput, useStdout, Box, Text } from "ink";
 import { StatusBar } from "./components/StatusBar.js";
 import { MessageList } from "./components/MessageList.js";
@@ -12,11 +12,14 @@ import { WorkspaceBar } from "./components/WorkspaceBar.js";
 import { InstrMCPBar } from "./components/InstrMCPBar.js";
 import { BackgroundBar } from "./components/BackgroundBar.js";
 import { ErrorBanner } from "./components/ErrorBanner.js";
+import { TodoPanel } from "../planning/index.js";
 import { StreamingBar } from "./components/StreamingBar.js";
 import { tuiReducer, initialState } from "./reducer.js";
 import { subscribeToSession } from "../events.js";
 import { isQuitCommand, formatHelpText, formatMemoryText, formatContextText, buildContextSections, formatMCPText, formatModelText } from "./commands.js";
 import type { QdevBotSession } from "../agent.js";
+
+export const WorkspaceDirContext = createContext<string>("");
 
 function isCurrentlyThinking(msg: import("./types.js").AssistantMessageData | null): boolean {
   if (!msg || !msg.isStreaming || msg.segments.length === 0) return false;
@@ -66,6 +69,10 @@ export function App({ botSession }: AppProps) {
   useInput((_input, key) => {
     if (key.ctrl && _input === "t") {
       toggleToolDetail();
+      return;
+    }
+    if (key.ctrl && _input === "\\") {
+      dispatch({ type: "PANEL_TOGGLED" });
       return;
     }
     if (key.ctrl && _input === "e") {
@@ -597,7 +604,7 @@ export function App({ botSession }: AppProps) {
   );
 
   return (
-    <>
+    <WorkspaceDirContext.Provider value={botSession.workspaceDir}>
       <MessageList
         messages={state.messages}
         currentStreaming={state.currentAssistant}
@@ -612,6 +619,7 @@ export function App({ botSession }: AppProps) {
         isThinking={isCurrentlyThinking(state.currentAssistant)}
         hasBackgroundTasks={state.backgroundTasks.length > 0}
       />
+      <TodoPanel todos={state.todos} collapsed={state.panelCollapsed} />
       {separator}
       <InputBox
         onSubmit={handleSubmit}
@@ -647,8 +655,8 @@ export function App({ botSession }: AppProps) {
         backgroundTaskCount={state.backgroundTasks.filter((t) => t.status === "running").length}
         contextUsage={state.contextUsage}
         isCompacting={state.isCompacting}
-        todoActiveCount={state.todoActiveCount}
+        todos={state.todos}
       />
-    </>
+    </WorkspaceDirContext.Provider>
   );
 }

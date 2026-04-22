@@ -2,17 +2,20 @@
  * State extractor for compaction summaries.
  * Parses XML tags from the compaction summary and writes
  * structured state files to the workspace compaction directory.
+ *
+ * The <todos> tag is delegated to the planning module so the planning system
+ * owns its own state extraction logic.
  */
 
 import { writeFileSync, mkdirSync } from "fs";
 import { join } from "path";
+import { extractTodosBlock } from "../planning/index.js";
 
-/** Map of XML tag names to output file names. */
+/** Map of generic XML tag names to output file names (excluding <todos>). */
 const TAG_FILE_MAP: Record<string, string> = {
   "safety-boundaries": "safety.md",
   "device-state": "device-state.md",
   "data-files": "data-file.md",
-  "todos": "todos.md",
 };
 
 /**
@@ -39,5 +42,11 @@ export function extractStateFiles(summary: string, workspaceDir: string): void {
     if (content !== null) {
       writeFileSync(join(compactionDir, fileName), content, "utf-8");
     }
+  }
+
+  // Delegate the <todos> tag to the planning module
+  const todosContent = extractTag(summary, "todos");
+  if (todosContent !== null) {
+    extractTodosBlock(todosContent, workspaceDir);
   }
 }

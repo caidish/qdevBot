@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { TodoManager } from "../src/todos/manager.js";
-import { createPendingTodosTransform } from "../src/todos/pending-reminder.js";
+import { TodoManager } from "../../src/planning/manager.js";
+import { createPendingTodosTransform } from "../../src/planning/transform.js";
 
 describe("pending-todos transform", () => {
   function userMsg(text: string): any {
@@ -54,6 +54,15 @@ describe("pending-todos transform", () => {
     m.upsert([{ content: "x", status: "pending" }]);
     const transform = createPendingTodosTransform(m);
     const msgs = [userMsg("hi"), toolResultMsg()];
+    const out = transform(msgs);
+    expect(out).toEqual(msgs);
+  });
+
+  it("returns messages unchanged when config.enabled is false, even with active todos", () => {
+    const m = new TodoManager();
+    m.upsert([{ content: "task A", status: "pending" }]);
+    const transform = createPendingTodosTransform(m, { enabled: false });
+    const msgs = [userMsg("hi")];
     const out = transform(msgs);
     expect(out).toEqual(msgs);
   });

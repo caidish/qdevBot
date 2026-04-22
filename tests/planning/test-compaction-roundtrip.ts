@@ -2,9 +2,9 @@ import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { extractStateFiles } from "../src/compaction/state-extractor.js";
-import { restoreTodosFromCompaction } from "../src/compaction/state-loader.js";
-import { TodoManager } from "../src/todos/manager.js";
+import { extractStateFiles } from "../../src/compaction/state-extractor.js";
+import { restoreFromCompaction } from "../../src/planning/index.js";
+import { TodoManager } from "../../src/planning/manager.js";
 
 describe("todos compaction round-trip", () => {
   let workspaceDir: string;
@@ -24,7 +24,7 @@ describe("todos compaction round-trip", () => {
 `;
     extractStateFiles(summary, workspaceDir);
     const m = new TodoManager();
-    restoreTodosFromCompaction(workspaceDir, m);
+    restoreFromCompaction(workspaceDir, m);
     const all = m.getAll();
     expect(all).toHaveLength(3);
     expect(all.find((t) => t.content === "Sweep gate voltage")?.status).toBe("pending");
@@ -34,7 +34,7 @@ describe("todos compaction round-trip", () => {
   it("leaves manager untouched when no todos.md exists", () => {
     const m = new TodoManager();
     m.upsert([{ content: "x", status: "pending" }]);
-    restoreTodosFromCompaction(workspaceDir, m);
+    restoreFromCompaction(workspaceDir, m);
     expect(m.getAll()).toEqual([{ content: "x", status: "pending" }]);
   });
 });

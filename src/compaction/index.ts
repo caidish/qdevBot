@@ -52,4 +52,4 @@ export function resolveCompactionConfig(
 export { loadCompactPrompt, buildCompactInstructions } from "./prompt-loader.js";
 export { createToolResultPruner } from "./tool-result-pruner.js";
 export { extractStateFiles, extractTag } from "./state-extractor.js";
-export { createStateLoaderTransform, loadStateBlock, restoreTodosFromCompaction } from "./state-loader.js";
+export { createStateLoaderTransform, loadStateBlock } from "./state-loader.js";
