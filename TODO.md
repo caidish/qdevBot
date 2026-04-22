@@ -487,3 +487,13 @@
 - [x] `manual_test.md` — 8 manual tests for the new planning flow
 - [x] TypeScript compilation clean (`npx tsc --noEmit` — 0 errors)
 - [x] All vitest tests pass (678 total, 0 skipped, 0 failed)
+
+## Phase 24: Planning Frontend & Standalone Module
+- [ ] TodoPanel above input + diff-only inline render + plan-file toast
+- [ ] ctrl+\ panel toggle
+- [ ] StatusBar `✓N ⏵N ○N` breakdown
+- [ ] src/planning/ self-contained module (12 files, flat)
+- [ ] createPlanningSystem facade
+- [ ] manual_test.md (6 real-LLM e2e cases)
+- [ ] Spec: docs/superpowers/specs/2026-04-22-planning-frontend-design.md
+- [ ] Plan: docs/superpowers/plans/2026-04-22-planning-frontend-feature.md
