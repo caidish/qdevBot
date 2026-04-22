@@ -64,3 +64,6 @@ undefined/
 
 # Reference clones (read-only external repos kept locally for study)
 .ref_*/
+
+# Brainstorming visual companion (mockups + state)
+.superpowers/
