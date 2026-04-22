@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { TodoManager } from "../src/planning/manager.js";
-import { createTodoWriteTool, createTodoReadTool } from "../src/tools/todos.js";
+import { TodoManager } from "../../src/planning/manager.js";
+import { createTodoWriteTool, createTodoReadTool } from "../../src/planning/index.js";
 
 function parseResult(r: any): any {
   return JSON.parse(r.content[0].text);

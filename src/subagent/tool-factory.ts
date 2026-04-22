@@ -18,7 +18,7 @@ import { createWriteTool } from "../tools/write.js";
 import { createInstrMCPProxyTool, createSafetyCheckTool, isReadOnlyTool } from "../tools/instrmcp.js";
 import { createMemorySearchTool } from "../tools/memory.js";
 import { createSubmitResultTool } from "../tools/submit-result.js";
-import { createPlanTool } from "../tools/plan.js";
+import { createPlanTool } from "../planning/tool-plan.js";
 import { InstrMCPAdapter as InstrMCPAdapterClass } from "../mcp/instrmcp-adapter.js";
 
 export interface SubagentToolSet {

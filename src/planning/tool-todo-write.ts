@@ -1,12 +1,12 @@
 /**
- * Todo tools: todo_write and todo_read.
- * Wraps a TodoManager instance for the agent to manage its session todo list.
+ * todo_write tool — wraps a TodoManager.
+ * Inserts, updates, or removes items in the session todo list.
  */
 
 import { Type, type Static } from "@sinclair/typebox";
 import type { AgentToolResult } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
-import type { TodoManager } from "../planning/manager.js";
+import type { TodoManager } from "./manager.js";
 
 const TodoStatusSchema = Type.Union([
   Type.Literal("pending"),
@@ -15,10 +15,6 @@ const TodoStatusSchema = Type.Union([
   Type.Literal("cancelled"),
 ]);
 
-/**
- * Create the todo_write tool.
- * Inserts, updates, or removes items in the session todo list.
- */
 export function createTodoWriteTool(manager: TodoManager): ToolDefinition {
   const params = Type.Object({
     todos: Type.Array(
@@ -51,28 +47,6 @@ export function createTodoWriteTool(manager: TodoManager): ToolDefinition {
     ): Promise<AgentToolResult<unknown>> {
       const updated = manager.upsert(p.todos);
       return ok({ todos: updated });
-    },
-  } as ToolDefinition;
-}
-
-/**
- * Create the todo_read tool.
- * Returns the full current todo list for re-orientation (e.g., after compaction).
- */
-export function createTodoReadTool(manager: TodoManager): ToolDefinition {
-  const params = Type.Object({});
-
-  return {
-    name: "todo_read",
-    label: "Read Todos",
-    description:
-      "Retrieve the current todo list for this session. Use after compaction or after a subagent call to re-orient.",
-    parameters: params,
-    async execute(
-      _toolCallId: string,
-      _p: Static<typeof params>,
-    ): Promise<AgentToolResult<unknown>> {
-      return ok({ todos: manager.getAll() });
     },
   } as ToolDefinition;
 }

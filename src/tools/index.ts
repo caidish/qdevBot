@@ -24,10 +24,10 @@ import {
   createMemorySearchTool,
 } from "./memory.js";
 import { createCheckBackgroundTool } from "./check-background.js";
-import { createPlanTool } from "./plan.js";
+import { createPlanTool } from "../planning/tool-plan.js";
 import { createDelegateTool } from "./delegate.js";
 import type { TodoManager } from "../planning/manager.js";
-import { createTodoWriteTool, createTodoReadTool } from "./todos.js";
+import { createTodoWriteTool, createTodoReadTool } from "../planning/index.js";
 import type { SubagentRunner } from "../subagent/runner.js";
 
 export interface BackgroundWrapConfig {
@@ -124,5 +124,5 @@ export {
   createMemorySaveTool,
   createMemorySearchTool,
 } from "./memory.js";
-export { createPlanTool } from "./plan.js";
+export { createPlanTool } from "../planning/tool-plan.js";
 export { createDelegateTool } from "./delegate.js";
