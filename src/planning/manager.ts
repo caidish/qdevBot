@@ -4,7 +4,7 @@
  */
 
 import { createHash } from "crypto";
-import type { Todo, TodoStatus, TodoEventListener } from "./types.js";
+import type { Todo, TodoStatus, TodoEventListener, TodoWriteResult } from "./types.js";
 
 export class TodoManager {
   private _todos: Map<string, Todo> = new Map();
@@ -18,20 +18,54 @@ export class TodoManager {
 
   /** Insert / update / cancel todos. Returns the full updated list. */
   upsert(items: Array<{ content: string; status: TodoStatus }>): Todo[] {
+    return this.upsertWithDiff(items).after;
+  }
+
+  /**
+   * Insert / update / cancel todos and return the diff.
+   * `before` is a snapshot prior to this call; `after` is the new state;
+   * `change` classifies each item as added / updated / removed.
+   * `noop` is true when nothing changed.
+   */
+  upsertWithDiff(
+    items: Array<{ content: string; status: TodoStatus }>,
+  ): TodoWriteResult {
+    const before = this.getAll();
+    const beforeMap = new Map(before.map((t) => [t.content, t]));
+
+    const added: Todo[] = [];
+    const updated: Array<{ prev: Todo; next: Todo }> = [];
+    const removed: Todo[] = [];
+
     let changed = false;
     for (const item of items) {
       if (item.status === "cancelled") {
-        if (this._todos.delete(item.content)) changed = true;
+        const prev = beforeMap.get(item.content);
+        if (prev && this._todos.delete(item.content)) {
+          removed.push(prev);
+          changed = true;
+        }
       } else {
-        const prev = this._todos.get(item.content);
-        if (!prev || prev.status !== item.status) {
-          this._todos.set(item.content, { content: item.content, status: item.status });
+        const prev = beforeMap.get(item.content);
+        if (!prev) {
+          const next: Todo = { content: item.content, status: item.status };
+          this._todos.set(item.content, next);
+          added.push(next);
+          changed = true;
+        } else if (prev.status !== item.status) {
+          const next: Todo = { content: item.content, status: item.status };
+          this._todos.set(item.content, next);
+          updated.push({ prev, next });
           changed = true;
         }
       }
     }
+
     if (changed) this._emit();
-    return this.getAll();
+
+    const after = this.getAll();
+    const noop = added.length === 0 && updated.length === 0 && removed.length === 0;
+    return { before, after, change: { added, updated, removed }, noop };
   }
 
   getAll(): Todo[] {
