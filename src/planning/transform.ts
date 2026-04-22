@@ -23,14 +23,17 @@ function buildReminderBlock(manager: TodoManager): string | null {
 /**
  * Returns a transformContext stage that prepends a <pending-todos> block to
  * the last user message when:
+ *   - config.enabled is true
  *   - the last message is a user message
  *   - active todos exist (pending or in_progress)
  *   - the active set hash differs from the last injected hash (dedup)
  */
 export function createPendingTodosTransform(
   manager: TodoManager,
+  config: { enabled: boolean } = { enabled: true },
 ): (messages: AgentMessage[]) => AgentMessage[] {
   return (messages: AgentMessage[]): AgentMessage[] => {
+    if (!config.enabled) return messages;
     if (messages.length === 0) return messages;
 
     const last = messages[messages.length - 1] as unknown as Record<string, unknown>;

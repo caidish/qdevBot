@@ -57,4 +57,13 @@ describe("pending-todos transform", () => {
     const out = transform(msgs);
     expect(out).toEqual(msgs);
   });
+
+  it("returns messages unchanged when config.enabled is false, even with active todos", () => {
+    const m = new TodoManager();
+    m.upsert([{ content: "task A", status: "pending" }]);
+    const transform = createPendingTodosTransform(m, { enabled: false });
+    const msgs = [userMsg("hi")];
+    const out = transform(msgs);
+    expect(out).toEqual(msgs);
+  });
 });

@@ -105,6 +105,8 @@ export async function createSubagentTools(
   }
 
   // plan (planner only — produces immutable versioned plan files)
+  // Intentionally a sibling factory call rather than the facade's planning.tools.plan:
+  // subagents are spawned in isolated context and createPlanTool is stateless (file-writing only).
   if (roleConfig.customTools.includes("plan")) {
     customTools.push(createPlanTool(workspaceDir));
   }

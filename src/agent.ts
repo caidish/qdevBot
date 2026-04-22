@@ -245,7 +245,7 @@ export async function createQdevBotSession(
     memoryManager,
     bgConfig,
     subagentRunner,
-    todoManager,
+    planning.tools,
   );
   const activeToolNames = Object.keys(baseToolsOverride);
 

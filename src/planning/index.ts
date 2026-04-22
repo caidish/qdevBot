@@ -28,7 +28,7 @@ export function createPlanningSystem(opts: CreatePlanningSystemOptions) {
     todo_read: createTodoReadTool(manager),
     plan: createPlanTool(opts.workspaceDir),
   };
-  const transform = createPendingTodosTransform(manager);
+  const transform = createPendingTodosTransform(manager, { enabled: opts.config.pendingReminderEnabled });
   const compaction = {
     restore: () => restoreFromCompaction(opts.workspaceDir, manager),
     extract: (content: string) => extractTodosBlock(content, opts.workspaceDir),
