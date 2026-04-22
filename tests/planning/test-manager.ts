@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TodoManager } from "../src/todos/manager.js";
+import { TodoManager } from "../../src/planning/manager.js";
 
 describe("TodoManager", () => {
   it("upserts new todos by content key", () => {

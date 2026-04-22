@@ -8,8 +8,8 @@ import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { UserMessage } from "@mariozechner/pi-ai";
-import type { TodoManager } from "../todos/manager.js";
-import type { Todo, TodoStatus } from "../todos/types.js";
+import type { TodoManager } from "../planning/manager.js";
+import type { Todo, TodoStatus } from "../planning/types.js";
 
 /** State files to load, with their section labels. */
 const STATE_FILES: Array<{ file: string; label: string }> = [

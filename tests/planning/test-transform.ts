@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { TodoManager } from "../src/todos/manager.js";
-import { createPendingTodosTransform } from "../src/todos/pending-reminder.js";
+import { TodoManager } from "../../src/planning/manager.js";
+import { createPendingTodosTransform } from "../../src/planning/transform.js";
 
 describe("pending-todos transform", () => {
   function userMsg(text: string): any {

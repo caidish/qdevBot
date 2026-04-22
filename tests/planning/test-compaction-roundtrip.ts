@@ -2,9 +2,9 @@ import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { extractStateFiles } from "../src/compaction/state-extractor.js";
-import { restoreTodosFromCompaction } from "../src/compaction/state-loader.js";
-import { TodoManager } from "../src/todos/manager.js";
+import { extractStateFiles } from "../../src/compaction/state-extractor.js";
+import { restoreTodosFromCompaction } from "../../src/compaction/state-loader.js";
+import { TodoManager } from "../../src/planning/manager.js";
 
 describe("todos compaction round-trip", () => {
   let workspaceDir: string;

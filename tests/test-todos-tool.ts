@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TodoManager } from "../src/todos/manager.js";
+import { TodoManager } from "../src/planning/manager.js";
 import { createTodoWriteTool, createTodoReadTool } from "../src/tools/todos.js";
 
 function parseResult(r: any): any {

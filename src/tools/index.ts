@@ -26,7 +26,7 @@ import {
 import { createCheckBackgroundTool } from "./check-background.js";
 import { createPlanTool } from "./plan.js";
 import { createDelegateTool } from "./delegate.js";
-import type { TodoManager } from "../todos/manager.js";
+import type { TodoManager } from "../planning/manager.js";
 import { createTodoWriteTool, createTodoReadTool } from "./todos.js";
 import type { SubagentRunner } from "../subagent/runner.js";
 

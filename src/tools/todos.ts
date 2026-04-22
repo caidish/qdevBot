@@ -6,7 +6,7 @@
 import { Type, type Static } from "@sinclair/typebox";
 import type { AgentToolResult } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
-import type { TodoManager } from "../todos/manager.js";
+import type { TodoManager } from "../planning/manager.js";
 
 const TodoStatusSchema = Type.Union([
   Type.Literal("pending"),

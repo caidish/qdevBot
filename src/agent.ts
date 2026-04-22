@@ -37,7 +37,7 @@ import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
 import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform, restoreTodosFromCompaction } from "./compaction/index.js";
-import { TodoManager, createPendingTodosTransform } from "./todos/index.js";
+import { TodoManager, createPendingTodosTransform } from "./planning/index.js";
 import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig } from "./config.js";
 import { resolveModelFromConfig } from "./model-resolver.js";
