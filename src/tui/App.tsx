@@ -647,7 +647,7 @@ export function App({ botSession }: AppProps) {
         backgroundTaskCount={state.backgroundTasks.filter((t) => t.status === "running").length}
         contextUsage={state.contextUsage}
         isCompacting={state.isCompacting}
-        todoActiveCount={state.todoActiveCount}
+        todos={state.todos}
       />
     </>
   );

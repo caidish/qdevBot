@@ -40,8 +40,8 @@ export const initialState: TUIState = {
   contextUsage: null,
   isCompacting: false,
   activeSubagents: 0,
-  todoActiveCount: 0,
-  todoTotalCount: 0,
+  todos: [],
+  panelCollapsed: false,
 };
 
 export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
@@ -342,15 +342,11 @@ export function tuiReducer(state: TUIState, action: TUIAction): TUIState {
       };
 
     case "TODOS_UPDATED": {
-      const active = action.todos.filter(
-        (t) => t.status === "pending" || t.status === "in_progress",
-      ).length;
-      return {
-        ...state,
-        todoActiveCount: active,
-        todoTotalCount: action.todos.length,
-      };
+      return { ...state, todos: action.todos };
     }
+
+    case "PANEL_TOGGLED":
+      return { ...state, panelCollapsed: !state.panelCollapsed };
 
     case "SUBAGENT_START":
       return {

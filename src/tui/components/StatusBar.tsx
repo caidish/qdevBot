@@ -15,7 +15,7 @@ interface StatusBarProps {
   activeSubagents?: number;
   contextUsage?: ContextUsageTUI | null;
   isCompacting?: boolean;
-  todoActiveCount?: number;
+  todos?: Array<{ content: string; status: string }>;
 }
 
 const DOT_FRAMES = [".", "..", "..."];
@@ -39,7 +39,10 @@ function usageColor(percent: number): "green" | "yellow" | "red" {
   return "green";
 }
 
-export function StatusBar({ phase, mcpStatus, backgroundTaskCount, activeSubagents, contextUsage, isCompacting, todoActiveCount }: StatusBarProps) {
+export function StatusBar({ phase, mcpStatus, backgroundTaskCount, activeSubagents, contextUsage, isCompacting, todos }: StatusBarProps) {
+  const todoActiveCount = todos
+    ? todos.filter((t) => t.status === "pending" || t.status === "in_progress").length
+    : 0;
   const [dotIndex, setDotIndex] = useState(0);
 
   const isActive = phase === "streaming" || phase === "tool_executing";
