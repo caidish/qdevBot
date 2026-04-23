@@ -190,9 +190,10 @@ export class SubagentRunner {
             // Token budget check on turn boundary
             const usage = session?.getContextUsage();
             if (usage) {
-              tokenUsage.inputTokens = usage.tokens;
-              tokenUsage.totalTokens = usage.tokens;
-              if (usage.tokens >= roleConfig.maxTokens && !budgetExceeded) {
+              const t = usage.tokens ?? 0;
+              tokenUsage.inputTokens = t;
+              tokenUsage.totalTokens = t;
+              if (t >= roleConfig.maxTokens && !budgetExceeded) {
                 budgetExceeded = true;
                 session!.abort();
               }
@@ -232,8 +233,9 @@ export class SubagentRunner {
       // 15. Capture final token usage from context
       const ctxUsage = session.getContextUsage();
       if (ctxUsage) {
-        tokenUsage.inputTokens = ctxUsage.tokens;
-        tokenUsage.totalTokens = ctxUsage.tokens;
+        const t = ctxUsage.tokens ?? 0;
+        tokenUsage.inputTokens = t;
+        tokenUsage.totalTokens = t;
       }
 
       // 15b. Budget enforcement post-prompt check:

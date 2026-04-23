@@ -4,7 +4,7 @@
  * Can be wrapped with wrapToolDefinitionForBackground for async execution.
  */
 
-import { Type, type Static } from "@sinclair/typebox";
+import { Type, type Static } from "typebox";
 import type { AgentToolResult } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import type { SubagentRunner } from "../subagent/runner.js";

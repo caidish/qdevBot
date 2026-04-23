@@ -6,7 +6,7 @@
  */
 
 import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
-import type { TSchema, Static } from "@sinclair/typebox";
+import type { TSchema, Static } from "typebox";
 import type { BackgroundTaskManager } from "./manager.js";
 import type { BackgroundSignal } from "./signal.js";
 import type { BackgroundTriggerReason } from "./types.js";

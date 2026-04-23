@@ -34,11 +34,11 @@ export function TodoPanel({ todos, collapsed }: TodoPanelProps) {
     return (
       <Box>
         <Text color="gray">─── todos: </Text>
-        <Text color="green">✓{counts.completed}</Text>
-        <Text color="gray"> </Text>
-        <Text color="cyan">⏵{counts.in_progress}</Text>
-        <Text color="gray"> </Text>
-        <Text color="white">○{counts.pending}</Text>
+        <Text color="green">✓ {counts.completed}</Text>
+        <Text color="gray">  </Text>
+        <Text color="cyan">⏵ {counts.in_progress}</Text>
+        <Text color="gray">  </Text>
+        <Text color="white">○ {counts.pending}</Text>
         <Text color="gray"> (ctrl+\ to expand) ───</Text>
       </Box>
     );

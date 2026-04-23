@@ -21,9 +21,9 @@ describe("StatusBar — todos breakdown", () => {
       { content: "F", status: "pending" },
     ];
     const out = render(<StatusBar phase="ready" todos={todos} />).lastFrame() ?? "";
-    expect(out).toContain("✓2");
-    expect(out).toContain("⏵1");
-    expect(out).toContain("○3");
+    expect(out).toContain("✓ 2");
+    expect(out).toContain("⏵ 1");
+    expect(out).toContain("○ 3");
   });
 
   it("excludes cancelled todos from the breakdown", () => {
@@ -32,7 +32,7 @@ describe("StatusBar — todos breakdown", () => {
       { content: "X", status: "cancelled" },
     ];
     const out = render(<StatusBar phase="ready" todos={todos} />).lastFrame() ?? "";
-    expect(out).toContain("○1");
+    expect(out).toContain("○ 1");
     expect(out).not.toContain("✗");
   });
 });

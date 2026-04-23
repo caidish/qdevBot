@@ -51,9 +51,9 @@ describe("TodoPanel", () => {
     );
     const out = lastFrame() ?? "";
     expect(out).toContain("todos:");
-    expect(out).toContain("✓1");
-    expect(out).toContain("⏵1");
-    expect(out).toContain("○2");
+    expect(out).toContain("✓ 1");
+    expect(out).toContain("⏵ 1");
+    expect(out).toContain("○ 2");
     expect(out).toContain("ctrl+\\");
     expect(out).not.toContain("Task");
   });
