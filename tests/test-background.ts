@@ -12,7 +12,7 @@ import { createCheckBackgroundTool } from "../src/tools/check-background.js";
 import { tuiReducer, initialState } from "../src/tui/reducer.js";
 import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
 import type { TUIState, TUIAction } from "../src/tui/types.js";
-import { Type } from "@sinclair/typebox";
+import { Type } from "typebox";
 
 // ── Helpers ──
 

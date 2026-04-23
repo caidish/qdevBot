@@ -3,7 +3,7 @@
  * Token-efficient proxy pattern: single tool with status/search/describe/call operations.
  */
 
-import { Type, type Static } from "@sinclair/typebox";
+import { Type, type Static } from "typebox";
 import type { AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { unwrapMCPResult, type InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";

@@ -2,7 +2,7 @@
  * check_background tool — query and wait for background tool executions.
  */
 
-import { Type, type Static } from "@sinclair/typebox";
+import { Type, type Static } from "typebox";
 import type { AgentToolResult } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import type { BackgroundTaskManager } from "../background/manager.js";

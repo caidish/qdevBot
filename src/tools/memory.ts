@@ -3,7 +3,7 @@
  * Agent saves memories explicitly (when user asks) and searches past memories.
  */
 
-import { Type, type Static } from "@sinclair/typebox";
+import { Type, type Static } from "typebox";
 import type { AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import { MemoryManager, type MemoryCategory } from "../memory/index.js";

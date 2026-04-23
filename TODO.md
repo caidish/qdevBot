@@ -502,3 +502,15 @@
 - [x] manual_test.md (6 real-LLM e2e cases)
 - [ ] Manual tests 1–5 (interactive TUI, ctrl+\ toggle, plan toast, empty hide, compaction round-trip) — **needs user run**
 - [ ] Docker E2E (Test 6) — **needs user run** (`./docker/run.sh`)
+
+## Phase 25: Upgrade pi-* 0.52.9 → 0.69.0
+- [x] Pin `@mariozechner/{pi-ai,pi-coding-agent,pi-agent-core,pi-tui}` at `^0.69.0` in package.json
+- [x] Add `typebox ^1.1.24` as direct dep (v0.69 migrated from `@sinclair/typebox` 0.34 → `typebox` 1.x)
+- [x] Replace `@sinclair/typebox` imports with `typebox` across `src/` and `tests/` (9 files)
+- [x] Migrate `new AuthStorage(...)` → `AuthStorage.create(path)` / `AuthStorage.inMemory()` (src/agent.ts)
+- [x] Migrate `new ModelRegistry(...)` → `ModelRegistry.create(auth, path)` / `ModelRegistry.inMemory(auth)` (src/agent.ts)
+- [x] Fix `usage.tokens: number | null` null-coalesce (src/agent.ts, src/subagent/runner.ts)
+- [x] `npx tsc` clean
+- [x] `npx vitest run` 726/726 pass (27 files)
+- [x] Smoke test: `node dist/cli.js -m "..."` returns correct response
+- [x] Background wrapper audit for v0.58 parallel-tool execution — no changes needed (JS single-threaded `++counter` is atomic, 48 background tests green)

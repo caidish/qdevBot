@@ -112,11 +112,11 @@ export function StatusBar({ phase, mcpStatus, backgroundTaskCount, activeSubagen
           return (
             <Text>
               {theme.separator(" | ")}
-              <Text color="green">✓{counts.completed}</Text>
-              <Text> </Text>
-              <Text color="cyan">⏵{counts.in_progress}</Text>
-              <Text> </Text>
-              <Text color="white">○{counts.pending}</Text>
+              <Text color="green">✓ {counts.completed}</Text>
+              <Text>  </Text>
+              <Text color="cyan">⏵ {counts.in_progress}</Text>
+              <Text>  </Text>
+              <Text color="white">○ {counts.pending}</Text>
             </Text>
           );
         })()}

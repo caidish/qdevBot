@@ -129,14 +129,13 @@ export async function createQdevBotSession(
     : SettingsManager.create(cwd, agentDir);
 
   // --- Auth & Model Registry ---
-  const authStorage = new AuthStorage(
-    opts.ephemeral ? undefined : `${agentDir}/auth.json`
-  );
+  const authStorage = opts.ephemeral
+    ? AuthStorage.inMemory()
+    : AuthStorage.create(`${agentDir}/auth.json`);
 
-  const modelRegistry = new ModelRegistry(
-    authStorage,
-    opts.ephemeral ? undefined : `${agentDir}/models.json`
-  );
+  const modelRegistry = opts.ephemeral
+    ? ModelRegistry.inMemory(authStorage)
+    : ModelRegistry.create(authStorage, `${agentDir}/models.json`);
 
   for (const [providerName, providerConfig] of Object.entries(
     config.models.providers
@@ -325,7 +324,7 @@ export async function createQdevBotSession(
   function getContextUsage(): ContextUsageInfo | undefined {
     const usage = session.getContextUsage();
     if (!usage) return undefined;
-    return { tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent };
+    return { tokens: usage.tokens ?? 0, contextWindow: usage.contextWindow, percent: usage.percent ?? 0 };
   }
 
   // --- Manual compact helper ---
