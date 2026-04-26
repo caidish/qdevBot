@@ -17,3 +17,7 @@ dev = ["pytest", "pytest-asyncio"]
 
 [project.scripts]
 qdevbot-bench = "qdevbot.bench.cli:main"
+
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["qdevbot*"]
