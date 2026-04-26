@@ -48,6 +48,7 @@
 - Pass: [ ]
 
 ## Test 6: report renders correctly
+- Precondition: any completed run from Test 2/3 (graded or ungraded both work).
 - Steps:
   1. `qdevbot-bench report <run-id>`
 - Expected: markdown table with one row per task, including grade column.
