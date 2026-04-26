@@ -122,3 +122,87 @@ def test_run_one_task_handles_malformed_reward_file(tmp_path: Path):
         )
     assert result.row.reward == 0
     assert result.row.status == "error"   # _classify returns "error" for non-0/1 reward strings
+
+
+def test_run_batch_writes_manifest_and_processes_all_tasks(tmp_path: Path):
+    """run_batch should call run_one_task for each task and persist a manifest."""
+    from qdevbot.bench.runner import run_batch
+
+    qdb_root = tmp_path / "qdevbench"
+    bench_silver = qdb_root / "benchmark_silver"
+    for tid in ["A", "B"]:
+        td = bench_silver / tid
+        (td / ".data").mkdir(parents=True)
+        (td / ".data" / "task.json").write_text(json.dumps({"id": tid, "prompt": "p"}))
+
+    run_root = tmp_path / "runs"
+
+    def fake_run_one(*, task_dir, task_id, run_dir, slot_id, run_id, timeout_sec):
+        from qdevbot.bench.manifest import TaskRow
+        return RunOneResult(
+            row=TaskRow(
+                task_id=task_id, status="smoke_pass", reward=1,
+                duration_seconds=10.0, exit_code=0,
+                db_count=1, png_count=1, trace_path=None, grade=None,
+            ),
+            artifacts_dir=run_dir / "tasks" / task_id / "artifacts",
+            trace_path=run_dir / "tasks" / task_id / "trace.jsonl",
+        )
+
+    with patch("qdevbot.bench.runner.run_one_task", side_effect=fake_run_one):
+        manifest = run_batch(
+            task_ids=["A", "B"],
+            tier="silver",
+            qdevbench_root=qdb_root,
+            runs_root=run_root,
+            model="m",
+            parallel=1,
+            timeout_sec=900,
+        )
+
+    assert len(manifest.tasks) == 2
+    assert {t.task_id for t in manifest.tasks} == {"A", "B"}
+    assert all(t.status == "smoke_pass" for t in manifest.tasks)
+    # manifest.json should be on disk
+    manifest_path = run_root / manifest.run_id / "manifest.json"
+    assert manifest_path.exists()
+
+
+def test_run_batch_parallel_uses_distinct_slots(tmp_path: Path):
+    """Parallel slots must get distinct slot IDs (and therefore distinct
+    compose project names)."""
+    from qdevbot.bench.runner import run_batch
+    qdb_root = tmp_path / "qdevbench"
+    bench_silver = qdb_root / "benchmark_silver"
+    for tid in ["A", "B", "C", "D"]:
+        td = bench_silver / tid
+        (td / ".data").mkdir(parents=True)
+        (td / ".data" / "task.json").write_text(json.dumps({"id": tid, "prompt": "p"}))
+
+    seen_slots = set()
+
+    def capture_slots(*, task_id, slot_id, **kw):
+        from qdevbot.bench.manifest import TaskRow
+        seen_slots.add(slot_id)
+        return RunOneResult(
+            row=TaskRow(
+                task_id=task_id, status="smoke_pass", reward=1,
+                duration_seconds=1.0, exit_code=0,
+                db_count=0, png_count=0, trace_path=None, grade=None,
+            ),
+            artifacts_dir=tmp_path,
+            trace_path=tmp_path / "t",
+        )
+
+    with patch("qdevbot.bench.runner.run_one_task", side_effect=capture_slots):
+        run_batch(
+            task_ids=["A", "B", "C", "D"],
+            tier="silver",
+            qdevbench_root=qdb_root,
+            runs_root=tmp_path / "runs",
+            model="m",
+            parallel=2,
+            timeout_sec=900,
+        )
+    # With parallel=2, slot IDs used must be exactly {0, 1}.
+    assert seen_slots == {0, 1}

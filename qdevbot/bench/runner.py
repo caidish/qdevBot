@@ -8,11 +8,15 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
+from queue import Queue
 
 from .instructions import generate_instruction_files
-from .manifest import TaskRow
+from .manifest import Manifest, TaskRow
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RUN_ONE_SH = REPO_ROOT / "docker" / "run_one.sh"
@@ -115,3 +119,110 @@ def run_one_task(
         grade=None,
     )
     return RunOneResult(row=row, artifacts_dir=artifacts_dir, trace_path=trace_file)
+
+
+def _run_id(tier: str) -> str:
+    return f"run_{datetime.now(timezone.utc).strftime('%Y-%m-%d_%H%M%S')}_{tier}"
+
+
+def _git_commit(path: Path) -> str | None:
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(path), "rev-parse", "HEAD"],
+            stderr=subprocess.DEVNULL,
+        )
+        return out.decode().strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+
+
+def run_batch(
+    *,
+    task_ids: list[str],
+    tier: str,
+    qdevbench_root: Path,
+    runs_root: Path,
+    model: str,
+    parallel: int = 1,
+    timeout_sec: int = 900,
+    run_id: str | None = None,
+) -> Manifest:
+    """Run a batch of tasks. Returns the final on-disk Manifest.
+
+    Tasks are dispatched to a thread pool of size `parallel`. Each task is
+    assigned to a free slot_id in [0, parallel). Slot IDs are reused as
+    workers complete their tasks.
+    """
+    qdevbench_root = Path(qdevbench_root)
+    runs_root = Path(runs_root)
+    bench_dir = qdevbench_root / f"benchmark_{tier}"
+
+    # Resolve every task dir up-front; fail fast on missing tasks.
+    task_dirs: dict[str, Path] = {}
+    for tid in task_ids:
+        td = bench_dir / tid
+        if not (td / ".data" / "task.json").exists():
+            raise FileNotFoundError(f"Task not found: {td}")
+        task_dirs[tid] = td
+
+    rid = run_id or _run_id(tier)
+    run_dir = runs_root / rid
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    manifest = Manifest(
+        run_id=rid,
+        tier=tier,
+        qdevbench_root=str(qdevbench_root),
+        qdevbench_commit=_git_commit(qdevbench_root),
+        qdevbot_commit=_git_commit(REPO_ROOT),
+        model=model,
+        started_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        finished_at=None,
+        parallel=parallel,
+        tasks=[],
+    )
+    manifest_path = run_dir / "manifest.json"
+    manifest.write(manifest_path)
+    lock = threading.Lock()
+
+    # Slot pool: a queue of slot IDs, workers acquire/release.
+    slot_q: Queue[int] = Queue()
+    for i in range(parallel):
+        slot_q.put(i)
+
+    def worker(tid: str) -> TaskRow:
+        slot_id = slot_q.get()
+        try:
+            res = run_one_task(
+                task_dir=task_dirs[tid],
+                task_id=tid,
+                run_dir=run_dir,
+                slot_id=slot_id,
+                run_id=rid,
+                timeout_sec=timeout_sec,
+            )
+            row = res.row
+        except Exception as exc:           # never let one task kill the batch
+            row = TaskRow(
+                task_id=tid, status="error", reward=0,
+                duration_seconds=0.0, exit_code=-1,
+                db_count=0, png_count=0,
+                trace_path=None, grade=None,
+            )
+            (run_dir / "batch.log").open("a").write(
+                f"[{tid}] orchestrator error: {exc!r}\n"
+            )
+        finally:
+            slot_q.put(slot_id)
+        with lock:
+            manifest.upsert(row)
+            manifest.write(manifest_path)
+        return row
+
+    with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
+        for _ in pool.map(worker, task_ids):
+            pass
+
+    manifest.finished_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    manifest.write(manifest_path)
+    return manifest
