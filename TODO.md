@@ -531,4 +531,4 @@
 - [x] Grader adapter calling qdevbench LLMGrader
 - [x] qdevbot-bench CLI (list/run/grade/report/init)
 - [x] Documentation + manual test plan
-- [ ] First green batch + delete obsolete benchmark/silver instruction files
+- [x] First green batch + delete obsolete benchmark/silver instruction files
