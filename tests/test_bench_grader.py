@@ -65,6 +65,20 @@ def test_grade_task_records_error_on_grader_exception(tmp_path: Path):
     assert "judge unavailable" in grade["error"]
 
 
+def test_grade_task_records_error_when_qdevbench_unavailable(tmp_path: Path):
+    """If qdevbench is not installed, grading returns an error record, not a crash."""
+    task_dir = _make_task_dir(tmp_path, "QDB_Z")
+    run_task_dir = tmp_path / "runtask"
+    (run_task_dir / "artifacts").mkdir(parents=True)
+    (run_task_dir / "agent.log").write_text("transcript")
+
+    with patch("qdevbot.bench.grader.LLMGrader", None):
+        grade = grade_task(task_dir=task_dir, run_task_dir=run_task_dir, judge_model="x")
+
+    assert grade["status"] == "error"
+    assert "ImportError" in grade["error"] or "qdevbench" in grade["error"]
+
+
 def test_grade_run_skips_error_status_tasks(tmp_path: Path):
     qdb_root = tmp_path / "qdevbench"
     bench_silver = qdb_root / "benchmark_silver"

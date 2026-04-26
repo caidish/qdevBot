@@ -19,7 +19,10 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from qdevbench.grading.llm_grader import LLMGrader  # type: ignore[import-not-found]
+try:
+    from qdevbench.grading.llm_grader import LLMGrader  # type: ignore[import-not-found]
+except ImportError:
+    LLMGrader = None  # type: ignore[assignment, misc]
 
 from .manifest import Manifest
 
@@ -55,6 +58,18 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
     response_path.write_text(json.dumps(_build_response_payload(run_task_dir)))
 
     grade_path = run_task_dir / "grade.json"
+    if LLMGrader is None:
+        # Module wasn't importable at load time. The test mock would override
+        # this attribute, so reaching here means the user is calling without
+        # qdevbench installed (the optional `bench` extra).
+        grade = {
+            "status": "error",
+            "error": "ImportError: qdevbench is not installed (pip install qdevbot[bench])",
+            "judge_model": judge_model,
+            "graded_at": _utc_iso(),
+        }
+        grade_path.write_text(json.dumps(grade, indent=2))
+        return grade
     try:
         grader = LLMGrader(api_key=os.getenv("OPENAI_API_KEY"), model=judge_model)
         result = grader.grade_response(
