@@ -4,12 +4,14 @@
  * Supports interactive, JSON, and RPC modes.
  */
 
-import { resolve, dirname } from "path";
+import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { homedir } from "node:os";
 import { createQdevBotSession } from "./agent.js";
 import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir } from "./config.js";
 import { startRPCServer } from "./rpc.js";
 import { subscribeToSession } from "./events.js";
+import { TraceEmitter } from "./telemetry/trace.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -299,10 +301,17 @@ async function runJSON(args: CLIArgs): Promise<void> {
     return s;
   }
 
+  const tracePath =
+    process.env.QDEVBOT_TRACE_FILE ??
+    join(homedir(), ".qdevbot", "traces", `run_${Date.now()}.jsonl`);
+  const trace = new TraceEmitter(tracePath);
+  trace.emit({ type: "agent_start", model: args.model });
+
   const unsubscribe = subscribeToSession(botSession.session, {
     onTextDelta: (text) => chunks.push(text),
     onToolStartWithId: (id, name, toolArgs) => {
       pending.set(id, { name, args: snippet(toolArgs), startedAt: Date.now() });
+      trace.recordToolStart(id, name, toolArgs);
     },
     onToolEndWithId: (id, name, result, isError) => {
       const started = pending.get(id);
@@ -315,6 +324,10 @@ async function runJSON(args: CLIArgs): Promise<void> {
         isError,
         duration_ms: started ? Date.now() - started.startedAt : 0,
       });
+      trace.recordToolEnd(id, name, result, isError);
+    },
+    onAgentEnd: () => {
+      trace.emit({ type: "agent_end", status: "completed" });
     },
   });
 
