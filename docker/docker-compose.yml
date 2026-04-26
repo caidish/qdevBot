@@ -1,5 +1,8 @@
 # qdevBot E2E — agent + instrmcp sidecar.
 # Run from this directory: `./run.sh` (or docker compose up --build --abort-on-container-exit).
+#
+# Note: all COMPOSE_* env vars MUST be absolute host paths. Relative paths
+# would be interpreted by Docker as named volumes (silent data loss).
 
 services:
   instrmcp:

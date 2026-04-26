@@ -36,6 +36,8 @@ if [[ $HAS_HOST_CONFIG -eq 0 && -z "${ANTHROPIC_API_KEY:-}" ]]; then
   fail "no credentials: neither /host-config/model.json nor ANTHROPIC_API_KEY is available"
 fi
 
+log "Task ID: ${TASK_ID:-unknown}"
+
 # 2. Workspace onboard (idempotent; writes defaults, preserves existing configs).
 log "Running qdevbot onboard"
 qdevbot onboard >> "$LOG_FILE" 2>&1 || fail "qdevbot onboard failed"
