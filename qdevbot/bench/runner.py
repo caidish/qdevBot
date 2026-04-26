@@ -146,6 +146,7 @@ def run_batch(
     parallel: int = 1,
     timeout_sec: int = 900,
     run_id: str | None = None,
+    resume: bool = False,
 ) -> Manifest:
     """Run a batch of tasks. Returns the final on-disk Manifest.
 
@@ -168,20 +169,27 @@ def run_batch(
     rid = run_id or _run_id(tier)
     run_dir = runs_root / rid
     run_dir.mkdir(parents=True, exist_ok=True)
-
-    manifest = Manifest(
-        run_id=rid,
-        tier=tier,
-        qdevbench_root=str(qdevbench_root),
-        qdevbench_commit=_git_commit(qdevbench_root),
-        qdevbot_commit=_git_commit(REPO_ROOT),
-        model=model,
-        started_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        finished_at=None,
-        parallel=parallel,
-        tasks=[],
-    )
     manifest_path = run_dir / "manifest.json"
+
+    if resume and manifest_path.exists():
+        from .manifest import resume_filter
+        manifest = Manifest.read(manifest_path)
+        runnable = resume_filter(task_ids, manifest.tasks)
+    else:
+        manifest = Manifest(
+            run_id=rid,
+            tier=tier,
+            qdevbench_root=str(qdevbench_root),
+            qdevbench_commit=_git_commit(qdevbench_root),
+            qdevbot_commit=_git_commit(REPO_ROOT),
+            model=model,
+            started_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            finished_at=None,
+            parallel=parallel,
+            tasks=[],
+        )
+        runnable = list(task_ids)
+
     manifest.write(manifest_path)
     lock = threading.Lock()
 
@@ -209,9 +217,8 @@ def run_batch(
                 db_count=0, png_count=0,
                 trace_path=None, grade=None,
             )
-            (run_dir / "batch.log").open("a").write(
-                f"[{tid}] orchestrator error: {exc!r}\n"
-            )
+            with (run_dir / "batch.log").open("a") as f:
+                f.write(f"[{tid}] orchestrator error: {exc!r}\n")
         finally:
             slot_q.put(slot_id)
         with lock:
@@ -220,7 +227,7 @@ def run_batch(
         return row
 
     with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
-        for _ in pool.map(worker, task_ids):
+        for _ in pool.map(worker, runnable):
             pass
 
     manifest.finished_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

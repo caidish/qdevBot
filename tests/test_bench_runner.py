@@ -206,3 +206,54 @@ def test_run_batch_parallel_uses_distinct_slots(tmp_path: Path):
         )
     # With parallel=2, slot IDs used must be exactly {0, 1}.
     assert seen_slots == {0, 1}
+
+
+def test_run_batch_resume_skips_completed(tmp_path: Path):
+    from qdevbot.bench.runner import run_batch
+    from qdevbot.bench.manifest import Manifest, TaskRow
+
+    qdb_root = tmp_path / "qdevbench"
+    bench_silver = qdb_root / "benchmark_silver"
+    for tid in ["A", "B", "C"]:
+        td = bench_silver / tid
+        (td / ".data").mkdir(parents=True)
+        (td / ".data" / "task.json").write_text(json.dumps({"id": tid, "prompt": "p"}))
+
+    runs_root = tmp_path / "runs"
+    rid = "run_existing"
+    rd = runs_root / rid
+    rd.mkdir(parents=True)
+    pre = Manifest(
+        run_id=rid, tier="silver", qdevbench_root=str(qdb_root),
+        qdevbench_commit=None, qdevbot_commit=None, model="m",
+        started_at="2026-04-26T00:00:00Z", finished_at=None, parallel=1,
+        tasks=[
+            TaskRow(task_id="A", status="smoke_pass", reward=1,
+                    duration_seconds=1.0, exit_code=0, db_count=1, png_count=0,
+                    trace_path=None, grade=None),
+        ],
+    )
+    pre.write(rd / "manifest.json")
+
+    called_with: list[str] = []
+    def fake_run_one(*, task_id, **kw):
+        called_with.append(task_id)
+        return RunOneResult(
+            row=TaskRow(task_id=task_id, status="smoke_pass", reward=1,
+                        duration_seconds=1.0, exit_code=0, db_count=0, png_count=0,
+                        trace_path=None, grade=None),
+            artifacts_dir=tmp_path, trace_path=tmp_path / "t",
+        )
+
+    with patch("qdevbot.bench.runner.run_one_task", side_effect=fake_run_one):
+        m = run_batch(
+            task_ids=["A", "B", "C"], tier="silver",
+            qdevbench_root=qdb_root, runs_root=runs_root,
+            model="m", parallel=1, timeout_sec=900,
+            run_id=rid, resume=True,
+        )
+
+    # A was already smoke_pass; only B and C should re-run.
+    assert sorted(called_with) == ["B", "C"]
+    # All three rows must end up in the final manifest.
+    assert {t.task_id for t in m.tasks} == {"A", "B", "C"}
