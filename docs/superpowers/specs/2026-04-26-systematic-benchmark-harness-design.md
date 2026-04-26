@@ -279,7 +279,7 @@ qdevbot-bench list --tier silver                         # show what's available
 | No artifacts produced | reward check in `run_one.sh` | Manifest row `status: "smoke_fail"`, reward=0, grading still runs |
 | Trace file empty / corrupt | manifest writer | Row gets `trace_path: null`, warning logged, batch continues |
 | Judge LLM error | `bench grade` | Per-task `grade.json` records error, batch grade exits 0 |
-| Orchestrator killed mid-batch | (no recovery in process) | Partial manifest survives; resume via `qdevbot-bench run --resume <run-id>` (skips tasks already complete) |
+| Orchestrator killed mid-batch | (no recovery in process) | Partial manifest survives; resume via `qdevbot-bench run --resume <run-id>`. Resume re-runs only tasks whose status is `error` or `timeout`, or that are missing from the manifest entirely. `smoke_pass` and `smoke_fail` rows are kept as-is. |
 
 ## Testing
 
@@ -293,7 +293,7 @@ qdevbot-bench list --tier silver                         # show what's available
 ### Node unit tests (`src/telemetry/`)
 
 - Trace emitter writes well-formed JSONL when `QDEVBOT_TRACE_FILE` is set.
-- No-op when env var is unset and the auto-path is unwritable (must not crash the agent).
+- When the trace path (env var or default) is unwritable: log one warning to stderr, then no-op for the rest of the session (must not crash the agent).
 - Tolerates a session event subscription failure without taking down the agent.
 
 ### Integration / manual (`manual_test.md`)
