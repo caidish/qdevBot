@@ -96,3 +96,29 @@ def test_run_one_task_records_error_on_subprocess_failure(tmp_path: Path):
         )
     assert result.row.status == "error"
     assert result.row.reward == 0
+
+
+def test_run_one_task_handles_malformed_reward_file(tmp_path: Path):
+    """A garbage reward.txt should yield reward=0, not a crash."""
+    task_dir = tmp_path / "task"
+    (task_dir / ".data").mkdir(parents=True)
+    (task_dir / ".data" / "task.json").write_text(json.dumps({"id": "Q", "prompt": "x"}))
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    def garbage_reward(cmd, **kwargs):
+        i = cmd.index("--artifacts-dir")
+        adir = Path(cmd[i + 1])
+        adir.mkdir(parents=True, exist_ok=True)
+        (adir / "reward.txt").write_text("not a number\n")
+        class R:
+            returncode = 0
+        return R()
+
+    with patch("qdevbot.bench.runner.subprocess.run", side_effect=garbage_reward):
+        result = run_one_task(
+            task_dir=task_dir, task_id="Q", run_dir=run_dir,
+            slot_id=0, run_id="run_x", timeout_sec=900,
+        )
+    assert result.row.reward == 0
+    assert result.row.status == "error"   # _classify returns "error" for non-0/1 reward strings

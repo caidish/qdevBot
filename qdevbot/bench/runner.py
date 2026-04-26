@@ -45,6 +45,17 @@ def _classify(reward_path: Path, returncode: int) -> str:
     return "error"
 
 
+def _parse_reward(reward_path: Path) -> int:
+    """Read reward.txt as 0 or 1; return 0 on missing or non-numeric content."""
+    if not reward_path.exists():
+        return 0
+    try:
+        val = int(reward_path.read_text().strip())
+    except ValueError:
+        return 0
+    return val if val in (0, 1) else 0
+
+
 def run_one_task(
     *,
     task_dir: Path,
@@ -90,7 +101,7 @@ def run_one_task(
         except json.JSONDecodeError:
             result_data = {}
 
-    reward = int(reward_path.read_text().strip()) if reward_path.exists() else 0
+    reward = _parse_reward(reward_path)
 
     row = TaskRow(
         task_id=task_id,
