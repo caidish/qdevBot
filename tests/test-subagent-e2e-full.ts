@@ -74,7 +74,7 @@ import { createSubagentTools, type ToolFactoryDeps } from "../src/subagent/tool-
 import { buildSubagentPrompt, buildTaskMessage } from "../src/subagent/prompt-builder.js";
 import { createDelegateTool } from "../src/tools/delegate.js";
 import { createSubmitResultTool, type SubmitResultPayload } from "../src/tools/submit-result.js";
-import { parseModelRef, type QdevBotConfig, type ProviderConfig } from "../src/config.js";
+import { parseModelRef, resolveToolsConfig, type QdevBotConfig, type ProviderConfig } from "../src/config.js";
 import { MemoryManager } from "../src/memory/index.js";
 import type { InstrMCPAdapter } from "../src/mcp/instrmcp-adapter.js";
 import type { ToolAnnotations } from "../src/mcp/types.js";
@@ -470,6 +470,7 @@ describe("Part 2: Tool Availability Per Role", () => {
       memoryManager,
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
+      toolsConfig: resolveToolsConfig({} as any),
     };
   }
 
@@ -558,30 +559,34 @@ describe("Part 2: Tool Availability Per Role", () => {
   // ── Analyst ──
 
   describe("Analyst role tools", () => {
-    it("base tools: read, bash, write, edit", async () => {
+    it("base tools: read, bash, write", async () => {
       const toolSet = await createSubagentTools(DEFAULT_ROLES.analyst, makeDeps());
       const baseNames = Object.keys(toolSet.baseToolsOverride).sort();
-      expect(baseNames).toEqual(["bash", "edit", "read", "write"]);
+      expect(baseNames).toEqual(["bash", "read", "write"]);
     });
 
-    it("custom tools include: instrmcp, safety_check, memory_search, submit_result", async () => {
+    it("custom tools include: patch, multi_patch, fs_search, find_files, instrmcp, safety_check, memory_search, submit_result", async () => {
       const adapter = createMockAdapter([]);
       const toolSet = await createSubagentTools(DEFAULT_ROLES.analyst, makeDeps(adapter));
       const customNames = toolSet.customTools.map((t) => t.name);
+      expect(customNames).toContain("patch");
+      expect(customNames).toContain("multi_patch");
+      expect(customNames).toContain("fs_search");
+      expect(customNames).toContain("find_files");
       expect(customNames).toContain("instrmcp");
       expect(customNames).toContain("safety_check");
       expect(customNames).toContain("memory_search");
       expect(customNames).toContain("submit_result");
     });
 
-    it("does NOT have: delegate, memory_save, measurement_plan", async () => {
+    it("does NOT have: edit, delegate, memory_save, measurement_plan", async () => {
       const adapter = createMockAdapter([]);
       const toolSet = await createSubagentTools(DEFAULT_ROLES.analyst, makeDeps(adapter));
       const allNames = [
         ...Object.keys(toolSet.baseToolsOverride),
         ...toolSet.customTools.map((t) => t.name),
       ];
-      const forbidden = ["delegate", "memory_save", "measurement_plan"];
+      const forbidden = ["edit", "delegate", "memory_save", "measurement_plan"];
       for (const f of forbidden) {
         expect(allNames).not.toContain(f);
       }
@@ -704,6 +709,7 @@ describe("Part 3: Behavior Boundaries", () => {
       memoryManager,
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
+      toolsConfig: resolveToolsConfig({} as any),
     };
   }
 
@@ -1232,6 +1238,7 @@ describe("Part 6: Tool Scoping — baseTools exactly match roleConfig", () => {
       memoryManager,
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
+      toolsConfig: resolveToolsConfig({} as any),
     };
   }
 

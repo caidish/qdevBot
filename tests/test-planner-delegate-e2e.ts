@@ -17,6 +17,7 @@ import { join } from "path";
 import { DEFAULT_ROLES } from "../src/subagent/role-registry.js";
 import { createSubagentTools, type ToolFactoryDeps } from "../src/subagent/tool-factory.js";
 import { MemoryManager } from "../src/memory/index.js";
+import { resolveToolsConfig } from "../src/config.js";
 
 describe("planner subagent toolset wiring", () => {
   let workspaceDir: string;
@@ -39,6 +40,7 @@ describe("planner subagent toolset wiring", () => {
       memoryManager,
       resultCallback: () => {},
       workspaceDir,
+      toolsConfig: resolveToolsConfig({} as any),
     };
   }
 

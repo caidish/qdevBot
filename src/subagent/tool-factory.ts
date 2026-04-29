@@ -7,14 +7,16 @@
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
-import type { MCPServerConfig } from "../config.js";
+import type { MCPServerConfig, ToolsConfig } from "../config.js";
 import type { MemoryManager } from "../memory/index.js";
 import type { RoleConfig } from "./types.js";
 import type { SubmitResultPayload } from "../tools/submit-result.js";
 import { createReadTool } from "../tools/read.js";
 import { createBashTool } from "../tools/bash.js";
-import { createEditTool } from "../tools/edit.js";
 import { createWriteTool } from "../tools/write.js";
+import { createPatchTool, createMultiPatchTool } from "../tools/patch.js";
+import { createFsSearchTool, createFindFilesTool } from "../tools/search.js";
+import { SnapshotMap } from "../tools/internal/snapshots.js";
 import { createInstrMCPProxyTool, createSafetyCheckTool, isReadOnlyTool } from "../tools/instrmcp.js";
 import { createMemorySearchTool } from "../tools/memory.js";
 import { createSubmitResultTool } from "../tools/submit-result.js";
@@ -35,78 +37,90 @@ export interface ToolFactoryDeps {
   memoryManager: MemoryManager;
   resultCallback: (payload: SubmitResultPayload) => void;
   workspaceDir: string;
+  /** Resolved tools config; provides defaults for read/patch/search. */
+  toolsConfig: ToolsConfig;
 }
 
 /**
  * Create role-scoped tools for a subagent.
  * Returns base tools, custom tools, and an optional own MCP adapter to dispose.
+ * Each subagent gets its own SnapshotMap (isolated from parent).
  */
 export async function createSubagentTools(
   roleConfig: RoleConfig,
   deps: ToolFactoryDeps,
 ): Promise<SubagentToolSet> {
-  const { cwd, parentAdapter, mcpConfig, memoryManager, resultCallback, workspaceDir } = deps;
+  const {
+    cwd, parentAdapter, mcpConfig, memoryManager,
+    resultCallback, workspaceDir, toolsConfig,
+  } = deps;
+
+  // Per-subagent snapshot map (isolated from parent).
+  const snapshots = new SnapshotMap();
 
   // --- Base tools (from roleConfig.baseTools) ---
   const baseToolsOverride: Record<string, AgentTool> = {};
 
   if (roleConfig.baseTools.includes("read")) {
-    baseToolsOverride.read = createReadTool(cwd);
+    baseToolsOverride.read = createReadTool(cwd, toolsConfig.read);
   }
   if (roleConfig.baseTools.includes("bash")) {
     baseToolsOverride.bash = createBashTool(cwd);
   }
-  if (roleConfig.baseTools.includes("edit")) {
-    baseToolsOverride.edit = createEditTool(cwd);
-  }
   if (roleConfig.baseTools.includes("write")) {
     baseToolsOverride.write = createWriteTool(cwd);
   }
+  // Note: "edit" was removed in Phase 1; patch/multi_patch are custom tools below.
 
   // --- Custom tools (from roleConfig.customTools) ---
   const customTools: ToolDefinition[] = [];
   let ownAdapter: InstrMCPAdapter | null = null;
 
+  // File-ergonomics tools
+  if (roleConfig.customTools.includes("patch")) {
+    customTools.push(createPatchTool(cwd, snapshots, toolsConfig.patch.validation));
+  }
+  if (roleConfig.customTools.includes("multi_patch")) {
+    customTools.push(createMultiPatchTool(cwd, snapshots, toolsConfig.patch.validation));
+  }
+  if (roleConfig.customTools.includes("fs_search")) {
+    customTools.push(createFsSearchTool(cwd, toolsConfig.search));
+  }
+  if (roleConfig.customTools.includes("find_files")) {
+    customTools.push(createFindFilesTool(cwd, toolsConfig.findFiles));
+  }
+
   // instrMCP proxy (role-dependent access)
   if (roleConfig.customTools.includes("instrmcp")) {
     if (roleConfig.mcpAccess === "own-readwrite") {
-      // Worker: create own adapter with full read-write access
       if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
         ownAdapter = new InstrMCPAdapterClass(mcpConfig);
         try {
           await ownAdapter.connect();
         } catch {
-          // Degrade gracefully — adapter will be null-ish but connected flag is false
+          // Degrade gracefully
         }
         customTools.push(createInstrMCPProxyTool(ownAdapter));
       } else {
         customTools.push(createInstrMCPProxyTool(null));
       }
     } else if (roleConfig.mcpAccess === "shared-readonly") {
-      // Scout/Analyst/Planner: read-only wrapper around parent's adapter
       customTools.push(createReadOnlyInstrMCPProxy(parentAdapter));
     }
-    // mcpAccess === "none": no instrmcp tool
   }
 
-  // safety_check
   if (roleConfig.customTools.includes("safety_check")) {
     customTools.push(createSafetyCheckTool());
   }
 
-  // memory_search (read-only, uses parent's MemoryManager)
   if (roleConfig.customTools.includes("memory_search")) {
     customTools.push(createMemorySearchTool(memoryManager));
   }
 
-  // submit_result (always included for subagents)
   if (roleConfig.customTools.includes("submit_result")) {
     customTools.push(createSubmitResultTool(resultCallback));
   }
 
-  // plan (planner only — produces immutable versioned plan files)
-  // Intentionally a sibling factory call rather than the facade's planning.tools.plan:
-  // subagents are spawned in isolated context and createPlanTool is stateless (file-writing only).
   if (roleConfig.customTools.includes("plan")) {
     customTools.push(createPlanTool(workspaceDir));
   }
@@ -116,12 +130,9 @@ export async function createSubagentTools(
 
 /**
  * Create a read-only instrMCP proxy that blocks write operations.
- * Allows: status, search, describe, resources, resource_uri, param_config
- * Allows: call — only for tools with readOnlyHint: true
- * Blocks: param_hide, param_show, call for non-read-only tools
+ * (Body unchanged from previous version — preserved verbatim.)
  */
 function createReadOnlyInstrMCPProxy(adapter: InstrMCPAdapter | null): ToolDefinition {
-  // Wrap the full proxy tool, intercepting write operations
   const fullProxy = createInstrMCPProxyTool(adapter);
 
   return {
@@ -136,7 +147,6 @@ function createReadOnlyInstrMCPProxy(adapter: InstrMCPAdapter | null): ToolDefin
       onUpdate?: unknown,
       ctx?: unknown,
     ) {
-      // Block param_hide and param_show
       if (params.param_hide !== undefined || params.param_show !== undefined) {
         return {
           content: [{
@@ -149,8 +159,6 @@ function createReadOnlyInstrMCPProxy(adapter: InstrMCPAdapter | null): ToolDefin
           details: {},
         };
       }
-
-      // Block tool calls when adapter is null (can't verify annotations)
       if (params.tool !== undefined && !adapter) {
         return {
           content: [{
@@ -163,8 +171,6 @@ function createReadOnlyInstrMCPProxy(adapter: InstrMCPAdapter | null): ToolDefin
           details: {},
         };
       }
-
-      // Block non-read-only tool calls
       if (params.tool !== undefined && adapter) {
         const toolName = params.tool as string;
         const annotations = adapter.getAnnotations().get(toolName);
@@ -183,8 +189,6 @@ function createReadOnlyInstrMCPProxy(adapter: InstrMCPAdapter | null): ToolDefin
           };
         }
       }
-
-      // Allow through to the full proxy
       return fullProxy.execute(toolCallId, params, signal, onUpdate as any, ctx as any);
     },
   } as ToolDefinition;

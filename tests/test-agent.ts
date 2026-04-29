@@ -20,7 +20,8 @@ import {
   buildQdevBotSystemPrompt,
   PromptMode,
 } from "../src/prompts/index.js";
-import { createBaseToolsOverride, createCustomTools } from "../src/tools/index.js";
+import { createBaseToolsOverride, createCustomTools, SnapshotMap } from "../src/tools/index.js";
+import { resolveToolsConfig } from "../src/config.js";
 import { MemoryManager } from "../src/memory/index.js";
 import {
   createAutoRecallTransform,
@@ -405,6 +406,7 @@ describe("prompts", () => {
 describe("tools", () => {
   let tmpWorkspace: string;
   let memoryManager: MemoryManager;
+  const toolsConfig = resolveToolsConfig({} as any);
 
   beforeEach(() => {
     tmpWorkspace = mkdtempSync(join(tmpdir(), "qdevbot-test-ws-"));
@@ -417,9 +419,9 @@ describe("tools", () => {
     rmSync(tmpWorkspace, { recursive: true, force: true });
   });
 
-  it("should create base tools override with 4 tools", () => {
-    const tools = createBaseToolsOverride("/tmp/test");
-    expect(Object.keys(tools)).toEqual(["read", "bash", "edit", "write"]);
+  it("should create base tools override with 3 tools", () => {
+    const tools = createBaseToolsOverride("/tmp/test", toolsConfig);
+    expect(Object.keys(tools)).toEqual(["read", "bash", "write"]);
 
     // Each should be an AgentTool with execute function
     for (const [name, tool] of Object.entries(tools)) {
@@ -429,10 +431,14 @@ describe("tools", () => {
   });
 
   it("should create custom tools with explicit MemoryManager", () => {
-    const tools = createCustomTools(null, memoryManager);
-    expect(tools.length).toBe(5);
+    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
+    expect(tools.length).toBe(9);
 
     const names = tools.map((t) => t.name);
+    expect(names).toContain("patch");
+    expect(names).toContain("multi_patch");
+    expect(names).toContain("fs_search");
+    expect(names).toContain("find_files");
     expect(names).toContain("instrmcp");
     expect(names).toContain("safety_check");
     expect(names).toContain("measurement_plan");
@@ -441,7 +447,7 @@ describe("tools", () => {
   });
 
   it("safety_check should pass valid parameters", async () => {
-    const tools = createCustomTools(null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
     const safetyTool = tools.find((t) => t.name === "safety_check")!;
 
     const result = await safetyTool.execute(
@@ -461,7 +467,7 @@ describe("tools", () => {
   });
 
   it("safety_check should warn on unsafe parameters", async () => {
-    const tools = createCustomTools(null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
     const safetyTool = tools.find((t) => t.name === "safety_check")!;
 
     const result = await safetyTool.execute(
@@ -485,7 +491,7 @@ describe("tools", () => {
   });
 
   it("measurement_plan should return structured plan", async () => {
-    const tools = createCustomTools(null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
     const planTool = tools.find((t) => t.name === "measurement_plan")!;
 
     const result = await planTool.execute(
@@ -507,7 +513,7 @@ describe("tools", () => {
   });
 
   it("memory_save should save and return status", async () => {
-    const tools = createCustomTools(null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
     const saveTool = tools.find((t) => t.name === "memory_save")!;
 
     const result = await saveTool.execute(
@@ -529,7 +535,7 @@ describe("tools", () => {
   });
 
   it("memory_search should return results or no_results", async () => {
-    const tools = createCustomTools(null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
     const searchTool = tools.find((t) => t.name === "memory_search")!;
 
     const result = await searchTool.execute(

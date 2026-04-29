@@ -532,3 +532,18 @@
 - [x] qdevbot-bench CLI (list/run/grade/report/init)
 - [x] Documentation + manual test plan
 - [x] First green batch + delete obsolete benchmark/silver instruction files
+
+## Phase 1 — Tool ergonomics (2026-04-29)
+
+ForgeCode-inspired file/search tool overhaul. Spec: `docs/superpowers/specs/2026-04-29-phase-1-tool-ergonomics-design.md`. Plan: `docs/superpowers/plans/2026-04-29-phase-1-tool-ergonomics.md`.
+
+- [x] npm deps: `@vscode/ripgrep`, `fast-glob`, `file-type`, `ignore`
+- [x] Internal helpers: `fingerprint.ts`, `line-range.ts`, `patch-match.ts`, `snapshots.ts`, `validate.ts`, `rg.ts` (all with TDD coverage where applicable)
+- [x] `read.ts` rewrite: line ranges, SHA-256 hash, image/PDF base64, line truncation, `next_range_hint` (7 tests)
+- [x] `patch.ts`: `createPatchTool` exact-match + whitespace-normalized fallback with byte-range back-mapping; `createMultiPatchTool` atomic per-file (12 tests)
+- [x] `search.ts`: `fs_search` via @vscode/ripgrep (3 output modes, glob/type/context, sort-then-slice pagination) + `find_files` via fast-glob with `.gitignore` stack (11 tests)
+- [x] `tools` config block + `resolveToolsConfig` (lab-control validation gate)
+- [x] Register all four new custom tools; drop `edit` from baseToolsOverride; analyst subagent role gets file ergonomics; delete `src/tools/edit.ts`
+- [x] Prompt: File Editing & Search section in `tooling.ts`; `patch` over `write` guidance in `tool-call.ts`
+- [x] Manual test plan in `manual_test.md` (10 end-to-end agent flows)
+- [x] Verification: 796/796 vitest pass, `tsc --noEmit` clean
