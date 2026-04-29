@@ -61,6 +61,13 @@ function decodeText(field: any): string {
 
 export function runRipgrep(opts: RgOptions): Promise<RgResult> {
   return new Promise((resolve) => {
+    let resolved = false;
+    const safeResolve = (r: RgResult) => {
+      if (resolved) return;
+      resolved = true;
+      if (timer) clearTimeout(timer);
+      resolve(r);
+    };
     const args = ["--json", "--no-heading"];
     if (opts.caseInsensitive) args.push("-i");
     if (opts.multiline) args.push("--multiline", "--multiline-dotall");
@@ -78,6 +85,7 @@ export function runRipgrep(opts: RgOptions): Promise<RgResult> {
     const proc = spawn(rgPath, args);
     let buf = "";
     const matches: RgMatch[] = [];
+    const seenPaths = new Set<string>();
     /** Active content-mode match collecting after-context. */
     let pending: RgMatch | null = null;
     /**
@@ -124,7 +132,10 @@ export function runRipgrep(opts: RgOptions): Promise<RgResult> {
         const path = decodeText(event.data.path);
         if (opts.mode === "files_with_matches") {
           // Deduplicate: push each file path once.
-          if (!matches.some((m) => m.path === path)) pushMatch({ path });
+          if (!seenPaths.has(path)) {
+            seenPaths.add(path);
+            pushMatch({ path });
+          }
           return;
         }
         const line = decodeText(event.data.lines).replace(/\n$/, "");
@@ -175,24 +186,23 @@ export function runRipgrep(opts: RgOptions): Promise<RgResult> {
       ? setTimeout(() => {
           proc.kill("SIGTERM");
           flushPending();
-          resolve({ ok: false, matches, error: `timeout after ${opts.timeoutMs}ms`, truncated });
+          safeResolve({ ok: false, matches, error: `timeout after ${opts.timeoutMs}ms`, truncated });
         }, opts.timeoutMs)
       : null;
 
     proc.on("close", (code) => {
-      if (timer) clearTimeout(timer);
       flushPending();
       // rg exits 1 when no matches found — still ok.
       if (code === 0 || code === 1) {
-        resolve({ ok: true, matches, truncated });
+        safeResolve({ ok: true, matches, truncated });
         return;
       }
-      resolve({ ok: false, matches, error: err || `rg exited ${code}`, truncated });
+      safeResolve({ ok: false, matches, error: err || `rg exited ${code}`, truncated });
     });
 
     proc.on("error", (e) => {
-      if (timer) clearTimeout(timer);
-      resolve({ ok: false, matches, error: `spawn failed: ${e.message}` });
+      proc.kill("SIGTERM");
+      safeResolve({ ok: false, matches, error: `spawn failed: ${e.message}` });
     });
   });
 }
