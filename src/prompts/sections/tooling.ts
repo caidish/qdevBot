@@ -7,29 +7,22 @@ import type { PromptBuildContext } from "../types.js";
 export function buildToolingSection(ctx: PromptBuildContext): string {
   const lines: string[] = ["## Available Tools"];
 
-  // Base file tools
+  // Base file tools (in baseToolsOverride)
   if (ctx.activeTools.length > 0) {
     lines.push("");
     lines.push("### File & System Tools");
     for (const name of ctx.activeTools) {
       switch (name) {
         case "read":
-          lines.push("- **read** — Read file contents (with optional offset/limit for large files)");
+          lines.push(
+            "- **read** — Read file contents with line numbers. Use start_line/end_line for large files. Returns image base64 for PNG/JPG/PDF.",
+          );
           break;
         case "bash":
-          lines.push("- **bash** — Execute shell commands (conda instrMCPdev environment)");
-          break;
-        case "edit":
-          lines.push("- **edit** — Edit files with exact string replacement");
+          lines.push("- **bash** — Execute shell commands (conda instrMCPdev environment).");
           break;
         case "write":
-          lines.push("- **write** — Write or overwrite file contents");
-          break;
-        case "grep":
-          lines.push("- **grep** — Search file contents with regex patterns");
-          break;
-        case "find":
-          lines.push("- **find** — Find files by glob pattern");
+          lines.push("- **write** — Write or overwrite full file contents (use patch for in-place edits).");
           break;
         default:
           lines.push(`- **${name}**`);
@@ -38,29 +31,56 @@ export function buildToolingSection(ctx: PromptBuildContext): string {
     }
   }
 
-  // Custom tools (always present)
+  // File-ergonomics custom tools (Phase 1)
+  lines.push("");
+  lines.push("### File Editing & Search");
+  lines.push(
+    "- **patch** — Edit a file by replacing exact text. " +
+      "Errors if old_string is ambiguous (set replace_all=true). " +
+      "Falls back to whitespace/EOL-tolerant matching when exact match fails. " +
+      "Example: `patch({ file_path: 'src/foo.ts', old_string: 'const x = 1', new_string: 'const x = 2' })`",
+  );
+  lines.push(
+    "- **multi_patch** — Apply multiple edits to one file atomically. " +
+      "If any edit fails to match, none are written. Use this when several changes in the same file must succeed together.",
+  );
+  lines.push(
+    "- **fs_search** — Regex search across files (ripgrep). " +
+      "Default returns content with line numbers. Modes: 'content', 'files_with_matches', 'count'. " +
+      "Supports glob filter, type filter ('ts', 'py'), context lines. " +
+      "Example: `fs_search({ pattern: 'createSession', glob: '**/*.ts' })`",
+  );
+  lines.push(
+    "- **find_files** — List files by glob. Honors .gitignore by default. " +
+      "Use this for 'where are the X files?' rather than searching content. " +
+      "Example: `find_files({ pattern: '**/*.test.ts' })`",
+  );
+  lines.push("");
+  lines.push(
+    "Always use **patch** instead of write for in-place edits — patch preserves the rest of the file and validates after writing.",
+  );
+
+  // Custom domain tools
   lines.push("");
   lines.push("### Domain Tools");
-  lines.push("- **instrmcp** — Proxy to instrMCP server (status/search/describe/call operations)");
-  lines.push("- **safety_check** — Validate measurement parameters before execution");
-  lines.push("- **measurement_plan** — Structure a measurement workflow");
-  lines.push("- **memory_save** — Save information to persistent categorized memory");
-  lines.push("- **memory_search** — Search past memories by keyword (FTS5 full-text search)");
-  lines.push("- **check_background** — Check status of background tasks, list all, or wait for completion");
+  lines.push("- **instrmcp** — Proxy to instrMCP server (status/search/describe/call operations).");
+  lines.push("- **safety_check** — Validate measurement parameters before execution.");
+  lines.push("- **measurement_plan** — Structure a measurement workflow.");
+  lines.push("- **memory_save** — Save information to persistent categorized memory.");
+  lines.push("- **memory_search** — Search past memories by keyword (FTS5 full-text search).");
+  lines.push("- **check_background** — Check status of background tasks, list all, or wait for completion.");
   lines.push("- **todo_write** — Create, update, or cancel session todos. Use frequently — pending items trigger an automatic reminder.");
   lines.push("- **todo_read** — View the current todo list (useful after compaction or a subagent call).");
 
-  // Delegate tool (only when subagents are enabled)
   if (ctx.hasDelegate) {
-    lines.push("- **delegate** — Delegate a task to a specialized subagent (scout/worker/analyst/planner)");
-
+    lines.push("- **delegate** — Delegate a task to a specialized subagent (scout/worker/analyst/planner).");
     lines.push("");
     lines.push("### Delegation");
     lines.push("Use `delegate` to offload specialized subtasks to isolated subagents:");
-    lines.push("- **scout**: Explore instruments, discover parameters, query databases (read-only MCP access)");
-    lines.push("- **worker**: Execute measurements safely with full instrument access (own MCP session)");
-    lines.push("- **analyst**: Analyze data with Python, create plots, extract insights (read-only MCP)");
-    lines.push("- **planner**: Design measurement plans, analyze safety constraints (read-only MCP)");
+    lines.push("- **scout**: Explore instruments, discover parameters, query databases (read-only MCP access).");
+    lines.push("- **worker**: Execute measurements safely with full instrument access (own MCP session).");
+    lines.push("- **analyst**: Analyze data with Python, create plots, extract insights (read-only MCP).");
+    lines.push("- **planner**: Design measurement plans, analyze safety constraints (read-only MCP).");
     lines.push("Subagents run in isolation with bounded context (200k tokens, 100 turns).");
     lines.push("They return structured results via `submit_result` tool. Full transcript saved to disk.");
     lines.push("Long-running delegates (e.g., worker sweeps) automatically background after timeout.");
