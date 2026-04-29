@@ -75,6 +75,7 @@ import { buildSubagentPrompt, buildTaskMessage } from "../src/subagent/prompt-bu
 import { createDelegateTool } from "../src/tools/delegate.js";
 import { createSubmitResultTool, type SubmitResultPayload } from "../src/tools/submit-result.js";
 import { parseModelRef, resolveToolsConfig, type QdevBotConfig, type ProviderConfig } from "../src/config.js";
+import { DEFAULT_HOOKS } from "../src/hooks/index.js";
 import { MemoryManager } from "../src/memory/index.js";
 import type { InstrMCPAdapter } from "../src/mcp/instrmcp-adapter.js";
 import type { ToolAnnotations } from "../src/mcp/types.js";
@@ -471,6 +472,7 @@ describe("Part 2: Tool Availability Per Role", () => {
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
       toolsConfig: resolveToolsConfig({} as any),
+      hooksConfig: DEFAULT_HOOKS,
     };
   }
 
@@ -710,6 +712,7 @@ describe("Part 3: Behavior Boundaries", () => {
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
       toolsConfig: resolveToolsConfig({} as any),
+      hooksConfig: DEFAULT_HOOKS,
     };
   }
 
@@ -1239,6 +1242,7 @@ describe("Part 6: Tool Scoping — baseTools exactly match roleConfig", () => {
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
       toolsConfig: resolveToolsConfig({} as any),
+      hooksConfig: DEFAULT_HOOKS,
     };
   }
 

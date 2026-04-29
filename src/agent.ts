@@ -246,11 +246,13 @@ export async function createQdevBotSession(
   }
 
   const toolsConfig = resolveToolsConfig(config);
+  const hooksConfig = resolveHooksConfig(config);
   const snapshots = new SnapshotMap();
-  const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, bgConfig);
+  const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, hooksConfig, bgConfig);
   const customTools = createCustomTools(
     cwd,
     toolsConfig,
+    hooksConfig,
     snapshots,
     instrMCPAdapter,
     memoryManager,
@@ -288,7 +290,6 @@ export async function createQdevBotSession(
   // --- Core Agent (LLM loop engine) ---
   const thinkingLevel = opts.thinkingLevel || config.agent.thinkingLevel;
   const autoRecallConfig = resolveAutoRecallConfig(config);
-  const hooksConfig = resolveHooksConfig(config);
 
   // --- Compose transformContext: doom-loop → pruner → state-loader → auto-recall → pending-todos ---
   const doomLoop = createDoomLoopTransform(hooksConfig.doomLoop, /* trace */ undefined);

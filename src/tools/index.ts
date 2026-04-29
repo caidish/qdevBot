@@ -9,6 +9,9 @@ import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import type { BackgroundTaskManager } from "../background/manager.js";
 import type { BackgroundSignal } from "../background/signal.js";
 import { wrapToolForBackground, wrapToolDefinitionForBackground } from "../background/wrapper.js";
+import { wrapToolForReflection, wrapToolDefinitionForReflection } from "../hooks/reflection.js";
+import type { HooksConfig } from "../hooks/index.js";
+import type { TraceEmitter } from "../telemetry/trace.js";
 import { MemoryManager } from "../memory/index.js";
 import { SnapshotMap } from "./internal/snapshots.js";
 import { createReadTool } from "./read.js";
@@ -51,7 +54,9 @@ export interface PlanningTools {
 export function createBaseToolsOverride(
   cwd: string,
   toolsConfig: ToolsConfig,
+  hooksConfig: HooksConfig,
   bgConfig?: BackgroundWrapConfig,
+  trace?: TraceEmitter,
 ): Record<string, AgentTool> {
   let bash: AgentTool = createBashTool(cwd);
   if (bgConfig?.enabled && bgConfig.bashTimeoutMs > 0) {
@@ -61,12 +66,12 @@ export function createBaseToolsOverride(
       signal: bgConfig.signal,
     });
   }
+  bash = wrapToolForReflection(bash, hooksConfig.reflection, trace);
 
-  return {
-    read: createReadTool(cwd, toolsConfig.read),
-    bash,
-    write: createWriteTool(cwd),
-  };
+  const read = wrapToolForReflection(createReadTool(cwd, toolsConfig.read), hooksConfig.reflection, trace);
+  const write = wrapToolForReflection(createWriteTool(cwd), hooksConfig.reflection, trace);
+
+  return { read, bash, write };
 }
 
 /**
@@ -77,12 +82,14 @@ export function createBaseToolsOverride(
 export function createCustomTools(
   cwd: string,
   toolsConfig: ToolsConfig,
+  hooksConfig: HooksConfig,
   snapshots: SnapshotMap,
   adapter: InstrMCPAdapter | null,
   memoryManager: MemoryManager,
   bgConfig?: BackgroundWrapConfig,
   subagentRunner?: SubagentRunner | null,
   planningTools?: PlanningTools | null,
+  trace?: TraceEmitter,
 ): ToolDefinition[] {
   let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter);
   if (bgConfig?.enabled && bgConfig.instrMcpTimeoutMs > 0) {
@@ -92,32 +99,36 @@ export function createCustomTools(
       signal: bgConfig.signal,
     }) as ToolDefinition;
   }
+  instrmcp = wrapToolDefinitionForReflection(instrmcp, hooksConfig.reflection, trace) as ToolDefinition;
+
+  const wrap = (t: ToolDefinition): ToolDefinition =>
+    wrapToolDefinitionForReflection(t, hooksConfig.reflection, trace) as ToolDefinition;
 
   const tools: ToolDefinition[] = [
     // File ergonomics (Phase 1)
-    createPatchTool(cwd, snapshots, toolsConfig.patch.validation),
-    createMultiPatchTool(cwd, snapshots, toolsConfig.patch.validation),
-    createFsSearchTool(cwd, toolsConfig.search),
-    createFindFilesTool(cwd, toolsConfig.findFiles),
+    wrap(createPatchTool(cwd, snapshots, toolsConfig.patch.validation)),
+    wrap(createMultiPatchTool(cwd, snapshots, toolsConfig.patch.validation)),
+    wrap(createFsSearchTool(cwd, toolsConfig.search)),
+    wrap(createFindFilesTool(cwd, toolsConfig.findFiles)),
     // Domain
     instrmcp,
-    createSafetyCheckTool(),
-    createMeasurementPlanTool(),
-    createMemorySaveTool(memoryManager),
-    createMemorySearchTool(memoryManager),
+    createSafetyCheckTool(),       // intentionally NOT wrapped (in neverReflectTools default)
+    wrap(createMeasurementPlanTool()),
+    wrap(createMemorySaveTool(memoryManager)),
+    wrap(createMemorySearchTool(memoryManager)),
   ];
 
   if (bgConfig) {
-    tools.push(createCheckBackgroundTool(bgConfig.manager));
+    tools.push(wrap(createCheckBackgroundTool(bgConfig.manager)));
   }
 
   if (planningTools) {
-    tools.push(planningTools.todo_write);
-    tools.push(planningTools.todo_read);
+    tools.push(wrap(planningTools.todo_write));
+    tools.push(wrap(planningTools.todo_read));
   }
 
   if (subagentRunner) {
-    tools.push(createDelegateTool(subagentRunner));
+    tools.push(wrap(createDelegateTool(subagentRunner)));
   }
 
   return tools;

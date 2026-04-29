@@ -22,6 +22,7 @@ import {
 } from "../src/prompts/index.js";
 import { createBaseToolsOverride, createCustomTools, SnapshotMap } from "../src/tools/index.js";
 import { resolveToolsConfig } from "../src/config.js";
+import { DEFAULT_HOOKS } from "../src/hooks/index.js";
 import { MemoryManager } from "../src/memory/index.js";
 import {
   createAutoRecallTransform,
@@ -420,7 +421,7 @@ describe("tools", () => {
   });
 
   it("should create base tools override with 3 tools", () => {
-    const tools = createBaseToolsOverride("/tmp/test", toolsConfig);
+    const tools = createBaseToolsOverride("/tmp/test", toolsConfig, DEFAULT_HOOKS);
     expect(Object.keys(tools)).toEqual(["read", "bash", "write"]);
 
     // Each should be an AgentTool with execute function
@@ -431,7 +432,7 @@ describe("tools", () => {
   });
 
   it("should create custom tools with explicit MemoryManager", () => {
-    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, DEFAULT_HOOKS, new SnapshotMap(), null, memoryManager);
     expect(tools.length).toBe(9);
 
     const names = tools.map((t) => t.name);
@@ -447,7 +448,7 @@ describe("tools", () => {
   });
 
   it("safety_check should pass valid parameters", async () => {
-    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, DEFAULT_HOOKS, new SnapshotMap(), null, memoryManager);
     const safetyTool = tools.find((t) => t.name === "safety_check")!;
 
     const result = await safetyTool.execute(
@@ -467,7 +468,7 @@ describe("tools", () => {
   });
 
   it("safety_check should warn on unsafe parameters", async () => {
-    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, DEFAULT_HOOKS, new SnapshotMap(), null, memoryManager);
     const safetyTool = tools.find((t) => t.name === "safety_check")!;
 
     const result = await safetyTool.execute(
@@ -491,7 +492,7 @@ describe("tools", () => {
   });
 
   it("measurement_plan should return structured plan", async () => {
-    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, DEFAULT_HOOKS, new SnapshotMap(), null, memoryManager);
     const planTool = tools.find((t) => t.name === "measurement_plan")!;
 
     const result = await planTool.execute(
@@ -513,7 +514,7 @@ describe("tools", () => {
   });
 
   it("memory_save should save and return status", async () => {
-    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, DEFAULT_HOOKS, new SnapshotMap(), null, memoryManager);
     const saveTool = tools.find((t) => t.name === "memory_save")!;
 
     const result = await saveTool.execute(
@@ -535,7 +536,7 @@ describe("tools", () => {
   });
 
   it("memory_search should return results or no_results", async () => {
-    const tools = createCustomTools("/tmp/test", toolsConfig, new SnapshotMap(), null, memoryManager);
+    const tools = createCustomTools("/tmp/test", toolsConfig, DEFAULT_HOOKS, new SnapshotMap(), null, memoryManager);
     const searchTool = tools.find((t) => t.name === "memory_search")!;
 
     const result = await searchTool.execute(
