@@ -547,3 +547,16 @@ ForgeCode-inspired file/search tool overhaul. Spec: `docs/superpowers/specs/2026
 - [x] Prompt: File Editing & Search section in `tooling.ts`; `patch` over `write` guidance in `tool-call.ts`
 - [x] Manual test plan in `manual_test.md` (10 end-to-end agent flows)
 - [x] Verification: 796/796 vitest pass, `tsc --noEmit` clean
+
+## Phase 2 — Harness Behavior (2026-04-29)
+
+- [x] Doom-loop detector (`src/hooks/doom-loop.ts`) — port of ForgeCode's pattern algorithm with physics-aware error-correlation guard. Fires only when a majority of matched calls produced errors.
+- [x] Tool-error reflection wrapper (`src/hooks/reflection.ts`) — single-stage reflection prompt embedded in tool error results as XML. Mirrors Phase 21's wrapper shape for both AgentTool and ToolDefinition.
+- [x] Coding profile (`--profile coding`, `src/prompts/sections/coding-profile.ts`) — opt-in prompt section combining Karpathy-style discipline with Forge-style tooling guidance. Lab-control still applies.
+- [x] `HooksConfig` type and `resolveHooksConfig` helper (`src/hooks/index.ts`).
+- [x] `Profile` type, CLI flag, config round-trip, `resolveToolsConfig` profile-driven default flip for `tools.patch.validation.enabled`.
+- [x] `TraceEvent` extended with `agent_start.profile`, `doom_loop_detected`, `reflection_injected`.
+- [x] Tests: ~67 unit + 6 integration + 6 manual.
+
+Spec: `docs/superpowers/specs/2026-04-29-phase-2-harness-behavior-design.md`
+Plan: `docs/superpowers/plans/2026-04-29-phase-2-harness-behavior.md`

@@ -27,6 +27,7 @@ import { buildSubagentPrompt, buildTaskMessage } from "../src/subagent/prompt-bu
 import { createSubagentTools, type ToolFactoryDeps } from "../src/subagent/tool-factory.js";
 import { createSubmitResultTool, type SubmitResultPayload } from "../src/tools/submit-result.js";
 import { resolveSubagentConfig, resolveToolsConfig, splitOldConfig, composeConfig, type QdevBotConfig } from "../src/config.js";
+import { DEFAULT_HOOKS } from "../src/hooks/index.js";
 import { MemoryManager } from "../src/memory/index.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -539,6 +540,7 @@ describe("Read-only MCP wrapper", () => {
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
       toolsConfig: resolveToolsConfig({} as any),
+      hooksConfig: DEFAULT_HOOKS,
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -573,6 +575,7 @@ describe("Read-only MCP wrapper", () => {
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
       toolsConfig: resolveToolsConfig({} as any),
+      hooksConfig: DEFAULT_HOOKS,
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -598,6 +601,7 @@ describe("Read-only MCP wrapper", () => {
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
       toolsConfig: resolveToolsConfig({} as any),
+      hooksConfig: DEFAULT_HOOKS,
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -625,6 +629,7 @@ describe("Read-only MCP wrapper", () => {
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
       toolsConfig: resolveToolsConfig({} as any),
+      hooksConfig: DEFAULT_HOOKS,
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -649,6 +654,7 @@ describe("Read-only MCP wrapper", () => {
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
       toolsConfig: resolveToolsConfig({} as any),
+      hooksConfig: DEFAULT_HOOKS,
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -685,6 +691,7 @@ describe("Tool factory — role tool sets", () => {
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
       toolsConfig: resolveToolsConfig({} as any),
+      hooksConfig: DEFAULT_HOOKS,
     };
   }
 

@@ -8,6 +8,9 @@ import type { AgentTool } from "@mariozechner/pi-agent-core";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import type { MCPServerConfig, ToolsConfig } from "../config.js";
+import type { HooksConfig } from "../hooks/index.js";
+import { wrapToolForReflection, wrapToolDefinitionForReflection } from "../hooks/reflection.js";
+import type { TraceEmitter } from "../telemetry/trace.js";
 import type { MemoryManager } from "../memory/index.js";
 import type { RoleConfig } from "./types.js";
 import type { SubmitResultPayload } from "../tools/submit-result.js";
@@ -39,6 +42,8 @@ export interface ToolFactoryDeps {
   workspaceDir: string;
   /** Resolved tools config; provides defaults for read/patch/search. */
   toolsConfig: ToolsConfig;
+  hooksConfig: HooksConfig;
+  trace?: TraceEmitter;
 }
 
 /**
@@ -52,8 +57,12 @@ export async function createSubagentTools(
 ): Promise<SubagentToolSet> {
   const {
     cwd, parentAdapter, mcpConfig, memoryManager,
-    resultCallback, workspaceDir, toolsConfig,
+    resultCallback, workspaceDir, toolsConfig, hooksConfig, trace,
   } = deps;
+
+  const wrap = (t: AgentTool): AgentTool => wrapToolForReflection(t, hooksConfig.reflection, trace);
+  const wrapDef = (t: ToolDefinition): ToolDefinition =>
+    wrapToolDefinitionForReflection(t, hooksConfig.reflection, trace) as ToolDefinition;
 
   // Per-subagent snapshot map (isolated from parent).
   const snapshots = new SnapshotMap();
@@ -62,13 +71,13 @@ export async function createSubagentTools(
   const baseToolsOverride: Record<string, AgentTool> = {};
 
   if (roleConfig.baseTools.includes("read")) {
-    baseToolsOverride.read = createReadTool(cwd, toolsConfig.read);
+    baseToolsOverride.read = wrap(createReadTool(cwd, toolsConfig.read));
   }
   if (roleConfig.baseTools.includes("bash")) {
-    baseToolsOverride.bash = createBashTool(cwd);
+    baseToolsOverride.bash = wrap(createBashTool(cwd));
   }
   if (roleConfig.baseTools.includes("write")) {
-    baseToolsOverride.write = createWriteTool(cwd);
+    baseToolsOverride.write = wrap(createWriteTool(cwd));
   }
   // Note: "edit" was removed in Phase 1; patch/multi_patch are custom tools below.
 
@@ -78,16 +87,16 @@ export async function createSubagentTools(
 
   // File-ergonomics tools
   if (roleConfig.customTools.includes("patch")) {
-    customTools.push(createPatchTool(cwd, snapshots, toolsConfig.patch.validation));
+    customTools.push(wrapDef(createPatchTool(cwd, snapshots, toolsConfig.patch.validation)));
   }
   if (roleConfig.customTools.includes("multi_patch")) {
-    customTools.push(createMultiPatchTool(cwd, snapshots, toolsConfig.patch.validation));
+    customTools.push(wrapDef(createMultiPatchTool(cwd, snapshots, toolsConfig.patch.validation)));
   }
   if (roleConfig.customTools.includes("fs_search")) {
-    customTools.push(createFsSearchTool(cwd, toolsConfig.search));
+    customTools.push(wrapDef(createFsSearchTool(cwd, toolsConfig.search)));
   }
   if (roleConfig.customTools.includes("find_files")) {
-    customTools.push(createFindFilesTool(cwd, toolsConfig.findFiles));
+    customTools.push(wrapDef(createFindFilesTool(cwd, toolsConfig.findFiles)));
   }
 
   // instrMCP proxy (role-dependent access)
@@ -100,29 +109,29 @@ export async function createSubagentTools(
         } catch {
           // Degrade gracefully
         }
-        customTools.push(createInstrMCPProxyTool(ownAdapter));
+        customTools.push(wrapDef(createInstrMCPProxyTool(ownAdapter)));
       } else {
-        customTools.push(createInstrMCPProxyTool(null));
+        customTools.push(wrapDef(createInstrMCPProxyTool(null)));
       }
     } else if (roleConfig.mcpAccess === "shared-readonly") {
-      customTools.push(createReadOnlyInstrMCPProxy(parentAdapter));
+      customTools.push(wrapDef(createReadOnlyInstrMCPProxy(parentAdapter)));
     }
   }
 
   if (roleConfig.customTools.includes("safety_check")) {
-    customTools.push(createSafetyCheckTool());
+    customTools.push(createSafetyCheckTool()); // intentionally NOT wrapped (in neverReflectTools default)
   }
 
   if (roleConfig.customTools.includes("memory_search")) {
-    customTools.push(createMemorySearchTool(memoryManager));
+    customTools.push(wrapDef(createMemorySearchTool(memoryManager)));
   }
 
   if (roleConfig.customTools.includes("submit_result")) {
-    customTools.push(createSubmitResultTool(resultCallback));
+    customTools.push(wrapDef(createSubmitResultTool(resultCallback)));
   }
 
   if (roleConfig.customTools.includes("plan")) {
-    customTools.push(createPlanTool(workspaceDir));
+    customTools.push(wrapDef(createPlanTool(workspaceDir)));
   }
 
   return { baseToolsOverride, customTools, ownAdapter };

@@ -51,3 +51,45 @@ describe("TraceEmitter", () => {
     expect(typeof lines[1].latency_ms).toBe("number");
   });
 });
+
+describe("phase 2 trace events", () => {
+  it("agent_start carries profile field", () => {
+    const dir = mkdtempSync(join(tmpdir(), "trace-"));
+    const path = join(dir, "trace.jsonl");
+    const t = new TraceEmitter(path);
+    t.emit({ type: "agent_start", model: "x", profile: "coding" });
+    const line = readFileSync(path, "utf-8").trim();
+    const obj = JSON.parse(line);
+    expect(obj.profile).toBe("coding");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("recordDoomLoop emits a doom_loop_detected event", () => {
+    const dir = mkdtempSync(join(tmpdir(), "trace-"));
+    const path = join(dir, "trace.jsonl");
+    const t = new TraceEmitter(path);
+    t.recordDoomLoop({ pattern_length: 2, repetitions: 3, suppressed_by_guard: false });
+    const obj = JSON.parse(readFileSync(path, "utf-8").trim());
+    expect(obj).toMatchObject({
+      type: "doom_loop_detected",
+      pattern_length: 2,
+      repetitions: 3,
+      suppressed_by_guard: false,
+    });
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("recordReflectionInjected emits a reflection_injected event", () => {
+    const dir = mkdtempSync(join(tmpdir(), "trace-"));
+    const path = join(dir, "trace.jsonl");
+    const t = new TraceEmitter(path);
+    t.recordReflectionInjected("patch", "call-42");
+    const obj = JSON.parse(readFileSync(path, "utf-8").trim());
+    expect(obj).toMatchObject({
+      type: "reflection_injected",
+      tool_name: "patch",
+      call_id: "call-42",
+    });
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

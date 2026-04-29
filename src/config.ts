@@ -20,6 +20,7 @@ import {
   resolveCompactionConfig,
 } from "./compaction/index.js";
 import type { SubagentConfig, SubagentRole, RoleConfig } from "./subagent/types.js";
+import type { HooksConfig } from "./hooks/index.js";
 
 export interface AutoRecallConfig {
   enabled: boolean;
@@ -31,6 +32,8 @@ export interface BackgroundConfig {
   instrMcpTimeoutMs: number;
   bashTimeoutMs: number;
 }
+
+export type Profile = "measurement" | "coding";
 
 export interface ToolsConfig {
   read: {
@@ -71,6 +74,8 @@ export interface QdevBotConfig {
   compaction?: Partial<CompactionConfig> & { toolResultPruning?: Partial<ToolResultPruningConfig> };
   subagent?: Partial<SubagentConfig>;
   tools?: Partial<ToolsConfig>;
+  profile?: Profile;
+  hooks?: Partial<HooksConfig>;
   paramFilter?: {
     enabled?: boolean;
     drivers?: Record<string, { hidden: string[] }>;
@@ -138,6 +143,8 @@ export interface SettingConfig {
   compaction?: Partial<CompactionConfig> & { toolResultPruning?: Partial<ToolResultPruningConfig> };
   subagent?: Partial<SubagentConfig>;
   tools?: Partial<ToolsConfig>;
+  profile?: Profile;
+  hooks?: Partial<HooksConfig>;
 }
 
 // --- Path constants ---
@@ -266,6 +273,8 @@ export function splitOldConfig(old: QdevBotConfig): {
   if (old.compaction) setting.compaction = old.compaction;
   if (old.subagent) setting.subagent = old.subagent;
   if (old.tools) setting.tools = old.tools;
+  if (old.profile) setting.profile = old.profile;
+  if (old.hooks) setting.hooks = old.hooks;
 
   return {
     model: {
@@ -313,6 +322,8 @@ export function composeConfig(
   if (setting.compaction) config.compaction = setting.compaction;
   if (setting.subagent) config.subagent = setting.subagent;
   if (setting.tools) config.tools = setting.tools;
+  if (setting.profile) config.profile = setting.profile;
+  if (setting.hooks) config.hooks = setting.hooks;
 
   return config;
 }
@@ -520,10 +531,21 @@ const DEFAULT_TOOLS: ToolsConfig = {
 };
 
 /**
- * Resolve tools config with defaults. Lab-control runs may set
- * tools.patch.validation.enabled = false to skip post-write validation.
+ * Resolve tools config with defaults. Honors the profile-driven default flip
+ * for tools.patch.validation.enabled:
+ *   - profile === "measurement"  → defaults to false (lab-control: don't block)
+ *   - profile === "coding"        → defaults to true  (run validation)
+ *   - profile undefined           → defaults to true  (legacy compatibility)
+ *
+ * User-set values always win.
  */
 export function resolveToolsConfig(config: QdevBotConfig): ToolsConfig {
+  const profileDefault =
+    config.profile === "measurement" ? false : true;
+  const userValidationEnabled = config.tools?.patch?.validation?.enabled;
+  const validationEnabled =
+    typeof userValidationEnabled === "boolean" ? userValidationEnabled : profileDefault;
+
   return {
     read: { ...DEFAULT_TOOLS.read, ...config.tools?.read },
     search: { ...DEFAULT_TOOLS.search, ...config.tools?.search },
@@ -532,6 +554,7 @@ export function resolveToolsConfig(config: QdevBotConfig): ToolsConfig {
       validation: {
         ...DEFAULT_TOOLS.patch.validation,
         ...config.tools?.patch?.validation,
+        enabled: validationEnabled,
         hooks: {
           ...DEFAULT_TOOLS.patch.validation.hooks,
           ...config.tools?.patch?.validation?.hooks,
@@ -588,6 +611,8 @@ export function resolveSubagentConfig(config: QdevBotConfig): SubagentConfig {
 }
 
 export type { SubagentConfig, SubagentRole, RoleConfig };
+export type { HooksConfig, DoomLoopConfig, ReflectionConfig } from "./hooks/index.js";
+export { DEFAULT_HOOKS, resolveHooksConfig } from "./hooks/index.js";
 
 function ensureDir(dir: string): void {
   if (!existsSync(dir)) {

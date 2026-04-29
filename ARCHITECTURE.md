@@ -64,6 +64,9 @@ MemoryManager(memoryDir)             → shared instance for tools + auto-recall
 createCustomTools(cwd, snaps, mcp..) → patch, multi_patch, fs_search, find_files,
                                        instrmcp, safety_check, measurement_plan,
                                        memory_save, memory_search, ...
+resolveHooksConfig(config)           → doom-loop + reflection enabled flags
+createDoomLoopTransform(cfg)         → transformContext stage: detect repeating patterns
+wrapToolForReflection / wrapToolDefinitionForReflection → augment error results with reflection prompt XML
 createAutoRecallTransform(mm, cfg)   → transformContext callback (FTS5 search on each user turn)
 buildQdevBotSystemPrompt({mode,...}) → assemble 9 sections (Full or Sub mode)
 DefaultResourceLoader({systemPrompt})→ inject physics persona as system prompt
@@ -415,6 +418,22 @@ Both fields are optional with defaults: `enabled: true`, `limit: 3`. Set `enable
 | `src/memory/index.ts` | `MemoryManager` class (save, loadRecentForPrompt, search, reindex, reindexIfStale) |
 | `src/memory/auto-recall.ts` | `createAutoRecallTransform()` factory, `sanitizeForSearch()`, `extractLastUserText()` |
 | `src/tools/memory.ts` | `memory_save` and `memory_search` tool definitions |
+
+---
+
+## Phase 2: Harness Behavior
+
+### src/hooks/
+
+- **`src/hooks/`** — Phase 2 harness-behavior hooks. `doom-loop.ts` is a `transformContext` stage that detects repeating tool-call patterns and appends a synthetic reminder. `reflection.ts` is a tool-execute wrapper that augments error results with a reflection prompt. `index.ts` exposes `HooksConfig` types and `resolveHooksConfig`. Each behavior has its own `enabled` flag for lab-control safety.
+
+### Agent profile (Phase 2)
+
+`profile: 'measurement' | 'coding'` (config field + `--profile` CLI flag, default `measurement`). Coding profile inserts a coding-focused prompt section (Karpathy-style discipline + Forge-style tooling guidance) and flips the default for `tools.patch.validation.enabled` to `true`. Measurement profile is the production default and does not include coding guidance.
+
+### Trace events (Phase 2)
+
+Phase 2 adds three trace events: `agent_start.profile` (records the active profile), `doom_loop_detected` (with `pattern_length`, `repetitions`, `suppressed_by_guard`), and `reflection_injected` (with `tool_name`, `call_id`).
 
 ---
 

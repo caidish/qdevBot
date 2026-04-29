@@ -8,7 +8,7 @@ import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { homedir } from "node:os";
 import { createQdevBotSession } from "./agent.js";
-import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir } from "./config.js";
+import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, type Profile } from "./config.js";
 import { startRPCServer } from "./rpc.js";
 import { subscribeToSession } from "./events.js";
 import { TraceEmitter } from "./telemetry/trace.js";
@@ -25,6 +25,7 @@ interface CLIArgs {
   command: "run" | "onboard" | "setup" | "uninstall" | "help";
   sessionId?: string;
   plain?: boolean;
+  profile?: Profile;
 }
 
 function parseArgs(argv: string[]): CLIArgs {
@@ -61,6 +62,15 @@ function parseArgs(argv: string[]): CLIArgs {
       case "--plain":
         args.plain = true;
         break;
+      case "--profile": {
+        const v = argv[++i];
+        if (v !== "measurement" && v !== "coding") {
+          process.stderr.write(`unknown profile: ${v} (expected: measurement, coding)\n`);
+          process.exit(2);
+        }
+        args.profile = v;
+        break;
+      }
       case "onboard":
         args.command = "onboard";
         break;
@@ -109,6 +119,7 @@ Options:
   --cwd <path>        Working directory
   --session <id>      Resume session by ID
   --plain             Use plain readline mode (no TUI)
+  --profile <p>       Agent profile: measurement (default), coding
   -h, --help          Show this help
 
 Examples:
@@ -206,6 +217,7 @@ async function runInteractive(args: CLIArgs): Promise<void> {
     model: args.model,
     thinkingLevel: args.thinkingLevel,
     sessionId: args.sessionId,
+    profile: args.profile,
   });
 
   if (useTUI) {
@@ -271,10 +283,18 @@ async function runJSON(args: CLIArgs): Promise<void> {
     process.exit(1);
   }
 
+  const tracePath =
+    process.env.QDEVBOT_TRACE_FILE ??
+    join(homedir(), ".qdevbot", "traces", `run_${Date.now()}.jsonl`);
+  const trace = new TraceEmitter(tracePath);
+  trace.emit({ type: "agent_start", model: args.model, profile: args.profile });
+
   const botSession = await createQdevBotSession({
     cwd: args.cwd,
     model: args.model,
     thinkingLevel: args.thinkingLevel,
+    profile: args.profile,
+    trace,
     // Not ephemeral — memory_save needs the user's workspace to persist data
   });
 
@@ -300,12 +320,6 @@ async function runJSON(args: CLIArgs): Promise<void> {
     if (s.length > MAX_SNIPPET) s = s.slice(0, MAX_SNIPPET) + `... [truncated ${s.length - MAX_SNIPPET}B]`;
     return s;
   }
-
-  const tracePath =
-    process.env.QDEVBOT_TRACE_FILE ??
-    join(homedir(), ".qdevbot", "traces", `run_${Date.now()}.jsonl`);
-  const trace = new TraceEmitter(tracePath);
-  trace.emit({ type: "agent_start", model: args.model });
 
   const unsubscribe = subscribeToSession(botSession.session, {
     onTextDelta: (text) => chunks.push(text),
