@@ -8,7 +8,7 @@ import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { homedir } from "node:os";
 import { createQdevBotSession } from "./agent.js";
-import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir } from "./config.js";
+import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, type Profile } from "./config.js";
 import { startRPCServer } from "./rpc.js";
 import { subscribeToSession } from "./events.js";
 import { TraceEmitter } from "./telemetry/trace.js";
@@ -25,7 +25,7 @@ interface CLIArgs {
   command: "run" | "onboard" | "setup" | "uninstall" | "help";
   sessionId?: string;
   plain?: boolean;
-  profile?: "measurement" | "coding";
+  profile?: Profile;
 }
 
 function parseArgs(argv: string[]): CLIArgs {

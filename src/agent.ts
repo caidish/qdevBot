@@ -29,6 +29,7 @@ import {
   resolveToolsConfig,
   type QdevBotConfig,
   type CompactionConfig,
+  type Profile,
 } from "./config.js";
 import { SnapshotMap } from "./tools/internal/snapshots.js";
 import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
@@ -63,7 +64,7 @@ export interface CreateQdevBotSessionOptions {
   /** Prompt mode: Full (all sections) or Sub (no skills/memory/heartbeats) */
   promptMode?: PromptMode;
   /** Agent profile (default: measurement). Coding profile swaps in implement-and-verify guidance. */
-  profile?: "measurement" | "coding";
+  profile?: Profile;
 }
 
 export interface ContextUsageInfo {
