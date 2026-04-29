@@ -42,15 +42,16 @@ import type { AgentMessage } from "@mariozechner/pi-agent-core";
 function asstWithToolUse(id: string, name: string, args: unknown): AgentMessage {
   return {
     role: "assistant",
-    content: [{ type: "tool_use", id, name, input: args } as any],
+    content: [{ type: "toolCall", id, name, arguments: args } as any],
   } as unknown as AgentMessage;
 }
 function toolResult(id: string, text: string, isError = false): AgentMessage {
   return {
-    role: "tool",
-    tool_use_id: id,
+    role: "toolResult",
+    toolCallId: id,
+    toolName: "x",
     content: [{ type: "text", text }],
-    is_error: isError,
+    isError,
   } as unknown as AgentMessage;
 }
 
@@ -88,7 +89,7 @@ describe("extractSignatures", () => {
   it("skips tool_use blocks with no resolvable name (defensive)", () => {
     const malformed = {
       role: "assistant",
-      content: [{ type: "tool_use", id: "x", input: {} } as any],
+      content: [{ type: "toolCall", id: "x", arguments: {} } as any],
     } as unknown as AgentMessage;
     expect(extractSignatures([malformed])).toEqual([]);
   });

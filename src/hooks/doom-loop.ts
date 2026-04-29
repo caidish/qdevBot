@@ -55,13 +55,13 @@ export function extractSignatures(messages: AgentMessage[]): Signature[] {
     const content = m.content;
     if (!Array.isArray(content)) continue;
     for (const block of content as Array<Record<string, unknown>>) {
-      if (block.type !== "tool_use") continue;
+      if (block.type !== "toolCall") continue;
       const toolName = block.name as string | undefined;
       const callId = block.id as string | undefined;
       if (!toolName || !callId) continue;
       out.push({
         toolName,
-        canonicalArgs: canonicalizeArgs(block.input),
+        canonicalArgs: canonicalizeArgs(block.arguments),
         callId,
       });
     }
@@ -77,10 +77,10 @@ export function extractErrorMap(messages: AgentMessage[]): Map<string, boolean> 
   const map = new Map<string, boolean>();
   for (const msg of messages) {
     const m = msg as unknown as Record<string, unknown>;
-    if (m.role !== "tool") continue;
-    const callId = m.tool_use_id as string | undefined;
+    if (m.role !== "toolResult") continue;
+    const callId = m.toolCallId as string | undefined;
     if (!callId) continue;
-    const isError = Boolean(m.is_error);
+    const isError = Boolean(m.isError);
     map.set(callId, isError);
   }
   return map;
