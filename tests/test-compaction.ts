@@ -769,15 +769,15 @@ describe("agent.ts compaction state wiring", () => {
     expect(agentSource).toContain("extractStateFiles(result.summary, workspaceDir)");
   });
 
-  it("transformContext chain includes stateLoader between pruner and autoRecall", () => {
+  it("transformContext chain runs doom-loop LAST so its synthetic reminder doesn't contaminate downstream transforms", () => {
     const agentSource = readFileSync(join(__dirname, "..", "src", "agent.ts"), "utf-8");
 
-    // Verify the chain: doom-loop → pruner → stateLoader → autoRecall → pendingTodos
-    expect(agentSource).toContain("const afterDoom = await doomLoop(messages)");
-    expect(agentSource).toContain("const pruned = pruner(afterDoom)");
+    // Verify the chain: pruner → stateLoader → autoRecall → pendingTodos → doomLoop
+    expect(agentSource).toContain("const pruned = pruner(messages)");
     expect(agentSource).toContain("const withState = stateLoader(pruned)");
     expect(agentSource).toContain("const withMem = await autoRecall(withState, signal)");
-    expect(agentSource).toContain("return pendingTodos(withMem)");
+    expect(agentSource).toContain("const withTodos = pendingTodos(withMem)");
+    expect(agentSource).toContain("return await doomLoop(withTodos)");
   });
 
   it("createStateLoaderTransform is imported and instantiated", () => {

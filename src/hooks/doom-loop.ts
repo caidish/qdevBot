@@ -209,6 +209,7 @@ export function createDoomLoopTransform(
   }
 
   let lastDetection: { patternLength: number; repetitions: number } | null = null;
+  let lastSuppressed: { patternLength: number; repetitions: number } | null = null;
 
   return async (messages: AgentMessage[]): Promise<AgentMessage[]> => {
     let signatures: Signature[];
@@ -238,9 +239,26 @@ export function createDoomLoopTransform(
       }
     }
 
+    // Dedup suppressed events too — a polling loop shouldn't emit on every turn.
+    if (suppressed) {
+      if (
+        lastSuppressed !== null &&
+        lastSuppressed.patternLength === detection.patternLength &&
+        lastSuppressed.repetitions >= detection.repetitions
+      ) {
+        return messages;
+      }
+      lastSuppressed = detection;
+      trace?.recordDoomLoop({
+        pattern_length: detection.patternLength,
+        repetitions: detection.repetitions,
+        suppressed_by_guard: true,
+      });
+      return messages;
+    }
+
     // Dedup: skip if we already injected for this exact (patternLength, repetitions)
     const isDupe =
-      !suppressed &&
       lastDetection !== null &&
       lastDetection.patternLength === detection.patternLength &&
       lastDetection.repetitions >= detection.repetitions;
@@ -250,10 +268,8 @@ export function createDoomLoopTransform(
     trace?.recordDoomLoop({
       pattern_length: detection.patternLength,
       repetitions: detection.repetitions,
-      suppressed_by_guard: suppressed,
+      suppressed_by_guard: false,
     });
-
-    if (suppressed) return messages;
 
     lastDetection = detection;
 

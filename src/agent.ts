@@ -46,6 +46,7 @@ import { createPlanningSystem } from "./planning/index.js";
 import type { TodoManager } from "./planning/index.js";
 import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig } from "./config.js";
+import { TraceEmitter } from "./telemetry/trace.js";
 import { resolveModelFromConfig } from "./model-resolver.js";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
@@ -67,6 +68,8 @@ export interface CreateQdevBotSessionOptions {
   promptMode?: PromptMode;
   /** Agent profile (default: measurement). Coding profile swaps in implement-and-verify guidance. */
   profile?: Profile;
+  /** Optional trace emitter — receives doom_loop_detected and reflection_injected events. */
+  trace?: TraceEmitter;
 }
 
 export interface ContextUsageInfo {
@@ -97,6 +100,8 @@ export interface QdevBotSession {
   compact: (userInstructions?: string) => Promise<void>;
   /** Dispose all resources (session, MCP adapter, background tasks). */
   dispose: () => Promise<void>;
+  /** Trace emitter (if provided) — for downstream consumers. */
+  trace?: TraceEmitter;
 }
 
 /**
@@ -249,7 +254,7 @@ export async function createQdevBotSession(
   const toolsConfig = resolveToolsConfig({ ...config, profile });
   const hooksConfig = resolveHooksConfig(config);
   const snapshots = new SnapshotMap();
-  const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, hooksConfig, bgConfig);
+  const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
   const customTools = createCustomTools(
     cwd,
     toolsConfig,
@@ -260,6 +265,7 @@ export async function createQdevBotSession(
     bgConfig,
     subagentRunner,
     planning.tools,
+    opts.trace,
   );
   const activeToolNames = Object.keys(baseToolsOverride);
 
@@ -293,24 +299,25 @@ export async function createQdevBotSession(
   const thinkingLevel = opts.thinkingLevel || config.agent.thinkingLevel;
   const autoRecallConfig = resolveAutoRecallConfig(config);
 
-  // --- Compose transformContext: doom-loop → pruner → state-loader → auto-recall → pending-todos ---
-  const doomLoop = createDoomLoopTransform(hooksConfig.doomLoop, /* trace */ undefined);
+  // --- Compose transformContext: pruner → state-loader → auto-recall → pending-todos → doom-loop ---
+  const doomLoop = createDoomLoopTransform(hooksConfig.doomLoop, opts.trace);
   const pruner = createToolResultPruner(compactionConfig.toolResultPruning);
   const stateLoader = createStateLoaderTransform(workspaceDir);
   const autoRecall = createAutoRecallTransform(memoryManager, autoRecallConfig);
   const pendingTodos = planning.transform;
 
   const transformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
-    // Phase 0: doom-loop detection (sees full tool results)
-    const afterDoom = await doomLoop(messages);
     // Phase 1: prune old large tool results
-    const pruned = pruner(afterDoom);
+    const pruned = pruner(messages);
     // Phase 2: inject compaction state files
     const withState = stateLoader(pruned);
     // Phase 3: inject auto-recalled memories
     const withMem = await autoRecall(withState, signal);
     // Phase 4: inject pending-todos reminder
-    return pendingTodos(withMem);
+    const withTodos = pendingTodos(withMem);
+    // Phase 5: doom-loop detection (runs last so its synthetic reminder
+    // doesn't contaminate auto-recall or pending-todos with off-topic text)
+    return await doomLoop(withTodos);
   };
 
   const agent = new Agent({
@@ -381,6 +388,7 @@ export async function createQdevBotSession(
     getContextUsage,
     compact: compactSession,
     dispose,
+    trace: opts.trace,
   };
 }
 

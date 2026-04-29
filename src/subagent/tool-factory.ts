@@ -43,6 +43,7 @@ export interface ToolFactoryDeps {
   /** Resolved tools config; provides defaults for read/patch/search. */
   toolsConfig: ToolsConfig;
   hooksConfig: HooksConfig;
+  trace?: TraceEmitter;
 }
 
 /**
@@ -56,12 +57,12 @@ export async function createSubagentTools(
 ): Promise<SubagentToolSet> {
   const {
     cwd, parentAdapter, mcpConfig, memoryManager,
-    resultCallback, workspaceDir, toolsConfig, hooksConfig,
+    resultCallback, workspaceDir, toolsConfig, hooksConfig, trace,
   } = deps;
 
-  const wrap = (t: AgentTool): AgentTool => wrapToolForReflection(t, hooksConfig.reflection, undefined);
+  const wrap = (t: AgentTool): AgentTool => wrapToolForReflection(t, hooksConfig.reflection, trace);
   const wrapDef = (t: ToolDefinition): ToolDefinition =>
-    wrapToolDefinitionForReflection(t, hooksConfig.reflection, undefined) as ToolDefinition;
+    wrapToolDefinitionForReflection(t, hooksConfig.reflection, trace) as ToolDefinition;
 
   // Per-subagent snapshot map (isolated from parent).
   const snapshots = new SnapshotMap();

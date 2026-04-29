@@ -317,4 +317,38 @@ describe("createDoomLoopTransform", () => {
     const broken = [{ role: "assistant" }] as unknown as AgentMessage[];
     expect(await t(broken)).toBe(broken);
   });
+
+  it("dedups SUPPRESSED events too — polling pattern emits trace once across turns", async () => {
+    const trace = fakeTrace();
+    const t = createDoomLoopTransform(CFG, trace);
+    const buildMessages = (n: number) => {
+      const out: AgentMessage[] = [];
+      for (let i = 0; i < n; i++) {
+        out.push(asstWithToolUse(`c${i}`, "instrmcp", { call: "get_voltage" }));
+        out.push(toolResult(`c${i}`, "1.5V", false));
+      }
+      return out;
+    };
+    await t(buildMessages(3));
+    await t(buildMessages(3)); // identical polling — dedup
+    await t(buildMessages(3));
+    expect(trace.events.length).toBe(1);
+  });
+
+  it("re-emits suppressed event when polling extends", async () => {
+    const trace = fakeTrace();
+    const t = createDoomLoopTransform(CFG, trace);
+    const buildMessages = (n: number) => {
+      const out: AgentMessage[] = [];
+      for (let i = 0; i < n; i++) {
+        out.push(asstWithToolUse(`c${i}`, "instrmcp", { call: "get_voltage" }));
+        out.push(toolResult(`c${i}`, "1.5V", false));
+      }
+      return out;
+    };
+    await t(buildMessages(3));
+    await t(buildMessages(4)); // extended — should re-emit
+    expect(trace.events.length).toBe(2);
+    expect(trace.events[1].repetitions).toBe(4);
+  });
 });

@@ -283,11 +283,18 @@ async function runJSON(args: CLIArgs): Promise<void> {
     process.exit(1);
   }
 
+  const tracePath =
+    process.env.QDEVBOT_TRACE_FILE ??
+    join(homedir(), ".qdevbot", "traces", `run_${Date.now()}.jsonl`);
+  const trace = new TraceEmitter(tracePath);
+  trace.emit({ type: "agent_start", model: args.model, profile: args.profile });
+
   const botSession = await createQdevBotSession({
     cwd: args.cwd,
     model: args.model,
     thinkingLevel: args.thinkingLevel,
     profile: args.profile,
+    trace,
     // Not ephemeral — memory_save needs the user's workspace to persist data
   });
 
@@ -313,12 +320,6 @@ async function runJSON(args: CLIArgs): Promise<void> {
     if (s.length > MAX_SNIPPET) s = s.slice(0, MAX_SNIPPET) + `... [truncated ${s.length - MAX_SNIPPET}B]`;
     return s;
   }
-
-  const tracePath =
-    process.env.QDEVBOT_TRACE_FILE ??
-    join(homedir(), ".qdevbot", "traces", `run_${Date.now()}.jsonl`);
-  const trace = new TraceEmitter(tracePath);
-  trace.emit({ type: "agent_start", model: args.model, profile: args.profile });
 
   const unsubscribe = subscribeToSession(botSession.session, {
     onTextDelta: (text) => chunks.push(text),

@@ -66,7 +66,7 @@ createCustomTools(cwd, snaps, mcp..) → patch, multi_patch, fs_search, find_fil
                                        memory_save, memory_search, ...
 resolveHooksConfig(config)           → doom-loop + reflection enabled flags
 createDoomLoopTransform(cfg)         → transformContext stage: detect repeating patterns
-wrapToolsWithReflection(tools, cfg)  → augment error results with reflection prompt XML
+wrapToolForReflection / wrapToolDefinitionForReflection → augment error results with reflection prompt XML
 createAutoRecallTransform(mm, cfg)   → transformContext callback (FTS5 search on each user turn)
 buildQdevBotSystemPrompt({mode,...}) → assemble 9 sections (Full or Sub mode)
 DefaultResourceLoader({systemPrompt})→ inject physics persona as system prompt
