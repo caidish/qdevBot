@@ -20,6 +20,7 @@ import {
   resolveCompactionConfig,
 } from "./compaction/index.js";
 import type { SubagentConfig, SubagentRole, RoleConfig } from "./subagent/types.js";
+import type { HooksConfig } from "./hooks/index.js";
 
 export interface AutoRecallConfig {
   enabled: boolean;
@@ -74,6 +75,7 @@ export interface QdevBotConfig {
   subagent?: Partial<SubagentConfig>;
   tools?: Partial<ToolsConfig>;
   profile?: Profile;
+  hooks?: Partial<HooksConfig>;
   paramFilter?: {
     enabled?: boolean;
     drivers?: Record<string, { hidden: string[] }>;
@@ -142,6 +144,7 @@ export interface SettingConfig {
   subagent?: Partial<SubagentConfig>;
   tools?: Partial<ToolsConfig>;
   profile?: Profile;
+  hooks?: Partial<HooksConfig>;
 }
 
 // --- Path constants ---
@@ -271,6 +274,7 @@ export function splitOldConfig(old: QdevBotConfig): {
   if (old.subagent) setting.subagent = old.subagent;
   if (old.tools) setting.tools = old.tools;
   if (old.profile) setting.profile = old.profile;
+  if (old.hooks) setting.hooks = old.hooks;
 
   return {
     model: {
@@ -319,6 +323,7 @@ export function composeConfig(
   if (setting.subagent) config.subagent = setting.subagent;
   if (setting.tools) config.tools = setting.tools;
   if (setting.profile) config.profile = setting.profile;
+  if (setting.hooks) config.hooks = setting.hooks;
 
   return config;
 }
@@ -594,6 +599,8 @@ export function resolveSubagentConfig(config: QdevBotConfig): SubagentConfig {
 }
 
 export type { SubagentConfig, SubagentRole, RoleConfig };
+export type { HooksConfig, DoomLoopConfig, ReflectionConfig } from "./hooks/index.js";
+export { DEFAULT_HOOKS, resolveHooksConfig } from "./hooks/index.js";
 
 function ensureDir(dir: string): void {
   if (!existsSync(dir)) {
