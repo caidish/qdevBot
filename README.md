@@ -59,6 +59,7 @@ npx qdevbot --mode rpc
 | `-m, --message <msg>` | Send single message (implies JSON mode) |
 | `--model <ref>` | Model to use (format: `provider/modelId`) |
 | `--thinking <level>` | `off`, `minimal`, `low`, `medium`, `high`, `xhigh` |
+| `--profile <name>` | `measurement` (default) or `coding` — selects agent prompt profile |
 | `--cwd <path>` | Working directory |
 | `--session <id>` | Resume a previous session |
 
@@ -74,6 +75,16 @@ npx qdevbot --session abc123
 # Single-shot measurement task
 npx qdevbot -m "Sweep Vg1 from -2V to 0V and plot the pinch-off curve"
 ```
+
+### Coding profile (Phase 2)
+
+For software-engineering tasks, run with `--profile coding` to load a coding-focused prompt section (verify with tools, prefer `patch`/`multi_patch`, mark todos complete only after verification):
+
+```bash
+npx qdevbot --profile coding -m "Refactor src/foo.ts to use the new logger"
+```
+
+The default `measurement` profile is unchanged.
 
 ## Configuration
 
