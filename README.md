@@ -271,12 +271,15 @@ src/
 │   ├── index.ts          buildQdevBotSystemPrompt (assembles sections)
 │   └── sections/         9 prompt section builders (tooling, mcp, skills, memory, etc.)
 ├── tools/
-│   ├── read.ts           Read tool (wraps Pi-Agent)
+│   ├── read.ts           Read tool: ranges, hash, image/PDF, line truncation
 │   ├── bash.ts           Bash tool (conda instrMCPdev prefix)
-│   ├── edit.ts           Edit tool (wraps Pi-Agent)
 │   ├── write.ts          Write tool (wraps Pi-Agent)
+│   ├── patch.ts          patch + multi_patch (replaces edit; whitespace-tolerant)
+│   ├── search.ts         fs_search (ripgrep) + find_files (fast-glob)
 │   ├── instrmcp.ts       instrMCP bridge, safety_check, measurement_plan
 │   ├── memory.ts         memory_save and memory_search tool definitions
+│   ├── internal/         Shared helpers: fingerprint, line-range, patch-match,
+│   │                                     snapshots, validate, rg
 │   └── index.ts          createBaseToolsOverride, createCustomTools
 ├── tui/                  Ink-based terminal UI
 │   ├── App.tsx           Root component

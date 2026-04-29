@@ -16,7 +16,8 @@ qdevBot is a three-layer system. The outermost layer is qdevBot itself (session 
 │  config.ts  → ~/.qdevbot/config.json, auth, models               │
 │  context.ts → workspace/ markdown loaders                        │
 │  prompts/   → buildQdevBotSystemPrompt() (Full/Sub modes)        │
-│  tools/     → baseToolsOverride (read/bash/edit/write + conda)   │
+│  tools/     → baseToolsOverride (read/bash/write) + customTools  │
+│              (patch, multi_patch, fs_search, find_files, ...)    │
 │  mcp/       → InstrMCPManager (STDIO JSON-RPC to instrMCP)       │
 │  events.ts  → subscribeToSession() (unified event handler)       │
 └───────────────────────────┬─────────────────────────────────────┘
@@ -26,7 +27,7 @@ qdevBot is a three-layer system. The outermost layer is qdevBot itself (session 
 │  AgentSession.prompt() → extensions → validation → Agent.prompt()│
 │  SessionManager        → JSONL persistence                       │
 │  DefaultResourceLoader → system prompt injection                 │
-│  baseToolsOverride     → qdevBot's read, bash, edit, write       │
+│  baseToolsOverride     → qdevBot's read, bash, write             │
 └───────────────────────────┬─────────────────────────────────────┘
                             │
 ┌───────────────────────────▼─────────────────────────────────────┐
@@ -56,9 +57,13 @@ SettingsManager.create(cwd, agentDir)→ merge global + project settings
 AuthStorage(auth.json)               → API credentials
 ModelRegistry(authStorage, models)   → register custom providers from config
 InstrMCPManager.connect()            → STDIO subprocess to instrMCP (optional)
-createBaseToolsOverride(cwd)         → our read, bash (conda), edit, write
+resolveToolsConfig(config)           → read/search/findFiles/patch.validation defaults
+SnapshotMap (per session)            → first-write-wins backup for patch tool
+createBaseToolsOverride(cwd, ...)    → our read (line ranges, hash), bash (conda), write
 MemoryManager(memoryDir)             → shared instance for tools + auto-recall
-createCustomTools(mcpManager, mm)    → instrmcp_call, safety_check, measurement_plan, memory_save, memory_search
+createCustomTools(cwd, snaps, mcp..) → patch, multi_patch, fs_search, find_files,
+                                       instrmcp, safety_check, measurement_plan,
+                                       memory_save, memory_search, ...
 createAutoRecallTransform(mm, cfg)   → transformContext callback (FTS5 search on each user turn)
 buildQdevBotSystemPrompt({mode,...}) → assemble 9 sections (Full or Sub mode)
 DefaultResourceLoader({systemPrompt})→ inject physics persona as system prompt
@@ -66,9 +71,9 @@ new Agent({transformContext, ...})    → core LLM loop engine with auto-recall 
 new AgentSession({baseToolsOverride})→ direct construction with our tools
 ```
 
-**Key change**: We construct `Agent` and `AgentSession` directly (bypassing `piCreateAgentSession()`), using `baseToolsOverride` to replace Pi's default tools with our own (e.g., bash with conda prefix).
+**Key change**: We construct `Agent` and `AgentSession` directly (bypassing `piCreateAgentSession()`), using `baseToolsOverride` to replace Pi's default tools with our own (e.g., bash with conda prefix). Pi's `edit` is dropped entirely — qdevBot uses `patch`/`multi_patch` (custom tools) for in-place file edits.
 
-**Result**: An `AgentSession` with physics-domain system prompt, our own base tools (read/bash/edit/write with conda), and qdevBot custom tools (instrMCP bridge, safety, planning, memory).
+**Result**: An `AgentSession` with physics-domain system prompt, our base tools (read/bash/write), and qdevBot custom tools (patch, multi_patch, fs_search, find_files, instrMCP bridge, safety, planning, memory).
 
 ### 2. User Prompt Enters the System
 
@@ -172,11 +177,14 @@ For each toolCall in response:
 
 | Tool | Source | Purpose |
 |------|--------|---------|
-| `read` | baseToolsOverride | Read files (wraps Pi's createReadTool) |
+| `read` | baseToolsOverride | Read files: line ranges, SHA-256 hash, image/PDF base64, line truncation, next_range_hint |
 | `bash` | baseToolsOverride | Execute shell commands (conda instrMCPdev prefix) |
-| `edit` | baseToolsOverride | Edit files (wraps Pi's createEditTool) |
 | `write` | baseToolsOverride | Write files (wraps Pi's createWriteTool) |
-| `instrmcp_call` | customTools | Proxy MCP calls to instrMCP via InstrMCPManager |
+| `patch` | customTools | Edit files: exact-match-first with whitespace/EOL-tolerant fallback (replaces Pi's edit) |
+| `multi_patch` | customTools | Apply multiple edits to one file atomically (all-or-nothing) |
+| `fs_search` | customTools | Regex content search via @vscode/ripgrep (content / files_with_matches / count modes) |
+| `find_files` | customTools | Glob-based file lookup via fast-glob with .gitignore filtering |
+| `instrmcp` | customTools | Proxy MCP calls to instrMCP via InstrMCPManager (status/search/describe/call) |
 | `safety_check` | customTools | Validate sweep parameters |
 | `measurement_plan` | customTools | Structure measurement workflow |
 | `memory_save` | customTools | Save categorized memory entries (knowledge/procedures/preferences/log) |
