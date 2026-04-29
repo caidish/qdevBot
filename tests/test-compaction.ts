@@ -30,23 +30,28 @@ const __dirname = dirname(__filename);
 const WORKSPACE_DIR = resolve(__dirname, "..", "workspace");
 
 // ── Helpers ──
+// All helpers emit Pi-Agent format (role: "toolResult", toolCallId, type:
+// "toolCall") — production transformContext only ever sees this shape, not
+// Anthropic wire format. Mirroring production avoids false-positive coverage.
 
-/** Build a mock tool result message. */
-function toolResultMsg(toolUseId: string, text: string): AgentMessage {
+/** Build a mock tool result message in Pi-Agent format. */
+function toolResultMsg(toolCallId: string, text: string, toolName?: string): AgentMessage {
   return {
-    role: "tool",
-    tool_use_id: toolUseId,
+    role: "toolResult",
+    toolCallId,
+    toolName,
     content: [{ type: "text", text }],
+    isError: false,
   } as unknown as AgentMessage;
 }
 
-/** Build a mock assistant message with a tool_use block. */
-function assistantWithToolUse(toolUseId: string, toolName: string, text?: string): AgentMessage {
+/** Build a mock assistant message with a Pi-Agent toolCall block. */
+function assistantWithToolUse(toolCallId: string, toolName: string, text?: string): AgentMessage {
   const content: Array<Record<string, unknown>> = [];
   if (text) {
     content.push({ type: "text", text });
   }
-  content.push({ type: "tool_use", id: toolUseId, name: toolName, input: {} });
+  content.push({ type: "toolCall", id: toolCallId, name: toolName, arguments: {} });
   return {
     role: "assistant",
     content,
@@ -291,6 +296,83 @@ describe("createToolResultPruner", () => {
     expect(tc1).toContain("[Pruned: bash");
     expect(tc2).toContain("[Pruned: instrmcp");
     expect(tc3).toBe(largeText(400));
+  });
+
+  // Local helpers that explicitly carry the Pi-Agent shape inline, so the
+  // regression test below reads as a self-contained reproduction of the bug.
+  function piAssistantWithToolCall(toolCallId: string, toolName: string): AgentMessage {
+    return {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: toolCallId, name: toolName, arguments: {} },
+      ],
+    } as unknown as AgentMessage;
+  }
+
+  function piToolResultMsg(
+    toolCallId: string,
+    toolName: string,
+    text: string,
+    isError = false,
+  ): AgentMessage {
+    return {
+      role: "toolResult",
+      toolCallId,
+      toolName,
+      content: [{ type: "text", text }],
+      isError,
+    } as unknown as AgentMessage;
+  }
+
+  it("prunes old large tool results in Pi-Agent message format", () => {
+    const pruner = createToolResultPruner({
+      enabled: true,
+      keepRecentResults: 1,
+      minResultSizeBytes: 100,
+      neverPruneTools: ["safety_check"],
+    });
+
+    const bashOutput = largeText(256);
+    const safetyOutput = largeText(300);
+    const recentOutput = largeText(400);
+
+    const messages = [
+      userMsg("start"),
+      piAssistantWithToolCall("tc-1", "bash"),
+      piToolResultMsg("tc-1", "bash", bashOutput),
+      piAssistantWithToolCall("tc-2", "safety_check"),
+      piToolResultMsg("tc-2", "safety_check", safetyOutput),
+      piAssistantWithToolCall("tc-3", "instrmcp"),
+      piToolResultMsg("tc-3", "instrmcp", recentOutput),
+      assistantTextMsg("done"),
+    ];
+
+    const pruned = pruner(messages);
+
+    expect(pruned).not.toBe(messages);
+
+    const tc1 = pruned[2] as unknown as {
+      role: string;
+      toolCallId: string;
+      toolName: string;
+      isError: boolean;
+      content: Array<{ type: string; text: string }>;
+    };
+    expect(tc1).toMatchObject({
+      role: "toolResult",
+      toolCallId: "tc-1",
+      toolName: "bash",
+      isError: false,
+    });
+    expect(tc1.content[0].type).toBe("text");
+    expect(tc1.content[0].text).toContain("[Pruned: bash");
+    expect(tc1.content[0].text).toContain("256 bytes]");
+
+    const tc2 = pruned[4] as unknown as { content: Array<{ text: string }> };
+    expect(tc2.content[0].text).toBe(safetyOutput);
+
+    const tc3 = pruned[6] as unknown as { content: Array<{ text: string }> };
+    expect(tc3.content[0].text).toBe(recentOutput);
   });
 });
 

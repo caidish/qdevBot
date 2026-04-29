@@ -301,7 +301,7 @@ export async function createQdevBotSession(
 
   // --- Compose transformContext: pruner → state-loader → auto-recall → pending-todos → doom-loop ---
   const doomLoop = createDoomLoopTransform(hooksConfig.doomLoop, opts.trace);
-  const pruner = createToolResultPruner(compactionConfig.toolResultPruning);
+  const pruner = createToolResultPruner(compactionConfig.toolResultPruning, opts.trace);
   const stateLoader = createStateLoaderTransform(workspaceDir);
   const autoRecall = createAutoRecallTransform(memoryManager, autoRecallConfig);
   const pendingTodos = planning.transform;
