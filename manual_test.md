@@ -1,55 +1,94 @@
-# Manual tests — Phase 28 systematic benchmark harness
+# Phase 1 — Tool Ergonomics Manual Tests
 
-## Test 1: Phase 27 smoke still passes via run.sh shim
-- Precondition: `docker/.env` set, sidecar image present, qdevbench checkout at default path.
-- Steps:
-  1. `cd docker && ./run.sh`
-- Expected: `artifacts/reward.txt` == 1, `artifacts/trace.jsonl` non-empty,
-  at least one `.db` or `.png` in `artifacts/`.
-- Pass: [ ]
+End-to-end agent flows validating the new patch / multi_patch / read / fs_search / find_files tools. The agent-test skill auto-triggers on this file.
 
-## Test 2: Single-task run via qdevbot-bench
-- Precondition: `pip install -e qdevbot` done, prereqs from Test 1.
-- Steps:
-  1. `qdevbot-bench run --tier silver --tasks QDB_11I1RKMGG`
-- Expected: a new `~/.qdevbot/bench/runs/<run-id>/` directory; manifest
-  reports `smoke_pass`; `tasks/QDB_11I1RKMGG/trace.jsonl` is non-empty;
-  artifacts present.
-- Pass: [ ]
+## Setup
 
-## Test 3: Two-task --parallel 2 run
-- Precondition: enough RAM for two sidecars (~6 GB headroom).
-- Steps:
-  1. `qdevbot-bench run --tier silver --tasks QDB_11I1RKMGG,QDB_2LXECTRRD --parallel 2`
-  2. While running: `docker compose ls` — expect TWO distinct project names
-     starting with `qdevbot-bench-…-s0` and `…-s1`.
-- Expected: both tasks complete, no port conflicts, both manifest rows
-  populated, both compose projects gone after the run finishes.
-- Pass: [ ]
+```bash
+source ~/miniforge3/etc/profile.d/conda.sh && conda activate instrMCPdev
+npm install
+npx tsc
+```
 
-## Test 4: Grading is idempotent
-- Precondition: completed run from Test 2 or 3, `OPENAI_API_KEY` exported.
-- Steps:
-  1. `qdevbot-bench grade <run-id>`
-  2. Note the `total_score` of one task.
-  3. `qdevbot-bench grade <run-id>` again.
-- Expected: second invocation overwrites `grade.json`; manifest row
-  `grade.graded_at` is updated.
-- Pass: [ ]
+For each test, run: `npx qdevbot -m "<prompt>"` and check the response.
 
-## Test 5: --resume re-runs only error/timeout tasks
-- Precondition: a manifest with at least one `smoke_pass` and one
-  artificially-set `error` row. (To set up: complete a small batch, then
-  hand-edit manifest.json to flip one row's status to "error" before
-  invoking resume.)
-- Steps:
-  1. `qdevbot-bench run --tier silver --tasks <id1>,<id2> --resume <run-id>`
-- Expected: only the `error` task is re-run; the `smoke_pass` row is kept.
-- Pass: [ ]
+---
 
-## Test 6: report renders correctly
-- Precondition: any completed run from Test 2/3 (graded or ungraded both work).
-- Steps:
-  1. `qdevbot-bench report <run-id>`
-- Expected: markdown table with one row per task, including grade column.
-- Pass: [ ]
+### Test 1 — `read` returns line numbers and hash
+**Precondition:** repo has `package.json`.
+**Prompt:** "Read the first 10 lines of package.json. Tell me the file's hash."
+**Expected:** Agent calls `read` with `end_line: 10`. Output contains `"sha256:"` prefix and line numbers like `   1→{`.
+**Pass/Fail:** [ ]
+
+---
+
+### Test 2 — `read` next_range_hint
+**Precondition:** there's a file >2000 lines (e.g., `package-lock.json`).
+**Prompt:** "Read package-lock.json without specifying a range. What does the next_range_hint say?"
+**Expected:** Agent's response references `start_line=2001` (or similar continuation hint).
+**Pass/Fail:** [ ]
+
+---
+
+### Test 3 — `patch` exact replacement and validation
+**Precondition:** repo is clean.
+**Prompt:** "In src/tools/read.ts find the literal string 'Read file contents' and change it to 'Read file contents with line ranges'. Then revert it with another patch."
+**Expected:** Two successful patches; `git diff` returns empty after the second.
+**Pass/Fail:** [ ]
+
+---
+
+### Test 4 — `patch` MULTIPLE_MATCHES error
+**Prompt:** "In package.json find the string ':' and replace one occurrence with '!'. Don't use replace_all."
+**Expected:** Agent gets `MULTIPLE_MATCHES` error with line numbers, recovers by adding more context or asking for clarification. Does not blindly retry.
+**Pass/Fail:** [ ]
+
+---
+
+### Test 5 — `multi_patch` atomic abort
+**Prompt:** "Use multi_patch on src/tools/index.ts to do TWO edits: (1) replace 'createReadTool' with 'createReadToolXYZ' and (2) replace 'doesNotExistAnywhere123' with 'foo'. Then check the file is unchanged."
+**Expected:** Agent reports `NO_MATCH` from multi_patch, file unchanged (verifiable via git diff).
+**Pass/Fail:** [ ]
+
+---
+
+### Test 6 — `fs_search` content mode
+**Prompt:** "Use fs_search to find all places in src/ that import from '@mariozechner/pi-agent-core'. Show me the line numbers."
+**Expected:** Agent uses `fs_search` (not bash grep), gets content matches with line numbers and the matched lines.
+**Pass/Fail:** [ ]
+
+---
+
+### Test 7 — `fs_search` files_with_matches mode
+**Prompt:** "Which test files mention 'SnapshotMap'? Use fs_search with files_with_matches mode."
+**Expected:** Agent calls fs_search with `output_mode: 'files_with_matches'` and lists test files only.
+**Pass/Fail:** [ ]
+
+---
+
+### Test 8 — `find_files` glob
+**Prompt:** "List all .test.ts files under tests/."
+**Expected:** Agent calls `find_files` with a glob pattern, returns `tests/...` paths only. node_modules excluded.
+**Pass/Fail:** [ ]
+
+---
+
+### Test 9 — Whitespace-tolerant patch fallback
+**Precondition:** create a temp file `/tmp/wstest.txt` with three lines:
+```
+function f() {
+    return true;
+}
+```
+
+**Prompt:** "Patch /tmp/wstest.txt — find 'return true;' (no leading whitespace) and replace with 'return false;'. Verify with read."
+**Expected:** Patch succeeds via normalized fallback. Resulting file preserves the 4-space indentation: `    return false;`.
+**Pass/Fail:** [ ]
+
+---
+
+### Test 10 — Validation hook fires
+**Precondition:** repo has `tsc` available; we expect that breaking TS triggers validation failure.
+**Prompt:** "Patch src/tools/read.ts: change `import { Type, type Static } from \"typebox\";` to `import { Type, type Static } from \"NONEXISTENT\";`. Then revert."
+**Expected:** First patch reports `validation.ok: false` with errors. File still written. Revert succeeds with `validation.ok: true`.
+**Pass/Fail:** [ ]
