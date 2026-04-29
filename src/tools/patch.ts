@@ -157,3 +157,41 @@ export async function runPatch(
 function jsonResult(data: unknown): AgentToolResult<unknown> {
   return { content: [{ type: "text", text: JSON.stringify(data) }], details: {} };
 }
+
+export function createMultiPatchTool(
+  cwd: string,
+  snapshots: SnapshotMap,
+  validation: ValidationConfig,
+): ToolDefinition {
+  const editSchema = Type.Object({
+    old_string: Type.String(),
+    new_string: Type.String(),
+    replace_all: Type.Optional(Type.Boolean()),
+  });
+  const params = Type.Object({
+    file_path: Type.String({ description: "Absolute or cwd-relative file path. All edits apply to this single file." }),
+    edits: Type.Array(editSchema, {
+      description: "List of edits applied in order. If any edit fails, none are written.",
+      minItems: 1,
+    }),
+  });
+
+  return {
+    name: "multi_patch",
+    label: "Multi-Patch",
+    description:
+      "Apply multiple edits atomically to a single file. Each edit's old_string is searched in " +
+      "the post-previous-edit content. If any edit fails to match, none are written.",
+    parameters: params,
+    async execute(_id: string, p: Static<typeof params>): Promise<AgentToolResult<unknown>> {
+      const absPath = isAbsolute(p.file_path) ? p.file_path : resolvePath(cwd, p.file_path);
+      if (!p.edits || p.edits.length === 0) {
+        return { content: [{ type: "text", text: JSON.stringify({
+          ok: false,
+          error: { code: "NO_OP", message: "edits[] must contain at least one edit." },
+        }) }], details: {} };
+      }
+      return await runPatch(absPath, p.edits, snapshots, validation);
+    },
+  } as ToolDefinition;
+}
