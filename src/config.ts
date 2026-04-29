@@ -506,10 +506,12 @@ const DEFAULT_TOOLS: ToolsConfig = {
     validation: {
       enabled: true,
       hooks: {
-        // tsc silently ignores positional file args when tsconfig.json exists,
-        // so for TS we validate the whole project. Slower but actually catches errors.
-        ".ts": "tsc --noEmit",
-        ".tsx": "tsc --noEmit",
+        // Use `npx` so we resolve the locally-installed tsc/typescript and
+        // don't depend on a global install. tsc silently ignores positional
+        // file args when tsconfig.json exists, so we validate the whole
+        // project — slower but actually catches errors.
+        ".ts": "npx tsc --noEmit",
+        ".tsx": "npx tsc --noEmit",
         ".py": "python -m py_compile {file}",
       },
       timeoutMs: 15_000,
