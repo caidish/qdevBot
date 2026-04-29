@@ -531,10 +531,21 @@ const DEFAULT_TOOLS: ToolsConfig = {
 };
 
 /**
- * Resolve tools config with defaults. Lab-control runs may set
- * tools.patch.validation.enabled = false to skip post-write validation.
+ * Resolve tools config with defaults. Honors the profile-driven default flip
+ * for tools.patch.validation.enabled:
+ *   - profile === "measurement"  → defaults to false (lab-control: don't block)
+ *   - profile === "coding"        → defaults to true  (run validation)
+ *   - profile undefined           → defaults to true  (legacy compatibility)
+ *
+ * User-set values always win.
  */
 export function resolveToolsConfig(config: QdevBotConfig): ToolsConfig {
+  const profileDefault =
+    config.profile === "measurement" ? false : true;
+  const userValidationEnabled = config.tools?.patch?.validation?.enabled;
+  const validationEnabled =
+    typeof userValidationEnabled === "boolean" ? userValidationEnabled : profileDefault;
+
   return {
     read: { ...DEFAULT_TOOLS.read, ...config.tools?.read },
     search: { ...DEFAULT_TOOLS.search, ...config.tools?.search },
@@ -543,6 +554,7 @@ export function resolveToolsConfig(config: QdevBotConfig): ToolsConfig {
       validation: {
         ...DEFAULT_TOOLS.patch.validation,
         ...config.tools?.patch?.validation,
+        enabled: validationEnabled,
         hooks: {
           ...DEFAULT_TOOLS.patch.validation.hooks,
           ...config.tools?.patch?.validation?.hooks,

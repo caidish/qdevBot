@@ -245,7 +245,8 @@ export async function createQdevBotSession(
     });
   }
 
-  const toolsConfig = resolveToolsConfig(config);
+  const profile: "measurement" | "coding" = opts.profile ?? config.profile ?? "measurement";
+  const toolsConfig = resolveToolsConfig({ ...config, profile });
   const hooksConfig = resolveHooksConfig(config);
   const snapshots = new SnapshotMap();
   const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, hooksConfig, bgConfig);
@@ -272,6 +273,7 @@ export async function createQdevBotSession(
     mcpAnnotations: instrMCPAdapter?.getAnnotations(),
     disabledTools: instrMCPAdapter ? new Set(instrMCPAdapter.getDisabledTools()) : undefined,
     hasDelegate: subagentRunner !== null,
+    profile,
   });
 
   // --- Resource Loader (injects our prompt) ---

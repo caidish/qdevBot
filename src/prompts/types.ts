@@ -3,6 +3,7 @@
  */
 
 import type { ToolAnnotations } from "../mcp/types.js";
+import type { Profile } from "../config.js";
 
 /** Prompt mode controls which sections are included in the system prompt. */
 export enum PromptMode {
@@ -28,4 +29,6 @@ export interface PromptBuildContext {
   disabledTools?: Set<string>;
   /** Whether the delegate tool is available (subagents enabled). */
   hasDelegate?: boolean;
+  /** Agent profile (default: measurement). Coding profile inserts the coding section. */
+  profile?: Profile;
 }

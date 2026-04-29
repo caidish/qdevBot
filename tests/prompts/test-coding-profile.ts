@@ -61,3 +61,73 @@ describe("buildCodingProfileSection", () => {
     expect(s).toContain("`todo_write`");
   });
 });
+
+import { resolveToolsConfig } from "../../src/config.js";
+import type { QdevBotConfig } from "../../src/config.js";
+
+const baseConfig: QdevBotConfig = {
+  models: { providers: {} },
+  agent: { defaultModel: "x/y", workspace: "/tmp/ws", thinkingLevel: "high" },
+  mcp: {},
+};
+
+describe("lab-control gate flip", () => {
+  it("measurement profile defaults patch validation OFF", () => {
+    const t = resolveToolsConfig({ ...baseConfig, profile: "measurement" });
+    expect(t.patch.validation.enabled).toBe(false);
+  });
+
+  it("coding profile defaults patch validation ON", () => {
+    const t = resolveToolsConfig({ ...baseConfig, profile: "coding" });
+    expect(t.patch.validation.enabled).toBe(true);
+  });
+
+  it("undefined profile (legacy) defaults to ON for backward compatibility", () => {
+    const t = resolveToolsConfig({ ...baseConfig });
+    expect(t.patch.validation.enabled).toBe(true);
+  });
+
+  it("user setting wins over profile default flip (coding + user false)", () => {
+    const t = resolveToolsConfig({
+      ...baseConfig,
+      profile: "coding",
+      tools: { patch: { validation: { enabled: false, hooks: {}, timeoutMs: 1000 } } },
+    });
+    expect(t.patch.validation.enabled).toBe(false);
+  });
+
+  it("user setting wins over profile default flip (measurement + user true)", () => {
+    const t = resolveToolsConfig({
+      ...baseConfig,
+      profile: "measurement",
+      tools: { patch: { validation: { enabled: true, hooks: {}, timeoutMs: 1000 } } },
+    });
+    expect(t.patch.validation.enabled).toBe(true);
+  });
+});
+
+describe("PromptBuildContext profile threading", () => {
+  it("buildQdevBotSystemPrompt with profile=coding includes the section", async () => {
+    const { buildQdevBotSystemPrompt, PromptMode } = await import("../../src/prompts/index.js");
+    const out = buildQdevBotSystemPrompt({
+      mode: PromptMode.Sub,
+      workspaceDir: "/tmp/none",
+      activeTools: ["read", "bash", "write"],
+      mcpToolNames: [],
+      profile: "coding",
+    } as any);
+    expect(out).toContain("## Coding profile");
+  });
+
+  it("buildQdevBotSystemPrompt with profile=measurement does not include the section", async () => {
+    const { buildQdevBotSystemPrompt, PromptMode } = await import("../../src/prompts/index.js");
+    const out = buildQdevBotSystemPrompt({
+      mode: PromptMode.Sub,
+      workspaceDir: "/tmp/none",
+      activeTools: ["read", "bash", "write"],
+      mcpToolNames: [],
+      profile: "measurement",
+    } as any);
+    expect(out).not.toContain("## Coding profile");
+  });
+});

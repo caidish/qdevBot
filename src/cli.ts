@@ -318,7 +318,7 @@ async function runJSON(args: CLIArgs): Promise<void> {
     process.env.QDEVBOT_TRACE_FILE ??
     join(homedir(), ".qdevbot", "traces", `run_${Date.now()}.jsonl`);
   const trace = new TraceEmitter(tracePath);
-  trace.emit({ type: "agent_start", model: args.model });
+  trace.emit({ type: "agent_start", model: args.model, profile: args.profile });
 
   const unsubscribe = subscribeToSession(botSession.session, {
     onTextDelta: (text) => chunks.push(text),

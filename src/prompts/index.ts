@@ -13,6 +13,7 @@ import { buildHeartbeatSection } from "./sections/heartbeat.js";
 import { buildReactionsSection } from "./sections/reactions.js";
 import { buildContextSection } from "./sections/context.js";
 import { buildSilentSection } from "./sections/silent.js";
+import { buildCodingProfileSection } from "./sections/coding-profile.js";
 
 /**
  * Build the complete qdevBot system prompt.
@@ -31,6 +32,10 @@ export function buildQdevBotSystemPrompt(ctx: PromptBuildContext): string {
 
   // 3. MCP instructions
   sections.push(buildMCPSection(ctx.mcpToolNames, ctx.mcpAnnotations, ctx.disabledTools));
+
+  // 3.5. Coding profile (only when profile === "coding")
+  const codingProfile = buildCodingProfileSection(ctx.profile);
+  if (codingProfile) sections.push(codingProfile);
 
   // 4. Skills (Full mode only)
   if (ctx.mode === PromptMode.Full) {
