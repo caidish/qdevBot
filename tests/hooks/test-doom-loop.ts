@@ -117,7 +117,7 @@ describe("extractErrorMap", () => {
   });
 });
 
-import { findRepeatingPattern } from "../../src/hooks/doom-loop.js";
+import { findRepeatingPattern, hasErrorMajority } from "../../src/hooks/doom-loop.js";
 
 describe("findRepeatingPattern", () => {
   const T = 3;
@@ -165,5 +165,43 @@ describe("findRepeatingPattern", () => {
   it("prefers shorter patterns when both match (consecutive-identical takes precedence)", () => {
     // [A,A,A] is length-1 x3; do not return length-3 x1
     expect(findRepeatingPattern(["A","A","A"], T)?.patternLength).toBe(1);
+  });
+});
+
+import type { Signature } from "../../src/hooks/doom-loop.js";
+
+describe("hasErrorMajority", () => {
+  function sigs(callIds: string[]): Signature[] {
+    return callIds.map((id) => ({ toolName: "x", canonicalArgs: "{}", callId: id }));
+  }
+
+  it("returns true when all matched calls errored (1.0 ≥ 0.5)", () => {
+    const errs = new Map([["c1", true], ["c2", true], ["c3", true]]);
+    expect(hasErrorMajority(sigs(["c1","c2","c3"]), errs, 0.5)).toBe(true);
+  });
+
+  it("returns false when no matched calls errored (0.0 < 0.5)", () => {
+    const errs = new Map([["c1", false], ["c2", false], ["c3", false]]);
+    expect(hasErrorMajority(sigs(["c1","c2","c3"]), errs, 0.5)).toBe(false);
+  });
+
+  it("returns true at exactly the fraction (0.5 ≥ 0.5)", () => {
+    const errs = new Map([["c1", true], ["c2", false], ["c3", true], ["c4", false]]);
+    expect(hasErrorMajority(sigs(["c1","c2","c3","c4"]), errs, 0.5)).toBe(true);
+  });
+
+  it("returns false when below the fraction (0.5 < 0.66)", () => {
+    const errs = new Map([["c1", true], ["c2", false], ["c3", true], ["c4", false]]);
+    expect(hasErrorMajority(sigs(["c1","c2","c3","c4"]), errs, 0.66)).toBe(false);
+  });
+
+  it("treats unknown call IDs as non-error (no entry in map)", () => {
+    const errs = new Map([["c1", true]]);
+    expect(hasErrorMajority(sigs(["c1","c2"]), errs, 0.5)).toBe(true);
+    expect(hasErrorMajority(sigs(["c1","c2","c3","c4"]), errs, 0.5)).toBe(false);
+  });
+
+  it("returns false on empty signature list (vacuously)", () => {
+    expect(hasErrorMajority([], new Map(), 0.5)).toBe(false);
   });
 });

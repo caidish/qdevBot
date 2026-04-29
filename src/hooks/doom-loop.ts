@@ -160,3 +160,21 @@ function countSuffixPatternRepetitions<T>(sequence: T[], L: number): number {
 function deepEq<T>(a: T, b: T): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
+
+/**
+ * Return true if at least `fraction` of the matched signatures correspond
+ * to error tool results. Unknown call IDs are treated as non-error (most
+ * conservative: don't fire if we can't confirm errors).
+ */
+export function hasErrorMajority(
+  matched: Signature[],
+  errorMap: Map<string, boolean>,
+  fraction: number,
+): boolean {
+  if (matched.length === 0) return false;
+  let errors = 0;
+  for (const sig of matched) {
+    if (errorMap.get(sig.callId) === true) errors += 1;
+  }
+  return errors / matched.length >= fraction;
+}
