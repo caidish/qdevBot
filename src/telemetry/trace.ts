@@ -19,7 +19,8 @@ export type TraceEvent =
   | { type: "tool_start"; name: string; args_bytes: number; call_id: string }
   | { type: "tool_end"; call_id: string; ok: boolean; latency_ms: number; result_bytes: number }
   | { type: "doom_loop_detected"; pattern_length: number; repetitions: number; suppressed_by_guard: boolean }
-  | { type: "reflection_injected"; tool_name: string; call_id: string };
+  | { type: "reflection_injected"; tool_name: string; call_id: string }
+  | { type: "tool_result_pruned"; count: number; bytes_freed: number };
 
 export class TraceEmitter {
   private disabled = false;
@@ -69,6 +70,10 @@ export class TraceEmitter {
 
   recordReflectionInjected(toolName: string, callId: string): void {
     this.emit({ type: "reflection_injected", tool_name: toolName, call_id: callId });
+  }
+
+  recordPruning(count: number, bytesFreed: number): void {
+    this.emit({ type: "tool_result_pruned", count, bytes_freed: bytesFreed });
   }
 }
 

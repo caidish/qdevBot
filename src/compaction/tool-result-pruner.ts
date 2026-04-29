@@ -7,13 +7,24 @@
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { ToolResultPruningConfig } from "./index.js";
 
+interface PrunerTraceSink {
+  recordPruning(count: number, bytesFreed: number): void;
+}
+
 /**
- * Check if a message is a tool result message.
- * Tool result messages have role "tool" and content array.
+ * Check if a message is a Pi-Agent tool result message.
+ * Pi-Agent's transformContext sees role "toolResult" (camelCase), not the
+ * Anthropic-wire "tool" — see src/hooks/doom-loop.ts for the same convention.
  */
-function isToolResult(msg: unknown): msg is { role: "tool"; tool_use_id: string; content: Array<{ type: string; text?: string }> } {
+function isToolResult(msg: unknown): msg is {
+  role: "toolResult";
+  toolCallId: string;
+  toolName?: string;
+  content: Array<{ type: string; text?: string }>;
+  isError?: boolean;
+} {
   const m = msg as unknown as Record<string, unknown>;
-  return m?.role === "tool" && Array.isArray(m.content);
+  return m?.role === "toolResult" && Array.isArray(m.content);
 }
 
 /**
@@ -24,21 +35,26 @@ function isAssistantMessage(msg: unknown): boolean {
 }
 
 /**
- * Extract the tool name from a preceding assistant message's tool_use block.
+ * Extract the tool name for a tool result. Prefers the toolName field that
+ * Pi-Agent attaches directly to the toolResult; falls back to scanning the
+ * preceding assistant message for a `toolCall` block with matching id.
  */
 function findToolNameForResult(messages: AgentMessage[], toolResultIndex: number): string | undefined {
   const toolResult = messages[toolResultIndex] as unknown as Record<string, unknown>;
-  const toolUseId = toolResult.tool_use_id as string | undefined;
-  if (!toolUseId) return undefined;
+  if (typeof toolResult.toolName === "string" && toolResult.toolName) {
+    return toolResult.toolName as string;
+  }
+  const callId = toolResult.toolCallId as string | undefined;
+  if (!callId) return undefined;
 
-  // Walk backwards to find the assistant message with this tool_use
+  // Walk backwards to find the assistant message with this toolCall block
   for (let i = toolResultIndex - 1; i >= 0; i--) {
     const msg = messages[i] as unknown as Record<string, unknown>;
     if (msg.role !== "assistant") continue;
     const content = msg.content;
     if (!Array.isArray(content)) continue;
     for (const block of content as Array<Record<string, unknown>>) {
-      if (block.type === "tool_use" && block.id === toolUseId) {
+      if (block.type === "toolCall" && block.id === callId) {
         return block.name as string | undefined;
       }
     }
@@ -75,6 +91,7 @@ function resultSizeBytes(msg: unknown): number {
  */
 export function createToolResultPruner(
   config: ToolResultPruningConfig,
+  trace?: PrunerTraceSink,
 ): (messages: AgentMessage[]) => AgentMessage[] {
   if (!config.enabled) {
     return (messages) => messages;
@@ -134,14 +151,17 @@ export function createToolResultPruner(
 
     // Build new array with pruned results
     const result: AgentMessage[] = [];
+    let bytesFreed = 0;
     for (let i = 0; i < messages.length; i++) {
       if (eligibleForPrune.has(i)) {
         const original = messages[i] as unknown as Record<string, unknown>;
         const toolName = findToolNameForResult(messages, i) || "unknown";
         const originalSize = resultSizeBytes(messages[i]);
+        const placeholder = `[Pruned: ${toolName} — ${originalSize} bytes]`;
+        bytesFreed += originalSize - new TextEncoder().encode(placeholder).length;
         const prunedMsg = {
           ...original,
-          content: [{ type: "text" as const, text: `[Pruned: ${toolName} — ${originalSize} bytes]` }],
+          content: [{ type: "text" as const, text: placeholder }],
         };
         result.push(prunedMsg as AgentMessage);
       } else {
@@ -149,6 +169,7 @@ export function createToolResultPruner(
       }
     }
 
+    trace?.recordPruning(eligibleForPrune.size, bytesFreed);
     return result;
   };
 }
