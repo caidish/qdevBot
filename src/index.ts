@@ -22,3 +22,4 @@ export { InstrMCPAdapter } from "./mcp/instrmcp-adapter.js";
 export { InstrMCPManager } from "./mcp/manager.js";
 export { subscribeToSession, type QdevBotEventCallbacks, type SubscribeOptions } from "./events.js";
 export { startRPCServer } from "./rpc.js";
+export { TraceEmitter, type TraceEvent } from "./telemetry/trace.js";

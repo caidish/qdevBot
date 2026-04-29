@@ -514,3 +514,21 @@
 - [x] `npx vitest run` 726/726 pass (27 files)
 - [x] Smoke test: `node dist/cli.js -m "..."` returns correct response
 - [x] Background wrapper audit for v0.58 parallel-tool execution — no changes needed (JS single-threaded `++counter` is atomic, 48 background tests green)
+
+## Phase 28 — Systematic benchmark harness
+
+- [x] Bootstrap qdevbot/bench/ package + console script
+- [x] Manifest schema + resume_filter
+- [x] JSONL trace parser + summary
+- [x] Per-task instruction generator
+- [x] Node JSONL trace emitter
+- [x] Wire trace emitter into qdevbot -m JSON mode
+- [x] Parameterize docker-compose.yml via env vars
+- [x] docker/run_one.sh + back-compat run.sh shim
+- [x] Single-task Python runner (run_one_task)
+- [x] Batch runner with thread-pool slot allocation
+- [x] Resume support (re-run only error/timeout/missing)
+- [x] Grader adapter calling qdevbench LLMGrader
+- [x] qdevbot-bench CLI (list/run/grade/report/init)
+- [x] Documentation + manual test plan
+- [x] First green batch + delete obsolete benchmark/silver instruction files

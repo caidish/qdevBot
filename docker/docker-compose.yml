@@ -1,19 +1,21 @@
 # qdevBot E2E — agent + instrmcp sidecar.
 # Run from this directory: `./run.sh` (or docker compose up --build --abort-on-container-exit).
+#
+# Note: all COMPOSE_* env vars MUST be absolute host paths. Relative paths
+# would be interpreted by Docker as named volumes (silent data loss).
 
 services:
   instrmcp:
     image: qdevbench-sidecar-base:latest
-    container_name: qdevbot-e2e-instrmcp
     volumes:
-      - ../benchmark/silver/QDB_11I1RKMGG:/app/task:ro
+      - ${COMPOSE_TASK_DIR}:/app/task:ro
       # Mount the shared artifacts volume at BOTH /app/artifacts (the
       # sidecar's native export loop path) AND /artifacts (the path the
       # agent instructs the kernel to write to). Without the second
       # mount, files written to /artifacts land in the container FS and
       # never reach the host.
-      - ./artifacts:/app/artifacts
-      - ./artifacts:/artifacts
+      - ${COMPOSE_ARTIFACTS_DIR}:/app/artifacts
+      - ${COMPOSE_ARTIFACTS_DIR}:/artifacts
     healthcheck:
       test: ["CMD", "bash", "/app/healthcheck.sh"]
       interval: 10s
@@ -25,17 +27,20 @@ services:
     build:
       context: ..
       dockerfile: docker/agent/Dockerfile
-    container_name: qdevbot-e2e-agent
     depends_on:
       instrmcp:
         condition: service_healthy
     env_file:
       - .env
     environment:
-      - QDEVBOT_TIMEOUT_SEC=900
+      - QDEVBOT_TIMEOUT_SEC=${QDEVBOT_TIMEOUT_SEC:-900}
+      - QDEVBOT_TRACE_FILE=/trace.jsonl
+      - TASK_ID=${TASK_ID}
     volumes:
-      - ../benchmark/silver/QDB_11I1RKMGG:/task:ro
-      - ./artifacts:/artifacts
+      - ${COMPOSE_TASK_DIR}:/task:ro
+      - ${COMPOSE_ARTIFACTS_DIR}:/artifacts
+      - ${COMPOSE_INSTRUCTIONS_DIR}:/instructions:ro
+      - ${COMPOSE_TRACE_FILE}:/trace.jsonl
       # Mount the host's qdevbot config so custom providers (physcai,
       # etc.) and model.json propagate into the container. Optional: if
       # absent, the entrypoint falls back to ANTHROPIC_API_KEY in .env.

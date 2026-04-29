@@ -1,66 +1,55 @@
-# Manual Tests — Planning Frontend (2026-04-22)
+# Manual tests — Phase 28 systematic benchmark harness
 
-All tests must run against a real LLM in a real terminal — no mocks.
+## Test 1: Phase 27 smoke still passes via run.sh shim
+- Precondition: `docker/.env` set, sidecar image present, qdevbench checkout at default path.
+- Steps:
+  1. `cd docker && ./run.sh`
+- Expected: `artifacts/reward.txt` == 1, `artifacts/trace.jsonl` non-empty,
+  at least one `.db` or `.png` in `artifacts/`.
+- Pass: [ ]
 
-## Test 1: Multi-step todo lifecycle (real conversation)
-**Precondition:** clean session, `npx qdevbot` interactive in a real terminal (not --plain).
-**Steps:**
-1. Prompt: `Calculate 1+1, then 1+2, then 1+3. Use the todo system to track each calculation as a separate task.`
-2. Observe agent calls `todo_write` with 3 pending items.
-**Expected immediately after first todo_write:**
-- TodoPanel above input box shows all 3 items, all with `○` (white).
-- Inline render in conversation under the `todo_write` line shows `(new)` suffix on each.
-- StatusBar shows `○3` (no completed/in_progress yet).
-3. Wait for the agent to mark item 1 in_progress, then completed, then item 2, etc.
-**Expected after each transition:**
-- TodoPanel updates live (in_progress is `⏵` cyan bold; completed is `✓` green strikethrough).
-- Inline diff appears in the conversation showing only the changed item with `(was X)` suffix.
-- StatusBar count updates each time.
-**Pass/Fail:** [ ]
+## Test 2: Single-task run via qdevbot-bench
+- Precondition: `pip install -e qdevbot` done, prereqs from Test 1.
+- Steps:
+  1. `qdevbot-bench run --tier silver --tasks QDB_11I1RKMGG`
+- Expected: a new `~/.qdevbot/bench/runs/<run-id>/` directory; manifest
+  reports `smoke_pass`; `tasks/QDB_11I1RKMGG/trace.jsonl` is non-empty;
+  artifacts present.
+- Pass: [ ]
 
-## Test 2: ctrl+\ panel toggle
-**Precondition:** session from Test 1 with active todos, panel visible.
-**Steps:**
-1. Press `ctrl+\`.
-**Expected:** Panel collapses to single line `─── todos: ✓N ⏵N ○N (ctrl+\ to expand) ───`.
-2. Press `ctrl+\` again.
-**Expected:** Panel re-expands to full list.
-**Pass/Fail:** [ ]
+## Test 3: Two-task --parallel 2 run
+- Precondition: enough RAM for two sidecars (~6 GB headroom).
+- Steps:
+  1. `qdevbot-bench run --tier silver --tasks QDB_11I1RKMGG,QDB_2LXECTRRD --parallel 2`
+  2. While running: `docker compose ls` — expect TWO distinct project names
+     starting with `qdevbot-bench-…-s0` and `…-s1`.
+- Expected: both tasks complete, no port conflicts, both manifest rows
+  populated, both compose projects gone after the run finishes.
+- Pass: [ ]
 
-## Test 3: Plan-file toast (real subagent delegation)
-**Precondition:** clean session.
-**Steps:**
-1. Prompt: `Plan a charge stability sweep of gate Vg1 with reasonable parameters.`
-2. Wait for `delegate("planner", ...)` call to complete.
-**Expected:**
-- Conversation shows `📋 Plan written: plans/2026-04-22-charge-stability-...-v1.md` in cyan.
-- File exists on disk at the indicated path.
-- File contains sections: `## Objective`, `## Implementation Plan`, `## Verification`, `## Risks`.
-**Pass/Fail:** [ ]
+## Test 4: Grading is idempotent
+- Precondition: completed run from Test 2 or 3, `OPENAI_API_KEY` exported.
+- Steps:
+  1. `qdevbot-bench grade <run-id>`
+  2. Note the `total_score` of one task.
+  3. `qdevbot-bench grade <run-id>` again.
+- Expected: second invocation overwrites `grade.json`; manifest row
+  `grade.graded_at` is updated.
+- Pass: [ ]
 
-## Test 4: Empty-state hiding
-**Precondition:** session with all todos completed (or no todos).
-**Steps:**
-1. From a session with 1+ todos, mark all completed via further prompts; then start a new session.
-**Expected:**
-- TodoPanel auto-hides when there are no non-cancelled todos.
-- StatusBar omits the todo breakdown entirely (no `✓N` slot).
-**Pass/Fail:** [ ]
+## Test 5: --resume re-runs only error/timeout tasks
+- Precondition: a manifest with at least one `smoke_pass` and one
+  artificially-set `error` row. (To set up: complete a small batch, then
+  hand-edit manifest.json to flip one row's status to "error" before
+  invoking resume.)
+- Steps:
+  1. `qdevbot-bench run --tier silver --tasks <id1>,<id2> --resume <run-id>`
+- Expected: only the `error` task is re-run; the `smoke_pass` row is kept.
+- Pass: [ ]
 
-## Test 5: Compaction round-trip with real LLM
-**Precondition:** session with 3+ active todos at varying statuses, near 70%+ context usage.
-**Steps:**
-1. Trigger `/compact`.
-2. Wait for compaction to complete.
-3. Observe the panel.
-**Expected:** Panel shows the same todos with the same statuses (restored from `compaction/todos.md`).
-**Pass/Fail:** [ ]
-
-## Test 6: Docker E2E (regression)
-**Precondition:** `docker/.env` configured, `qdevbench-sidecar-base:latest` built.
-**Steps:**
-1. Run `./docker/run.sh`.
-**Expected:**
-- `docker/artifacts/reward.txt` contains `1`.
-- The agent log (`docker/artifacts/agent.log`) shows at least one `delegate(planner)` and one `todo_write` call firing.
-**Pass/Fail:** [ ]
+## Test 6: report renders correctly
+- Precondition: any completed run from Test 2/3 (graded or ungraded both work).
+- Steps:
+  1. `qdevbot-bench report <run-id>`
+- Expected: markdown table with one row per task, including grade column.
+- Pass: [ ]

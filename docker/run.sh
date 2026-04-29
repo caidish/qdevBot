@@ -1,44 +1,37 @@
 #!/usr/bin/env bash
-# Run the qdevBot E2E (agent + instrmcp) and print the reward.
+# Backwards-compatible Phase 27 smoke entrypoint.
+# Delegates to run_one.sh with the canonical QDB_11I1RKMGG task path.
 
 set -euo pipefail
-
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$HERE"
 
-if [[ ! -f .env ]]; then
-  echo "ERROR: $HERE/.env not found."
-  echo "  cp .env.example .env && \$EDITOR .env"
-  exit 1
+TASK_ID="QDB_11I1RKMGG"
+QDEVBENCH_ROOT="${QDEVBENCH_ROOT:-$HOME/Documents/GitHub/qdevbench}"
+TASK_DIR="$QDEVBENCH_ROOT/benchmark_silver/$TASK_ID"
+
+if [[ ! -d "$TASK_DIR" ]]; then
+  echo "ERROR: task dir not found: $TASK_DIR" >&2
+  echo "Set QDEVBENCH_ROOT to your qdevbench checkout." >&2
+  exit 2
 fi
 
-if ! docker image inspect qdevbench-sidecar-base:latest >/dev/null 2>&1; then
-  cat <<'MSG' >&2
-ERROR: required image `qdevbench-sidecar-base:latest` is not available.
-Build it once from the qdevbench repo:
+# Generate instructions into the historical artifacts/ subtree so existing
+# users still get a familiar layout.
+ARTIFACTS_DIR="$HERE/artifacts"
+INSTR_DIR="$ARTIFACTS_DIR/instructions"
+TRACE_FILE="$ARTIFACTS_DIR/trace.jsonl"
+mkdir -p "$INSTR_DIR"
 
-  cd ~/Documents/GitHub/qdevbench/docker/sidecar-base
-  docker build -t qdevbench-sidecar-base:latest .
+python -c "
+from pathlib import Path
+from qdevbot.bench.instructions import generate_instruction_files
+generate_instruction_files(Path('$TASK_DIR'), Path('$INSTR_DIR'))
+" || { echo "ERROR: failed to generate instruction files. Is the qdevbot package installed (pip install -e qdevbot)?" >&2; exit 2; }
 
-Then re-run this script.
-MSG
-  exit 1
-fi
-
-mkdir -p artifacts
-# Reset reward so stale output doesn't confuse a failed run.
-rm -f artifacts/reward.txt artifacts/result.json artifacts/agent.log
-
-echo "[run.sh] Launching docker compose (this rebuilds the agent image)"
-docker compose --env-file .env up --build --abort-on-container-exit
-EXIT=$?
-
-echo
-if [[ -f artifacts/reward.txt ]]; then
-  REWARD="$(cat artifacts/reward.txt)"
-  echo "[run.sh] reward=$REWARD"
-else
-  echo "[run.sh] no reward.txt produced"
-fi
-
-exit $EXIT
+exec "$HERE/run_one.sh" \
+  --task-dir       "$TASK_DIR" \
+  --task-id        "$TASK_ID" \
+  --instructions-dir "$INSTR_DIR" \
+  --artifacts-dir  "$ARTIFACTS_DIR" \
+  --trace-file     "$TRACE_FILE" \
+  --project        "qdevbot-phase27-smoke"

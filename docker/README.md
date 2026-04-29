@@ -59,3 +59,29 @@ slate.
 ## Design reference
 
 `docs/superpowers/specs/2026-04-21-docker-e2e-benchmark-design.md`.
+
+---
+
+## Phase 28 — Batch benchmarking
+
+The `./run.sh` smoke harness above runs ONE canonical task. For systematic
+batch runs across many qdevbench tasks (with telemetry + grading), use the
+Python orchestrator:
+
+```bash
+qdevbot-bench list --tier silver
+qdevbot-bench run --tier silver --tasks QDB_11I1RKMGG
+qdevbot-bench run --tier silver --parallel 2 --grade
+qdevbot-bench report <run-id>
+```
+
+The orchestrator shells out to `docker/run_one.sh` (a parameterized version
+of `run.sh`) for each task. Each parallel slot uses a unique compose project
+name to avoid collisions.
+
+See `qdevbot/bench/README.md` for full CLI reference, manifest schema, and
+trace schema.
+
+Prerequisites: same as `./run.sh` (Docker + `qdevbench-sidecar-base:latest`
++ `.env`), plus `pip install -e qdevbot` and `OPENAI_API_KEY` for the
+grading step.

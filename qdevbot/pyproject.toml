@@ -14,3 +14,10 @@ dependencies = []
 [project.optional-dependencies]
 bench = ["qdevbench"]
 dev = ["pytest", "pytest-asyncio"]
+
+[project.scripts]
+qdevbot-bench = "qdevbot.bench.cli:main"
+
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["qdevbot*"]

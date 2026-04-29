@@ -36,6 +36,8 @@ if [[ $HAS_HOST_CONFIG -eq 0 && -z "${ANTHROPIC_API_KEY:-}" ]]; then
   fail "no credentials: neither /host-config/model.json nor ANTHROPIC_API_KEY is available"
 fi
 
+log "Task ID: ${TASK_ID:-unknown}"
+
 # 2. Workspace onboard (idempotent; writes defaults, preserves existing configs).
 log "Running qdevbot onboard"
 qdevbot onboard >> "$LOG_FILE" 2>&1 || fail "qdevbot onboard failed"
@@ -59,19 +61,20 @@ if [[ -n "${QDEVBOT_MODEL:-}" ]]; then
 fi
 
 # 4. Prompt assembly.
-if [[ ! -f "$TASK_DIR/instruction.md" ]]; then
-  fail "missing $TASK_DIR/instruction.md"
+INSTR_DIR="${INSTRUCTIONS_DIR:-/instructions}"
+if [[ ! -f "$INSTR_DIR/instruction.md" ]]; then
+  fail "missing $INSTR_DIR/instruction.md"
 fi
-PROMPT="$(cat "$TASK_DIR/instruction.md")"
-if [[ -f "$TASK_DIR/agent_memory.md" ]]; then
+PROMPT="$(cat "$INSTR_DIR/instruction.md")"
+if [[ -f "$INSTR_DIR/agent_memory.md" ]]; then
   PROMPT="$PROMPT
 
 ---
 
-$(cat "$TASK_DIR/agent_memory.md")"
+$(cat "$INSTR_DIR/agent_memory.md")"
 fi
 PROMPT_BYTES="${#PROMPT}"
-log "Prompt assembled ($PROMPT_BYTES bytes)"
+log "Prompt assembled ($PROMPT_BYTES bytes) from $INSTR_DIR"
 
 # 5. Run agent (bounded by timeout; never let set -e kill us on non-zero).
 log "Running qdevbot -m (timeout=${TIMEOUT_SEC}s)"
@@ -92,7 +95,7 @@ log "Artifacts found: .db=$DB_COUNT .png=$PNG_COUNT"
 
 cat > "$RESULT_FILE" <<JSON
 {
-  "task_id": "QDB_11I1RKMGG",
+  "task_id": "${TASK_ID:-unknown}",
   "exit_code": $EXIT_CODE,
   "duration_seconds": $DURATION,
   "prompt_bytes": $PROMPT_BYTES,
