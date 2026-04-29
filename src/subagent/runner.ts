@@ -20,7 +20,7 @@ import type { QdevBotConfig, MCPServerConfig } from "../config.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import type { MemoryManager } from "../memory/index.js";
 import { createToolResultPruner } from "../compaction/index.js";
-import { parseModelRef } from "../config.js";
+import { parseModelRef, resolveToolsConfig } from "../config.js";
 import { resolveModelFromConfig } from "../model-resolver.js";
 import { resolveRoleConfig } from "./role-registry.js";
 import { createSubagentTools } from "./tool-factory.js";
@@ -79,6 +79,7 @@ export class SubagentRunner {
       memoryManager,
       resultCallback,
       workspaceDir,
+      toolsConfig: resolveToolsConfig(config),
     });
 
     // 4. Transcript logger

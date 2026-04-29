@@ -26,7 +26,7 @@ import { TranscriptLogger } from "../src/subagent/transcript.js";
 import { buildSubagentPrompt, buildTaskMessage } from "../src/subagent/prompt-builder.js";
 import { createSubagentTools, type ToolFactoryDeps } from "../src/subagent/tool-factory.js";
 import { createSubmitResultTool, type SubmitResultPayload } from "../src/tools/submit-result.js";
-import { resolveSubagentConfig, splitOldConfig, composeConfig, type QdevBotConfig } from "../src/config.js";
+import { resolveSubagentConfig, resolveToolsConfig, splitOldConfig, composeConfig, type QdevBotConfig } from "../src/config.js";
 import { MemoryManager } from "../src/memory/index.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -237,9 +237,13 @@ describe("DEFAULT_ROLES", () => {
     expect(w.workspaceFiles).toContain("WORKFLOW.md");
   });
 
-  it("analyst: read+bash+write+edit base, shared-readonly MCP, includes safety_check", () => {
+  it("analyst: read+bash+write base (edit removed Phase 1), shared-readonly MCP, includes patch+safety_check", () => {
     const a = DEFAULT_ROLES.analyst;
-    expect(a.baseTools).toEqual(["read", "bash", "write", "edit"]);
+    expect(a.baseTools).toEqual(["read", "bash", "write"]);
+    expect(a.customTools).toContain("patch");
+    expect(a.customTools).toContain("multi_patch");
+    expect(a.customTools).toContain("fs_search");
+    expect(a.customTools).toContain("find_files");
     expect(a.customTools).toContain("instrmcp");
     expect(a.customTools).toContain("safety_check");
     expect(a.customTools).toContain("memory_search");
@@ -534,6 +538,7 @@ describe("Read-only MCP wrapper", () => {
       memoryManager,
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
+      toolsConfig: resolveToolsConfig({} as any),
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -567,6 +572,7 @@ describe("Read-only MCP wrapper", () => {
       memoryManager,
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
+      toolsConfig: resolveToolsConfig({} as any),
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -591,6 +597,7 @@ describe("Read-only MCP wrapper", () => {
       memoryManager,
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
+      toolsConfig: resolveToolsConfig({} as any),
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -617,6 +624,7 @@ describe("Read-only MCP wrapper", () => {
       memoryManager,
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
+      toolsConfig: resolveToolsConfig({} as any),
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -640,6 +648,7 @@ describe("Read-only MCP wrapper", () => {
       memoryManager,
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
+      toolsConfig: resolveToolsConfig({} as any),
     });
 
     const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp")!;
@@ -675,6 +684,7 @@ describe("Tool factory — role tool sets", () => {
       memoryManager,
       resultCallback: vi.fn(),
       workspaceDir: tmpDir,
+      toolsConfig: resolveToolsConfig({} as any),
     };
   }
 
@@ -691,12 +701,12 @@ describe("Tool factory — role tool sets", () => {
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("write");
   });
 
-  it("analyst gets read, bash, write, edit as base tools", async () => {
+  it("analyst gets read, bash, write as base tools (edit removed in Phase 1)", async () => {
     const toolSet = await createSubagentTools(DEFAULT_ROLES.analyst, makeDeps());
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("read");
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("bash");
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("write");
-    expect(Object.keys(toolSet.baseToolsOverride)).toContain("edit");
+    expect(Object.keys(toolSet.baseToolsOverride)).not.toContain("edit");
   });
 
   it("planner gets only read as base tool", async () => {

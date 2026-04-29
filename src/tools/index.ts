@@ -10,10 +10,12 @@ import type { BackgroundTaskManager } from "../background/manager.js";
 import type { BackgroundSignal } from "../background/signal.js";
 import { wrapToolForBackground, wrapToolDefinitionForBackground } from "../background/wrapper.js";
 import { MemoryManager } from "../memory/index.js";
+import { SnapshotMap } from "./internal/snapshots.js";
 import { createReadTool } from "./read.js";
 import { createBashTool } from "./bash.js";
-import { createEditTool } from "./edit.js";
 import { createWriteTool } from "./write.js";
+import { createPatchTool, createMultiPatchTool } from "./patch.js";
+import { createFsSearchTool, createFindFilesTool } from "./search.js";
 import {
   createInstrMCPProxyTool,
   createSafetyCheckTool,
@@ -24,9 +26,9 @@ import {
   createMemorySearchTool,
 } from "./memory.js";
 import { createCheckBackgroundTool } from "./check-background.js";
-import { createPlanTool } from "../planning/tool-plan.js";
 import { createDelegateTool } from "./delegate.js";
 import type { SubagentRunner } from "../subagent/runner.js";
+import type { ToolsConfig } from "../config.js";
 
 export interface BackgroundWrapConfig {
   manager: BackgroundTaskManager;
@@ -36,13 +38,19 @@ export interface BackgroundWrapConfig {
   enabled: boolean;
 }
 
+export interface PlanningTools {
+  todo_write: ToolDefinition;
+  todo_read: ToolDefinition;
+}
+
 /**
  * Create the base tools override map for AgentSessionConfig.baseToolsOverride.
  * These replace Pi-Agent's default tools entirely.
- * When background config is provided, wraps bash for background execution.
+ * `edit` is omitted: patch (custom tool) is the editing primitive in Phase 1+.
  */
 export function createBaseToolsOverride(
   cwd: string,
+  toolsConfig: ToolsConfig,
   bgConfig?: BackgroundWrapConfig,
 ): Record<string, AgentTool> {
   let bash: AgentTool = createBashTool(cwd);
@@ -55,24 +63,21 @@ export function createBaseToolsOverride(
   }
 
   return {
-    read: createReadTool(cwd),
+    read: createReadTool(cwd, toolsConfig.read),
     bash,
-    edit: createEditTool(cwd),
     write: createWriteTool(cwd),
   };
 }
 
 /**
  * Create custom domain tools for AgentSessionConfig.customTools.
- * Includes instrMCP proxy, safety check, measurement plan, memory, and check_background tools.
- * When background config is provided, wraps instrmcp for background execution.
+ * Includes file ergonomics (patch, multi_patch, fs_search, find_files),
+ * domain tools (instrMCP, safety, measurement plan), memory, planning, delegate.
  */
-export interface PlanningTools {
-  todo_write: ToolDefinition;
-  todo_read: ToolDefinition;
-}
-
 export function createCustomTools(
+  cwd: string,
+  toolsConfig: ToolsConfig,
+  snapshots: SnapshotMap,
   adapter: InstrMCPAdapter | null,
   memoryManager: MemoryManager,
   bgConfig?: BackgroundWrapConfig,
@@ -89,6 +94,12 @@ export function createCustomTools(
   }
 
   const tools: ToolDefinition[] = [
+    // File ergonomics (Phase 1)
+    createPatchTool(cwd, snapshots, toolsConfig.patch.validation),
+    createMultiPatchTool(cwd, snapshots, toolsConfig.patch.validation),
+    createFsSearchTool(cwd, toolsConfig.search),
+    createFindFilesTool(cwd, toolsConfig.findFiles),
+    // Domain
     instrmcp,
     createSafetyCheckTool(),
     createMeasurementPlanTool(),
@@ -105,8 +116,6 @@ export function createCustomTools(
     tools.push(planningTools.todo_read);
   }
 
-  // Delegate tool — NOT bg-wrapped: subagents have their own budget enforcement
-  // (maxTurns/maxTokens) and auto-backgrounding loses results in single-message mode.
   if (subagentRunner) {
     tools.push(createDelegateTool(subagentRunner));
   }
@@ -116,8 +125,9 @@ export function createCustomTools(
 
 export { createReadTool } from "./read.js";
 export { createBashTool } from "./bash.js";
-export { createEditTool } from "./edit.js";
 export { createWriteTool } from "./write.js";
+export { createPatchTool, createMultiPatchTool } from "./patch.js";
+export { createFsSearchTool, createFindFilesTool } from "./search.js";
 export {
   createInstrMCPProxyTool,
   createSafetyCheckTool,
@@ -129,3 +139,4 @@ export {
 } from "./memory.js";
 export { createPlanTool } from "../planning/tool-plan.js";
 export { createDelegateTool } from "./delegate.js";
+export { SnapshotMap } from "./internal/snapshots.js";

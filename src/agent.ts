@@ -26,9 +26,11 @@ import {
   resolveAutoRecallConfig,
   resolveBackgroundConfig,
   resolveCompactionConfig,
+  resolveToolsConfig,
   type QdevBotConfig,
   type CompactionConfig,
 } from "./config.js";
+import { SnapshotMap } from "./tools/internal/snapshots.js";
 import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
 import { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
 import { InstrMCPAdapter } from "./mcp/instrmcp-adapter.js";
@@ -238,8 +240,13 @@ export async function createQdevBotSession(
     });
   }
 
-  const baseToolsOverride = createBaseToolsOverride(cwd, bgConfig);
+  const toolsConfig = resolveToolsConfig(config);
+  const snapshots = new SnapshotMap();
+  const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, bgConfig);
   const customTools = createCustomTools(
+    cwd,
+    toolsConfig,
+    snapshots,
     instrMCPAdapter,
     memoryManager,
     bgConfig,
