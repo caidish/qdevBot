@@ -25,6 +25,7 @@ interface CLIArgs {
   command: "run" | "onboard" | "setup" | "uninstall" | "help";
   sessionId?: string;
   plain?: boolean;
+  profile?: "measurement" | "coding";
 }
 
 function parseArgs(argv: string[]): CLIArgs {
@@ -61,6 +62,15 @@ function parseArgs(argv: string[]): CLIArgs {
       case "--plain":
         args.plain = true;
         break;
+      case "--profile": {
+        const v = argv[++i];
+        if (v !== "measurement" && v !== "coding") {
+          process.stderr.write(`unknown profile: ${v} (expected: measurement, coding)\n`);
+          process.exit(2);
+        }
+        args.profile = v;
+        break;
+      }
       case "onboard":
         args.command = "onboard";
         break;
@@ -109,6 +119,7 @@ Options:
   --cwd <path>        Working directory
   --session <id>      Resume session by ID
   --plain             Use plain readline mode (no TUI)
+  --profile <p>       Agent profile: measurement (default), coding
   -h, --help          Show this help
 
 Examples:
@@ -206,6 +217,7 @@ async function runInteractive(args: CLIArgs): Promise<void> {
     model: args.model,
     thinkingLevel: args.thinkingLevel,
     sessionId: args.sessionId,
+    profile: args.profile,
   });
 
   if (useTUI) {
@@ -275,6 +287,7 @@ async function runJSON(args: CLIArgs): Promise<void> {
     cwd: args.cwd,
     model: args.model,
     thinkingLevel: args.thinkingLevel,
+    profile: args.profile,
     // Not ephemeral — memory_save needs the user's workspace to persist data
   });
 

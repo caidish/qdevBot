@@ -32,6 +32,8 @@ export interface BackgroundConfig {
   bashTimeoutMs: number;
 }
 
+export type Profile = "measurement" | "coding";
+
 export interface ToolsConfig {
   read: {
     maxFileBytes: number;
@@ -71,6 +73,7 @@ export interface QdevBotConfig {
   compaction?: Partial<CompactionConfig> & { toolResultPruning?: Partial<ToolResultPruningConfig> };
   subagent?: Partial<SubagentConfig>;
   tools?: Partial<ToolsConfig>;
+  profile?: Profile;
   paramFilter?: {
     enabled?: boolean;
     drivers?: Record<string, { hidden: string[] }>;
@@ -138,6 +141,7 @@ export interface SettingConfig {
   compaction?: Partial<CompactionConfig> & { toolResultPruning?: Partial<ToolResultPruningConfig> };
   subagent?: Partial<SubagentConfig>;
   tools?: Partial<ToolsConfig>;
+  profile?: Profile;
 }
 
 // --- Path constants ---
@@ -266,6 +270,7 @@ export function splitOldConfig(old: QdevBotConfig): {
   if (old.compaction) setting.compaction = old.compaction;
   if (old.subagent) setting.subagent = old.subagent;
   if (old.tools) setting.tools = old.tools;
+  if (old.profile) setting.profile = old.profile;
 
   return {
     model: {
@@ -313,6 +318,7 @@ export function composeConfig(
   if (setting.compaction) config.compaction = setting.compaction;
   if (setting.subagent) config.subagent = setting.subagent;
   if (setting.tools) config.tools = setting.tools;
+  if (setting.profile) config.profile = setting.profile;
 
   return config;
 }

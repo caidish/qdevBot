@@ -62,6 +62,8 @@ export interface CreateQdevBotSessionOptions {
   ephemeral?: boolean;
   /** Prompt mode: Full (all sections) or Sub (no skills/memory/heartbeats) */
   promptMode?: PromptMode;
+  /** Agent profile (default: measurement). Coding profile swaps in implement-and-verify guidance. */
+  profile?: "measurement" | "coding";
 }
 
 export interface ContextUsageInfo {
