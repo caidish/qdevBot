@@ -16,11 +16,14 @@ export const REFLECTION_TEXT = `You must now deeply reflect on the error above:
 
 Do NOT skip this reflection.`;
 
+import { hasStructuredError } from "./internal/structured-error.js";
+
 /**
  * A result is an error if any of:
  *   - it is an Error instance (thrown and caught by the wrapper)
  *   - it has isError === true
  *   - it has a truthy error field
+ *   - its content carries a Phase-1-shaped { ok: false, error: {...} } JSON
  */
 export function isToolError(result: unknown): boolean {
   if (result instanceof Error) return true;
@@ -29,6 +32,7 @@ export function isToolError(result: unknown): boolean {
   const r = result as Record<string, unknown>;
   if (r.isError === true) return true;
   if (r.error !== null && r.error !== undefined && r.error !== false && r.error !== "") return true;
+  if (hasStructuredError(r.content)) return true;
   return false;
 }
 

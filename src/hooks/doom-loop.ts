@@ -35,6 +35,7 @@ function sortKeys(value: unknown): unknown {
 }
 
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import { hasStructuredError } from "./internal/structured-error.js";
 
 export interface Signature {
   toolName: string;
@@ -72,6 +73,11 @@ export function extractSignatures(messages: AgentMessage[]): Signature[] {
 /**
  * Build a Map<callId, isError> from tool-role messages so detection can
  * look up the outcome of each call referenced in a candidate pattern.
+ *
+ * Recognizes both Pi-Agent's SDK-level isError flag AND Phase 1's
+ * "structured error in content" convention ({ ok: false, error: {...} }
+ * JSON inside content text), since Phase 1 tools never throw — they
+ * report failures as successful results with structured payloads.
  */
 export function extractErrorMap(messages: AgentMessage[]): Map<string, boolean> {
   const map = new Map<string, boolean>();
@@ -80,7 +86,7 @@ export function extractErrorMap(messages: AgentMessage[]): Map<string, boolean> 
     if (m.role !== "toolResult") continue;
     const callId = m.toolCallId as string | undefined;
     if (!callId) continue;
-    const isError = Boolean(m.isError);
+    const isError = Boolean(m.isError) || hasStructuredError(m.content);
     map.set(callId, isError);
   }
   return map;

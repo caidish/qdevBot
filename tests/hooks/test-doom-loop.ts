@@ -116,6 +116,43 @@ describe("extractErrorMap", () => {
     ];
     expect(extractErrorMap(m).get("c1")).toBe(false);
   });
+
+  it("records structured ok:false JSON in content as error even when isError=false (Phase 1 convention)", () => {
+    const errBody = JSON.stringify({
+      ok: false,
+      error: { code: "NO_MATCH", message: "old_string not found", hint: "check spelling" },
+    });
+    const m = [
+      asstWithToolUse("c1", "patch", { file_path: "/tmp/x.txt", old_string: "Y", new_string: "Z" }),
+      toolResult("c1", errBody, false),
+    ];
+    expect(extractErrorMap(m).get("c1")).toBe(true);
+  });
+
+  it("does NOT record {ok:false} without an error object as an error", () => {
+    const m = [
+      asstWithToolUse("c1", "patch", {}),
+      toolResult("c1", JSON.stringify({ ok: false }), false),
+    ];
+    expect(extractErrorMap(m).get("c1")).toBe(false);
+  });
+
+  it("does NOT record opaque non-JSON content text as an error", () => {
+    const m = [
+      asstWithToolUse("c1", "bash", { command: "echo hello" }),
+      toolResult("c1", "hello\n", false),
+    ];
+    expect(extractErrorMap(m).get("c1")).toBe(false);
+  });
+
+  it("records reflection-wrapped <tool_call_error> XML as error (Phase 2 wrap pattern)", () => {
+    const wrapped = "<tool_call_error>\n  <cause><![CDATA[NO_MATCH]]></cause>\n  <reflection>reflect</reflection>\n</tool_call_error>";
+    const m = [
+      asstWithToolUse("c1", "patch", { file_path: "/tmp/x.txt", old_string: "Y", new_string: "Z" }),
+      toolResult("c1", wrapped, false),
+    ];
+    expect(extractErrorMap(m).get("c1")).toBe(true);
+  });
 });
 
 import { findRepeatingPattern, hasErrorMajority } from "../../src/hooks/doom-loop.js";

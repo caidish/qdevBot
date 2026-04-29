@@ -46,6 +46,53 @@ describe("isToolError", () => {
   it("returns true when the wrapper passes a caught Error instance", () => {
     expect(isToolError(new Error("caught"))).toBe(true);
   });
+  it("returns true for structured ok:false JSON in content[0].text (Phase 1 convention)", () => {
+    const result = {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            ok: false,
+            error: { code: "NO_MATCH", message: "old_string not found", hint: "check spelling" },
+          }),
+        },
+      ],
+      details: {},
+    };
+    expect(isToolError(result)).toBe(true);
+  });
+  it("returns false for {ok:false} without an error object (avoids misclassifying no-op success)", () => {
+    const result = {
+      content: [{ type: "text", text: JSON.stringify({ ok: false }) }],
+      details: {},
+    };
+    expect(isToolError(result)).toBe(false);
+  });
+  it("returns false when content text is not JSON (treats opaque text as success)", () => {
+    const result = {
+      content: [{ type: "text", text: "plain success message" }],
+      details: {},
+    };
+    expect(isToolError(result)).toBe(false);
+  });
+  it("returns true when content already carries the reflection-wrap XML (Phase 2 wrap pattern)", () => {
+    const wrapped = "<tool_call_error>\n  <cause><![CDATA[NO_MATCH]]></cause>\n  <reflection>reflect</reflection>\n</tool_call_error>";
+    const result = {
+      content: [{ type: "text", text: wrapped }],
+      details: {},
+    };
+    expect(isToolError(result)).toBe(true);
+  });
+  it("returns false when content merely mentions <tool_call_error> mid-text (e.g., a doc file)", () => {
+    // A file that documents the harness format — `read` returning this content
+    // must NOT be classified as an error.
+    const docText = "Phase 2 reflection wraps errors as <tool_call_error>...XML.\nSee spec for details.";
+    const result = {
+      content: [{ type: "text", text: docText }],
+      details: {},
+    };
+    expect(isToolError(result)).toBe(false);
+  });
 });
 
 describe("wrapErrorAsReflection", () => {
