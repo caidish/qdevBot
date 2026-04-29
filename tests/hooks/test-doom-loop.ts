@@ -116,3 +116,54 @@ describe("extractErrorMap", () => {
     expect(extractErrorMap(m).get("c1")).toBe(false);
   });
 });
+
+import { findRepeatingPattern } from "../../src/hooks/doom-loop.js";
+
+describe("findRepeatingPattern", () => {
+  const T = 3;
+  it("returns null for an empty sequence", () => {
+    expect(findRepeatingPattern([], T)).toBeNull();
+  });
+
+  it("returns null for a single element below threshold", () => {
+    expect(findRepeatingPattern(["A"], T)).toBeNull();
+  });
+
+  it("returns null for two consecutive identical (below threshold)", () => {
+    expect(findRepeatingPattern(["A", "A"], T)).toBeNull();
+  });
+
+  it("detects three consecutive identical at length 1", () => {
+    expect(findRepeatingPattern(["A", "A", "A"], T)).toEqual({ patternLength: 1, repetitions: 3 });
+  });
+
+  it("detects [A,B][A,B][A,B] at length 2", () => {
+    expect(findRepeatingPattern(["A","B","A","B","A","B"], T)).toEqual({ patternLength: 2, repetitions: 3 });
+  });
+
+  it("detects [A,B,C]x3 at length 3", () => {
+    expect(findRepeatingPattern(["A","B","C","A","B","C","A","B","C"], T)).toEqual({ patternLength: 3, repetitions: 3 });
+  });
+
+  it("returns null when the trailing partial pattern is incomplete", () => {
+    expect(findRepeatingPattern(["A","B","C","A","B"], T)).toBeNull();
+  });
+
+  it("does not detect when most recent breaks the pattern", () => {
+    expect(findRepeatingPattern(["A","A","B"], T)).toBeNull();
+  });
+
+  it("detects the [4,5]x3 suffix in a longer mixed history", () => {
+    const seq = ["1","2","3","1","2","3","4","5","4","5","4","5"];
+    expect(findRepeatingPattern(seq, T)).toEqual({ patternLength: 2, repetitions: 3 });
+  });
+
+  it("custom threshold of 2 fires earlier", () => {
+    expect(findRepeatingPattern(["A","A"], 2)).toEqual({ patternLength: 1, repetitions: 2 });
+  });
+
+  it("prefers shorter patterns when both match (consecutive-identical takes precedence)", () => {
+    // [A,A,A] is length-1 x3; do not return length-3 x1
+    expect(findRepeatingPattern(["A","A","A"], T)?.patternLength).toBe(1);
+  });
+});

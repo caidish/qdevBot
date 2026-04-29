@@ -85,3 +85,78 @@ export function extractErrorMap(messages: AgentMessage[]): Map<string, boolean> 
   }
   return map;
 }
+
+/**
+ * Find a repeating pattern at the suffix of the sequence. For each pattern
+ * length L = 1..sequence.length, count how many times the last-L slice
+ * repeats consecutively walking backwards. Return the FIRST hit (smallest L)
+ * that meets `threshold` repetitions; null if none.
+ *
+ * Direct port of ForgeCode's check_repeating_pattern (.ref_forgecode/
+ * crates/forge_app/src/hooks/doom_loop.rs).
+ */
+export function findRepeatingPattern<T>(
+  sequence: T[],
+  threshold: number,
+): { patternLength: number; repetitions: number } | null {
+  if (sequence.length === 0) return null;
+  if (sequence.length < threshold) return null;
+
+  for (let L = 1; L < sequence.length; L++) {
+    const reps = countSuffixPatternRepetitions(sequence, L);
+    if (reps >= threshold) return { patternLength: L, repetitions: reps };
+  }
+  return null;
+}
+
+/**
+ * Count how many times a pattern of length `L` repeats at the END of the
+ * sequence, walking backwards. The pattern is defined as the last L
+ * elements (the most-recent slice). Returns 0 if no repetition.
+ */
+function countSuffixPatternRepetitions<T>(sequence: T[], L: number): number {
+  if (L === 0 || sequence.length < L) return 0;
+
+  const total = sequence.length;
+
+  // If the total length is not a multiple of L, the trailing piece is a
+  // partial match — only counts as a "repetition" if it is a prefix of
+  // the pattern. Forge handles this; we mirror.
+  let checkLen = total;
+  let repetitions = 0;
+
+  if (total % L !== 0) {
+    const partialLen = total % L;
+    if (total < L + partialLen) return 0;
+    const patternStart = total - partialLen - L;
+    const pattern = sequence.slice(patternStart, patternStart + L);
+    const partial = sequence.slice(total - partialLen, total);
+    const prefix = pattern.slice(0, partialLen);
+    const matches = partial.every((v, i) => deepEq(v, prefix[i]));
+    if (!matches) return 0;
+    repetitions += 1;
+    checkLen = total - partialLen;
+  }
+
+  if (checkLen < L) return repetitions;
+
+  const patternStart = checkLen - L;
+  const pattern = sequence.slice(patternStart, checkLen);
+  repetitions += 1; // the pattern itself
+
+  let pos = patternStart;
+  while (pos >= L) {
+    pos -= L;
+    const chunk = sequence.slice(pos, pos + L);
+    if (chunk.every((v, i) => deepEq(v, pattern[i]))) {
+      repetitions += 1;
+    } else {
+      break;
+    }
+  }
+  return repetitions;
+}
+
+function deepEq<T>(a: T, b: T): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
