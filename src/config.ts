@@ -32,6 +32,28 @@ export interface BackgroundConfig {
   bashTimeoutMs: number;
 }
 
+export interface ToolsConfig {
+  read: {
+    maxFileBytes: number;
+    maxLines: number;
+    maxLineChars: number;
+  };
+  search: {
+    spawnTimeoutMs: number;
+    defaultHeadLimit: number;
+  };
+  findFiles: {
+    defaultHeadLimit: number;
+  };
+  patch: {
+    validation: {
+      enabled: boolean;
+      hooks: Record<string, string>;
+      timeoutMs: number;
+    };
+  };
+}
+
 export interface QdevBotConfig {
   models: {
     providers: Record<string, ProviderConfig>;
@@ -48,6 +70,7 @@ export interface QdevBotConfig {
   background?: Partial<BackgroundConfig>;
   compaction?: Partial<CompactionConfig> & { toolResultPruning?: Partial<ToolResultPruningConfig> };
   subagent?: Partial<SubagentConfig>;
+  tools?: Partial<ToolsConfig>;
   paramFilter?: {
     enabled?: boolean;
     drivers?: Record<string, { hidden: string[] }>;
@@ -114,6 +137,7 @@ export interface SettingConfig {
   background?: Partial<BackgroundConfig>;
   compaction?: Partial<CompactionConfig> & { toolResultPruning?: Partial<ToolResultPruningConfig> };
   subagent?: Partial<SubagentConfig>;
+  tools?: Partial<ToolsConfig>;
 }
 
 // --- Path constants ---
@@ -241,6 +265,7 @@ export function splitOldConfig(old: QdevBotConfig): {
   if (old.background) setting.background = old.background;
   if (old.compaction) setting.compaction = old.compaction;
   if (old.subagent) setting.subagent = old.subagent;
+  if (old.tools) setting.tools = old.tools;
 
   return {
     model: {
@@ -287,6 +312,7 @@ export function composeConfig(
   if (setting.background) config.background = setting.background;
   if (setting.compaction) config.compaction = setting.compaction;
   if (setting.subagent) config.subagent = setting.subagent;
+  if (setting.tools) config.tools = setting.tools;
 
   return config;
 }
@@ -462,6 +488,54 @@ const DEFAULT_BACKGROUND: BackgroundConfig = {
   instrMcpTimeoutMs: 60_000,
   bashTimeoutMs: 120_000,
 };
+
+const DEFAULT_TOOLS: ToolsConfig = {
+  read: {
+    maxFileBytes: 10 * 1024 * 1024,
+    maxLines: 2000,
+    maxLineChars: 500,
+  },
+  search: {
+    spawnTimeoutMs: 30_000,
+    defaultHeadLimit: 50,
+  },
+  findFiles: {
+    defaultHeadLimit: 200,
+  },
+  patch: {
+    validation: {
+      enabled: true,
+      hooks: {
+        ".ts": "tsc --noEmit {file}",
+        ".tsx": "tsc --noEmit {file}",
+        ".py": "python -m py_compile {file}",
+      },
+      timeoutMs: 15_000,
+    },
+  },
+};
+
+/**
+ * Resolve tools config with defaults. Lab-control runs may set
+ * tools.patch.validation.enabled = false to skip post-write validation.
+ */
+export function resolveToolsConfig(config: QdevBotConfig): ToolsConfig {
+  return {
+    read: { ...DEFAULT_TOOLS.read, ...config.tools?.read },
+    search: { ...DEFAULT_TOOLS.search, ...config.tools?.search },
+    findFiles: { ...DEFAULT_TOOLS.findFiles, ...config.tools?.findFiles },
+    patch: {
+      validation: {
+        ...DEFAULT_TOOLS.patch.validation,
+        ...config.tools?.patch?.validation,
+        hooks: {
+          ...DEFAULT_TOOLS.patch.validation.hooks,
+          ...config.tools?.patch?.validation?.hooks,
+        },
+      },
+    },
+  };
+}
 
 /**
  * Resolve auto-recall config with defaults.
