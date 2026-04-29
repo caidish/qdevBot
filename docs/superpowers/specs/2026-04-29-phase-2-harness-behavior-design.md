@@ -345,47 +345,147 @@ Extending the existing `TraceEvent` union in `src/telemetry/trace.ts`:
 
 ## Testing strategy
 
-### Unit tests (vitest)
+Targeting roughly Phase 1 coverage density (~60+ unit cases across the new code) plus integration tests for the wiring points and a 6-case manual plan. Each unit test names a specific behavior or boundary, not just a category.
 
-- `tests/hooks/test-doom-loop.ts`
-  - Pattern detection at length 1, 2, 3, 4
-  - Threshold (default 3)
-  - Consecutive-identical takes precedence over multi-step pattern
-  - Partial-match suffix detection (matches Forge's behavior)
-  - **Error-correlation guard fires** when majority errored
-  - **Error-correlation guard suppresses** when polling produces successes
-  - Dedup so we don't re-inject every turn while still in the loop
-  - `enabled: false` short-circuits to identity transform
-  - Detector throws → returns messages unchanged
-- `tests/hooks/test-reflection.ts`
-  - Success result passes through unchanged
-  - Error result wrapped with `<tool_call_error><cause><reflection>` XML
-  - `neverReflectTools` excludes a named tool
-  - CDATA preserves XML-like error text
-  - Background-wrapper synthetic `{backgrounded: true}` not treated as error
-  - `isError` field, `error` field, and thrown exception all detected as errors
-- `tests/prompts/test-coding-profile.ts`
-  - Section absent in `measurement`
-  - Section present in `coding`
-  - `tools.patch.validation.enabled` defaults flip with profile
-  - User-set `tools.patch.validation.enabled` wins over profile-default flip
-- `tests/test-cli.ts` (NEW, project-flat convention) — `--profile coding` parses correctly; `--profile foo` rejected; CLI flag overrides config field
+### Unit tests (vitest, no network, no subprocess)
 
-### Integration
+#### `tests/hooks/test-doom-loop.ts` (~25 cases)
 
-No new docker-in-docker tests. The behaviors are wired through normal session creation; existing integration tests cover that path.
+**Detection algorithm (port of Forge):**
+- Empty signature stream → no detection
+- Single tool call → no detection (below threshold)
+- Two consecutive identical → no detection (default threshold = 3)
+- Three consecutive identical → detection at length 1, repetitions 3
+- `[A,B,C][A,B,C][A,B,C]` → detection at length 3, repetitions 3
+- `[A,B][A,B][A,B]` → detection at length 2, repetitions 3
+- `[A,B,C][A,B]` partial trailing match → no detection
+- `[A,A,B]` → no detection (most recent breaks pattern)
+- Mixed long history `[1,2,3,1,2,3,4,5,4,5,4,5]` → detection on `[4,5]`
+- Custom threshold = 2 → fires earlier
+- Different args on same tool → does not match (e.g., `read{path:a}` vs `read{path:b}`)
 
-### Manual test plan
+**Args canonicalization:**
+- `{a:1,b:2}` and `{b:2,a:1}` produce identical signatures
+- Nested objects sorted recursively
+- Tools with no args produce stable empty signature
 
-A fresh `manual_test.md` written at implementation time. End-to-end agent flows that exercise:
-- A deliberately-broken tool call repeated to trigger the doom-loop reminder
-- A polling pattern (instrmcp called repeatedly) confirms guard suppression
-- A tool error confirms the reflection block appears in the agent transcript
-- `--profile coding` confirms the coding-profile section is in the system prompt
-- `--profile foo` confirms CLI rejection
-- `tools.patch.validation.enabled` defaults flip with profile
+**Error-correlation guard:**
+- All-success polling pattern with `errorCorrelationRequired=true` → suppressed; emits `suppressed_by_guard: true`
+- All-error pattern → fires; emits `suppressed_by_guard: false`
+- 50/50 split with `errorMajorityFraction=0.5` → fires (≥ threshold)
+- 50/50 split with `errorMajorityFraction=0.66` → suppressed
+- Same all-success pattern with `errorCorrelationRequired=false` → fires (Forge-exact mode)
 
-Triggers `agent-test` skill.
+**Dedup and re-fire:**
+- Same `(patternLength, repetitions)` detected twice in a row → injected once
+- Loop extends from 3 → 4 repetitions → re-fires (confirms "extended detection" behavior)
+- Loop breaks then resumes with different pattern → fires for the new pattern
+
+**Injection format:**
+- Appended message has `role: "user"`
+- Content contains `<system-reminder>` block with the count baked in
+- Original message array unmodified (functional clone returned)
+
+**Failure & gating:**
+- `enabled: false` → identity transform
+- Tool call with malformed/unparseable args → signature skipped, never crashes
+- Detector throws on internal bug → catches, warns to stderr, returns messages unchanged
+
+#### `tests/hooks/test-reflection.ts` (~18 cases)
+
+**Error detection heuristic:**
+- Result with `isError: true` → wrapped
+- Result with `error: "..."` truthy field → wrapped
+- Result with `error: null` → passes through
+- Wrapper catches a thrown exception → wrapped with the thrown message in `<cause>`
+- Result lacking error markers → passes through unchanged
+- Background synthetic `{backgrounded: true, taskId: "bg-001"}` → passes through (not an error)
+
+**Output shape:**
+- Wrapped result is parseable as XML (use a tiny parser fixture or string-asserts)
+- `<cause>` content matches original error message byte-for-byte (CDATA-wrapped)
+- `<reflection>` text matches the constant template verbatim
+- Error text containing `]]>` → CDATA-escaped via split-and-rejoin so XML stays valid
+- Error text with newlines preserved
+- Empty error string → wraps with empty `<cause><![CDATA[]]></cause>`, still valid XML
+
+**Configuration:**
+- `neverReflectTools: ["safety_check"]` → safety_check error passes through unchanged
+- `enabled: false` → wrapper is identity
+- Tool name normalization: `"InstrMCP"` and `"instrmcp"` matched case-sensitively (Forge convention)
+
+**Telemetry:**
+- Emits `reflection_injected` with `tool_name` and `call_id` on every wrap
+- Does NOT emit on success-path passthroughs
+- Does NOT emit when `neverReflectTools` excludes the call
+
+**Wrapper interface:**
+- `AgentTool` shape preserved: `name`, `label`, `parameters`, all metadata fields
+- `ToolDefinition` shape preserved: `promptSnippet`, schema, etc.
+- Wrapped tool is callable with same signature; result type unchanged on success
+
+#### `tests/prompts/test-coding-profile.ts` (~10 cases)
+
+**Section presence:**
+- `profile: "measurement"` → `buildCodingProfileSection` returns `null`
+- `profile: "coding"` → returns non-null string
+- Section omitted from prompt when null
+- Section appears once and only once when included
+
+**Section content:**
+- Contains all four Karpathy block headings (`Think before coding`, `Simplicity first`, `Surgical changes`, `Goal-Driven Execution` text)
+- Contains the four Forge-style block headings (`Verify, don't assume`, `Edits and verification`, `Todos`, `Failures`)
+- Contains the lab-control footer mentioning `safety_check` and `instrmcp`
+- Length under 60 lines (project convention)
+
+**Lab-control gate flip:**
+- Profile = `coding`, no user override → `tools.patch.validation.enabled` resolves to `true`
+- Profile = `measurement`, no user override → resolves to `false`
+- User explicitly sets `tools.patch.validation.enabled = false` with profile `coding` → user value wins
+- User explicitly sets `tools.patch.validation.enabled = true` with profile `measurement` → user value wins
+
+#### `tests/test-cli.ts` (NEW, ~8 cases)
+
+- `--profile coding` parses to `args.profile === "coding"`
+- `--profile measurement` parses to `args.profile === "measurement"` (explicit default)
+- `--profile foo` exits with code 2 and prints `unknown profile: foo (expected: measurement, coding)` to stderr
+- No `--profile` flag → `args.profile === undefined` (so config can decide)
+- CLI `--profile coding` overrides `setting.json` profile field
+- `setting.json: { profile: "coding" }` with no CLI flag → resolves to `coding`
+- Mixed flags: `--mode interactive --profile coding --model X` parses each correctly
+- `--help` text includes the `--profile` description
+
+#### `tests/test-config.ts` (existing test file gains ~6 cases)
+
+- `splitOldConfig` produces a `setting.json` containing `profile` and `hooks`
+- `composeConfig` round-trips both fields losslessly
+- `resolveHooksConfig(config)` materializes defaults when fields are missing
+- Partial `hooks.doomLoop = { threshold: 2 }` merges with default `errorCorrelationRequired: true`
+- `resolveToolsConfig` honors profile-driven default flip for `validation.enabled`
+- Invalid profile value in config → exits 2 at config-load time
+
+### Integration tests (~6 cases, may write temp files; no docker)
+
+`tests/integration/test-phase2-wiring.ts` (NEW):
+- Session start with `profile: "coding"` → assembled system prompt contains the coding-profile section
+- Session start with `profile: "measurement"` → does not contain it
+- Tool wrap order: a tool that returns `{backgrounded: true}` (background path) is NOT wrapped by reflection; a tool that throws is wrapped
+- Doom-loop transform sits **before** the tool-result pruner in the resolved transform chain (assert order via debug-exposed chain or by simulating both transforms and checking the detector saw a non-pruned result)
+- `agent_start` trace event emitted by `TraceEmitter` includes `profile` field
+- Doom-loop firing produces a `doom_loop_detected` event with the correct `pattern_length` and `repetitions`
+
+### Manual test plan (`manual_test.md`, written at implementation time, ~6 cases)
+
+End-to-end via `npx qdevbot -m "..."` against the live model. Each test follows the project format (Test name, Precondition, Steps, Expected, Pass/Fail checkbox).
+
+1. **Doom-loop fires on real failure.** Force a tool-call loop by giving the agent an impossible task with a single broken tool. Expected: after 3 identical-error repetitions, the next prompt context contains the `<system-reminder>` block; the model breaks the loop in its next response.
+2. **Doom-loop guard suppresses polling.** Ask the agent to poll instrMCP voltage 5 times in succession with sleep between. Expected: `suppressed_by_guard: true` events appear in the trace; no reminder injected.
+3. **Reflection appears on tool error.** Run a `patch` with a non-matching `old_string`. Expected: the tool result the model sees contains the `<tool_call_error><cause><reflection>` XML; the model's next turn references the reflection guidance.
+4. **Coding profile loads.** Run `npx qdevbot -m "..." --profile coding`. Expected: dump the system prompt (via debug flag or trace inspection); the `## Coding profile` section is present.
+5. **Measurement profile is default.** Run `npx qdevbot -m "..."` with no flags. Expected: no coding-profile section in the system prompt; `tools.patch.validation.enabled` defaults to `false` in the resolved config.
+6. **Invalid profile rejected.** Run `npx qdevbot --profile foo`. Expected: exit code 2, stderr matches expected error message; nothing else runs.
+
+Manual tests trigger the `agent-test` skill at execution time per project convention.
 
 ## Failure modes and edge cases
 
