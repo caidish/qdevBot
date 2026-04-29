@@ -1,5 +1,28 @@
 import { describe, it, expect } from "vitest";
-import { isToolError, wrapErrorAsReflection, REFLECTION_TEXT } from "../../src/hooks/reflection.js";
+import { isToolError, wrapErrorAsReflection, REFLECTION_TEXT, wrapToolForReflection, wrapToolDefinitionForReflection } from "../../src/hooks/reflection.js";
+import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { ReflectionConfig } from "../../src/hooks/index.js";
+
+const CFG: ReflectionConfig = { enabled: true, neverReflectTools: ["safety_check"] };
+
+interface FakeTrace {
+  events: Array<{ tool_name: string; call_id: string }>;
+  recordReflectionInjected: (n: string, c: string) => void;
+}
+function fakeTrace(): FakeTrace {
+  const events: any[] = [];
+  return { events, recordReflectionInjected: (n, c) => events.push({ tool_name: n, call_id: c }) };
+}
+
+function fakeAgentTool(name: string, fn: (cid: string) => Promise<any>): AgentTool {
+  return {
+    name,
+    label: name,
+    description: name,
+    parameters: { type: "object", properties: {} } as any,
+    execute: async (toolCallId: string) => fn(toolCallId),
+  } as unknown as AgentTool;
+}
 
 describe("isToolError", () => {
   it("returns true when isError is true", () => {
@@ -58,5 +81,100 @@ describe("wrapErrorAsReflection", () => {
     const out = wrapErrorAsReflection("");
     expect(out).toContain("<cause><![CDATA[");
     expect(out).toContain("]]></cause>");
+  });
+});
+
+describe("wrapToolForReflection (AgentTool)", () => {
+  it("passes through a successful result unchanged", async () => {
+    const trace = fakeTrace();
+    const tool = fakeAgentTool("read", async () => ({ content: [{ type: "text", text: "ok" }], details: {} }));
+    const w = wrapToolForReflection(tool, CFG, trace);
+    const r = await w.execute("c1", {} as any);
+    expect((r as any).content[0].text).toBe("ok");
+    expect(trace.events).toEqual([]);
+  });
+
+  it("wraps an error result with the reflection XML and emits telemetry", async () => {
+    const trace = fakeTrace();
+    const tool = fakeAgentTool("read", async () => ({ isError: true, content: [{ type: "text", text: "boom" }], details: {} }));
+    const w = wrapToolForReflection(tool, CFG, trace);
+    const r = await w.execute("c1", {} as any);
+    const text = (r as any).content[0].text;
+    expect(text).toContain("<tool_call_error>");
+    expect(text).toContain("boom");
+    expect(text).toContain("deeply reflect");
+    expect(trace.events).toEqual([{ tool_name: "read", call_id: "c1" }]);
+  });
+
+  it("wraps a thrown exception", async () => {
+    const trace = fakeTrace();
+    const tool = fakeAgentTool("read", async () => { throw new Error("nope"); });
+    const w = wrapToolForReflection(tool, CFG, trace);
+    const r = await w.execute("c1", {} as any);
+    const text = (r as any).content[0].text;
+    expect(text).toContain("<tool_call_error>");
+    expect(text).toContain("nope");
+    expect(trace.events).toEqual([{ tool_name: "read", call_id: "c1" }]);
+  });
+
+  it("excludes safety_check via neverReflectTools", async () => {
+    const trace = fakeTrace();
+    const tool = fakeAgentTool("safety_check", async () => ({ isError: true, content: [{ type: "text", text: "unsafe" }], details: {} }));
+    const w = wrapToolForReflection(tool, CFG, trace);
+    const r = await w.execute("c1", {} as any);
+    expect((r as any).content[0].text).toBe("unsafe");
+    expect(trace.events).toEqual([]);
+  });
+
+  it("disabled flag → identity", async () => {
+    const trace = fakeTrace();
+    const tool = fakeAgentTool("read", async () => ({ isError: true, content: [{ type: "text", text: "boom" }], details: {} }));
+    const w = wrapToolForReflection(tool, { enabled: false, neverReflectTools: [] }, trace);
+    expect(w).toBe(tool);
+    const r = await w.execute("c1", {} as any);
+    expect((r as any).content[0].text).toBe("boom");
+    expect(trace.events).toEqual([]);
+  });
+
+  it("preserves AgentTool metadata", () => {
+    const tool = fakeAgentTool("read", async () => ({ content: [], details: {} }));
+    const w = wrapToolForReflection(tool, CFG, undefined);
+    expect(w.name).toBe("read");
+    expect(w.label).toBe("read");
+    expect(w.parameters).toBe(tool.parameters);
+  });
+});
+
+describe("wrapToolDefinitionForReflection", () => {
+  it("wraps an error result and emits telemetry", async () => {
+    const trace = fakeTrace();
+    const tool = {
+      name: "patch",
+      label: "patch",
+      description: "patch",
+      parameters: { type: "object", properties: {} } as any,
+      execute: async () => ({ isError: true, content: [{ type: "text", text: "no match" }], details: {} }),
+    } as any;
+    const w = wrapToolDefinitionForReflection(tool, CFG, trace);
+    const r = await w.execute("c1", {} as any, undefined, undefined, {});
+    const text = (r as any).content[0].text;
+    expect(text).toContain("<tool_call_error>");
+    expect(text).toContain("no match");
+    expect(trace.events).toEqual([{ tool_name: "patch", call_id: "c1" }]);
+  });
+
+  it("passes through synthetic background result unchanged", async () => {
+    const trace = fakeTrace();
+    const tool = {
+      name: "patch",
+      label: "patch",
+      description: "patch",
+      parameters: { type: "object", properties: {} } as any,
+      execute: async () => ({ content: [{ type: "text", text: JSON.stringify({ backgrounded: true, taskId: "bg-1" }) }], details: {} }),
+    } as any;
+    const w = wrapToolDefinitionForReflection(tool, CFG, trace);
+    const r = await w.execute("c1", {} as any, undefined, undefined, {});
+    expect((r as any).content[0].text).toContain("backgrounded");
+    expect(trace.events).toEqual([]);
   });
 });

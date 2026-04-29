@@ -49,3 +49,141 @@ function escapeCdata(s: string): string {
   // preserving the literal ]]> in the document.
   return s.split("]]>").join("]]]]><![CDATA[>");
 }
+
+// ---------------------------------------------------------------------------
+// Wrappers
+// ---------------------------------------------------------------------------
+
+import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
+import type { TSchema, Static } from "typebox";
+import type { ReflectionConfig } from "./index.js";
+
+interface ReflectionTraceSink {
+  recordReflectionInjected(toolName: string, callId: string): void;
+}
+
+interface ToolDefinitionLike<TParams extends TSchema = TSchema, TDetails = unknown> {
+  name: string;
+  label: string;
+  description: string;
+  parameters: TParams;
+  execute(
+    toolCallId: string,
+    params: Static<TParams>,
+    signal: AbortSignal | undefined,
+    onUpdate: AgentToolUpdateCallback<TDetails> | undefined,
+    ctx: any,
+  ): Promise<AgentToolResult<TDetails>>;
+  renderCall?: unknown;
+  renderResult?: unknown;
+}
+
+/**
+ * Build an AgentToolResult that contains the reflection-wrapped XML in its
+ * single text-content block. Preserves the original result's `details`.
+ */
+function buildReflectedResult<T>(original: AgentToolResult<T> | unknown, causeText: string): AgentToolResult<T> {
+  const details = (original as any)?.details ?? ({} as T);
+  return {
+    content: [{ type: "text", text: wrapErrorAsReflection(causeText) }],
+    details: details as T,
+  };
+}
+
+/**
+ * Extract the original error text from a result for inclusion in the cause.
+ * Order: Error.message → result.content text concatenation → JSON.stringify.
+ */
+function extractErrorText(result: unknown): string {
+  if (result instanceof Error) return result.message;
+  if (result && typeof result === "object") {
+    const r = result as Record<string, unknown>;
+    const content = r.content;
+    if (Array.isArray(content)) {
+      const parts = (content as Array<Record<string, unknown>>)
+        .filter((b) => b.type === "text" && typeof b.text === "string")
+        .map((b) => b.text as string);
+      if (parts.length > 0) return parts.join("\n");
+    }
+    if (typeof r.error === "string") return r.error;
+    try {
+      return JSON.stringify(result);
+    } catch {
+      return String(result);
+    }
+  }
+  return String(result);
+}
+
+/**
+ * Wrap an AgentTool. On error, replaces the result content with the
+ * reflection-wrapped XML and emits reflection_injected telemetry.
+ * Catches thrown exceptions.
+ */
+export function wrapToolForReflection<TParams extends TSchema = TSchema, TDetails = any>(
+  tool: AgentTool<TParams, TDetails>,
+  config: ReflectionConfig,
+  trace: ReflectionTraceSink | undefined,
+): AgentTool<TParams, TDetails> {
+  if (!config.enabled) return tool;
+  if (config.neverReflectTools.includes(tool.name)) return tool;
+
+  return {
+    ...tool,
+    execute: async (
+      toolCallId: string,
+      params: Static<TParams>,
+      signal?: AbortSignal,
+      onUpdate?: AgentToolUpdateCallback<TDetails>,
+    ): Promise<AgentToolResult<TDetails>> => {
+      let result: AgentToolResult<TDetails> | unknown;
+      try {
+        result = await tool.execute(toolCallId, params, signal, onUpdate);
+      } catch (err) {
+        result = err;
+      }
+      if (!isToolError(result)) {
+        return result as AgentToolResult<TDetails>;
+      }
+      const cause = extractErrorText(result);
+      trace?.recordReflectionInjected(tool.name, toolCallId);
+      return buildReflectedResult<TDetails>(result, cause);
+    },
+  };
+}
+
+/**
+ * Same as wrapToolForReflection but for ToolDefinition (5-param execute).
+ */
+export function wrapToolDefinitionForReflection<TParams extends TSchema = TSchema, TDetails = unknown>(
+  tool: ToolDefinitionLike<TParams, TDetails>,
+  config: ReflectionConfig,
+  trace: ReflectionTraceSink | undefined,
+): ToolDefinitionLike<TParams, TDetails> {
+  if (!config.enabled) return tool;
+  if (config.neverReflectTools.includes(tool.name)) return tool;
+
+  return {
+    ...tool,
+    execute: async (
+      toolCallId: string,
+      params: Static<TParams>,
+      signal: AbortSignal | undefined,
+      onUpdate: AgentToolUpdateCallback<TDetails> | undefined,
+      ctx: any,
+    ): Promise<AgentToolResult<TDetails>> => {
+      let result: AgentToolResult<TDetails> | unknown;
+      try {
+        result = await tool.execute(toolCallId, params, signal, onUpdate, ctx);
+      } catch (err) {
+        result = err;
+      }
+      if (!isToolError(result)) {
+        return result as AgentToolResult<TDetails>;
+      }
+      const cause = extractErrorText(result);
+      trace?.recordReflectionInjected(tool.name, toolCallId);
+      return buildReflectedResult<TDetails>(result, cause);
+    },
+  };
+}
