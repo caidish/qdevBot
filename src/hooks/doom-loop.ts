@@ -178,3 +178,91 @@ export function hasErrorMajority(
   }
   return errors / matched.length >= fraction;
 }
+
+import type { DoomLoopConfig } from "./index.js";
+
+interface DoomLoopTraceSink {
+  recordDoomLoop(info: { pattern_length: number; repetitions: number; suppressed_by_guard: boolean }): void;
+}
+
+const REMINDER_TEMPLATE = (n: number) =>
+  `<system-reminder>
+You appear to be stuck in a repetitive loop, having made ${n} similar tool calls
+without progress. Reconsider your approach. Try a different tool or different
+arguments. If still stuck, explain what you're trying to accomplish and ask for
+clarification.
+</system-reminder>`;
+
+/**
+ * Create the transformContext stage. Returns identity when disabled.
+ *
+ * State (closed-over): lastDetection — the most recent (patternLength, repetitions)
+ * detected. Re-fire only when the new detection extends past the previous one,
+ * so we don't inject every turn while still mid-loop.
+ */
+export function createDoomLoopTransform(
+  config: DoomLoopConfig,
+  trace: DoomLoopTraceSink | undefined,
+): (messages: AgentMessage[]) => Promise<AgentMessage[]> {
+  if (!config.enabled) {
+    return async (m) => m;
+  }
+
+  let lastDetection: { patternLength: number; repetitions: number } | null = null;
+
+  return async (messages: AgentMessage[]): Promise<AgentMessage[]> => {
+    let signatures: Signature[];
+    let errorMap: Map<string, boolean>;
+    let detection: { patternLength: number; repetitions: number } | null;
+    try {
+      signatures = extractSignatures(messages);
+      errorMap = extractErrorMap(messages);
+      const sigKeys = signatures.map((s) => `${s.toolName} ${s.canonicalArgs}`);
+      detection = findRepeatingPattern(sigKeys, config.threshold);
+    } catch (err) {
+      process.stderr.write(`[doom-loop] internal error: ${(err as Error).message}\n`);
+      return messages;
+    }
+
+    if (!detection) return messages;
+
+    // Slice the matched signatures from the suffix
+    const matchedCount = detection.patternLength * detection.repetitions;
+    const matched = signatures.slice(signatures.length - matchedCount);
+
+    // Error-correlation guard
+    let suppressed = false;
+    if (config.errorCorrelationRequired) {
+      if (!hasErrorMajority(matched, errorMap, config.errorMajorityFraction)) {
+        suppressed = true;
+      }
+    }
+
+    // Dedup: skip if we already injected for this exact (patternLength, repetitions)
+    const isDupe =
+      !suppressed &&
+      lastDetection !== null &&
+      lastDetection.patternLength === detection.patternLength &&
+      lastDetection.repetitions >= detection.repetitions;
+
+    if (isDupe) return messages;
+
+    trace?.recordDoomLoop({
+      pattern_length: detection.patternLength,
+      repetitions: detection.repetitions,
+      suppressed_by_guard: suppressed,
+    });
+
+    if (suppressed) return messages;
+
+    lastDetection = detection;
+
+    // Append synthetic user-role reminder
+    const reminder = REMINDER_TEMPLATE(matchedCount);
+    const synthetic = {
+      role: "user",
+      content: [{ type: "text", text: reminder }],
+    } as unknown as AgentMessage;
+    return [...messages, synthetic];
+  };
+}

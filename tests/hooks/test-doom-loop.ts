@@ -205,3 +205,116 @@ describe("hasErrorMajority", () => {
     expect(hasErrorMajority([], new Map(), 0.5)).toBe(false);
   });
 });
+
+import { createDoomLoopTransform } from "../../src/hooks/doom-loop.js";
+import type { DoomLoopConfig } from "../../src/hooks/index.js";
+
+const CFG: DoomLoopConfig = {
+  enabled: true,
+  threshold: 3,
+  errorCorrelationRequired: true,
+  errorMajorityFraction: 0.5,
+};
+
+interface FakeTrace {
+  events: Array<{ pattern_length: number; repetitions: number; suppressed_by_guard: boolean }>;
+  recordDoomLoop: (info: any) => void;
+}
+function fakeTrace(): FakeTrace {
+  const events: any[] = [];
+  return { events, recordDoomLoop: (i) => events.push(i) };
+}
+
+describe("createDoomLoopTransform", () => {
+  it("disabled flag short-circuits to identity", async () => {
+    const t = createDoomLoopTransform({ ...CFG, enabled: false }, undefined);
+    const m: AgentMessage[] = [];
+    expect(await t(m)).toBe(m);
+  });
+
+  it("returns input unchanged when no pattern", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    const m = [asstWithToolUse("c1", "read", { p: "x" })];
+    expect((await t(m)).length).toBe(1);
+  });
+
+  it("appends a synthetic user message when 3 errored calls match", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    const m: AgentMessage[] = [];
+    for (let i = 0; i < 3; i++) {
+      m.push(asstWithToolUse(`c${i}`, "read", { p: "x" }));
+      m.push(toolResult(`c${i}`, "boom", true));
+    }
+    const out = await t(m);
+    expect(out.length).toBe(m.length + 1);
+    const last = out[out.length - 1] as any;
+    expect(last.role).toBe("user");
+    const text = Array.isArray(last.content) ? last.content[0].text : last.content;
+    expect(text).toContain("<system-reminder>");
+    expect(text).toContain("repetitive loop");
+  });
+
+  it("suppresses detection when matched calls all succeeded (polling)", async () => {
+    const trace = fakeTrace();
+    const t = createDoomLoopTransform(CFG, trace);
+    const m: AgentMessage[] = [];
+    for (let i = 0; i < 3; i++) {
+      m.push(asstWithToolUse(`c${i}`, "instrmcp", { call: "get_voltage" }));
+      m.push(toolResult(`c${i}`, "1.5V", false));
+    }
+    const out = await t(m);
+    expect(out.length).toBe(m.length); // no append
+    expect(trace.events).toEqual([
+      { pattern_length: 1, repetitions: 3, suppressed_by_guard: true },
+    ]);
+  });
+
+  it("fires for all-success pattern when errorCorrelationRequired = false", async () => {
+    const t = createDoomLoopTransform({ ...CFG, errorCorrelationRequired: false }, undefined);
+    const m: AgentMessage[] = [];
+    for (let i = 0; i < 3; i++) {
+      m.push(asstWithToolUse(`c${i}`, "instrmcp", { call: "get_voltage" }));
+      m.push(toolResult(`c${i}`, "1.5V", false));
+    }
+    const out = await t(m);
+    expect(out.length).toBe(m.length + 1);
+  });
+
+  it("dedups: same loop on consecutive calls injects only once", async () => {
+    const trace = fakeTrace();
+    const t = createDoomLoopTransform(CFG, trace);
+    const m: AgentMessage[] = [];
+    for (let i = 0; i < 3; i++) {
+      m.push(asstWithToolUse(`c${i}`, "read", { p: "x" }));
+      m.push(toolResult(`c${i}`, "boom", true));
+    }
+    const out1 = await t([...m]);
+    const out2 = await t([...m]);
+    expect(out1.length - m.length).toBe(1);
+    expect(out2.length - m.length).toBe(0); // no second injection
+    expect(trace.events.length).toBe(1);
+  });
+
+  it("re-fires when the loop extends from 3 to 4 repetitions", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    const m: AgentMessage[] = [];
+    for (let i = 0; i < 3; i++) {
+      m.push(asstWithToolUse(`c${i}`, "read", { p: "x" }));
+      m.push(toolResult(`c${i}`, "boom", true));
+    }
+    const out1 = await t([...m]);
+    expect(out1.length - m.length).toBe(1);
+
+    m.push(asstWithToolUse("c3", "read", { p: "x" }));
+    m.push(toolResult("c3", "boom", true));
+    const out2 = await t([...m]);
+    expect(out2.length - m.length).toBe(1); // re-injected
+  });
+
+  it("does not crash when an internal helper throws (graceful degrade)", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    // Pass a malformed message that breaks message walking
+    const broken = [{ role: "assistant" }] as unknown as AgentMessage[];
+    expect(await t(broken)).toBe(broken);
+  });
+});
