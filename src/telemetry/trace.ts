@@ -13,11 +13,13 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
 export type TraceEvent =
-  | { type: "agent_start"; model?: string }
+  | { type: "agent_start"; model?: string; profile?: "measurement" | "coding" }
   | { type: "agent_end"; status?: string; total_tokens_in?: number; total_tokens_out?: number }
   | { type: "message_end"; role?: string; tokens_in?: number; tokens_out?: number; context_pct?: number }
   | { type: "tool_start"; name: string; args_bytes: number; call_id: string }
-  | { type: "tool_end"; call_id: string; ok: boolean; latency_ms: number; result_bytes: number };
+  | { type: "tool_end"; call_id: string; ok: boolean; latency_ms: number; result_bytes: number }
+  | { type: "doom_loop_detected"; pattern_length: number; repetitions: number; suppressed_by_guard: boolean }
+  | { type: "reflection_injected"; tool_name: string; call_id: string };
 
 export class TraceEmitter {
   private disabled = false;
@@ -59,6 +61,14 @@ export class TraceEmitter {
       latency_ms: Date.now() - start,
       result_bytes: byteLength(result),
     });
+  }
+
+  recordDoomLoop(info: { pattern_length: number; repetitions: number; suppressed_by_guard: boolean }): void {
+    this.emit({ type: "doom_loop_detected", ...info });
+  }
+
+  recordReflectionInjected(toolName: string, callId: string): void {
+    this.emit({ type: "reflection_injected", tool_name: toolName, call_id: callId });
   }
 }
 
