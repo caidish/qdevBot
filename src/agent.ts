@@ -26,6 +26,7 @@ import {
   resolveAutoRecallConfig,
   resolveBackgroundConfig,
   resolveCompactionConfig,
+  resolveHooksConfig,
   resolveToolsConfig,
   type QdevBotConfig,
   type CompactionConfig,
@@ -39,6 +40,7 @@ import { BackgroundTaskManager } from "./background/manager.js";
 import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
+import { createDoomLoopTransform } from "./hooks/doom-loop.js";
 import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform } from "./compaction/index.js";
 import { createPlanningSystem } from "./planning/index.js";
 import type { TodoManager } from "./planning/index.js";
@@ -286,16 +288,20 @@ export async function createQdevBotSession(
   // --- Core Agent (LLM loop engine) ---
   const thinkingLevel = opts.thinkingLevel || config.agent.thinkingLevel;
   const autoRecallConfig = resolveAutoRecallConfig(config);
+  const hooksConfig = resolveHooksConfig(config);
 
-  // --- Compose transformContext: pruner → state-loader → auto-recall → pending-todos ---
+  // --- Compose transformContext: doom-loop → pruner → state-loader → auto-recall → pending-todos ---
+  const doomLoop = createDoomLoopTransform(hooksConfig.doomLoop, /* trace */ undefined);
   const pruner = createToolResultPruner(compactionConfig.toolResultPruning);
   const stateLoader = createStateLoaderTransform(workspaceDir);
   const autoRecall = createAutoRecallTransform(memoryManager, autoRecallConfig);
   const pendingTodos = planning.transform;
 
   const transformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
+    // Phase 0: doom-loop detection (sees full tool results)
+    const afterDoom = await doomLoop(messages);
     // Phase 1: prune old large tool results
-    const pruned = pruner(messages);
+    const pruned = pruner(afterDoom);
     // Phase 2: inject compaction state files
     const withState = stateLoader(pruned);
     // Phase 3: inject auto-recalled memories
