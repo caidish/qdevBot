@@ -69,7 +69,8 @@ vi.mock("@mariozechner/pi-coding-agent", async () => {
 // ── Real imports (after vi.mock) ────────────────────────────────────────
 
 import { SubagentRunner, type SubagentRunnerDeps } from "../src/subagent/runner.js";
-import { DEFAULT_ROLES, resolveRoleConfig } from "../src/subagent/role-registry.js";
+import { KNOWN_DEFAULT_ROLES, resolveRoleConfig } from "../src/subagent/role-registry.js";
+const DEFAULT_ROLES = KNOWN_DEFAULT_ROLES;
 import { createSubagentTools, type ToolFactoryDeps } from "../src/subagent/tool-factory.js";
 import { buildSubagentPrompt, buildTaskMessage } from "../src/subagent/prompt-builder.js";
 import { createDelegateTool } from "../src/tools/delegate.js";
@@ -1278,11 +1279,13 @@ describe("Part 6: Tool Scoping — baseTools exactly match roleConfig", () => {
 
   it("custom role override changes tools correctly", async () => {
     // Override scout to remove memory_search and add safety_check
-    const customScout = resolveRoleConfig("scout", {
+    const loadedMap = new Map(Object.entries(KNOWN_DEFAULT_ROLES));
+    const customScout = resolveRoleConfig("scout", loadedMap, {
       scout: {
         customTools: ["instrmcp", "safety_check", "submit_result"],
       },
     });
+    if (!customScout) throw new Error("scout role not found");
     const adapter = createMockAdapter([]);
     const toolSet = await createSubagentTools(customScout, makeDeps(adapter));
     const customNames = toolSet.customTools.map((t) => t.name).sort();
