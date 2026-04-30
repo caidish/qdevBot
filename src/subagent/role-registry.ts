@@ -114,21 +114,21 @@ export function loadRoles(workspaceDir: string): LoadRolesResult {
     return { roles, warnings };
   }
 
-  for (const entry of readdirSync(agentsDir)) {
-    if (!entry.endsWith(".md")) continue;
-    const filePath = join(agentsDir, entry);
+  for (const dirent of readdirSync(agentsDir, { withFileTypes: true })) {
+    if (!dirent.isFile() || !dirent.name.endsWith(".md")) continue;
+    const filePath = join(agentsDir, dirent.name);
     let parsed: matter.GrayMatterFile<string>;
     try {
       parsed = matter(readFileSync(filePath, "utf8"));
     } catch (err) {
-      warnings.push(`agents/${entry}: failed to parse frontmatter (${(err as Error).message}); ignored`);
+      warnings.push(`agents/${dirent.name}: failed to parse frontmatter (${(err as Error).message}); ignored`);
       continue;
     }
 
     const fm = parsed.data as unknown;
     if (!Value.Check(FrontmatterSchema, fm)) {
       const errs = [...Value.Errors(FrontmatterSchema, fm)].slice(0, 3).map(e => `${e.instancePath}: ${e.message}`).join("; ");
-      warnings.push(`agents/${entry}: frontmatter schema invalid (${errs}); ignored`);
+      warnings.push(`agents/${dirent.name}: frontmatter schema invalid (${errs}); ignored`);
       continue;
     }
 
@@ -146,6 +146,10 @@ export function loadRoles(workspaceDir: string): LoadRolesResult {
       thinkingLevel: data.thinkingLevel,
       promptBody: parsed.content.trim(),
     };
+    if (!config.promptBody) {
+      warnings.push(`agents/${dirent.name}: body is empty; keeping built-in prompt for role '${data.role}'`);
+      continue;
+    }
     roles.set(data.role, config);
   }
 

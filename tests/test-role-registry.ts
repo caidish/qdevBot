@@ -57,8 +57,31 @@ describe2("loadRoles — fallback + validation", () => {
     tmp = mkdtempSync(join(tmpdir(), "qdev-roles-"));
     const { roles, warnings } = loadRoles(tmp);
     expect2(roles.get("scout")).toBeDefined();
+    expect2(roles.get("scout")?.promptBody).toBeTruthy();
     expect2(roles.get("worker")?.mcpAccess).toBe("own-readwrite");
     expect2(warnings.length).toBeGreaterThan(0);
+  });
+
+  it2("warns and keeps fallback when role file body is empty", () => {
+    tmp = mkdtempSync(join(tmpdir(), "qdev-roles-"));
+    mkdirSync(join(tmp, "agents"));
+    writeFileSync(
+      join(tmp, "agents", "scout.md"),
+      `---
+role: scout
+label: Scout
+baseTools: [read]
+customTools: [instrmcp]
+mcpAccess: shared-readonly
+maxTurns: 100
+maxTokens: 200000
+---
+
+`,
+    );
+    const { roles, warnings } = loadRoles(tmp);
+    expect2(roles.get("scout")?.promptBody.length).toBeGreaterThan(0); // fallback retained
+    expect2(warnings.some(w => w.includes("body is empty"))).toBe(true);
   });
 
   it2("warns and falls back when frontmatter is malformed YAML", () => {

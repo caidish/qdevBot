@@ -21,7 +21,7 @@ import type {
   SubagentRunOptions,
   SubagentConfig,
 } from "../src/subagent/types.js";
-import { DEFAULT_ROLES, resolveRoleConfig } from "../src/subagent/role-registry.js";
+import { KNOWN_DEFAULT_ROLES, resolveRoleConfig } from "../src/subagent/role-registry.js";
 import { TranscriptLogger } from "../src/subagent/transcript.js";
 import { buildSubagentPrompt, buildTaskMessage } from "../src/subagent/prompt-builder.js";
 import { createSubagentTools, type ToolFactoryDeps } from "../src/subagent/tool-factory.js";
@@ -29,6 +29,14 @@ import { createSubmitResultTool, type SubmitResultPayload } from "../src/tools/s
 import { resolveSubagentConfig, resolveToolsConfig, splitOldConfig, composeConfig, type QdevBotConfig } from "../src/config.js";
 import { DEFAULT_HOOKS } from "../src/hooks/index.js";
 import { MemoryManager } from "../src/memory/index.js";
+
+// Helper: build a Map<string, RoleConfig> from KNOWN_DEFAULT_ROLES so tests can
+// call the new resolveRoleConfig(role, loaded, configOverrides?, runtimeOverrides?).
+function loadedFromDefaults(): Map<string, RoleConfig> {
+  const m = new Map<string, RoleConfig>();
+  for (const [k, v] of Object.entries(KNOWN_DEFAULT_ROLES)) m.set(k, { ...v });
+  return m;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -104,7 +112,7 @@ describe("RoleConfig interface", () => {
     const config: RoleConfig = {
       role: "scout",
       label: "Scout",
-      promptFile: "subagent/SCOUT.md",
+      promptBody: "Scout role body.",
       workspaceFiles: ["SOUL.md", "INSTRUMENTS.md"],
       baseTools: ["read"],
       customTools: ["instrmcp", "memory_search", "submit_result"],
@@ -207,9 +215,9 @@ describe("SubagentConfig round-trip via splitOldConfig/composeConfig", () => {
 // Category 3: Role Registry
 // ═══════════════════════════════════════════════════════════════════════
 
-describe("DEFAULT_ROLES", () => {
+describe("KNOWN_DEFAULT_ROLES", () => {
   it("has all 4 roles", () => {
-    const roles = Object.keys(DEFAULT_ROLES);
+    const roles = Object.keys(KNOWN_DEFAULT_ROLES);
     expect(roles).toHaveLength(4);
     expect(roles).toContain("scout");
     expect(roles).toContain("worker");
@@ -218,7 +226,7 @@ describe("DEFAULT_ROLES", () => {
   });
 
   it("scout: read-only base, shared-readonly MCP, correct workspace files", () => {
-    const s = DEFAULT_ROLES.scout;
+    const s = KNOWN_DEFAULT_ROLES.scout;
     expect(s.baseTools).toEqual(["read"]);
     expect(s.customTools).toEqual(["instrmcp", "safety_check", "memory_search", "submit_result"]);
     expect(s.mcpAccess).toBe("shared-readonly");
@@ -228,7 +236,7 @@ describe("DEFAULT_ROLES", () => {
   });
 
   it("worker: read+bash+write base, own-readwrite MCP, includes safety_check", () => {
-    const w = DEFAULT_ROLES.worker;
+    const w = KNOWN_DEFAULT_ROLES.worker;
     expect(w.baseTools).toEqual(["read", "bash", "write"]);
     expect(w.customTools).toContain("safety_check");
     expect(w.customTools).toContain("instrmcp");
@@ -239,7 +247,7 @@ describe("DEFAULT_ROLES", () => {
   });
 
   it("analyst: read+bash+write base (edit removed Phase 1), shared-readonly MCP, includes patch+safety_check", () => {
-    const a = DEFAULT_ROLES.analyst;
+    const a = KNOWN_DEFAULT_ROLES.analyst;
     expect(a.baseTools).toEqual(["read", "bash", "write"]);
     expect(a.customTools).toContain("patch");
     expect(a.customTools).toContain("multi_patch");
@@ -254,7 +262,7 @@ describe("DEFAULT_ROLES", () => {
   });
 
   it("planner: read-only base, shared-readonly MCP, all workspace files", () => {
-    const p = DEFAULT_ROLES.planner;
+    const p = KNOWN_DEFAULT_ROLES.planner;
     expect(p.baseTools).toEqual(["read"]);
     expect(p.customTools).toContain("instrmcp");
     expect(p.customTools).toContain("safety_check");
@@ -266,7 +274,7 @@ describe("DEFAULT_ROLES", () => {
 
   it("no role includes delegate, check_background, measurement_plan", () => {
     const forbidden = ["delegate", "check_background", "measurement_plan"];
-    for (const [role, config] of Object.entries(DEFAULT_ROLES)) {
+    for (const [role, config] of Object.entries(KNOWN_DEFAULT_ROLES)) {
       for (const tool of forbidden) {
         expect(config.baseTools).not.toContain(tool);
         expect(config.customTools).not.toContain(tool);
@@ -275,7 +283,7 @@ describe("DEFAULT_ROLES", () => {
   });
 
   it("no role includes memory_save", () => {
-    for (const [role, config] of Object.entries(DEFAULT_ROLES)) {
+    for (const [role, config] of Object.entries(KNOWN_DEFAULT_ROLES)) {
       expect(config.customTools).not.toContain("memory_save");
     }
   });
@@ -283,40 +291,41 @@ describe("DEFAULT_ROLES", () => {
 
 describe("resolveRoleConfig", () => {
   it("returns scout defaults when no overrides", () => {
-    const resolved = resolveRoleConfig("scout");
-    expect(resolved).toEqual(DEFAULT_ROLES.scout);
+    const resolved = resolveRoleConfig("scout", loadedFromDefaults());
+    expect(resolved).toEqual(KNOWN_DEFAULT_ROLES.scout);
   });
 
   it("applies user config overrides to scout", () => {
-    const resolved = resolveRoleConfig("scout", { scout: { maxTokens: 100_000 } });
-    expect(resolved.maxTokens).toBe(100_000);
+    const resolved = resolveRoleConfig("scout", loadedFromDefaults(), { scout: { maxTokens: 100_000 } });
+    expect(resolved!.maxTokens).toBe(100_000);
     // Other fields unchanged
-    expect(resolved.baseTools).toEqual(["read"]);
-    expect(resolved.mcpAccess).toBe("shared-readonly");
-    expect(resolved.role).toBe("scout");
+    expect(resolved!.baseTools).toEqual(["read"]);
+    expect(resolved!.mcpAccess).toBe("shared-readonly");
+    expect(resolved!.role).toBe("scout");
   });
 
   it("applies runtime overrides on top of config overrides", () => {
     const resolved = resolveRoleConfig(
       "worker",
+      loadedFromDefaults(),
       { worker: { maxTokens: 150_000 } },
       { model: "anthropic/claude-haiku-4-5", thinkingLevel: "off" },
     );
-    expect(resolved.maxTokens).toBe(150_000);
-    expect(resolved.model).toBe("anthropic/claude-haiku-4-5");
-    expect(resolved.thinkingLevel).toBe("off");
-    expect(resolved.role).toBe("worker");
+    expect(resolved!.maxTokens).toBe(150_000);
+    expect(resolved!.model).toBe("anthropic/claude-haiku-4-5");
+    expect(resolved!.thinkingLevel).toBe("off");
+    expect(resolved!.role).toBe("worker");
   });
 
   it("preserves defaults for missing override fields", () => {
-    const resolved = resolveRoleConfig("analyst", {}, {});
-    expect(resolved).toEqual(DEFAULT_ROLES.analyst);
+    const resolved = resolveRoleConfig("analyst", loadedFromDefaults(), {}, {});
+    expect(resolved).toEqual(KNOWN_DEFAULT_ROLES.analyst);
   });
 
   it("role field always matches the requested role", () => {
     // Even if overrides try to change it
-    const resolved = resolveRoleConfig("planner", undefined, { role: "scout" as any });
-    expect(resolved.role).toBe("planner");
+    const resolved = resolveRoleConfig("planner", loadedFromDefaults(), undefined, { role: "scout" as any });
+    expect(resolved!.role).toBe("planner");
   });
 });
 
@@ -533,7 +542,7 @@ describe("Read-only MCP wrapper", () => {
       { name: "qcodes_instrument_info", annotations: { readOnlyHint: true } },
     ]);
 
-    const toolSet = await createSubagentTools(DEFAULT_ROLES.scout, {
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.scout, {
       cwd: tmpDir,
       parentAdapter: adapter,
       memoryManager,
@@ -568,7 +577,7 @@ describe("Read-only MCP wrapper", () => {
       { content: [{ type: "text", text: JSON.stringify({ instruments: ["dac1"] }) }] },
     );
 
-    const toolSet = await createSubagentTools(DEFAULT_ROLES.scout, {
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.scout, {
       cwd: tmpDir,
       parentAdapter: adapter,
       memoryManager,
@@ -594,7 +603,7 @@ describe("Read-only MCP wrapper", () => {
       { name: "qcodes_set_parameter", annotations: { destructiveHint: true } },
     ]);
 
-    const toolSet = await createSubagentTools(DEFAULT_ROLES.scout, {
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.scout, {
       cwd: tmpDir,
       parentAdapter: adapter,
       memoryManager,
@@ -622,7 +631,7 @@ describe("Read-only MCP wrapper", () => {
       { name: "custom_unknown_tool" }, // no annotations property
     ]);
 
-    const toolSet = await createSubagentTools(DEFAULT_ROLES.scout, {
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.scout, {
       cwd: tmpDir,
       parentAdapter: adapter,
       memoryManager,
@@ -647,7 +656,7 @@ describe("Read-only MCP wrapper", () => {
   it("blocks param_hide and param_show", async () => {
     const adapter = createMockAdapter([]);
 
-    const toolSet = await createSubagentTools(DEFAULT_ROLES.scout, {
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.scout, {
       cwd: tmpDir,
       parentAdapter: adapter,
       memoryManager,
@@ -696,20 +705,20 @@ describe("Tool factory — role tool sets", () => {
   }
 
   it("scout gets only read as base tool", async () => {
-    const toolSet = await createSubagentTools(DEFAULT_ROLES.scout, makeDeps());
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.scout, makeDeps());
     expect(Object.keys(toolSet.baseToolsOverride)).toEqual(["read"]);
     expect(toolSet.ownAdapter).toBeNull();
   });
 
   it("worker gets read, bash, write as base tools", async () => {
-    const toolSet = await createSubagentTools(DEFAULT_ROLES.worker, makeDeps());
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.worker, makeDeps());
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("read");
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("bash");
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("write");
   });
 
   it("analyst gets read, bash, write as base tools (edit removed in Phase 1)", async () => {
-    const toolSet = await createSubagentTools(DEFAULT_ROLES.analyst, makeDeps());
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.analyst, makeDeps());
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("read");
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("bash");
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("write");
@@ -717,13 +726,13 @@ describe("Tool factory — role tool sets", () => {
   });
 
   it("planner gets only read as base tool", async () => {
-    const toolSet = await createSubagentTools(DEFAULT_ROLES.planner, makeDeps());
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.planner, makeDeps());
     expect(Object.keys(toolSet.baseToolsOverride)).toEqual(["read"]);
   });
 
   it("no delegate tool in any subagent role tool set", async () => {
     for (const role of ["scout", "worker", "analyst", "planner"] as SubagentRole[]) {
-      const toolSet = await createSubagentTools(DEFAULT_ROLES[role], makeDeps());
+      const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES[role], makeDeps());
       const allToolNames = [
         ...Object.keys(toolSet.baseToolsOverride),
         ...toolSet.customTools.map((t) => t.name),
@@ -734,7 +743,7 @@ describe("Tool factory — role tool sets", () => {
 
   it("memory_search present, memory_save absent for all roles", async () => {
     for (const role of ["scout", "worker", "analyst", "planner"] as SubagentRole[]) {
-      const toolSet = await createSubagentTools(DEFAULT_ROLES[role], makeDeps());
+      const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES[role], makeDeps());
       const customNames = toolSet.customTools.map((t) => t.name);
       expect(customNames).toContain("memory_search");
       expect(customNames).not.toContain("memory_save");
@@ -743,7 +752,7 @@ describe("Tool factory — role tool sets", () => {
 
   it("submit_result present in all roles", async () => {
     for (const role of ["scout", "worker", "analyst", "planner"] as SubagentRole[]) {
-      const toolSet = await createSubagentTools(DEFAULT_ROLES[role], makeDeps());
+      const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES[role], makeDeps());
       const customNames = toolSet.customTools.map((t) => t.name);
       expect(customNames).toContain("submit_result");
     }
@@ -752,7 +761,7 @@ describe("Tool factory — role tool sets", () => {
   it("no check_background, measurement_plan tools in any role", async () => {
     const forbidden = ["check_background", "measurement_plan"];
     for (const role of ["scout", "worker", "analyst", "planner"] as SubagentRole[]) {
-      const toolSet = await createSubagentTools(DEFAULT_ROLES[role], makeDeps());
+      const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES[role], makeDeps());
       const allToolNames = [
         ...Object.keys(toolSet.baseToolsOverride),
         ...toolSet.customTools.map((t) => t.name),
@@ -765,7 +774,7 @@ describe("Tool factory — role tool sets", () => {
 
   it("all roles get safety_check", async () => {
     for (const role of ["scout", "worker", "analyst", "planner"] as SubagentRole[]) {
-      const toolSet = await createSubagentTools(DEFAULT_ROLES[role], makeDeps());
+      const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES[role], makeDeps());
       const names = toolSet.customTools.map((t) => t.name);
       expect(names).toContain("safety_check");
     }
@@ -775,7 +784,7 @@ describe("Tool factory — role tool sets", () => {
     const adapter = createMockAdapter([]);
     // Shared-readonly roles: instrmcp description mentions READ-ONLY
     for (const role of ["scout", "analyst", "planner"] as SubagentRole[]) {
-      const toolSet = await createSubagentTools(DEFAULT_ROLES[role], { ...makeDeps(adapter), parentAdapter: adapter });
+      const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES[role], { ...makeDeps(adapter), parentAdapter: adapter });
       const instrmcp = toolSet.customTools.find((t) => t.name === "instrmcp");
       expect(instrmcp).toBeDefined();
       expect(instrmcp!.description).toContain("READ-ONLY");
@@ -784,7 +793,7 @@ describe("Tool factory — role tool sets", () => {
   });
 
   it("worker with no mcpConfig gets null adapter proxy", async () => {
-    const toolSet = await createSubagentTools(DEFAULT_ROLES.worker, {
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.worker, {
       ...makeDeps(),
       mcpConfig: undefined,
     });
@@ -800,13 +809,13 @@ describe("Tool factory — role tool sets", () => {
 
 describe("Prompt builder", () => {
   it("includes role-specific prompt from workspace/subagent/ROLE.md", () => {
-    const prompt = buildSubagentPrompt(DEFAULT_ROLES.scout, WORKSPACE_DIR, "List instruments");
+    const prompt = buildSubagentPrompt(KNOWN_DEFAULT_ROLES.scout, WORKSPACE_DIR, "List instruments");
     // Should contain scout-specific content from workspace/subagent/SCOUT.md
     expect(prompt).toContain("Scout");
   });
 
   it("includes only configured workspace files", () => {
-    const scoutPrompt = buildSubagentPrompt(DEFAULT_ROLES.scout, WORKSPACE_DIR, "Task");
+    const scoutPrompt = buildSubagentPrompt(KNOWN_DEFAULT_ROLES.scout, WORKSPACE_DIR, "Task");
     // Scout has SOUL.md, INSTRUMENTS.md
     expect(scoutPrompt).toContain("<!-- SOUL.md -->");
     expect(scoutPrompt).toContain("<!-- INSTRUMENTS.md -->");
@@ -817,7 +826,7 @@ describe("Prompt builder", () => {
   });
 
   it("planner includes all workspace files", () => {
-    const plannerPrompt = buildSubagentPrompt(DEFAULT_ROLES.planner, WORKSPACE_DIR, "Plan task");
+    const plannerPrompt = buildSubagentPrompt(KNOWN_DEFAULT_ROLES.planner, WORKSPACE_DIR, "Plan task");
     expect(plannerPrompt).toContain("<!-- SOUL.md -->");
     expect(plannerPrompt).toContain("<!-- SAFETY.md -->");
     expect(plannerPrompt).toContain("<!-- INSTRUMENTS.md -->");
@@ -826,7 +835,7 @@ describe("Prompt builder", () => {
   });
 
   it("includes submit_result instructions", () => {
-    const prompt = buildSubagentPrompt(DEFAULT_ROLES.scout, WORKSPACE_DIR, "Task");
+    const prompt = buildSubagentPrompt(KNOWN_DEFAULT_ROLES.scout, WORKSPACE_DIR, "Task");
     expect(prompt).toContain("submit_result");
     expect(prompt).toContain("findings");
     expect(prompt).toContain("warnings");
@@ -834,7 +843,7 @@ describe("Prompt builder", () => {
   });
 
   it("includes tool listing for the role", () => {
-    const scoutPrompt = buildSubagentPrompt(DEFAULT_ROLES.scout, WORKSPACE_DIR, "Task");
+    const scoutPrompt = buildSubagentPrompt(KNOWN_DEFAULT_ROLES.scout, WORKSPACE_DIR, "Task");
     expect(scoutPrompt).toContain("Available Tools");
     expect(scoutPrompt).toContain("read");
     expect(scoutPrompt).toContain("instrmcp");
@@ -843,7 +852,7 @@ describe("Prompt builder", () => {
   });
 
   it("includes budget notice with token limit", () => {
-    const prompt = buildSubagentPrompt(DEFAULT_ROLES.scout, WORKSPACE_DIR, "Task");
+    const prompt = buildSubagentPrompt(KNOWN_DEFAULT_ROLES.scout, WORKSPACE_DIR, "Task");
     expect(prompt).toContain("Budget");
     expect(prompt).toContain("200,000");
     expect(prompt).toContain("100 turns");
@@ -855,7 +864,7 @@ describe("Prompt builder", () => {
     cpSync(WORKSPACE_DIR, tmpDir, { recursive: true });
     rmSync(join(tmpDir, "subagent"), { recursive: true, force: true });
 
-    const prompt = buildSubagentPrompt(DEFAULT_ROLES.scout, tmpDir, "Explore instruments");
+    const prompt = buildSubagentPrompt(KNOWN_DEFAULT_ROLES.scout, tmpDir, "Explore instruments");
     expect(prompt).toContain("Scout");
     expect(prompt).toContain("explore");
 
