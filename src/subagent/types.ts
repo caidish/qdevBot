@@ -3,8 +3,8 @@
  * Defines roles, configurations, results, and run options for delegated subagents.
  */
 
-/** Available subagent roles — each with tailored tools and prompts. */
-export type SubagentRole = "scout" | "worker" | "analyst" | "planner";
+/** Subagent role name. Open string — defined by workspace/agents/<role>.md frontmatter. */
+export type SubagentRole = string;
 
 /** MCP access control mode for a subagent role. */
 export type MCPAccessMode = "shared-readonly" | "own-readwrite" | "none";
@@ -13,13 +13,11 @@ export type MCPAccessMode = "shared-readonly" | "own-readwrite" | "none";
 export interface RoleConfig {
   role: SubagentRole;
   label: string;
-  /** Relative path within workspace/, e.g. "subagent/SCOUT.md". */
-  promptFile: string;
-  /** Workspace markdown files to include in the subagent system prompt. */
+  /** Workspace markdown files to inline into the subagent system prompt. */
   workspaceFiles: string[];
   /** Pi-Agent base tools: "read", "bash", "write". */
   baseTools: string[];
-  /** Custom tools: "instrmcp", "memory_search", "safety_check", "submit_result". */
+  /** Custom tools: e.g., "instrmcp", "memory_search", "safety_check", "submit_result". */
   customTools: string[];
   mcpAccess: MCPAccessMode;
   /** Turn ceiling (not the primary budget). */
@@ -29,6 +27,8 @@ export interface RoleConfig {
   /** Override parent model (format: "provider/modelId"). */
   model?: string;
   thinkingLevel?: string;
+  /** Markdown body of the role file — becomes the system prompt. */
+  promptBody: string;
 }
 
 /** Structured result returned by a subagent to the parent. */
@@ -51,13 +51,9 @@ export interface SubagentResult {
 
 /** Options for SubagentRunner.run(). */
 export interface SubagentRunOptions {
-  /** Role to run as. */
   role: SubagentRole;
-  /** Task description for the subagent. */
   task: string;
-  /** Optional free-form context string. */
   context?: string;
-  /** Override role config. */
   roleOverrides?: Partial<RoleConfig>;
 }
 
@@ -66,5 +62,7 @@ export interface SubagentConfig {
   enabled: boolean;
   logDir: string;
   maxLogFiles: number;
-  roles: Partial<Record<SubagentRole, Partial<RoleConfig>>>;
+  /** Optional global default for parallel-delegate concurrency cap. Default 4. */
+  maxConcurrency?: number;
+  roles: Partial<Record<string, Partial<RoleConfig>>>;
 }
