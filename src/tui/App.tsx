@@ -16,7 +16,7 @@ import { TodoPanel } from "../planning/index.js";
 import { StreamingBar } from "./components/StreamingBar.js";
 import { tuiReducer, initialState } from "./reducer.js";
 import { subscribeToSession } from "../events.js";
-import { isQuitCommand, formatHelpText, formatMemoryText, formatContextText, buildContextSections, formatMCPText, formatModelText } from "./commands.js";
+import { isQuitCommand, formatHelpText, formatMemoryText, formatContextText, buildContextSections, formatMCPText, formatModelText, formatIndexText, formatSearchText } from "./commands.js";
 import type { QdevBotSession } from "../agent.js";
 
 export const WorkspaceDirContext = createContext<string>("");
@@ -402,6 +402,28 @@ export function App({ botSession }: AppProps) {
               dispatch({ type: "COMPACTION_END" });
               dispatch({ type: "SYSTEM_MESSAGE", text: `Compaction failed: ${err.message}` });
             });
+          return;
+        }
+
+        if (text === "/index" || text.startsWith("/index ")) {
+          const indexer = botSession.getWorkspaceIndexer();
+          if (!indexer) {
+            dispatch({ type: "SYSTEM_MESSAGE", text: "Workspace indexer not available." });
+            return;
+          }
+          const sub = text === "/index" ? "" : text.slice("/index ".length);
+          dispatch({ type: "SYSTEM_MESSAGE", text: formatIndexText(indexer, sub) });
+          return;
+        }
+
+        if (text === "/search" || text.startsWith("/search ")) {
+          const indexer = botSession.getWorkspaceIndexer();
+          if (!indexer) {
+            dispatch({ type: "SYSTEM_MESSAGE", text: "Workspace indexer not available." });
+            return;
+          }
+          const query = text === "/search" ? "" : text.slice("/search ".length);
+          dispatch({ type: "SYSTEM_MESSAGE", text: formatSearchText(indexer, query) });
           return;
         }
 
