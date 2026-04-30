@@ -577,3 +577,21 @@ Plan: `docs/superpowers/plans/2026-04-29-phase-2-harness-behavior.md`
 
 Spec: `docs/superpowers/specs/2026-04-30-phase-3-parallel-subagents-design.md`
 Plan: `docs/superpowers/plans/2026-04-30-phase-3-parallel-subagents.md`
+
+## Phase 4 — Retrieval (workspace indexing + sem_search) (2026-04-30)
+
+- [x] Telemetry: `sem_search` and `workspace_reindex` `TraceEvent` variants + helpers (`src/telemetry/trace.ts`).
+- [x] `enumerateScope(workspaceDir)` — walks top-level `*.md`, `agents/**/*.md`, `skills/**/*.md`; excludes `memory/`, `compaction/`, hidden, files >1 MB (`src/retrieval/scope.ts`).
+- [x] `splitMarkdownSections(text, filePath)` — pure heading-based parser with code-fence safety, YAML frontmatter strip, preamble synthetic, no-headings fallback, nested children in parent (`src/retrieval/parser.ts`).
+- [x] `WorkspaceIndexer` class — FTS5 (`porter unicode61`), per-file mtime tracking, BM25 ranking, `<mark>`/U+0001 snippet+highlight, LIKE fallback (escapes `\`/`%`/`_` with `ESCAPE '\'`) on FTS5 syntax error, atomic `reindex()`, telemetry-conditional emission (`src/retrieval/index.ts`).
+- [x] `sem_search` tool — wraps `WorkspaceIndexer`; schema `{query, limit?(1–20, default 5)}`; envelope `{results:[{path, line, heading, snippet, matched_terms}], total}` (`src/tools/sem-search.ts`).
+- [x] `createCustomTools` extended with `indexer: WorkspaceIndexer | null` parameter; conditional spread registers `sem_search` (`src/tools/index.ts`).
+- [x] `agent.ts` constructs `WorkspaceIndexer` (graceful try/catch on missing dir), exposes `workspaceIndexer` and `getWorkspaceIndexer()` on `QdevBotSession`, closes on dispose.
+- [x] CLI `qdevbot index` (rebuild) and `qdevbot index --status` subcommands (`src/cli.ts`).
+- [x] Slash commands `/index` (status / rebuild / unknown subcommand) and `/search <query>` (inline retrieval, no LLM turn) — `formatIndexText` and `formatSearchText` in `src/tui/commands.ts`; branches in `src/tui/App.tsx`.
+- [x] Workspace template integration: `sem_search` added to `customTools` for `scout`, `worker`, `analyst`, `qdev-research` (writers `planner`, `qdev-measurement` excluded). `TOOLS.md`, `AGENTS.md`, `SOUL.md` documentation updated.
+- [x] Tests: 47 new vitest tests across 6 files (trace 2 + scope 8 + parser 11 + indexer 11 + sem-search 5 + cli-index 4 + slash-index-search 8). Full suite 976+ pass; 0 TS errors.
+- [x] Manual test plan in `manual_test.md` (7 tests: cold start, first rebuild, edit + auto-refresh, file deletion, agent end-to-end, FTS5 syntax tolerance, index corruption recovery).
+
+Spec: `docs/superpowers/specs/2026-04-30-phase-4-retrieval-design.md`
+Plan: `docs/superpowers/plans/2026-04-30-phase-4-retrieval.md`
