@@ -2,7 +2,7 @@
 role: scout
 label: Scout
 baseTools: [read]
-customTools: [instrmcp, safety_check, memory_search, submit_result]
+customTools: [instrmcp, safety_check, memory_search, sem_search, submit_result]
 mcpAccess: shared-readonly
 maxTurns: 100
 maxTokens: 200000

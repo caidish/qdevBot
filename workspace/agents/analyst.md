@@ -2,7 +2,7 @@
 role: analyst
 label: Analyst
 baseTools: [read, bash, write]
-customTools: [patch, multi_patch, fs_search, find_files, instrmcp, safety_check, memory_search, submit_result]
+customTools: [patch, multi_patch, fs_search, find_files, instrmcp, safety_check, memory_search, sem_search, submit_result]
 mcpAccess: shared-readonly
 maxTurns: 100
 maxTokens: 200000
