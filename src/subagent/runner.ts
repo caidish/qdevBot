@@ -49,14 +49,12 @@ export interface SubagentRunnerDeps {
 
 export class SubagentRunner {
   private deps: SubagentRunnerDeps;
-  private loadedRoles: Map<string, import("./types.js").RoleConfig>;
-  private roleLoadWarnings: string[];
+  private loadedRoles: Map<string, RoleConfig>;
 
   constructor(deps: SubagentRunnerDeps) {
     this.deps = deps;
     const { roles, warnings } = loadRoles(deps.workspaceDir);
     this.loadedRoles = roles;
-    this.roleLoadWarnings = warnings;
     for (const w of warnings) {
       // eslint-disable-next-line no-console
       console.warn(`[subagent] ${w}`);
@@ -64,8 +62,8 @@ export class SubagentRunner {
   }
 
   /** Get the loaded role map (used by DelegateOrchestrator and delegate tool). */
-  getRoles(): Map<string, import("./types.js").RoleConfig> {
-    return this.loadedRoles;
+  getRoles(): Map<string, RoleConfig> {
+    return new Map(this.loadedRoles);
   }
 
   /**
