@@ -69,10 +69,12 @@ vi.mock("@mariozechner/pi-coding-agent", async () => {
 // ── Real imports (after vi.mock) ────────────────────────────────────────
 
 import { SubagentRunner, type SubagentRunnerDeps } from "../src/subagent/runner.js";
-import { DEFAULT_ROLES, resolveRoleConfig } from "../src/subagent/role-registry.js";
+import { KNOWN_DEFAULT_ROLES, resolveRoleConfig } from "../src/subagent/role-registry.js";
+const DEFAULT_ROLES = KNOWN_DEFAULT_ROLES;
 import { createSubagentTools, type ToolFactoryDeps } from "../src/subagent/tool-factory.js";
 import { buildSubagentPrompt, buildTaskMessage } from "../src/subagent/prompt-builder.js";
 import { createDelegateTool } from "../src/tools/delegate.js";
+import { DelegateOrchestrator } from "../src/subagent/orchestrator.js";
 import { createSubmitResultTool, type SubmitResultPayload } from "../src/tools/submit-result.js";
 import { parseModelRef, resolveToolsConfig, type QdevBotConfig, type ProviderConfig } from "../src/config.js";
 import { DEFAULT_HOOKS } from "../src/hooks/index.js";
@@ -121,6 +123,25 @@ function createMockAdapter(
     connect: async () => {},
     disconnect: vi.fn().mockResolvedValue(undefined),
   } as unknown as InstrMCPAdapter;
+}
+
+/** Create a minimal mock roles map for use with createDelegateTool. */
+function createMockRoles(...roleNames: string[]): Map<string, RoleConfig> {
+  const roles = new Map<string, RoleConfig>();
+  for (const name of roleNames) {
+    roles.set(name, {
+      role: name,
+      label: name,
+      workspaceFiles: [],
+      baseTools: ["read"],
+      customTools: ["instrmcp", "submit_result"],
+      mcpAccess: "shared-readonly",
+      maxTurns: 10,
+      maxTokens: 50000,
+      promptBody: `${name} role.`,
+    });
+  }
+  return roles;
 }
 
 /** Simulates the user's real config: provider is "custom-anthropic", model is "anthropic/claude-sonnet-4-5". */
@@ -927,23 +948,24 @@ describe("Part 4: Full Pipeline (delegate → SubagentRunner → submit_result �
     });
 
     const runner = new SubagentRunner(setup.deps);
-    const delegateTool = createDelegateTool(runner);
+    const roles = createMockRoles("scout");
+    const delegateTool = createDelegateTool(new DelegateOrchestrator(runner), roles);
 
     expect(delegateTool.name).toBe("delegate");
     expect(delegateTool.description).toContain("subagent");
 
     const result = await delegateTool.execute(
       "tc-delegate-1",
-      { role: "scout", task: "List all instruments" },
+      { tasks: [{ role: "scout", task: "List all instruments" }] },
     );
 
     const data = parseResult(result);
-    expect(data.role).toBe("scout");
-    expect(data.status).toBe("completed");
-    expect(data.findings).toEqual(["Found 3 instruments: dac1, dac2, lockin1"]);
-    expect(data.warnings).toEqual(["dac1.ch01 near safety limit"]);
-    expect(data.usage).toBeDefined();
-    expect(data.transcript).toBeDefined();
+    expect(data[0].role).toBe("scout");
+    expect(data[0].status).toBe("completed");
+    expect(data[0].findings).toEqual(["Found 3 instruments: dac1, dac2, lockin1"]);
+    expect(data[0].warnings).toEqual(["dac1.ch01 near safety limit"]);
+    expect(data[0].usage).toBeDefined();
+    expect(data[0].transcript).toBeDefined();
   });
 
   it("delegate tool returns error result when runner fails", async () => {
@@ -954,17 +976,18 @@ describe("Part 4: Full Pipeline (delegate → SubagentRunner → submit_result �
     mockPrompt.mockRejectedValue(new Error("MCP connection refused"));
 
     const runner = new SubagentRunner(setup.deps);
-    const delegateTool = createDelegateTool(runner);
+    const roles = createMockRoles("worker");
+    const delegateTool = createDelegateTool(new DelegateOrchestrator(runner), roles);
 
     const result = await delegateTool.execute(
       "tc-delegate-2",
-      { role: "worker", task: "Run sweep on dac1" },
+      { tasks: [{ role: "worker", task: "Run sweep on dac1" }] },
     );
 
     const data = parseResult(result);
-    expect(data.role).toBe("worker");
-    expect(data.status).toBe("error");
-    expect(data.error).toBe("MCP connection refused");
+    expect(data[0].role).toBe("worker");
+    expect(data[0].status).toBe("error");
+    expect(data[0].error).toBe("MCP connection refused");
   });
 
   it("delegate tool passes context from parent to subagent", async () => {
@@ -987,14 +1010,17 @@ describe("Part 4: Full Pipeline (delegate → SubagentRunner → submit_result �
     });
 
     const runner = new SubagentRunner(setup.deps);
-    const delegateTool = createDelegateTool(runner);
+    const roles = createMockRoles("scout");
+    const delegateTool = createDelegateTool(new DelegateOrchestrator(runner), roles);
 
     await delegateTool.execute(
       "tc-delegate-3",
       {
-        role: "scout",
-        task: "Verify pinch-off",
-        context: "Parent measured pinch-off at -1.2V on QPC1",
+        tasks: [{
+          role: "scout",
+          task: "Verify pinch-off",
+          context: "Parent measured pinch-off at -1.2V on QPC1",
+        }],
       },
     );
 
@@ -1026,18 +1052,19 @@ describe("Part 4: Full Pipeline (delegate → SubagentRunner → submit_result �
     });
 
     const runner = new SubagentRunner(setup.deps);
-    const delegateTool = createDelegateTool(runner);
+    const roles = createMockRoles("scout");
+    const delegateTool = createDelegateTool(new DelegateOrchestrator(runner), roles);
 
     const result = await delegateTool.execute(
       "tc-delegate-4",
-      { role: "scout", task: "List all instruments" },
+      { tasks: [{ role: "scout", task: "List all instruments" }] },
     );
 
     const data = parseResult(result);
 
     // After the fix, this should be a successful completion
-    expect(data.status).toBe("completed");
-    expect(data.findings).toEqual(["Found instruments"]);
+    expect(data[0].status).toBe("completed");
+    expect(data[0].findings).toEqual(["Found instruments"]);
 
     // Verify the model was resolved correctly via initialState
     const agentArgs = (Agent as any).mock.calls[0][0];
@@ -1055,17 +1082,18 @@ describe("Part 4: Full Pipeline (delegate → SubagentRunner → submit_result �
     mockPrompt.mockResolvedValue(undefined);
 
     const runner = new SubagentRunner(setup.deps);
-    const delegateTool = createDelegateTool(runner);
+    const roles = createMockRoles("analyst");
+    const delegateTool = createDelegateTool(new DelegateOrchestrator(runner), roles);
 
     const result = await delegateTool.execute(
       "tc-delegate-5",
-      { role: "analyst", task: "Analyze data" },
+      { tasks: [{ role: "analyst", task: "Analyze data" }] },
     );
 
     const data = parseResult(result);
-    expect(data.role).toBe("analyst");
-    expect(data.status).toBe("partial");
-    expect(data.findings[0]).toContain("submit_result");
+    expect(data[0].role).toBe("analyst");
+    expect(data[0].status).toBe("partial");
+    expect(data[0].findings[0]).toContain("submit_result");
   });
 
   it("delegate catches runner exceptions and returns error JSON", async () => {
@@ -1077,19 +1105,20 @@ describe("Part 4: Full Pipeline (delegate → SubagentRunner → submit_result �
     mockPrompt.mockRejectedValue(new Error("Unexpected SDK error"));
 
     const runner = new SubagentRunner(setup.deps);
-    const delegateTool = createDelegateTool(runner);
+    const roles = createMockRoles("planner");
+    const delegateTool = createDelegateTool(new DelegateOrchestrator(runner), roles);
 
     const result = await delegateTool.execute(
       "tc-delegate-6",
-      { role: "planner", task: "Design sweep protocol" },
+      { tasks: [{ role: "planner", task: "Design sweep protocol" }] },
     );
 
     // SubagentRunner catches the error internally and returns an error SubagentResult.
     // delegate tool's formatResult() turns it into structured JSON with error field.
     const data = parseResult(result);
-    expect(data.role).toBe("planner");
-    expect(data.status).toBe("error");
-    expect(data.error).toContain("Unexpected SDK error");
+    expect(data[0].role).toBe("planner");
+    expect(data[0].status).toBe("error");
+    expect(data[0].error).toContain("Unexpected SDK error");
   });
 
   it("transcript is saved for both successful and failed runs", async () => {
@@ -1278,11 +1307,13 @@ describe("Part 6: Tool Scoping — baseTools exactly match roleConfig", () => {
 
   it("custom role override changes tools correctly", async () => {
     // Override scout to remove memory_search and add safety_check
-    const customScout = resolveRoleConfig("scout", {
+    const loadedMap = new Map(Object.entries(KNOWN_DEFAULT_ROLES));
+    const customScout = resolveRoleConfig("scout", loadedMap, {
       scout: {
         customTools: ["instrmcp", "safety_check", "submit_result"],
       },
     });
+    if (!customScout) throw new Error("scout role not found");
     const adapter = createMockAdapter([]);
     const toolSet = await createSubagentTools(customScout, makeDeps(adapter));
     const customNames = toolSet.customTools.map((t) => t.name).sort();

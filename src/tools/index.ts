@@ -30,7 +30,8 @@ import {
 } from "./memory.js";
 import { createCheckBackgroundTool } from "./check-background.js";
 import { createDelegateTool } from "./delegate.js";
-import type { SubagentRunner } from "../subagent/runner.js";
+import type { DelegateOrchestrator } from "../subagent/orchestrator.js";
+import type { RoleConfig } from "../subagent/types.js";
 import type { ToolsConfig } from "../config.js";
 
 export interface BackgroundWrapConfig {
@@ -87,7 +88,8 @@ export function createCustomTools(
   adapter: InstrMCPAdapter | null,
   memoryManager: MemoryManager,
   bgConfig?: BackgroundWrapConfig,
-  subagentRunner?: SubagentRunner | null,
+  orchestrator?: DelegateOrchestrator | null,
+  roles?: Map<string, RoleConfig> | null,
   planningTools?: PlanningTools | null,
   trace?: TraceEmitter,
 ): ToolDefinition[] {
@@ -127,8 +129,8 @@ export function createCustomTools(
     tools.push(wrap(planningTools.todo_read));
   }
 
-  if (subagentRunner) {
-    tools.push(wrap(createDelegateTool(subagentRunner)));
+  if (orchestrator && roles) {
+    tools.push(wrap(createDelegateTool(orchestrator, roles)));
   }
 
   return tools;

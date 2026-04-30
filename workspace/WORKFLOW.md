@@ -20,7 +20,7 @@
 
 For strategic plans (multi-step measurements, safety-critical operations, new device characterization):
 
-1. Use `delegate(role="planner", task="<task>")` to spawn the planner subagent. The planner researches the device, validates safety, and writes a versioned plan file at `plans/{date}-{slug}-v1.md`.
+1. Use `delegate(tasks=[{role:"planner", task:"<task>"}])` to spawn the planner subagent. The planner researches the device, validates safety, and writes a versioned plan file at `plans/{date}-{slug}-v1.md`. (Single-task delegations pass a one-element array; multiple tasks fan out in parallel — read-only roles bounded by `maxConcurrency` (default 4); writer roles run serially.)
 2. Read the returned plan file via the `read` tool.
 3. Execute the plan step-by-step.
 4. Use `todo_write` to track your progress on each step.

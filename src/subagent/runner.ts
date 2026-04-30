@@ -22,7 +22,7 @@ import type { MemoryManager } from "../memory/index.js";
 import { createToolResultPruner } from "../compaction/index.js";
 import { parseModelRef, resolveToolsConfig, resolveHooksConfig } from "../config.js";
 import { resolveModelFromConfig } from "../model-resolver.js";
-import { resolveRoleConfig } from "./role-registry.js";
+import { resolveRoleConfig, loadRoles } from "./role-registry.js";
 import { createSubagentTools } from "./tool-factory.js";
 import { buildSubagentPrompt, buildTaskMessage } from "./prompt-builder.js";
 import { TranscriptLogger } from "./transcript.js";
@@ -49,9 +49,21 @@ export interface SubagentRunnerDeps {
 
 export class SubagentRunner {
   private deps: SubagentRunnerDeps;
+  private loadedRoles: Map<string, RoleConfig>;
 
   constructor(deps: SubagentRunnerDeps) {
     this.deps = deps;
+    const { roles, warnings } = loadRoles(deps.workspaceDir);
+    this.loadedRoles = roles;
+    for (const w of warnings) {
+      // eslint-disable-next-line no-console
+      console.warn(`[subagent] ${w}`);
+    }
+  }
+
+  /** Get the loaded role map (used by DelegateOrchestrator and delegate tool). */
+  getRoles(): Map<string, RoleConfig> {
+    return new Map(this.loadedRoles);
   }
 
   /**
@@ -62,8 +74,21 @@ export class SubagentRunner {
     const { role, task, context, roleOverrides } = options;
     const { config, subagentConfig, workspaceDir, parentAdapter, mcpConfig, memoryManager, modelRegistry, authStorage, getApiKey } = this.deps;
 
-    // 1. Resolve role config
-    const roleConfig = resolveRoleConfig(role, subagentConfig.roles, roleOverrides);
+    // 1. Resolve role config (from frontmatter or KNOWN_DEFAULT_ROLES fallback)
+    const roleConfig = resolveRoleConfig(role, this.loadedRoles, subagentConfig.roles, roleOverrides);
+    if (!roleConfig) {
+      return {
+        role,
+        task,
+        status: "error",
+        findings: [],
+        warnings: [],
+        dataPaths: [],
+        tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },
+        transcriptPath: "",
+        errorMessage: `Unknown role: ${role}. Loaded roles: ${[...this.loadedRoles.keys()].join(", ")}`,
+      };
+    }
 
     // 2. Result capture via callback (first-wins: ignore subsequent calls)
     let capturedResult: SubmitResultPayload | null = null;

@@ -560,3 +560,20 @@ ForgeCode-inspired file/search tool overhaul. Spec: `docs/superpowers/specs/2026
 
 Spec: `docs/superpowers/specs/2026-04-29-phase-2-harness-behavior-design.md`
 Plan: `docs/superpowers/plans/2026-04-29-phase-2-harness-behavior.md`
+
+## Phase 3 — Parallel Sub-agents & Frontmatter Roles (2026-04-30)
+
+- [ ] Open `SubagentRole` type to `string`; retire `RoleConfig.promptFile`; add `RoleConfig.promptBody` and `SubagentConfig.maxConcurrency` (`src/subagent/types.ts`).
+- [ ] `loadRoles()` reads `workspace/agents/*.md` YAML frontmatter via `gray-matter`; falls back to `KNOWN_DEFAULT_ROLES` for the 4 original roles; warnings on malformed/empty/schema-invalid (`src/subagent/role-registry.ts`).
+- [ ] 6 role files in `workspace/agents/` (`scout`, `worker`, `analyst`, `planner` migrated verbatim; `qdev-research`, `qdev-measurement` new). Old `workspace/subagent/` directory deleted.
+- [ ] `SubagentRunner` loads roles eagerly in constructor, exposes `getRoles()` (defensive copy); returns error result for unknown roles. `prompt-builder` consumes `roleConfig.promptBody` directly (no file I/O for role prompts).
+- [ ] `runWithConcurrency<T,R>` bounded-concurrency helper (`src/subagent/internal/concurrency.ts`) — `PromiseSettledResult<R>[]` in input order.
+- [ ] `DelegateOrchestrator` (`src/subagent/orchestrator.ts`) — partitions tasks by `mcpAccess`; readers run in bounded pool, writers strictly sequential; both tracks overlap on time axis. Per-child errors captured, never propagate. Output preserves input order.
+- [ ] `delegate` tool rewritten to `{tasks:[...], maxConcurrency?}` always; description built dynamically from loaded role map; returns array of per-child summaries.
+- [ ] `TraceEvent` extended with `delegate_start` (count, roles, max_concurrency) and `delegate_end` (count, ok, partial, failed, total_tokens, latency_ms).
+- [ ] `agent.ts` constructs `DelegateOrchestrator` alongside `SubagentRunner`; `createCustomTools` takes `(orchestrator, roles)` instead of `(runner)`.
+- [ ] Tests: 9 orchestrator unit + 5 concurrency + 3 delegate-tool + role-registry expansion + e2e migration. 927+ vitest pass.
+- [ ] Manual test plan in `manual_test.md` (7 tests covering onboard, vitest, regression, parallel readers + telemetry, writer serialization, unknown role).
+
+Spec: `docs/superpowers/specs/2026-04-30-phase-3-parallel-subagents-design.md`
+Plan: `docs/superpowers/plans/2026-04-30-phase-3-parallel-subagents.md`

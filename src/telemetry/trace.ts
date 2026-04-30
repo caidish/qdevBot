@@ -20,7 +20,9 @@ export type TraceEvent =
   | { type: "tool_end"; call_id: string; ok: boolean; latency_ms: number; result_bytes: number }
   | { type: "doom_loop_detected"; pattern_length: number; repetitions: number; suppressed_by_guard: boolean }
   | { type: "reflection_injected"; tool_name: string; call_id: string }
-  | { type: "tool_result_pruned"; count: number; bytes_freed: number };
+  | { type: "tool_result_pruned"; count: number; bytes_freed: number }
+  | { type: "delegate_start"; count: number; roles: string[]; max_concurrency: number }
+  | { type: "delegate_end"; count: number; ok: number; partial: number; failed: number; total_tokens: number; latency_ms: number };
 
 export class TraceEmitter {
   private disabled = false;
@@ -74,6 +76,14 @@ export class TraceEmitter {
 
   recordPruning(count: number, bytesFreed: number): void {
     this.emit({ type: "tool_result_pruned", count, bytes_freed: bytesFreed });
+  }
+
+  recordDelegateStart(count: number, roles: string[], maxConcurrency: number): void {
+    this.emit({ type: "delegate_start", count, roles, max_concurrency: maxConcurrency });
+  }
+
+  recordDelegateEnd(info: { count: number; ok: number; partial: number; failed: number; total_tokens: number; latency_ms: number }): void {
+    this.emit({ type: "delegate_end", ...info });
   }
 }
 

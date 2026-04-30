@@ -47,6 +47,7 @@
     "fast-glob": "^3.3.2",
     "figures": "^6.1.0",
     "file-type": "^19.6.0",
+    "gray-matter": "^4.0.3",
     "ignore": "^7.0.0",
     "ink": "^6.0.0",
     "marked": "^15.0.0",

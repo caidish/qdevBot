@@ -17,8 +17,9 @@ import type { TUIState, TUIAction, AssistantMessageData, ToolExecution } from ".
 import type { ToolAnnotations } from "../src/mcp/types.js";
 import type { InstrMCPAdapter } from "../src/mcp/instrmcp-adapter.js";
 import { createDelegateTool } from "../src/tools/delegate.js";
+import { DelegateOrchestrator } from "../src/subagent/orchestrator.js";
 import type { SubagentRunner } from "../src/subagent/runner.js";
-import type { SubagentResult } from "../src/subagent/types.js";
+import type { RoleConfig, SubagentResult } from "../src/subagent/types.js";
 
 afterEach(() => {
   cleanup();
@@ -41,6 +42,31 @@ function createMockRunner(result: SubagentResult): SubagentRunner {
   return {
     run: vi.fn().mockResolvedValue(result),
   } as unknown as SubagentRunner;
+}
+
+/** Create a minimal roles map for delegate tool tests. */
+function createMockRoles(roleName: string, mcpAccess: RoleConfig["mcpAccess"] = "shared-readonly"): Map<string, RoleConfig> {
+  const roles = new Map<string, RoleConfig>();
+  roles.set(roleName, {
+    role: roleName,
+    label: roleName,
+    workspaceFiles: [],
+    baseTools: ["read"],
+    customTools: ["instrmcp", "submit_result"],
+    mcpAccess,
+    maxTurns: 10,
+    maxTokens: 50000,
+    promptBody: `${roleName} role.`,
+  });
+  return roles;
+}
+
+/** Create a DelegateOrchestrator + roles map from a mock runner. */
+function createMockOrchAndRoles(runner: SubagentRunner, role: string, mcpAccess: RoleConfig["mcpAccess"] = "shared-readonly"): {
+  orch: DelegateOrchestrator;
+  roles: Map<string, RoleConfig>;
+} {
+  return { orch: new DelegateOrchestrator(runner), roles: createMockRoles(role, mcpAccess) };
 }
 
 /** Create a standard SubagentResult for testing. */
@@ -66,28 +92,28 @@ describe("Delegate tool — invocation and result", () => {
   it("returns structured SubagentResult for scout", async () => {
     const result = mockSubagentResult();
     const runner = createMockRunner(result);
-    const tool = createDelegateTool(runner);
+    const { orch, roles } = createMockOrchAndRoles(runner, "scout");
+    const tool = createDelegateTool(orch, roles);
 
     expect(tool.name).toBe("delegate");
 
     const toolResult = await tool.execute("tc-1", {
-      role: "scout",
-      task: "List all available instruments",
+      tasks: [{ role: "scout", task: "List all available instruments" }],
     }, undefined, undefined, undefined as any);
 
     const data = parseResult(toolResult);
-    expect(data.role).toBe("scout");
-    expect(data.status).toBe("completed");
-    expect(data.findings).toEqual([
+    expect(data[0].role).toBe("scout");
+    expect(data[0].status).toBe("completed");
+    expect(data[0].findings).toEqual([
       "Found dac1 (MockDAC)",
       "Found lockin1 (SR830)",
       "Found dmm1 (Keithley2450)",
     ]);
-    expect(data.usage).toContain("7.0k tokens");
-    expect(data.usage).toContain("3 turns");
-    expect(data.transcript).toContain("scout.md");
+    expect(data[0].usage).toContain("7.0k tokens");
+    expect(data[0].usage).toContain("3 turns");
+    expect(data[0].transcript).toContain("scout.md");
     // Warnings omitted when empty
-    expect(data.warnings).toBeUndefined();
+    expect(data[0].warnings).toBeUndefined();
   });
 
   it("includes warnings and dataPaths when present", async () => {
@@ -96,27 +122,26 @@ describe("Delegate tool — invocation and result", () => {
       dataPaths: ["/tmp/data/sweep_001.csv"],
     });
     const runner = createMockRunner(result);
-    const tool = createDelegateTool(runner);
+    const { orch, roles } = createMockOrchAndRoles(runner, "worker");
+    const tool = createDelegateTool(orch, roles);
 
     const toolResult = await tool.execute("tc-1", {
-      role: "worker",
-      task: "Run 1D sweep",
+      tasks: [{ role: "worker", task: "Run 1D sweep" }],
     }, undefined, undefined, undefined as any);
 
     const data = parseResult(toolResult);
-    expect(data.warnings).toEqual(["dac1.ch01 voltage near limit"]);
-    expect(data.dataPaths).toEqual(["/tmp/data/sweep_001.csv"]);
+    expect(data[0].warnings).toEqual(["dac1.ch01 voltage near limit"]);
+    expect(data[0].dataPaths).toEqual(["/tmp/data/sweep_001.csv"]);
   });
 
   it("passes context string through to runner", async () => {
     const result = mockSubagentResult();
     const runner = createMockRunner(result);
-    const tool = createDelegateTool(runner);
+    const { orch, roles } = createMockOrchAndRoles(runner, "scout");
+    const tool = createDelegateTool(orch, roles);
 
     await tool.execute("tc-1", {
-      role: "scout",
-      task: "Find instruments",
-      context: "Parent measured pinch-off at -1.2V",
+      tasks: [{ role: "scout", task: "Find instruments", context: "Parent measured pinch-off at -1.2V" }],
     }, undefined, undefined, undefined as any);
 
     expect(runner.run).toHaveBeenCalledWith({
@@ -130,18 +155,17 @@ describe("Delegate tool — invocation and result", () => {
     const runner = {
       run: vi.fn().mockRejectedValue(new Error("MCP connection refused")),
     } as unknown as SubagentRunner;
-    const tool = createDelegateTool(runner);
+    const { orch, roles } = createMockOrchAndRoles(runner, "worker");
+    const tool = createDelegateTool(orch, roles);
 
     const toolResult = await tool.execute("tc-1", {
-      role: "worker",
-      task: "Run sweep",
+      tasks: [{ role: "worker", task: "Run sweep" }],
     }, undefined, undefined, undefined as any);
 
     const data = parseResult(toolResult);
-    expect(data.role).toBe("worker");
-    expect(data.status).toBe("error");
-    expect(data.error).toBe("MCP connection refused");
-    expect(data.message).toContain("Subagent (worker) failed");
+    expect(data[0].role).toBe("worker");
+    expect(data[0].status).toBe("error");
+    expect(data[0].error).toBe("MCP connection refused");
   });
 
   it("returns partial status with transcript reference", async () => {
@@ -151,17 +175,17 @@ describe("Delegate tool — invocation and result", () => {
       warnings: ["submit_result tool was not called"],
     });
     const runner = createMockRunner(result);
-    const tool = createDelegateTool(runner);
+    const { orch, roles } = createMockOrchAndRoles(runner, "analyst");
+    const tool = createDelegateTool(orch, roles);
 
     const toolResult = await tool.execute("tc-1", {
-      role: "analyst",
-      task: "Analyze data",
+      tasks: [{ role: "analyst", task: "Analyze data" }],
     }, undefined, undefined, undefined as any);
 
     const data = parseResult(toolResult);
-    expect(data.status).toBe("partial");
-    expect(data.findings[0]).toContain("transcript");
-    expect(data.warnings).toBeDefined();
+    expect(data[0].status).toBe("partial");
+    expect(data[0].findings[0]).toContain("transcript");
+    expect(data[0].warnings).toBeDefined();
   });
 
   it("returns error status with errorMessage", async () => {
@@ -171,16 +195,16 @@ describe("Delegate tool — invocation and result", () => {
       errorMessage: "Token budget exceeded",
     });
     const runner = createMockRunner(result);
-    const tool = createDelegateTool(runner);
+    const { orch, roles } = createMockOrchAndRoles(runner, "planner");
+    const tool = createDelegateTool(orch, roles);
 
     const toolResult = await tool.execute("tc-1", {
-      role: "planner",
-      task: "Design experiment",
+      tasks: [{ role: "planner", task: "Design experiment" }],
     }, undefined, undefined, undefined as any);
 
     const data = parseResult(toolResult);
-    expect(data.status).toBe("error");
-    expect(data.error).toBe("Token budget exceeded");
+    expect(data[0].status).toBe("error");
+    expect(data[0].error).toBe("Token budget exceeded");
   });
 });
 
