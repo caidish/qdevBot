@@ -256,6 +256,7 @@ export async function createQdevBotSession(
       parentAdapter: instrMCPAdapter,
       mcpConfig: config.mcp?.instrMCP,
       memoryManager,
+      indexer: workspaceIndexer,
       modelRegistry,
       authStorage,
       getApiKey: configApiKeyResolver,

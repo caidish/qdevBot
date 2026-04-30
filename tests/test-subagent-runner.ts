@@ -130,6 +130,7 @@ function createRunnerDeps(overrides: Partial<SubagentRunnerDeps> = {}): {
     workspaceDir: WORKSPACE_DIR,
     parentAdapter: null,
     memoryManager,
+    indexer: null,
     modelRegistry: mockModelRegistry as any,
     authStorage: mockAuthStorage as any,
     getApiKey: async () => "mock-api-key",

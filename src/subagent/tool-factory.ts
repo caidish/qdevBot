@@ -12,6 +12,8 @@ import type { HooksConfig } from "../hooks/index.js";
 import { wrapToolForReflection, wrapToolDefinitionForReflection } from "../hooks/reflection.js";
 import type { TraceEmitter } from "../telemetry/trace.js";
 import type { MemoryManager } from "../memory/index.js";
+import type { WorkspaceIndexer } from "../retrieval/index.js";
+import { createSemSearchTool } from "../tools/sem-search.js";
 import type { RoleConfig } from "./types.js";
 import type { SubmitResultPayload } from "../tools/submit-result.js";
 import { createReadTool } from "../tools/read.js";
@@ -38,6 +40,7 @@ export interface ToolFactoryDeps {
   parentAdapter: InstrMCPAdapter | null;
   mcpConfig?: MCPServerConfig;
   memoryManager: MemoryManager;
+  indexer: WorkspaceIndexer | null;
   resultCallback: (payload: SubmitResultPayload) => void;
   workspaceDir: string;
   /** Resolved tools config; provides defaults for read/patch/search. */
@@ -56,7 +59,7 @@ export async function createSubagentTools(
   deps: ToolFactoryDeps,
 ): Promise<SubagentToolSet> {
   const {
-    cwd, parentAdapter, mcpConfig, memoryManager,
+    cwd, parentAdapter, mcpConfig, memoryManager, indexer,
     resultCallback, workspaceDir, toolsConfig, hooksConfig, trace,
   } = deps;
 
@@ -124,6 +127,10 @@ export async function createSubagentTools(
 
   if (roleConfig.customTools.includes("memory_search")) {
     customTools.push(wrapDef(createMemorySearchTool(memoryManager)));
+  }
+
+  if (roleConfig.customTools.includes("sem_search") && indexer) {
+    customTools.push(wrapDef(createSemSearchTool(indexer)));
   }
 
   if (roleConfig.customTools.includes("submit_result")) {
