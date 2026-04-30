@@ -68,11 +68,11 @@ export class WorkspaceIndexer {
   reindex(): { filesIndexed: number; sectionsIndexed: number } {
     const t0 = Date.now();
     const db = this.getDb();
-    db.exec("DELETE FROM workspace_fts; DELETE FROM file_meta;");
 
     let sections = 0;
     const files = enumerateScope(this.workspaceDir);
     const tx = db.transaction((scope: typeof files) => {
+      db.exec("DELETE FROM workspace_fts; DELETE FROM file_meta;");
       for (const f of scope) {
         sections += this.indexFile(db, f.absPath, f.relPath);
       }
@@ -233,15 +233,18 @@ export class WorkspaceIndexer {
     file_path: string; heading: string; heading_path: string;
     start_line: number; snippet: string; hl: string; rank: number;
   }> {
+    // Escape LIKE metachars (\, %, _) so user queries like "100%" or "_test"
+    // are matched literally, not as wildcards.
+    const escaped = query.replace(/[\\%_]/g, "\\$&");
     const rows = db.prepare(
       `SELECT file_path, heading, heading_path, start_line,
               substr(content, 1, 200) AS snippet,
               '' AS hl,
               0 AS rank
        FROM workspace_fts
-       WHERE content LIKE ?
+       WHERE content LIKE ? ESCAPE '\\'
        LIMIT ?`,
-    ).all(`%${query}%`, limit) as Array<{
+    ).all(`%${escaped}%`, limit) as Array<{
       file_path: string; heading: string; heading_path: string;
       start_line: number; snippet: string; hl: string; rank: number;
     }>;

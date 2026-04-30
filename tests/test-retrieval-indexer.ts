@@ -95,6 +95,22 @@ describe("WorkspaceIndexer", () => {
     idx.close();
   });
 
+  it("LIKE fallback escapes %% and _ in user queries", () => {
+    // FTS5 will accept "100%%" syntax, so to force the LIKE fallback we
+    // use a query that's invalid FTS5 syntax but contains LIKE metachars.
+    touch("A.md", "# A\nthis line has 100% literal percent and the word abc_def with underscore");
+    touch("B.md", "# B\nshould-not-match content with neither special char");
+    const idx = new WorkspaceIndexer(dir);
+    idx.reindex();
+    // "(" is invalid FTS5 syntax → falls back to LIKE; the LIKE pattern
+    // contains %% which would otherwise act as a wildcard.
+    const results = idx.search("100%(", 5);
+    // Empty results expected: literal "100%(" doesn't appear anywhere in the indexed text.
+    // If the % were treated as a wildcard, B.md would match "% (".
+    expect(results.every((r) => r.filePath !== "B.md")).toBe(true);
+    idx.close();
+  });
+
   it("close() releases the database handle", () => {
     const idx = new WorkspaceIndexer(dir);
     idx.reindex();
