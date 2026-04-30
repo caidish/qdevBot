@@ -39,6 +39,7 @@ import { InstrMCPAdapter } from "./mcp/instrmcp-adapter.js";
 import { BackgroundTaskManager } from "./background/manager.js";
 import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
+import { WorkspaceIndexer } from "./retrieval/index.js";
 import { createAutoRecallTransform } from "./memory/auto-recall.js";
 import { createDoomLoopTransform } from "./hooks/doom-loop.js";
 import { createToolResultPruner, buildCompactInstructions, extractStateFiles, createStateLoaderTransform } from "./compaction/index.js";
@@ -92,6 +93,10 @@ export interface QdevBotSession {
   todoManager: TodoManager;
   /** Subagent runner for delegation — null when subagents are disabled. */
   subagentRunner: SubagentRunner | null;
+  /** Workspace search indexer — null when workspace dir is unavailable. */
+  workspaceIndexer: WorkspaceIndexer | null;
+  /** Get the workspace indexer (lazy access for slash commands). */
+  getWorkspaceIndexer: () => WorkspaceIndexer | null;
   /** Absolute path to the workspace directory (used by TUI for plan-file display). */
   workspaceDir: string;
   /** Get current context window usage. Returns undefined if not available. */
@@ -227,6 +232,12 @@ export async function createQdevBotSession(
   // --- Build our tools ---
   const memoryDir = `${workspaceDir}/memory`;
   const memoryManager = new MemoryManager(memoryDir);
+  let workspaceIndexer: WorkspaceIndexer | null = null;
+  try {
+    workspaceIndexer = new WorkspaceIndexer(workspaceDir, opts.trace);
+  } catch (err: any) {
+    console.warn(`[retrieval] indexer unavailable: ${err.message}`);
+  }
   const planning = createPlanningSystem({
     workspaceDir,
     config: { pendingReminderEnabled: true },
@@ -265,6 +276,7 @@ export async function createQdevBotSession(
     snapshots,
     instrMCPAdapter,
     memoryManager,
+    workspaceIndexer,
     bgConfig,
     delegateOrchestrator,
     subagentRunner?.getRoles() ?? null,
@@ -373,6 +385,7 @@ export async function createQdevBotSession(
     session.dispose();
     if (bgManager) bgManager.dispose();
     if (bgSignal) bgSignal.dispose();
+    if (workspaceIndexer) workspaceIndexer.close();
     if (instrMCPAdapter) {
       await instrMCPAdapter.disconnect();
     }
@@ -389,6 +402,8 @@ export async function createQdevBotSession(
     todoManager,
     subagentRunner,
     workspaceDir,
+    workspaceIndexer,
+    getWorkspaceIndexer: () => workspaceIndexer,
     getContextUsage,
     compact: compactSession,
     dispose,
