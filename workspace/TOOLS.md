@@ -62,6 +62,6 @@ Use frequently. Pending items trigger an automatic reminder at the start of subs
 
 Returns the current todo list. Use after compaction or after a subagent call to re-orient.
 
-### `delegate(role="planner", ...)`
+### `delegate(tasks=[{role, task, context?}], maxConcurrency?)`
 
-Spawn the planner subagent for strategic plans. The planner has read-only access to instruments and writes the plan to `plans/{date}-{slug}-v1.md`. See WORKFLOW.md.
+Spawn one or more subagents in parallel. `tasks` is always an array; pass a one-element array for a single delegation. Each entry has `role` (e.g., `"planner"`, `"qdev-research"`), `task` (the work), and optional `context`. Read-only roles run in parallel up to `maxConcurrency` (default 4, max 8); writer roles (`mcpAccess: own-readwrite`) run strictly sequentially. Returns an array of per-child summaries in input order. Available roles are defined in `workspace/agents/*.md`. See WORKFLOW.md.
