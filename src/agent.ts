@@ -236,6 +236,7 @@ export async function createQdevBotSession(
   // --- Subagent runner ---
   const subagentConfig = resolveSubagentConfig(config);
   let subagentRunner: SubagentRunner | null = null;
+  let delegateOrchestrator: import("./subagent/orchestrator.js").DelegateOrchestrator | null = null;
   if (subagentConfig.enabled) {
     subagentRunner = new SubagentRunner({
       config,
@@ -248,6 +249,8 @@ export async function createQdevBotSession(
       authStorage,
       getApiKey: configApiKeyResolver,
     });
+    const { DelegateOrchestrator } = await import("./subagent/orchestrator.js");
+    delegateOrchestrator = new DelegateOrchestrator(subagentRunner, opts.trace);
   }
 
   const profile: "measurement" | "coding" = opts.profile ?? config.profile ?? "measurement";
@@ -263,7 +266,8 @@ export async function createQdevBotSession(
     instrMCPAdapter,
     memoryManager,
     bgConfig,
-    subagentRunner,
+    delegateOrchestrator,
+    subagentRunner?.getRoles() ?? null,
     planning.tools,
     opts.trace,
   );
