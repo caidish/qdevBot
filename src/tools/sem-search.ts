@@ -28,7 +28,7 @@ export function createSemSearchTool(indexer: WorkspaceIndexer): ToolDefinition {
     label: "Workspace Search",
     description:
       "Search workspace knowledge files by content (BM25 ranking over markdown sections). " +
-      "Indexes ~/.qdevbot/workspace/*.md, agents/, skills/. Returns ranked sections with " +
+      "Indexes top-level `*.md`, `agents/**/*.md`, `skills/**/*.md` under ~/.qdevbot/workspace/. Returns ranked sections with " +
       "path, line, snippet, matched terms. Use for 'how do I X' / 'where is Y documented' " +
       "questions. For regex over arbitrary code, use fs_search instead.",
     parameters: params,

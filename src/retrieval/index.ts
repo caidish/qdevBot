@@ -10,8 +10,7 @@
  *   - Workspace, not memory: scope is determined by enumerateScope().
  */
 
-import { existsSync, statSync } from "node:fs";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { enumerateScope } from "./scope.js";
