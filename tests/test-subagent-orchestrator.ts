@@ -163,8 +163,30 @@ describe("DelegateOrchestrator.runMany", () => {
     const endArg = trace.recordDelegateEnd.mock.calls[0][0];
     expect(endArg.count).toBe(2);
     expect(endArg.ok).toBe(2);
+    expect(endArg.partial).toBe(0);
     expect(endArg.failed).toBe(0);
     expect(endArg.total_tokens).toBe(300); // 150 each
     expect(typeof endArg.latency_ms).toBe("number");
+  });
+
+  it("classifies partial child results separately from failed in delegate_end", async () => {
+    const runner = makeRunner(async (opts) => fakeResult(opts.role, opts.task === "p" ? "partial" : "completed"));
+    const trace = {
+      recordDelegateStart: vi.fn(),
+      recordDelegateEnd: vi.fn(),
+    };
+    const orch = new DelegateOrchestrator(runner as any, trace as any);
+    await orch.runMany(
+      [
+        { role: "reader-a", task: "ok" },
+        { role: "reader-b", task: "p" },
+      ],
+      { roles: ROLES },
+    );
+    const endArg = trace.recordDelegateEnd.mock.calls[0][0];
+    expect(endArg.count).toBe(2);
+    expect(endArg.ok).toBe(1);
+    expect(endArg.partial).toBe(1);
+    expect(endArg.failed).toBe(0);
   });
 });

@@ -73,6 +73,7 @@ export class DelegateOrchestrator {
       },
       cap,
     ).then((settled) => {
+      // settled[i] corresponds to readers[i] — runWithConcurrency preserves input order
       for (let i = 0; i < settled.length; i++) {
         const r = settled[i];
         const idx = readers[i].idx;
@@ -96,11 +97,13 @@ export class DelegateOrchestrator {
     const finalResults = results.map((r, i) => r ?? runtimeErrorResult(tasks[i], new Error("orchestrator: missing slot")));
 
     const ok = finalResults.filter(r => r.status === "completed").length;
-    const failed = finalResults.length - ok;
+    const partial = finalResults.filter(r => r.status === "partial").length;
+    const failed = finalResults.length - ok - partial;
     const total_tokens = finalResults.reduce((sum, r) => sum + (r.tokenUsage?.totalTokens ?? 0), 0);
     this.trace?.recordDelegateEnd({
       count: finalResults.length,
       ok,
+      partial,
       failed,
       total_tokens,
       latency_ms: Date.now() - startedAt,
