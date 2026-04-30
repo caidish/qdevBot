@@ -22,7 +22,9 @@ export type TraceEvent =
   | { type: "reflection_injected"; tool_name: string; call_id: string }
   | { type: "tool_result_pruned"; count: number; bytes_freed: number }
   | { type: "delegate_start"; count: number; roles: string[]; max_concurrency: number }
-  | { type: "delegate_end"; count: number; ok: number; partial: number; failed: number; total_tokens: number; latency_ms: number };
+  | { type: "delegate_end"; count: number; ok: number; partial: number; failed: number; total_tokens: number; latency_ms: number }
+  | { type: "sem_search"; query: string; results: number; latency_ms: number }
+  | { type: "workspace_reindex"; files_changed: number; sections_total: number; latency_ms: number };
 
 export class TraceEmitter {
   private disabled = false;
@@ -84,6 +86,14 @@ export class TraceEmitter {
 
   recordDelegateEnd(info: { count: number; ok: number; partial: number; failed: number; total_tokens: number; latency_ms: number }): void {
     this.emit({ type: "delegate_end", ...info });
+  }
+
+  recordSemSearch(info: { query: string; results: number; latency_ms: number }): void {
+    this.emit({ type: "sem_search", ...info });
+  }
+
+  recordWorkspaceReindex(info: { files_changed: number; sections_total: number; latency_ms: number }): void {
+    this.emit({ type: "workspace_reindex", ...info });
   }
 }
 
