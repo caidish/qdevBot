@@ -18,6 +18,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .traces import parse_trace as _parse_trace
+
 try:
     from qdevbench.extraction import ResultExtractor   # type: ignore[import-not-found]
 except ImportError:
@@ -33,26 +35,13 @@ def _read_json_or(path: Path, default: dict) -> dict:
         return default
 
 
-def _parse_trace(trace_path: Path) -> list[dict]:
-    if not trace_path.exists():
-        return []
-    events: list[dict] = []
-    for line in trace_path.read_text().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            events.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    return events
-
-
 def _extract_final_response(agent_log_path: Path) -> str:
-    """qdevbot -m mode writes JSON to stdout; pull the response field if present.
+    """Return agent.log text, with a synthetic-format JSON shortcut.
 
-    Falls back to the raw log text if it doesn't parse as JSON or lacks a
-    `response` key.
+    In production, `agent.log` is the docker entrypoint's tee'd output:
+    multi-line text starting with `[entrypoint]` lines, so the JSON branch
+    below never fires and we return the raw text. The JSON branch exists
+    for synthetic test fixtures and a future cleaner per-seed log format.
     """
     if not agent_log_path.exists():
         return ""
@@ -82,11 +71,14 @@ def build_agent_result(seed_run_dir: Path, *, task_id: str, model: str) -> dict[
     events = _parse_trace(seed_run_dir / "trace.jsonl")
     final_response = _extract_final_response(artifacts / "agent.log")
 
+    raw_exit = result_data.get("exit_code", 1)
+    success = int(raw_exit if raw_exit is not None else 1) == 0
+
     return {
         "task_id": task_id,
         "agent_type": "qdevbot",
         "model": model,
-        "success": int(result_data.get("exit_code", 1)) == 0,
+        "success": success,
         "final_response": final_response,
         "traces": events,
         "tool_calls_count": sum(1 for e in events if e.get("type") == "tool_start"),

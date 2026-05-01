@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
+import pytest
+
 
 def _make_seed_dir(tmp_path: Path) -> Path:
     """Build a fake seed-N/ dir with agent.log + trace.jsonl + result.json."""
@@ -62,6 +64,17 @@ def test_build_agent_result_handles_missing_files(tmp_path: Path):
     assert payload["duration_seconds"] == 0.0
 
 
+def test_build_agent_result_handles_null_exit_code(tmp_path: Path):
+    """A null exit_code in result.json should yield success=False, not TypeError."""
+    from qdevbot.bench.retrieval import build_agent_result
+    seed_dir = tmp_path / "seed"
+    artifacts = seed_dir / "artifacts"
+    artifacts.mkdir(parents=True)
+    (artifacts / "result.json").write_text(json.dumps({"task_id": "Q", "exit_code": None}))
+    payload = build_agent_result(seed_dir, task_id="Q", model="m")
+    assert payload["success"] is False
+
+
 def test_write_summary_writes_agent_result_and_calls_extractor(tmp_path: Path):
     """write_summary writes agent_result.json then invokes ResultExtractor.extract_run."""
     from qdevbot.bench.retrieval import write_summary
@@ -90,9 +103,5 @@ def test_write_summary_raises_when_qdevbench_unavailable(tmp_path: Path):
     from qdevbot.bench.retrieval import write_summary
     seed_dir = _make_seed_dir(tmp_path)
     with patch("qdevbot.bench.retrieval.ResultExtractor", None):
-        try:
+        with pytest.raises(ImportError, match="qdevbench"):
             write_summary(seed_dir, task_id="QDB_X", model="m")
-        except ImportError as exc:
-            assert "qdevbench" in str(exc)
-            return
-    raise AssertionError("expected ImportError")
