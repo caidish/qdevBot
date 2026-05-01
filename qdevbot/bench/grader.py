@@ -1,16 +1,18 @@
-"""Grading adapter — calls qdevbench's LLMGrader and writes grade.json.
+"""Grading adapter — calls qdevbench's ExtractedRunGrader and writes grade.json.
 
-Inputs (per task):
-  - task.json       — rubric + reference answer (from qdevbench checkout)
+Two-stage pipeline:
+  1. Code Analyzer  — reads artifacts and produces technical_analysis.md
+  2. Judge          — scores against the rubric using the analysis
+
+Inputs (per task/seed):
+  - task.json       — rubric + reference answer (from task root)
   - agent.log       — transcript captured during the run
   - artifacts/      — .db, .png, .ipynb the agent produced
 
-Output (per task):
-  - grade.json      — { status, total_score, max_score, percentage, ... }
-
-The qdevbench LLMGrader expects two file paths: a `response_path` (JSON
-containing the agent response) and a `benchmark_path` (the task.json with
-rubric). We synthesize the response file from agent.log + artifacts.
+Output (per seed run dir):
+  - summary/        — produced by write_summary() via retrieval.py
+  - grade.json      — { status, total_score, max_score, percentage,
+                        analyzer_path, feedback, judge_model, graded_at }
 """
 from __future__ import annotations
 
@@ -20,48 +22,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 try:
-    from qdevbench.grading.llm_grader import LLMGrader  # type: ignore[import-not-found]
+    from qdevbench.grading.extracted_grader import ExtractedRunGrader   # type: ignore[import-not-found]
 except ImportError:
-    LLMGrader = None  # type: ignore[assignment, misc]
+    ExtractedRunGrader = None   # type: ignore[assignment, misc]
 
 from .manifest import Manifest
+from .retrieval import write_summary
 
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _build_response_payload(run_task_dir: Path) -> dict:
-    """Synthesize the JSON the grader will read as the agent response."""
-    log_path = run_task_dir / "agent.log"
-    artifacts = run_task_dir / "artifacts"
-    transcript = log_path.read_text() if log_path.exists() else ""
-    artifact_files = []
-    if artifacts.exists():
-        for p in sorted(artifacts.iterdir()):
-            artifact_files.append({"name": p.name, "size": p.stat().st_size})
-    return {
-        "transcript": transcript,
-        "artifacts": artifact_files,
-    }
-
-
 def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
-    """Grade one task. Always writes grade.json (success or error). Never raises."""
+    """Grade one (task, seed) end-to-end. Always writes grade.json. Never raises."""
     task_dir = Path(task_dir)
     run_task_dir = Path(run_task_dir)
-    benchmark_path = task_dir / ".data" / "task.json"
-
-    # Write a synthetic response.json that the qdevbench grader will read.
-    response_path = run_task_dir / "response.json"
-    response_path.parent.mkdir(parents=True, exist_ok=True)
-    response_path.write_text(json.dumps(_build_response_payload(run_task_dir)))
-
     grade_path = run_task_dir / "grade.json"
-    if LLMGrader is None:
-        # Module wasn't importable at load time. The test mock would override
-        # this attribute, so reaching here means the user is calling without
-        # qdevbench installed (the optional `bench` extra).
+
+    if ExtractedRunGrader is None:
         grade = {
             "status": "error",
             "error": "ImportError: qdevbench is not installed (pip install qdevbot[bench])",
@@ -70,23 +49,37 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
         }
         grade_path.write_text(json.dumps(grade, indent=2))
         return grade
+
     try:
-        grader = LLMGrader(api_key=os.getenv("OPENAI_API_KEY"), model=judge_model)
-        result = grader.grade_response(
-            response_path=response_path,
-            benchmark_path=benchmark_path,
+        # Read task_id from the benchmark for the agent_result.json synthesis.
+        task_json = json.loads((task_dir / ".data" / "task.json").read_text())
+        task_id = task_json.get("id", task_dir.name)
+
+        # Build summary/ via retrieval (writes agent_result.json + invokes ResultExtractor).
+        write_summary(run_task_dir, task_id=task_id, model=judge_model)
+
+        grader = ExtractedRunGrader(
             model=judge_model,
+            analyzer_model=judge_model,
+            api_key=os.getenv("OPENAI_API_KEY"),
         )
+        report = grader.grade_run(run_task_dir)
+
+        score = float(report.score.value)
+        max_score = float(report.score.max)
         grade = {
             "status": "ok",
-            "total_score": float(result.total_score),
-            "max_score": float(result.max_score),
-            "percentage": float(result.percentage),
-            "feedback": getattr(result, "overall_feedback", ""),
+            "total_score": score,
+            "max_score": max_score,
+            "percentage": (score / max_score * 100.0) if max_score else 0.0,
+            "feedback": getattr(getattr(report, "feedback", None), "overall", "") or "",
             "judge_model": judge_model,
             "graded_at": _utc_iso(),
+            "analyzer_path": str((run_task_dir / "summary" / "technical_analysis.md")
+                                 .relative_to(run_task_dir.parent.parent.parent))
+                if (run_task_dir / "summary" / "technical_analysis.md").exists() else None,
         }
-    except Exception as exc:                         # judge unreachable, etc.
+    except Exception as exc:
         grade = {
             "status": "error",
             "error": f"{type(exc).__name__}: {exc}",
@@ -94,7 +87,13 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
             "graded_at": _utc_iso(),
         }
 
-    grade_path.write_text(json.dumps(grade, indent=2))
+    try:
+        grade_path.write_text(json.dumps(grade, indent=2))
+    except OSError as exc:
+        # Last-resort: log a structured warning to stderr and return the
+        # in-memory grade dict. The caller can still inspect it.
+        import sys
+        print(f"WARNING: failed to write {grade_path}: {exc!r}", file=sys.stderr)
     return grade
 
 
@@ -104,29 +103,29 @@ def grade_run(
     judge_model: str,
     only: list[str] | None = None,
 ) -> Manifest:
-    """Grade every task in a completed run. Returns the updated Manifest.
+    """Grade every (task, seed) pair in a completed run. Returns the updated Manifest.
 
-    Tasks with status `error` or `timeout` are skipped. Re-runs are
-    idempotent: any prior grade.json is overwritten.
+    Pairs with status `error`, `timeout`, or `smoke_fail` are skipped. Re-runs
+    are idempotent: any prior grade.json is overwritten.
     """
     run_dir = Path(run_dir)
     manifest = Manifest.read(run_dir / "manifest.json")
-    qdb_bench = Path(manifest.qdevbench_root) / f"benchmark_{manifest.tier}"
+    tier_dir = Path(manifest.task_root) / manifest.tier
 
     for row in manifest.tasks:
         if only and row.task_id not in only:
             continue
-        run_task_dir = run_dir / "tasks" / row.task_id
-        if row.status in ("error", "timeout"):
+        run_task_dir = run_dir / "tasks" / row.task_id / f"seed-{row.seed}"
+        if row.status in ("error", "timeout", "smoke_fail"):
             grade = {
                 "status": "skipped",
-                "reason": f"run did not complete (status={row.status})",
+                "reason": f"run did not complete or produced no artifact (status={row.status})",
                 "graded_at": _utc_iso(),
             }
             (run_task_dir / "grade.json").write_text(json.dumps(grade, indent=2))
         else:
             grade = grade_task(
-                task_dir=qdb_bench / row.task_id,
+                task_dir=tier_dir / row.task_id,
                 run_task_dir=run_task_dir,
                 judge_model=judge_model,
             )

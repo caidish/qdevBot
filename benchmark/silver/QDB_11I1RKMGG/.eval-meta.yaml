@@ -1,0 +1,10 @@
+added_at: 2026-05-01
+added_in_commit: b16e834a05015d293bdfbbdbf6730f2a96ac092e
+added_because: |
+  Phase 27 smoke target; first task we got the harness running on. Exercises
+  a 2D R_xx(E, ν) sweep with masking of bad/overflow values — a representative
+  measure-then-interpret task for the silver tier.
+exercises:
+  - sweep2d
+  - mapping
+  - masking-bad-data

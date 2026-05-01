@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Backwards-compatible Phase 27 smoke entrypoint.
-# Delegates to run_one.sh with the canonical QDB_11I1RKMGG task path.
+# Phase 27 smoke entrypoint — runs the canonical QDB_11I1RKMGG task end-to-end
+# against the in-repo benchmark/silver/ copy. Delegates to run_one.sh.
 
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$HERE/.." && pwd)"
 
 TASK_ID="QDB_11I1RKMGG"
-QDEVBENCH_ROOT="${QDEVBENCH_ROOT:-$HOME/Documents/GitHub/qdevbench}"
-TASK_DIR="$QDEVBENCH_ROOT/benchmark_silver/$TASK_ID"
+TASK_DIR="$REPO_ROOT/benchmark/silver/$TASK_ID"
 
 if [[ ! -d "$TASK_DIR" ]]; then
   echo "ERROR: task dir not found: $TASK_DIR" >&2
-  echo "Set QDEVBENCH_ROOT to your qdevbench checkout." >&2
+  echo "Expected: <repo>/benchmark/silver/$TASK_ID. Add the task with cp -r from qdevbench." >&2
   exit 2
 fi
 

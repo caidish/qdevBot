@@ -53,9 +53,10 @@ logs/
 # Test coverage
 coverage/
 
-# Claude Code (user-local settings)
+# Claude Code (user-local settings + worktrees)
 .claude/settings.json
 .claude/settings.local.json
+.claude/worktrees/
 
 # Stale artifact
 undefined/

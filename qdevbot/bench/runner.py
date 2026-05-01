@@ -16,7 +16,7 @@ from pathlib import Path
 from queue import Queue
 
 from .instructions import generate_instruction_files
-from .manifest import Manifest, TaskRow
+from .manifest import Manifest, TaskRow, resume_filter
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RUN_ONE_SH = REPO_ROOT / "docker" / "run_one.sh"
@@ -68,14 +68,13 @@ def run_one_task(
     slot_id: int,
     run_id: str,
     timeout_sec: int,
+    seed: int = 0,
 ) -> RunOneResult:
-    """Run a single task end-to-end. Caller is responsible for writing the
-    resulting TaskRow into the manifest.
-    """
-    task_run_dir = run_dir / "tasks" / task_id
-    artifacts_dir = task_run_dir / "artifacts"
-    instructions_dir = task_run_dir
-    trace_file = task_run_dir / "trace.jsonl"
+    """Run a single (task, seed) end-to-end. Caller writes the resulting TaskRow into the manifest."""
+    seed_run_dir = run_dir / "tasks" / task_id / f"seed-{seed}"
+    artifacts_dir = seed_run_dir / "artifacts"
+    instructions_dir = seed_run_dir
+    trace_file = seed_run_dir / "trace.jsonl"
 
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     generate_instruction_files(task_dir, instructions_dir)
@@ -109,6 +108,7 @@ def run_one_task(
 
     row = TaskRow(
         task_id=task_id,
+        seed=seed,
         status=status,
         reward=reward,
         duration_seconds=float(result_data.get("duration_seconds", 0.0)),
@@ -140,28 +140,24 @@ def run_batch(
     *,
     task_ids: list[str],
     tier: str,
-    qdevbench_root: Path,
+    task_root: Path,
     runs_root: Path,
     model: str,
     parallel: int = 1,
     timeout_sec: int = 900,
+    seeds: int = 3,
+    note: str | None = None,
     run_id: str | None = None,
     resume: bool = False,
 ) -> Manifest:
-    """Run a batch of tasks. Returns the final on-disk Manifest.
-
-    Tasks are dispatched to a thread pool of size `parallel`. Each task is
-    assigned to a free slot_id in [0, parallel). Slot IDs are reused as
-    workers complete their tasks.
-    """
-    qdevbench_root = Path(qdevbench_root)
+    """Run a batch of (task, seed) pairs. Returns the final on-disk Manifest."""
+    task_root = Path(task_root)
     runs_root = Path(runs_root)
-    bench_dir = qdevbench_root / f"benchmark_{tier}"
+    tier_dir = task_root / tier
 
-    # Resolve every task dir up-front; fail fast on missing tasks.
     task_dirs: dict[str, Path] = {}
     for tid in task_ids:
-        td = bench_dir / tid
+        td = tier_dir / tid
         if not (td / ".data" / "task.json").exists():
             raise FileNotFoundError(f"Task not found: {td}")
         task_dirs[tid] = td
@@ -171,34 +167,39 @@ def run_batch(
     run_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = run_dir / "manifest.json"
 
+    # Order: all seeds of task A, then all seeds of task B, ... — task-clustered.
+    # With parallel>1, slow tasks may not interleave with the next task's seeds;
+    # this is fine for our scale (≤10 tasks × 3 seeds, manual cadence).
+    requested_pairs = [(tid, s) for tid in task_ids for s in range(seeds)]
+
     if resume and manifest_path.exists():
-        from .manifest import resume_filter
         manifest = Manifest.read(manifest_path)
-        runnable = resume_filter(task_ids, manifest.tasks)
+        runnable = resume_filter(requested_pairs, manifest.tasks)
     else:
         manifest = Manifest(
             run_id=rid,
             tier=tier,
-            qdevbench_root=str(qdevbench_root),
-            qdevbench_commit=_git_commit(qdevbench_root),
+            task_root=str(task_root),
             qdevbot_commit=_git_commit(REPO_ROOT),
             model=model,
             started_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             finished_at=None,
             parallel=parallel,
+            seeds=seeds,
+            note=note,
             tasks=[],
         )
-        runnable = list(task_ids)
+        runnable = list(requested_pairs)
 
     manifest.write(manifest_path)
     lock = threading.Lock()
 
-    # Slot pool: a queue of slot IDs, workers acquire/release.
     slot_q: Queue[int] = Queue()
     for i in range(parallel):
         slot_q.put(i)
 
-    def worker(tid: str) -> TaskRow:
+    def worker(pair: tuple[str, int]) -> TaskRow:
+        tid, seed = pair
         slot_id = slot_q.get()
         try:
             res = run_one_task(
@@ -208,22 +209,26 @@ def run_batch(
                 slot_id=slot_id,
                 run_id=rid,
                 timeout_sec=timeout_sec,
+                seed=seed,
             )
             row = res.row
-        except Exception as exc:           # never let one task kill the batch
+            with lock:
+                manifest.upsert(row)
+                manifest.write(manifest_path)
+        except Exception as exc:
             row = TaskRow(
-                task_id=tid, status="error", reward=0,
+                task_id=tid, seed=seed, status="error", reward=0,
                 duration_seconds=0.0, exit_code=-1,
                 db_count=0, png_count=0,
                 trace_path=None, grade=None,
             )
-            with (run_dir / "batch.log").open("a") as f:
-                f.write(f"[{tid}] orchestrator error: {exc!r}\n")
+            with lock:
+                with (run_dir / "batch.log").open("a") as f:
+                    f.write(f"[{tid}/seed-{seed}] orchestrator error: {exc!r}\n")
+                manifest.upsert(row)
+                manifest.write(manifest_path)
         finally:
             slot_q.put(slot_id)
-        with lock:
-            manifest.upsert(row)
-            manifest.write(manifest_path)
         return row
 
     with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:

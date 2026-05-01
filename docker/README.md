@@ -65,23 +65,28 @@ slate.
 ## Phase 28 — Batch benchmarking
 
 The `./run.sh` smoke harness above runs ONE canonical task. For systematic
-batch runs across many qdevbench tasks (with telemetry + grading), use the
-Python orchestrator:
+batch runs across the in-repo silver tasks (with telemetry + grading), use
+the Python orchestrator:
 
 ```bash
 qdevbot-bench list --tier silver
-qdevbot-bench run --tier silver --tasks QDB_11I1RKMGG
-qdevbot-bench run --tier silver --parallel 2 --grade
+qdevbot-bench checkpoint --note "baseline"              # run all × 3 seeds, grade, compare
+qdevbot-bench run --tier silver --tasks QDB_11I1RKMGG  # single task, no grading
+qdevbot-bench grade <run-id>
 qdevbot-bench report <run-id>
 ```
 
 The orchestrator shells out to `docker/run_one.sh` (a parameterized version
 of `run.sh`) for each task. Each parallel slot uses a unique compose project
-name to avoid collisions.
+name to avoid collisions. Task definitions are now in-repo under
+`benchmark/silver/` — no local checkout of qdevbench is needed for running
+tasks.
 
 See `qdevbot/bench/README.md` for full CLI reference, manifest schema, and
 trace schema.
 
 Prerequisites: same as `./run.sh` (Docker + `qdevbench-sidecar-base:latest`
-+ `.env`), plus `pip install -e qdevbot` and `OPENAI_API_KEY` for the
-grading step.
++ `.env`), plus `pip install -e qdevbot`, `pip install qdevbench`, and
+`OPENAI_API_KEY` for the grading step. (`pip install qdevbench` is only
+needed for grading — the two-stage `ExtractedRunGrader` lives in the sister
+repo.)

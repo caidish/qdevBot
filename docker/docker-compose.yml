@@ -8,7 +8,10 @@ services:
   instrmcp:
     image: qdevbench-sidecar-base:latest
     volumes:
-      - ${COMPOSE_TASK_DIR}:/app/task:ro
+      # Mount the task as a RO source at /app/task_ro; the sidecar's
+      # populate_task_workspace step copies files to a writable /app/task
+      # at startup. The legacy `/app/task:ro` mount blocked this copy.
+      - ${COMPOSE_TASK_DIR}:/app/task_ro:ro
       # Mount the shared artifacts volume at BOTH /app/artifacts (the
       # sidecar's native export loop path) AND /artifacts (the path the
       # agent instructs the kernel to write to). Without the second
@@ -27,6 +30,10 @@ services:
     build:
       context: ..
       dockerfile: docker/agent/Dockerfile
+      args:
+        # Pass through GH token if set in shell env (bypasses anonymous-IP
+        # rate limit when @vscode/ripgrep downloads its prebuilt binary).
+        GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     depends_on:
       instrmcp:
         condition: service_healthy
