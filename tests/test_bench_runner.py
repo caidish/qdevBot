@@ -79,6 +79,7 @@ def test_run_one_task_records_error_on_subprocess_failure(tmp_path: Path):
 
 
 def test_run_one_task_handles_malformed_reward_file(tmp_path: Path):
+    """A garbage reward.txt should yield reward=0, not a crash."""
     task_dir = tmp_path / "task"
     (task_dir / ".data").mkdir(parents=True)
     (task_dir / ".data" / "task.json").write_text(json.dumps({"id": "Q", "prompt": "x"}))
@@ -151,6 +152,7 @@ def test_run_batch_iterates_seeds_times_tasks(tmp_path: Path):
 
 
 def test_run_batch_parallel_uses_distinct_slots(tmp_path: Path):
+    """Parallel slots must get distinct slot IDs (and therefore distinct compose project names)."""
     from qdevbot.bench.runner import run_batch
     task_root = tmp_path / "benchmark"
     silver = task_root / "silver"
@@ -228,3 +230,40 @@ def test_run_batch_resume_skips_completed(tmp_path: Path):
     # A/0 was already smoke_pass; only B/0 and C/0 should re-run.
     assert sorted(called_with) == [("B", 0), ("C", 0)]
     assert {(t.task_id, t.seed) for t in m.tasks} == {("A", 0), ("B", 0), ("C", 0)}
+
+
+def test_run_batch_parallel_with_multiple_seeds_isolates_per_seed_dirs(tmp_path: Path):
+    """parallel=2, seeds=2: each (task, seed) gets its own seed-N/ dir."""
+    from qdevbot.bench.runner import run_batch
+    task_root = tmp_path / "benchmark"
+    silver = task_root / "silver"
+    for tid in ["A", "B"]:
+        td = silver / tid
+        (td / ".data").mkdir(parents=True)
+        (td / ".data" / "task.json").write_text(json.dumps({"id": tid, "prompt": "p"}))
+
+    seen_paths: set[Path] = set()
+    lock = __import__("threading").Lock()
+
+    def capture_paths(*, task_id, seed, run_dir, **kw):
+        from qdevbot.bench.manifest import TaskRow
+        seed_dir = run_dir / "tasks" / task_id / f"seed-{seed}"
+        with lock:
+            seen_paths.add(seed_dir)
+        return RunOneResult(
+            row=TaskRow(task_id=task_id, seed=seed, status="smoke_pass", reward=1,
+                        duration_seconds=1.0, exit_code=0, db_count=0, png_count=0,
+                        trace_path=None, grade=None),
+            artifacts_dir=seed_dir / "artifacts", trace_path=seed_dir / "trace.jsonl",
+        )
+
+    with patch("qdevbot.bench.runner.run_one_task", side_effect=capture_paths):
+        run_batch(
+            task_ids=["A", "B"], tier="silver",
+            task_root=task_root, runs_root=tmp_path / "runs",
+            model="m", parallel=2, timeout_sec=900, seeds=2,
+        )
+    # 2 tasks × 2 seeds = 4 distinct seed-N/ dirs, no collision.
+    assert len(seen_paths) == 4
+    rels = {p.parts[-2:] for p in seen_paths}     # ("A", "seed-0"), etc.
+    assert rels == {("A", "seed-0"), ("A", "seed-1"), ("B", "seed-0"), ("B", "seed-1")}

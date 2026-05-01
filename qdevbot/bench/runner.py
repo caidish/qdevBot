@@ -14,10 +14,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from queue import Queue
-from typing import Optional
 
 from .instructions import generate_instruction_files
-from .manifest import Manifest, TaskRow
+from .manifest import Manifest, TaskRow, resume_filter
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RUN_ONE_SH = REPO_ROOT / "docker" / "run_one.sh"
@@ -147,7 +146,7 @@ def run_batch(
     parallel: int = 1,
     timeout_sec: int = 900,
     seeds: int = 3,
-    note: Optional[str] = None,
+    note: str | None = None,
     run_id: str | None = None,
     resume: bool = False,
 ) -> Manifest:
@@ -168,10 +167,12 @@ def run_batch(
     run_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = run_dir / "manifest.json"
 
+    # Order: all seeds of task A, then all seeds of task B, ... — task-clustered.
+    # With parallel>1, slow tasks may not interleave with the next task's seeds;
+    # this is fine for our scale (≤10 tasks × 3 seeds, manual cadence).
     requested_pairs = [(tid, s) for tid in task_ids for s in range(seeds)]
 
     if resume and manifest_path.exists():
-        from .manifest import resume_filter
         manifest = Manifest.read(manifest_path)
         runnable = resume_filter(requested_pairs, manifest.tasks)
     else:
@@ -211,6 +212,9 @@ def run_batch(
                 seed=seed,
             )
             row = res.row
+            with lock:
+                manifest.upsert(row)
+                manifest.write(manifest_path)
         except Exception as exc:
             row = TaskRow(
                 task_id=tid, seed=seed, status="error", reward=0,
@@ -218,13 +222,13 @@ def run_batch(
                 db_count=0, png_count=0,
                 trace_path=None, grade=None,
             )
-            with (run_dir / "batch.log").open("a") as f:
-                f.write(f"[{tid}/seed-{seed}] orchestrator error: {exc!r}\n")
+            with lock:
+                with (run_dir / "batch.log").open("a") as f:
+                    f.write(f"[{tid}/seed-{seed}] orchestrator error: {exc!r}\n")
+                manifest.upsert(row)
+                manifest.write(manifest_path)
         finally:
             slot_q.put(slot_id)
-        with lock:
-            manifest.upsert(row)
-            manifest.write(manifest_path)
         return row
 
     with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
