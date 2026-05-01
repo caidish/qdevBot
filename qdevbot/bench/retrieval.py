@@ -105,6 +105,11 @@ def write_summary(seed_run_dir: Path, *, task_id: str, model: str) -> Path:
     payload = build_agent_result(seed_run_dir, task_id=task_id, model=model)
     (seed_run_dir / "agent_result.json").write_text(json.dumps(payload, indent=2))
 
-    extractor = ResultExtractor()
+    # Upstream ResultExtractor writes to ``output_base / task_id / run_dir.name``.
+    # qdevbot's seed dir layout is ``.../tasks/<task_id>/seed-<n>``, so passing
+    # ``seed_run_dir.parent.parent`` (== ``.../tasks``) plus the seed-N name as
+    # run_dir lands the output back at seed_run_dir itself — which is what the
+    # grader expects for ``summary/``.
+    extractor = ResultExtractor(output_base=seed_run_dir.parent.parent, overwrite=True)
     extractor.extract_run(seed_run_dir)
     return seed_run_dir / "summary"

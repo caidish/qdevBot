@@ -390,3 +390,131 @@ describe("createDoomLoopTransform", () => {
     expect(trace.events[1].repetitions).toBe(4);
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════
+// Issue #9: Inspect-getsource introspection-tarpit detector
+// ═══════════════════════════════════════════════════════════════════
+
+import { findInspectGetsourceLoop } from "../../src/hooks/doom-loop.js";
+
+describe("findInspectGetsourceLoop", () => {
+  it("returns null when no signatures contain inspect.getsource", () => {
+    expect(
+      findInspectGetsourceLoop(
+        [
+          { toolName: "read", canonicalArgs: '{"path":"x"}', callId: "c1" },
+          { toolName: "read", canonicalArgs: '{"path":"y"}', callId: "c2" },
+        ],
+        3,
+      ),
+    ).toBeNull();
+  });
+
+  it("returns null when fewer than threshold consecutive trailing calls match", () => {
+    const sigs: Signature[] = [
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(A)"}', callId: "c1" },
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(B)"}', callId: "c2" },
+    ];
+    expect(findInspectGetsourceLoop(sigs, 3)).toBeNull();
+  });
+
+  it("detects 3 consecutive trailing inspect.getsource calls", () => {
+    const sigs: Signature[] = [
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(A)"}', callId: "c1" },
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(B)"}', callId: "c2" },
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(C)"}', callId: "c3" },
+    ];
+    expect(findInspectGetsourceLoop(sigs, 3)).toEqual({ count: 3 });
+  });
+
+  it("counts more than 3 consecutive calls", () => {
+    const sigs: Signature[] = Array.from({ length: 5 }, (_, i) => ({
+      toolName: "notebook_add_cell",
+      canonicalArgs: `{"source":"inspect.getsource(X${i})"}`,
+      callId: `c${i}`,
+    }));
+    expect(findInspectGetsourceLoop(sigs, 3)).toEqual({ count: 5 });
+  });
+
+  it("only counts the trailing run, not earlier inspect calls", () => {
+    const sigs: Signature[] = [
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(A)"}', callId: "c1" },
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"x.measure()"}', callId: "c2" }, // breaks chain
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(B)"}', callId: "c3" },
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(C)"}', callId: "c4" },
+    ];
+    expect(findInspectGetsourceLoop(sigs, 3)).toBeNull();
+  });
+
+  it("matches across different notebook tools (any tool with inspect.getsource in args)", () => {
+    const sigs: Signature[] = [
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(A)"}', callId: "c1" },
+      { toolName: "notebook_execute_active_cell", canonicalArgs: '{"timeout":5}', callId: "c2" },
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(B)"}', callId: "c3" },
+      { toolName: "notebook_execute_active_cell", canonicalArgs: '{"timeout":5}', callId: "c4" },
+      { toolName: "notebook_add_cell", canonicalArgs: '{"source":"inspect.getsource(C)"}', callId: "c5" },
+    ];
+    // Trailing run is "inspect / not / inspect / not / inspect" — only the last 1 trails the chain
+    // but we count tool calls whose args contain inspect.getsource regardless of position,
+    // measured from the most recent backwards while ANY of the last K calls contain it.
+    // Spec for this test: detector counts consecutive matching from the end where matches >= threshold.
+    // The chain breaks at execute_active_cell, so this should not fire.
+    expect(findInspectGetsourceLoop(sigs, 3)).toBeNull();
+  });
+});
+
+describe("createDoomLoopTransform — inspect-getsource branch", () => {
+  it("appends a templates-pointer reminder when 3 trailing inspect.getsource calls land", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    const m: AgentMessage[] = [];
+    for (let i = 0; i < 3; i++) {
+      m.push(asstWithToolUse(`g${i}`, "notebook_add_cell", { source: `inspect.getsource(Sweep2D_${i})` }));
+      // No tool result needed — detector reads only from assistant tool calls.
+    }
+    const out = await t(m);
+    expect(out.length).toBe(m.length + 1);
+    const last = out[out.length - 1] as any;
+    expect(last.role).toBe("user");
+    const text = Array.isArray(last.content) ? last.content[0].text : last.content;
+    expect(text).toContain("inspect.getsource");
+    expect(text).toContain("instrmcp");
+    expect(text).toContain("resource_uri");
+  });
+
+  it("dedups: same trailing inspect run on consecutive turns injects only once", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    const m: AgentMessage[] = [];
+    for (let i = 0; i < 3; i++) {
+      m.push(asstWithToolUse(`g${i}`, "notebook_add_cell", { source: `inspect.getsource(X${i})` }));
+    }
+    const out1 = await t([...m]);
+    const out2 = await t([...m]);
+    expect(out1.length - m.length).toBe(1);
+    expect(out2.length - m.length).toBe(0);
+  });
+
+  it("re-fires when the inspect chain extends from 3 to 4", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    const m: AgentMessage[] = [];
+    for (let i = 0; i < 3; i++) {
+      m.push(asstWithToolUse(`g${i}`, "notebook_add_cell", { source: `inspect.getsource(X${i})` }));
+    }
+    const out1 = await t([...m]);
+    expect(out1.length - m.length).toBe(1);
+    m.push(asstWithToolUse("g3", "notebook_add_cell", { source: "inspect.getsource(X3)" }));
+    const out2 = await t([...m]);
+    expect(out2.length - m.length).toBe(1);
+  });
+
+  it("does not fire when inspect calls are interleaved with other tools", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    const m: AgentMessage[] = [];
+    m.push(asstWithToolUse("g0", "notebook_add_cell", { source: "inspect.getsource(A)" }));
+    m.push(asstWithToolUse("g1", "qcodes_get_parameter_values", { instrument: "dac1" }));
+    m.push(asstWithToolUse("g2", "notebook_add_cell", { source: "inspect.getsource(B)" }));
+    m.push(asstWithToolUse("g3", "qcodes_get_parameter_values", { instrument: "dac1" }));
+    m.push(asstWithToolUse("g4", "notebook_add_cell", { source: "inspect.getsource(C)" }));
+    const out = await t(m);
+    expect(out.length).toBe(m.length); // not enough trailing matches in a row
+  });
+});

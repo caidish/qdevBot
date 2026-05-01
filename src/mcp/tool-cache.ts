@@ -5,13 +5,14 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { dirname } from "path";
-import type { MCPToolInfo } from "./types.js";
+import type { MCPToolInfo, MCPResource } from "./types.js";
 
 interface CacheData {
   version: 1;
   timestamp: string;
   serverUrl: string;
   tools: MCPToolInfo[];
+  resources?: MCPResource[];
 }
 
 const DEFAULT_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -27,14 +28,15 @@ export class ToolMetadataCache {
   }
 
   /**
-   * Save tool metadata to cache file.
+   * Save tool and resource metadata to cache file.
    */
-  save(tools: MCPToolInfo[]): void {
+  save(tools: MCPToolInfo[], resources: MCPResource[] = []): void {
     this.data = {
       version: 1,
       timestamp: new Date().toISOString(),
       serverUrl: this.serverUrl,
       tools,
+      resources,
     };
     const dir = dirname(this.cachePath);
     if (!existsSync(dir)) {
@@ -78,6 +80,26 @@ export class ToolMetadataCache {
    */
   getTools(): MCPToolInfo[] {
     return this.data?.tools || [];
+  }
+
+  /**
+   * Get all cached resources. Returns [] when the cache predates resource support.
+   */
+  getResources(): MCPResource[] {
+    return this.data?.resources || [];
+  }
+
+  /**
+   * Search cached resources by URI / name / description. All terms must match.
+   */
+  searchResources(query: string): MCPResource[] {
+    if (!this.data) return [];
+    const resources = this.data.resources || [];
+    const terms = query.toLowerCase().split(/[\s_-]+/).filter(Boolean);
+    return resources.filter((r) => {
+      const text = `${r.uri} ${r.name} ${r.description || ""}`.toLowerCase();
+      return terms.every((term) => text.includes(term));
+    });
   }
 
   /**

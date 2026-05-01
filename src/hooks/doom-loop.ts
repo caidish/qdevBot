@@ -199,6 +199,41 @@ arguments. If still stuck, explain what you're trying to accomplish and ask for
 clarification.
 </system-reminder>`;
 
+const INSPECT_GETSOURCE_REMINDER = (n: number) =>
+  `<system-reminder>
+You have called \`inspect.getsource\` ${n} times in a row to introspect library
+internals. instrMCP advertises pre-filled measurement templates as MCP resources
+(e.g. \`resource://measureit_sweep1d_template\`, \`..._sweep2d_template\`). List
+them with \`instrmcp({resources: true})\` and fetch one with
+\`instrmcp({resource_uri: '...'})\`. Use the template instead of reading source.
+</system-reminder>`;
+
+/**
+ * Scan the suffix of a signature list and return the run-length of consecutive
+ * trailing tool calls whose canonical args contain the literal substring
+ * `inspect.getsource`. Returns `null` if the run is shorter than `threshold`.
+ *
+ * Narrow on purpose: targets the specific introspection-tarpit observed in
+ * issue #9 (agent reads QCoDeS internals 13 times instead of fetching the
+ * Sweep2D template), not a general "model is wandering" signal.
+ */
+export function findInspectGetsourceLoop(
+  signatures: Signature[],
+  threshold: number,
+): { count: number } | null {
+  if (signatures.length < threshold) return null;
+  let count = 0;
+  for (let i = signatures.length - 1; i >= 0; i--) {
+    if (signatures[i].canonicalArgs.includes("inspect.getsource")) {
+      count += 1;
+    } else {
+      break;
+    }
+  }
+  if (count < threshold) return null;
+  return { count };
+}
+
 /**
  * Create the transformContext stage. Returns identity when disabled.
  *
@@ -216,19 +251,34 @@ export function createDoomLoopTransform(
 
   let lastDetection: { patternLength: number; repetitions: number } | null = null;
   let lastSuppressed: { patternLength: number; repetitions: number } | null = null;
+  let lastInspectCount: number = 0;
 
   return async (messages: AgentMessage[]): Promise<AgentMessage[]> => {
     let signatures: Signature[];
     let errorMap: Map<string, boolean>;
     let detection: { patternLength: number; repetitions: number } | null;
+    let inspect: { count: number } | null;
     try {
       signatures = extractSignatures(messages);
       errorMap = extractErrorMap(messages);
       const sigKeys = signatures.map((s) => `${s.toolName} ${s.canonicalArgs}`);
       detection = findRepeatingPattern(sigKeys, config.threshold);
+      inspect = findInspectGetsourceLoop(signatures, config.threshold);
     } catch (err) {
       process.stderr.write(`[doom-loop] internal error: ${(err as Error).message}\n`);
       return messages;
+    }
+
+    // Inspect-getsource branch: takes precedence over generic-pattern detection
+    // when both fire, since its reminder is more actionable.
+    if (inspect && inspect.count > lastInspectCount) {
+      lastInspectCount = inspect.count;
+      const reminder = INSPECT_GETSOURCE_REMINDER(inspect.count);
+      const synthetic = {
+        role: "user",
+        content: [{ type: "text", text: reminder }],
+      } as unknown as AgentMessage;
+      return [...messages, synthetic];
     }
 
     if (!detection) return messages;
