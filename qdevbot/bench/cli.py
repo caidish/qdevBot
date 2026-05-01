@@ -162,6 +162,22 @@ def cmd_report(args, defaults) -> int:
     return 0
 
 
+def cmd_compare(args, defaults) -> int:
+    runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
+    from .compare import compare_runs, render_markdown
+    a = runs_root / args.run_a
+    b = runs_root / args.run_b
+    if not (a / "manifest.json").exists():
+        print(f"manifest not found: {a / 'manifest.json'}", file=sys.stderr)
+        return 2
+    if not (b / "manifest.json").exists():
+        print(f"manifest not found: {b / 'manifest.json'}", file=sys.stderr)
+        return 2
+    md = render_markdown(compare_runs(a, b))
+    sys.stdout.write(md)
+    return 0
+
+
 def cmd_init(args, defaults) -> int:
     DEFAULT_BENCH_JSON.parent.mkdir(parents=True, exist_ok=True)
     if DEFAULT_BENCH_JSON.exists():
@@ -214,6 +230,11 @@ def build_parser() -> argparse.ArgumentParser:
     pp = sub.add_parser("report", parents=[common])
     pp.add_argument("run_id")
     pp.set_defaults(func=cmd_report)
+
+    pc = sub.add_parser("compare", parents=[common])
+    pc.add_argument("run_a")
+    pc.add_argument("run_b")
+    pc.set_defaults(func=cmd_compare)
 
     pi = sub.add_parser("init")
     pi.set_defaults(func=cmd_init)
