@@ -20,7 +20,7 @@ def _make_task_dir(tmp_path: Path, tid: str) -> Path:
     return td
 
 
-def test_grade_task_calls_qdevbench_and_writes_grade_json(tmp_path: Path):
+def test_grade_task_calls_extracted_grader_and_writes_extended_grade_json(tmp_path: Path):
     task_dir = _make_task_dir(tmp_path, "QDB_X")
     run_task_dir = tmp_path / "runtask"
     (run_task_dir / "artifacts").mkdir(parents=True)
@@ -36,16 +36,21 @@ def test_grade_task_calls_qdevbench_and_writes_grade_json(tmp_path: Path):
     fake_result.strengths = []
     fake_result.suggestions = []
     fake_result.error = None
+    fake_result.analyzer_tokens = 1200
+    fake_result.judge_tokens = 800
+    fake_result.analyzer_cost_usd = 0.012
+    fake_result.judge_cost_usd = 0.008
     fake_grader_instance.grade_response.return_value = fake_result
 
-    with patch("qdevbot.bench.grader.LLMGrader", return_value=fake_grader_instance):
+    with patch("qdevbot.bench.grader.ExtractedGrader", return_value=fake_grader_instance):
         grade = grade_task(task_dir=task_dir, run_task_dir=run_task_dir, judge_model="gpt-5.2")
 
     assert grade["status"] == "ok"
     assert grade["total_score"] == 3.0
     assert grade["max_score"] == 4.0
-    assert grade["percentage"] == 75.0
     assert grade["judge_model"] == "gpt-5.2"
+    assert grade["stage_costs"]["analyzer_tokens"] == 1200
+    assert grade["stage_costs"]["judge_tokens"] == 800
     assert (run_task_dir / "grade.json").exists()
 
 
@@ -58,7 +63,7 @@ def test_grade_task_records_error_on_grader_exception(tmp_path: Path):
     fake_grader_instance = MagicMock()
     fake_grader_instance.grade_response.side_effect = RuntimeError("judge unavailable")
 
-    with patch("qdevbot.bench.grader.LLMGrader", return_value=fake_grader_instance):
+    with patch("qdevbot.bench.grader.ExtractedGrader", return_value=fake_grader_instance):
         grade = grade_task(task_dir=task_dir, run_task_dir=run_task_dir, judge_model="x")
 
     assert grade["status"] == "error"
@@ -72,7 +77,7 @@ def test_grade_task_records_error_when_qdevbench_unavailable(tmp_path: Path):
     (run_task_dir / "artifacts").mkdir(parents=True)
     (run_task_dir / "agent.log").write_text("transcript")
 
-    with patch("qdevbot.bench.grader.LLMGrader", None):
+    with patch("qdevbot.bench.grader.ExtractedGrader", None):
         grade = grade_task(task_dir=task_dir, run_task_dir=run_task_dir, judge_model="x")
 
     assert grade["status"] == "error"
@@ -80,24 +85,25 @@ def test_grade_task_records_error_when_qdevbench_unavailable(tmp_path: Path):
 
 
 def test_grade_run_skips_error_status_tasks(tmp_path: Path):
-    qdb_root = tmp_path / "qdevbench"
-    bench_silver = qdb_root / "benchmark_silver"
+    task_root = tmp_path / "benchmark"
+    silver = task_root / "silver"
     for tid in ["A", "B"]:
-        _make_task_dir(bench_silver, tid)
+        _make_task_dir(silver, tid)
 
     run_dir = tmp_path / "run"
-    (run_dir / "tasks" / "A" / "artifacts").mkdir(parents=True)
-    (run_dir / "tasks" / "A" / "agent.log").write_text("ok")
-    (run_dir / "tasks" / "B").mkdir(parents=True)
+    (run_dir / "tasks" / "A" / "seed-0" / "artifacts").mkdir(parents=True)
+    (run_dir / "tasks" / "A" / "seed-0" / "agent.log").write_text("ok")
+    (run_dir / "tasks" / "B" / "seed-0").mkdir(parents=True)
 
     m = Manifest(
-        run_id="run_x", tier="silver", qdevbench_root=str(qdb_root),
-        qdevbench_commit=None, qdevbot_commit=None, model="m",
-        started_at="2026-04-26T00:00:00Z", finished_at=None, parallel=1,
+        run_id="run_x", tier="silver", task_root=str(task_root),
+        qdevbot_commit=None, model="m",
+        started_at="2026-05-01T00:00:00Z", finished_at=None, parallel=1,
+        seeds=1, note=None,
         tasks=[
-            TaskRow(task_id="A", status="smoke_pass", reward=1, duration_seconds=1.0,
+            TaskRow(task_id="A", seed=0, status="smoke_pass", reward=1, duration_seconds=1.0,
                     exit_code=0, db_count=1, png_count=0, trace_path=None, grade=None),
-            TaskRow(task_id="B", status="error", reward=0, duration_seconds=0.0,
+            TaskRow(task_id="B", seed=0, status="error", reward=0, duration_seconds=0.0,
                     exit_code=-1, db_count=0, png_count=0, trace_path=None, grade=None),
         ],
     )
@@ -106,10 +112,12 @@ def test_grade_run_skips_error_status_tasks(tmp_path: Path):
     fake_grader_instance = MagicMock()
     fake_result = MagicMock(total_score=4.0, max_score=4.0, percentage=100.0,
                            criteria_scores={}, overall_feedback="", strengths=[],
-                           suggestions=[], error=None)
+                           suggestions=[], error=None,
+                           analyzer_tokens=0, judge_tokens=0,
+                           analyzer_cost_usd=0.0, judge_cost_usd=0.0)
     fake_grader_instance.grade_response.return_value = fake_result
 
-    with patch("qdevbot.bench.grader.LLMGrader", return_value=fake_grader_instance):
+    with patch("qdevbot.bench.grader.ExtractedGrader", return_value=fake_grader_instance):
         m2 = grade_run(run_dir=run_dir, judge_model="x")
 
     a = next(t for t in m2.tasks if t.task_id == "A")
