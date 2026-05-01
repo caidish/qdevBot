@@ -16,14 +16,16 @@
 
 ## File Structure
 
-**New files (4):**
+**New files (6):**
 
 | Path | Purpose |
 |---|---|
 | `qdevbot/bench/baseline.py` | `find_baseline_run(runs_root, current_task_set)` — auto-discovery |
 | `qdevbot/bench/compare.py` | `compare_runs(runA, runB)` + `render_markdown(comparison)` |
+| `qdevbot/bench/retrieval.py` | `build_agent_result()` + `write_summary()` — translate per-seed artifacts to qdevbench `summary/` layout (added Task 6b) |
 | `tests/test_bench_baseline.py` | Baseline auto-discovery tests |
 | `tests/test_bench_compare.py` | Compare + markdown rendering tests |
+| `tests/test_bench_retrieval.py` | Retrieval tests (added Task 6b) |
 | `benchmark/silver/QDB_11I1RKMGG/.eval-meta.yaml` | Self-documentation for the existing in-repo task |
 
 **Modified files (8):**
@@ -1250,6 +1252,422 @@ Expected: all tests PASS.
 ```bash
 git add qdevbot/bench/grader.py tests/test_bench_grader.py
 git commit -m "feat(bench): swap to qdevbench two-stage ExtractedGrader; expand grade.json"
+```
+
+---
+
+## Task 6b: Per-seed `summary/` retrieval module
+
+**Why this task exists (added 2026-05-01 after upstream investigation):** Task 6 turned out to be interim. `qdevbench.grading.extracted_grader` exposes `ExtractedRunGrader` (not `ExtractedGrader`), and that class requires a `summary/` directory layout per run that we don't currently produce. qdevbench provides `qdevbench.extraction.ResultExtractor` which produces this layout from a single `agent_result.json` input file. Task 6b builds the translator that converts our per-seed artifacts (`result.json`, `agent.log`, `trace.jsonl`) into `agent_result.json` and delegates to `ResultExtractor`. Task 6c then swaps the grader to use the real `ExtractedRunGrader`.
+
+**Files:**
+- Create: `qdevbot/bench/retrieval.py`
+- Create: `tests/test_bench_retrieval.py`
+
+- [ ] **Step 1: Write failing test for build_agent_result**
+
+Create `tests/test_bench_retrieval.py`:
+
+```python
+"""Tests for qdevbot.bench.retrieval — translates per-seed artifacts to
+qdevbench's agent_result.json shape and produces summary/ via ResultExtractor."""
+from __future__ import annotations
+import json
+from pathlib import Path
+from unittest.mock import patch, MagicMock
+
+
+def _make_seed_dir(tmp_path: Path) -> Path:
+    """Build a fake seed-N/ dir with agent.log + trace.jsonl + result.json."""
+    seed_dir = tmp_path / "tasks" / "QDB_X" / "seed-0"
+    artifacts = seed_dir / "artifacts"
+    artifacts.mkdir(parents=True)
+    (artifacts / "result.json").write_text(json.dumps({
+        "task_id": "QDB_X", "exit_code": 0,
+        "duration_seconds": 12.5, "db_count": 1, "png_count": 1, "model": "test-model",
+    }))
+    (artifacts / "agent.log").write_text(json.dumps({
+        "status": "completed",
+        "response": "The R_xx feature near ν≈2 is field-dependent.",
+    }))
+    (seed_dir / "trace.jsonl").write_text(
+        '{"type": "agent_start", "ts": 0}\n'
+        '{"type": "tool_start", "name": "instrmcp", "ts": 1}\n'
+        '{"type": "tool_end", "name": "instrmcp", "ts": 2}\n'
+        '{"type": "message_end", "ts": 3}\n'
+        '{"type": "agent_end", "ts": 4}\n'
+    )
+    return seed_dir
+
+
+def test_build_agent_result_synthesizes_required_keys(tmp_path: Path):
+    from qdevbot.bench.retrieval import build_agent_result
+    seed_dir = _make_seed_dir(tmp_path)
+    payload = build_agent_result(seed_dir, task_id="QDB_X", model="test-model")
+
+    assert payload["task_id"] == "QDB_X"
+    assert payload["agent_type"] == "qdevbot"
+    assert payload["model"] == "test-model"
+    assert payload["success"] is True
+    assert "ν≈2" in payload["final_response"]
+    assert payload["duration_seconds"] == 12.5
+    # tool_calls_count counts tool_start events in trace
+    assert payload["tool_calls_count"] == 1
+    # turns counts message_end events
+    assert payload["turns"] == 1
+    # traces is the parsed trace event list
+    assert isinstance(payload["traces"], list)
+    assert payload["traces"][0]["type"] == "agent_start"
+
+
+def test_build_agent_result_handles_missing_files(tmp_path: Path):
+    from qdevbot.bench.retrieval import build_agent_result
+    seed_dir = tmp_path / "empty"
+    seed_dir.mkdir()
+    payload = build_agent_result(seed_dir, task_id="QDB_E", model="m")
+    # Missing result/log/trace → defaults, no crash
+    assert payload["task_id"] == "QDB_E"
+    assert payload["success"] is False         # default exit code is 1
+    assert payload["final_response"] == ""
+    assert payload["traces"] == []
+    assert payload["duration_seconds"] == 0.0
+
+
+def test_write_summary_writes_agent_result_and_calls_extractor(tmp_path: Path):
+    """write_summary writes agent_result.json then invokes ResultExtractor.extract_run."""
+    from qdevbot.bench.retrieval import write_summary
+    seed_dir = _make_seed_dir(tmp_path)
+
+    fake_extractor = MagicMock()
+    fake_extractor.extract_run = MagicMock(return_value=None)
+    with patch("qdevbot.bench.retrieval.ResultExtractor", return_value=fake_extractor):
+        summary_path = write_summary(seed_dir, task_id="QDB_X", model="test-model")
+
+    # agent_result.json was written
+    agent_result_path = seed_dir / "agent_result.json"
+    assert agent_result_path.exists()
+    payload = json.loads(agent_result_path.read_text())
+    assert payload["task_id"] == "QDB_X"
+
+    # ResultExtractor.extract_run was called with the seed dir
+    fake_extractor.extract_run.assert_called_once_with(seed_dir)
+
+    # Returned path points at the (would-be) summary dir
+    assert summary_path == seed_dir / "summary"
+
+
+def test_write_summary_raises_when_qdevbench_unavailable(tmp_path: Path):
+    """If qdevbench is not importable, write_summary raises ImportError clearly."""
+    from qdevbot.bench.retrieval import write_summary
+    seed_dir = _make_seed_dir(tmp_path)
+    with patch("qdevbot.bench.retrieval.ResultExtractor", None):
+        try:
+            write_summary(seed_dir, task_id="QDB_X", model="m")
+        except ImportError as exc:
+            assert "qdevbench" in str(exc)
+            return
+    raise AssertionError("expected ImportError")
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `pytest tests/test_bench_retrieval.py -v`
+Expected: ImportError on `qdevbot.bench.retrieval`.
+
+- [ ] **Step 3: Implement retrieval.py**
+
+Create `qdevbot/bench/retrieval.py`:
+
+```python
+"""Translate per-seed qdevbot artifacts into qdevbench's `summary/` layout.
+
+qdevbench's `ExtractedRunGrader.grade_run(run_dir)` requires a `summary/`
+subdir with at minimum `execution_summary.json` (with `task_id`) and
+`final_response.md`. qdevbench's own `ResultExtractor.extract_run(run_dir)`
+produces this layout from a single `agent_result.json` file. We synthesize
+that JSON from our per-seed artifacts (`result.json` + `agent.log` +
+`trace.jsonl`), then delegate to `ResultExtractor`.
+
+This module is the bridge between qdevbot's per-seed output and qdevbench's
+grading pipeline. Code analysis quality (Stage 1 of the two-stage grader)
+is initially limited by what our trace events expose; richer code
+extraction is a future improvement (Task 6d).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+try:
+    from qdevbench.extraction import ResultExtractor   # type: ignore[import-not-found]
+except ImportError:
+    ResultExtractor = None  # type: ignore[assignment, misc]
+
+
+def _read_json_or(path: Path, default: dict) -> dict:
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text())
+    except (json.JSONDecodeError, OSError):
+        return default
+
+
+def _parse_trace(trace_path: Path) -> list[dict]:
+    if not trace_path.exists():
+        return []
+    events: list[dict] = []
+    for line in trace_path.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events
+
+
+def _extract_final_response(agent_log_path: Path) -> str:
+    """qdevbot -m mode writes JSON to stdout; pull the response field if present.
+
+    Falls back to the raw log text if it doesn't parse as JSON or lacks a
+    `response` key.
+    """
+    if not agent_log_path.exists():
+        return ""
+    text = agent_log_path.read_text()
+    if not text.strip():
+        return ""
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict) and "response" in data:
+            return str(data["response"])
+    except json.JSONDecodeError:
+        pass
+    return text
+
+
+def build_agent_result(seed_run_dir: Path, *, task_id: str, model: str) -> dict[str, Any]:
+    """Synthesize the agent_result.json shape qdevbench's extractor consumes.
+
+    The shape mirrors qdevbench's expected schema (see
+    qdevbench/extraction/extractor.py): task_id, agent_type, model, success,
+    final_response, traces (list of event dicts), tool_calls_count, turns,
+    duration_seconds, error.
+    """
+    seed_run_dir = Path(seed_run_dir)
+    artifacts = seed_run_dir / "artifacts"
+    result_data = _read_json_or(artifacts / "result.json", {})
+    events = _parse_trace(seed_run_dir / "trace.jsonl")
+    final_response = _extract_final_response(artifacts / "agent.log")
+
+    return {
+        "task_id": task_id,
+        "agent_type": "qdevbot",
+        "model": model,
+        "success": int(result_data.get("exit_code", 1)) == 0,
+        "final_response": final_response,
+        "traces": events,
+        "tool_calls_count": sum(1 for e in events if e.get("type") == "tool_start"),
+        "turns": sum(1 for e in events if e.get("type") == "message_end"),
+        "duration_seconds": float(result_data.get("duration_seconds", 0.0)),
+        "error": result_data.get("error"),
+    }
+
+
+def write_summary(seed_run_dir: Path, *, task_id: str, model: str) -> Path:
+    """Produce the per-seed `summary/` directory qdevbench's grader expects.
+
+    Writes `agent_result.json` to `seed_run_dir`, then invokes
+    `ResultExtractor.extract_run(seed_run_dir)` to populate `summary/`.
+
+    Returns the path to the produced `summary/` directory.
+
+    Raises ImportError if qdevbench is not installed.
+    """
+    seed_run_dir = Path(seed_run_dir)
+    if ResultExtractor is None:
+        raise ImportError("qdevbench is not installed (pip install qdevbot[bench])")
+
+    payload = build_agent_result(seed_run_dir, task_id=task_id, model=model)
+    (seed_run_dir / "agent_result.json").write_text(json.dumps(payload, indent=2))
+
+    extractor = ResultExtractor()
+    extractor.extract_run(seed_run_dir)
+    return seed_run_dir / "summary"
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `pytest tests/test_bench_retrieval.py -v`
+Expected: 4 PASS.
+
+- [ ] **Step 5: Verify other bench tests still pass**
+
+Run: `pytest tests/test_bench_*.py -v 2>&1 | tail -10`
+Expected: 4 grader + 5 manifest + 8 runner + 4 retrieval = 21 PASS (assuming Task 4 added the parallel-seeds test). Plus instructions + traces tests = ~27 total.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add qdevbot/bench/retrieval.py tests/test_bench_retrieval.py
+git commit -m "feat(bench): retrieval module — synthesize qdevbench summary/ from per-seed artifacts"
+```
+
+---
+
+## Task 6c: Switch grader to real `ExtractedRunGrader`
+
+Replace the `LLMGrader as ExtractedGrader` alias with actual two-stage `ExtractedRunGrader.grade_run(seed_dir)`. Wire `write_summary()` from Task 6b into `grade_task` so the `summary/` is produced before grading. Map the resulting `GradeReport` to our `grade.json` schema.
+
+**Files:**
+- Modify: `qdevbot/bench/grader.py`
+- Modify: `tests/test_bench_grader.py`
+
+- [ ] **Step 1: Write failing test for ExtractedRunGrader call**
+
+In `tests/test_bench_grader.py`, replace `test_grade_task_calls_extracted_grader_and_writes_extended_grade_json`:
+
+```python
+def test_grade_task_calls_extracted_run_grader_and_maps_grade_report(tmp_path: Path):
+    """grade_task writes summary/ via retrieval, then calls ExtractedRunGrader.grade_run."""
+    task_dir = _make_task_dir(tmp_path, "QDB_X")
+    run_task_dir = tmp_path / "runtask" / "tasks" / "QDB_X" / "seed-0"
+    (run_task_dir / "artifacts").mkdir(parents=True)
+    (run_task_dir / "agent.log").write_text(json.dumps({"response": "answer"}))
+
+    # Mock GradeReport: 0-4 integer score, max=4
+    fake_score = MagicMock(value=3, max=4)
+    fake_feedback = MagicMock(overall="ok feedback")
+    fake_report = MagicMock(score=fake_score, feedback=fake_feedback)
+
+    fake_grader_instance = MagicMock()
+    fake_grader_instance.grade_run.return_value = fake_report
+
+    fake_summary_path = run_task_dir / "summary"
+    with patch("qdevbot.bench.grader.write_summary", return_value=fake_summary_path) as ws, \
+         patch("qdevbot.bench.grader.ExtractedRunGrader", return_value=fake_grader_instance):
+        grade = grade_task(task_dir=task_dir, run_task_dir=run_task_dir, judge_model="gpt-5.2")
+
+    # write_summary was called with task_id (extracted from task.json) and a model string
+    ws.assert_called_once()
+    _, kwargs = ws.call_args
+    assert kwargs["task_id"] == "QDB_X"
+
+    # ExtractedRunGrader.grade_run called with run dir (seed dir)
+    fake_grader_instance.grade_run.assert_called_once_with(run_task_dir)
+
+    # GradeReport mapped to our grade.json schema
+    assert grade["status"] == "ok"
+    assert grade["total_score"] == 3.0
+    assert grade["max_score"] == 4.0
+    assert grade["percentage"] == 75.0
+    assert grade["feedback"] == "ok feedback"
+    assert grade["judge_model"] == "gpt-5.2"
+```
+
+Also update the other tests in `test_bench_grader.py`:
+- `test_grade_task_records_error_on_grader_exception` — patch `qdevbot.bench.grader.ExtractedRunGrader` (not `ExtractedGrader`); side_effect on `grade_run`.
+- `test_grade_task_records_error_when_qdevbench_unavailable` — patch `qdevbot.bench.grader.ExtractedRunGrader` to `None` AND `qdevbot.bench.grader.write_summary` to a no-op (since the import-error check comes from the grader, not retrieval).
+- `test_grade_run_skips_error_status_tasks` — same patch target updates.
+
+- [ ] **Step 2: Run new test to verify it fails**
+
+Run: `pytest tests/test_bench_grader.py::test_grade_task_calls_extracted_run_grader_and_maps_grade_report -v`
+Expected: FAIL — `qdevbot.bench.grader` has no `ExtractedRunGrader` (still the alias).
+
+- [ ] **Step 3: Update grader.py imports**
+
+In `qdevbot/bench/grader.py`, REPLACE the existing import block (the alias to `LLMGrader`):
+
+```python
+try:
+    from qdevbench.grading.extracted_grader import ExtractedRunGrader   # type: ignore[import-not-found]
+except ImportError:
+    ExtractedRunGrader = None   # type: ignore[assignment, misc]
+
+from .retrieval import write_summary
+```
+
+Remove the old `ExtractedGrader` alias and the now-stale comment block. Update the module docstring to reflect the real two-stage path.
+
+- [ ] **Step 4: Rewrite `grade_task`**
+
+Replace the body of `grade_task` in `qdevbot/bench/grader.py`:
+
+```python
+def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
+    """Grade one (task, seed) end-to-end. Always writes grade.json. Never raises."""
+    task_dir = Path(task_dir)
+    run_task_dir = Path(run_task_dir)
+    grade_path = run_task_dir / "grade.json"
+
+    if ExtractedRunGrader is None:
+        grade = {
+            "status": "error",
+            "error": "ImportError: qdevbench is not installed (pip install qdevbot[bench])",
+            "judge_model": judge_model,
+            "graded_at": _utc_iso(),
+        }
+        grade_path.write_text(json.dumps(grade, indent=2))
+        return grade
+
+    # Read task_id from the benchmark for the agent_result.json synthesis.
+    task_json = json.loads((task_dir / ".data" / "task.json").read_text())
+    task_id = task_json.get("id", task_dir.name)
+
+    try:
+        # Build summary/ via retrieval (writes agent_result.json + invokes ResultExtractor).
+        write_summary(run_task_dir, task_id=task_id, model=judge_model)
+
+        grader = ExtractedRunGrader(model=judge_model, api_key=os.getenv("OPENAI_API_KEY"))
+        report = grader.grade_run(run_task_dir)
+
+        score = float(report.score.value)
+        max_score = float(report.score.max)
+        grade = {
+            "status": "ok",
+            "total_score": score,
+            "max_score": max_score,
+            "percentage": (score / max_score * 100.0) if max_score else 0.0,
+            "feedback": getattr(getattr(report, "feedback", None), "overall", ""),
+            "judge_model": judge_model,
+            "graded_at": _utc_iso(),
+            "analyzer_path": str((run_task_dir / "summary" / "technical_analysis.md")
+                                 .relative_to(run_task_dir.parent.parent.parent))
+                if (run_task_dir / "summary" / "technical_analysis.md").exists() else None,
+        }
+    except Exception as exc:
+        grade = {
+            "status": "error",
+            "error": f"{type(exc).__name__}: {exc}",
+            "judge_model": judge_model,
+            "graded_at": _utc_iso(),
+        }
+
+    grade_path.write_text(json.dumps(grade, indent=2))
+    return grade
+```
+
+Note: `stage_costs` field from Task 6 is removed — `ExtractedRunGrader` doesn't expose per-stage token/cost data on its `GradeReport`. If we want this later, we wrap the LLM gateway calls; for now drop the field.
+
+- [ ] **Step 5: Run all grader tests**
+
+Run: `pytest tests/test_bench_grader.py -v`
+Expected: 4 PASS (with updated mocks).
+
+- [ ] **Step 6: Verify other bench tests still pass**
+
+Run: `pytest tests/test_bench_*.py -v 2>&1 | tail -10`
+Expected: all bench tests green (5 manifest + 8 runner + 4 grader + 4 retrieval + others).
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add qdevbot/bench/grader.py tests/test_bench_grader.py
+git commit -m "feat(bench): switch grader to qdevbench ExtractedRunGrader (real two-stage)"
 ```
 
 ---
