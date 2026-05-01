@@ -40,10 +40,12 @@ def test_grade_task_calls_extracted_run_grader_and_maps_grade_report(tmp_path: P
          patch("qdevbot.bench.grader.ExtractedRunGrader", return_value=fake_grader_instance):
         grade = grade_task(task_dir=task_dir, run_task_dir=run_task_dir, judge_model="gpt-5.2")
 
-    # write_summary was called with task_id (extracted from task.json) and a model string
+    # write_summary was called with run_task_dir (positional), task_id, and model
     ws.assert_called_once()
-    _, kwargs = ws.call_args
+    args, kwargs = ws.call_args
+    assert args[0] == run_task_dir
     assert kwargs["task_id"] == "QDB_X"
+    assert kwargs["model"] == "gpt-5.2"
 
     # ExtractedRunGrader.grade_run called with run dir (seed dir)
     fake_grader_instance.grade_run.assert_called_once_with(run_task_dir)
@@ -55,6 +57,7 @@ def test_grade_task_calls_extracted_run_grader_and_maps_grade_report(tmp_path: P
     assert grade["percentage"] == 75.0
     assert grade["feedback"] == "ok feedback"
     assert grade["judge_model"] == "gpt-5.2"
+    assert (run_task_dir / "grade.json").exists()
 
 
 def test_grade_task_records_error_on_grader_exception(tmp_path: Path):

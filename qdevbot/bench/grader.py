@@ -50,15 +50,19 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
         grade_path.write_text(json.dumps(grade, indent=2))
         return grade
 
-    # Read task_id from the benchmark for the agent_result.json synthesis.
-    task_json = json.loads((task_dir / ".data" / "task.json").read_text())
-    task_id = task_json.get("id", task_dir.name)
-
     try:
+        # Read task_id from the benchmark for the agent_result.json synthesis.
+        task_json = json.loads((task_dir / ".data" / "task.json").read_text())
+        task_id = task_json.get("id", task_dir.name)
+
         # Build summary/ via retrieval (writes agent_result.json + invokes ResultExtractor).
         write_summary(run_task_dir, task_id=task_id, model=judge_model)
 
-        grader = ExtractedRunGrader(model=judge_model, api_key=os.getenv("OPENAI_API_KEY"))
+        grader = ExtractedRunGrader(
+            model=judge_model,
+            analyzer_model=judge_model,
+            api_key=os.getenv("OPENAI_API_KEY"),
+        )
         report = grader.grade_run(run_task_dir)
 
         score = float(report.score.value)
@@ -68,7 +72,7 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
             "total_score": score,
             "max_score": max_score,
             "percentage": (score / max_score * 100.0) if max_score else 0.0,
-            "feedback": getattr(getattr(report, "feedback", None), "overall", ""),
+            "feedback": getattr(getattr(report, "feedback", None), "overall", "") or "",
             "judge_model": judge_model,
             "graded_at": _utc_iso(),
             "analyzer_path": str((run_task_dir / "summary" / "technical_analysis.md")
@@ -83,7 +87,13 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
             "graded_at": _utc_iso(),
         }
 
-    grade_path.write_text(json.dumps(grade, indent=2))
+    try:
+        grade_path.write_text(json.dumps(grade, indent=2))
+    except OSError as exc:
+        # Last-resort: log a structured warning to stderr and return the
+        # in-memory grade dict. The caller can still inspect it.
+        import sys
+        print(f"WARNING: failed to write {grade_path}: {exc!r}", file=sys.stderr)
     return grade
 
 

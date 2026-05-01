@@ -2,7 +2,8 @@
 
 Public surface:
     run_batch(...)   — orchestrate a batch of qdevbench tasks in Docker
-    grade_run(...)   — run qdevbench's LLM grader over a completed batch
+    grade_run(...)   — run qdevbench's two-stage Code Analyzer → Judge
+                       pipeline over a completed batch
 """
 from .runner import run_batch
 from .grader import grade_run
