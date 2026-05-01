@@ -1,29 +1,18 @@
-"""Grading adapter — calls qdevbench's ExtractedGrader and writes grade.json.
+"""Grading adapter — calls qdevbench's ExtractedRunGrader and writes grade.json.
 
-Inputs (per task):
+Two-stage pipeline:
+  1. Code Analyzer  — reads artifacts and produces technical_analysis.md
+  2. Judge          — scores against the rubric using the analysis
+
+Inputs (per task/seed):
   - task.json       — rubric + reference answer (from task root)
   - agent.log       — transcript captured during the run
   - artifacts/      — .db, .png, .ipynb the agent produced
 
-Output (per task):
+Output (per seed run dir):
+  - summary/        — produced by write_summary() via retrieval.py
   - grade.json      — { status, total_score, max_score, percentage,
-                        stage_costs, analyzer_path, ... }
-
-Upstream note: the qdevbench module `extracted_grader` exports
-`ExtractedRunGrader` (a run-directory-centric two-stage grader) but NOT a
-class named `ExtractedGrader`. The `grade_response(response_path,
-benchmark_path, model)` API lives on `LLMGrader`. We import `LLMGrader`
-under the alias `ExtractedGrader` so that (a) the module-level name reflects
-the two-stage intent of this task and (b) tests can patch
-`qdevbot.bench.grader.ExtractedGrader` consistently. The stage_costs block
-uses `getattr` with defaults so it forward-compat with any richer result type
-that does expose per-stage token/cost fields.
-
-INTERIM: this is single-stage grading dressed up as two-stage. Tasks 6b
-(retrieval) and 6c (switch to ExtractedRunGrader) replace this with the
-real two-stage Code Analyzer → Judge pipeline. Until then, plumbing and
-schema match the eventual two-stage shape so swapping the implementation
-later is local to this file.
+                        analyzer_path, feedback, judge_model, graded_at }
 """
 from __future__ import annotations
 
@@ -33,44 +22,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 try:
-    from qdevbench.grading.llm_grader import LLMGrader as ExtractedGrader  # type: ignore[import-not-found]
+    from qdevbench.grading.extracted_grader import ExtractedRunGrader   # type: ignore[import-not-found]
 except ImportError:
-    ExtractedGrader = None  # type: ignore[assignment, misc]
+    ExtractedRunGrader = None   # type: ignore[assignment, misc]
 
 from .manifest import Manifest
+from .retrieval import write_summary
 
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _build_response_payload(run_task_dir: Path) -> dict:
-    """Synthesize the JSON the grader will read as the agent response."""
-    log_path = run_task_dir / "agent.log"
-    artifacts = run_task_dir / "artifacts"
-    transcript = log_path.read_text() if log_path.exists() else ""
-    artifact_files = []
-    if artifacts.exists():
-        for p in sorted(artifacts.iterdir()):
-            artifact_files.append({"name": p.name, "size": p.stat().st_size})
-    return {
-        "transcript": transcript,
-        "artifacts": artifact_files,
-    }
-
-
 def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
-    """Grade one task. Always writes grade.json (success or error). Never raises."""
+    """Grade one (task, seed) end-to-end. Always writes grade.json. Never raises."""
     task_dir = Path(task_dir)
     run_task_dir = Path(run_task_dir)
-    benchmark_path = task_dir / ".data" / "task.json"
-
-    response_path = run_task_dir / "response.json"
-    response_path.parent.mkdir(parents=True, exist_ok=True)
-    response_path.write_text(json.dumps(_build_response_payload(run_task_dir)))
-
     grade_path = run_task_dir / "grade.json"
-    if ExtractedGrader is None:
+
+    if ExtractedRunGrader is None:
         grade = {
             "status": "error",
             "error": "ImportError: qdevbench is not installed (pip install qdevbot[bench])",
@@ -79,29 +49,31 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
         }
         grade_path.write_text(json.dumps(grade, indent=2))
         return grade
+
+    # Read task_id from the benchmark for the agent_result.json synthesis.
+    task_json = json.loads((task_dir / ".data" / "task.json").read_text())
+    task_id = task_json.get("id", task_dir.name)
+
     try:
-        grader = ExtractedGrader(api_key=os.getenv("OPENAI_API_KEY"), model=judge_model)
-        result = grader.grade_response(
-            response_path=response_path,
-            benchmark_path=benchmark_path,
-            model=judge_model,
-        )
+        # Build summary/ via retrieval (writes agent_result.json + invokes ResultExtractor).
+        write_summary(run_task_dir, task_id=task_id, model=judge_model)
+
+        grader = ExtractedRunGrader(model=judge_model, api_key=os.getenv("OPENAI_API_KEY"))
+        report = grader.grade_run(run_task_dir)
+
+        score = float(report.score.value)
+        max_score = float(report.score.max)
         grade = {
             "status": "ok",
-            "total_score": float(result.total_score),
-            "max_score": float(result.max_score),
-            "percentage": float(result.percentage),
-            "feedback": getattr(result, "overall_feedback", ""),
+            "total_score": score,
+            "max_score": max_score,
+            "percentage": (score / max_score * 100.0) if max_score else 0.0,
+            "feedback": getattr(getattr(report, "feedback", None), "overall", ""),
             "judge_model": judge_model,
             "graded_at": _utc_iso(),
-            "analyzer_path": str((run_task_dir / "analysis.md").relative_to(run_task_dir.parent.parent.parent))
-                if (run_task_dir / "analysis.md").exists() else None,
-            "stage_costs": {
-                "analyzer_tokens": int(getattr(result, "analyzer_tokens", 0) or 0),
-                "judge_tokens": int(getattr(result, "judge_tokens", 0) or 0),
-                "analyzer_cost_usd": float(getattr(result, "analyzer_cost_usd", 0.0) or 0.0),
-                "judge_cost_usd": float(getattr(result, "judge_cost_usd", 0.0) or 0.0),
-            },
+            "analyzer_path": str((run_task_dir / "summary" / "technical_analysis.md")
+                                 .relative_to(run_task_dir.parent.parent.parent))
+                if (run_task_dir / "summary" / "technical_analysis.md").exists() else None,
         }
     except Exception as exc:
         grade = {
