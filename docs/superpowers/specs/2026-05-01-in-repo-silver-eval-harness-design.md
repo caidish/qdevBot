@@ -117,15 +117,11 @@ The `_build_response_payload(run_task_dir)` helper may need to grow: `ExtractedG
   "feedback": "...",
   "judge_model": "gpt-5.2",
   "graded_at": "2026-05-01T...Z",
-  "analyzer_path": "tasks/QDB_.../seed-0/analysis.md",
-  "stage_costs": {
-    "analyzer_tokens": 0,
-    "judge_tokens": 0,
-    "analyzer_cost_usd": 0.0,
-    "judge_cost_usd": 0.0
-  }
+  "analyzer_path": "tasks/QDB_.../seed-0/analysis.md"
 }
 ```
+
+Note: `stage_costs` was initially planned but is not included. `qdevbench`'s `ExtractedRunGrader.GradeReport` does not expose per-stage cost data; if needed later, we'd wrap the LLM gateway calls ourselves to capture token counts.
 
 `analyzer_path` lets us re-run *just* the Judge stage if we change the Judge prompt, without re-paying for the analyzer.
 

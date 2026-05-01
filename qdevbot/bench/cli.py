@@ -236,6 +236,7 @@ def cmd_init(args, defaults) -> int:
         return 0
     DEFAULT_BENCH_JSON.write_text(json.dumps({
         "task_root": str(DEFAULT_TASK_ROOT),
+        "runs_root": str(DEFAULT_RUNS_ROOT),
         "judge_model": "gpt-5.2",
         "parallel": 1,
         "timeout_sec": 900,

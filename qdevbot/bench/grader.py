@@ -105,8 +105,8 @@ def grade_run(
 ) -> Manifest:
     """Grade every (task, seed) pair in a completed run. Returns the updated Manifest.
 
-    Pairs with status `error` or `timeout` are skipped. Re-runs are
-    idempotent: any prior grade.json is overwritten.
+    Pairs with status `error`, `timeout`, or `smoke_fail` are skipped. Re-runs
+    are idempotent: any prior grade.json is overwritten.
     """
     run_dir = Path(run_dir)
     manifest = Manifest.read(run_dir / "manifest.json")
@@ -116,10 +116,10 @@ def grade_run(
         if only and row.task_id not in only:
             continue
         run_task_dir = run_dir / "tasks" / row.task_id / f"seed-{row.seed}"
-        if row.status in ("error", "timeout"):
+        if row.status in ("error", "timeout", "smoke_fail"):
             grade = {
                 "status": "skipped",
-                "reason": f"run did not complete (status={row.status})",
+                "reason": f"run did not complete or produced no artifact (status={row.status})",
                 "graded_at": _utc_iso(),
             }
             (run_task_dir / "grade.json").write_text(json.dumps(grade, indent=2))

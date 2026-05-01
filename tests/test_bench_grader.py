@@ -92,16 +92,17 @@ def test_grade_task_records_error_when_qdevbench_unavailable(tmp_path: Path):
     assert "ImportError" in grade["error"] or "qdevbench" in grade["error"]
 
 
-def test_grade_run_skips_error_status_tasks(tmp_path: Path):
+def test_grade_run_skips_error_timeout_smoke_fail_tasks(tmp_path: Path):
     task_root = tmp_path / "benchmark"
     silver = task_root / "silver"
-    for tid in ["A", "B"]:
+    for tid in ["A", "B", "C"]:
         _make_task_dir(silver, tid)
 
     run_dir = tmp_path / "run"
     (run_dir / "tasks" / "A" / "seed-0" / "artifacts").mkdir(parents=True)
     (run_dir / "tasks" / "A" / "seed-0" / "agent.log").write_text("ok")
     (run_dir / "tasks" / "B" / "seed-0").mkdir(parents=True)
+    (run_dir / "tasks" / "C" / "seed-0").mkdir(parents=True)
 
     m = Manifest(
         run_id="run_x", tier="silver", task_root=str(task_root),
@@ -113,6 +114,8 @@ def test_grade_run_skips_error_status_tasks(tmp_path: Path):
                     exit_code=0, db_count=1, png_count=0, trace_path=None, grade=None),
             TaskRow(task_id="B", seed=0, status="error", reward=0, duration_seconds=0.0,
                     exit_code=-1, db_count=0, png_count=0, trace_path=None, grade=None),
+            TaskRow(task_id="C", seed=0, status="smoke_fail", reward=0, duration_seconds=5.0,
+                    exit_code=0, db_count=0, png_count=0, trace_path=None, grade=None),
         ],
     )
     m.write(run_dir / "manifest.json")
@@ -130,5 +133,7 @@ def test_grade_run_skips_error_status_tasks(tmp_path: Path):
 
     a = next(t for t in m2.tasks if t.task_id == "A")
     b = next(t for t in m2.tasks if t.task_id == "B")
+    c = next(t for t in m2.tasks if t.task_id == "C")
     assert a.grade is not None and a.grade["status"] == "ok"
     assert b.grade is not None and b.grade["status"] == "skipped"
+    assert c.grade is not None and c.grade["status"] == "skipped"

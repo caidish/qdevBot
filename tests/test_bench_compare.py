@@ -63,6 +63,8 @@ def test_compare_runs_per_task_aggregates(tmp_path: Path):
     assert row["delta"] == 0.667
     assert row["smoke_a"] == "3/3"
     assert row["smoke_b"] == "3/3"
+    assert row["stdev_a"] >= 0
+    assert row["stdev_b"] >= 0
 
     assert cmp_["summary"]["mean_a"] == 2.667
     assert cmp_["summary"]["mean_b"] == 3.333
@@ -97,5 +99,6 @@ def test_render_markdown_emits_table_and_summary(tmp_path: Path):
     assert "baseline" in md
     assert "after sem_search" in md
     assert "| QDB_X |" in md
+    assert "±" in md
     assert "+0.67" in md or "**+0.67**" in md   # delta formatting
     assert "Mean across tasks" in md

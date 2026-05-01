@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from statistics import mean
+from statistics import mean, pstdev
 from typing import Optional
 
 from .manifest import Manifest, TaskRow
@@ -24,12 +24,14 @@ def _seed_score(row: TaskRow) -> Optional[float]:
 
 
 def _task_aggregate(rows: list[TaskRow]) -> dict:
-    """Return {mean: float|None, raw_mean: float|None, smoke_str: 'K/N'} for one task's seeds."""
+    """Return {mean, stdev, raw_mean, smoke_str} for one task's seeds."""
     scores = [s for s in (_seed_score(r) for r in rows) if s is not None]
     smoke_passes = sum(1 for r in rows if r.status == "smoke_pass")
     raw = mean(scores) if scores else None
+    sd = pstdev(scores) if len(scores) >= 2 else (0.0 if scores else None)
     return {
         "mean": _round3(raw) if raw is not None else None,
+        "stdev": _round3(sd) if sd is not None else None,
         "raw_mean": raw,
         "smoke_str": f"{smoke_passes}/{len(rows)}",
     }
@@ -42,7 +44,14 @@ def _format_delta(delta: float) -> str:
 
 
 def compare_runs(run_a_dir: Path, run_b_dir: Path) -> dict:
-    """Build a structured comparison of two runs."""
+    """Build a structured comparison of two runs.
+
+    Note on summary means: `summary["mean_a"]` and `summary["mean_b"]` are
+    computed only over tasks that have at least one graded seed in BOTH runs.
+    Tasks graded in only one run still appear in `rows` (with `delta=None`)
+    but do not contribute to the summary mean. This keeps the across-task
+    comparison apples-to-apples.
+    """
     run_a_dir = Path(run_a_dir)
     run_b_dir = Path(run_b_dir)
     a = Manifest.read(run_a_dir / "manifest.json")
@@ -65,7 +74,9 @@ def compare_runs(run_a_dir: Path, run_b_dir: Path) -> dict:
         rows.append({
             "task_id": tid,
             "mean_a": agg_a["mean"],
+            "stdev_a": agg_a["stdev"],
             "mean_b": agg_b["mean"],
+            "stdev_b": agg_b["stdev"],
             "delta": delta,
             "smoke_a": agg_a["smoke_str"],
             "smoke_b": agg_b["smoke_str"],
@@ -117,15 +128,20 @@ def render_markdown(comparison: dict) -> str:
         "|---|---|---|---|---|---|",
     ]
     for row in rows:
-        ma = f'{row["mean_a"]:.2f}' if row["mean_a"] is not None else "—"
-        mb = f'{row["mean_b"]:.2f}' if row["mean_b"] is not None else "—"
+        ma = (f'{row["mean_a"]:.2f} ± {row["stdev_a"]:.2f}'
+              if row["mean_a"] is not None else "—")
+        mb = (f'{row["mean_b"]:.2f} ± {row["stdev_b"]:.2f}'
+              if row["mean_b"] is not None else "—")
         delta = _format_delta(row["delta"]) if row["delta"] is not None else "—"
         lines.append(f'| {row["task_id"]} | {ma} | {mb} | {delta} | {row["smoke_a"]} | {row["smoke_b"]} |')
     lines.append("")
 
     if s["mean_a"] is not None and s["mean_b"] is not None:
+        n_compared = sum(1 for r in rows if r["delta"] is not None)
+        n_total = len(rows)
+        scope_note = "" if n_compared == n_total else f" (over {n_compared}/{n_total} mutually-graded tasks)"
         lines.append(
-            f'Mean across tasks: {s["mean_a"]:.2f} → {s["mean_b"]:.2f} '
+            f'Mean across tasks{scope_note}: {s["mean_a"]:.2f} → {s["mean_b"]:.2f} '
             f'({_format_delta(s["delta"])}), '
             f'smoke pass-rate: {s["smoke_a_total"]}/{s["task_count_a"]} → '
             f'{s["smoke_b_total"]}/{s["task_count_b"]}.'
