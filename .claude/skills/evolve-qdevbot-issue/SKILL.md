@@ -31,7 +31,11 @@ digraph evolve {
   "No patterns detected?" -> "Inspect manually, expand script" [label="yes"];
   "No patterns detected?" -> "Map patterns → fixes" [label="no"];
   "Map patterns → fixes" -> "Synthesize Recommendation prose";
-  "Synthesize Recommendation prose" -> "Show user proposed body";
+  "Synthesize Recommendation prose" -> "Self-review with codex (--review)";
+  "Self-review with codex (--review)" -> "Verdict?";
+  "Verdict?" -> "Address findings" [label="FAIL"];
+  "Address findings" -> "Self-review with codex (--review)";
+  "Verdict?" -> "Show user proposed body" [label="PASS"];
   "Show user proposed body" -> "User approves?" [label="confirm"];
   "User approves?" -> "Post via gh issue create" [label="yes"];
   "User approves?" -> "Iterate" [label="changes requested"];
@@ -61,8 +65,10 @@ Other forms:
 | `--post` | also call `gh issue create --label evolving` with the rendered body |
 | `--yes` | skip the interactive confirmation when posting |
 | `--title "..."` | override the auto-derived title |
+| `--review` | run a codex self-review (gpt-5.5, high reasoning by default) on the body before posting; gates `--post` on PASS verdict |
+| `--review-model`, `--review-effort` | override the review model (default `gpt-5.5`) and reasoning level (default `high`; `xhigh` typically exceeds the 20-min timeout on a multi-file verification prompt) |
 
-**Default invocation in this skill:** `--format json`. You parse the JSON, fill the Recommendation section, then post.
+**Default invocation in this skill:** `--format json`. You parse the JSON, fill the Recommendation section, then run `--review`, then post.
 
 ### 2. Read the JSON output
 
@@ -93,12 +99,50 @@ For each pattern that fires, write 1–2 sentences in the Recommendation section
 
 Recommendations should also note when a fix logically belongs to a sister repo (e.g. instrMCP), not qdevbot. Per project memory, those are filed as separate issues against the upstream repo, not bundled here.
 
-### 4. Show the user the proposed body
+### 4. Self-review with codex (mandatory before posting)
 
-Before posting, present the rendered body so the user can review:
+Run the body through `codex exec` (gpt-5.5, `high` reasoning by default) to catch hallucinations and misattributed root causes BEFORE the issue hits the public tracker. This step is the load-bearing safety check; the failure mode it exists to prevent is well-documented (see issue #9 for a real worked example: an LLM-drafted issue contained a phantom upstream PRD because the drafter conflated "URI shown in docstring example" with "the only registered URI"). Time cost: ~5–8 minutes at `high`; `xhigh` typically exceeds the 20-min timeout on a multi-file verification prompt and isn't recommended as a default.
+
+Two ways to invoke:
+
+**A. Via the script (preferred — also gates posting):**
+
+```bash
+# After you've filled in the Recommendation section, save the body to /tmp/body.md.
+# Then:
+python .claude/skills/evolve-qdevbot-issue/analyze_run.py --latest --review --format md
+# Or, when you're ready to post in one shot:
+python .claude/skills/evolve-qdevbot-issue/analyze_run.py --latest --review --post
+```
+
+The script reads `review_prompt.md` (next to the script), pipes `prompt + body` to `codex exec --skip-git-repo-check -m gpt-5.5 --config model_reasoning_effort=xhigh --sandbox read-only -`, and prints the verdict + findings to stderr. With `--review --post`, posting is **gated on a `PASS` verdict** unless `--yes` is also set.
+
+**B. Via direct codex invocation (when you've already curated the body manually):**
+
+```bash
+{ cat .claude/skills/evolve-qdevbot-issue/review_prompt.md; cat /tmp/body.md; } | \
+  codex exec --skip-git-repo-check -m gpt-5.5 \
+    --config model_reasoning_effort=high \
+    --sandbox read-only - 2>/dev/null
+```
+
+The reviewer outputs a structured verdict (`PASS` / `FAIL`) plus categorized issues (`CRITICAL`, `IMPORTANT`, `MINOR`). It has filesystem read access and is instructed to verify upstream-PRD claims by grepping the actual instrMCP/qdevbench source. The full review checklist lives in `review_prompt.md`.
+
+**Reasoning effort tuning:** smoke-tested 2026-05-01: `xhigh` exceeded the 20-min timeout twice on the standard review prompt (~5.5KB) when filesystem verification was involved. `high` completed in 5:49 with a useful FAIL verdict that caught real overcounts and an internal contradiction in the draft. Stick with `high` unless the issue is exceptionally high-stakes and you're willing to babysit a long run.
+
+**Handling the verdict:**
+
+- `PASS` — proceed to step 5.
+- `FAIL` with `CRITICAL ISSUES` — fix every one. Most often these are hallucinated upstream gaps. Re-run review until PASS.
+- `FAIL` with only `IMPORTANT`/`MINOR` — judgment call. Fix the Important ones; Minor are usually polish. Re-run until you're satisfied; PASS is preferred but not strictly required if you've made an informed judgment.
+- Codex unavailable / timed out — fall back to manual review against the criteria in `review_prompt.md` and post with `--yes` to bypass the gate.
+
+### 5. Show the user the proposed body
+
+After PASS, present the rendered body so the user can review:
 
 ```
-Proposed `evolving` issue:
+Proposed `evolving` issue (codex-reviewed: PASS):
 
   Title: <auto-derived or --title>
   Label: evolving
@@ -110,21 +154,21 @@ Proposed `evolving` issue:
 Post? [y/N]
 ```
 
-If the user requests changes, edit the body in memory (or rerun the analyzer with adjusted args) and re-show. **Only post once the user confirms.**
+If the user requests changes, edit the body and re-run review. **Only post once the user confirms.**
 
-### 5. Post
+### 6. Post
 
 Two ways:
 
-**A. Let the script post.** Cleanest when no body edits are needed:
+**A. Let the script post (recommended).** Cleanest path; review is part of the same invocation:
 
 ```bash
-python .claude/skills/evolve-qdevbot-issue/analyze_run.py --latest --post --yes
+python .claude/skills/evolve-qdevbot-issue/analyze_run.py --latest --review --post
 ```
 
-This skips the Recommendation-fill step (the body uses the placeholder), so prefer this only for quick observation-only issues.
+The script will refuse to post unless review verdict was PASS. To force-post despite a FAIL (e.g., review unavailable, or you've made an informed judgment to override), add `--yes`.
 
-**B. Post with custom body.** Use this when you've added the Recommendation prose:
+**B. Post with custom body.** When you've manually curated a body that diverges from the script's render:
 
 ```bash
 gh issue create --label evolving --title "<title>" --body "$(cat <<'EOF'

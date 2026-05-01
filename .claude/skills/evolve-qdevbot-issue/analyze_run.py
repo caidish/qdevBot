@@ -513,23 +513,67 @@ def default_title(run: dict) -> str:
     return f"{tid} ({status}, {rid}) — bench failure analysis"
 
 
+# ---------------------------- self-review via codex ----------------------------
+
+
+def review_with_codex(body: str, *, model: str = "gpt-5.5",
+                      reasoning: str = "high", timeout_sec: int = 1200) -> tuple[str, bool]:
+    """Pipe the draft body + review prompt to codex and capture the review.
+
+    Returns (review_text, passed). `passed` is True iff the review's VERDICT
+    section contains the literal token "PASS" (and not "FAIL"). Any other
+    state — FAIL, partial output, codex error — is treated as not-passed so
+    the operator must decide.
+    """
+    prompt_path = Path(__file__).resolve().parent / "review_prompt.md"
+    if not prompt_path.exists():
+        raise FileNotFoundError(f"review prompt missing at {prompt_path}")
+    full_prompt = prompt_path.read_text() + "\n\n" + body
+    cmd = [
+        "codex", "exec", "--skip-git-repo-check",
+        "-m", model,
+        "--config", f"model_reasoning_effort={reasoning}",
+        "--sandbox", "read-only",
+        "-",
+    ]
+    proc = subprocess.run(cmd, input=full_prompt, capture_output=True,
+                          text=True, timeout=timeout_sec, check=False)
+    review = proc.stdout.strip()
+    if proc.returncode != 0:
+        review = (review + f"\n\n[codex exited {proc.returncode}; stderr: "
+                  + proc.stderr.strip()[-500:] + "]")
+    # parse VERDICT
+    m = re.search(r"=== VERDICT ===\s*\n\s*(PASS|FAIL)", review)
+    passed = bool(m and m.group(1) == "PASS")
+    return review, passed
+
+
 # ---------------------------- locator ----------------------------
 
 
 def find_latest_seed_dir(runs_root: Path) -> Path:
+    """Most recent run that actually has an agent.log to analyze.
+
+    Empty runs (failed before the agent wrote anything) are skipped so the
+    script doesn't crash on them — the user almost always means "the most
+    recent useful run".
+    """
     runs_root = Path(runs_root)
     if not runs_root.exists():
         raise SystemExit(f"runs root not found: {runs_root}")
     runs = sorted([d for d in runs_root.iterdir() if d.is_dir()], reverse=True)
     if not runs:
         raise SystemExit(f"no runs in {runs_root}")
-    latest = runs[0]
-    tasks_dir = latest / "tasks"
-    if not tasks_dir.exists():
-        raise SystemExit(f"no tasks/ subdir in {latest}")
-    task = sorted(tasks_dir.iterdir())[0]
-    seed = sorted(task.iterdir())[0]
-    return seed
+    for run in runs:
+        tasks_dir = run / "tasks"
+        if not tasks_dir.exists():
+            continue
+        for task in sorted(tasks_dir.iterdir()):
+            for seed in sorted(task.iterdir()):
+                if (seed / "artifacts" / "agent.log").exists():
+                    return seed
+    raise SystemExit(f"no run under {runs_root} has artifacts/agent.log; "
+                     "pass --run-dir explicitly")
 
 
 # ---------------------------- main ----------------------------
@@ -550,6 +594,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                    help="skip the interactive confirmation when --post is set")
     p.add_argument("--title", help="issue title (default: auto-derived from run)")
     p.add_argument("--label", default="evolving", help="issue label (default: evolving)")
+    p.add_argument("--review", action="store_true",
+                   help="run the codex (gpt-5.5) self-review on the body before "
+                        "posting; gates --post on PASS unless --yes is set")
+    p.add_argument("--review-model", default="gpt-5.5",
+                   help="model for --review (default: gpt-5.5)")
+    p.add_argument("--review-effort", default="high",
+                   choices=["xhigh", "high", "medium"],
+                   help="reasoning effort for --review. high (default) takes ~5–8 min "
+                        "with multi-file verification; xhigh routinely times out at "
+                        "20 min on this prompt size; medium is fast but shallower.")
     args = p.parse_args(argv)
 
     seed_dir = Path(args.run_dir) if args.run_dir else find_latest_seed_dir(Path(args.runs_root))
@@ -560,8 +614,22 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     body = render_markdown(run, dist, ms, patterns)
 
+    review_text: Optional[str] = None
+    review_passed: Optional[bool] = None
+    if args.review:
+        sys.stderr.write(f"\n[review] running codex {args.review_model} ({args.review_effort})...\n")
+        sys.stderr.flush()
+        try:
+            review_text, review_passed = review_with_codex(
+                body, model=args.review_model, reasoning=args.review_effort)
+        except FileNotFoundError as e:
+            sys.stderr.write(f"[review] {e}\n")
+            return 2
+        except subprocess.TimeoutExpired:
+            sys.stderr.write("[review] codex timed out (20 min)\n")
+            return 2
+
     if args.format == "json":
-        # JSON mode: emit raw structured data + the rendered markdown body
         out = {
             "run": {k: v for k, v in run.items() if k != "calls"},
             "tool_distribution": dist,
@@ -570,12 +638,22 @@ def main(argv: Optional[list[str]] = None) -> int:
             "title": args.title or default_title(run),
             "body": body,
         }
+        if args.review:
+            out["review"] = {"text": review_text, "passed": review_passed}
         print(json.dumps(out, indent=2, default=str))
     else:
         sys.stdout.write(body)
 
+    if args.review:
+        sys.stderr.write("\n=== codex review ===\n" + (review_text or "") + "\n")
+        sys.stderr.flush()
+
     if args.post:
         title = args.title or default_title(run)
+        if args.review and not review_passed and not args.yes:
+            sys.stderr.write("\n[post] review verdict was not PASS; refusing to post. "
+                             "Use --yes to override after addressing the issues.\n")
+            return 1
         if not args.yes:
             sys.stderr.write(f"\nAbout to create issue: {title!r} with label {args.label!r}.\n"
                              "Continue? [y/N] ")
