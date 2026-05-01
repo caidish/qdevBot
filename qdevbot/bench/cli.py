@@ -19,7 +19,10 @@ from .manifest import Manifest
 from .runner import run_batch
 from .grader import grade_run
 
-DEFAULT_QDEVBENCH_ROOT = Path.home() / "Documents" / "GitHub" / "qdevbench"
+# Default <task-root> = <repo-root>/benchmark/. Repo root is two parents
+# above this file: qdevbot/bench/cli.py → qdevbot/bench/ → qdevbot/ → REPO.
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_TASK_ROOT = REPO_ROOT / "benchmark"
 DEFAULT_RUNS_ROOT = Path.home() / ".qdevbot" / "bench" / "runs"
 DEFAULT_BENCH_JSON = Path.home() / ".qdevbot" / "bench.json"
 
@@ -45,15 +48,15 @@ def _resolve(args, defaults: dict, key: str, env_key: str | None, fallback):
     return fallback
 
 
-def _resolve_qdevbench_root(args, defaults) -> Path:
-    return Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT", DEFAULT_QDEVBENCH_ROOT))
+def _resolve_task_root(args, defaults) -> Path:
+    return Path(_resolve(args, defaults, "task_root", "QDEVBOT_TASK_ROOT", DEFAULT_TASK_ROOT))
 
 
-def _list_tasks(bench_dir: Path) -> list[str]:
-    if not bench_dir.exists():
+def _list_tasks(tier_dir: Path) -> list[str]:
+    if not tier_dir.exists():
         return []
     out = []
-    for d in sorted(bench_dir.iterdir()):
+    for d in sorted(tier_dir.iterdir()):
         if d.is_dir() and d.name.startswith("QDB_"):
             if (d / ".data" / "task.json").exists():
                 out.append(d.name)
@@ -61,11 +64,11 @@ def _list_tasks(bench_dir: Path) -> list[str]:
 
 
 def cmd_list(args, defaults) -> int:
-    qdb_root = _resolve_qdevbench_root(args, defaults)
-    bench_dir = qdb_root / f"benchmark_{args.tier}"
-    tasks = _list_tasks(bench_dir)
+    task_root = _resolve_task_root(args, defaults)
+    tier_dir = task_root / args.tier
+    tasks = _list_tasks(tier_dir)
     if not tasks:
-        print(f"No tasks found in {bench_dir}", file=sys.stderr)
+        print(f"No tasks found in {tier_dir}", file=sys.stderr)
         return 2
     for t in tasks:
         print(t)
@@ -73,8 +76,8 @@ def cmd_list(args, defaults) -> int:
 
 
 def _select_tasks(args, defaults) -> list[str]:
-    qdb_root = _resolve_qdevbench_root(args, defaults)
-    available = _list_tasks(qdb_root / f"benchmark_{args.tier}")
+    task_root = _resolve_task_root(args, defaults)
+    available = _list_tasks(task_root / args.tier)
     if args.tasks_file:
         ids = [l.strip() for l in Path(args.tasks_file).read_text().splitlines() if l.strip()]
     elif args.tasks:
@@ -91,24 +94,28 @@ def _select_tasks(args, defaults) -> list[str]:
 
 
 def cmd_run(args, defaults) -> int:
-    qdb_root = _resolve_qdevbench_root(args, defaults)
+    task_root = _resolve_task_root(args, defaults)
     runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
     parallel = int(_resolve(args, defaults, "parallel", None, 1))
     timeout_sec = int(_resolve(args, defaults, "timeout_sec", None, 900))
+    seeds = int(_resolve(args, defaults, "seeds", None, 3))
     model = _resolve(args, defaults, "model", "QDEVBOT_MODEL", "default")
     judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", model)
+    note = getattr(args, "note", None)
 
     task_ids = _select_tasks(args, defaults)
-    print(f"[bench] running {len(task_ids)} tasks (tier={args.tier}, parallel={parallel})")
+    print(f"[bench] running {len(task_ids)} tasks × {seeds} seeds (tier={args.tier}, parallel={parallel})")
 
     manifest = run_batch(
         task_ids=task_ids,
         tier=args.tier,
-        qdevbench_root=qdb_root,
+        task_root=task_root,
         runs_root=runs_root,
         model=model,
         parallel=parallel,
         timeout_sec=timeout_sec,
+        seeds=seeds,
+        note=note,
         run_id=args.resume,
         resume=bool(args.resume),
     )
@@ -161,10 +168,11 @@ def cmd_init(args, defaults) -> int:
         print(f"{DEFAULT_BENCH_JSON} exists; not overwriting")
         return 0
     DEFAULT_BENCH_JSON.write_text(json.dumps({
-        "qdevbench_root": str(DEFAULT_QDEVBENCH_ROOT),
+        "task_root": str(DEFAULT_TASK_ROOT),
         "judge_model": "gpt-5.2",
         "parallel": 1,
         "timeout_sec": 900,
+        "seeds": 3,
     }, indent=2))
     print(f"wrote {DEFAULT_BENCH_JSON}")
     return 0
@@ -175,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--qdevbench-root", dest="qdevbench_root")
+    common.add_argument("--task-root", dest="task_root")
     common.add_argument("--runs-root", dest="runs_root")
 
     pl = sub.add_parser("list", parents=[common])
@@ -191,6 +199,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--timeout-sec", dest="timeout_sec", type=int)
     pr.add_argument("--model")
     pr.add_argument("--judge-model", dest="judge_model")
+    pr.add_argument("--seeds", type=int, help="seeds per task (default 3)")
+    pr.add_argument("--note", help="free-text note stored in manifest")
     pr.add_argument("--grade", action="store_true", help="run grader after batch")
     pr.add_argument("--resume", help="run-id of an existing run to resume")
     pr.set_defaults(func=cmd_run)
