@@ -18,6 +18,7 @@ TaskStatus = Literal["smoke_pass", "smoke_fail", "error", "timeout"]
 @dataclass
 class TaskRow:
     task_id: str
+    seed: int                            # NEW. 0..N-1; 0 for single-seed runs.
     status: TaskStatus
     reward: int
     duration_seconds: float
@@ -59,13 +60,14 @@ class Summary:
 class Manifest:
     run_id: str
     tier: str                            # "silver" | "golden"
-    qdevbench_root: str
-    qdevbench_commit: Optional[str]
+    task_root: str                       # absolute path to <task-root> dir
     qdevbot_commit: Optional[str]
     model: str
     started_at: str                      # ISO8601 UTC
     finished_at: Optional[str]
     parallel: int
+    seeds: int                           # how many seeds per task this run used
+    note: Optional[str] = None           # free-text from --note
     tasks: list[TaskRow] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -81,25 +83,28 @@ class Manifest:
     @classmethod
     def read(cls, path: Path) -> "Manifest":
         d = json.loads(path.read_text())
-        d.pop("summary", None)           # derived; never stored as truth
+        d.pop("summary", None)
         d["tasks"] = [TaskRow.from_dict(r) for r in d.get("tasks", [])]
         return cls(**d)
 
     def upsert(self, row: TaskRow) -> None:
-        """Replace any existing row with the same task_id; otherwise append."""
+        """Replace any existing row with the same (task_id, seed); otherwise append."""
         for i, existing in enumerate(self.tasks):
-            if existing.task_id == row.task_id:
+            if existing.task_id == row.task_id and existing.seed == row.seed:
                 self.tasks[i] = row
                 return
         self.tasks.append(row)
 
 
-def resume_filter(requested: list[str], existing: list[TaskRow]) -> list[str]:
-    """Return the subset of `requested` that should be re-run.
+def resume_filter(
+    requested: list[tuple[str, int]],
+    existing: list[TaskRow],
+) -> list[tuple[str, int]]:
+    """Return the subset of requested (task_id, seed) pairs that should be re-run.
 
     Per the spec: smoke_pass and smoke_fail are kept as-is; error and timeout
-    are re-run; tasks not in the manifest at all are run for the first time.
+    are re-run; pairs not in the manifest at all are run for the first time.
     """
     keep_status = {"smoke_pass", "smoke_fail"}
-    done = {r.task_id for r in existing if r.status in keep_status}
-    return [t for t in requested if t not in done]
+    done = {(r.task_id, r.seed) for r in existing if r.status in keep_status}
+    return [pair for pair in requested if pair not in done]
