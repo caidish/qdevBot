@@ -10,6 +10,12 @@ WORKDIR /app
 
 # Install deps (including devDependencies — we need typescript to build the CLI).
 COPY package.json package-lock.json tsconfig.json ./
+# @vscode/ripgrep downloads its prebuilt binary from GitHub releases on
+# install; anonymous IPs hit GH API rate limits (HTTP 403). Pass a token
+# through to bypass — the build still succeeds without it on warm caches
+# but cold builds need it.
+ARG GITHUB_TOKEN=
+ENV GITHUB_TOKEN=$GITHUB_TOKEN
 RUN npm ci --include=dev
 
 # Build + link the CLI.

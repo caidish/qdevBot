@@ -27,6 +27,10 @@ services:
     build:
       context: ..
       dockerfile: docker/agent/Dockerfile
+      args:
+        # Pass through GH token if set in shell env (bypasses anonymous-IP
+        # rate limit when @vscode/ripgrep downloads its prebuilt binary).
+        GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     depends_on:
       instrmcp:
         condition: service_healthy
