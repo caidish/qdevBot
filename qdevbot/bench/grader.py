@@ -18,6 +18,12 @@ the two-stage intent of this task and (b) tests can patch
 `qdevbot.bench.grader.ExtractedGrader` consistently. The stage_costs block
 uses `getattr` with defaults so it forward-compat with any richer result type
 that does expose per-stage token/cost fields.
+
+INTERIM: this is single-stage grading dressed up as two-stage. Tasks 6b
+(retrieval) and 6c (switch to ExtractedRunGrader) replace this with the
+real two-stage Code Analyzer → Judge pipeline. Until then, plumbing and
+schema match the eventual two-stage shape so swapping the implementation
+later is local to this file.
 """
 from __future__ import annotations
 
