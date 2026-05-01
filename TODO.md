@@ -595,3 +595,24 @@ Plan: `docs/superpowers/plans/2026-04-30-phase-3-parallel-subagents.md`
 
 Spec: `docs/superpowers/specs/2026-04-30-phase-4-retrieval-design.md`
 Plan: `docs/superpowers/plans/2026-04-30-phase-4-retrieval.md`
+
+## Phase 5 — In-repo silver eval harness (2026-05-01)
+
+Spec: `docs/superpowers/specs/2026-05-01-in-repo-silver-eval-harness-design.md`
+Plan: `docs/superpowers/plans/2026-05-01-in-repo-silver-eval-harness.md`
+
+- [x] Manifest schema: TaskRow.seed; task_root rename; drop qdevbench_root/qdevbench_commit; resume_filter keyed on (task_id, seed).
+- [x] `.eval-meta.yaml` for QDB_11I1RKMGG.
+- [x] CLI: drop `--qdevbench-root`, add `--task-root`, default `--seeds 3`.
+- [x] Runner: iterate seeds × tasks, write to `seed-<n>/` subdirs.
+- [x] `docker/run.sh` repointed at `<repo>/benchmark/silver/`.
+- [x] Grader (interim): single-stage LLMGrader aliased as ExtractedGrader; expanded grade.json.
+- [x] Retrieval module: `qdevbot/bench/retrieval.py` translates per-seed artifacts to qdevbench `summary/`.
+- [x] Grader (final): switch to qdevbench's two-stage `ExtractedRunGrader.grade_run()`; map GradeReport → grade.json.
+- [x] `baseline.py`: auto-discover most recent qualifying run.
+- [x] `compare.py`: per-task aggregates + markdown rendering.
+- [x] CLI: `qdevbot-bench compare`.
+- [x] CLI: `qdevbot-bench checkpoint` (hill-climb entry point).
+- [x] Docs: bench/README + docker/README updated.
+- [ ] End-to-end smoke (manual): `qdevbot-bench checkpoint --seeds 1` against QDB_11I1RKMGG.
+- [ ] PRD candidates filed against qdevbench as we hit them (see spec section).
