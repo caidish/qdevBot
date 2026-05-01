@@ -37,6 +37,7 @@ export function createTransportFromConfig(config: MCPServerConfig): IMCPTranspor
 export class InstrMCPManager {
   private transport: IMCPTransport;
   private tools: MCPToolInfo[] = [];
+  private resources: MCPResource[] = [];
   private annotations = new Map<string, ToolAnnotations>();
   private connected = false;
 
@@ -71,6 +72,18 @@ export class InstrMCPManager {
       }
     }
 
+    // Discover resources alongside tools so the proxy's discovery surface
+    // (status, search) can advertise templates as a first-class concept.
+    // Servers that don't implement resources/list — treat as empty.
+    try {
+      const resResult = (await this.transport.request("resources/list")) as {
+        resources?: MCPResource[];
+      };
+      this.resources = resResult.resources || [];
+    } catch {
+      this.resources = [];
+    }
+
     this.connected = true;
   }
 
@@ -80,6 +93,7 @@ export class InstrMCPManager {
   async disconnect(): Promise<void> {
     this.connected = false;
     this.tools = [];
+    this.resources = [];
     await this.transport.stop();
   }
 
@@ -108,6 +122,13 @@ export class InstrMCPManager {
    */
   getTools(): readonly MCPToolInfo[] {
     return this.tools;
+  }
+
+  /**
+   * Get cached resources discovered at connect time.
+   */
+  getResources(): readonly MCPResource[] {
+    return this.resources;
   }
 
   /**

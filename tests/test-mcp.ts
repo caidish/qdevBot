@@ -954,3 +954,263 @@ describe("instrmcp proxy tool — disabled tool filtering", () => {
     expect(filtered).not.toContain("notebook_run_cell");
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════
+// Issue #9: Surface MCP resources (templates) in discovery layer
+// ═══════════════════════════════════════════════════════════════════
+
+describe("ToolMetadataCache — resources", () => {
+  let tmpDir: string;
+
+  const sampleTools: MCPToolInfo[] = [
+    { name: "qcodes_instrument_info", description: "Get instrument info" },
+    { name: "measureit_get_status", description: "Get status of running sweep" },
+  ];
+
+  const sampleResources: MCPResource[] = [
+    {
+      uri: "resource://measureit_sweep1d_template",
+      name: "1D Sweep Template",
+      description: "Pre-filled Sweep1D constructor",
+    },
+    {
+      uri: "resource://measureit_sweep2d_template",
+      name: "2D Sweep Template",
+      description: "Pre-filled Sweep2D constructor",
+    },
+    {
+      uri: "resource://measureit_simulsweep_template",
+      name: "SimulSweep Template",
+      description: "Simultaneous sweep template",
+    },
+  ];
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "qdevbot-cache-res-"));
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("saves resources alongside tools and reloads them", () => {
+    const cachePath = join(tmpDir, "res.json");
+    const cache = new ToolMetadataCache(cachePath);
+    cache.save(sampleTools, sampleResources);
+
+    const cache2 = new ToolMetadataCache(cachePath);
+    expect(cache2.getResources()).toHaveLength(3);
+    expect(cache2.getResources()[0].uri).toBe("resource://measureit_sweep1d_template");
+  });
+
+  it("backwards-compatible: old cache without resources field returns empty array", () => {
+    const cachePath = join(tmpDir, "old.json");
+    // Simulate an old cache file written by a previous version (no resources field)
+    writeFileSync(
+      cachePath,
+      JSON.stringify({ version: 1, timestamp: new Date().toISOString(), serverUrl: "", tools: sampleTools }),
+    );
+    const cache = new ToolMetadataCache(cachePath);
+    expect(cache.getTools()).toHaveLength(2);
+    expect(cache.getResources()).toEqual([]);
+  });
+
+  it("save() with no resources arg defaults to empty list", () => {
+    const cachePath = join(tmpDir, "nores.json");
+    const cache = new ToolMetadataCache(cachePath);
+    cache.save(sampleTools);
+    expect(cache.getResources()).toEqual([]);
+  });
+
+  it("search() matches resources by URI", () => {
+    const cachePath = join(tmpDir, "ru.json");
+    const cache = new ToolMetadataCache(cachePath);
+    cache.save(sampleTools, sampleResources);
+    const hits = cache.searchResources("sweep2d");
+    expect(hits).toHaveLength(1);
+    expect(hits[0].uri).toBe("resource://measureit_sweep2d_template");
+  });
+
+  it("search() matches resources by name and description", () => {
+    const cachePath = join(tmpDir, "rn.json");
+    const cache = new ToolMetadataCache(cachePath);
+    cache.save(sampleTools, sampleResources);
+    expect(cache.searchResources("simultaneous").map((r) => r.uri)).toEqual([
+      "resource://measureit_simulsweep_template",
+    ]);
+    expect(cache.searchResources("template").length).toBe(3);
+  });
+});
+
+describe("InstrMCPAdapter status() — resource counts", () => {
+  let tmpHome: string;
+  let originalHome: string | undefined;
+
+  beforeEach(() => {
+    // Redirect HOME so the adapter's CACHE_DIR points at a temp dir
+    originalHome = process.env.HOME;
+    tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-"));
+    process.env.HOME = tmpHome;
+  });
+
+  afterEach(() => {
+    if (originalHome !== undefined) process.env.HOME = originalHome;
+    else delete process.env.HOME;
+    rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it("status() reports resourceCount and resourceUris from cache when small", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    // Pre-populate cache
+    const cacheDir = join(tmpHome, ".qdevbot", "mcp-cache");
+    const cachePath = join(cacheDir, "instrMCP.json");
+    const tools: MCPToolInfo[] = [{ name: "measureit_get_status", description: "status" }];
+    const resources: MCPResource[] = [
+      { uri: "resource://measureit_sweep1d_template", name: "1D" },
+      { uri: "resource://measureit_sweep2d_template", name: "2D" },
+    ];
+    // ToolMetadataCache.save() handles mkdir
+    const c = new ToolMetadataCache(cachePath, "http://test/mcp");
+    c.save(tools, resources);
+
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" });
+    const s = adapter.status() as any;
+    expect(s.resourceCount).toBe(2);
+    expect(s.resourceUris).toEqual([
+      "resource://measureit_sweep1d_template",
+      "resource://measureit_sweep2d_template",
+    ]);
+  });
+
+  it("status() omits resourceUris when more than 20 resources", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const cacheDir = join(tmpHome, ".qdevbot", "mcp-cache");
+    const cachePath = join(cacheDir, "instrMCP.json");
+    const tools: MCPToolInfo[] = [];
+    const resources: MCPResource[] = Array.from({ length: 25 }, (_, i) => ({
+      uri: `resource://r${i}`,
+      name: `R${i}`,
+    }));
+    const c = new ToolMetadataCache(cachePath, "http://test/mcp");
+    c.save(tools, resources);
+
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" });
+    const s = adapter.status() as any;
+    expect(s.resourceCount).toBe(25);
+    expect(s.resourceUris).toBeUndefined();
+  });
+
+  it("status() reports resourceCount=0 when no resources cached", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const cacheDir = join(tmpHome, ".qdevbot", "mcp-cache");
+    const cachePath = join(cacheDir, "instrMCP.json");
+    const c = new ToolMetadataCache(cachePath, "http://test/mcp");
+    c.save([{ name: "x", description: "y" }]);
+
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" });
+    const s = adapter.status() as any;
+    expect(s.resourceCount).toBe(0);
+  });
+});
+
+describe("InstrMCPAdapter search() — merges resources", () => {
+  let tmpHome: string;
+  let originalHome: string | undefined;
+
+  beforeEach(() => {
+    originalHome = process.env.HOME;
+    tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-search-"));
+    process.env.HOME = tmpHome;
+  });
+
+  afterEach(() => {
+    if (originalHome !== undefined) process.env.HOME = originalHome;
+    else delete process.env.HOME;
+    rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it("search('sweep2d') returns the template URI as a kind=resource hit", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const cacheDir = join(tmpHome, ".qdevbot", "mcp-cache");
+    const cachePath = join(cacheDir, "instrMCP.json");
+    const tools: MCPToolInfo[] = [
+      { name: "measureit_get_status", description: "Get status" },
+    ];
+    const resources: MCPResource[] = [
+      {
+        uri: "resource://measureit_sweep2d_template",
+        name: "2D Sweep Template",
+        description: "Pre-filled Sweep2D constructor",
+      },
+      {
+        uri: "resource://measureit_sweep1d_template",
+        name: "1D Sweep Template",
+        description: "Pre-filled Sweep1D constructor",
+      },
+    ];
+    const c = new ToolMetadataCache(cachePath, "http://test/mcp");
+    c.save(tools, resources);
+
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" });
+    const hits = adapter.search("sweep2d") as any[];
+    const resourceHits = hits.filter((h) => h.kind === "resource");
+    expect(resourceHits).toHaveLength(1);
+    expect(resourceHits[0].uri).toBe("resource://measureit_sweep2d_template");
+  });
+
+  it("search('sweep') returns both resources and tools", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const cacheDir = join(tmpHome, ".qdevbot", "mcp-cache");
+    const cachePath = join(cacheDir, "instrMCP.json");
+    const tools: MCPToolInfo[] = [
+      { name: "measureit_sweep_kill", description: "Kill running sweep" },
+    ];
+    const resources: MCPResource[] = [
+      { uri: "resource://measureit_sweep1d_template", name: "1D Sweep", description: "1D sweep template" },
+      { uri: "resource://measureit_sweep2d_template", name: "2D Sweep", description: "2D sweep template" },
+    ];
+    const c = new ToolMetadataCache(cachePath, "http://test/mcp");
+    c.save(tools, resources);
+
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" });
+    const hits = adapter.search("sweep") as any[];
+    const kinds = new Set(hits.map((h) => h.kind));
+    expect(kinds.has("tool")).toBe(true);
+    expect(kinds.has("resource")).toBe(true);
+  });
+
+  it("resources sort before tools in search results when both match", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const cacheDir = join(tmpHome, ".qdevbot", "mcp-cache");
+    const cachePath = join(cacheDir, "instrMCP.json");
+    const tools: MCPToolInfo[] = [
+      { name: "measureit_sweep_kill", description: "kill sweep" },
+    ];
+    const resources: MCPResource[] = [
+      { uri: "resource://measureit_sweep2d_template", name: "2D Sweep", description: "2D sweep template" },
+    ];
+    const c = new ToolMetadataCache(cachePath, "http://test/mcp");
+    c.save(tools, resources);
+
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" });
+    const hits = adapter.search("sweep") as any[];
+    expect(hits[0].kind).toBe("resource");
+  });
+
+  it("search() returns kind:'tool' for tool hits with no uri field", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const cacheDir = join(tmpHome, ".qdevbot", "mcp-cache");
+    const cachePath = join(cacheDir, "instrMCP.json");
+    const tools: MCPToolInfo[] = [
+      { name: "qcodes_instrument_info", description: "Get info" },
+    ];
+    const c = new ToolMetadataCache(cachePath, "http://test/mcp");
+    c.save(tools);
+
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" });
+    const hits = adapter.search("instrument") as any[];
+    expect(hits).toHaveLength(1);
+    expect(hits[0].kind).toBe("tool");
+    expect(hits[0].uri).toBeUndefined();
+  });
+});

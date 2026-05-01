@@ -25,12 +25,22 @@ export interface AdapterStatus {
   toolCount: number;
   categories: Record<string, number>;
   cacheAvailable: boolean;
+  /** Number of MCP resources (templates, examples) advertised by the server. */
+  resourceCount: number;
+  /** All resource URIs when resourceCount <= 20; omitted otherwise. */
+  resourceUris?: string[];
 }
 
 export interface ToolSearchResult {
   name: string;
   description: string;
+  /** "tool" for MCP tools, "resource" for advertised resources (templates). */
+  kind: "tool" | "resource";
+  /** Resource URI — present only when kind === "resource". */
+  uri?: string;
 }
+
+const STATUS_RESOURCE_URIS_MAX = 20;
 
 export interface ToolDescription {
   name: string;
@@ -38,7 +48,7 @@ export interface ToolDescription {
   inputSchema: Record<string, unknown>;
 }
 
-const CACHE_DIR = join(homedir(), ".qdevbot", "mcp-cache");
+const cacheDir = (): string => join(homedir(), ".qdevbot", "mcp-cache");
 
 /**
  * Token-efficient adapter for instrMCP server.
@@ -56,7 +66,7 @@ export class InstrMCPAdapter {
   constructor(config: MCPServerConfig) {
     this.config = config;
     this.manager = new InstrMCPManager(config);
-    const cachePath = join(CACHE_DIR, "instrMCP.json");
+    const cachePath = join(cacheDir(), "instrMCP.json");
     this.cache = new ToolMetadataCache(cachePath, config.url || "stdio");
     this.paramFilter = loadParamFilter();
     this.disabledTools = new Set(loadInstrMCPConfig().disabledTools || []);
@@ -67,9 +77,11 @@ export class InstrMCPAdapter {
    */
   async connect(): Promise<void> {
     await this.manager.connect();
-    // Update cache with fresh tool metadata
+    // Update cache with fresh tool + resource metadata so search/status
+    // remain useful when offline.
     const tools = this.manager.getTools();
-    this.cache.save([...tools]);
+    const resources = this.manager.getResources();
+    this.cache.save([...tools], [...resources]);
     // Discover instruments in background — awaited by call() before filtering
     this.discoveryPromise = this.discoverInstruments().catch(() => {});
   }
@@ -112,6 +124,9 @@ export class InstrMCPAdapter {
     const tools = this.manager.isConnected()
       ? [...this.manager.getTools()]
       : this.cache.getTools();
+    const resources = this.manager.isConnected()
+      ? [...this.manager.getResources()]
+      : this.cache.getResources();
 
     const categories: Record<string, number> = {};
     for (const tool of tools) {
@@ -119,40 +134,64 @@ export class InstrMCPAdapter {
       categories[prefix] = (categories[prefix] || 0) + 1;
     }
 
-    return {
+    const out: AdapterStatus = {
       connected: this.manager.isConnected(),
       serverUrl: this.config.url || null,
       toolCount: tools.length,
       categories,
       cacheAvailable: this.cache.hasCache(),
+      resourceCount: resources.length,
     };
+    if (resources.length > 0 && resources.length <= STATUS_RESOURCE_URIS_MAX) {
+      out.resourceUris = resources.map((r) => r.uri);
+    }
+    return out;
   }
 
   /**
-   * Search tools by keyword. Works from cache (no connection needed).
+   * Search tools and resources by keyword. Works from cache (no connection needed).
+   * Resources sort before tools in the result list — templates are usually what
+   * the agent should reach for first.
    */
   search(query: string): ToolSearchResult[] {
     // Prefer live tools if connected, otherwise use cache
     const tools = this.manager.isConnected()
       ? [...this.manager.getTools()]
       : this.cache.getTools();
+    const resources = this.manager.isConnected()
+      ? [...this.manager.getResources()]
+      : this.cache.getResources();
 
-    if (tools.length === 0) {
+    if (tools.length === 0 && resources.length === 0) {
       return [];
     }
 
-    // Search through available tools, excluding disabled ones
     const terms = query.toLowerCase().split(/[\s_-]+/).filter(Boolean);
-    return tools
+    const matchAll = (text: string): boolean =>
+      terms.every((term) => text.includes(term));
+
+    const resourceHits: ToolSearchResult[] = resources
+      .filter((r) => matchAll(`${r.uri} ${r.name} ${r.description || ""}`.toLowerCase()))
+      .map((r) => ({
+        name: r.name || r.uri,
+        description: r.description || "",
+        kind: "resource" as const,
+        uri: r.uri,
+      }));
+
+    const toolHits: ToolSearchResult[] = tools
       .filter((tool) => {
         if (this.disabledTools.has(tool.name)) return false;
         const text = `${tool.name} ${tool.description || ""}`.toLowerCase();
-        return terms.every((term) => text.includes(term));
+        return matchAll(text);
       })
       .map((tool) => ({
         name: tool.name,
         description: tool.description || "",
+        kind: "tool" as const,
       }));
+
+    return [...resourceHits, ...toolHits];
   }
 
   /**
@@ -335,6 +374,7 @@ export class InstrMCPAdapter {
 
   /**
    * Search tools including disabled ones (for TUI display).
+   * Resources are intentionally excluded — the TUI panel is the tools tab.
    */
   searchAll(query: string): ToolSearchResult[] {
     const tools = this.manager.isConnected()
@@ -352,6 +392,7 @@ export class InstrMCPAdapter {
       .map((tool) => ({
         name: tool.name,
         description: tool.description || "",
+        kind: "tool" as const,
       }));
   }
 
