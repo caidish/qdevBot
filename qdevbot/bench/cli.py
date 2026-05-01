@@ -19,7 +19,7 @@ from .manifest import Manifest
 from .runner import run_batch
 from .grader import grade_run
 
-# Default <task-root> = <repo-root>/benchmark/. Repo root is two parents
+# Default <task-root> = <repo-root>/benchmark/. Repo root is three parents
 # above this file: qdevbot/bench/cli.py → qdevbot/bench/ → qdevbot/ → REPO.
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_TASK_ROOT = REPO_ROOT / "benchmark"
@@ -101,7 +101,7 @@ def cmd_run(args, defaults) -> int:
     seeds = int(_resolve(args, defaults, "seeds", None, 3))
     model = _resolve(args, defaults, "model", "QDEVBOT_MODEL", "default")
     judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", model)
-    note = getattr(args, "note", None)
+    note = getattr(args, "note", None)   # per-invocation only; bench.json keys are ignored
 
     task_ids = _select_tasks(args, defaults)
     print(f"[bench] running {len(task_ids)} tasks × {seeds} seeds (tier={args.tier}, parallel={parallel})")
