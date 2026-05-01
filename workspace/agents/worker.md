@@ -2,7 +2,7 @@
 role: worker
 label: Worker
 baseTools: [read, bash, write]
-customTools: [instrmcp, safety_check, memory_search, submit_result]
+customTools: [instrmcp, safety_check, memory_search, sem_search, submit_result]
 mcpAccess: own-readwrite
 maxTurns: 100
 maxTokens: 200000

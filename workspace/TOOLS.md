@@ -46,6 +46,22 @@
 2. `database_get_run_data` to retrieve data
 3. `notebook_execute_cell` for Python analysis and plotting
 
+## Workspace Search
+
+### `sem_search`
+
+Workspace knowledge search via FTS5 over markdown sections of `~/.qdevbot/workspace/`.
+
+**Args:** `query: string`, `limit?: int (default 5, max 20)`.
+**Returns:** `{results: [{path, line, heading, snippet, matched_terms}], total}`.
+
+Use for: "how do I X" / "where is Y documented" / "what is the procedure for Z" — anything you'd ask of the SOUL/AGENTS/WORKFLOW/SAFETY/INSTRUMENTS docs or the agent role files.
+
+Distinct from:
+- `fs_search` — regex over your project at cwd.
+- `find_files` — glob over cwd.
+- `memory_search` — past memories you saved (separate index).
+
 ## Planning & Todos
 
 ### `todo_write`

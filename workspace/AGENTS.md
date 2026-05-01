@@ -18,6 +18,7 @@ You operate in a 4-phase measurement cycle:
 | `{WORKSPACE_DIR}/INSTRUMENTS.md` | When configuring instruments or troubleshooting |
 | `{WORKSPACE_DIR}/SAFETY.md` | Before any sweep to verify safety limits |
 | `{WORKSPACE_DIR}/memory/` | Memory is auto-managed; use memory_save/memory_search tools |
+| workspace docs | Use `sem_search` — search workspace knowledge files (workflow, safety, instrument docs, agent roles) by content. Use when you need to recall how something is documented before asking the user. |
 
 ## Decision Making
 

@@ -19,6 +19,7 @@ import {
 import type { QdevBotConfig, MCPServerConfig } from "../config.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import type { MemoryManager } from "../memory/index.js";
+import type { WorkspaceIndexer } from "../retrieval/index.js";
 import { createToolResultPruner } from "../compaction/index.js";
 import { parseModelRef, resolveToolsConfig, resolveHooksConfig } from "../config.js";
 import { resolveModelFromConfig } from "../model-resolver.js";
@@ -42,6 +43,7 @@ export interface SubagentRunnerDeps {
   parentAdapter: InstrMCPAdapter | null;
   mcpConfig?: MCPServerConfig;
   memoryManager: MemoryManager;
+  indexer: WorkspaceIndexer | null;
   modelRegistry: ModelRegistry;
   authStorage: AuthStorage;
   getApiKey: (provider: string) => Promise<string | undefined>;
@@ -72,7 +74,7 @@ export class SubagentRunner {
    */
   async run(options: SubagentRunOptions): Promise<SubagentResult> {
     const { role, task, context, roleOverrides } = options;
-    const { config, subagentConfig, workspaceDir, parentAdapter, mcpConfig, memoryManager, modelRegistry, authStorage, getApiKey } = this.deps;
+    const { config, subagentConfig, workspaceDir, parentAdapter, mcpConfig, memoryManager, indexer, modelRegistry, authStorage, getApiKey } = this.deps;
 
     // 1. Resolve role config (from frontmatter or KNOWN_DEFAULT_ROLES fallback)
     const roleConfig = resolveRoleConfig(role, this.loadedRoles, subagentConfig.roles, roleOverrides);
@@ -102,6 +104,7 @@ export class SubagentRunner {
       parentAdapter,
       mcpConfig,
       memoryManager,
+      indexer,
       resultCallback,
       workspaceDir,
       toolsConfig: resolveToolsConfig(config),

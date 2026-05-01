@@ -8,7 +8,7 @@ import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { homedir } from "node:os";
 import { createQdevBotSession } from "./agent.js";
-import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, type Profile } from "./config.js";
+import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, getWorkspaceDir, type Profile } from "./config.js";
 import { startRPCServer } from "./rpc.js";
 import { subscribeToSession } from "./events.js";
 import { TraceEmitter } from "./telemetry/trace.js";
@@ -22,10 +22,11 @@ interface CLIArgs {
   model?: string;
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
   cwd: string;
-  command: "run" | "onboard" | "setup" | "uninstall" | "help";
+  command: "run" | "onboard" | "setup" | "uninstall" | "help" | "index";
   sessionId?: string;
   plain?: boolean;
   profile?: Profile;
+  indexAction?: "rebuild" | "status";
 }
 
 function parseArgs(argv: string[]): CLIArgs {
@@ -80,6 +81,13 @@ function parseArgs(argv: string[]): CLIArgs {
       case "uninstall":
         args.command = "uninstall";
         break;
+      case "--status":
+        args.indexAction = "status";
+        break;
+      case "index":
+        args.command = "index";
+        if (args.indexAction === undefined) args.indexAction = "rebuild";
+        break;
       case "help":
       case "--help":
       case "-h":
@@ -109,6 +117,8 @@ Usage:
   qdevbot onboard                 First-time setup
   qdevbot setup <run_dir>         Setup workspace in a benchmark run directory
   qdevbot uninstall               Remove ~/.qdevbot/ (config, sessions, workspace)
+  qdevbot index                   Rebuild workspace search index from scratch
+  qdevbot index --status          Show index stats (files, sections, last update)
   qdevbot help                    Show this help
 
 Options:
@@ -204,6 +214,37 @@ async function runSetup(runDir: string): Promise<void> {
   const templateDir = resolve(__dirname, "..", "workspace");
   initializeUserDir(templateDir);
   console.log(`Setup complete in ${runDir}`);
+}
+
+/**
+ * Build or inspect the workspace search index.
+ */
+async function runIndex(args: CLIArgs): Promise<void> {
+  if (!isInitialized()) {
+    console.error("Error: ~/.qdevbot/ not found. Please run 'qdevbot onboard' first.");
+    process.exit(1);
+  }
+  const { WorkspaceIndexer } = await import("./retrieval/index.js");
+  const workspaceDir = getWorkspaceDir();
+  const indexer = new WorkspaceIndexer(workspaceDir);
+
+  try {
+    if (args.indexAction === "status") {
+      const s = indexer.status();
+      console.log(`Workspace index: ${workspaceDir}/index.sqlite`);
+      console.log(`  Files indexed:    ${s.filesIndexed}`);
+      console.log(`  Sections indexed: ${s.sectionsIndexed}`);
+      console.log(
+        `  Last reindex:     ${s.lastReindexAt ? new Date(s.lastReindexAt).toISOString() : "never"}`,
+      );
+    } else {
+      const t0 = Date.now();
+      const r = indexer.reindex();
+      console.log(`Indexed ${r.filesIndexed} files, ${r.sectionsIndexed} sections in ${Date.now() - t0}ms.`);
+    }
+  } finally {
+    indexer.close();
+  }
 }
 
 /**
@@ -385,6 +426,9 @@ async function main(): Promise<void> {
       break;
     case "setup":
       await runSetup(args.cwd);
+      break;
+    case "index":
+      await runIndex(args);
       break;
     case "run":
     default:

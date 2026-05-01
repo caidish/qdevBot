@@ -28,6 +28,8 @@ import {
   createMemorySaveTool,
   createMemorySearchTool,
 } from "./memory.js";
+import { createSemSearchTool } from "./sem-search.js";
+import type { WorkspaceIndexer } from "../retrieval/index.js";
 import { createCheckBackgroundTool } from "./check-background.js";
 import { createDelegateTool } from "./delegate.js";
 import type { DelegateOrchestrator } from "../subagent/orchestrator.js";
@@ -87,6 +89,7 @@ export function createCustomTools(
   snapshots: SnapshotMap,
   adapter: InstrMCPAdapter | null,
   memoryManager: MemoryManager,
+  indexer: WorkspaceIndexer | null,
   bgConfig?: BackgroundWrapConfig,
   orchestrator?: DelegateOrchestrator | null,
   roles?: Map<string, RoleConfig> | null,
@@ -118,6 +121,7 @@ export function createCustomTools(
     wrap(createMeasurementPlanTool()),
     wrap(createMemorySaveTool(memoryManager)),
     wrap(createMemorySearchTool(memoryManager)),
+    ...(indexer ? [wrap(createSemSearchTool(indexer))] : []),
   ];
 
   if (bgConfig) {
@@ -150,6 +154,7 @@ export {
   createMemorySaveTool,
   createMemorySearchTool,
 } from "./memory.js";
+export { createSemSearchTool } from "./sem-search.js";
 export { createPlanTool } from "../planning/tool-plan.js";
 export { createDelegateTool } from "./delegate.js";
 export { SnapshotMap } from "./internal/snapshots.js";

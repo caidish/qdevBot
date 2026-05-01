@@ -40,6 +40,7 @@ describe("planner subagent toolset wiring", () => {
       cwd: workspaceDir,
       parentAdapter: null,
       memoryManager,
+      indexer: null,
       resultCallback: () => {},
       workspaceDir,
       toolsConfig: resolveToolsConfig({} as any),

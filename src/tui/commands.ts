@@ -9,6 +9,7 @@ import { getWorkspaceDir } from "../config.js";
 import { loadWorkspaceContext, loadSkills, loadMemory, loadCategorizedMemory } from "../context.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import type { ContextSection } from "./types.js";
+import type { WorkspaceIndexer } from "../retrieval/index.js";
 
 export interface SlashCommand {
   name: string;
@@ -26,6 +27,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/mcp", aliases: [], description: "instrMCP status and tools" },
   { name: "/model", aliases: [], description: "Show or change model and thinking level" },
   { name: "/instrmcp-config", aliases: ["/params"], description: "Configure instrMCP parameter visibility" },
+  { name: "/index", aliases: [], description: "Manage workspace search index (status, rebuild)" },
+  { name: "/search", aliases: [], description: "Search workspace knowledge files" },
 ];
 
 export interface CommandMatch {
@@ -498,6 +501,69 @@ export async function formatMCPText(
     for (const [cat, count] of Object.entries(s.categories)) {
       lines.push(`- ${cat}: ${count}`);
     }
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Format the /index slash command output (status / rebuild / unknown subcommand).
+ */
+export function formatIndexText(
+  indexer: WorkspaceIndexer,
+  subcommand?: string,
+): string {
+  const sub = (subcommand || "").trim();
+
+  if (sub === "rebuild") {
+    const t0 = Date.now();
+    const r = indexer.reindex();
+    return `Rebuilt index: ${r.filesIndexed} files, ${r.sectionsIndexed} sections in ${Date.now() - t0}ms.`;
+  }
+
+  // status (also handles unknown subcommand and empty)
+  const s = indexer.status();
+  const header = sub && sub !== "status"
+    ? [`Unknown subcommand '${sub}'; showing status.`, ""]
+    : [];
+  const lines = [
+    ...header,
+    "## Workspace Index",
+    "",
+    `**Path:** ${getWorkspaceDir()}/index.sqlite`,
+    `**Files:** ${s.filesIndexed}`,
+    `**Sections:** ${s.sectionsIndexed}`,
+    `**Last reindex:** ${s.lastReindexAt ? new Date(s.lastReindexAt).toISOString() : "never"}`,
+    "",
+    "### Subcommands",
+    "- `/index` — show this status",
+    "- `/index rebuild` — full rebuild from scratch",
+  ];
+  return lines.join("\n");
+}
+
+/**
+ * Format the /search slash command output (inline retrieval, no LLM turn).
+ */
+export function formatSearchText(
+  indexer: WorkspaceIndexer,
+  query: string,
+): string {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return "Usage: `/search <query>` — searches ~/.qdevbot/workspace/ knowledge files.";
+  }
+  const results = indexer.search(trimmed, 10);
+  if (results.length === 0) {
+    return `No matches for: ${trimmed}`;
+  }
+  const lines = [`## Search: ${trimmed}`, ""];
+  for (const r of results) {
+    lines.push(`### ${r.headingPath} _(line ${r.startLine})_`);
+    lines.push(r.snippet.replace(/<mark>/g, "**").replace(/<\/mark>/g, "**"));
+    if (r.matchedTerms.length > 0) {
+      lines.push(`*matched: ${r.matchedTerms.join(", ")}*`);
+    }
+    lines.push("");
   }
   return lines.join("\n");
 }

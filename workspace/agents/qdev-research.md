@@ -2,7 +2,7 @@
 role: qdev-research
 label: QDev Research
 baseTools: [read]
-customTools: [instrmcp, memory_search, fs_search, find_files, submit_result]
+customTools: [instrmcp, memory_search, sem_search, fs_search, find_files, submit_result]
 mcpAccess: shared-readonly
 maxTurns: 80
 maxTokens: 200000
