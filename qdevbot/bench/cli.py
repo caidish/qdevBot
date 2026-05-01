@@ -178,6 +178,57 @@ def cmd_compare(args, defaults) -> int:
     return 0
 
 
+def cmd_checkpoint(args, defaults) -> int:
+    """Run all in-repo silver tasks × N seeds, grade, and compare to baseline."""
+    from .baseline import find_baseline_run
+    from .compare import compare_runs, render_markdown
+
+    task_root = _resolve_task_root(args, defaults)
+    runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
+    parallel = int(_resolve(args, defaults, "parallel", None, 1))
+    timeout_sec = int(_resolve(args, defaults, "timeout_sec", None, 900))
+    seeds = int(_resolve(args, defaults, "seeds", None, 3))
+    model = _resolve(args, defaults, "model", "QDEVBOT_MODEL", "default")
+    judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", model)
+    note = getattr(args, "note", None)
+
+    tier = "silver"
+    task_ids = _list_tasks(task_root / tier)
+    if not task_ids:
+        print(f"No tasks found in {task_root / tier}", file=sys.stderr)
+        return 2
+    print(f"[checkpoint] {len(task_ids)} tasks × {seeds} seeds (tier={tier}, parallel={parallel})")
+
+    manifest = run_batch(
+        task_ids=task_ids,
+        tier=tier,
+        task_root=task_root,
+        runs_root=runs_root,
+        model=model,
+        parallel=parallel,
+        timeout_sec=timeout_sec,
+        seeds=seeds,
+        note=note,
+    )
+    print(f"[checkpoint] run_id={manifest.run_id}")
+
+    print("[checkpoint] grading…")
+    grade_run(run_dir=runs_root / manifest.run_id, judge_model=judge_model)
+
+    if args.no_compare:
+        return 0
+
+    baseline_id = args.baseline or find_baseline_run(runs_root, set(task_ids))
+    if baseline_id is None:
+        print("\n[checkpoint] no baseline found — this run becomes the baseline.")
+        return 0
+
+    md = render_markdown(compare_runs(runs_root / baseline_id, runs_root / manifest.run_id))
+    sys.stdout.write("\n" + md)
+    (runs_root / manifest.run_id / "comparison.md").write_text(md)
+    return 0
+
+
 def cmd_init(args, defaults) -> int:
     DEFAULT_BENCH_JSON.parent.mkdir(parents=True, exist_ok=True)
     if DEFAULT_BENCH_JSON.exists():
@@ -238,6 +289,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     pi = sub.add_parser("init")
     pi.set_defaults(func=cmd_init)
+
+    pck = sub.add_parser("checkpoint", parents=[common])
+    pck.add_argument("--seeds", type=int, help="seeds per task (default 3)")
+    pck.add_argument("--parallel", type=int)
+    pck.add_argument("--timeout-sec", dest="timeout_sec", type=int)
+    pck.add_argument("--model")
+    pck.add_argument("--judge-model", dest="judge_model")
+    pck.add_argument("--baseline", help="run_id to compare against (default: auto-discover)")
+    pck.add_argument("--no-compare", action="store_true", help="skip the comparison step")
+    pck.add_argument("--note", help="free-text note stored in manifest")
+    pck.set_defaults(func=cmd_checkpoint)
 
     return p
 
