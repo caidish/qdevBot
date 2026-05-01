@@ -18,7 +18,7 @@ TaskStatus = Literal["smoke_pass", "smoke_fail", "error", "timeout"]
 @dataclass
 class TaskRow:
     task_id: str
-    seed: int                            # NEW. 0..N-1; 0 for single-seed runs.
+    seed: int                            # 0..N-1; 0 for single-seed runs.
     status: TaskStatus
     reward: int
     duration_seconds: float
@@ -83,7 +83,7 @@ class Manifest:
     @classmethod
     def read(cls, path: Path) -> "Manifest":
         d = json.loads(path.read_text())
-        d.pop("summary", None)
+        d.pop("summary", None)           # derived; never stored as truth
         d["tasks"] = [TaskRow.from_dict(r) for r in d.get("tasks", [])]
         return cls(**d)
 
