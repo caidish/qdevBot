@@ -197,6 +197,18 @@ def cmd_checkpoint(args, defaults) -> int:
     if not task_ids:
         print(f"No tasks found in {task_root / tier}", file=sys.stderr)
         return 2
+
+    # Pre-flight: every task's required CSV must be present locally.
+    from .fetcher import check_all
+    qdevbench_root = Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
+                                   Path.home() / "Documents" / "GitHub" / "qdevbench"))
+    pf = check_all(qdevbench_root=qdevbench_root, repo_root=REPO_ROOT)
+    if pf.fetched:
+        print(f"[checkpoint] {len(pf.fetched)} tasks have missing data files. Run:")
+        print(f"  qdevbot-bench fetch-data --qdevbench-root {qdevbench_root}")
+        print("Aborting.")
+        return 2
+
     print(f"[checkpoint] {len(task_ids)} tasks × {seeds} seeds (tier={tier}, parallel={parallel})")
 
     manifest = run_batch(
@@ -275,6 +287,31 @@ def cmd_import_silver(args, defaults) -> int:
     return 0
 
 
+def cmd_fetch_data(args, defaults) -> int:
+    from .fetcher import fetch_data
+
+    qdevbench_root = Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
+                                   Path.home() / "Documents" / "GitHub" / "qdevbench"))
+    repo_root = REPO_ROOT
+    report = fetch_data(
+        qdevbench_root=qdevbench_root,
+        repo_root=repo_root,
+        only_task=getattr(args, "task", None),
+        check_only=bool(args.check),
+    )
+    total_bytes = sum(b for _, _, b in report.fetched)
+    verb = "Would fetch" if args.check else "Fetched"
+    print(f"{verb}: {len(report.fetched)} files ({total_bytes / 1_048_576:.1f} MiB)")
+    print(f"Already present: {len(report.already_present)}")
+    if report.missing_upstream:
+        print(f"\n## Upstream issues to file ({len(report.missing_upstream)})")
+        for tid, name in report.missing_upstream:
+            print(f"- {tid}: missing {name}")
+    if args.check and report.fetched:
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qdevbot-bench", description="qdevBot benchmark harness")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -329,6 +366,7 @@ def build_parser() -> argparse.ArgumentParser:
     pck.add_argument("--baseline", help="run_id to compare against (default: auto-discover)")
     pck.add_argument("--no-compare", action="store_true", help="skip the comparison step")
     pck.add_argument("--note", help="free-text note stored in manifest")
+    pck.add_argument("--qdevbench-root", dest="qdevbench_root")
     pck.set_defaults(func=cmd_checkpoint)
 
     pis = sub.add_parser("import-silver", parents=[common])
@@ -336,6 +374,13 @@ def build_parser() -> argparse.ArgumentParser:
     pis.add_argument("--force", action="store_true")
     pis.add_argument("--dry-run", dest="dry_run", action="store_true")
     pis.set_defaults(func=cmd_import_silver)
+
+    pf = sub.add_parser("fetch-data", parents=[common])
+    pf.add_argument("--qdevbench-root", dest="qdevbench_root")
+    pf.add_argument("--task", help="scope to one task id")
+    pf.add_argument("--check", action="store_true",
+                    help="report what would be fetched; exit 1 if anything missing")
+    pf.set_defaults(func=cmd_fetch_data)
 
     return p
 
