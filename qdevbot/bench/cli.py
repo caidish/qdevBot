@@ -150,15 +150,31 @@ def cmd_report(args, defaults) -> int:
     print(f"- parallel: {manifest.parallel}")
     print(f"- started: {manifest.started_at}")
     print(f"- finished: {manifest.finished_at}\n")
-    print("| task | status | reward | grade | duration |")
-    print("|---|---|---|---|---|")
+    if getattr(args, "cross_harness", False):
+        from .cross_harness import read_cache
+        xh = read_cache(runs_root / args.run_id)
+        if not xh:
+            print("(no cached cross_harness.json — re-run checkpoint with --cross-harness)\n")
+        header = "| task | status | reward | grade | xharness median (n) | duration |"
+        sep = "|---|---|---|---|---|---|"
+    else:
+        xh = None
+        header = "| task | status | reward | grade | duration |"
+        sep = "|---|---|---|---|---|"
+    print(header)
+    print(sep)
     for t in manifest.tasks:
         g = "—"
         if t.grade and t.grade.get("status") == "ok":
             g = f"{t.grade['total_score']:.1f}/{t.grade['max_score']:.1f}"
         elif t.grade and t.grade.get("status") in ("error", "skipped"):
             g = t.grade["status"]
-        print(f"| {t.task_id} | {t.status} | {t.reward} | {g} | {t.duration_seconds:.0f}s |")
+        if xh is not None:
+            xh_row = xh.get(t.task_id)
+            xh_str = f"{xh_row['median']:.2f} (n={xh_row['n']})" if xh_row else "—"
+            print(f"| {t.task_id} | {t.status} | {t.reward} | {g} | {xh_str} | {t.duration_seconds:.0f}s |")
+        else:
+            print(f"| {t.task_id} | {t.status} | {t.reward} | {g} | {t.duration_seconds:.0f}s |")
     return 0
 
 
@@ -233,9 +249,25 @@ def cmd_checkpoint(args, defaults) -> int:
     baseline_id = args.baseline or find_baseline_run(runs_root, set(task_ids))
     if baseline_id is None:
         print("\n[checkpoint] no baseline found — this run becomes the baseline.")
+        if args.cross_harness:
+            from .cross_harness import load_reference_grades, write_cache
+            grades = load_reference_grades(qdevbench_root=qdevbench_root)
+            if grades:
+                write_cache(run_dir=runs_root / manifest.run_id,
+                            qdevbench_root=qdevbench_root, grades=grades)
+                print(f"[checkpoint] cached cross-harness grades for {len(grades)} tasks")
         return 0
 
-    md = render_markdown(compare_runs(runs_root / baseline_id, runs_root / manifest.run_id))
+    xh = None
+    if args.cross_harness:
+        from .cross_harness import load_reference_grades, write_cache
+        xh = load_reference_grades(qdevbench_root=qdevbench_root)
+        if xh:
+            write_cache(run_dir=runs_root / manifest.run_id,
+                        qdevbench_root=qdevbench_root, grades=xh)
+
+    md = render_markdown(compare_runs(runs_root / baseline_id, runs_root / manifest.run_id),
+                         cross_harness=xh)
     sys.stdout.write("\n" + md)
     (runs_root / manifest.run_id / "comparison.md").write_text(md)
     return 0
@@ -347,6 +379,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pp = sub.add_parser("report", parents=[common])
     pp.add_argument("run_id")
+    pp.add_argument("--cross-harness", dest="cross_harness", action="store_true",
+                    help="add a column with cached qdevbench cross-harness median grade")
     pp.set_defaults(func=cmd_report)
 
     pc = sub.add_parser("compare", parents=[common])
@@ -367,6 +401,8 @@ def build_parser() -> argparse.ArgumentParser:
     pck.add_argument("--no-compare", action="store_true", help="skip the comparison step")
     pck.add_argument("--note", help="free-text note stored in manifest")
     pck.add_argument("--qdevbench-root", dest="qdevbench_root")
+    pck.add_argument("--cross-harness", dest="cross_harness", action="store_true",
+                     help="join qdevbench cross-harness reference grades into the report")
     pck.set_defaults(func=cmd_checkpoint)
 
     pis = sub.add_parser("import-silver", parents=[common])

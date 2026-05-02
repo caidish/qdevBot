@@ -109,8 +109,12 @@ def compare_runs(run_a_dir: Path, run_b_dir: Path) -> dict:
     }
 
 
-def render_markdown(comparison: dict) -> str:
-    """Render compare_runs() output as a markdown report."""
+def render_markdown(comparison: dict, *, cross_harness: dict[str, dict] | None = None) -> str:
+    """Render compare_runs() output as a markdown report.
+
+    If `cross_harness` is provided ({task_id: {median, best, n}}), an extra
+    column appears between runB score and Δ.
+    """
     a, b, rows, s = comparison["runA"], comparison["runB"], comparison["rows"], comparison["summary"]
 
     def header_line(label: str, run: dict) -> str:
@@ -118,14 +122,21 @@ def render_markdown(comparison: dict) -> str:
         note = f' — note: "{run["note"]}"' if run["note"] else ""
         return f'- {label}: `{run["run_id"]}` ({run["model"]}, harness {commit}, seeds={run["seeds"]}){note}'
 
+    if cross_harness:
+        header = "| task | runA score | runB score | xharness median (n) | xharness best | Δ | smoke A | smoke B |"
+        sep = "|---|---|---|---|---|---|---|---|"
+    else:
+        header = "| task | runA score | runB score | Δ | smoke A | smoke B |"
+        sep = "|---|---|---|---|---|---|"
+
     lines = [
         "# Bench compare",
         "",
         header_line("runA", a),
         header_line("runB", b),
         "",
-        "| task | runA score | runB score | Δ | smoke A | smoke B |",
-        "|---|---|---|---|---|---|",
+        header,
+        sep,
     ]
     for row in rows:
         ma = (f'{row["mean_a"]:.2f} ± {row["stdev_a"]:.2f}'
@@ -133,7 +144,13 @@ def render_markdown(comparison: dict) -> str:
         mb = (f'{row["mean_b"]:.2f} ± {row["stdev_b"]:.2f}'
               if row["mean_b"] is not None else "—")
         delta = _format_delta(row["delta"]) if row["delta"] is not None else "—"
-        lines.append(f'| {row["task_id"]} | {ma} | {mb} | {delta} | {row["smoke_a"]} | {row["smoke_b"]} |')
+        if cross_harness:
+            xh = cross_harness.get(row["task_id"])
+            xh_median = f'{xh["median"]:.2f} (n={xh["n"]})' if xh else "—"
+            xh_best = f'{xh["best"]:.2f}' if xh else "—"
+            lines.append(f'| {row["task_id"]} | {ma} | {mb} | {xh_median} | {xh_best} | {delta} | {row["smoke_a"]} | {row["smoke_b"]} |')
+        else:
+            lines.append(f'| {row["task_id"]} | {ma} | {mb} | {delta} | {row["smoke_a"]} | {row["smoke_b"]} |')
     lines.append("")
 
     if s["mean_a"] is not None and s["mean_b"] is not None:
@@ -148,4 +165,23 @@ def render_markdown(comparison: dict) -> str:
         )
     else:
         lines.append("Mean across tasks: insufficient graded data on one side.")
+
+    if cross_harness:
+        beats = sum(
+            1 for r in rows
+            if r["mean_b"] is not None and cross_harness.get(r["task_id"])
+            and r["mean_b"] > cross_harness[r["task_id"]]["median"]
+        )
+        underperforms = sum(
+            1 for r in rows
+            if r["mean_b"] is not None and cross_harness.get(r["task_id"])
+            and r["mean_b"] < cross_harness[r["task_id"]]["median"]
+        )
+        lines += [
+            "",
+            "## Cross-harness",
+            f"- Tasks where runB beat the median: {beats}",
+            f"- Tasks where runB underperformed median: {underperforms}",
+        ]
+
     return "\n".join(lines) + "\n"
