@@ -246,6 +246,35 @@ def cmd_init(args, defaults) -> int:
     return 0
 
 
+def cmd_import_silver(args, defaults) -> int:
+    from .importer import import_silver
+
+    qdevbench_root = Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
+                                   Path.home() / "Documents" / "GitHub" / "qdevbench"))
+    repo_root = REPO_ROOT
+    report = import_silver(
+        qdevbench_root=qdevbench_root,
+        repo_root=repo_root,
+        force=bool(args.force),
+        dry_run=bool(args.dry_run),
+    )
+    print(f"## Imported ({len(report.imported)})")
+    for tid in report.imported:
+        print(f"- {tid}")
+    if report.skipped_existing:
+        print(f"\n## Skipped (already present) ({len(report.skipped_existing)})")
+        for tid in report.skipped_existing:
+            note = " (preserved hand-curated .eval-meta.yaml)" if tid in report.preserved_meta else ""
+            print(f"- {tid}{note}")
+    if report.upstream_issues:
+        print(f"\n## Upstream issues to file ({len(report.upstream_issues)})")
+        for tid, reason in report.upstream_issues:
+            print(f"- {tid}: {reason}")
+    if report.small_csvs_added_to_allowlist:
+        print(f"\n## Gitignore allowlist updated for {len(report.small_csvs_added_to_allowlist)} small CSVs")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qdevbot-bench", description="qdevBot benchmark harness")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -301,6 +330,12 @@ def build_parser() -> argparse.ArgumentParser:
     pck.add_argument("--no-compare", action="store_true", help="skip the comparison step")
     pck.add_argument("--note", help="free-text note stored in manifest")
     pck.set_defaults(func=cmd_checkpoint)
+
+    pis = sub.add_parser("import-silver", parents=[common])
+    pis.add_argument("--qdevbench-root", dest="qdevbench_root")
+    pis.add_argument("--force", action="store_true")
+    pis.add_argument("--dry-run", dest="dry_run", action="store_true")
+    pis.set_defaults(func=cmd_import_silver)
 
     return p
 
