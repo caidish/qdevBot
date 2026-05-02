@@ -616,3 +616,20 @@ Plan: `docs/superpowers/plans/2026-05-01-in-repo-silver-eval-harness.md`
 - [x] Docs: bench/README + docker/README updated.
 - [ ] End-to-end smoke (manual): `qdevbot-bench checkpoint --seeds 1` against QDB_11I1RKMGG.
 - [ ] PRD candidates filed against qdevbench as we hit them (see spec section).
+
+## Phase 6 — Systematic silver benchmark (2026-05-02)
+
+Spec: `docs/superpowers/specs/2026-05-02-systematic-silver-benchmark-design.md`
+Plan: `docs/superpowers/plans/2026-05-02-systematic-silver-benchmark.md`
+
+- [x] `.gitignore` blanket rule for `benchmark/silver/*/.data/*.csv` + small-CSV allowlist.
+- [x] `qdevbot/bench/importer.py` + `import_silver()` library + 6 tests.
+- [x] `qdevbot-bench import-silver` subcommand.
+- [x] `qdevbot/bench/fetcher.py` + `fetch_data()`/`check_all()` + 5 tests.
+- [x] `qdevbot-bench fetch-data` subcommand + `checkpoint` pre-flight.
+- [x] Runner pre-flight: error early when required CSV missing (1 test).
+- [x] `qdevbot/bench/cross_harness.py` loader + 4 tests.
+- [x] `--cross-harness` flag on `checkpoint` + `report`; cross-harness columns in `compare.render_markdown`.
+- [x] Bulk import: 49 tasks committed to `benchmark/silver/`; 10 heavy CSVs fetched (~130 MiB, gitignored).
+- [x] `manual_test.md` covering import, fetch, gitignore, runner pre-flight, cross-harness column.
+- [ ] First systematic run: `qdevbot-bench checkpoint --seeds 1 --parallel 4 --cross-harness`. Archive `comparison.md` under `docs/superpowers/results/`.
