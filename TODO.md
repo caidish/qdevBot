@@ -632,4 +632,5 @@ Plan: `docs/superpowers/plans/2026-05-02-systematic-silver-benchmark.md`
 - [x] `--cross-harness` flag on `checkpoint` + `report`; cross-harness columns in `compare.render_markdown`.
 - [x] Bulk import: 49 tasks committed to `benchmark/silver/`; 10 heavy CSVs fetched (~130 MiB, gitignored).
 - [x] `manual_test.md` covering import, fetch, gitignore, runner pre-flight, cross-harness column.
-- [ ] First systematic run: `qdevbot-bench checkpoint --seeds 1 --parallel 4 --cross-harness`. Archive `comparison.md` under `docs/superpowers/results/`.
+- [x] First systematic run: `run_2026-05-02_122343_silver`. 50 tasks × 1 seed × 4 parallel, 3.75 hr wall-time. **31 smoke_pass / 18 smoke_fail / 1 error**. **Mean qdevbot grade = mean cross-harness median = 2.94/4 (parity)** across 31 ok-graded tasks. 7 beat / 18 match / 6 under. Archived at `docs/superpowers/results/run_2026-05-02_122343_silver.md`.
+- [x] Surfaced upstream/agent issues: 5 fast-exit smoke failures (<100s, no artifacts) and 14 long-running failures (no .db produced). To file via `evolve-qdevbot-issue` skill.
