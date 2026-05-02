@@ -53,6 +53,11 @@ logs/
 # Test coverage
 coverage/
 
+# Heavy benchmark data — fetched on demand via `qdevbot-bench fetch-data`.
+# Importer maintains the !-allowlist below for CSVs ≤1 MiB that we commit.
+benchmark/silver/*/.data/*.csv
+!benchmark/silver/QDB_11I1RKMGG/.data/QDB-11I1RKMGG_panel_a.csv
+
 # Claude Code (user-local settings + worktrees)
 .claude/settings.json
 .claude/settings.local.json
