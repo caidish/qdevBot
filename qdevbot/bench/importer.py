@@ -12,7 +12,6 @@ import subprocess
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Optional
 
 ONE_MIB = 1024 * 1024
 EVAL_META_TEMPLATE = """\
