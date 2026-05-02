@@ -1,0 +1,47 @@
+instruments:
+  qdb_2lxectrrd:
+    type: generations.devices.QDB_2LXECTRRD.device.Device_QDB_2LXECTRRD
+    init:
+      name: qdb_2lxectrrd
+      data_file: .data/QDB-2LXECTRRD_Fig. 1f.csv
+    parameters:
+      ne:
+        initial_value: -0.4565
+        limits:
+        - -0.588
+        - -0.325
+        unit: 10^12 cm^-2
+        monitor: true
+      transition_tolerance:
+        initial_value: 0.01
+        limits:
+        - 0.0
+        - 0.263
+        unit: 10^12 cm^-2
+        monitor: true
+      d_delta_B_dne:
+        unit: nT / (10^12 cm^-2)
+      d_kappa_dne:
+        unit: eV*A_uc / (10^12 cm^-2)
+      d_delta_B_dne_feature_score:
+        unit: arb.
+      d_kappa_dne_feature_score:
+        unit: arb.
+      candidate_transition_count:
+        unit: ''
+      candidate_transition_density_1:
+        unit: 10^12 cm^-2
+      candidate_transition_density_2:
+        unit: 10^12 cm^-2
+      candidate_transition_density_3:
+        unit: 10^12 cm^-2
+      candidate_transition_score_1:
+        unit: arb.
+      candidate_transition_score_2:
+        unit: arb.
+      candidate_transition_score_3:
+        unit: arb.
+      nearest_transition_density:
+        unit: 10^12 cm^-2
+      distance_to_nearest_transition:
+        unit: 10^12 cm^-2

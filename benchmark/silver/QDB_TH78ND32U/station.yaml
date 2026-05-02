@@ -1,0 +1,18 @@
+instruments:
+  qdb_th78nd32u:
+    type: generations.devices.QDB_TH78ND32U.device.Device_QDB_TH78ND32U
+    init:
+      name: qdb_th78nd32u
+      data_file: .data/QDB-TH78ND32U_Sheet1.csv
+    parameters:
+      temperature:
+        initial_value: 0.08
+        limits:
+        - 0.08
+        - 1.0
+        unit: K
+        monitor: true
+      thermal_conductance:
+        unit: pW/K
+      thermal_conductance_fit:
+        unit: pW/K

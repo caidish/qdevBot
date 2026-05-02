@@ -1,0 +1,39 @@
+instruments:
+  qdb_3s2ok4481:
+    type: generations.devices.QDB_3S2OK4481.device.Device_QDB_3S2OK4481
+    init:
+      name: qdb_3s2ok4481
+      data_file: .data/QDB-3S2OK4481_Extended Data Fig. 1a.csv
+    parameters:
+      magnetic_field:
+        initial_value: 0.0
+        limits:
+        - -1.9912
+        - 1.9906
+        unit: T
+        monitor: true
+      sweep_direction:
+        initial_value: forward
+        monitor: true
+      rmcd:
+        unit: '%'
+      forward_field:
+        initial_value: 0.0
+        limits:
+        - -1.9959
+        - 1.9906
+        unit: T
+        monitor: true
+      forward_rmcd:
+        unit: '%'
+      backward_field:
+        initial_value: 0.0
+        limits:
+        - -1.9912
+        - 1.9994
+        unit: T
+        monitor: true
+      backward_rmcd:
+        unit: '%'
+      rmcd_branch_difference:
+        unit: '%'

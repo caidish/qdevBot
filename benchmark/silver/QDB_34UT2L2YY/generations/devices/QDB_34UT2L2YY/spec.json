@@ -1,0 +1,50 @@
+{
+  "contribution_id": "QDB-34UT2L2YY",
+  "python_safe_id": "QDB_34UT2L2YY",
+  "data_description": "Post-processed tabular export of optical magnetization-curve data for a triangular moir\u00e9 material measurement. Each row pairs an inferred optical power setting (`power_label`) with an applied out-of-plane magnetic field in tesla (`B_z_T`) and a normalized attractive-polaron response (`rho_AP`) used as the magnetization proxy. The measurement capability is consistent with low-temperature, polarization-resolved confocal reflectance or related optical spectroscopy in magnetic field, but the exact instrument configuration is not encoded in this file and must be inferred. Because this CSV is a derived source-data table, `rho_AP` is a processed observable rather than a raw detector count, and raw acquisition controls such as absolute power, gate setting, temperature, polarization state, integration time, and calibration steps are not directly recorded and remain uncertain.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-34UT2L2YY_moesm5-magnetization-curves.csv",
+  "prompt_title": "What does comparing rho_AP(B_z) traces across the available probe-power labels show about the stability of the attractive-polaron magnetic readout under low-power optical probing within this dataset",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_34UT2L2YY",
+  "device_module_path": "generations.devices.QDB_34UT2L2YY.device",
+  "parameters": [
+    {
+      "name": "power_label",
+      "parameter_type": "independent",
+      "unit": "pW",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "power_label",
+      "description": "Inferred optical probe-power setting label for the measurement trace",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "B_z_T",
+      "parameter_type": "independent",
+      "unit": "T",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "B_z_T",
+      "description": "Applied out-of-plane magnetic field",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "rho_AP",
+      "parameter_type": "dependent",
+      "unit": "1",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "rho_AP",
+      "description": "Normalized attractive-polaron response used as a magnetization proxy",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

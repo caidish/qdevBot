@@ -1,0 +1,86 @@
+{
+  "contribution_id": "QDB-9BJXV4K4E",
+  "python_safe_id": "QDB_9BJXV4K4E",
+  "data_description": "This dataset is a tabular export (Fig2c_results.csv) corresponding to bias-spectroscopy measurements of a single quantum dot device proximitized by a superconductor. The file contains per-record fields: id (row index), lockin1_X, qdac1_OTR, qdac1_SRP, lockin1_R, and CurrR. The table was extracted from the authors' SQLite dataset (Fig. 2c) and appears to be a post-processed/derived export intended for analysis rather than a raw instrument log. Instrument / capability context (inferred): - qdac1_OTR and qdac1_SRP are likely digital-to-analog output channels from a gate controller (QDAC) used to set electrostatic gate voltages or barrier voltages that tune dot\u2013lead coupling. This inference is based on naming conventions; explicit units and calibration are not provided in the file. - lockin1_X and lockin1_R are lock-in amplifier readouts: lockin1_X is likely the in-phase component and lockin1_R the magnitude (resultant) of the measured AC response used for differential conductance or conductance-like signals. Exact excitation amplitude, frequency, and phase reference are not recorded in the CSV. - CurrR appears to be a current-related readout (e.g., measured current or a processed current channel); its relation to lock-in channels, units, and amplifier gain are not specified. Post-processing and limitations: - The dataset is a derived export from an authors\u2019 database; if any digitization, smoothing, baseline subtraction, or unit conversions were applied prior to export, those processing steps are not documented here. Therefore, raw instrument settings (e.g., bias voltage sweep, excitation parameters, amplifier gains) are inferred and uncertain. - Calibration factors, axis labels/units, and time stamps are not included in the table. Users should treat absolute values (voltages, currents, conductance) as potentially relative or scaled and verify against original instrument logs if quantitative calibration is required. - The mapping between qdac channels and specific physical gates (e.g., barrier vs plunger) is not encoded; assignment of qdac1_OTR/qdac1_SRP to particular electrodes is assumed but uncertain. Operational notes for qdevbench usage: - Use id as the row identifier for indexing and linking to any ancillary metadata. - Treat lockin1_X and lockin1_R as primary response signals for extracting sub-gap features (YSR peaks, induced gap signatures), but validate units and any pre-applied signal processing before quantitative fitting. - Treat qdac1_OTR and qdac1_SRP as control axes for gate tuning; document any assumed voltage-to-energy conversion as provisional. - Where quantitative comparison to theory or cross-dataset aggregation is needed, seek original instrument logs or authors\u2019 calibration metadata because this CSV lacks explicit instrument configuration and calibration details.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-9BJXV4K4E_Fig2c_results.csv",
+  "prompt_title": "Using only the provided columns (qdac1_SRP, qdac1_OTR, lockin1_R, lockin1_X, CurrR, id), what qualitative correlations or trends are present between gate voltages and the lock-in response, what data-quality limitations are evident, and what hypotheses about coupling modulation are justified as plausible (with explicit caveats)",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_9BJXV4K4E",
+  "device_module_path": "generations.devices.QDB_9BJXV4K4E.device",
+  "parameters": [
+    {
+      "name": "qdac1_OTR",
+      "parameter_type": "independent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "qdac1_OTR",
+      "description": "QDAC output voltage setpoint on channel OTR; likely a controllable gate or bias-related voltage.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "qdac1_SRP",
+      "parameter_type": "independent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "qdac1_SRP",
+      "description": "QDAC output voltage setpoint on channel SRP; likely a controllable gate or barrier-related voltage.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "lockin1_X",
+      "parameter_type": "dependent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "lockin1_X",
+      "description": "Lock-in amplifier in-phase response X; measured AC readout, often used as a conductance-proportional signal after calibration.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "lockin1_R",
+      "parameter_type": "dependent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "lockin1_R",
+      "description": "Lock-in amplifier magnitude response R; measured AC readout, often used as a conductance-proportional signal after calibration.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "CurrR",
+      "parameter_type": "dependent",
+      "unit": "A",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "CurrR",
+      "description": "Current-related readout channel; likely measured or processed current, with exact calibration unspecified.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "id",
+      "parameter_type": "dependent",
+      "unit": "1",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "id",
+      "description": "Read-only row identifier/index from the CSV export.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

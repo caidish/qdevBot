@@ -1,0 +1,113 @@
+instruments:
+  qdb_ryxl625s2:
+    type: generations.devices.QDB_RYXL625S2.device.Device_QDB_RYXL625S2
+    init:
+      name: qdb_ryxl625s2
+      data_file: .data/QDB-RYXL625S2_Extended Data Figure 9b.csv
+    parameters:
+      bias_voltage:
+        initial_value: 0.0
+        limits:
+        - -60.0
+        - 60.0
+        unit: mV
+        monitor: true
+      position_x:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 142.45
+        unit: nm
+        monitor: true
+      dI_dV:
+        unit: arb. unit
+      dI_dV_x_0_nm:
+        unit: arb. unit
+      dI_dV_x_3p2375_nm:
+        unit: arb. unit
+      dI_dV_x_6p475_nm:
+        unit: arb. unit
+      dI_dV_x_9p7125_nm:
+        unit: arb. unit
+      dI_dV_x_12p95_nm:
+        unit: arb. unit
+      dI_dV_x_16p1875_nm:
+        unit: arb. unit
+      dI_dV_x_19p425_nm:
+        unit: arb. unit
+      dI_dV_x_22p6625_nm:
+        unit: arb. unit
+      dI_dV_x_25p9_nm:
+        unit: arb. unit
+      dI_dV_x_29p1375_nm:
+        unit: arb. unit
+      dI_dV_x_32p375_nm:
+        unit: arb. unit
+      dI_dV_x_35p6125_nm:
+        unit: arb. unit
+      dI_dV_x_38p85_nm:
+        unit: arb. unit
+      dI_dV_x_42p0875_nm:
+        unit: arb. unit
+      dI_dV_x_45p325_nm:
+        unit: arb. unit
+      dI_dV_x_48p5625_nm:
+        unit: arb. unit
+      dI_dV_x_51p8_nm:
+        unit: arb. unit
+      dI_dV_x_55p0375_nm:
+        unit: arb. unit
+      dI_dV_x_58p275_nm:
+        unit: arb. unit
+      dI_dV_x_61p5125_nm:
+        unit: arb. unit
+      dI_dV_x_64p75_nm:
+        unit: arb. unit
+      dI_dV_x_67p9875_nm:
+        unit: arb. unit
+      dI_dV_x_71p225_nm:
+        unit: arb. unit
+      dI_dV_x_74p4625_nm:
+        unit: arb. unit
+      dI_dV_x_77p7_nm:
+        unit: arb. unit
+      dI_dV_x_80p9375_nm:
+        unit: arb. unit
+      dI_dV_x_84p175_nm:
+        unit: arb. unit
+      dI_dV_x_87p4125_nm:
+        unit: arb. unit
+      dI_dV_x_90p65_nm:
+        unit: arb. unit
+      dI_dV_x_93p8875_nm:
+        unit: arb. unit
+      dI_dV_x_97p125_nm:
+        unit: arb. unit
+      dI_dV_x_100p3625_nm:
+        unit: arb. unit
+      dI_dV_x_103p6_nm:
+        unit: arb. unit
+      dI_dV_x_106p8375_nm:
+        unit: arb. unit
+      dI_dV_x_110p075_nm:
+        unit: arb. unit
+      dI_dV_x_113p3125_nm:
+        unit: arb. unit
+      dI_dV_x_116p55_nm:
+        unit: arb. unit
+      dI_dV_x_119p7875_nm:
+        unit: arb. unit
+      dI_dV_x_123p025_nm:
+        unit: arb. unit
+      dI_dV_x_126p2625_nm:
+        unit: arb. unit
+      dI_dV_x_129p5_nm:
+        unit: arb. unit
+      dI_dV_x_132p7375_nm:
+        unit: arb. unit
+      dI_dV_x_135p975_nm:
+        unit: arb. unit
+      dI_dV_x_139p2125_nm:
+        unit: arb. unit
+      dI_dV_x_142p45_nm:
+        unit: arb. unit

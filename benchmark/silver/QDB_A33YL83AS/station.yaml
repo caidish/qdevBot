@@ -1,0 +1,17 @@
+instruments:
+  qdb_a33yl83as:
+    type: generations.devices.QDB_A33YL83AS.device.Device_QDB_A33YL83AS
+    init:
+      name: qdb_a33yl83as
+      label: 41563_2025_2154_MOESM3_ESM_3B_measurements.csv
+      data_file: .data/QDB-A33YL83AS_3b Measurments.csv
+    parameters:
+      debye_temperature_ratio:
+        initial_value: 0.1076
+        limits:
+        - 0.1076
+        - 0.963
+        unit: arb.u.
+        monitor: true
+      tbc:
+        unit: MW/m2K

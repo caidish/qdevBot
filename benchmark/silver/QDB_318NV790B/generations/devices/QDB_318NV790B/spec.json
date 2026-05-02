@@ -1,0 +1,50 @@
+{
+  "contribution_id": "QDB-318NV790B",
+  "python_safe_id": "QDB_318NV790B",
+  "data_description": "Transport-derived mean-free-path sweep for PdCoO2 channels with columns `channel_width_um`, `temperature_K`, and `mean_free_path_um`. Each row gives the inferred electron mean free path at one temperature for one channel width, allowing direct comparison of `mean_free_path_um` with `channel_width_um` to determine whether a given channel is in the ballistic (`mean_free_path_um > channel_width_um`) or diffusive regime.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-318NV790B_Fig1b.csv",
+  "prompt_title": "Which PdCoO2 channels enter the ballistic regime in this live mean-free-path sweep, and over what temperature range",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_318NV790B",
+  "device_module_path": "generations.devices.QDB_318NV790B.device",
+  "parameters": [
+    {
+      "name": "channel_width_um",
+      "parameter_type": "independent",
+      "unit": "um",
+      "min_value": 2.0,
+      "max_value": 155.0,
+      "initial_value": 2.0,
+      "csv_column": "channel_width_um",
+      "description": "Nominal channel width for the PdCoO2 transport device.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "temperature_K",
+      "parameter_type": "independent",
+      "unit": "K",
+      "min_value": 1.9316,
+      "max_value": 278.0851,
+      "initial_value": 2.1,
+      "csv_column": "temperature_K",
+      "description": "Cryogenic temperature coordinate for the transport-derived mean-free-path sweep.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "mean_free_path_um",
+      "parameter_type": "dependent",
+      "unit": "um",
+      "min_value": 0.0583333492233094,
+      "max_value": 19.4206399171075,
+      "initial_value": null,
+      "csv_column": "mean_free_path_um",
+      "description": "Transport-derived electron mean free path for the selected channel width and temperature.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

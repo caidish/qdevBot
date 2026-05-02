@@ -1,0 +1,50 @@
+{
+  "contribution_id": "QDB-8J6JBIRI0",
+  "python_safe_id": "QDB_8J6JBIRI0",
+  "data_description": "This spreadsheet is a figure-level, likely post-processed export for Fig. 1 rather than a raw instrument acquisition file. It includes at least one uniformly sampled momentum-space axis with 1130 rows, starting at -0.7148 \u00c5^-1 and spaced by 0.00121153 \u00c5^-1, consistent with data used for surface-state or Fermi-surface visualization. From the scoped context, this dataset most likely represents surface characterization data from He-I lamp ARPES with FeSuMa Fermi-surface-mapping capability at h\u03bd = 21.2 eV, and may also include or correspond to LEED-based surface orientation checks. The likely operational controls are photon energy, sample orientation/momentum-space alignment, and cleave-dependent surface termination for the ARPES portion, plus incident low-energy electron beam and post-cleave sample orientation for the LEED portion. The likely observed quantities are a full Fermi-surface intensity map, the position/shape of the surface arc near M, relative surface-arc visibility against bulk states, and/or diffraction spot patterns used to confirm surface symmetry. Because the file does not expose raw acquisition metadata, the instrument linkage and control dimensions are inferred and should be treated as uncertain. As a derived spreadsheet export, it should not be interpreted as a complete raw-control record.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-8J6JBIRI0_Fig1(a).csv",
+  "prompt_title": "What qualitative momentum-space feature pattern and orientation information can be extracted from the selected Fig. 1a map, and how does this panel support later targeting of a candidate surface-state region for more detailed study",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_8J6JBIRI0",
+  "device_module_path": "generations.devices.QDB_8J6JBIRI0.device",
+  "parameters": [
+    {
+      "name": "k_row",
+      "parameter_type": "independent",
+      "unit": "\u00c5^-1",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Rows: 1130  Start: -0.7148  Delta: 0.00121153  Units: \u00c5^-1",
+      "description": "Row momentum coordinate from the first CSV column; uniformly sampled with 1130 points starting at -0.7148 \u00c5^-1 and step 0.00121153 \u00c5^-1.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "k_col",
+      "parameter_type": "independent",
+      "unit": "\u00c5^-1",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": null,
+      "description": "Column momentum coordinate reconstructed from the embedded column-axis metadata and C0-C1129 labels; 1130 points starting at -0.65423 \u00c5^-1 with step 0.00121153 \u00c5^-1.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "intensity",
+      "parameter_type": "dependent",
+      "unit": "a.u.",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Unnamed: 1..Unnamed: 1130",
+      "description": "2D ARPES/Fermi-surface intensity map stored across the matrix columns Unnamed: 1 through Unnamed: 1130.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

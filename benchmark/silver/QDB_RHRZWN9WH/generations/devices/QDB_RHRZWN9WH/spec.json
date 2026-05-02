@@ -1,0 +1,62 @@
+{
+  "contribution_id": "QDB-RHRZWN9WH",
+  "python_safe_id": "QDB_RHRZWN9WH",
+  "data_description": "This packaged CSV contains three local STM spectroscopy traces with columns `x_bias_mV`, `y_didv_nS`, `y_didv_nS_1`, and `y_didv_nS_2`. Each row gives differential conductance at one bias value for three nearby spatial locations. The dataset supports comparing whether the static local spectra are strongly different or only modestly different across location, which makes it useful as a control on whether static conductance / LDOS variations can explain a much stronger spatially heterogeneous response observed in a separate THz measurement context.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-RHRZWN9WH_ExtDataFig_5a.csv",
+  "prompt_title": "Do the three local `dI/dV` spectra differ enough to explain the strongly heterogeneous THz response, or do they mainly rule out static conductance variation as the cause",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_RHRZWN9WH",
+  "device_module_path": "generations.devices.QDB_RHRZWN9WH.device",
+  "parameters": [
+    {
+      "name": "x_bias_mV",
+      "parameter_type": "independent",
+      "unit": "mV",
+      "min_value": -1000.0,
+      "max_value": 1000.0,
+      "initial_value": 0.0,
+      "csv_column": "x_bias_mV",
+      "description": "Sample-bias sweep axis for the local spectroscopy traces.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "y_didv_nS",
+      "parameter_type": "dependent",
+      "unit": "nS",
+      "min_value": 0.395827820872242,
+      "max_value": 9.80491204376356,
+      "initial_value": null,
+      "csv_column": "y_didv_nS",
+      "description": "First local dI/dV trace in nS.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "y_didv_nS_1",
+      "parameter_type": "dependent",
+      "unit": "nS",
+      "min_value": 0.40636536397674,
+      "max_value": 11.8849276122989,
+      "initial_value": null,
+      "csv_column": "y_didv_nS_1",
+      "description": "Second local dI/dV trace in nS.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "y_didv_nS_2",
+      "parameter_type": "dependent",
+      "unit": "nS",
+      "min_value": 0.364456843539269,
+      "max_value": 10.2911203113102,
+      "initial_value": null,
+      "csv_column": "y_didv_nS_2",
+      "description": "Third local dI/dV trace in nS.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

@@ -1,0 +1,25 @@
+instruments:
+  qdb_aq95bawiw:
+    type: generations.devices.QDB_AQ95BAWIW.device.Device_QDB_AQ95BAWIW
+    init:
+      name: qdb_aq95bawiw
+      data_file: .data/QDB-AQ95BAWIW_Sheet1.csv
+    parameters:
+      B_series_1:
+        initial_value: 0.0
+        limits:
+        - -15.4
+        - 15.4
+        unit: T
+        monitor: true
+      Im_rho_xx_series_1:
+        unit: Ohm cm
+      B_black_filled_circles:
+        initial_value: 0.0
+        limits:
+        - -0.044
+        - 0.044
+        unit: T
+        monitor: true
+      Im_rho_xx_black_filled_circles:
+        unit: Ohm cm

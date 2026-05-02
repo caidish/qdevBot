@@ -1,0 +1,26 @@
+instruments:
+  qdb_rehszjn5y:
+    type: generations.devices.QDB_REHSZJN5Y.device.Device_QDB_REHSZJN5Y
+    init:
+      name: qdb_rehszjn5y
+      data_file: .data/QDB-REHSZJN5Y_41567_2023_2374_MOESM3_ESM.csv
+    parameters:
+      magnetic_field:
+        initial_value: 0.0
+        limits:
+        - -0.0120000000000005
+        - 9.0
+        unit: T
+        monitor: true
+      r3_over_r2:
+        unit: '1'
+      r3_over_r1:
+        unit: '1'
+      trace_difference:
+        unit: '1'
+      mean_ratio:
+        unit: '1'
+      r3_over_r2_unity_deviation:
+        unit: '1'
+      r3_over_r1_unity_deviation:
+        unit: '1'

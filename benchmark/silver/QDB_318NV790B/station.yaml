@@ -1,0 +1,23 @@
+instruments:
+  qdb_318nv790b:
+    type: generations.devices.QDB_318NV790B.device.Device_QDB_318NV790B
+    init:
+      name: qdb_318nv790b
+      data_file: .data/QDB-318NV790B_Fig1b.csv
+    parameters:
+      channel_width_um:
+        initial_value: 2.0
+        limits:
+        - 2.0
+        - 155.0
+        unit: um
+        monitor: true
+      temperature_K:
+        initial_value: 2.1
+        limits:
+        - 1.9316
+        - 278.0851
+        unit: K
+        monitor: true
+      mean_free_path_um:
+        unit: um

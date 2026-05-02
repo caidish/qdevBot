@@ -1,0 +1,47 @@
+instruments:
+  qdb_rhrzwn9wh:
+    type: generations.devices.QDB_RHRZWN9WH.device.Device_QDB_RHRZWN9WH
+    init:
+      name: qdb_rhrzwn9wh
+      data_file: .data/QDB-RHRZWN9WH_ExtDataFig_5a.csv
+    parameters:
+      x_bias_mV:
+        initial_value: 0.0
+        limits:
+        - -1000.0
+        - 1000.0
+        unit: mV
+        monitor: true
+      bias_V:
+        initial_value: 0.0
+        limits:
+        - -1.0
+        - 1.0
+        unit: V
+        monitor: true
+      selected_trace:
+        initial_value: 0
+        unit: ''
+        monitor: true
+      selected_trace_label:
+        unit: ''
+      y_didv_nS:
+        unit: nS
+      y_didv_nS_1:
+        unit: nS
+      y_didv_nS_2:
+        unit: nS
+      y_didv_selected_nS:
+        unit: nS
+      y_didv_mean_nS:
+        unit: nS
+      trace_spread_nS:
+        unit: nS
+      trace_std_nS:
+        unit: nS
+      bias_point_count:
+        unit: ''
+      visible_behavior_summary:
+        unit: ''
+      interpretation_limitations:
+        unit: ''

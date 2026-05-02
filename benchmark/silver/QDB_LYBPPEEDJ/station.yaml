@@ -1,0 +1,31 @@
+instruments:
+  qdb_lybppeedj:
+    type: generations.devices.QDB_LYBPPEEDJ.device.Device_QDB_LYBPPEEDJ
+    init:
+      name: qdb_lybppeedj
+      data_file: .data/QDB-LYBPPEEDJ_41567_2025_2786_MOESM3_ESM.csv
+    parameters:
+      panel_index:
+        initial_value: 0
+        limits:
+        - 0
+        - 4
+        unit: ''
+        monitor: true
+      x:
+        initial_value: 0.0
+        limits:
+        - -0.40036
+        - 6.1415
+        unit: arb. u.
+        monitor: true
+      y:
+        unit: arb. u.
+      point_index:
+        unit: ''
+      points_in_panel:
+        unit: ''
+      x_min:
+        unit: arb. u.
+      x_max:
+        unit: arb. u.

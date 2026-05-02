@@ -1,0 +1,44 @@
+instruments:
+  qdb_ntjv748vj:
+    type: generations.devices.QDB_NTJV748VJ.device.Device_QDB_NTJV748VJ
+    init:
+      name: qdb_ntjv748vj
+      data_file: .data/QDB-NTJV748VJ_Fig.5Q linecut.csv
+    parameters:
+      axis:
+        initial_value: 17.505
+        limits:
+        - 7.7
+        - 23.91
+        unit: ''
+        monitor: true
+      trace_1:
+        unit: ''
+      trace_2:
+        unit: ''
+      trace_diff:
+        unit: ''
+      trace_ratio:
+        unit: ''
+      trace_1_slope:
+        unit: ''
+      trace_2_slope:
+        unit: ''
+      axis_min:
+        unit: ''
+      axis_max:
+        unit: ''
+      n_points:
+        unit: ''
+      trace_1_net_change:
+        unit: ''
+      trace_2_net_change:
+        unit: ''
+      trace_correlation:
+        unit: ''
+      crossover_count:
+        unit: ''
+      max_abs_difference:
+        unit: ''
+      axis_at_max_abs_difference:
+        unit: ''

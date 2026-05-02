@@ -1,0 +1,23 @@
+instruments:
+  qdb_nnz2wevp6:
+    type: generations.devices.QDB_NNZ2WEVP6.device.Device_QDB_NNZ2WEVP6
+    init:
+      name: qdb_nnz2wevp6
+      data_file: .data/QDB-NNZ2WEVP6_Sheet1.csv
+    parameters:
+      primary_axis:
+        initial_value: 0.56
+        limits:
+        - 0.56
+        - 0.7
+        unit: V
+        monitor: true
+      secondary_axis:
+        initial_value: -0.16
+        limits:
+        - -0.16
+        - 0.1875
+        unit: V
+        monitor: true
+      resistance:
+        unit: Ohm

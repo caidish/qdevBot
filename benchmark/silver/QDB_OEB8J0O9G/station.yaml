@@ -1,0 +1,68 @@
+instruments:
+  qdb_oeb8j0o9g:
+    type: generations.devices.QDB_OEB8J0O9G.device.Device_QDB_OEB8J0O9G
+    init:
+      name: qdb_oeb8j0o9g
+      data_file: .data/QDB-OEB8J0O9G_e_DATA-FILE.csv
+    parameters:
+      site:
+        initial_value: 1.0
+        limits:
+        - 1.0
+        - 5.0
+        unit: index
+        monitor: true
+      interpolation_mode:
+        initial_value: nearest
+        unit: ''
+        monitor: true
+      nearest_site:
+        unit: index
+      l5_exp:
+        unit: '1'
+      l5_ed:
+        unit: '1'
+      theory:
+        unit: '1'
+      exp_minus_ed:
+        unit: '1'
+      exp_minus_theory:
+        unit: '1'
+      ed_minus_theory:
+        unit: '1'
+      abs_exp_minus_ed:
+        unit: '1'
+      abs_exp_minus_theory:
+        unit: '1'
+      abs_ed_minus_theory:
+        unit: '1'
+      closest_model_to_exp:
+        unit: ''
+      site_comparison:
+        unit: ''
+      global_summary:
+        unit: ''
+      peak_site_exp:
+        unit: index
+      peak_site_ed:
+        unit: index
+      peak_site_theory:
+        unit: index
+      mae_ed_to_exp:
+        unit: '1'
+      mae_theory_to_exp:
+        unit: '1'
+      corr_exp_ed:
+        unit: '1'
+      corr_exp_theory:
+        unit: '1'
+      site_count:
+        unit: ''
+      available_sites:
+        unit: ''
+      data_loaded:
+        unit: ''
+      using_fallback_data:
+        unit: ''
+      data_status:
+        unit: ''

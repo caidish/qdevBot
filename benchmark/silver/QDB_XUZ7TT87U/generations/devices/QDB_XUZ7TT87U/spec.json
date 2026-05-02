@@ -1,0 +1,38 @@
+{
+  "contribution_id": "QDB-XUZ7TT87U",
+  "python_safe_id": "QDB_XUZ7TT87U",
+  "data_description": "This selected portion of 41586_2025_10062_MOESM3_ESM.xlsx is a reduced cryogenic magnetic-force-microscopy dataset, likely from a cantilever-based AFM with a magnetized tip, for the bare \u03ba-ET region. It contains z_bare, the tip height above the sample surface, and dfdz_bare, the corresponding exported height-dependent MFM response labeled as dfdz for the bare area, which operationally reflects the instrument\u2019s sensitivity to local magnetic screening/force-gradient behavior versus tip\u2013sample separation. The workbook does not include raw microscope control channels, so key acquisition settings are inferred rather than explicit: temperature, lateral scan position, electrostatic bias compensation, and sample/device or overlayer choice are not directly encoded in these selected fields. Because the file appears to provide processed curve data rather than raw cantilever telemetry, any linkage between dfdz_bare and underlying observables such as resonance-frequency shift or force-gradient units should be treated as derived and somewhat uncertain.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-XUZ7TT87U_Bare.csv",
+  "prompt_title": "What does the selected bare-region dataset show about how dfdz_bare varies with z_bare, including whether the measured trace remains one sign or changes sign over the sampled range",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_XUZ7TT87U",
+  "device_module_path": "generations.devices.QDB_XUZ7TT87U.device",
+  "parameters": [
+    {
+      "name": "z_bare",
+      "parameter_type": "independent",
+      "unit": "\u00b5m",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "z_bare",
+      "description": "Tip height above the bare-region sample surface; the swept independent variable for the height-dependent MFM measurement.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "dfdz_bare",
+      "parameter_type": "dependent",
+      "unit": "Hz/\u00b5m",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "dfdz_bare",
+      "description": "Bare-region MFM response reported as df/dz; a measured height-dependent signal that decreases with increasing z_bare and remains positive over the sampled range.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

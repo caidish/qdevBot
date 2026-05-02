@@ -1,0 +1,38 @@
+{
+  "contribution_id": "QDB-6XMRWUKU5",
+  "python_safe_id": "QDB_6XMRWUKU5",
+  "data_description": "CSV export for Fig. 3a containing a plotted magneto-transport trace as two columns, `x_value` and `measured_value`. In operational terms, this file is a figure-level/tabulated representation of a transport observable versus a swept experimental coordinate, most likely from four-probe d.c. transport acquired in a Quantum Design PPMS-9 under controlled temperature, magnetic field, field-sweep history/reversal protocol, sample angle, and current bias. The file itself does not expose those raw acquisition controls or full channel metadata, so the control-to-instrument linkage and the exact axis identities/settings are inferred from repository context rather than encoded directly in the CSV. Because this is a plotting-ready export with only reduced columns, it should be treated as derived/post-processed rather than raw instrument output. Raw voltage/current channels, explicit resistance or magnetoresistance calculation steps, sweep direction labels, and device/fabrication metadata are not included here. Any association with optical microscope characterization or deterministic dry-transfer assembly is upstream context for the measured device and is not directly represented in this file.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-6XMRWUKU5_Fig3_a.csv",
+  "prompt_title": "What qualitative switching or hysteresis features are present in the selected measured_value-versus-x_value trace, and does the trace appear multistep around the central x region",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_6XMRWUKU5",
+  "device_module_path": "generations.devices.QDB_6XMRWUKU5.device",
+  "parameters": [
+    {
+      "name": "x_value",
+      "parameter_type": "independent",
+      "unit": "T",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "x_value",
+      "description": "Swept experimental coordinate, likely magnetic field in a magneto-transport trace",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "measured_value",
+      "parameter_type": "dependent",
+      "unit": "Ohm",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "measured_value",
+      "description": "Measured transport observable, likely resistance from a four-probe magneto-transport measurement",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

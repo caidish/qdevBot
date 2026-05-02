@@ -1,0 +1,47 @@
+instruments:
+  qdb_6xmrwuku5:
+    type: generations.devices.QDB_6XMRWUKU5.device.Device_QDB_6XMRWUKU5
+    init:
+      name: qdb_6xmrwuku5
+      data_file: .data/QDB-6XMRWUKU5_Fig3_a.csv
+    parameters:
+      x_value:
+        initial_value: 0.0
+        limits:
+        - -0.600302
+        - 0.600376
+        unit: T
+        monitor: true
+      sweep_branch:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 1.0
+        unit: ''
+        monitor: true
+      measured_value:
+        unit: Ohm
+      measured_value_average:
+        unit: Ohm
+      branch_spread:
+        unit: Ohm
+      branch_count:
+        unit: ''
+      selected_branch_direction:
+        unit: ''
+      x_center:
+        unit: T
+      hysteresis_present:
+        unit: ''
+      hysteresis_span:
+        unit: Ohm
+      hysteresis_score:
+        unit: ''
+      multistep_present:
+        unit: ''
+      central_step_count:
+        unit: ''
+      qualitative_summary:
+        unit: ''
+      data_source:
+        unit: ''

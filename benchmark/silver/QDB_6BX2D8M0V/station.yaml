@@ -1,0 +1,40 @@
+instruments:
+  qdb_6bx2d8m0v:
+    type: generations.devices.QDB_6BX2D8M0V.device.Device_QDB_6BX2D8M0V
+    init:
+      name: qdb_6bx2d8m0v
+      data_file: .data/QDB-6BX2D8M0V_Fig3b.csv
+    parameters:
+      SEM_W_Nb:
+        initial_value: 160.0
+        limits:
+        - 160.0
+        - 520.0
+        unit: nm
+        monitor: true
+      delta_R_D:
+        unit: Ohm
+      error_bars:
+        unit: Ohm
+      n_devices:
+        unit: ''
+      fit_delta_R_D:
+        unit: Ohm
+      relationship_slope:
+        unit: Ohm/nm
+      relationship_intercept:
+        unit: Ohm
+      relationship_slope_stderr:
+        unit: Ohm/nm
+      relationship_z_score:
+        unit: ''
+      relationship_p_value:
+        unit: ''
+      relationship_weighted_r:
+        unit: ''
+      relationship_reduced_chi2:
+        unit: ''
+      relationship_significant:
+        unit: ''
+      relationship_code:
+        unit: ''

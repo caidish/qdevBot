@@ -1,0 +1,119 @@
+instruments:
+  qdb_s7qgokg4h:
+    type: generations.devices.QDB_S7QGOKG4H.device.Device_QDB_S7QGOKG4H
+    init:
+      name: qdb_s7qgokg4h
+      data_file: .data/QDB-S7QGOKG4H_Fig2c.csv
+    parameters:
+      N:
+        initial_value: 0
+        monitor: true
+      temperature:
+        initial_value: 1.99981308
+        limits:
+        - 1.99981308
+        - 300.004425
+        unit: K
+        monitor: true
+      trace_label: {}
+      rho_selected:
+        unit: ohm*cm
+      trace_count: {}
+      data_points: {}
+      temperature_min:
+        unit: K
+      temperature_max:
+        unit: K
+      common_temperature_min:
+        unit: K
+      common_temperature_max:
+        unit: K
+      T:
+        initial_value: 1.99981308
+        limits:
+        - 1.99981308
+        - 300.000641
+        unit: K
+        monitor: true
+      rho:
+        unit: ohm*cm
+      label_0: {}
+      T_1:
+        initial_value: 1.99989069
+        limits:
+        - 1.99989069
+        - 300.004425
+        unit: K
+        monitor: true
+      rho_1:
+        unit: ohm*cm
+      label_1: {}
+      T_2:
+        initial_value: 2.00000143
+        limits:
+        - 2.00000143
+        - 299.90271
+        unit: K
+        monitor: true
+      rho_2:
+        unit: ohm*cm
+      label_2: {}
+      T_3:
+        initial_value: 1.99988449
+        limits:
+        - 1.99988449
+        - 299.900116
+        unit: K
+        monitor: true
+      rho_3:
+        unit: ohm*cm
+      label_3: {}
+      T_4:
+        initial_value: 2.0003953
+        limits:
+        - 2.0003953
+        - 299.905487
+        unit: K
+        monitor: true
+      rho_4:
+        unit: ohm*cm
+      label_4: {}
+      T_5:
+        initial_value: 1.99994743
+        limits:
+        - 1.99994743
+        - 299.906281
+        unit: K
+        monitor: true
+      rho_5:
+        unit: ohm*cm
+      label_5: {}
+      T_6:
+        initial_value: 2.00011396
+        limits:
+        - 2.00011396
+        - 299.909241
+        unit: K
+        monitor: true
+      rho_6:
+        unit: ohm*cm
+      label_6: {}
+      T_7:
+        initial_value: 1.99986684
+        limits:
+        - 1.99986684
+        - 299.906677
+        unit: K
+        monitor: true
+      rho_7:
+        unit: ohm*cm
+      label_7: {}
+      T_0:
+        initial_value: 1.99981308
+        limits:
+        - 1.99981308
+        - 300.000641
+        unit: K
+        monitor: true
+      rho_0:
+        unit: ohm*cm

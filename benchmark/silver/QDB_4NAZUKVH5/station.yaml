@@ -1,0 +1,38 @@
+instruments:
+  qdb_4nazukvh5:
+    type: generations.devices.QDB_4NAZUKVH5.device.Device_QDB_4NAZUKVH5
+    init:
+      name: qdb_4nazukvh5
+      data_file: .data/QDB-4NAZUKVH5_Sheet1.csv
+    parameters:
+      a_query:
+        initial_value: 4.309
+        limits:
+        - 4.275
+        - 4.343
+        unit: "\xC5"
+        monitor: true
+      a:
+        unit: "\xC5"
+      TCDW1:
+        unit: K
+      TCDW2:
+        unit: K
+      second_transition_reported:
+        unit: ''
+      TCDW1_from_a:
+        unit: K
+      TCDW2_from_a:
+        unit: K
+      second_transition_expected:
+        unit: ''
+      slope_TCDW1_vs_a:
+        unit: "K/\xC5"
+      slope_TCDW2_vs_a:
+        unit: "K/\xC5"
+      critical_a_for_second_transition:
+        unit: "\xC5"
+      relationship_summary:
+        unit: ''
+      second_transition_pattern:
+        unit: ''

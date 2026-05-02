@@ -1,0 +1,22 @@
+instruments:
+  qdb_valozba06:
+    type: generations.devices.QDB_VALOZBA06.device.Device_QDB_VALOZBA06
+    init:
+      name: qdb_valozba06
+      data_file: .data/QDB-VALOZBA06_Sheet1.csv
+    parameters:
+      atomic_rows:
+        initial_value: 1.0
+        limits:
+        - 1.0
+        - 7.0
+        unit: '1'
+        monitor: true
+      oop_fe:
+        unit: arb. u.
+      oop_error:
+        unit: arb. u.
+      ip_fe:
+        unit: arb. u.
+      ip_error:
+        unit: arb. u.

@@ -1,0 +1,79 @@
+instruments:
+  qdb_lx8z7wuke:
+    type: generations.devices.QDB_LX8Z7WUKE.device.Device_QDB_LX8Z7WUKE
+    init:
+      name: qdb_lx8z7wuke
+      data_file: .data/QDB-LX8Z7WUKE_Fig. 3a.csv
+    parameters:
+      nu:
+        initial_value: 3.54997958085612
+        limits:
+        - 3.04995011550516
+        - 4.05000904620708
+        unit: '1'
+        monitor: true
+      B_T:
+        initial_value: 7.0
+        limits:
+        - 3.0
+        - 11.0
+        unit: T
+        monitor: true
+      dmu_dn_mV_cm2:
+        unit: mV*cm^2
+      analysis_window_nu_min:
+        initial_value: 3.04995011550516
+        limits:
+        - 3.04995011550516
+        - 4.05000904620708
+        unit: '1'
+        monitor: true
+      analysis_window_nu_max:
+        initial_value: 4.05000904620708
+        limits:
+        - 3.04995011550516
+        - 4.05000904620708
+        unit: '1'
+        monitor: true
+      analysis_low_field_fraction:
+        initial_value: 0.235
+        limits:
+        - 0.02
+        - 0.45
+        unit: '1'
+        monitor: true
+      analysis_high_field_fraction:
+        initial_value: 0.235
+        limits:
+        - 0.02
+        - 0.45
+        unit: '1'
+        monitor: true
+      analysis_smoothing_window_points:
+        initial_value: 51.0
+        limits:
+        - 1.0
+        - 101.0
+        unit: pts
+        monitor: true
+      analysis_threshold_fraction:
+        initial_value: 0.5
+        limits:
+        - 0.05
+        - 0.95
+        unit: '1'
+        monitor: true
+      current_cdw_similarity:
+        unit: '1'
+      current_fci_similarity:
+        unit: '1'
+      current_phase_index:
+        unit: '1'
+      fci_first_appearance_field_T:
+        unit: T
+      cdw_disappearance_field_T:
+        unit: T
+      phase_transition_onset_field_T:
+        unit: T
+      grid_fill_fraction:
+        unit: '1'

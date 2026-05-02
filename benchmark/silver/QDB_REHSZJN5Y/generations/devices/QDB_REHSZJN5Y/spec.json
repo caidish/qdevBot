@@ -1,0 +1,50 @@
+{
+  "contribution_id": "QDB-REHSZJN5Y",
+  "python_safe_id": "QDB_REHSZJN5Y",
+  "data_description": "Field-dependent transport sweep for a hexagonal CsV3Sb5 device with columns `magnetic_field`, `r3_over_r2`, and `r3_over_r1`. `R1`, `R2`, and `R3` are the three four-terminal in-plane resistance configurations related by 120-degree rotation, so the two ratios compare symmetry-related transport directions as out-of-plane magnetic field is varied. The dataset is suited for determining whether the sample remains approximately isotropic or develops field-induced in-plane `C2` anisotropy when one ratio departs strongly from unity while the other remains near 1.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-REHSZJN5Y_41567_2023_2374_MOESM3_ESM.csv",
+  "prompt_title": "Does this live field sweep keep the sample approximately in-plane isotropic, or does it drive twofold transport anisotropy",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_REHSZJN5Y",
+  "device_module_path": "generations.devices.QDB_REHSZJN5Y.device",
+  "parameters": [
+    {
+      "name": "magnetic_field",
+      "parameter_type": "independent",
+      "unit": "T",
+      "min_value": -0.0120000000000005,
+      "max_value": 9.0,
+      "initial_value": 0.0,
+      "csv_column": "magnetic_field",
+      "description": "Out-of-plane magnetic field sweep coordinate.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "r3_over_r2",
+      "parameter_type": "dependent",
+      "unit": "1",
+      "min_value": 0.975279838285516,
+      "max_value": 1.2595653437416,
+      "initial_value": null,
+      "csv_column": "r3_over_r2",
+      "description": "Dimensionless ratio comparing the R3 and R2 in-plane resistance configurations.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "r3_over_r1",
+      "parameter_type": "dependent",
+      "unit": "1",
+      "min_value": 0.976053490596943,
+      "max_value": 1.02155847596517,
+      "initial_value": null,
+      "csv_column": "r3_over_r1",
+      "description": "Dimensionless ratio comparing the R3 and R1 in-plane resistance configurations.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

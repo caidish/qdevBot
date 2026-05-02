@@ -1,0 +1,44 @@
+instruments:
+  qdb_suz84yw9x:
+    type: generations.devices.QDB_SUZ84YW9X.device.Device_QDB_SUZ84YW9X
+    init:
+      name: qdb_suz84yw9x
+      data_file: .data/QDB-SUZ84YW9X_Figure 1A.csv
+    parameters:
+      density:
+        initial_value: 0.0
+        limits:
+        - -0.050536
+        - 0.400954
+        unit: 10^12 cm^-2
+        monitor: true
+      is_inset:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 1.0
+        unit: ''
+        monitor: true
+      is_proximity:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 1.0
+        unit: ''
+        monitor: true
+      conductivity_proxy:
+        unit: 1/Ohm
+      selected_neutrality_density:
+        unit: 10^12 cm^-2
+      selected_minimum_conductivity_proxy:
+        unit: 1/Ohm
+      selected_dip_fwhm:
+        unit: 10^12 cm^-2
+      main_minimum_conductivity_ratio:
+        unit: ''
+      main_dip_width_ratio:
+        unit: ''
+      inset_minimum_conductivity_ratio:
+        unit: ''
+      inset_dip_width_ratio:
+        unit: ''

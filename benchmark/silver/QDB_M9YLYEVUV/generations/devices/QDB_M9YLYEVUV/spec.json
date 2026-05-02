@@ -1,0 +1,38 @@
+{
+  "contribution_id": "QDB-M9YLYEVUV",
+  "python_safe_id": "QDB_M9YLYEVUV",
+  "data_description": "Post-processed spreadsheet of extracted hot-spot gap data, with tabular fields including `HS_gap` and `temp.`. This file is best interpreted as a compact figure-data export giving the temperature dependence of the hot-spot gap, likely spanning measurements across the superconducting transition near \\(T_c \\approx 25\\) K, rather than raw spectra. Instrument context is inferred rather than explicit: the underlying measurements likely used synchrotron-based ARPES capability (consistent with SSRL / MAX IV Bloch beamline workflows) to resolve momentum-dependent low-energy electronic structure at the hot-spot region. However, this XLSX does not expose raw acquisition controls, so exact linkage to photon energy, polarization, analyzer settings, momentum cut definition, scan geometry, or any surface K-dosing / matrix-element-control condition is uncertain. Use this dataset as a derived summary observable\u2014gap value versus temperature\u2014not as raw detector output, EDC/MDC arrays, or full energy-momentum maps.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-M9YLYEVUV_Sheet1.csv",
+  "prompt_title": "Using the selected HS_gap-versus-temperature data, what temperature-dependent behavior is present, and does the low-energy gap remain finite across the measured range or instead disappear on warming within a transition-scale interval",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_M9YLYEVUV",
+  "device_module_path": "generations.devices.QDB_M9YLYEVUV.device",
+  "parameters": [
+    {
+      "name": "temp",
+      "parameter_type": "independent",
+      "unit": "K",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "temp",
+      "description": "Sample temperature used for the temperature-dependent gap measurement",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "HS_gap",
+      "parameter_type": "dependent",
+      "unit": "eV",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "HS_gap",
+      "description": "Extracted hot-spot energy gap as a function of temperature",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

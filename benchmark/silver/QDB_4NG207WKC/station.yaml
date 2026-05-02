@@ -1,0 +1,30 @@
+instruments:
+  qdb_4ng207wkc:
+    type: generations.devices.QDB_4NG207WKC.device.Device_QDB_4NG207WKC
+    init:
+      name: qdb_4ng207wkc
+      data_file: .data/QDB-4NG207WKC_averaged_conductivity.csv
+    parameters:
+      gate_voltage:
+        initial_value: 0.0
+        limits:
+        - -4.0
+        - 3.99999999999997
+        unit: V
+        monitor: true
+      carrier_density:
+        initial_value: 0.0
+        limits:
+        - -3.688029577997216
+        - 3.688029577997188
+        unit: 10^12 cm^-2
+        monitor: true
+      temperature:
+        initial_value: 11.0
+        limits:
+        - 11.0
+        - 150.0
+        unit: K
+        monitor: true
+      averaged_conductivity:
+        unit: S

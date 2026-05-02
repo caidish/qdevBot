@@ -1,0 +1,38 @@
+{
+  "contribution_id": "QDB-64EYC7J46",
+  "python_safe_id": "QDB_64EYC7J46",
+  "data_description": "CSV table for a single derived transport trace corresponding to Fig. 1c at 50 K, with columns for filling and thermopower. Operationally, this is a 1D sweep of carrier filling in a magic-angle twisted bilayer graphene device, intended to capture the thermoelectric response at a fixed temperature. The measurement context is inferred to be a gate-tunable low-temperature thermoelectric transport setup capable of controlling moir\u00e9-band filling and measuring Seebeck/thermopower under an applied thermal gradient; specific hardware, calibration method, and readout channels are not provided in this file. Because this file is tied to a figure panel, it should be treated as post-processed/source-data-level output rather than raw instrument output. Raw control variables such as gate voltage, displacement field, thermal gradient, contact configuration, thermometer signals, lock-in voltages/currents, and temperature stabilization metadata are absent or uncertain. Filling is likely a converted quantity rather than a directly recorded control axis, so the mapping from raw gate settings to filling is not recoverable from this file alone. Use it for benchmarking the shape, sign, and filling dependence of the 50 K thermopower trace, not for reconstructing the full acquisition procedure.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-64EYC7J46_50K Thermopower.csv",
+  "prompt_title": "From the 50 K thermopower-versus-filling dataset alone, what are the main filling-dependent features of the curve, including its sign changes, extrema, and any prominent anomalies, and where do they occur approximately on the filling axis",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_64EYC7J46",
+  "device_module_path": "generations.devices.QDB_64EYC7J46.device",
+  "parameters": [
+    {
+      "name": "filling",
+      "parameter_type": "independent",
+      "unit": "e/moire unit cell",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "filling",
+      "description": "Derived moire-band filling factor used as the sweep axis",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "thermopower",
+      "parameter_type": "dependent",
+      "unit": "uV/K",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "thermopower",
+      "description": "Measured thermopower (Seebeck coefficient) at fixed temperature",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

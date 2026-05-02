@@ -1,0 +1,36 @@
+instruments:
+  qdb_xuz7tt87u:
+    type: generations.devices.QDB_XUZ7TT87U.device.Device_QDB_XUZ7TT87U
+    init:
+      name: qdb_xuz7tt87u
+      data_file: .data/QDB-XUZ7TT87U_Bare.csv
+    parameters:
+      z_bare:
+        initial_value: 0.0
+        limits:
+        - -9.343605099999999e-12
+        - 9.343605100009343
+        unit: "\xB5m"
+        monitor: true
+      dfdz_bare:
+        unit: "Hz/\xB5m"
+      z_bare_min:
+        unit: "\xB5m"
+      z_bare_max:
+        unit: "\xB5m"
+      dfdz_bare_min:
+        unit: "Hz/\xB5m"
+      dfdz_bare_max:
+        unit: "Hz/\xB5m"
+      dfdz_bare_changes_sign:
+        unit: ''
+      dfdz_bare_sign_behavior:
+        unit: ''
+      dfdz_bare_trend:
+        unit: ''
+      trace_summary:
+        unit: ''
+      n_points:
+        unit: ''
+      data_source:
+        unit: ''

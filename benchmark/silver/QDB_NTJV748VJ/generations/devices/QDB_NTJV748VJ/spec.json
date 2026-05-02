@@ -1,0 +1,50 @@
+{
+  "contribution_id": "QDB-NTJV748VJ",
+  "python_safe_id": "QDB_NTJV748VJ",
+  "data_description": "CSV export of a 1D line-cut dataset associated with Fig. 5Q. The file appears to contain three numeric columns (for example: 7.7, 0.01321866514321, 0.01786758954082), consistent with a sampled axis value plus one or two measured or processed signal traces. Operationally, this supports benchmarking of line-profile visualization, trace comparison, interpolation, or fitting. Instrument metadata are not present in the export, so the acquisition platform can only be inferred as some instrument or analysis workflow capable of producing a line profile from a scan, image, map, or spectrum. Units, channel identities, calibration, scan direction, and acquisition settings are not included here. Despite the \u201crawdata\u201d filename, a linecut is commonly a post-processed extraction from a higher-dimensional measurement, so this file should be treated as derived unless linked to original acquisition records. Raw instrument controls, full measurement context, and provenance are therefore uncertain from this CSV alone.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-NTJV748VJ_Fig.5Q linecut.csv",
+  "prompt_title": "How do the two numeric series change across the measured range of the first column, and what comparative trend features can be supported directly from the data",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_NTJV748VJ",
+  "device_module_path": "generations.devices.QDB_NTJV748VJ.device",
+  "parameters": [
+    {
+      "name": "7.70000000000000",
+      "parameter_type": "independent",
+      "unit": "unknown",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "7.70000000000000",
+      "description": "Primary swept axis for the 1D line-cut; treated as the independent coordinate because the other two columns vary as a function of this column. No unit metadata are present in the CSV.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "0.01321866514321",
+      "parameter_type": "dependent",
+      "unit": "unknown",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "0.01321866514321",
+      "description": "First measured or processed signal trace recorded along the swept axis. Channel identity and units are not specified in the CSV.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "0.01786758954082",
+      "parameter_type": "dependent",
+      "unit": "unknown",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "0.01786758954082",
+      "description": "Second measured or processed signal trace recorded along the swept axis. Channel identity and units are not specified in the CSV.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

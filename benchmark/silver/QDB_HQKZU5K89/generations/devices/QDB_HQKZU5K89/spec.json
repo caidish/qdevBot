@@ -1,0 +1,62 @@
+{
+  "contribution_id": "QDB-HQKZU5K89",
+  "python_safe_id": "QDB_HQKZU5K89",
+  "data_description": "This spreadsheet is a derived, figure-level summary table for finite-length mirror-twin-boundary (MTB) structures in monolayer MoS2 on graphene/Ir(111), with columns for MTB length \\(L\\) in nm, length uncertainty \\(L\\_err\\), an energy scale \\(U\\) in meV, and its uncertainty \\(U\\_err\\). It is not raw instrument output; it contains post-processed values suitable for correlating MTB size with an extracted spectroscopic energy parameter. The underlying experimental capability is inferred, not directly encoded in the file. Sample production likely relied on a UHV surface-preparation and molecular-beam-epitaxy workflow with Ir(111) cleaning/annealing, graphene growth from ethylene, Mo deposition, sulfur background pressure, and post-growth annealing to form monolayer MoS2 islands hosting finite-length MTBs. The tabulated \\(U\\) values were likely obtained from low-temperature UHV STM/STS measurements of those MTBs, where topography and dI/dV spectroscopy can be acquired using controlled tip position, bias window, setpoint current, lock-in detection, and possibly voltage pulses, temperature variation, and magnetic field. Because this file is a reduced summary rather than a raw acquisition export, the original microscope controls and growth setpoints are not present. Bias range, current setpoint, lock-in modulation, scan mode, pulse parameters, temperature, magnetic field, and exact fitting/extraction steps for \\(U\\) must therefore be treated as inferred or uncertain from external context rather than explicit metadata in the dataset.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-HQKZU5K89_Figure 3b.csv",
+  "prompt_title": "What empirical relationship between measured length L and measured U is supported by the Figure 3b dataset, when the reported uncertainties are taken into account",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_HQKZU5K89",
+  "device_module_path": "generations.devices.QDB_HQKZU5K89.device",
+  "parameters": [
+    {
+      "name": "L",
+      "parameter_type": "independent",
+      "unit": "nm",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "L (nm)",
+      "description": "Measured mirror-twin-boundary length used as the independent variable for correlation with U",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "L_err",
+      "parameter_type": "dependent",
+      "unit": "nm",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "L_err (nm)",
+      "description": "Reported uncertainty in the measured MTB length",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "U",
+      "parameter_type": "dependent",
+      "unit": "meV",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "U (meV)",
+      "description": "Extracted spectroscopic energy scale associated with each MTB length",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "U_err",
+      "parameter_type": "dependent",
+      "unit": "meV",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "U_err (meV)",
+      "description": "Reported uncertainty in the extracted energy scale U",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}
