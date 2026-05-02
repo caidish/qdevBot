@@ -79,6 +79,24 @@ def run_one_task(
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     generate_instruction_files(task_dir, instructions_dir)
 
+    # Pre-flight: every CSV referenced by station.yaml must exist locally.
+    from .fetcher import _parse_data_file
+    missing = [
+        name for name in _parse_data_file(task_dir / "station.yaml")
+        if not (task_dir / ".data" / name).exists()
+    ]
+    if missing:
+        row = TaskRow(
+            task_id=task_id, seed=seed, status="error", reward=0,
+            duration_seconds=0.0, exit_code=-1,
+            db_count=0, png_count=0,
+            trace_path=None, grade=None,
+        )
+        (artifacts_dir / "preflight_error.txt").write_text(
+            f"missing data files: {missing}. Run `qdevbot-bench fetch-data`.\n"
+        )
+        return RunOneResult(row=row, artifacts_dir=artifacts_dir, trace_path=trace_file)
+
     project = compose_project_name(run_id, slot_id)
 
     cmd = [
