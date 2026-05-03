@@ -1,0 +1,30 @@
+instruments:
+  qdb_nvxdy76li:
+    type: generations.devices.QDB_NVXDY76LI.device.Device_QDB_NVXDY76LI
+    init:
+      name: qdb_nvxdy76li
+      data_file: .data/QDB-NVXDY76LI_Fig.2a.csv
+    parameters:
+      T_K:
+        initial_value: 195.0
+        limits:
+        - 19.9967
+        - 300.0669
+        unit: K
+        monitor: true
+      dR_dT_Ohm_per_K:
+        unit: Ohm/K
+      peak_temperature_K:
+        unit: K
+      peak_dR_dT_Ohm_per_K:
+        unit: Ohm/K
+      transition_leading_edge_K:
+        unit: K
+      transition_trailing_edge_K:
+        unit: K
+      transition_width_K:
+        unit: K
+      transition_detected:
+        unit: ''
+      transition_behavior:
+        unit: ''

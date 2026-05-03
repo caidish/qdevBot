@@ -1,0 +1,110 @@
+{
+  "contribution_id": "QDB-UINBXAR1N",
+  "python_safe_id": "QDB_UINBXAR1N",
+  "data_description": "This Excel file is a post-processed selector-style dataset organized into spin-resolved tables at discrete derived vertical electric fields, including entries labeled \u201cE = 0 mV/nm, spin up and spin down,\u201d \u201cE = 100 mV/nm, spin up,\u201d and \u201cE = 100 mV/nm, spin down.\u201d It most likely represents analyzed output from a dual-gated twisted-bilayer WSe2 device workflow, where the reported electric field is inferred from top- and bottom-gate biasing rather than recorded as a raw instrument control. In the broader measurement context, the underlying capability was likely low-temperature magnetotransport with dual-gate control, lock-in readout, and a superconducting magnet in a dilution-refrigerator environment, but that linkage is inferred because this spreadsheet does not expose raw acquisition channels such as Vtg, Vbg, temperature, magnetic field, excitation current, or DC bias. Treat the file as analysis-level data with derived/state-labeled traces rather than a complete raw measurement log; gate-to-field conversion, spin labeling, and the exact raw observable behind each table are therefore uncertain without additional metadata.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-UINBXAR1N_panel_b.csv",
+  "prompt_title": "What does the selected 1st-moire-band table show about how the band energies change between E = 0 mV/nm and E = 100 mV/nm, and do the E = 100 mV/nm spin-up and spin-down entries differ along the listed \u0003b3-\u0003ba-m-\u0003ba'-\u0003b3 path",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_UINBXAR1N",
+  "device_module_path": "generations.devices.QDB_UINBXAR1N.device",
+  "parameters": [
+    {
+      "name": "k_path_e0",
+      "parameter_type": "independent",
+      "unit": "1",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "E = 0 mV/nm, spin up and spin down",
+      "description": "High-symmetry path coordinate/index along \u03b3-\u03ba-m-\u03ba'-\u03b3 for the E = 0 mV/nm table",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "energy_1st_moire_band_e0",
+      "parameter_type": "dependent",
+      "unit": "meV",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Unnamed: 1",
+      "description": "1st moire-band energy for E = 0 mV/nm (spin up and spin down table)",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "energy_2nd_moire_band_e0",
+      "parameter_type": "dependent",
+      "unit": "meV",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Unnamed: 2",
+      "description": "2nd moire-band energy for E = 0 mV/nm (spin up and spin down table)",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "k_path_e100",
+      "parameter_type": "independent",
+      "unit": "1",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Unnamed: 5",
+      "description": "High-symmetry path coordinate/index along \u03b3-\u03ba-m-\u03ba'-\u03b3 for the E = 100 mV/nm tables",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "energy_1st_moire_band_e100_spin_up",
+      "parameter_type": "dependent",
+      "unit": "meV",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "E = 100 mV/nm, spin up ",
+      "description": "1st moire-band energy for E = 100 mV/nm, spin-up table",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "energy_2nd_moire_band_e100_spin_up",
+      "parameter_type": "dependent",
+      "unit": "meV",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Unnamed: 7",
+      "description": "2nd moire-band energy for E = 100 mV/nm, spin-up table",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "energy_1st_moire_band_e100_spin_down",
+      "parameter_type": "dependent",
+      "unit": "meV",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "E = 100 mV/nm, spin down ",
+      "description": "1st moire-band energy for E = 100 mV/nm, spin-down table",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "energy_2nd_moire_band_e100_spin_down",
+      "parameter_type": "dependent",
+      "unit": "meV",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Unnamed: 9",
+      "description": "2nd moire-band energy for E = 100 mV/nm, spin-down table",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

@@ -1,0 +1,34 @@
+instruments:
+  qdb_w2yj34htt:
+    type: generations.devices.QDB_W2YJ34HTT.device.Device_QDB_W2YJ34HTT
+    init:
+      name: qdb_w2yj34htt
+      data_file: .data/QDB-W2YJ34HTT_I[-110]_BCDipole-vs-conductivity_zero-field.csv
+    parameters:
+      point_index:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 27.0
+        unit: ''
+        monitor: true
+      sigma_xx:
+        unit: mS
+      D_x:
+        unit: nm
+      abs_D_x:
+        unit: nm
+      B_field:
+        unit: T
+      peak_sigma_xx:
+        unit: mS
+      peak_D_x:
+        unit: nm
+      peak_abs_D_x:
+        unit: nm
+      apparent_nonzero_response:
+        unit: ''
+      zero_crossing_present:
+        unit: ''
+      intermediate_peak_supported:
+        unit: ''

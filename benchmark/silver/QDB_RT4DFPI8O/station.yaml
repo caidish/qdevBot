@@ -1,0 +1,57 @@
+instruments:
+  qdb_rt4dfpi8o:
+    type: generations.devices.QDB_RT4DFPI8O.device.Device_QDB_RT4DFPI8O
+    init:
+      name: qdb_rt4dfpi8o
+      data_file: .data/QDB-RT4DFPI8O_2-Quantum.csv
+    parameters:
+      delay_frequency_axis:
+        initial_value: 3.94475
+        limits:
+        - 2.9899999999999998
+        - 4.899500000000001
+        unit: THz
+        monitor: true
+      signal_frequency_axis:
+        initial_value: 0.0
+        limits:
+        - -1.0e6
+        - 1.0e6
+        unit: THz
+        monitor: true
+      two_quantum_peak_signal:
+        unit: arb. u.
+      delay_frequency_axis_points:
+        unit: THz
+      signal_frequency_axis_points:
+        unit: THz
+      two_quantum_peak_data:
+        unit: arb. u.
+      dataset_dimension:
+        unit: ''
+      parsed_layout:
+        unit: ''
+      interpolation_mode:
+        unit: ''
+      has_data:
+        unit: ''
+      load_error:
+        unit: ''
+      n_delay_frequency_points:
+        unit: ''
+      n_signal_frequency_points:
+        unit: ''
+      signal_min:
+        unit: arb. u.
+      signal_max:
+        unit: arb. u.
+      peak_delay_frequency_axis:
+        unit: THz
+      peak_signal_frequency_axis:
+        unit: THz
+      direct_information_available:
+        unit: ''
+      defensible_analysis_scope:
+        unit: ''
+      data_file_path:
+        unit: ''

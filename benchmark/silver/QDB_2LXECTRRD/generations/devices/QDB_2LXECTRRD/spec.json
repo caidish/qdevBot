@@ -1,0 +1,50 @@
+{
+  "contribution_id": "QDB-2LXECTRRD",
+  "python_safe_id": "QDB_2LXECTRRD",
+  "data_description": "This XLSX workbook appears to be a supplementary source-data export containing processed numerical traces rather than raw instrument logs. The tabulated variables include carrier density \\(n_e\\) in units of \\(10^{12}\\,\\mathrm{cm^{-2}}\\), local magnetic signal \\(\\Delta B\\) in nT, and inverse compressibility \\(\\kappa\\) in \\(\\mathrm{eV}\\cdot A_{uc}\\). Operationally, it is best interpreted as a compact table or set of sheets for line cuts and comparison plots across correlated-state transitions, with density as a primary sweep axis and measured response recorded as magnetic or thermodynamic observables. Instrument context is inferred rather than explicit in the file metadata. The \\(\\Delta B\\) values likely come from nanosquid-on-tip magnetometry capability, where relevant but not necessarily exposed controls would include scan position, tip-sample height, temperature, displacement field, and in-plane or out-of-plane magnetic field. The \\(\\kappa\\) values likely come from capacitance/compressibility measurement capability, where relevant inferred controls would include carrier density, displacement field, vector magnetic field, temperature, and measurement trajectory or excitation settings. Because those raw controls are not directly encoded here, linkage from columns to acquisition hardware is uncertain and must be inferred from context. For qdevbench, this dataset should be treated as a derived/source-data workbook for quantitative reproduction of plotted traces, phase-boundary comparisons, or cross-modal overlays between local magnetic response and compressibility. Any raw scan grids, gate-voltage programs, feedback settings, sensor calibration details, or full acquisition metadata are not directly available in this file and are therefore incomplete or uncertain.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-2LXECTRRD_Fig. 1f.csv",
+  "prompt_title": "How do delta B and kappa change across the selected hole-side density sweep, and what candidate transition regions are suggested by shared or nearby features in the two traces",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_2LXECTRRD",
+  "device_module_path": "generations.devices.QDB_2LXECTRRD.device",
+  "parameters": [
+    {
+      "name": "ne",
+      "parameter_type": "independent",
+      "unit": "10^12 cm^-2",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "ne (10^12 cm^-2)",
+      "description": "Carrier density sweep axis, corresponding to the hole-side density setting",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "delta B",
+      "parameter_type": "dependent",
+      "unit": "nT",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "delta B (nT)",
+      "description": "Measured local magnetic signal change as a function of carrier density",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "kappa",
+      "parameter_type": "dependent",
+      "unit": "eV*A_uc",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "kappa (eV*A_uc)",
+      "description": "Measured inverse compressibility as a function of carrier density",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

@@ -1,0 +1,63 @@
+instruments:
+  qdb_l8w2j8gj8:
+    type: generations.devices.QDB_L8W2J8GJ8.device.Device_QDB_L8W2J8GJ8
+    init:
+      name: qdb_l8w2j8gj8
+      data_file: .data/QDB-L8W2J8GJ8_Bare.csv
+    parameters:
+      z_bare:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 9.3436051
+        unit: "\xB5m"
+        monitor: true
+      z_bare_um:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 9.3436051
+        unit: "\xB5m"
+        monitor: true
+      dfdz_bare:
+        unit: "\xB5N/m"
+      functional_form:
+        unit: ''
+      monotonic_decreasing:
+        unit: ''
+      monotonic_increasing:
+        unit: ''
+      sign_change_count:
+        unit: ''
+      first_sign_change_z_bare_um:
+        unit: "\xB5m"
+      last_sign_change_z_bare_um:
+        unit: "\xB5m"
+      dfdz_bare_max:
+        unit: "\xB5N/m"
+      dfdz_bare_min:
+        unit: "\xB5N/m"
+      z_at_dfdz_bare_max_um:
+        unit: "\xB5m"
+      z_at_dfdz_bare_min_um:
+        unit: "\xB5m"
+      z_bare_min:
+        unit: "\xB5m"
+      z_bare_max:
+        unit: "\xB5m"
+      z_bare_um_min:
+        unit: "\xB5m"
+      z_bare_um_max:
+        unit: "\xB5m"
+      data_points:
+        unit: ''
+      dfdz_bare_ref_z0_um:
+        unit: "\xB5N/m"
+      dfdz_bare_ref_z1_um:
+        unit: "\xB5N/m"
+      dfdz_bare_ref_z2_um:
+        unit: "\xB5N/m"
+      dfdz_bare_ref_z5_um:
+        unit: "\xB5N/m"
+      dfdz_bare_ref_z10_um:
+        unit: "\xB5N/m"

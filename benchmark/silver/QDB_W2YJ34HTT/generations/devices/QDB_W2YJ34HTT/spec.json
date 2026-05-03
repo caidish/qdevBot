@@ -1,0 +1,50 @@
+{
+  "contribution_id": "QDB-W2YJ34HTT",
+  "python_safe_id": "QDB_W2YJ34HTT",
+  "data_description": "Dataset: I[-110]_BCDipole-vs-conductivity_zero-field.csv \u2014 tabulated, post-processed values extracted from Fig. 4d of the source work, giving the zero-magnetic-field Berry-curvature-dipole amplitude versus sheet conductivity for the -110 transport direction. Contents and primary fields: - sigma_xx (mS): sheet conductivity values reported for each data point (units millisiemens). - D_x (nm): inferred Berry-curvature-dipole amplitude (reported in nanometers) at zero applied magnetic field for the -110 current direction. - The file contains paired (sigma_xx, D_x) rows representing the measured dependence plotted in the figure; any plotting error bars or point-by-point metadata are not present unless encoded in additional columns. Instrument and capability context (inferred): - Data are consistent with cryogenic electronic transport measurements on LaAlO3/SrTiO3 (111) interface devices, where gate voltage and current-bias direction control sheet conductivity and measured nonlinear Hall response respectively. This linkage is inferred from the paper context; the file does not expose raw instrument commands or acquisition logs. - Measurement capability implied: low-temperature magnetotransport with the ability to apply gate voltage, orient current along the -110 crystalline direction, and extract nonlinear (zero-field) Hall signals sensitive to a Berry-curvature dipole. Temperature, magnetic-field-vector, and exact current-bias waveforms are not present in the file and must be treated as unspecified experimental conditions. Post-processing and limitations: - Values are derived/post-processed: the D_x entries are a derived quantity (Berry-curvature-dipole amplitude) computed from measured nonlinear-voltage responses and conductivity; raw voltages, biases, or intermediate calibration steps are not included, so reconstruction of the full measurement chain is not possible from this file alone. - Because raw acquisition metadata and instrument-control logs are absent, mappings from file columns to specific instrument settings (e.g., exact gate voltages, amplifier gains, temperature setpoints) are uncertain and must be inferred from the paper or supplementary material when reproducing experiments. - Use this CSV as a processed summary of zero-field BCD amplitude versus conductivity for the -110 direction, suitable for phenomenological analysis or model fitting, but not for low-level instrument calibration or reanalysis of raw signals.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-W2YJ34HTT_I[-110]_BCDipole-vs-conductivity_zero-field.csv",
+  "prompt_title": "Based only on the provided zero-field dataset (D_x vs sigma_xx), does the measured nonlinear Hall proxy (D_x) show a significant, nonzero response across the sampled conductivity range and a peak at intermediate conductivity within the observed sigma_xx span? Describe the evidence and limits of what the data support.",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_W2YJ34HTT",
+  "device_module_path": "generations.devices.QDB_W2YJ34HTT.device",
+  "parameters": [
+    {
+      "name": "point_index",
+      "parameter_type": "independent",
+      "unit": "dimensionless",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Unnamed: 0",
+      "description": "Row/point index for stepping through the tabulated dataset; ordering parameter rather than a physical experimental control.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "sigma_xx",
+      "parameter_type": "dependent",
+      "unit": "mS",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "sigma_xx (mS)",
+      "description": "Reported sheet conductivity for each data point in the zero-field dataset.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "D_x",
+      "parameter_type": "dependent",
+      "unit": "nm",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "D_x (nm)",
+      "description": "Inferred zero-field Berry-curvature-dipole amplitude for the -110 transport direction.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

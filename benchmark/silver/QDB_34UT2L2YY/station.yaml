@@ -1,0 +1,23 @@
+instruments:
+  qdb_34ut2l2yy:
+    type: generations.devices.QDB_34UT2L2YY.device.Device_QDB_34UT2L2YY
+    init:
+      name: qdb_34ut2l2yy
+      data_file: .data/QDB-34UT2L2YY_moesm5-magnetization-curves.csv
+    parameters:
+      power_pW:
+        initial_value: 4.7
+        limits:
+        - 4.7
+        - 1500.0
+        unit: pW
+        monitor: true
+      B_z_T:
+        initial_value: 0.0
+        limits:
+        - -0.3
+        - 0.5000000000000001
+        unit: T
+        monitor: true
+      rho_AP:
+        unit: '1'

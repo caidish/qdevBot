@@ -1,0 +1,47 @@
+instruments:
+  qdb_5qh2wzrn9:
+    type: generations.devices.QDB_5QH2WZRN9.device.Device_QDB_5QH2WZRN9
+    init:
+      name: qdb_5qh2wzrn9
+      data_file: .data/QDB-5QH2WZRN9_ED Fig.7a.csv
+    parameters:
+      kc_star:
+        initial_value: 0.0
+        limits:
+        - -4.13923000823707
+        - 4.097840008237069
+        unit: "\xC5^-1"
+        monitor: true
+      kx:
+        initial_value: 0.0
+        limits:
+        - -7.66242001524822
+        - 7.5858000152482195
+        unit: "\xC5^-1"
+        monitor: true
+      intensity:
+        unit: arb. u.
+      normalized_intensity:
+        unit: ''
+      log10_intensity:
+        unit: ''
+      peak_intensity:
+        unit: arb. u.
+      peak_kc_star:
+        unit: "\xC5^-1"
+      peak_kx:
+        unit: "\xC5^-1"
+      intensity_center_kc_star:
+        unit: "\xC5^-1"
+      intensity_center_kx:
+        unit: "\xC5^-1"
+      anisotropy_ratio:
+        unit: ''
+      center_offset:
+        unit: ''
+      peak_to_mean_ratio:
+        unit: ''
+      interpolation_mode:
+        unit: ''
+      pattern_summary:
+        unit: ''

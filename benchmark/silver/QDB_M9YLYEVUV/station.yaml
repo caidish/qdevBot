@@ -1,0 +1,48 @@
+instruments:
+  qdb_m9ylyevuv:
+    type: generations.devices.QDB_M9YLYEVUV.device.Device_QDB_M9YLYEVUV
+    init:
+      name: qdb_m9ylyevuv
+      data_file: .data/QDB-M9YLYEVUV_Sheet1.csv
+    parameters:
+      temp:
+        initial_value: 7.0
+        limits:
+        - 7.0
+        - 34.985
+        unit: K
+        monitor: true
+      temp_rate_limit:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 1000000.0
+        unit: K/s
+        monitor: true
+      gap_threshold:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 1.0
+        unit: eV
+        monitor: true
+      HS_gap:
+        unit: eV
+      hs_gap_meV:
+        unit: meV
+      normalized_gap:
+        unit: ''
+      gap_finite:
+        unit: ''
+      gap_slope:
+        unit: eV/K
+      low_temp_reference_gap:
+        unit: eV
+      high_temp_endpoint_gap:
+        unit: eV
+      transition_temperature:
+        unit: K
+      transition_width:
+        unit: K
+      gap_persists_across_range:
+        unit: ''

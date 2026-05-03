@@ -1,0 +1,31 @@
+instruments:
+  qdb_q42ujrd0t:
+    type: generations.devices.QDB_Q42UJRD0T.device.Device_QDB_Q42UJRD0T
+    init:
+      name: qdb_q42ujrd0t
+      data_file: .data/QDB-Q42UJRD0T_figure-2a-transport-map.csv
+    parameters:
+      vt_plus_vb_v:
+        initial_value: 0.0
+        limits:
+        - -2.8
+        - 2.8
+        unit: V
+        monitor: true
+      vt_minus_vb_v:
+        initial_value: 0.0
+        limits:
+        - -2.8
+        - 2.8
+        unit: V
+        monitor: true
+      electronic_conductance_uS:
+        unit: uS
+      proton_current_A:
+        unit: A
+      vt_v:
+        unit: V
+      vb_v:
+        unit: V
+      nearest_data_distance_v:
+        unit: V

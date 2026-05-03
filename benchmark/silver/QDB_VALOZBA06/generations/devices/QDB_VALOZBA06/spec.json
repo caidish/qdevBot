@@ -1,0 +1,74 @@
+{
+  "contribution_id": "QDB-VALOZBA06",
+  "python_safe_id": "QDB_VALOZBA06",
+  "data_description": "Selector spreadsheet for the top panel of Fig. 5b containing atomic-row-resolved ferroelectric quantities: an atomic row index plus out-of-plane ferroelectric signal (OOP FE) with its error and in-plane ferroelectric signal (IP FE) with its error. This is a post-processed, derived analysis table rather than a raw acquisition file; it most likely represents row-by-row ferroelectric displacement or polarization components extracted from atomically resolved microscopy, plausibly HAADF-STEM-based structural analysis, although the underlying instrument linkage is inferred because no raw microscope metadata or controls are present in the file. Operationally, the dataset supports comparison of OOP and IP ferroelectric behavior across successive atomic rows with uncertainty estimates. Any associated thin-film growth context, such as PLD layer sequence or deposition conditions, is not encoded here and would have to be inferred from external context.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-VALOZBA06_Sheet1.csv",
+  "prompt_title": "Using the reported values versus Atomic rows, how do the OOP FE and IP FE series compare across the sampled range, and what can be concluded directly from that comparison while accounting for the reported errors",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_VALOZBA06",
+  "device_module_path": "generations.devices.QDB_VALOZBA06.device",
+  "parameters": [
+    {
+      "name": "Atomic rows",
+      "parameter_type": "independent",
+      "unit": "1",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Atomic rows",
+      "description": "Atomic row index used as the independent axis for the row-resolved ferroelectric analysis",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "OOP FE",
+      "parameter_type": "dependent",
+      "unit": "unknown",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "OOP FE",
+      "description": "Out-of-plane ferroelectric signal reported for each atomic row",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "OOP error",
+      "parameter_type": "dependent",
+      "unit": "unknown",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "OOP error",
+      "description": "Reported uncertainty associated with the out-of-plane ferroelectric signal",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "IP FE",
+      "parameter_type": "dependent",
+      "unit": "unknown",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "IP FE",
+      "description": "In-plane ferroelectric signal reported for each atomic row",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "IP error",
+      "parameter_type": "dependent",
+      "unit": "unknown",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "IP error",
+      "description": "Reported uncertainty associated with the in-plane ferroelectric signal",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

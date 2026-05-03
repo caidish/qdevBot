@@ -1,0 +1,23 @@
+instruments:
+  qdb_vu4lqwh3y:
+    type: generations.devices.QDB_VU4LQWH3Y.device.Device_QDB_VU4LQWH3Y
+    init:
+      name: qdb_vu4lqwh3y
+      data_file: .data/QDB-VU4LQWH3Y_edfig7a.csv
+    parameters:
+      row_index:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 198.0
+        unit: index
+        monitor: true
+      column_index:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 200.0
+        unit: index
+        monitor: true
+      matrix_value:
+        unit: '%'

@@ -1,0 +1,38 @@
+{
+  "contribution_id": "QDB-RT4DFPI8O",
+  "python_safe_id": "QDB_RT4DFPI8O",
+  "data_description": "This Excel file appears to be figure-source tabular data for Figure 2c, specifically the \u201c2-Quantum Peak\u201d panel from a two-dimensional terahertz spectroscopy measurement. Operationally, it should be treated as a derived spectral dataset: likely tabulated axis coordinates and signal values for the 2-quantum feature after processing, such as Fourier transformation of measured time-domain signals into a 2D frequency-domain representation. Instrument/capability context is inferred rather than directly confirmed from the file name alone: the source measurement likely used a non-collinear two-pulse THz spectroscopy setup with phase-matched signal generation and electro-optic sampling of the emitted nonlinear field. Because this is a supplementary spreadsheet rather than a raw acquisition export, important control channels are likely absent or only implicit, including raw time traces, pulse timing scans, detector calibration, phase correction steps, averaging details, and full instrument metadata. Axis definitions and units should therefore be verified inside the sheet, and raw experimental controls should be considered uncertain or unavailable.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-RT4DFPI8O_2-Quantum.csv",
+  "prompt_title": "What information is directly available in the selected Figure 2c (2-Quantum Peak) export, and what limited descriptive analysis can be defended without invoking unseen parts of the figure or paper",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_RT4DFPI8O",
+  "device_module_path": "generations.devices.QDB_RT4DFPI8O.device",
+  "parameters": [
+    {
+      "name": "delay_frequency_axis",
+      "parameter_type": "independent",
+      "unit": "THz",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Figure 2c (2-Quantum Peak) to Unnamed: 19",
+      "description": "Delay-frequency coordinate explicitly labeled in the sheet ('Delay Frequency Axis'); numeric values are laid out across the populated columns.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "two_quantum_peak_signal",
+      "parameter_type": "dependent",
+      "unit": "arb. u.",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Figure 2c (2-Quantum Peak) to Unnamed: 19",
+      "description": "Processed 2-quantum peak spectral signal/intensity associated with the delay-frequency axis; exact normalization/unit is not specified in the visible export.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

@@ -1,0 +1,40 @@
+instruments:
+  qdb_q8wxfe78j:
+    type: generations.devices.QDB_Q8WXFE78J.device.Device_QDB_Q8WXFE78J
+    init:
+      name: qdb_q8wxfe78j
+      data_file: .data/QDB-Q8WXFE78J_2f_fitdata.csv
+    parameters:
+      curve_index:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 2.0
+        unit: ''
+        monitor: true
+      angle_deg:
+        initial_value: 0.0
+        limits:
+        - -225.0
+        - 315.0003
+        unit: deg
+        monitor: true
+      d_delta_H_dI:
+        unit: mT mA^-1
+      d_delta_H_dI_error:
+        unit: mT mA^-1
+      comparison_angle:
+        initial_value: 0.0
+        limits:
+        - -1080.0
+        - 1080.0
+        unit: deg
+        monitor: true
+      comparison_d_delta_H_dI:
+        unit: mT mA^-1
+      comparison_d_delta_H_dI_calculation:
+        unit: mT mA^-1
+      comparison_d_delta_H_dI_calculation_1:
+        unit: mT mA^-1
+      comparison_best_abs_residual:
+        unit: mT mA^-1

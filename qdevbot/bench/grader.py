@@ -51,9 +51,10 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
         return grade
 
     try:
-        # Read task_id from the benchmark for the agent_result.json synthesis.
-        task_json = json.loads((task_dir / ".data" / "task.json").read_text())
-        task_id = task_json.get("id", task_dir.name)
+        # Use our canonical task_id (underscore form, matches the seed dir name)
+        # so ResultExtractor writes summary/ back into the seed dir we read from.
+        # Upstream's _normalize_task_id handles hyphen ↔ underscore for rubric lookup.
+        task_id = task_dir.name
 
         # Build summary/ via retrieval (writes agent_result.json + invokes ResultExtractor).
         write_summary(run_task_dir, task_id=task_id, model=judge_model)

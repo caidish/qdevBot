@@ -1,0 +1,62 @@
+{
+  "contribution_id": "QDB-4NG207WKC",
+  "python_safe_id": "QDB_4NG207WKC",
+  "data_description": "This packaged CSV is a tidy gated-transport table with columns `gate_voltage`, `carrier_density`, `temperature`, and `averaged_conductivity`. Each row gives one conductivity value at a particular gate setting and temperature, with `carrier_density` providing the calibrated density version of the same horizontal sweep. The dataset supports identifying a conductivity minimum near zero carrier density, tracking how that minimum changes with temperature, and comparing the negative- and positive-density sides for asymmetry. It does not by itself contain tunnelling spectra, magnetic-field data, or direct evidence for the full paper-level mechanism.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-4NG207WKC_averaged_conductivity.csv",
+  "prompt_title": "Where is the conductivity minimum in this gated sweep, how does it evolve with temperature, and does comparing the negative- and positive-density sides reveal a transport asymmetry",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_4NG207WKC",
+  "device_module_path": "generations.devices.QDB_4NG207WKC.device",
+  "parameters": [
+    {
+      "name": "gate_voltage",
+      "parameter_type": "independent",
+      "unit": "V",
+      "min_value": -4.0,
+      "max_value": 4.0,
+      "initial_value": 0.0,
+      "csv_column": "gate_voltage",
+      "description": "Gate sweep coordinate for the conductivity measurement.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "carrier_density",
+      "parameter_type": "independent",
+      "unit": "10^12 cm^-2",
+      "min_value": -3.688029577997216,
+      "max_value": 3.688029577997188,
+      "initial_value": 0.0,
+      "csv_column": "carrier_density",
+      "description": "Calibrated carrier-density version of the same horizontal sweep.",
+      "sweep_rate": null,
+      "derived_from": "gate_voltage"
+    },
+    {
+      "name": "temperature",
+      "parameter_type": "independent",
+      "unit": "K",
+      "min_value": 11.0,
+      "max_value": 150.0,
+      "initial_value": 11.0,
+      "csv_column": "temperature",
+      "description": "Stabilized temperature for each conductivity trace.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "averaged_conductivity",
+      "parameter_type": "dependent",
+      "unit": "S",
+      "min_value": 4.295415746989773e-10,
+      "max_value": 0.0001466328649633813,
+      "initial_value": null,
+      "csv_column": "averaged_conductivity",
+      "description": "Averaged conductivity at the selected gate/density and temperature.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

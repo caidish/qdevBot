@@ -1,0 +1,44 @@
+instruments:
+  qdb_pojhopnap:
+    type: generations.devices.QDB_POJHOPNAP.device.Device_QDB_POJHOPNAP
+    init:
+      name: qdb_pojhopnap
+      data_file: .data/QDB-POJHOPNAP_MFM_2K.csv
+    parameters:
+      x_index:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 169.0
+        unit: index
+        monitor: true
+      y_index:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 169.0
+        unit: index
+        monitor: true
+      contrast_outer_fraction:
+        initial_value: 0.25
+        limits:
+        - 0.05
+        - 0.49
+        unit: ''
+        monitor: true
+      delta_dzfz_pn_per_um:
+        unit: pN/um
+      delta_dzfz_n_per_m:
+        unit: N/m
+      temperature_k:
+        unit: K
+      extended_contrast_dx_pn_per_um:
+        unit: pN/um
+      extended_contrast_dy_pn_per_um:
+        unit: pN/um
+      extended_contrast_magnitude_pn_per_um:
+        unit: pN/um
+      extended_contrast_angle_deg:
+        unit: deg
+      extended_contrast_to_mad_ratio:
+        unit: ''

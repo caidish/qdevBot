@@ -1,0 +1,86 @@
+{
+  "contribution_id": "QDB-S7RFTH8WS",
+  "python_safe_id": "QDB_S7RFTH8WS",
+  "data_description": "This packaged CSV is a strict long-form double-gate photoresponse map with control columns `yoko_voltage` and `yoko_two_voltage` and lock-in channels `srs860x_r`, `srs860x_theta`, `srs860x_x`, and `srs860x_y`. Each row is one measured point in the 2D gate-voltage plane. The signed in-phase channel `srs860x_x` is the most direct observable for identifying photoresponse sign changes, while `srs860x_r` gives response magnitude and `theta`/`y` provide phase-sensitive cross-checks. The dataset supports locating sign-changing photoresponse structure and relating it to calibrated filling features in the double-gate plane, but it does not by itself determine the full microscopic mechanism.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-S7RFTH8WS_Photoresponse_DoubleGateMap_Dev.csv",
+  "prompt_title": "Does the double-gate photoresponse map show sign-changing structure tied to correlated filling features, and is the positive-integer-filling response consistent with electron-like carriers",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_S7RFTH8WS",
+  "device_module_path": "generations.devices.QDB_S7RFTH8WS.device",
+  "parameters": [
+    {
+      "name": "yoko_voltage",
+      "parameter_type": "independent",
+      "unit": "V",
+      "min_value": -1.2,
+      "max_value": 1.2,
+      "initial_value": 0.0,
+      "csv_column": "yoko_voltage",
+      "description": "Primary gate-voltage axis of the double-gate photoresponse map.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "yoko_two_voltage",
+      "parameter_type": "independent",
+      "unit": "V",
+      "min_value": -1.2,
+      "max_value": 1.2,
+      "initial_value": 0.0,
+      "csv_column": "yoko_two_voltage",
+      "description": "Secondary gate-voltage axis of the double-gate photoresponse map.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "srs860x_r",
+      "parameter_type": "dependent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "srs860x_r",
+      "description": "Lock-in magnitude channel for the photoresponse map.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "srs860x_theta",
+      "parameter_type": "dependent",
+      "unit": "deg",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "srs860x_theta",
+      "description": "Lock-in phase channel for the photoresponse map.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "srs860x_x",
+      "parameter_type": "dependent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "srs860x_x",
+      "description": "Signed in-phase photoresponse channel used to assess sign changes.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "srs860x_y",
+      "parameter_type": "dependent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "srs860x_y",
+      "description": "Quadrature photoresponse channel used as a phase-sensitive cross-check.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

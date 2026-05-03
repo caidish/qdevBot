@@ -150,15 +150,31 @@ def cmd_report(args, defaults) -> int:
     print(f"- parallel: {manifest.parallel}")
     print(f"- started: {manifest.started_at}")
     print(f"- finished: {manifest.finished_at}\n")
-    print("| task | status | reward | grade | duration |")
-    print("|---|---|---|---|---|")
+    if getattr(args, "cross_harness", False):
+        from .cross_harness import read_cache
+        xh = read_cache(runs_root / args.run_id)
+        if not xh:
+            print("(no cached cross_harness.json — re-run checkpoint with --cross-harness)\n")
+        header = "| task | status | reward | grade | xharness median (n) | duration |"
+        sep = "|---|---|---|---|---|---|"
+    else:
+        xh = None
+        header = "| task | status | reward | grade | duration |"
+        sep = "|---|---|---|---|---|"
+    print(header)
+    print(sep)
     for t in manifest.tasks:
         g = "—"
         if t.grade and t.grade.get("status") == "ok":
             g = f"{t.grade['total_score']:.1f}/{t.grade['max_score']:.1f}"
         elif t.grade and t.grade.get("status") in ("error", "skipped"):
             g = t.grade["status"]
-        print(f"| {t.task_id} | {t.status} | {t.reward} | {g} | {t.duration_seconds:.0f}s |")
+        if xh is not None:
+            xh_row = xh.get(t.task_id)
+            xh_str = f"{xh_row['median']:.2f} (n={xh_row['n']})" if xh_row else "—"
+            print(f"| {t.task_id} | {t.status} | {t.reward} | {g} | {xh_str} | {t.duration_seconds:.0f}s |")
+        else:
+            print(f"| {t.task_id} | {t.status} | {t.reward} | {g} | {t.duration_seconds:.0f}s |")
     return 0
 
 
@@ -197,6 +213,18 @@ def cmd_checkpoint(args, defaults) -> int:
     if not task_ids:
         print(f"No tasks found in {task_root / tier}", file=sys.stderr)
         return 2
+
+    # Pre-flight: every task's required CSV must be present locally.
+    from .fetcher import check_all
+    qdevbench_root = Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
+                                   Path.home() / "Documents" / "GitHub" / "qdevbench"))
+    pf = check_all(qdevbench_root=qdevbench_root, repo_root=REPO_ROOT)
+    if pf.fetched:
+        print(f"[checkpoint] {len(pf.fetched)} tasks have missing data files. Run:")
+        print(f"  qdevbot-bench fetch-data --qdevbench-root {qdevbench_root}")
+        print("Aborting.")
+        return 2
+
     print(f"[checkpoint] {len(task_ids)} tasks × {seeds} seeds (tier={tier}, parallel={parallel})")
 
     manifest = run_batch(
@@ -221,9 +249,25 @@ def cmd_checkpoint(args, defaults) -> int:
     baseline_id = args.baseline or find_baseline_run(runs_root, set(task_ids))
     if baseline_id is None:
         print("\n[checkpoint] no baseline found — this run becomes the baseline.")
+        if args.cross_harness:
+            from .cross_harness import load_reference_grades, write_cache
+            grades = load_reference_grades(qdevbench_root=qdevbench_root)
+            if grades:
+                write_cache(run_dir=runs_root / manifest.run_id,
+                            qdevbench_root=qdevbench_root, grades=grades)
+                print(f"[checkpoint] cached cross-harness grades for {len(grades)} tasks")
         return 0
 
-    md = render_markdown(compare_runs(runs_root / baseline_id, runs_root / manifest.run_id))
+    xh = None
+    if args.cross_harness:
+        from .cross_harness import load_reference_grades, write_cache
+        xh = load_reference_grades(qdevbench_root=qdevbench_root)
+        if xh:
+            write_cache(run_dir=runs_root / manifest.run_id,
+                        qdevbench_root=qdevbench_root, grades=xh)
+
+    md = render_markdown(compare_runs(runs_root / baseline_id, runs_root / manifest.run_id),
+                         cross_harness=xh)
     sys.stdout.write("\n" + md)
     (runs_root / manifest.run_id / "comparison.md").write_text(md)
     return 0
@@ -243,6 +287,60 @@ def cmd_init(args, defaults) -> int:
         "seeds": 3,
     }, indent=2))
     print(f"wrote {DEFAULT_BENCH_JSON}")
+    return 0
+
+
+def cmd_import_silver(args, defaults) -> int:
+    from .importer import import_silver
+
+    qdevbench_root = Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
+                                   Path.home() / "Documents" / "GitHub" / "qdevbench"))
+    repo_root = REPO_ROOT
+    report = import_silver(
+        qdevbench_root=qdevbench_root,
+        repo_root=repo_root,
+        force=bool(args.force),
+        dry_run=bool(args.dry_run),
+    )
+    print(f"## Imported ({len(report.imported)})")
+    for tid in report.imported:
+        print(f"- {tid}")
+    if report.skipped_existing:
+        print(f"\n## Skipped (already present) ({len(report.skipped_existing)})")
+        for tid in report.skipped_existing:
+            note = " (preserved hand-curated .eval-meta.yaml)" if tid in report.preserved_meta else ""
+            print(f"- {tid}{note}")
+    if report.upstream_issues:
+        print(f"\n## Upstream issues to file ({len(report.upstream_issues)})")
+        for tid, reason in report.upstream_issues:
+            print(f"- {tid}: {reason}")
+    if report.small_csvs_added_to_allowlist:
+        print(f"\n## Gitignore allowlist updated for {len(report.small_csvs_added_to_allowlist)} small CSVs")
+    return 0
+
+
+def cmd_fetch_data(args, defaults) -> int:
+    from .fetcher import fetch_data
+
+    qdevbench_root = Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
+                                   Path.home() / "Documents" / "GitHub" / "qdevbench"))
+    repo_root = REPO_ROOT
+    report = fetch_data(
+        qdevbench_root=qdevbench_root,
+        repo_root=repo_root,
+        only_task=getattr(args, "task", None),
+        check_only=bool(args.check),
+    )
+    total_bytes = sum(b for _, _, b in report.fetched)
+    verb = "Would fetch" if args.check else "Fetched"
+    print(f"{verb}: {len(report.fetched)} files ({total_bytes / 1_048_576:.1f} MiB)")
+    print(f"Already present: {len(report.already_present)}")
+    if report.missing_upstream:
+        print(f"\n## Upstream issues to file ({len(report.missing_upstream)})")
+        for tid, name in report.missing_upstream:
+            print(f"- {tid}: missing {name}")
+    if args.check and report.fetched:
+        return 1
     return 0
 
 
@@ -281,6 +379,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pp = sub.add_parser("report", parents=[common])
     pp.add_argument("run_id")
+    pp.add_argument("--cross-harness", dest="cross_harness", action="store_true",
+                    help="add a column with cached qdevbench cross-harness median grade")
     pp.set_defaults(func=cmd_report)
 
     pc = sub.add_parser("compare", parents=[common])
@@ -300,7 +400,23 @@ def build_parser() -> argparse.ArgumentParser:
     pck.add_argument("--baseline", help="run_id to compare against (default: auto-discover)")
     pck.add_argument("--no-compare", action="store_true", help="skip the comparison step")
     pck.add_argument("--note", help="free-text note stored in manifest")
+    pck.add_argument("--qdevbench-root", dest="qdevbench_root")
+    pck.add_argument("--cross-harness", dest="cross_harness", action="store_true",
+                     help="join qdevbench cross-harness reference grades into the report")
     pck.set_defaults(func=cmd_checkpoint)
+
+    pis = sub.add_parser("import-silver", parents=[common])
+    pis.add_argument("--qdevbench-root", dest="qdevbench_root")
+    pis.add_argument("--force", action="store_true")
+    pis.add_argument("--dry-run", dest="dry_run", action="store_true")
+    pis.set_defaults(func=cmd_import_silver)
+
+    pf = sub.add_parser("fetch-data", parents=[common])
+    pf.add_argument("--qdevbench-root", dest="qdevbench_root")
+    pf.add_argument("--task", help="scope to one task id")
+    pf.add_argument("--check", action="store_true",
+                    help="report what would be fetched; exit 1 if anything missing")
+    pf.set_defaults(func=cmd_fetch_data)
 
     return p
 

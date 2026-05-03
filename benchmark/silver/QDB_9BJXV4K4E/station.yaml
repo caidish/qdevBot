@@ -1,0 +1,29 @@
+instruments:
+  qdb_9bjxv4k4e:
+    type: generations.devices.QDB_9BJXV4K4E.device.Device_QDB_9BJXV4K4E
+    init:
+      name: qdb_9bjxv4k4e
+      data_file: .data/QDB-9BJXV4K4E_Fig2c_results.csv
+    parameters:
+      qdac1_OTR:
+        initial_value: 0.00021
+        limits:
+        - -0.00021
+        - 0.00021
+        unit: V
+        monitor: true
+      qdac1_SRP:
+        initial_value: -1.823
+        limits:
+        - -1.823
+        - -1.801
+        unit: V
+        monitor: true
+      lockin1_X:
+        unit: V
+      lockin1_R:
+        unit: V
+      CurrR:
+        unit: A
+      id:
+        unit: '1'

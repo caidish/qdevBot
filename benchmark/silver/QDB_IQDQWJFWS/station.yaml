@@ -1,0 +1,43 @@
+instruments:
+  qdb_iqdqwjfws:
+    type: generations.devices.QDB_IQDQWJFWS.device.Device_QDB_IQDQWJFWS
+    init:
+      name: qdb_iqdqwjfws
+      data_file: .data/QDB-IQDQWJFWS_Fig.1c.csv
+    parameters:
+      bias_undoped:
+        initial_value: 0.0
+        limits:
+        - -2.0
+        - 2.0
+        unit: V
+        monitor: true
+      bias_doped:
+        initial_value: 0.0
+        limits:
+        - -0.98999
+        - 0.98999
+        unit: V
+        monitor: true
+      bias:
+        initial_value: 0.0
+        limits:
+        - -0.98999
+        - 0.98999
+        unit: V
+        monitor: true
+      sample_condition:
+        initial_value: undoped
+        monitor: true
+      undoped:
+        unit: a.u.
+      doped:
+        unit: a.u.
+      signal:
+        unit: a.u.
+      undoped_at_bias:
+        unit: a.u.
+      doped_at_bias:
+        unit: a.u.
+      trace_difference:
+        unit: a.u.

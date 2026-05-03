@@ -1,0 +1,108 @@
+instruments:
+  qdb_wj3fwnjms:
+    type: generations.devices.QDB_WJ3FWNJMS.device.Device_QDB_WJ3FWNJMS
+    init:
+      name: qdb_wj3fwnjms
+      data_file: .data/QDB-WJ3FWNJMS_fig1d.csv
+    parameters:
+      temperature:
+        initial_value: 4.2
+        limits:
+        - 4.2
+        - 100.0
+        unit: K
+        monitor: true
+      bias:
+        initial_value: 0.0
+        limits:
+        - -200.0
+        - 200.0
+        unit: meV
+        monitor: true
+      dI_dV:
+        unit: nS
+      zero_bias_dI_dV:
+        unit: nS
+      high_bias_dI_dV:
+        unit: nS
+      feature_strength:
+        unit: nS
+      feature_strength_normalized:
+        unit: ''
+      feature_center_bias:
+        unit: meV
+      high_bias_conductance_slope:
+        unit: nS/K
+      zero_bias_conductance_slope:
+        unit: nS/K
+      feature_reduction_temperature:
+        unit: K
+      feature_disappearance_temperature:
+        unit: K
+      feature_reduction_interval_start:
+        unit: K
+      feature_reduction_interval_end:
+        unit: K
+      bias_4p2K:
+        initial_value: 0.0
+        limits:
+        - -200.0
+        - 200.0
+        unit: meV
+        monitor: true
+      dI_dV_4p2K:
+        unit: nS
+      bias_5K:
+        initial_value: 0.0
+        limits:
+        - -200.0
+        - 200.0
+        unit: meV
+        monitor: true
+      dI_dV_5K:
+        unit: nS
+      bias_20K:
+        initial_value: 0.0
+        limits:
+        - -200.0
+        - 200.0
+        unit: meV
+        monitor: true
+      dI_dV_20K:
+        unit: nS
+      bias_40K:
+        initial_value: 0.0
+        limits:
+        - -200.0
+        - 200.0
+        unit: meV
+        monitor: true
+      dI_dV_40K:
+        unit: nS
+      bias_60K:
+        initial_value: 0.0
+        limits:
+        - -200.0
+        - 200.0
+        unit: meV
+        monitor: true
+      dI_dV_60K:
+        unit: nS
+      bias_80K:
+        initial_value: 0.0
+        limits:
+        - -200.0
+        - 200.0
+        unit: meV
+        monitor: true
+      dI_dV_80K:
+        unit: nS
+      bias_100K:
+        initial_value: 0.0
+        limits:
+        - -200.0
+        - 200.0
+        unit: meV
+        monitor: true
+      dI_dV_100K:
+        unit: nS

@@ -1,0 +1,6 @@
+added_at: 2026-05-02
+added_in_commit: 47b40e168796da88fa7e277688f89a3980df6261
+added_because: |
+  Bulk import of qdevbench silver tier for systematic benchmarking.
+  See docs/superpowers/specs/2026-05-02-systematic-silver-benchmark-design.md.
+exercises: []

@@ -1,0 +1,110 @@
+{
+  "contribution_id": "QDB-SUZ84YW9X",
+  "python_safe_id": "QDB_SUZ84YW9X",
+  "data_description": "Excel figure-source dataset containing processed transport traces for two graphene device configurations, with columns for `Remote_Density, 10^12 cm^-2` vs `Remote_Resistivity, Ohm`, `Proximity_Density, 10^12 cm^-2` vs `Proximity_Resistivity, Ohm`, and corresponding inset trace pairs. Operationally, this is a comparison dataset of resistivity versus carrier density for remote-gated and proximity-gated hBN-encapsulated monolayer graphene devices, likely derived from Hall-bar magnetotransport measurements. The file appears post-processed for plotting rather than raw acquisition output: it reports carrier density directly instead of raw gate voltages, and it does not expose explicit measurement settings such as top/bottom gate biases, magnetic field, temperature, excitation amplitude/frequency, or contact-terminal configuration. Those controls are therefore inferred and uncertain, but the likely measurement capability is cryogenic low-frequency lock-in transport with gate-bias sourcing on graphene devices, where density is extracted from gate sweeps and resistivity is calculated from measured transport voltages.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-SUZ84YW9X_Figure 1A.csv",
+  "prompt_title": "Based on the Figure 1A resistivity-versus-density traces alone, how does the peak near charge neutrality differ between the Proximity and Remote conditions, and what qualitative conclusion can be drawn about neutrality-point broadening",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_SUZ84YW9X",
+  "device_module_path": "generations.devices.QDB_SUZ84YW9X.device",
+  "parameters": [
+    {
+      "name": "Remote_Density, 10^12 cm^-2",
+      "parameter_type": "independent",
+      "unit": "10^12 cm^-2",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Remote_Density, 10^12 cm^-2",
+      "description": "Carrier density for the remote-gated device trace; treated as the swept/control axis.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "Remote_Resistivity, Ohm",
+      "parameter_type": "dependent",
+      "unit": "Ohm",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Remote_Resistivity, Ohm",
+      "description": "Measured resistivity corresponding to the remote-gated device trace.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "Proximity_Density, 10^12 cm^-2",
+      "parameter_type": "independent",
+      "unit": "10^12 cm^-2",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Proximity_Density, 10^12 cm^-2",
+      "description": "Carrier density for the proximity-gated device trace; treated as the swept/control axis.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "Proximity_Resistivity, Ohm",
+      "parameter_type": "dependent",
+      "unit": "Ohm",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Proximity_Resistivity, Ohm",
+      "description": "Measured resistivity corresponding to the proximity-gated device trace.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "Inset_Remote_density, 10^12 cm^-2",
+      "parameter_type": "independent",
+      "unit": "10^12 cm^-2",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Inset_Remote_density, 10^12 cm^-2",
+      "description": "Carrier density for the inset remote-device trace; treated as the swept/control axis near charge neutrality.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "Inset_Remote_resistivity, Ohm",
+      "parameter_type": "dependent",
+      "unit": "Ohm",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Inset_Remote_resistivity, Ohm",
+      "description": "Measured resistivity for the inset remote-device trace.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "Inset_Proximity_density, 10^12 cm^-2",
+      "parameter_type": "independent",
+      "unit": "10^12 cm^-2",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Inset_Proximity_density, 10^12 cm^-2",
+      "description": "Carrier density for the inset proximity-device trace; treated as the swept/control axis near charge neutrality.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "Inset_Proximity_resistivity, Ohm",
+      "parameter_type": "dependent",
+      "unit": "Ohm",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "Inset_Proximity_resistivity, Ohm",
+      "description": "Measured resistivity for the inset proximity-device trace.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

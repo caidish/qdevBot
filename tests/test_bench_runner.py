@@ -267,3 +267,35 @@ def test_run_batch_parallel_with_multiple_seeds_isolates_per_seed_dirs(tmp_path:
     assert len(seen_paths) == 4
     rels = {p.parts[-2:] for p in seen_paths}     # ("A", "seed-0"), etc.
     assert rels == {("A", "seed-0"), ("A", "seed-1"), ("B", "seed-0"), ("B", "seed-1")}
+
+
+def test_run_one_task_errors_when_required_csv_missing(tmp_path, monkeypatch):
+    """If station.yaml references a CSV that isn't on disk, runner errors before invoking Docker."""
+    from qdevbot.bench import runner
+
+    # Build a fake task with task.json present but no .data/<csv>.
+    task_dir = tmp_path / "task"
+    (task_dir / ".data").mkdir(parents=True)
+    (task_dir / ".data" / "task.json").write_text('{"id":"QDB-MISS","prompt":""}')
+    (task_dir / "station.yaml").write_text("data_file: .data/QDB-MISS.csv\n")
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    # Should never reach subprocess.run.
+    def fake_run(*a, **kw):
+        raise AssertionError("subprocess.run should not be called when CSV missing")
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+
+    res = runner.run_one_task(
+        task_dir=task_dir,
+        task_id="QDB_MISS",
+        run_dir=run_dir,
+        slot_id=0,
+        run_id="r",
+        timeout_sec=10,
+        seed=0,
+    )
+    assert res.row.status == "error"
+    assert res.row.exit_code == -1

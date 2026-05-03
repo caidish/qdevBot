@@ -1,0 +1,62 @@
+{
+  "contribution_id": "QDB-Q42UJRD0T",
+  "python_safe_id": "QDB_Q42UJRD0T",
+  "data_description": "Post-processed 2D transport-map export from a double-gated suspended graphene electrochemical device measurement. The table records the sweep coordinates \\(V_t+V_b\\) and \\(V_t-V_b\\) (in volts) together with in-plane electronic conductance (uS) and out-of-plane proton current (A), representing a gate-space map of coupled electronic and proton-transport response. This likely comes from a multichannel electrical gating and transport setup capable of independently biasing top and bottom gates and reading graphene conductance alongside proton-transport current through the device. Because this export is derived and does not include raw acquisition metadata, the original instrument controls and protocol details\u2014such as separate \\(V_t\\) and \\(V_b\\) values, sweep direction/rate, drain-source bias, device variant, electrolyte choice, and whether proton current was directly measured or inferred from channel currents\u2014are uncertain and must be inferred from context.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-Q42UJRD0T_figure-2a-transport-map.csv",
+  "prompt_title": "From the selected two-dimensional transport map, how does electronic conductance vary across vt_plus_vb_v and vt_minus_vb_v, and what limits does this file place on conclusions about proton transport or hydrogenation",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_Q42UJRD0T",
+  "device_module_path": "generations.devices.QDB_Q42UJRD0T.device",
+  "parameters": [
+    {
+      "name": "vt_plus_vb_v",
+      "parameter_type": "independent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "vt_plus_vb_v",
+      "description": "Sum of top-gate and bottom-gate voltages used as a swept gate-space coordinate",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "vt_minus_vb_v",
+      "parameter_type": "independent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "vt_minus_vb_v",
+      "description": "Difference between top-gate and bottom-gate voltages used as a swept gate-space coordinate",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "electronic_conductance_uS",
+      "parameter_type": "dependent",
+      "unit": "uS",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "electronic_conductance_uS",
+      "description": "Measured in-plane electronic conductance of the device",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "proton_current_A",
+      "parameter_type": "dependent",
+      "unit": "A",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "proton_current_A",
+      "description": "Measured out-of-plane proton transport current through the device",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

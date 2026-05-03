@@ -102,3 +102,17 @@ def test_render_markdown_emits_table_and_summary(tmp_path: Path):
     assert "±" in md
     assert "+0.67" in md or "**+0.67**" in md   # delta formatting
     assert "Mean across tasks" in md
+
+
+def test_render_markdown_includes_cross_harness_columns(tmp_path: Path):
+    from qdevbot.bench.compare import compare_runs, render_markdown
+
+    a = _make_run(tmp_path, "runA", scores_per_task={"QDB_X": [3.0]})
+    b = _make_run(tmp_path, "runB", scores_per_task={"QDB_X": [3.5]})
+    cmp_ = compare_runs(a, b)
+
+    xh = {"QDB_X": {"n": 4, "n_harnesses": 2, "median": 3.0, "best": 4.0, "max_score": 4.0}}
+    md = render_markdown(cmp_, cross_harness=xh)
+    assert "xharness median (n)" in md
+    assert "3.00 (n=4)" in md
+    assert "## Cross-harness" in md

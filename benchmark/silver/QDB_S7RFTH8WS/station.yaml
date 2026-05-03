@@ -1,0 +1,55 @@
+instruments:
+  qdb_s7rfth8ws:
+    type: generations.devices.QDB_S7RFTH8WS.device.Device_QDB_S7RFTH8WS
+    init:
+      name: qdb_s7rfth8ws
+      data_file: .data/QDB-S7RFTH8WS_Photoresponse_DoubleGateMap_Dev.csv
+    parameters:
+      yoko_voltage:
+        initial_value: 0.0
+        limits:
+        - -1.319999999999989
+        - 1.319999999999989
+        unit: V
+        monitor: true
+      yoko_two_voltage:
+        initial_value: 0.0
+        limits:
+        - -1.319999999999989
+        - 1.319999999999989
+        unit: V
+        monitor: true
+      srs860x_r:
+        unit: V
+      srs860x_theta:
+        unit: deg
+      srs860x_x:
+        unit: V
+      srs860x_y:
+        unit: V
+      computed_r_from_xy:
+        unit: V
+      computed_theta_from_xy:
+        unit: deg
+      interpolation_mode:
+        unit: ''
+      points_in_dataset:
+        unit: ''
+      map_r_min:
+        unit: V
+      map_r_max:
+        unit: V
+      map_theta_range:
+        unit: deg
+      map_x_sign_change_present:
+        unit: ''
+      map_y_sign_change_present:
+        unit: ''
+      map_r_peak_yoko_voltage:
+        unit: V
+      map_r_peak_yoko_two_voltage:
+        unit: V
+      map_r_trough_yoko_voltage:
+        unit: V
+      map_r_trough_yoko_two_voltage:
+        unit: V

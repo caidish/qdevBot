@@ -616,3 +616,22 @@ Plan: `docs/superpowers/plans/2026-05-01-in-repo-silver-eval-harness.md`
 - [x] Docs: bench/README + docker/README updated.
 - [ ] End-to-end smoke (manual): `qdevbot-bench checkpoint --seeds 1` against QDB_11I1RKMGG.
 - [ ] PRD candidates filed against qdevbench as we hit them (see spec section).
+
+## Phase 6 — Systematic silver benchmark (2026-05-02)
+
+Spec: `docs/superpowers/specs/2026-05-02-systematic-silver-benchmark-design.md`
+Plan: `docs/superpowers/plans/2026-05-02-systematic-silver-benchmark.md`
+
+- [x] `.gitignore` blanket rule for `benchmark/silver/*/.data/*.csv` + small-CSV allowlist.
+- [x] `qdevbot/bench/importer.py` + `import_silver()` library + 6 tests.
+- [x] `qdevbot-bench import-silver` subcommand.
+- [x] `qdevbot/bench/fetcher.py` + `fetch_data()`/`check_all()` + 5 tests.
+- [x] `qdevbot-bench fetch-data` subcommand + `checkpoint` pre-flight.
+- [x] Runner pre-flight: error early when required CSV missing (1 test).
+- [x] `qdevbot/bench/cross_harness.py` loader + 4 tests.
+- [x] `--cross-harness` flag on `checkpoint` + `report`; cross-harness columns in `compare.render_markdown`.
+- [x] Bulk import: 49 tasks committed to `benchmark/silver/`; 10 heavy CSVs fetched (~130 MiB, gitignored).
+- [x] `manual_test.md` covering import, fetch, gitignore, runner pre-flight, cross-harness column.
+- [x] First systematic run: `run_2026-05-02_122343_silver`. 50 tasks × 1 seed × 4 parallel, 3.75 hr wall-time. **31 smoke_pass / 18 smoke_fail / 1 error**. **Mean qdevbot grade = mean cross-harness median = 2.94/4 (parity)** across 31 ok-graded tasks. 7 beat / 18 match / 6 under. Archived at `docs/superpowers/results/run_2026-05-02_122343_silver.md`.
+- [x] Resumed 3-seed: 50 tasks × 3 seeds, 22.5 hr wall-time. **96/150 smoke pass (64%) · 46/50 tasks graded · mean 3.15/4 → rank #1** vs cross-harness (closest: codex/gpt-5.3-codex 3.01). All-50 mean (failed=0) lifted from 1.82 → 2.90. Archived at `docs/superpowers/results/run_2026-05-02_122343_silver_3seed.md`.
+- [x] Filed evolving issue [#13](https://github.com/caidish/qdevBot/issues/13) (artifact-path mismatch) + qdevbench upstream [#7](https://github.com/caidish/qdevbench/issues/7) (QDB_TH78ND32U unsolvable as generated). Future analysis target: 4 tasks where 0/3 seeds smoke-passed.

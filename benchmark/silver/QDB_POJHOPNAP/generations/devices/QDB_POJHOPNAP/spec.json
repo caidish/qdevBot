@@ -1,0 +1,50 @@
+{
+  "contribution_id": "QDB-POJHOPNAP",
+  "python_safe_id": "QDB_POJHOPNAP",
+  "data_description": "This file appears to be a post-processed 2D scan export from a cryogenic magnetic force microscopy / low-temperature AFM measurement, likely from an attocube attoAFM-i with magnetic MFM probes, although that instrument linkage is inferred from context rather than encoded in the file. The table contains lateral scan indices (`x_index`, `y_index`) and a derived signal `delta_dzfz_pn_per_um`, which is most naturally interpreted as a differential vertical force-gradient / differential Meissner-response map in pN/\u00b5m; because the values are already converted into force-gradient units and positions are given as indices rather than explicit calibrated coordinates, this dataset should be treated as an analysis-ready image layer rather than raw cantilever readout. Raw acquisition controls are not exposed in this file, so temperature, tip height, contact-potential compensation bias, scan direction, constant-height versus z-sweep mode, resonance-tracking settings, and exact sample-region identity must be inferred externally and are uncertain at the file level. Operationally, the dataset captures spatial variation in a superconductivity-sensitive magnetic-force signal across a scanned surface, suitable for comparing local contrast patterns or reconstructing a 2D differential force-gradient image, but not for reproducing the underlying instrument control sequence from the file alone.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-POJHOPNAP_MFM_2K.csv",
+  "prompt_title": "Using only this 2 K delta_dzfz map, is there a robust spatial contrast between extended regions of the scan, and what are the direction and magnitude of that contrast under the same measurement conditions",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_POJHOPNAP",
+  "device_module_path": "generations.devices.QDB_POJHOPNAP.device",
+  "parameters": [
+    {
+      "name": "x_index",
+      "parameter_type": "independent",
+      "unit": "index",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "x_index",
+      "description": "Lateral scan position index along the x direction",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "y_index",
+      "parameter_type": "independent",
+      "unit": "index",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "y_index",
+      "description": "Lateral scan position index along the y direction",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "delta_dzfz_pn_per_um",
+      "parameter_type": "dependent",
+      "unit": "pN/um",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "delta_dzfz_pn_per_um",
+      "description": "Derived differential vertical force-gradient signal mapped over the scan area",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

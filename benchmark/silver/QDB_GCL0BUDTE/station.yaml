@@ -1,0 +1,78 @@
+instruments:
+  qdb_gcl0budte:
+    type: generations.devices.QDB_GCL0BUDTE.device.Device_QDB_GCL0BUDTE
+    init:
+      name: qdb_gcl0budte
+      data_file: .data/QDB-GCL0BUDTE_Extended Fig. 1a.csv
+    parameters:
+      d:
+        initial_value: 0.0
+        limits:
+        - -200.0
+        - 200.0
+        unit: nm
+        monitor: true
+      Vs:
+        initial_value: 0.0
+        limits:
+        - -500.0
+        - 700.0
+        unit: mV
+        monitor: true
+      dI_dVs:
+        unit: a.u.
+      dI_dVs_normalized:
+        unit: ''
+      feature_peak_Vs:
+        unit: mV
+      feature_peak_dI_dVs:
+        unit: a.u.
+      feature_peak_prominence:
+        unit: a.u.
+      feature_dip_Vs:
+        unit: mV
+      feature_dip_dI_dVs:
+        unit: a.u.
+      feature_dip_prominence:
+        unit: a.u.
+      spatial_feature_peak_d:
+        unit: nm
+      spatial_feature_dip_d:
+        unit: nm
+      bias_gradient:
+        unit: a.u./mV
+      spatial_gradient:
+        unit: a.u./nm
+      d_max_sweep_rate:
+        initial_value: 1.0e15
+        limits:
+        - 0.0
+        - 1.0e15
+        unit: nm/s
+        monitor: true
+      Vs_max_sweep_rate:
+        initial_value: 1.0e15
+        limits:
+        - 0.0
+        - 1.0e15
+        unit: mV/s
+        monitor: true
+      measurement_delay:
+        initial_value: 0.0
+        limits:
+        - 0.0
+        - 60.0
+        unit: s
+        monitor: true
+      d_min:
+        unit: nm
+      d_max:
+        unit: nm
+      Vs_min:
+        unit: mV
+      Vs_max:
+        unit: mV
+      n_d_points:
+        unit: ''
+      n_vs_points:
+        unit: ''

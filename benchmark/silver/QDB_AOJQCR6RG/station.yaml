@@ -1,0 +1,38 @@
+instruments:
+  qdb_aojqcr6rg:
+    type: generations.devices.QDB_AOJQCR6RG.device.Device_QDB_AOJQCR6RG
+    init:
+      name: qdb_aojqcr6rg
+      data_file: .data/QDB-AOJQCR6RG_Sheet1.csv
+    parameters:
+      T:
+        initial_value: 2.0001
+        limits:
+        - 2.0001
+        - 300.0
+        unit: K
+        monitor: true
+      Gxx:
+        unit: 1/Ohm
+      T_min:
+        unit: K
+      T_max:
+        unit: K
+      Gxx_min:
+        unit: 1/Ohm
+      Gxx_max:
+        unit: 1/Ohm
+      dGxx_total:
+        unit: 1/Ohm
+      mean_dGxx_dT:
+        unit: 1/Ohm/K
+      n_points:
+        unit: ''
+      observed_temperature_dependence:
+        unit: ''
+      limited_conclusion:
+        unit: ''
+      data_source:
+        unit: ''
+      using_fallback_data:
+        unit: ''

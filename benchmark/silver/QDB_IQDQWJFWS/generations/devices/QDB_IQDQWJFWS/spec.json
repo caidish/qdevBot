@@ -1,0 +1,62 @@
+{
+  "contribution_id": "QDB-IQDQWJFWS",
+  "python_safe_id": "QDB_IQDQWJFWS",
+  "data_description": "Excel table of voltage-dependent spectroscopy data with separate bias columns and signal columns for \u201cundoped\u201d and \u201cdoped\u201d conditions (`V(V), undoped, V(V).1, doped`). The layout is consistent with exported STM/STS plot data, most likely a bias-resolved tunnelling spectroscopy trace such as dI/dV or normalized conductance versus sample bias from a low-temperature scanning tunnelling microscope/spectroscopy system; broader capabilities such as temperature and magnetic-field control are likely relevant to the platform but are not directly encoded here. This file appears to be post-processed or figure-source data rather than a raw instrument log: it provides plotted x\u2013y values for two sample conditions, but does not retain explicit acquisition controls such as tunnelling current setpoint, tip location, scan area, lock-in parameters, temperature, or magnetic field, so those instrument linkages are inferred and uncertain.",
+  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-IQDQWJFWS_Fig.1c.csv",
+  "prompt_title": "What changes are directly visible between the undoped and doped voltage-dependent traces in Fig.1c, and can this sheet by itself discriminate between simple s-wave and chiral sign-changing pairing",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_IQDQWJFWS",
+  "device_module_path": "generations.devices.QDB_IQDQWJFWS.device",
+  "parameters": [
+    {
+      "name": "V(V)",
+      "parameter_type": "independent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "V(V)",
+      "description": "Sample bias voltage for the undoped spectroscopy trace",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "undoped",
+      "parameter_type": "dependent",
+      "unit": "a.u.",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "undoped",
+      "description": "Undoped spectroscopy signal, likely differential conductance or normalized tunnelling conductance",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "V(V).1",
+      "parameter_type": "independent",
+      "unit": "V",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "V(V).1",
+      "description": "Sample bias voltage for the doped spectroscopy trace",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "doped",
+      "parameter_type": "dependent",
+      "unit": "a.u.",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "doped",
+      "description": "Doped spectroscopy signal, likely differential conductance or normalized tunnelling conductance",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}
