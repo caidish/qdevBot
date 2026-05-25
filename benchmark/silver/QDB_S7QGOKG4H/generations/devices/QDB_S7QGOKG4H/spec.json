@@ -2,7 +2,7 @@
   "contribution_id": "QDB-S7QGOKG4H",
   "python_safe_id": "QDB_S7QGOKG4H",
   "data_description": "This CSV is a figure-source table containing eight paired temperature (T) and resistivity (rho) series, i.e. repeated T/rho column blocks for the traces plotted in Fig. 2c. Operationally, it is suited for reconstructing or comparing temperature-dependent transport curves across multiple device states or sample/configuration variants, but the selector summary does not include explicit trace labels, units, or the fixed control settings associated with each pair. Based on the surrounding study context, the measurements were likely obtained with a cryogenic multi-terminal electrical transport setup with temperature control and resistivity readout, possibly under a fixed high magnetic field, but those instrument details are inferred rather than directly encoded in this file. This is a post-processed plotting dataset rather than a raw acquisition export, so underlying instrument channels and controls such as excitation current, magnetic field value/orientation, contact mapping, geometry corrections, and uncertainty estimates are absent or uncertain.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-S7QGOKG4H_Fig2c.csv",
+  "data_file": "QDB-S7QGOKG4H_Fig2c.csv",
   "prompt_title": "What systematic dependence, if any, does the temperature-dependent resistivity rho(T) show across the N=0 to N=7 device/geometry labels",
   "user_requirements": "",
   "device_class_name": "Device_QDB_S7QGOKG4H",

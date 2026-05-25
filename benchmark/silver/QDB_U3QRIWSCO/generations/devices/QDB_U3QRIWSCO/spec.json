@@ -1,0 +1,38 @@
+{
+  "contribution_id": "QDB-U3QRIWSCO",
+  "python_safe_id": "QDB_U3QRIWSCO",
+  "data_description": "Tabulated current-sweep data for a single configuration of a three-arm single-crystal PdGa transport device, containing applied drive current `I (uA)` and the measured third-harmonic transverse voltage `V3w_Y (uV)`. Operationally, this dataset represents a nonlinear transport trace of \\(V_{3\\omega}\\) versus longitudinal AC excitation, likely from a harmonic lock-in measurement on one collection axis/arm of the device. The file captures only the exported plotted relationship, not the full acquisition state. Device orientation, selected arm, temperature, magnetic-field magnitude, and in-plane field angle were likely fixed during this trace but are not encoded here. Because the file does not expose raw instrument controls directly, the linkage to the underlying three-arm PdGa transport capability is inferred rather than explicit. This appears to be a derived/post-processed figure-source table rather than raw instrument output, so metadata such as excitation frequency, lock-in settings, contact mapping, and exact control values are uncertain or absent. Suitable use is benchmarking the current dependence of third-harmonic response for one PdGa device condition, including possible nonlinear onset behavior, but not reconstructing the complete measurement configuration from the file alone.",
+  "data_file": "QDB-U3QRIWSCO_Sheet1.csv",
+  "prompt_title": "From the selected V3w_Y-versus-I sweep alone, does the third-harmonic response show a threshold-like onset, and if so, what approximate current scale and polarity dependence are supported by the data",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_U3QRIWSCO",
+  "device_module_path": "generations.devices.QDB_U3QRIWSCO.device",
+  "parameters": [
+    {
+      "name": "I",
+      "parameter_type": "independent",
+      "unit": "uA",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "I (uA)",
+      "description": "Applied drive current sweep, used as the controllable excitation variable",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "V3w_Y",
+      "parameter_type": "dependent",
+      "unit": "uV",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "V3w_Y (uV)",
+      "description": "Measured third-harmonic transverse voltage on the Y channel/arm",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

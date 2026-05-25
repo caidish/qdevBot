@@ -850,6 +850,60 @@ describe("ToolPanel component", () => {
     const output = stripAnsi(lastFrame()!);
     expect(output).toContain("Bash(false)");
   });
+
+  it("compact: delegate renders role from tasks[0] in header and finding summary in result line", () => {
+    const tool: ToolExecution = {
+      id: "t-delegate",
+      toolName: "delegate",
+      args: {
+        tasks: [
+          {
+            role: "researcher",
+            task: "Investigate the gate-leakage anomaly observed on QDB_11I1RKMGG panel a",
+          },
+        ],
+      },
+      status: "completed",
+      result: {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              [
+                {
+                  role: "researcher",
+                  status: "completed",
+                  findings: [
+                    "Gate leakage exceeds 1nA above Vg=2.5V",
+                    "Hysteresis observed on reverse sweep",
+                    "Recommend re-bonding sample",
+                  ],
+                  usage: "3.2k tokens",
+                },
+              ],
+              null,
+              2,
+            ),
+          },
+        ],
+        details: {},
+      },
+      startTime: 1000,
+      endTime: 123200,
+    };
+    const { lastFrame } = render(React.createElement(ToolPanel, { tool }));
+    const output = stripAnsi(lastFrame()!);
+
+    expect(output).toContain('delegate("researcher")');
+    expect(output).not.toMatch(/delegate\("\?"\)/);
+
+    expect(output).toContain("Investigate the gate-leakage");
+
+    expect(output).toContain("researcher");
+    expect(output).toContain("3 findings");
+    expect(output).not.toContain("? → ?");
+    expect(output).not.toContain("? -> ?");
+  });
 });
 
 // ─── E2E Echo Tests ────────────────────────────────────────────────────

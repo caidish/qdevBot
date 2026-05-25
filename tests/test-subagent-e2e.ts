@@ -459,7 +459,7 @@ describe("ToolPanel — delegate tool rendering", () => {
     const toolExec: ToolExecution = {
       id: "tc-del-1",
       toolName: "delegate",
-      args: { role: "worker", task: "Run 1D sweep on QPC1" },
+      args: { tasks: [{ role: "worker", task: "Run 1D sweep on QPC1" }] },
       status: "running",
       startTime: Date.now(),
     };

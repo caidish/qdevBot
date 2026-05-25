@@ -2,7 +2,7 @@
   "contribution_id": "QDB-3S2OK4481",
   "python_safe_id": "QDB_3S2OK4481",
   "data_description": "Spreadsheet of derived magneto-optical sweep data underlying an extended-data figure, with tabular series labeled for forward sweep and backward sweep. Operationally, this dataset most likely contains hysteresis-loop branches measured as an out-of-plane magnetic field is swept up and down, with the recorded response being a reflected optical signal from selected CrPS4 flake regions. From scoped context, the signal is likely from a low-temperature SHG microscope and/or a low-temperature RMCD microscope: SHG would typically use 785 nm excitation with circular polarization/helicity control and measure reflected second-harmonic intensity, while RMCD would typically use 632.8 nm excitation with left/right circular polarization modulation and measure differential reflectance proportional to out-of-plane magnetization. Those instrument linkages, and settings such as temperature, laser power, probe position, and field range, are inferred rather than explicit because this Excel file does not expose raw acquisition-control metadata. The file should therefore be treated as post-processed figure-source data rather than a raw instrument export, with exact control values and modality assignment uncertain unless resolved from sheet-level labels.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-3S2OK4481_Extended Data Fig. 1a.csv",
+  "data_file": "QDB-3S2OK4481_Extended Data Fig. 1a.csv",
   "prompt_title": "From this selected table alone, what can be established about the magnetic-field sweep setup, and what important physical conclusions remain unsupported without response data",
   "user_requirements": "",
   "device_class_name": "Device_QDB_3S2OK4481",

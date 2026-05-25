@@ -2,7 +2,7 @@
   "contribution_id": "QDB-318NV790B",
   "python_safe_id": "QDB_318NV790B",
   "data_description": "Transport-derived mean-free-path sweep for PdCoO2 channels with columns `channel_width_um`, `temperature_K`, and `mean_free_path_um`. Each row gives the inferred electron mean free path at one temperature for one channel width, allowing direct comparison of `mean_free_path_um` with `channel_width_um` to determine whether a given channel is in the ballistic (`mean_free_path_um > channel_width_um`) or diffusive regime.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-318NV790B_Fig1b.csv",
+  "data_file": "QDB-318NV790B_Fig1b.csv",
   "prompt_title": "Which PdCoO2 channels enter the ballistic regime in this live mean-free-path sweep, and over what temperature range",
   "user_requirements": "",
   "device_class_name": "Device_QDB_318NV790B",

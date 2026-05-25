@@ -1,0 +1,11 @@
+added_at: 2026-05-22
+added_in_commit: pending
+added_because: |
+  Imported from qdevbench-delivery_2-extras/ — v2-fixed silver tasks
+  (Tier 2/3/4 fixes). Pending cross-harness agentic validation by
+  newest models (codex gpt-5.5, claude opus-4-7, gemini 3-pro). See
+  qdevbench-delivery_2-extras/diffs/QDB_UENCRLJI6.md for v1→v2 details and
+  qdevbench-delivery_2-extras/README.md for the Tier 3 science-compromise
+  caveat applying to E1L30LQ8Z / K0GC0X6P9 / U3QRIWSCO / UENCRLJI6 / VU4LQWH3Y.
+exercises: []
+source_revision: qdevbench@c9d144abf6941d1ae196f139e60ed04a9babadcb

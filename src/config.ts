@@ -390,6 +390,36 @@ export function saveConfig(config: QdevBotConfig): void {
 }
 
 /**
+ * Default paths (relative to targetDir, forward-slash, no leading slash) that
+ * `syncWorkspaceFromTemplate` must never delete even when absent from the
+ * template — they hold user-owned state populated at runtime.
+ */
+export const DEFAULT_WORKSPACE_PRESERVE_PATHS: readonly string[] = [
+  "memory",
+  "plans",
+  "index.sqlite",
+  "compaction/safety.md",
+  "compaction/device-state.md",
+  "compaction/data-file.md",
+];
+
+/**
+ * Mirror-sync templateDir → targetDir.
+ *
+ * Placeholder additive-only implementation: copies/overwrites every file from
+ * templateDir into targetDir but does NOT remove items in targetDir that are
+ * absent from templateDir. The mirror-cleanup behaviour is added by the bug
+ * fix; tests against this signature lock in the contract.
+ */
+export function syncWorkspaceFromTemplate(
+  templateDir: string,
+  targetDir: string,
+  _preservePaths: readonly string[] = DEFAULT_WORKSPACE_PRESERVE_PATHS,
+): void {
+  cpSync(templateDir, targetDir, { recursive: true });
+}
+
+/**
  * Initialize the ~/.qdevbot/ directory structure.
  * Copies workspace template from the package's workspace/ directory.
  * Always preserves existing config (migrates if needed).
@@ -415,8 +445,8 @@ export function initializeUserDir(templateDir: string): void {
   ensureDir(SESSIONS_DIR);
   ensureDir(LOGS_DIR);
 
-  // Always refresh workspace from template (overwrite stale files)
-  cpSync(templateDir, WORKSPACE_DIR, { recursive: true });
+  // Always refresh workspace from template, removing stale items.
+  syncWorkspaceFromTemplate(templateDir, WORKSPACE_DIR);
 
   // Ensure memory subdirectories exist (template may only have .gitkeep)
   ensureDir(MEMORY_DIR);

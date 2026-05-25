@@ -139,8 +139,11 @@ function compactHeader(tool: ToolExecution, maxWidth: number): string {
       return `SafetyCheck(${st})`;
     }
     case "delegate": {
-      const role = (args?.role as string) || "?";
-      const task = (args?.task as string) || "";
+      const first = (Array.isArray(args?.tasks) ? args!.tasks[0] : undefined) as
+        | Record<string, unknown>
+        | undefined;
+      const role = (first?.role as string) || "?";
+      const task = (first?.task as string) || "";
       const available = maxWidth - role.length - 14; // "delegate(" + ") " + truncated task
       return task
         ? `delegate("${role}") ${truncate(task, available)}`
@@ -264,7 +267,13 @@ function compactResultSummary(tool: ToolExecution): string | null {
       return null;
     }
     case "delegate": {
-      const parsed = resultAsObject(tool.result);
+      const parsedRaw = resultAsObject(tool.result);
+      // delegate.execute() returns JSON.stringify(results.map(formatResult)) — an array.
+      // The compact summary shows the first task's result; multi-task delegations
+      // still render only the first child's role/status/findings here.
+      const parsed = (Array.isArray(parsedRaw)
+        ? (parsedRaw[0] as Record<string, unknown> | undefined) ?? null
+        : parsedRaw) as Record<string, unknown> | null;
       if (!parsed) return null;
       if (parsed.error) return truncate(String(parsed.error), 60);
       const role = (parsed.role as string) || "?";

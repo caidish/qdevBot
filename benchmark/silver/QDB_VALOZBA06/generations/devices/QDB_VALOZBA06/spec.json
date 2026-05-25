@@ -2,7 +2,7 @@
   "contribution_id": "QDB-VALOZBA06",
   "python_safe_id": "QDB_VALOZBA06",
   "data_description": "Selector spreadsheet for the top panel of Fig. 5b containing atomic-row-resolved ferroelectric quantities: an atomic row index plus out-of-plane ferroelectric signal (OOP FE) with its error and in-plane ferroelectric signal (IP FE) with its error. This is a post-processed, derived analysis table rather than a raw acquisition file; it most likely represents row-by-row ferroelectric displacement or polarization components extracted from atomically resolved microscopy, plausibly HAADF-STEM-based structural analysis, although the underlying instrument linkage is inferred because no raw microscope metadata or controls are present in the file. Operationally, the dataset supports comparison of OOP and IP ferroelectric behavior across successive atomic rows with uncertainty estimates. Any associated thin-film growth context, such as PLD layer sequence or deposition conditions, is not encoded here and would have to be inferred from external context.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-VALOZBA06_Sheet1.csv",
+  "data_file": "QDB-VALOZBA06_Sheet1.csv",
   "prompt_title": "Using the reported values versus Atomic rows, how do the OOP FE and IP FE series compare across the sampled range, and what can be concluded directly from that comparison while accounting for the reported errors",
   "user_requirements": "",
   "device_class_name": "Device_QDB_VALOZBA06",

@@ -295,12 +295,18 @@ def cmd_import_silver(args, defaults) -> int:
 
     qdevbench_root = Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
                                    Path.home() / "Documents" / "GitHub" / "qdevbench"))
+    delivery_root = (
+        Path(args.delivery_root)
+        if getattr(args, "delivery_root", None)
+        else qdevbench_root / "qdevbench-delivery_2"
+    )
     repo_root = REPO_ROOT
     report = import_silver(
-        qdevbench_root=qdevbench_root,
+        delivery_root=delivery_root,
         repo_root=repo_root,
         force=bool(args.force),
         dry_run=bool(args.dry_run),
+        include_extras=not bool(getattr(args, "no_extras", False)),
     )
     print(f"## Imported ({len(report.imported)})")
     for tid in report.imported:
@@ -406,7 +412,12 @@ def build_parser() -> argparse.ArgumentParser:
     pck.set_defaults(func=cmd_checkpoint)
 
     pis = sub.add_parser("import-silver", parents=[common])
-    pis.add_argument("--qdevbench-root", dest="qdevbench_root")
+    pis.add_argument("--qdevbench-root", dest="qdevbench_root",
+                     help="qdevbench repo root (used to resolve --delivery-root default)")
+    pis.add_argument("--delivery-root", dest="delivery_root",
+                     help="path to qdevbench-delivery_2/ (defaults to <qdevbench-root>/qdevbench-delivery_2)")
+    pis.add_argument("--no-extras", dest="no_extras", action="store_true",
+                     help="skip the 8 v2-pending tasks in qdevbench-delivery_2-extras/")
     pis.add_argument("--force", action="store_true")
     pis.add_argument("--dry-run", dest="dry_run", action="store_true")
     pis.set_defaults(func=cmd_import_silver)

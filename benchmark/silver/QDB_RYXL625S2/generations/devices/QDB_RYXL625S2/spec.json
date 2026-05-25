@@ -2,7 +2,7 @@
   "contribution_id": "QDB-RYXL625S2",
   "python_safe_id": "QDB_RYXL625S2",
   "data_description": "This spreadsheet appears to contain a 1D spatial position axis, labeled Position x (nm), spanning 0 to 142.45 nm in approximately 3.24 nm steps. Operationally, it is most consistent with an exported line-cut or profile coordinate vector for a spatially resolved measurement, likely from a cryogenic STM/STS platform used to define the path of a topography, dI/dV, or LDOS line profile across a selected feature. The instrument context is inferred rather than explicit: this file most likely relates to scanning tunnelling microscope capability with controls such as sample bias, tunnelling setpoint current, lock-in modulation amplitude, scan-path definition, and possibly tip height offset or tip-pulse conditioning. If the measurement was acquired under gate or magnetic-field tuning, those capabilities are not directly encoded here and can only be inferred from external context. Because the file does not expose raw acquisition channels or instrument-control metadata, it should be treated as a post-processed or derived export rather than a complete raw data record. Raw control settings and exact measurement linkage are therefore uncertain.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-RYXL625S2_Extended Data Figure 9b.csv",
+  "data_file": "QDB-RYXL625S2_Extended Data Figure 9b.csv",
   "prompt_title": "Does this spatially resolved dI/dV line-cut show a narrow low-bias spectroscopic feature between more gapped neighboring regions, and what does that imply about an interface-localized state along the scan",
   "user_requirements": "",
   "device_class_name": "Device_QDB_RYXL625S2",
@@ -15,7 +15,7 @@
       "min_value": null,
       "max_value": null,
       "initial_value": null,
-      "csv_column": "Position x (nm) \u2192",
+      "csv_column": "Position x (nm) →",
       "description": "Bias voltage axis for the spectroscopy line-cut, stored in the first CSV column despite its header",
       "sweep_rate": null,
       "derived_from": null

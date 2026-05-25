@@ -1,8 +1,8 @@
 {
   "contribution_id": "QDB-4NAZUKVH5",
   "python_safe_id": "QDB_4NAZUKVH5",
-  "data_description": "Spreadsheet table of derived materials parameters for the rare-earth tritelluride series, containing at least the columns a (\u00c5), TCDW1, and TCDW2. Operationally, this is a compiled comparison dataset for structural scale and first/second density-wave transition temperatures across compounds, suitable for benchmarking trends or joining with other materials metadata. This file appears to be post-processed rather than raw instrument output. The lattice parameter a is likely compiled from crystallographic characterization, plausibly x-ray diffraction or related structural measurements, while TCDW1 and TCDW2 are likely extracted transition temperatures from bulk or scattering characterization; however, the exact instruments, acquisition settings, and per-entry measurement conditions are not encoded here and should be treated as inferred/uncertain. Raw control variables, calibration details, sample history, and replicate information are therefore unavailable or uncertain from this spreadsheet alone.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-4NAZUKVH5_Sheet1.csv",
+  "data_description": "Spreadsheet table of derived materials parameters for the rare-earth tritelluride series, containing at least the columns a (Å), TCDW1, and TCDW2. Operationally, this is a compiled comparison dataset for structural scale and first/second density-wave transition temperatures across compounds, suitable for benchmarking trends or joining with other materials metadata. This file appears to be post-processed rather than raw instrument output. The lattice parameter a is likely compiled from crystallographic characterization, plausibly x-ray diffraction or related structural measurements, while TCDW1 and TCDW2 are likely extracted transition temperatures from bulk or scattering characterization; however, the exact instruments, acquisition settings, and per-entry measurement conditions are not encoded here and should be treated as inferred/uncertain. Raw control variables, calibration details, sample history, and replicate information are therefore unavailable or uncertain from this spreadsheet alone.",
+  "data_file": "QDB-4NAZUKVH5_Sheet1.csv",
   "prompt_title": "Using only the tabulated values of a, TCDW1, and TCDW2, what relationship does the lattice parameter have to the two transition temperatures, and what pattern emerges about the occurrence of the second reported transition",
   "user_requirements": "",
   "device_class_name": "Device_QDB_4NAZUKVH5",
@@ -23,11 +23,11 @@
     {
       "name": "a",
       "parameter_type": "dependent",
-      "unit": "\u00c5",
+      "unit": "Å",
       "min_value": null,
       "max_value": null,
       "initial_value": null,
-      "csv_column": "a(\u00c5)",
+      "csv_column": "a(Å)",
       "description": "Lattice parameter a compiled from structural characterization",
       "sweep_rate": null,
       "derived_from": null

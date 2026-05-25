@@ -7,9 +7,22 @@ from pathlib import Path
 import pytest
 
 
-def _fake_upstream_task(root: Path, task_id: str, *, big_csv_bytes: int = 0) -> Path:
-    """Build a minimal upstream task tree under root/benchmark_silver/<task_id>/."""
-    task_dir = root / "benchmark_silver" / task_id
+def _fake_delivery_task(
+    delivery_root: Path,
+    task_id: str,
+    *,
+    extras: bool = False,
+    big_csv_bytes: int = 0,
+    extra_files: dict[str, str] | None = None,
+) -> Path:
+    """Build a minimal task tree under <delivery_root>/benchmark_deliver/<task_id>/
+    (or the extras sibling delivery if extras=True).
+    """
+    if extras:
+        base = delivery_root.parent / "qdevbench-delivery_2-extras" / "benchmark_deliver"
+    else:
+        base = delivery_root / "benchmark_deliver"
+    task_dir = base / task_id
     (task_dir / ".data").mkdir(parents=True)
     (task_dir / ".data" / "task.json").write_text(json.dumps(
         {"id": task_id.replace("_", "-"), "prompt": "test"}
@@ -17,39 +30,42 @@ def _fake_upstream_task(root: Path, task_id: str, *, big_csv_bytes: int = 0) -> 
     # Always include a small CSV (under 1 MiB) so we exercise the allowlist path.
     (task_dir / ".data" / f"{task_id}_small.csv").write_text("a,b\n1,2\n")
     if big_csv_bytes:
-        # Strictly > 1 MiB to be skipped.
         (task_dir / ".data" / f"{task_id}_big.csv").write_bytes(b"x" * big_csv_bytes)
     (task_dir / "station.yaml").write_text("station: minimal\n")
+    for rel, content in (extra_files or {}).items():
+        target = task_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
     return task_dir
+
+
+def _make_repo(tmp_path: Path) -> Path:
+    local_repo = tmp_path / "qdevbot"
+    (local_repo / "benchmark" / "silver").mkdir(parents=True)
+    (local_repo / ".gitignore").write_text("benchmark/silver/*/.data/*.csv\n")
+    return local_repo
 
 
 def test_import_silver_copies_task_and_skips_big_csv(tmp_path: Path):
     from qdevbot.bench.importer import import_silver
 
-    upstream = tmp_path / "qdevbench"
-    local_repo = tmp_path / "qdevbot"
-    (local_repo / "benchmark" / "silver").mkdir(parents=True)
-    (local_repo / ".gitignore").write_text(
-        "benchmark/silver/*/.data/*.csv\n"
-    )
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
+    _fake_delivery_task(delivery, "QDB_NEW1", big_csv_bytes=2 * 1024 * 1024)
 
-    _fake_upstream_task(upstream, "QDB_NEW1", big_csv_bytes=2 * 1024 * 1024)
+    report = import_silver(delivery_root=delivery, repo_root=local_repo)
 
-    report = import_silver(qdevbench_root=upstream, repo_root=local_repo)
+    task = local_repo / "benchmark" / "silver" / "QDB_NEW1"
+    assert (task / ".data" / "task.json").exists()
+    assert (task / ".data" / "QDB_NEW1_small.csv").exists()
+    assert not (task / ".data" / "QDB_NEW1_big.csv").exists()
+    assert (task / "station.yaml").exists()
 
-    # The .data/task.json is required; small CSV copied; big CSV skipped.
-    assert (local_repo / "benchmark" / "silver" / "QDB_NEW1" / ".data" / "task.json").exists()
-    assert (local_repo / "benchmark" / "silver" / "QDB_NEW1" / ".data" / "QDB_NEW1_small.csv").exists()
-    assert not (local_repo / "benchmark" / "silver" / "QDB_NEW1" / ".data" / "QDB_NEW1_big.csv").exists()
-    assert (local_repo / "benchmark" / "silver" / "QDB_NEW1" / "station.yaml").exists()
-
-    # .eval-meta.yaml auto-stub written.
-    meta = (local_repo / "benchmark" / "silver" / "QDB_NEW1" / ".eval-meta.yaml").read_text()
+    meta = (task / ".eval-meta.yaml").read_text()
     assert "added_at:" in meta
     assert "added_in_commit:" in meta
-    assert "Bulk import" in meta
+    assert "delivery_2_main" in meta
 
-    # ImportReport surfaces what we did.
     assert report.imported == ["QDB_NEW1"]
     assert report.skipped_existing == []
     assert report.upstream_issues == []
@@ -58,57 +74,71 @@ def test_import_silver_copies_task_and_skips_big_csv(tmp_path: Path):
 def test_import_silver_is_idempotent(tmp_path: Path):
     from qdevbot.bench.importer import import_silver
 
-    upstream = tmp_path / "qdevbench"
-    local_repo = tmp_path / "qdevbot"
-    (local_repo / "benchmark" / "silver").mkdir(parents=True)
-    (local_repo / ".gitignore").write_text("benchmark/silver/*/.data/*.csv\n")
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
+    _fake_delivery_task(delivery, "QDB_X")
 
-    _fake_upstream_task(upstream, "QDB_X")
-
-    first = import_silver(qdevbench_root=upstream, repo_root=local_repo)
-    second = import_silver(qdevbench_root=upstream, repo_root=local_repo)
+    first = import_silver(delivery_root=delivery, repo_root=local_repo)
+    second = import_silver(delivery_root=delivery, repo_root=local_repo)
 
     assert first.imported == ["QDB_X"]
     assert second.imported == []
     assert second.skipped_existing == ["QDB_X"]
 
 
-def test_import_silver_preserves_existing_eval_meta(tmp_path: Path):
+def test_import_silver_preserves_existing_eval_meta_under_force(tmp_path: Path):
     from qdevbot.bench.importer import import_silver
 
-    upstream = tmp_path / "qdevbench"
-    local_repo = tmp_path / "qdevbot"
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
     silver = local_repo / "benchmark" / "silver"
-    silver.mkdir(parents=True)
-    (local_repo / ".gitignore").write_text("benchmark/silver/*/.data/*.csv\n")
 
-    # Pre-existing local task with hand-curated meta.
     existing = silver / "QDB_OLD"
     (existing / ".data").mkdir(parents=True)
     (existing / ".eval-meta.yaml").write_text("added_because: |\n  HAND-CURATED\n")
 
-    _fake_upstream_task(upstream, "QDB_OLD")
+    _fake_delivery_task(delivery, "QDB_OLD")
 
-    report = import_silver(qdevbench_root=upstream, repo_root=local_repo, force=True)
+    report = import_silver(delivery_root=delivery, repo_root=local_repo, force=True)
     assert "QDB_OLD" in report.preserved_meta
-    # Hand-curated content survives even with --force.
     assert "HAND-CURATED" in (existing / ".eval-meta.yaml").read_text()
+
+
+def test_force_refresh_wipes_stale_files_but_keeps_eval_meta(tmp_path: Path):
+    from qdevbot.bench.importer import import_silver
+
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
+    silver = local_repo / "benchmark" / "silver"
+
+    # Pre-existing dst with a stale file that's NOT in the new upstream.
+    existing = silver / "QDB_REFRESH"
+    (existing / ".data").mkdir(parents=True)
+    (existing / "stale_file.txt").write_text("should be removed")
+    (existing / ".eval-meta.yaml").write_text("added_because: |\n  KEEP-ME\n")
+
+    _fake_delivery_task(delivery, "QDB_REFRESH")
+
+    import_silver(delivery_root=delivery, repo_root=local_repo, force=True)
+
+    # Stale file gone, meta preserved.
+    assert not (existing / "stale_file.txt").exists()
+    assert "KEEP-ME" in (existing / ".eval-meta.yaml").read_text()
+    # Fresh content present.
+    assert (existing / "station.yaml").exists()
 
 
 def test_import_silver_records_upstream_issue_for_missing_task_json(tmp_path: Path):
     from qdevbot.bench.importer import import_silver
 
-    upstream = tmp_path / "qdevbench"
-    local_repo = tmp_path / "qdevbot"
-    (local_repo / "benchmark" / "silver").mkdir(parents=True)
-    (local_repo / ".gitignore").write_text("benchmark/silver/*/.data/*.csv\n")
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
 
-    # Upstream task without .data/task.json.
-    broken = upstream / "benchmark_silver" / "QDB_BROKEN"
+    broken = delivery / "benchmark_deliver" / "QDB_BROKEN"
     broken.mkdir(parents=True)
     (broken / "station.yaml").write_text("x\n")
 
-    report = import_silver(qdevbench_root=upstream, repo_root=local_repo)
+    report = import_silver(delivery_root=delivery, repo_root=local_repo)
     assert report.imported == []
     assert ("QDB_BROKEN", "missing .data/task.json") in report.upstream_issues
 
@@ -116,32 +146,88 @@ def test_import_silver_records_upstream_issue_for_missing_task_json(tmp_path: Pa
 def test_import_silver_appends_small_csv_to_gitignore_allowlist(tmp_path: Path):
     from qdevbot.bench.importer import import_silver
 
-    upstream = tmp_path / "qdevbench"
-    local_repo = tmp_path / "qdevbot"
-    (local_repo / "benchmark" / "silver").mkdir(parents=True)
-    gitignore = local_repo / ".gitignore"
-    gitignore.write_text("benchmark/silver/*/.data/*.csv\n")
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
+    _fake_delivery_task(delivery, "QDB_AL1")
 
-    _fake_upstream_task(upstream, "QDB_AL1")
-
-    report = import_silver(qdevbench_root=upstream, repo_root=local_repo)
+    report = import_silver(delivery_root=delivery, repo_root=local_repo)
     assert "benchmark/silver/QDB_AL1/.data/QDB_AL1_small.csv" in report.small_csvs_added_to_allowlist
 
-    text = gitignore.read_text()
+    text = (local_repo / ".gitignore").read_text()
     assert "!benchmark/silver/QDB_AL1/.data/QDB_AL1_small.csv" in text
 
 
 def test_import_silver_dry_run_modifies_nothing(tmp_path: Path):
     from qdevbot.bench.importer import import_silver
 
-    upstream = tmp_path / "qdevbench"
-    local_repo = tmp_path / "qdevbot"
-    (local_repo / "benchmark" / "silver").mkdir(parents=True)
-    (local_repo / ".gitignore").write_text("benchmark/silver/*/.data/*.csv\n")
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
+    _fake_delivery_task(delivery, "QDB_DRY")
 
-    _fake_upstream_task(upstream, "QDB_DRY")
-
-    report = import_silver(qdevbench_root=upstream, repo_root=local_repo, dry_run=True)
+    report = import_silver(delivery_root=delivery, repo_root=local_repo, dry_run=True)
     assert report.imported == ["QDB_DRY"]
-    # Nothing actually written.
     assert not (local_repo / "benchmark" / "silver" / "QDB_DRY").exists()
+
+
+def test_import_silver_includes_extras_by_default(tmp_path: Path):
+    from qdevbot.bench.importer import import_silver
+
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
+    _fake_delivery_task(delivery, "QDB_MAIN1")
+    _fake_delivery_task(delivery, "QDB_EXTRA1", extras=True)
+
+    report = import_silver(delivery_root=delivery, repo_root=local_repo)
+    assert set(report.imported) == {"QDB_MAIN1", "QDB_EXTRA1"}
+
+    main_meta = (local_repo / "benchmark" / "silver" / "QDB_MAIN1" / ".eval-meta.yaml").read_text()
+    extra_meta = (local_repo / "benchmark" / "silver" / "QDB_EXTRA1" / ".eval-meta.yaml").read_text()
+    assert "delivery_2_main" in main_meta
+    assert "delivery_2_extras" in extra_meta
+    assert "Tier 3" in extra_meta  # caveat surfaces in stub
+
+
+def test_import_silver_skips_extras_with_no_extras_flag(tmp_path: Path):
+    from qdevbot.bench.importer import import_silver
+
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
+    _fake_delivery_task(delivery, "QDB_MAIN1")
+    _fake_delivery_task(delivery, "QDB_EXTRA1", extras=True)
+
+    report = import_silver(delivery_root=delivery, repo_root=local_repo, include_extras=False)
+    assert report.imported == ["QDB_MAIN1"]
+    assert not (local_repo / "benchmark" / "silver" / "QDB_EXTRA1").exists()
+
+
+def test_import_silver_flags_duplicate_between_main_and_extras(tmp_path: Path):
+    from qdevbot.bench.importer import import_silver
+
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
+    _fake_delivery_task(delivery, "QDB_DUP")
+    _fake_delivery_task(delivery, "QDB_DUP", extras=True)
+
+    report = import_silver(delivery_root=delivery, repo_root=local_repo)
+    # Main wins; extras flagged.
+    assert report.imported == ["QDB_DUP"]
+    assert any(tid == "QDB_DUP" and "duplicate" in msg for tid, msg in report.upstream_issues)
+
+
+def test_import_silver_errors_when_delivery_root_missing(tmp_path: Path):
+    from qdevbot.bench.importer import import_silver
+
+    local_repo = _make_repo(tmp_path)
+    with pytest.raises(FileNotFoundError, match="qdevbench-delivery_2 main"):
+        import_silver(delivery_root=tmp_path / "does-not-exist", repo_root=local_repo)
+
+
+def test_import_silver_skips_macos_ds_store(tmp_path: Path):
+    from qdevbot.bench.importer import import_silver
+
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
+    _fake_delivery_task(delivery, "QDB_MAC", extra_files={".DS_Store": "junk"})
+
+    import_silver(delivery_root=delivery, repo_root=local_repo)
+    assert not (local_repo / "benchmark" / "silver" / "QDB_MAC" / ".DS_Store").exists()

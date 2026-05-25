@@ -2,7 +2,7 @@
   "contribution_id": "QDB-OEB8J0O9G",
   "python_safe_id": "QDB_OEB8J0O9G",
   "data_description": "CSV export of Figure 5e containing a site-indexed comparison dataset for an Olympicene chain of length L = 5. The table is a derived, post-processed figure dataset with columns such as Site, L=5 EXP, L=5 ED, and Theory, so it represents extracted or computed site-resolved values for experiment and model calculations rather than raw spectra, images, or instrument logs. The experimental values likely originate from low-temperature STM/STS/IETS-style measurements on selected spin sites, and the structure itself likely required UHV on-surface synthesis/hydrogenation preparation capability; however, that instrument linkage is inferred because this file does not expose raw acquisition controls directly. Raw operational parameters such as sample bias, tunnel-current setpoint, lock-in modulation, imaging mode, tip condition, dehydrogenation pulse settings, precursor sublimation, annealing, flashing, H2 exposure, and gas-cracker temperature are absent or uncertain in this export.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-OEB8J0O9G_e_DATA-FILE.csv",
+  "data_file": "QDB-OEB8J0O9G_e_DATA-FILE.csv",
   "prompt_title": "Using only the selected L=5 site-resolved data, what qualitative and descriptive agreements or differences are directly visible between the experimental values, the ED values, and the Theory values across the listed sites",
   "user_requirements": "",
   "device_class_name": "Device_QDB_OEB8J0O9G",

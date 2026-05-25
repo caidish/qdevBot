@@ -1,0 +1,136 @@
+instruments:
+  qdb_1y32ugyal:
+    type: generations.devices.QDB_1Y32UGYAL.device.Device_QDB_1Y32UGYAL
+    init:
+      name: qdb_1y32ugyal
+      data_file: .data/QDB-1Y32UGYAL_11GPa.csv
+    parameters:
+      pressure_gpa:
+        unit: GPa
+      perm:
+        initial_value: 2345
+        limits:
+        - 2345
+        - 4523
+        unit: '1'
+        monitor: true
+      resolved_perm:
+        unit: '1'
+      setT:
+        initial_value: 300.0
+        limits:
+        - 4.0
+        - 320.0
+        unit: K
+        monitor: true
+      setBz:
+        initial_value: 0.0
+        limits:
+        - -1.0e-09
+        - 1.0e-09
+        unit: T
+        monitor: true
+      resolved_setBz:
+        unit: T
+      analysis_channel:
+        initial_value: r
+        monitor: true
+      analysis_threshold_sigma:
+        initial_value: 3.0
+        limits:
+        - 0.1
+        - 100.0
+        unit: '1'
+        monitor: true
+      analysis_onset_fraction:
+        initial_value: 0.5
+        limits:
+        - 0.01
+        - 1.0
+        unit: '1'
+        monitor: true
+      analysis_min_points:
+        initial_value: 10
+        limits:
+        - 3
+        - 10000
+        unit: '1'
+        monitor: true
+      selected_perm_point_count:
+        unit: '1'
+      sampT:
+        initial_value: 294.6510009765625
+        limits:
+        - 6.583000183105469
+        - 294.6510009765625
+        unit: K
+        monitor: true
+      sampBz:
+        unit: T
+      r:
+        unit: arb. u.
+      phase:
+        unit: rad
+      phase_deg:
+        unit: deg
+      rerr:
+        unit: arb. u.
+      phierr:
+        unit: rad
+      phierr_deg:
+        unit: deg
+      x:
+        unit: arb. u.
+      xerr:
+        unit: arb. u.
+      y:
+        unit: arb. u.
+      yerr:
+        unit: arb. u.
+      temperature_offset:
+        unit: K
+      field_offset:
+        unit: T
+      recomputed_r:
+        unit: arb. u.
+      recomputed_phase:
+        unit: rad
+      magnitude_residual:
+        unit: arb. u.
+      selected_perm_feature_temperature:
+        unit: K
+      selected_perm_onset_temperature:
+        unit: K
+      selected_perm_crossover_temperature:
+        unit: K
+      selected_perm_feature_strength:
+        unit: '1'
+      selected_perm_feature_present:
+        unit: '1'
+      feature_temperature:
+        unit: K
+      feature_temperature_spread:
+        unit: K
+      robust_onset_temperature:
+        unit: K
+      robust_onset_temperature_std:
+        unit: K
+      robust_crossover_temperature:
+        unit: K
+      robust_crossover_temperature_std:
+        unit: K
+      onset_support_fraction:
+        unit: '1'
+      onset_support_count:
+        unit: '1'
+      crossover_support_fraction:
+        unit: '1'
+      crossover_support_count:
+        unit: '1'
+      total_perm_count:
+        unit: '1'
+      consensus_score:
+        unit: '1'
+      feature_kind_code:
+        unit: '1'
+      feature_summary: {}

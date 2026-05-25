@@ -1,0 +1,50 @@
+{
+  "contribution_id": "QDB-UENCRLJI6",
+  "python_safe_id": "QDB_UENCRLJI6",
+  "data_description": "This spreadsheet appears to be a post-processed transport dataset containing resistance values tabulated against magnetic field (T) and moiré filling factor ν for a magic-angle twisted trilayer graphene device. Operationally, it is most consistent with a magneto-transport slice or map used to track superconducting versus resistive response as filling and field are varied. The underlying measurement capability is likely a millikelvin cryogenic electrical-transport setup with magnetic-field control and electrostatic gate tuning of carrier density/filling; independent displacement-field control, bias current, and temperature are also likely relevant in the broader acquisition context, but those raw control channels are not directly exposed in this file. Because the file reports derived physical coordinates such as ν rather than raw gate-voltage logs, the mapping from instrument controls to dataset axes is inferred and uncertain. This makes the dataset suitable for reconstructing resistance trends, field-dependent phase boundaries, or suppression of superconducting transport versus filling, while limiting direct recovery of the original acquisition sequence and instrument setpoints.",
+  "data_file": "QDB-UENCRLJI6_fig. 1b.csv",
+  "prompt_title": "From the resistance map versus magnetic field and filling factor, does the hole-doped regime show two distinct low-resistance or superconducting-like regions separated by a higher-resistance suppression, and how do those features evolve with magnetic field",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_UENCRLJI6",
+  "device_module_path": "generations.devices.QDB_UENCRLJI6.device",
+  "parameters": [
+    {
+      "name": "magnetic field (T)",
+      "parameter_type": "independent",
+      "unit": "T",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "magnetic field (T)",
+      "description": "Applied magnetic field used as a controllable sweep parameter",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "filling factor v",
+      "parameter_type": "independent",
+      "unit": "1",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "filling factor v",
+      "description": "Moiré filling factor ν used as the carrier-filling coordinate",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "resistance (ohm)",
+      "parameter_type": "dependent",
+      "unit": "Ohm",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "resistance (ohm)",
+      "description": "Measured device resistance",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

@@ -1,9 +1,9 @@
 {
   "contribution_id": "QDB-6BX2D8M0V",
   "python_safe_id": "QDB_6BX2D8M0V",
-  "data_description": "Excel spreadsheet containing a derived, device-level summary for QAHI hybrid Hall-bar samples, with at least the columns `SEM_W_Nb` (Nb finger width measured from SEM, in nm) and `\u0394R_D` (change in downstream resistance, in ohms). This is best treated as a post-processed comparison table across devices rather than a raw acquisition file: the specific current/voltage contact configuration, bias polarity and magnitude, magnetic sweep history or magnetization state, temperature, and field conditions used to extract `\u0394R_D` are not recorded explicitly in the file. The underlying measurements were likely obtained using millikelvin nonlocal/four-terminal transport capability on V-doped (Bi,Sb)\\u2082Te\\u2083 Hall-bar devices with Nb/Au superconducting fingers and Ti/Au normal contacts, in a dry dilution refrigerator with superconducting magnet and low-noise dc/ac transport electronics. However, that instrument linkage is inferred and uncertain because the spreadsheet does not expose raw instrument-control metadata. Use this file as a compact width-dependence summary of downstream-response amplitude across devices, not as a control-resolved raw transport dataset.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-6BX2D8M0V_Fig3b.csv",
-  "prompt_title": "What relationship, if any, does the selected Fig3b dataset show between SEM-measured Nb finger width and the reported \u0394R_D values when the provided error bars are taken into account",
+  "data_description": "Excel spreadsheet containing a derived, device-level summary for QAHI hybrid Hall-bar samples, with at least the columns `SEM_W_Nb` (Nb finger width measured from SEM, in nm) and `ΔR_D` (change in downstream resistance, in ohms). This is best treated as a post-processed comparison table across devices rather than a raw acquisition file: the specific current/voltage contact configuration, bias polarity and magnitude, magnetic sweep history or magnetization state, temperature, and field conditions used to extract `ΔR_D` are not recorded explicitly in the file. The underlying measurements were likely obtained using millikelvin nonlocal/four-terminal transport capability on V-doped (Bi,Sb)\\u2082Te\\u2083 Hall-bar devices with Nb/Au superconducting fingers and Ti/Au normal contacts, in a dry dilution refrigerator with superconducting magnet and low-noise dc/ac transport electronics. However, that instrument linkage is inferred and uncertain because the spreadsheet does not expose raw instrument-control metadata. Use this file as a compact width-dependence summary of downstream-response amplitude across devices, not as a control-resolved raw transport dataset.",
+  "data_file": "QDB-6BX2D8M0V_Fig3b.csv",
+  "prompt_title": "What relationship, if any, does the selected Fig3b dataset show between SEM-measured Nb finger width and the reported ΔR_D values when the provided error bars are taken into account",
   "user_requirements": "",
   "device_class_name": "Device_QDB_6BX2D8M0V",
   "device_module_path": "generations.devices.QDB_6BX2D8M0V.device",
@@ -21,13 +21,13 @@
       "derived_from": null
     },
     {
-      "name": "\u0394R_D",
+      "name": "ΔR_D",
       "parameter_type": "dependent",
       "unit": "Ohm",
       "min_value": null,
       "max_value": null,
       "initial_value": null,
-      "csv_column": "\u0394R_D (\u03a9)\n",
+      "csv_column": "ΔR_D (Ω)\n",
       "description": "Reported change in downstream resistance for each device.",
       "sweep_rate": null,
       "derived_from": null
@@ -39,8 +39,8 @@
       "min_value": null,
       "max_value": null,
       "initial_value": null,
-      "csv_column": "Error bars (\u03a9)",
-      "description": "Uncertainty or error bar associated with the reported \u0394R_D value.",
+      "csv_column": "Error bars (Ω)",
+      "description": "Uncertainty or error bar associated with the reported ΔR_D value.",
       "sweep_rate": null,
       "derived_from": null
     }

@@ -1,0 +1,86 @@
+{
+  "contribution_id": "QDB-E1L30LQ8Z",
+  "python_safe_id": "QDB_E1L30LQ8Z",
+  "data_description": "Supplementary Excel workbook containing tabulated numerical data for mesoscopic c-axis transport measurements on CsV3Sb5 pillar devices. The sheet(s) likely compile magnetic-field-dependent interlayer resistance or magnetoresistance traces, and possibly derived quantities such as oscillation period, fit parameters, or geometry-/temperature-specific summary values; the selected floating-point entries indicate processed tabular export rather than instrument-native logs. Instrument/capability context is inferred rather than explicit from the file itself: the data are consistent with a low-temperature magnetotransport setup measuring current perpendicular to the kagome planes in focused-ion-beam-fabricated micron pillars, with controllable magnetic field and possibly field-angle variation. Because this is an .xlsx supplementary file, raw acquisition channels and control settings—such as excitation current, lock-in configuration, sweep rate, filtering, timestamping, and exact device metadata—are uncertain or may be absent. Operationally, this dataset is best treated as post-processed/derived tabular measurement output suitable for reproducing plotted transport curves or benchmark values, not as a full raw dataset. Any reconstruction of raw controls, scan ordering, or calibration provenance should therefore be considered inferred and potentially incomplete.",
+  "data_file": "QDB-E1L30LQ8Z_Fig1d.csv",
+  "prompt_title": "Do the multiple field-response traces in the selected Fig1d data show recurring approximately periodic structure in the field axis, and what periods can be extracted and compared across the traces from this file alone",
+  "user_requirements": "",
+  "device_class_name": "Device_QDB_E1L30LQ8Z",
+  "device_module_path": "generations.devices.QDB_E1L30LQ8Z.device",
+  "parameters": [
+    {
+      "name": "field_trace_1",
+      "parameter_type": "independent",
+      "unit": "T",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "2.4092e-05",
+      "description": "Magnetic field axis for the first trace (inferred x-column).",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "response_trace_1",
+      "parameter_type": "dependent",
+      "unit": "arb. u.",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "6.42139e-05",
+      "description": "Measured field-dependent transport response for the first trace; likely a plotted resistance or magnetoresistance signal with unclear absolute normalization from the CSV alone.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "field_trace_2",
+      "parameter_type": "independent",
+      "unit": "T",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "0.000402554",
+      "description": "Magnetic field axis for the second trace (inferred x-column).",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "response_trace_2",
+      "parameter_type": "dependent",
+      "unit": "arb. u.",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "-0.00992",
+      "description": "Measured field-dependent transport response for the second trace; likely a plotted resistance or magnetoresistance signal with unclear absolute normalization from the CSV alone.",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "field_trace_3",
+      "parameter_type": "independent",
+      "unit": "T",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "13.99999",
+      "description": "Magnetic field axis for the third trace (inferred x-column).",
+      "sweep_rate": null,
+      "derived_from": null
+    },
+    {
+      "name": "response_trace_3",
+      "parameter_type": "dependent",
+      "unit": "arb. u.",
+      "min_value": null,
+      "max_value": null,
+      "initial_value": null,
+      "csv_column": "0.91645",
+      "description": "Measured field-dependent transport response for the third trace; likely a plotted resistance or magnetoresistance signal with unclear absolute normalization from the CSV alone.",
+      "sweep_rate": null,
+      "derived_from": null
+    }
+  ],
+  "generated_at": null,
+  "version": 1
+}

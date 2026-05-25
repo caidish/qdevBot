@@ -2,7 +2,7 @@
   "contribution_id": "QDB-GCL0BUDTE",
   "python_safe_id": "QDB_GCL0BUDTE",
   "data_description": "Extended Figure 1.xlsx appears to be a processed spreadsheet export of tunnelling-spectroscopy data rather than a raw instrument file. The explicit tabular observable is differential conductance, dI/dVS, reported in arbitrary units, with columns spanning sample bias VS from -500 mV to 700 mV. From context, the dataset likely comes from scanning tunnelling microscopy/spectroscopy with dI/dVS mapping or wavefunction-mapping capability on a graphene quantum-dot device, but the file does not expose the raw STM control channels directly. Tip position or scan path, tunnelling-current setpoint, spectroscopic acquisition mode, and possibly electrostatic gate voltage VG are therefore inferred measurement dimensions rather than confirmed metadata fields. Operationally, this file is best treated as a derived spectroscopic matrix or collection of extracted traces/maps for local conductance versus bias, with possible spatial or gate-dependent organization not fully recoverable from the spreadsheet alone. Because the export is post-processed and lacks raw acquisition metadata, instrument-control linkage, axis assignment beyond VS, and exact measurement settings remain uncertain.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-GCL0BUDTE_Extended Fig. 1a.csv",
+  "data_file": "QDB-GCL0BUDTE_Extended Fig. 1a.csv",
   "prompt_title": "What spectroscopic trends or approximate feature locations, if any, can be extracted from the selected Extended Fig. 1a dI/dVs data as a function of sample bias Vs and position d, and what conclusions are not supported by this sheet alone",
   "user_requirements": "",
   "device_class_name": "Device_QDB_GCL0BUDTE",

@@ -2,7 +2,7 @@
   "contribution_id": "QDB-RHRZWN9WH",
   "python_safe_id": "QDB_RHRZWN9WH",
   "data_description": "This packaged CSV contains three local STM spectroscopy traces with columns `x_bias_mV`, `y_didv_nS`, `y_didv_nS_1`, and `y_didv_nS_2`. Each row gives differential conductance at one bias value for three nearby spatial locations. The dataset supports comparing whether the static local spectra are strongly different or only modestly different across location, which makes it useful as a control on whether static conductance / LDOS variations can explain a much stronger spatially heterogeneous response observed in a separate THz measurement context.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-RHRZWN9WH_ExtDataFig_5a.csv",
+  "data_file": "QDB-RHRZWN9WH_ExtDataFig_5a.csv",
   "prompt_title": "Do the three local `dI/dV` spectra differ enough to explain the strongly heterogeneous THz response, or do they mainly rule out static conductance variation as the cause",
   "user_requirements": "",
   "device_class_name": "Device_QDB_RHRZWN9WH",

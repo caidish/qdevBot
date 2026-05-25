@@ -2,7 +2,7 @@
   "contribution_id": "QDB-5QH2WZRN9",
   "python_safe_id": "QDB_5QH2WZRN9",
   "data_description": "Spreadsheet export containing tabulated reciprocal-space map values with fields `kc*`, `kx`, and `Intensity`. Operationally, this dataset is a processed intensity surface or line-cut representation in momentum-space coordinates, suitable for plotting or regridding intensity as a function of two wave-vector axes. The measurement context is inferred rather than explicit from this file: `kx` and `kc*` suggest a momentum-resolved diffraction, scattering, or photoemission capability, but the exact instrument modality, detector, scan geometry, and calibration procedure are not specified in the spreadsheet. Use this file as derived analysis data rather than raw acquisition output. Because this is an Excel supplementary file, the values are likely post-processed from underlying detector images or scans. Raw instrument controls and metadata are uncertain or absent here, including acquisition settings, normalization steps, background subtraction, resolution, units conventions for `kc*`, and any sample-environment parameters.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-5QH2WZRN9_ED Fig.7a.csv",
+  "data_file": "QDB-5QH2WZRN9_ED Fig.7a.csv",
   "prompt_title": "What reciprocal-space intensity pattern is present in this single kc* and kx map, and what dominant features, symmetry or asymmetry, or anisotropy can be justified from the scalar intensity distribution alone",
   "user_requirements": "",
   "device_class_name": "Device_QDB_5QH2WZRN9",
@@ -11,7 +11,7 @@
     {
       "name": "kc*",
       "parameter_type": "independent",
-      "unit": "\u00c5^-1",
+      "unit": "Å^-1",
       "min_value": null,
       "max_value": null,
       "initial_value": null,
@@ -23,7 +23,7 @@
     {
       "name": "kx",
       "parameter_type": "independent",
-      "unit": "\u00c5^-1",
+      "unit": "Å^-1",
       "min_value": null,
       "max_value": null,
       "initial_value": null,

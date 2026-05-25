@@ -2,7 +2,7 @@
   "contribution_id": "QDB-4NG207WKC",
   "python_safe_id": "QDB_4NG207WKC",
   "data_description": "This packaged CSV is a tidy gated-transport table with columns `gate_voltage`, `carrier_density`, `temperature`, and `averaged_conductivity`. Each row gives one conductivity value at a particular gate setting and temperature, with `carrier_density` providing the calibrated density version of the same horizontal sweep. The dataset supports identifying a conductivity minimum near zero carrier density, tracking how that minimum changes with temperature, and comparing the negative- and positive-density sides for asymmetry. It does not by itself contain tunnelling spectra, magnetic-field data, or direct evidence for the full paper-level mechanism.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-4NG207WKC_averaged_conductivity.csv",
+  "data_file": "QDB-4NG207WKC_averaged_conductivity.csv",
   "prompt_title": "Where is the conductivity minimum in this gated sweep, how does it evolve with temperature, and does comparing the negative- and positive-density sides reveal a transport asymmetry",
   "user_requirements": "",
   "device_class_name": "Device_QDB_4NG207WKC",

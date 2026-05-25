@@ -1,0 +1,9 @@
+added_at: 2026-05-22
+added_in_commit: pending
+added_because: |
+  Re-imported from qdevbench-delivery_2 main. Previously removed in
+  commit fb01194 ("corpus best 3.0"). delivery_2 in-place-fixed the
+  rubric (E-class: removed score-4 'symmetry-related repeated features'
+  requirement) — see "请先阅读此文档.md" §9 (3 题原位修复详情).
+exercises: []
+source_revision: qdevbench@c9d144abf6941d1ae196f139e60ed04a9babadcb

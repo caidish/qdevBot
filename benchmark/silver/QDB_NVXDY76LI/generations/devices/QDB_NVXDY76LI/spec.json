@@ -2,7 +2,7 @@
   "contribution_id": "QDB-NVXDY76LI",
   "python_safe_id": "QDB_NVXDY76LI",
   "data_description": "This spreadsheet is a post-processed transport-data export for the selected high-pressure hydride device, tabulating sample temperature T(K) and resistance R(Ohm). Operationally, it represents a resistance-versus-temperature sweep used to track the superconducting transition of the sample in its diamond-anvil-cell junction environment. The file does not expose raw acquisition settings such as excitation current, voltage/lock-in configuration, pressure control, sweep direction, or timing metadata; magnetic-field use and field-orientation control are also not encoded directly here. From scoped context, the measurement likely came from a cryogenic transport system with magnet capability, possibly PPMS-class and reaching fields up to about 9 T, but that instrument linkage is inferred rather than explicitly recorded in the file. Because this is a derived source-data table rather than a raw instrument export, the exact control-to-instrument mapping is uncertain.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-NVXDY76LI_Fig.2a.csv",
+  "data_file": "QDB-NVXDY76LI_Fig.2a.csv",
   "prompt_title": "From the resistance-versus-temperature curve in Fig. 2a, what transition behavior is observable, and what approximate onset and zero-resistance temperatures can be inferred from the data",
   "user_requirements": "",
   "device_class_name": "Device_QDB_NVXDY76LI",

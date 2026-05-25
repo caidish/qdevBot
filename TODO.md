@@ -635,3 +635,16 @@ Plan: `docs/superpowers/plans/2026-05-02-systematic-silver-benchmark.md`
 - [x] First systematic run: `run_2026-05-02_122343_silver`. 50 tasks × 1 seed × 4 parallel, 3.75 hr wall-time. **31 smoke_pass / 18 smoke_fail / 1 error**. **Mean qdevbot grade = mean cross-harness median = 2.94/4 (parity)** across 31 ok-graded tasks. 7 beat / 18 match / 6 under. Archived at `docs/superpowers/results/run_2026-05-02_122343_silver.md`.
 - [x] Resumed 3-seed: 50 tasks × 3 seeds, 22.5 hr wall-time. **96/150 smoke pass (64%) · 46/50 tasks graded · mean 3.15/4 → rank #1** vs cross-harness (closest: codex/gpt-5.3-codex 3.01). All-50 mean (failed=0) lifted from 1.82 → 2.90. Archived at `docs/superpowers/results/run_2026-05-02_122343_silver_3seed.md`.
 - [x] Filed evolving issue [#13](https://github.com/caidish/qdevBot/issues/13) (artifact-path mismatch) + qdevbench upstream [#7](https://github.com/caidish/qdevbench/issues/7) (QDB_TH78ND32U unsolvable as generated). Future analysis target: 4 tasks where 0/3 seeds smoke-passed.
+
+## Phase 7 — Silver v2 import (2026-05-22)
+
+Source of truth: `qdevbench-delivery_2/` (35 curated) + `qdevbench-delivery_2-extras/` (8 v2-fixed, pending agentic validation). 3 unfixable (`64EYC7J46`, `TH78ND32U`, `UINBXAR1N`) deliberately excluded; 4 "too-easy" upstream tasks (`2LXECTRRD`, `A33YL83AS`, `GERFV2OGT`, `HQKZU5K89`) dropped to match delivery_2 curation.
+
+- [x] Full mirror of delivery_2 main 35 tasks into `benchmark/silver/`, preserving `.eval-meta.yaml`. Quietly refreshes device.py / spec.json / station.yaml / new `.data/*.csv` for "unchanged" tasks (delivery_2 regenerated several silently).
+- [x] In-place v2 fixes verified: `NNZ2WEVP6` (V_b → V_g typo), `W2YJ34HTT` (point_index 0–27 prompt rewrite), `8J6JBIRI0` (score-4 symmetry requirement removed).
+- [x] Added `8J6JBIRI0` (re-import; was removed in fb01194; rubric now fixed) with fresh `.eval-meta.yaml`.
+- [x] Added 8 v2-fixed extras (`1Y32UGYAL`, `9BJXV4K4E`, `E1L30LQ8Z`, `K0GC0X6P9`, `L8W2J8GJ8`, `U3QRIWSCO`, `UENCRLJI6`, `VU4LQWH3Y`) with `.eval-meta.yaml` flagging Tier 3 science-compromise caveat on 5 of them.
+- [x] Removed 4 orphans excluded by delivery_2.
+- [x] Final corpus: 43 tasks (35 main + 8 extras). All have `.data/task.json`, `station.yaml`, `device.py`, `.eval-meta.yaml`.
+- [x] Retargeted `qdevbot/bench/importer.py` at `qdevbench-delivery_2/benchmark_deliver/` (+ optional `-extras/`). New CLI flags `--delivery-root` and `--no-extras`. Force-mode now wipes stale dst files but preserves `.eval-meta.yaml`. 12 importer tests pass (added: extras default-on, `--no-extras`, dup main/extras, missing delivery-root, .DS_Store skip, force-wipes-stale). Required `pip install -e qdevbot/` from main repo (entry-point was pinned to a stale worktree).
+- [ ] First v2 systematic run (43 tasks × 3 seeds) to fill the agentic-validation gap on the 8 extras.

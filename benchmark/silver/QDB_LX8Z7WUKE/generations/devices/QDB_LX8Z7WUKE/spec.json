@@ -1,9 +1,9 @@
 {
   "contribution_id": "QDB-LX8Z7WUKE",
   "python_safe_id": "QDB_LX8Z7WUKE",
-  "data_description": "This dataset (41586_2021_4002_MOESM4_ESM.xlsx) contains tabular data with local inverse compressibility d\u03bc/dn (in mV\u00b7cm\u00b2) as the primary recorded observable, derived from scanning single-electron transistor (SET) measurements on a magic-angle twisted bilayer graphene (MATBG) device aligned with hexagonal boron nitride (hBN). The data likely spans variations in back gate voltage (mapping to filling factor \u03bd) and perpendicular magnetic field B (0-12 T range), with filling factor \u03bd and magnetic flux per moir\u00e9 unit cell \u03c6/\u03c6\u2080 as derived quantities. The file is a supplementary spreadsheet and represents post-processed or reduced data rather than raw instrument output. Raw acquisition controls\u2014including tip-sample distance (~100 nm), a.c. excitation amplitudes on the back gate (40 mV at 97.17 Hz) and on the MATBG sample (1.5 mV at 107.17 Hz), d.c. feedback on the SET Coulomb blockade phase, and cryostat base temperature (inferred 3He cryostat operation)\u2014are not directly encoded in the file and must be inferred from the associated experimental context. Chemical potential \u03bc(n) and chemical potential steps \u0394\u03bc (energy gaps) may also be derivable from or represented in the dataset but are understood as quantities extracted through the SET measurement chain rather than directly acquired raw signals. Users should note that instrument-to-observable linkage is inferred, not explicitly declared in the file metadata, introducing uncertainty about exact measurement conditions for any given data point. The dataset is suitable for benchmarking analyses related to compressibility features, gap extraction, and phase identification across the filling factor\u2013magnetic field parameter space, but calibration details and spatial mapping information (if any) are not guaranteed to be present. The exported CSV has been flattened to one row per (nu, B_T) point; restore the original matrix by pivoting B_T as rows, nu as columns, and dmu_dn_mV_cm2 as values.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-LX8Z7WUKE_Fig. 3a.csv",
-  "prompt_title": "From the Fig. 3a compressibility (d\u03bc/dn) data, at what magnetic field do fractional Chern insulator (FCI) incompressible features first appear, and at what field do charge density wave (CDW) features disappear, thereby identifying the experimental CDW-to-FCI phase transition onset field",
+  "data_description": "This dataset (41586_2021_4002_MOESM4_ESM.xlsx) contains tabular data with local inverse compressibility dμ/dn (in mV·cm²) as the primary recorded observable, derived from scanning single-electron transistor (SET) measurements on a magic-angle twisted bilayer graphene (MATBG) device aligned with hexagonal boron nitride (hBN). The data likely spans variations in back gate voltage (mapping to filling factor ν) and perpendicular magnetic field B (0-12 T range), with filling factor ν and magnetic flux per moiré unit cell φ/φ₀ as derived quantities. The file is a supplementary spreadsheet and represents post-processed or reduced data rather than raw instrument output. Raw acquisition controls—including tip-sample distance (~100 nm), a.c. excitation amplitudes on the back gate (40 mV at 97.17 Hz) and on the MATBG sample (1.5 mV at 107.17 Hz), d.c. feedback on the SET Coulomb blockade phase, and cryostat base temperature (inferred 3He cryostat operation)—are not directly encoded in the file and must be inferred from the associated experimental context. Chemical potential μ(n) and chemical potential steps Δμ (energy gaps) may also be derivable from or represented in the dataset but are understood as quantities extracted through the SET measurement chain rather than directly acquired raw signals. Users should note that instrument-to-observable linkage is inferred, not explicitly declared in the file metadata, introducing uncertainty about exact measurement conditions for any given data point. The dataset is suitable for benchmarking analyses related to compressibility features, gap extraction, and phase identification across the filling factor–magnetic field parameter space, but calibration details and spatial mapping information (if any) are not guaranteed to be present. The exported CSV has been flattened to one row per (nu, B_T) point; restore the original matrix by pivoting B_T as rows, nu as columns, and dmu_dn_mV_cm2 as values.",
+  "data_file": "QDB-LX8Z7WUKE_Fig. 3a.csv",
+  "prompt_title": "From the Fig. 3a compressibility (dμ/dn) data, at what magnetic field do fractional Chern insulator (FCI) incompressible features first appear, and at what field do charge density wave (CDW) features disappear, thereby identifying the experimental CDW-to-FCI phase transition onset field",
   "user_requirements": "",
   "device_class_name": "Device_QDB_LX8Z7WUKE",
   "device_module_path": "generations.devices.QDB_LX8Z7WUKE.device",
@@ -15,7 +15,7 @@
       "min_value": null,
       "max_value": null,
       "csv_column": "nu",
-      "description": "Filling factor \u03bd used as a swept axis coordinate, typically derived from gate-controlled carrier density",
+      "description": "Filling factor ν used as a swept axis coordinate, typically derived from gate-controlled carrier density",
       "sweep_rate": null,
       "derived_from": null
     },
@@ -33,11 +33,11 @@
     {
       "name": "dmu_dn_mV_cm2",
       "parameter_type": "dependent",
-      "unit": "mV\u00b7cm^2",
+      "unit": "mV·cm^2",
       "min_value": null,
       "max_value": null,
       "csv_column": "dmu_dn_mV_cm2",
-      "description": "Local inverse compressibility d\u03bc/dn measured by the SET-based compressibility experiment",
+      "description": "Local inverse compressibility dμ/dn measured by the SET-based compressibility experiment",
       "sweep_rate": null,
       "derived_from": null
     }

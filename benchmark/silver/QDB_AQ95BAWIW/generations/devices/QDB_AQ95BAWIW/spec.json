@@ -2,7 +2,7 @@
   "contribution_id": "QDB-AQ95BAWIW",
   "python_safe_id": "QDB_AQ95BAWIW",
   "data_description": "Field-dependent transport sweep for a Weyl-magnet device with paired columns for magnetic field `B` and imaginary longitudinal resistivity `Im rho_xx`. The file contains both a broad `Im rho_xx(B)` trace and a highlighted low-field subset near `+0.04 T`, `0 T`, and `-0.04 T`, allowing the low-field transport asymmetry to be tested directly from the exported data.",
-  "data_file": "/Users/caijiaqi/GitHub/qdevbench/data/QDB-AQ95BAWIW_Sheet1.csv",
+  "data_file": "QDB-AQ95BAWIW_Sheet1.csv",
   "prompt_title": "Does the low-field `Im rho_xx(B)` sweep remain symmetric near zero field, or does it show history-dependent asymmetry",
   "user_requirements": "",
   "device_class_name": "Device_QDB_AQ95BAWIW",
