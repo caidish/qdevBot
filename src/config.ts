@@ -11,8 +11,8 @@
  * Auto-migrates from legacy single config.json on first load.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync, unlinkSync } from "fs";
-import { join, resolve } from "path";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync, unlinkSync, readdirSync, lstatSync } from "fs";
+import { join, resolve, relative, sep as pathSep } from "path";
 import { homedir } from "os";
 import {
   type CompactionConfig,
@@ -404,19 +404,103 @@ export const DEFAULT_WORKSPACE_PRESERVE_PATHS: readonly string[] = [
 ];
 
 /**
- * Mirror-sync templateDir → targetDir.
+ * Mirror-sync templateDir → targetDir:
+ *   1. Index every file/dir the template ships (relative, forward-slash paths).
+ *   2. Walk targetDir post-order; remove any entry absent from the template
+ *      unless its relative path matches a `preservePaths` entry (exact-equal
+ *      or `startsWith(preserve + "/")`) or it has a preserved descendant
+ *      (e.g. don't delete `compaction/` if `compaction/safety.md` is preserved).
+ *   3. Copy the template into targetDir, but skip overwriting any preserved
+ *      path that already exists in the target (so user-edited files like
+ *      `memory/knowledge.md` survive even though the template ships a sample).
  *
- * Placeholder additive-only implementation: copies/overwrites every file from
- * templateDir into targetDir but does NOT remove items in targetDir that are
- * absent from templateDir. The mirror-cleanup behaviour is added by the bug
- * fix; tests against this signature lock in the contract.
+ * Throws if `templateDir` is missing or not a directory — we refuse to prune
+ * the workspace against a broken template, which would otherwise delete every
+ * non-preserved file before failing. Refuses to operate on a symlinked
+ * `targetDir` for the same reason.
  */
 export function syncWorkspaceFromTemplate(
   templateDir: string,
   targetDir: string,
-  _preservePaths: readonly string[] = DEFAULT_WORKSPACE_PRESERVE_PATHS,
+  preservePaths: readonly string[] = DEFAULT_WORKSPACE_PRESERVE_PATHS,
 ): void {
-  cpSync(templateDir, targetDir, { recursive: true });
+  if (!existsSync(templateDir) || !lstatSync(templateDir).isDirectory()) {
+    throw new Error(`syncWorkspaceFromTemplate: templateDir not found or not a directory: ${templateDir}`);
+  }
+  // lstat (not exists) so a dangling targetDir symlink is detected too.
+  const targetStat = lstatSync(targetDir, { throwIfNoEntry: false });
+  if (targetStat?.isSymbolicLink()) {
+    throw new Error(`syncWorkspaceFromTemplate: targetDir is a symlink, refusing to sync: ${targetDir}`);
+  }
+
+  const templatePaths = collectRelativePaths(templateDir);
+
+  const preserve = preservePaths
+    .map((p) => p.replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""))
+    .filter(Boolean);
+  const isPreserved = (rel: string): boolean =>
+    preserve.some((p) => rel === p || rel.startsWith(`${p}/`));
+  const hasPreservedDescendant = (rel: string): boolean =>
+    preserve.some((p) => p.startsWith(`${rel}/`));
+
+  if (existsSync(targetDir)) {
+    pruneStaleEntries(targetDir, "", templatePaths, isPreserved, hasPreservedDescendant);
+  }
+
+  mkdirSync(targetDir, { recursive: true });
+  cpSync(templateDir, targetDir, {
+    recursive: true,
+    filter: (src) => {
+      const rel = relative(templateDir, src).split(pathSep).join("/");
+      if (!rel) return true;
+      // Always recurse into directories — returning false on a dir would make
+      // cpSync skip the entire subtree, so template-shipped seed files inside
+      // a preserved dir (e.g. memory/.gitkeep) would never be installed.
+      if (lstatSync(src).isDirectory()) return true;
+      // Files: skip overwrite if preserved AND user already has it.
+      if (isPreserved(rel) && existsSync(join(targetDir, rel))) return false;
+      return true;
+    },
+  });
+}
+
+function collectRelativePaths(root: string): Set<string> {
+  const paths = new Set<string>();
+  if (!existsSync(root)) return paths;
+  const walk = (absDir: string, relDir: string): void => {
+    for (const name of readdirSync(absDir)) {
+      const abs = join(absDir, name);
+      const rel = relDir ? `${relDir}/${name}` : name;
+      paths.add(rel);
+      if (lstatSync(abs).isDirectory()) walk(abs, rel);
+    }
+  };
+  walk(root, "");
+  return paths;
+}
+
+function pruneStaleEntries(
+  absDir: string,
+  relDir: string,
+  templatePaths: Set<string>,
+  isPreserved: (rel: string) => boolean,
+  hasPreservedDescendant: (rel: string) => boolean,
+): void {
+  for (const name of readdirSync(absDir)) {
+    const abs = join(absDir, name);
+    const rel = relDir ? `${relDir}/${name}` : name;
+    if (isPreserved(rel)) continue;
+    const stat = lstatSync(abs);
+    if (stat.isSymbolicLink()) continue;
+    if (stat.isDirectory()) {
+      pruneStaleEntries(abs, rel, templatePaths, isPreserved, hasPreservedDescendant);
+      if (!templatePaths.has(rel) && !hasPreservedDescendant(rel)) {
+        rmSync(abs, { recursive: true, force: true });
+      }
+    } else if (!templatePaths.has(rel)) {
+      unlinkSync(abs);
+    }
+  }
 }
 
 /**

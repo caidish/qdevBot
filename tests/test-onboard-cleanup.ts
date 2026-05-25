@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, symlinkSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { syncWorkspaceFromTemplate } from "../src/config.js";
@@ -161,5 +161,60 @@ describe("syncWorkspaceFromTemplate — mirror sync with user-data preservation"
     expect(existsSync(join(targetDir, "skills", "physicist", "SKILL.md"))).toBe(true);
     expect(existsSync(join(targetDir, "skills", "measureit", "SKILL.md"))).toBe(true);
     expect(existsSync(join(targetDir, "compaction", "COMPACT.md"))).toBe(true);
+  });
+
+  it("does not overwrite a user-edited file at a preserved path even when the template ships it", () => {
+    // Mirrors the real-world case: workspace/memory/knowledge.md ships sample
+    // content in the template, but the user has edited their copy.
+    seedCurrentTemplate();
+    mkdirSync(join(templateDir, "memory"), { recursive: true });
+    writeFileSync(join(templateDir, "memory", "knowledge.md"), "TEMPLATE SAMPLE\n");
+    writeFileSync(join(templateDir, "memory", ".gitkeep"), "");
+
+    mkdirSync(join(targetDir, "memory"), { recursive: true });
+    writeFileSync(join(targetDir, "memory", "knowledge.md"), "USER EDITED VALUE\n");
+
+    syncWorkspaceFromTemplate(templateDir, targetDir);
+
+    expect(readFileSync(join(targetDir, "memory", "knowledge.md"), "utf-8")).toBe("USER EDITED VALUE\n");
+  });
+
+  it("seeds preserved-path templates on first install when the user has no copy yet", () => {
+    seedCurrentTemplate();
+    mkdirSync(join(templateDir, "memory"), { recursive: true });
+    writeFileSync(join(templateDir, "memory", "knowledge.md"), "TEMPLATE SAMPLE\n");
+
+    syncWorkspaceFromTemplate(templateDir, targetDir);
+
+    expect(readFileSync(join(targetDir, "memory", "knowledge.md"), "utf-8")).toBe("TEMPLATE SAMPLE\n");
+  });
+
+  it("throws on missing templateDir before pruning, so a broken setup never wipes the workspace", () => {
+    seedUpgradedTarget();
+    const beforeEntries = readdirSync(targetDir).sort();
+
+    expect(() => syncWorkspaceFromTemplate(join(tmpRoot, "does-not-exist"), targetDir))
+      .toThrow(/templateDir not found/);
+
+    // Target is untouched: the prune phase must not have run.
+    expect(readdirSync(targetDir).sort()).toEqual(beforeEntries);
+    expect(existsSync(join(targetDir, "subagent", "ANALYST.md"))).toBe(true);
+    expect(existsSync(join(targetDir, "memory", "log", "2026-05-01.md"))).toBe(true);
+  });
+
+  it("refuses to sync if targetDir is a symlink", () => {
+    seedCurrentTemplate();
+    const realTarget = join(tmpRoot, "real-workspace");
+    mkdirSync(realTarget, { recursive: true });
+    writeFileSync(join(realTarget, "do-not-touch.md"), "important\n");
+
+    const linkedTarget = join(tmpRoot, "linked-workspace");
+    rmSync(linkedTarget, { recursive: true, force: true });
+    symlinkSync(realTarget, linkedTarget);
+
+    expect(() => syncWorkspaceFromTemplate(templateDir, linkedTarget))
+      .toThrow(/targetDir is a symlink/);
+
+    expect(readFileSync(join(realTarget, "do-not-touch.md"), "utf-8")).toBe("important\n");
   });
 });
