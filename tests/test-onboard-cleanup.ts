@@ -217,4 +217,94 @@ describe("syncWorkspaceFromTemplate — mirror sync with user-data preservation"
 
     expect(readFileSync(join(realTarget, "do-not-touch.md"), "utf-8")).toBe("important\n");
   });
+
+  it("refuses to sync if targetDir is a dangling symlink (no cryptic ENOENT)", () => {
+    seedCurrentTemplate();
+    const linkedTarget = join(tmpRoot, "dangling-workspace");
+    symlinkSync(join(tmpRoot, "missing-target"), linkedTarget);
+
+    expect(() => syncWorkspaceFromTemplate(templateDir, linkedTarget))
+      .toThrow(/targetDir is a symlink/);
+  });
+
+  it("seeds template files inside a preserved dir while preserving the user's existing files there", () => {
+    // Future-proofing: if the template ships `memory/README.md` (new seed file)
+    // and the user already has `memory/knowledge.md`, the filter must let cpSync
+    // recurse into memory/ so the new file installs, while still skipping the
+    // overwrite of the user's existing knowledge.md.
+    seedCurrentTemplate();
+    mkdirSync(join(templateDir, "memory"), { recursive: true });
+    writeFileSync(join(templateDir, "memory", "knowledge.md"), "TEMPLATE SAMPLE\n");
+    writeFileSync(join(templateDir, "memory", ".gitkeep"), "");
+    writeFileSync(join(templateDir, "memory", "README.md"), "memory readme\n");
+
+    mkdirSync(join(targetDir, "memory"), { recursive: true });
+    writeFileSync(join(targetDir, "memory", "knowledge.md"), "USER EDITED VALUE\n");
+
+    syncWorkspaceFromTemplate(templateDir, targetDir);
+
+    expect(readFileSync(join(targetDir, "memory", "knowledge.md"), "utf-8")).toBe("USER EDITED VALUE\n");
+    expect(readFileSync(join(targetDir, "memory", ".gitkeep"), "utf-8")).toBe("");
+    expect(readFileSync(join(targetDir, "memory", "README.md"), "utf-8")).toBe("memory readme\n");
+  });
+
+  it("removes a stale symlink that is absent from the template and not preserved", () => {
+    seedCurrentTemplate();
+    const outsidePayload = join(tmpRoot, "outside.md");
+    writeFileSync(outsidePayload, "do not delete me\n");
+    symlinkSync(outsidePayload, join(targetDir, "legacy-alias.md"));
+
+    syncWorkspaceFromTemplate(templateDir, targetDir);
+
+    expect(existsSync(join(targetDir, "legacy-alias.md"))).toBe(false);
+    // The thing the symlink pointed to must NOT have been touched.
+    expect(readFileSync(outsidePayload, "utf-8")).toBe("do not delete me\n");
+  });
+
+  it("does not write through a preserved symlink (e.g. memory/ → outside dir)", () => {
+    // User intentionally symlinked their memory/ to external storage. The
+    // symlink itself is preserved, but cpSync must not follow it and pollute
+    // the outside dir with template seed content — neither files nor subdirs.
+    seedCurrentTemplate();
+    mkdirSync(join(templateDir, "memory", "nested-template-dir"), { recursive: true });
+    writeFileSync(join(templateDir, "memory", "knowledge.md"), "TEMPLATE SAMPLE\n");
+    writeFileSync(join(templateDir, "memory", ".gitkeep"), "");
+    writeFileSync(join(templateDir, "memory", "nested-template-dir", "leaf.md"), "nested leaf\n");
+
+    const outsideMemory = join(tmpRoot, "outside-memory");
+    mkdirSync(outsideMemory, { recursive: true });
+    writeFileSync(join(outsideMemory, "user-data.md"), "private notes\n");
+    symlinkSync(outsideMemory, join(targetDir, "memory"));
+
+    syncWorkspaceFromTemplate(templateDir, targetDir);
+
+    // The symlink survives (preserved-path policy).
+    expect(existsSync(join(targetDir, "memory"))).toBe(true);
+    // The outside dir is NOT mutated: no template files OR subdirs created.
+    expect(existsSync(join(outsideMemory, "knowledge.md"))).toBe(false);
+    expect(existsSync(join(outsideMemory, ".gitkeep"))).toBe(false);
+    expect(existsSync(join(outsideMemory, "nested-template-dir"))).toBe(false);
+    expect(readFileSync(join(outsideMemory, "user-data.md"), "utf-8")).toBe("private notes\n");
+  });
+
+  it("unlinks a symlink at a template-managed path so cpSync cannot write through it", () => {
+    // Without this guard, a user (or a buggy setup) with `target/skills` as
+    // a symlink to an outside dir would have the template's skills/* written
+    // through the link, mutating files outside the workspace.
+    seedCurrentTemplate();
+    const outsideSkills = join(tmpRoot, "outside-skills");
+    mkdirSync(outsideSkills, { recursive: true });
+    writeFileSync(join(outsideSkills, "hands-off.md"), "outside payload\n");
+    rmSync(join(targetDir, "skills"), { recursive: true, force: true });
+    symlinkSync(outsideSkills, join(targetDir, "skills"));
+
+    syncWorkspaceFromTemplate(templateDir, targetDir);
+
+    // Symlink is gone; target/skills is now a real dir populated from template.
+    expect(existsSync(join(targetDir, "skills", "physicist", "SKILL.md"))).toBe(true);
+    expect(readFileSync(join(targetDir, "skills", "physicist", "SKILL.md"), "utf-8")).toBe("phys\n");
+    // The outside dir we pointed to must NOT have been mutated.
+    expect(existsSync(join(outsideSkills, "physicist"))).toBe(false);
+    expect(readFileSync(join(outsideSkills, "hands-off.md"), "utf-8")).toBe("outside payload\n");
+  });
 });

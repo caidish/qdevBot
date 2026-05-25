@@ -453,6 +453,18 @@ export function syncWorkspaceFromTemplate(
     filter: (src) => {
       const rel = relative(templateDir, src).split(pathSep).join("/");
       if (!rel) return true;
+      // Don't write THROUGH a preserved symlink. If a user has e.g.
+      // `target/memory -> /external/memory/`, the prune phase intentionally
+      // leaves the symlink alone (preserved), but cpSync would otherwise
+      // follow it and mutate files AND create subdirs outside the workspace.
+      // This check runs before the isDirectory early-return so it applies to
+      // both file and directory entries under the symlinked ancestor.
+      for (const p of preserve) {
+        if (rel === p || rel.startsWith(`${p}/`)) {
+          const ancestor = join(targetDir, p);
+          if (lstatSync(ancestor, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+        }
+      }
       // Always recurse into directories — returning false on a dir would make
       // cpSync skip the entire subtree, so template-shipped seed files inside
       // a preserved dir (e.g. memory/.gitkeep) would never be installed.
@@ -491,7 +503,14 @@ function pruneStaleEntries(
     const rel = relDir ? `${relDir}/${name}` : name;
     if (isPreserved(rel)) continue;
     const stat = lstatSync(abs);
-    if (stat.isSymbolicLink()) continue;
+    if (stat.isSymbolicLink()) {
+      // Template never ships symlinks. Any non-preserved symlink in the target
+      // is stale — including one at a template-managed path (e.g. `skills` as
+      // a symlink), where keeping it would let cpSync write through it to
+      // somewhere outside the workspace. Unlink (don't follow).
+      unlinkSync(abs);
+      continue;
+    }
     if (stat.isDirectory()) {
       pruneStaleEntries(abs, rel, templatePaths, isPreserved, hasPreservedDescendant);
       if (!templatePaths.has(rel) && !hasPreservedDescendant(rel)) {
