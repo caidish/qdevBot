@@ -648,3 +648,15 @@ Source of truth: `qdevbench-delivery_2/` (35 curated) + `qdevbench-delivery_2-ex
 - [x] Final corpus: 43 tasks (35 main + 8 extras). All have `.data/task.json`, `station.yaml`, `device.py`, `.eval-meta.yaml`.
 - [x] Retargeted `qdevbot/bench/importer.py` at `qdevbench-delivery_2/benchmark_deliver/` (+ optional `-extras/`). New CLI flags `--delivery-root` and `--no-extras`. Force-mode now wipes stale dst files but preserves `.eval-meta.yaml`. 12 importer tests pass (added: extras default-on, `--no-extras`, dup main/extras, missing delivery-root, .DS_Store skip, force-wipes-stale). Required `pip install -e qdevbot/` from main repo (entry-point was pinned to a stale worktree).
 - [ ] First v2 systematic run (43 tasks × 3 seeds) to fill the agentic-validation gap on the 8 extras.
+
+## Workspace mirror-sync on onboard (2026-05-25)
+
+`qdevbot onboard` used additive `cpSync` so legacy template paths (e.g. `subagent/`, `MEASUREIT.md`, `RESPONSE_FORMAT.md`, `skills/instruments/`, `skills/safety/`) survived refreshes forever in `~/.qdevbot/workspace/`. TDD-debug, 5 rounds of codex+gemini+subagent cross-review.
+
+- [x] Extract pure `syncWorkspaceFromTemplate(templateDir, targetDir, preservePaths?)` in `src/config.ts` with `DEFAULT_WORKSPACE_PRESERVE_PATHS = [memory, plans, index.sqlite, compaction/{safety,device-state,data-file}.md]`.
+- [x] Prune stale entries (post-order, `hasPreservedDescendant` guard, unlink stale symlinks).
+- [x] Preserve user data from both deletion AND overwrite (`cpSync` filter skips preserved files that already exist in target).
+- [x] Refuse to operate on missing `templateDir` or symlinked `targetDir` (incl. dangling).
+- [x] Don't write THROUGH a preserved symlink (e.g. `target/memory -> /external/memory/`).
+- [x] 13 vitest cases in `tests/test-onboard-cleanup.ts`; full suite 1014/1014 passing.
+- [x] Confirmed live cleanup in `~/.qdevbot/workspace/`: 5 stale items removed, all user data preserved (`memory/`, `plans/`, `index.sqlite`, `memory/knowledge.md` unchanged mtime).
