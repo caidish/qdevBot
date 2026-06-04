@@ -660,3 +660,12 @@ Source of truth: `qdevbench-delivery_2/` (35 curated) + `qdevbench-delivery_2-ex
 - [x] Don't write THROUGH a preserved symlink (e.g. `target/memory -> /external/memory/`).
 - [x] 13 vitest cases in `tests/test-onboard-cleanup.ts`; full suite 1014/1014 passing.
 - [x] Confirmed live cleanup in `~/.qdevbot/workspace/`: 5 stale items removed, all user data preserved (`memory/`, `plans/`, `index.sqlite`, `memory/knowledge.md` unchanged mtime).
+
+## Provider User-Agent / Cloudflare 403 fix (2026-06-04)
+
+Cloudflare-fronted endpoints (first hit: `Deepseek` → `api1.gauge-forge.com`) block the OpenAI/Anthropic SDK User-Agents that pi-ai sends, returning an instant 403 that the agent swallowed into an empty `response`. Config-level `headers` don't help: the registry sets `Model.headers=undefined` and the main loop resolves only the API key, never `getApiKeyAndHeaders`.
+
+- [x] `src/model-resolver.ts`: attach a default `User-Agent: qdevbot/0.1 (+pi-agent)` to the resolved Model (shared by parent + subagents; covers `openai-completions` and `anthropic-messages` since pi-ai providers read `Model.headers`).
+- [x] `src/config.ts`: optional `ProviderConfig.headers` for per-provider override (wins over default).
+- [x] Verified end-to-end via CLI: DeepSeek `openai-completions` → `"42"` (was empty); default anthropic model → `"42"` (no regression). 1013 tests pass (1 pre-existing env failure unrelated).
+- [x] Writeup: `docs/troubleshooting/cloudflare-403-provider-user-agent.md`.

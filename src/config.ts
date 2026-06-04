@@ -89,6 +89,12 @@ export interface ProviderConfig {
   baseUrl: string;
   apiKey: string;
   api: string;
+  /**
+   * Optional custom HTTP headers sent with every request to this provider.
+   * Overrides qdevBot's default User-Agent — useful to bypass Cloudflare bot
+   * rules that block the OpenAI/Anthropic SDK User-Agents (see model-resolver.ts).
+   */
+  headers?: Record<string, string>;
   models: Array<{
     id: string;
     name: string;

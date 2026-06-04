@@ -8,6 +8,47 @@ import type { ModelRegistry } from "@mariozechner/pi-coding-agent";
 import type { QdevBotConfig } from "./config.js";
 
 /**
+ * Default User-Agent for every provider request.
+ *
+ * The OpenAI/Anthropic SDKs that pi-ai uses otherwise send "OpenAI/JS x.y.z" /
+ * "Anthropic/JS x.y.z". Some Cloudflare bot rules block those SDK fingerprints
+ * outright — observed on the gauge-forge DeepSeek proxy as an instant 403 before
+ * the request ever reaches the model. A neutral User-Agent passes. Override per
+ * provider via ProviderConfig.headers.
+ *
+ * This is applied here (on the resolved Model) rather than at provider
+ * registration because pi-coding-agent's ModelRegistry sets Model.headers to
+ * undefined, and qdevBot's main generation loop resolves only the API key — so
+ * the registry's own header-merging path is never exercised. pi-ai's providers
+ * read Model.headers directly, so attaching headers to the resolved Model covers
+ * every api type (anthropic-messages and openai-completions alike).
+ */
+const DEFAULT_USER_AGENT = "qdevbot/0.1 (+pi-agent)";
+
+/**
+ * Resolve a model from config providers first, then fall back to built-in,
+ * attaching request headers (default User-Agent + per-provider overrides).
+ */
+export function resolveModelFromConfig(
+  registry: ModelRegistry,
+  config: QdevBotConfig,
+  provider: string,
+  modelId: string
+): ReturnType<ModelRegistry["find"]> {
+  const model = resolveModelEntry(registry, config, provider, modelId);
+  if (!model) return model;
+  const providerHeaders = config.models.providers[model.provider]?.headers;
+  return {
+    ...model,
+    headers: {
+      "User-Agent": DEFAULT_USER_AGENT,
+      ...model.headers,
+      ...providerHeaders,
+    },
+  };
+}
+
+/**
  * Resolve a model from config providers first, then fall back to built-in.
  * Config providers have the correct baseUrl and apiKey, so they must be preferred.
  *
@@ -18,7 +59,7 @@ import type { QdevBotConfig } from "./config.js";
  * 4. First model from first config provider (final fallback)
  * 5. Built-in model from registry (last resort)
  */
-export function resolveModelFromConfig(
+function resolveModelEntry(
   registry: ModelRegistry,
   config: QdevBotConfig,
   provider: string,
