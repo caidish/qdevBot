@@ -30,10 +30,14 @@ DEFAULT_BENCH_JSON = Path.home() / ".qdevbot" / "bench.json"
 def _load_defaults() -> dict:
     if DEFAULT_BENCH_JSON.exists():
         try:
-            return json.loads(DEFAULT_BENCH_JSON.read_text())
+            return json.loads(DEFAULT_BENCH_JSON.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             return {}
     return {}
+
+
+def _path(value) -> Path:
+    return Path(os.path.expandvars(str(value))).expanduser().resolve()
 
 
 def _resolve(args, defaults: dict, key: str, env_key: str | None, fallback):
@@ -49,7 +53,7 @@ def _resolve(args, defaults: dict, key: str, env_key: str | None, fallback):
 
 
 def _resolve_task_root(args, defaults) -> Path:
-    return Path(_resolve(args, defaults, "task_root", "QDEVBOT_TASK_ROOT", DEFAULT_TASK_ROOT))
+    return _path(_resolve(args, defaults, "task_root", "QDEVBOT_TASK_ROOT", DEFAULT_TASK_ROOT))
 
 
 def _list_tasks(tier_dir: Path) -> list[str]:
@@ -79,7 +83,7 @@ def _select_tasks(args, defaults) -> list[str]:
     task_root = _resolve_task_root(args, defaults)
     available = _list_tasks(task_root / args.tier)
     if args.tasks_file:
-        ids = [l.strip() for l in Path(args.tasks_file).read_text().splitlines() if l.strip()]
+        ids = [l.strip() for l in _path(args.tasks_file).read_text(encoding="utf-8").splitlines() if l.strip()]
     elif args.tasks:
         ids = [t.strip() for t in args.tasks.split(",") if t.strip()]
     else:
@@ -95,7 +99,7 @@ def _select_tasks(args, defaults) -> list[str]:
 
 def cmd_run(args, defaults) -> int:
     task_root = _resolve_task_root(args, defaults)
-    runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
+    runs_root = _path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
     parallel = int(_resolve(args, defaults, "parallel", None, 1))
     timeout_sec = int(_resolve(args, defaults, "timeout_sec", None, 900))
     seeds = int(_resolve(args, defaults, "seeds", None, 3))
@@ -132,7 +136,7 @@ def cmd_run(args, defaults) -> int:
 
 
 def cmd_grade(args, defaults) -> int:
-    runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
+    runs_root = _path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
     judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", "gpt-5.2")
     only = [args.task] if args.task else None
     m = grade_run(run_dir=runs_root / args.run_id, judge_model=judge_model, only=only)
@@ -142,7 +146,7 @@ def cmd_grade(args, defaults) -> int:
 
 
 def cmd_report(args, defaults) -> int:
-    runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
+    runs_root = _path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
     manifest = Manifest.read(runs_root / args.run_id / "manifest.json")
     print(f"# Run {manifest.run_id}\n")
     print(f"- tier: `{manifest.tier}`")
@@ -179,7 +183,7 @@ def cmd_report(args, defaults) -> int:
 
 
 def cmd_compare(args, defaults) -> int:
-    runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
+    runs_root = _path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
     from .compare import compare_runs, render_markdown
     a = runs_root / args.run_a
     b = runs_root / args.run_b
@@ -200,7 +204,7 @@ def cmd_checkpoint(args, defaults) -> int:
     from .compare import compare_runs, render_markdown
 
     task_root = _resolve_task_root(args, defaults)
-    runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
+    runs_root = _path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
     parallel = int(_resolve(args, defaults, "parallel", None, 1))
     timeout_sec = int(_resolve(args, defaults, "timeout_sec", None, 900))
     seeds = int(_resolve(args, defaults, "seeds", None, 3))
@@ -216,7 +220,7 @@ def cmd_checkpoint(args, defaults) -> int:
 
     # Pre-flight: every task's required CSV must be present locally.
     from .fetcher import check_all
-    qdevbench_root = Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
+    qdevbench_root = _path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
                                    Path.home() / "Documents" / "GitHub" / "qdevbench"))
     pf = check_all(qdevbench_root=qdevbench_root, repo_root=REPO_ROOT)
     if pf.fetched:
@@ -269,7 +273,7 @@ def cmd_checkpoint(args, defaults) -> int:
     md = render_markdown(compare_runs(runs_root / baseline_id, runs_root / manifest.run_id),
                          cross_harness=xh)
     sys.stdout.write("\n" + md)
-    (runs_root / manifest.run_id / "comparison.md").write_text(md)
+    (runs_root / manifest.run_id / "comparison.md").write_text(md, encoding="utf-8")
     return 0
 
 
@@ -285,7 +289,7 @@ def cmd_init(args, defaults) -> int:
         "parallel": 1,
         "timeout_sec": 900,
         "seeds": 3,
-    }, indent=2))
+    }, indent=2), encoding="utf-8")
     print(f"wrote {DEFAULT_BENCH_JSON}")
     return 0
 
@@ -293,10 +297,10 @@ def cmd_init(args, defaults) -> int:
 def cmd_import_silver(args, defaults) -> int:
     from .importer import import_silver
 
-    qdevbench_root = Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
+    qdevbench_root = _path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
                                    Path.home() / "Documents" / "GitHub" / "qdevbench"))
     delivery_root = (
-        Path(args.delivery_root)
+        _path(args.delivery_root)
         if getattr(args, "delivery_root", None)
         else qdevbench_root / "qdevbench-delivery_2"
     )
@@ -328,7 +332,7 @@ def cmd_import_silver(args, defaults) -> int:
 def cmd_fetch_data(args, defaults) -> int:
     from .fetcher import fetch_data
 
-    qdevbench_root = Path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
+    qdevbench_root = _path(_resolve(args, defaults, "qdevbench_root", "QDEVBENCH_ROOT",
                                    Path.home() / "Documents" / "GitHub" / "qdevbench"))
     repo_root = REPO_ROOT
     report = fetch_data(

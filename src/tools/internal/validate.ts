@@ -5,12 +5,12 @@
  * No rollback: callers surface validation errors but keep the write.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { extname } from "node:path";
 
 export interface ValidationConfig {
   enabled: boolean;
-  /** Map of extension (with dot, e.g. ".ts") → command template. "{file}" is replaced with absolute path. */
+  /** Map of extension (with dot, e.g. ".ts") -> command template. "{file}" is replaced with a shell-quoted absolute path. */
   hooks: Record<string, string>;
   timeoutMs: number;
 }
@@ -35,8 +35,15 @@ export async function runValidation(
   const ext = extname(absPath);
   const template = config.hooks[ext];
   if (!template) return { ok: true, skipped: true };
-  const command = template.replace(/\{file\}/g, absPath);
+  const command = template.replace(/\{file\}/g, shellQuote(absPath));
   return await execShell(command, config.timeoutMs);
+}
+
+function shellQuote(value: string): string {
+  if (process.platform === "win32") {
+    return `"${value.replace(/"/g, '\\"')}"`;
+  }
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function execShell(command: string, timeoutMs: number): Promise<ValidationResult> {
@@ -47,7 +54,7 @@ function execShell(command: string, timeoutMs: number): Promise<ValidationResult
     proc.stdout.on("data", (d) => (stdout += d.toString()));
     proc.stderr.on("data", (d) => (stderr += d.toString()));
     const timer = setTimeout(() => {
-      proc.kill("SIGTERM");
+      killProcessTree(proc, true);
       resolve({ ok: false, errors: [`validation timed out after ${timeoutMs}ms`] });
     }, timeoutMs);
     proc.on("close", (code) => {
@@ -64,4 +71,22 @@ function execShell(command: string, timeoutMs: number): Promise<ValidationResult
       resolve({ ok: false, errors: [`failed to spawn validator: ${err.message}`] });
     });
   });
+}
+
+function killProcessTree(proc: ChildProcess, force: boolean): void {
+  if (!proc.pid) return;
+  if (process.platform === "win32") {
+    spawn("taskkill", [
+      ...(force ? ["/F"] : []),
+      "/T",
+      "/PID",
+      String(proc.pid),
+    ], {
+      stdio: "ignore",
+      detached: true,
+      windowsHide: true,
+    });
+    return;
+  }
+  proc.kill(force ? "SIGKILL" : "SIGTERM");
 }

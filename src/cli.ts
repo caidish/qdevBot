@@ -6,7 +6,6 @@
 
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { homedir } from "node:os";
 import { createQdevBotSession } from "./agent.js";
 import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, getWorkspaceDir, type Profile } from "./config.js";
 import { startRPCServer } from "./rpc.js";
@@ -231,7 +230,7 @@ async function runIndex(args: CLIArgs): Promise<void> {
   try {
     if (args.indexAction === "status") {
       const s = indexer.status();
-      console.log(`Workspace index: ${workspaceDir}/index.sqlite`);
+      console.log(`Workspace index: ${join(workspaceDir, "index.sqlite")}`);
       console.log(`  Files indexed:    ${s.filesIndexed}`);
       console.log(`  Sections indexed: ${s.sectionsIndexed}`);
       console.log(
@@ -326,7 +325,7 @@ async function runJSON(args: CLIArgs): Promise<void> {
 
   const tracePath =
     process.env.QDEVBOT_TRACE_FILE ??
-    join(homedir(), ".qdevbot", "traces", `run_${Date.now()}.jsonl`);
+    join(getQdevBotDir(), "traces", `run_${Date.now()}.jsonl`);
   const trace = new TraceEmitter(tracePath);
   trace.emit({ type: "agent_start", model: args.model, profile: args.profile });
 

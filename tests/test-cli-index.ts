@@ -18,7 +18,7 @@ describe("qdevbot index CLI", () => {
     writeFileSync(join(homeDir, ".qdevbot/config/model.json"), "{}");
     writeFileSync(join(homeDir, ".qdevbot/workspace/SOUL.md"), "# SOUL\nI am qdevBot.");
     writeFileSync(join(homeDir, ".qdevbot/workspace/agents/scout.md"), "---\nrole: scout\n---\n# Scout\nI explore.");
-    env = { ...process.env, HOME: homeDir };
+    env = { ...process.env, HOME: homeDir, QDEVBOT_HOME: homeDir };
   });
 
   afterEach(() => {
@@ -59,7 +59,10 @@ describe("qdevbot index CLI", () => {
     try {
       let threw = false;
       try {
-        execFileSync("node", [cliPath, "index"], { env: { ...process.env, HOME: empty }, encoding: "utf8" });
+        execFileSync("node", [cliPath, "index"], {
+          env: { ...process.env, HOME: empty, QDEVBOT_HOME: empty },
+          encoding: "utf8",
+        });
       } catch (e: any) {
         threw = true;
         expect(e.status).toBe(1);

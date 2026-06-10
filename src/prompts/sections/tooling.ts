@@ -19,7 +19,11 @@ export function buildToolingSection(ctx: PromptBuildContext): string {
           );
           break;
         case "bash":
-          lines.push("- **bash** — Execute shell commands (conda instrMCPdev environment).");
+          lines.push(
+            process.platform === "win32"
+              ? "- **bash** — Execute shell commands. On native Windows this may run PowerShell if Git Bash is unavailable; prefer shell-neutral commands and dedicated file/search tools."
+              : "- **bash** — Execute shell commands (conda instrMCPdev environment).",
+          );
           break;
         case "write":
           lines.push("- **write** — Write or overwrite full file contents (use patch for in-place edits).");

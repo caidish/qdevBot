@@ -3,7 +3,7 @@
  * Spawns rg with --json, streams stdout, parses begin/match/context/end events.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { rgPath } from "@vscode/ripgrep";
 
 export type RgMode = "content" | "files_with_matches" | "count";
@@ -184,7 +184,7 @@ export function runRipgrep(opts: RgOptions): Promise<RgResult> {
 
     const timer = opts.timeoutMs
       ? setTimeout(() => {
-          proc.kill("SIGTERM");
+          killProcess(proc);
           flushPending();
           safeResolve({ ok: false, matches, error: `timeout after ${opts.timeoutMs}ms`, truncated });
         }, opts.timeoutMs)
@@ -201,8 +201,25 @@ export function runRipgrep(opts: RgOptions): Promise<RgResult> {
     });
 
     proc.on("error", (e) => {
-      proc.kill("SIGTERM");
+      killProcess(proc);
       safeResolve({ ok: false, matches, error: `spawn failed: ${e.message}` });
     });
   });
+}
+
+function killProcess(proc: ChildProcess): void {
+  if (process.platform !== "win32") {
+    proc.kill("SIGTERM");
+    return;
+  }
+  if (!proc.pid) return;
+  try {
+    spawn("taskkill", ["/F", "/T", "/PID", String(proc.pid)], {
+      stdio: "ignore",
+      detached: true,
+      windowsHide: true,
+    });
+  } catch {
+    proc.kill();
+  }
 }

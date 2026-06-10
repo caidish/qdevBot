@@ -47,7 +47,7 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
             "judge_model": judge_model,
             "graded_at": _utc_iso(),
         }
-        grade_path.write_text(json.dumps(grade, indent=2))
+        grade_path.write_text(json.dumps(grade, indent=2), encoding="utf-8")
         return grade
 
     try:
@@ -76,8 +76,8 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
             "feedback": getattr(getattr(report, "feedback", None), "overall", "") or "",
             "judge_model": judge_model,
             "graded_at": _utc_iso(),
-            "analyzer_path": str((run_task_dir / "summary" / "technical_analysis.md")
-                                 .relative_to(run_task_dir.parent.parent.parent))
+            "analyzer_path": (run_task_dir / "summary" / "technical_analysis.md")
+                .relative_to(run_task_dir.parent.parent.parent).as_posix()
                 if (run_task_dir / "summary" / "technical_analysis.md").exists() else None,
         }
     except Exception as exc:
@@ -89,7 +89,7 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
         }
 
     try:
-        grade_path.write_text(json.dumps(grade, indent=2))
+        grade_path.write_text(json.dumps(grade, indent=2), encoding="utf-8")
     except OSError as exc:
         # Last-resort: log a structured warning to stderr and return the
         # in-memory grade dict. The caller can still inspect it.
@@ -123,7 +123,7 @@ def grade_run(
                 "reason": f"run did not complete or produced no artifact (status={row.status})",
                 "graded_at": _utc_iso(),
             }
-            (run_task_dir / "grade.json").write_text(json.dumps(grade, indent=2))
+            (run_task_dir / "grade.json").write_text(json.dumps(grade, indent=2), encoding="utf-8")
         else:
             grade = grade_task(
                 task_dir=tier_dir / row.task_id,

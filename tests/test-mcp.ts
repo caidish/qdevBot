@@ -1045,17 +1045,22 @@ describe("ToolMetadataCache — resources", () => {
 describe("InstrMCPAdapter status() — resource counts", () => {
   let tmpHome: string;
   let originalHome: string | undefined;
+  let originalQdevBotHome: string | undefined;
 
   beforeEach(() => {
-    // Redirect HOME so the adapter's CACHE_DIR points at a temp dir
+    // Redirect qdevbot state so the adapter's CACHE_DIR points at a temp dir.
     originalHome = process.env.HOME;
+    originalQdevBotHome = process.env.QDEVBOT_HOME;
     tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-"));
     process.env.HOME = tmpHome;
+    process.env.QDEVBOT_HOME = tmpHome;
   });
 
   afterEach(() => {
     if (originalHome !== undefined) process.env.HOME = originalHome;
     else delete process.env.HOME;
+    if (originalQdevBotHome !== undefined) process.env.QDEVBOT_HOME = originalQdevBotHome;
+    else delete process.env.QDEVBOT_HOME;
     rmSync(tmpHome, { recursive: true, force: true });
   });
 
@@ -1116,16 +1121,21 @@ describe("InstrMCPAdapter status() — resource counts", () => {
 describe("InstrMCPAdapter search() — merges resources", () => {
   let tmpHome: string;
   let originalHome: string | undefined;
+  let originalQdevBotHome: string | undefined;
 
   beforeEach(() => {
     originalHome = process.env.HOME;
+    originalQdevBotHome = process.env.QDEVBOT_HOME;
     tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-search-"));
     process.env.HOME = tmpHome;
+    process.env.QDEVBOT_HOME = tmpHome;
   });
 
   afterEach(() => {
     if (originalHome !== undefined) process.env.HOME = originalHome;
     else delete process.env.HOME;
+    if (originalQdevBotHome !== undefined) process.env.QDEVBOT_HOME = originalQdevBotHome;
+    else delete process.env.QDEVBOT_HOME;
     rmSync(tmpHome, { recursive: true, force: true });
   });
 

@@ -38,7 +38,7 @@ def load_reference_grades(*, qdevbench_root: Path) -> dict[str, dict]:
         return {}
 
     rows: dict[str, list[tuple[float, str]]] = {}   # task_id -> [(score, harness)]
-    with csv_path.open(newline="") as f:
+    with csv_path.open(newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             try:
                 score = float(r["score"])
@@ -69,7 +69,7 @@ def write_cache(*, run_dir: Path, qdevbench_root: Path, grades: dict[str, dict])
         "tasks": grades,
     }
     p = run_dir / "cross_harness.json"
-    p.write_text(json.dumps(cache, indent=2))
+    p.write_text(json.dumps(cache, indent=2), encoding="utf-8")
     return p
 
 
@@ -78,4 +78,4 @@ def read_cache(run_dir: Path) -> dict[str, dict]:
     p = run_dir / "cross_harness.json"
     if not p.exists():
         return {}
-    return json.loads(p.read_text()).get("tasks", {})
+    return json.loads(p.read_text(encoding="utf-8")).get("tasks", {})

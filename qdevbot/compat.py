@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,6 +66,39 @@ class PiAgentExecutor:
         """Return agent identifier."""
         return "qdevbot"
 
+    def _qdevbot_command(self) -> list[str]:
+        """Resolve qdevbot in a Windows-aware way."""
+        raw = self.qdevbot_path
+        raw_path = Path(raw)
+        if raw_path.suffix.lower() in {".js", ".mjs", ".cjs"}:
+            return [_node_binary(), str(raw_path.expanduser().resolve())]
+        if raw_path.parent != Path("."):
+            if os.name == "nt" and not raw_path.suffix:
+                for ext in (".cmd", ".exe", ".bat"):
+                    candidate = raw_path.with_name(raw_path.name + ext)
+                    if candidate.exists():
+                        return [str(candidate.expanduser().resolve())]
+            return [str(raw_path.expanduser().resolve())]
+        if raw_path.suffix:
+            return [raw]
+
+        names = [raw]
+        if os.name == "nt":
+            names.extend([f"{raw}.cmd", f"{raw}.exe"])
+        for name in names:
+            found = shutil.which(name)
+            if found:
+                return [found]
+
+        repo_cli = Path(__file__).resolve().parent.parent / "dist" / "cli.js"
+        if repo_cli.exists():
+            return [_node_binary(), str(repo_cli)]
+
+        raise FileNotFoundError(
+            f"Could not find {raw!r} on PATH. Run `npm install && npm run build` "
+            "or pass qdevbot_path pointing to qdevbot.cmd / dist/cli.js."
+        )
+
     def execute(self, environment: Any, task_prompt: str) -> ExecutionResult:
         """
         Execute the agent on a benchmark task.
@@ -82,7 +118,7 @@ class PiAgentExecutor:
             cwd = str(getattr(environment, "cwd", "."))
 
             # Launch qdevbot in RPC mode
-            cmd = [self.qdevbot_path, "--mode", "rpc"]
+            cmd = [*self._qdevbot_command(), "--mode", "rpc"]
             if self.model:
                 cmd.extend(["--model", self.model])
             cmd.extend(["--thinking", self.thinking_level])
@@ -95,8 +131,12 @@ class PiAgentExecutor:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd=cwd,
             )
+            if self._process.stderr:
+                threading.Thread(target=_drain_stderr, args=(self._process.stderr, logs), daemon=True).start()
 
             # Wait for ready signal
             ready = self._read_event("ready")
@@ -224,9 +264,39 @@ class PiAgentExecutor:
     def _cleanup(self) -> None:
         """Clean up the subprocess."""
         if self._process:
+            proc = self._process
             try:
-                self._process.terminate()
-                self._process.wait(timeout=5)
+                if proc.poll() is None:
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        _kill_process_tree(proc)
+                        proc.wait(timeout=5)
             except (subprocess.TimeoutExpired, OSError):
-                self._process.kill()
+                proc.kill()
             self._process = None
+
+
+def _drain_stderr(stderr, logs: list[str]) -> None:
+    for line in stderr:
+        logs.append(f"stderr: {line.rstrip()}")
+
+
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    if os.name == "nt" and proc.pid:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            return
+        except OSError:
+            pass
+    proc.terminate()
+
+
+def _node_binary() -> str:
+    """Return a Node executable that subprocess can launch."""
+    return shutil.which("node.exe" if os.name == "nt" else "node") or "node"

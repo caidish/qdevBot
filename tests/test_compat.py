@@ -61,6 +61,17 @@ class TestPiAgentExecutor:
         assert executor.thinking_level == "medium"
         assert executor.timeout_seconds == 300
 
+    def test_qdevbot_command_wraps_explicit_js_path_with_node(self, tmp_path):
+        cli = tmp_path / "dist" / "cli.js"
+        cli.parent.mkdir()
+        cli.write_text("console.log('ok')\n", encoding="utf-8")
+
+        executor = PiAgentExecutor(qdevbot_path=str(cli))
+        cmd = executor._qdevbot_command()
+
+        assert Path(cmd[0]).name.lower() in {"node", "node.exe"}
+        assert cmd[1] == str(cli)
+
     def test_execute_handles_missing_process(self):
         """Execute should handle gracefully when qdevbot binary is not found."""
         executor = PiAgentExecutor(

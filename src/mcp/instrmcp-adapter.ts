@@ -48,7 +48,26 @@ export interface ToolDescription {
   inputSchema: Record<string, unknown>;
 }
 
-const cacheDir = (): string => join(homedir(), ".qdevbot", "mcp-cache");
+function userHomeDir(): string {
+  if (process.env.QDEVBOT_HOME) return normalizeHomeForPlatform(process.env.QDEVBOT_HOME);
+  if (process.platform === "win32") {
+    return process.env.USERPROFILE || normalizeMsysHome(process.env.HOME) || homedir();
+  }
+  return process.env.HOME || homedir();
+}
+
+const cacheDir = (): string => join(userHomeDir(), ".qdevbot", "mcp-cache");
+
+function normalizeHomeForPlatform(home: string): string {
+  return process.platform === "win32" ? normalizeMsysHome(home) ?? home : home;
+}
+
+function normalizeMsysHome(home: string | undefined): string | undefined {
+  if (!home) return undefined;
+  const m = /^\/([a-zA-Z])\/(.*)$/.exec(home);
+  if (m) return `${m[1].toUpperCase()}:\\${m[2].replace(/\//g, "\\")}`;
+  return home;
+}
 
 /**
  * Token-efficient adapter for instrMCP server.

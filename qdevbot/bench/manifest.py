@@ -78,11 +78,11 @@ class Manifest:
 
     def write(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.to_dict(), indent=2))
+        path.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
 
     @classmethod
     def read(cls, path: Path) -> "Manifest":
-        d = json.loads(path.read_text())
+        d = json.loads(path.read_text(encoding="utf-8"))
         d.pop("summary", None)           # derived; never stored as truth
         d["tasks"] = [TaskRow.from_dict(r) for r in d.get("tasks", [])]
         return cls(**d)

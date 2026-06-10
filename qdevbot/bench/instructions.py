@@ -37,7 +37,7 @@ def generate_instruction_files(task_dir: Path, out_dir: Path) -> tuple[Path, Pat
     if not task_json_path.exists():
         raise FileNotFoundError(f"task.json not found at {task_json_path}")
 
-    task = json.loads(task_json_path.read_text())
+    task = json.loads(task_json_path.read_text(encoding="utf-8"))
     task_id = task.get("id", task_dir.name)
     prompt = task.get("prompt", "")
 
@@ -45,6 +45,6 @@ def generate_instruction_files(task_dir: Path, out_dir: Path) -> tuple[Path, Pat
     instr_path = out_dir / "instruction.md"
     mem_path = out_dir / "agent_memory.md"
 
-    instr_path.write_text(prompt)
-    mem_path.write_text(_AGENT_MEMORY_TEMPLATE.format(task_id=task_id))
+    instr_path.write_text(prompt, encoding="utf-8")
+    mem_path.write_text(_AGENT_MEMORY_TEMPLATE.format(task_id=task_id), encoding="utf-8")
     return instr_path, mem_path

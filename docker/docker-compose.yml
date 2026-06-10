@@ -11,14 +11,21 @@ services:
       # Mount the task as a RO source at /app/task_ro; the sidecar's
       # populate_task_workspace step copies files to a writable /app/task
       # at startup. The legacy `/app/task:ro` mount blocked this copy.
-      - ${COMPOSE_TASK_DIR}:/app/task_ro:ro
+      - type: bind
+        source: ${COMPOSE_TASK_DIR}
+        target: /app/task_ro
+        read_only: true
       # Mount the shared artifacts volume at BOTH /app/artifacts (the
       # sidecar's native export loop path) AND /artifacts (the path the
       # agent instructs the kernel to write to). Without the second
       # mount, files written to /artifacts land in the container FS and
       # never reach the host.
-      - ${COMPOSE_ARTIFACTS_DIR}:/app/artifacts
-      - ${COMPOSE_ARTIFACTS_DIR}:/artifacts
+      - type: bind
+        source: ${COMPOSE_ARTIFACTS_DIR}
+        target: /app/artifacts
+      - type: bind
+        source: ${COMPOSE_ARTIFACTS_DIR}
+        target: /artifacts
     healthcheck:
       test: ["CMD", "bash", "/app/healthcheck.sh"]
       interval: 10s
@@ -44,11 +51,24 @@ services:
       - QDEVBOT_TRACE_FILE=/trace.jsonl
       - TASK_ID=${TASK_ID}
     volumes:
-      - ${COMPOSE_TASK_DIR}:/task:ro
-      - ${COMPOSE_ARTIFACTS_DIR}:/artifacts
-      - ${COMPOSE_INSTRUCTIONS_DIR}:/instructions:ro
-      - ${COMPOSE_TRACE_FILE}:/trace.jsonl
+      - type: bind
+        source: ${COMPOSE_TASK_DIR}
+        target: /task
+        read_only: true
+      - type: bind
+        source: ${COMPOSE_ARTIFACTS_DIR}
+        target: /artifacts
+      - type: bind
+        source: ${COMPOSE_INSTRUCTIONS_DIR}
+        target: /instructions
+        read_only: true
+      - type: bind
+        source: ${COMPOSE_TRACE_FILE}
+        target: /trace.jsonl
       # Mount the host's qdevbot config so custom providers (physcai,
       # etc.) and model.json propagate into the container. Optional: if
       # absent, the entrypoint falls back to ANTHROPIC_API_KEY in .env.
-      - ${HOME}/.qdevbot/config:/host-config:ro
+      - type: bind
+        source: ${COMPOSE_HOST_CONFIG_DIR}
+        target: /host-config
+        read_only: true

@@ -1,2 +1,8 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Shell scripts and container assets must stay LF even on Windows checkouts.
+*.sh text eol=lf
+Dockerfile text eol=lf
+docker/**/*.yml text eol=lf
+docker/**/Dockerfile text eol=lf

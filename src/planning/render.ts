@@ -59,9 +59,11 @@ export function diffSummary(change: TodoChange): string {
  * Falls back to the absolute path when the prefix doesn't match.
  */
 export function formatPlanRelativePath(filepath: string, workspaceDir: string): string {
-  const prefix = workspaceDir.endsWith("/") ? workspaceDir : workspaceDir + "/";
-  if (filepath.startsWith(prefix)) return filepath.slice(prefix.length);
-  return filepath;
+  const normalizedFilepath = filepath.replace(/\\/g, "/");
+  const normalizedWorkspace = workspaceDir.replace(/\\/g, "/");
+  const prefix = normalizedWorkspace.endsWith("/") ? normalizedWorkspace : normalizedWorkspace + "/";
+  if (normalizedFilepath.startsWith(prefix)) return normalizedFilepath.slice(prefix.length);
+  return normalizedFilepath;
 }
 
 export interface InlineTodoLine {

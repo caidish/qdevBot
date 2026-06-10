@@ -80,6 +80,12 @@ def _copy_task(src: Path, dst: Path) -> None:
             continue
         rel = src_path.relative_to(src)
         dst_path = dst / rel
+        if src_path.is_symlink():
+            resolved = src_path.resolve()
+            try:
+                resolved.relative_to(src.resolve())
+            except ValueError:
+                continue
         if src_path.is_dir():
             dst_path.mkdir(parents=True, exist_ok=True)
             continue
@@ -168,18 +174,18 @@ def import_silver(
                 meta_backup: str | None = None
                 meta_path = dst / ".eval-meta.yaml"
                 if meta_path.exists():
-                    meta_backup = meta_path.read_text()
+                    meta_backup = meta_path.read_text(encoding="utf-8")
                 if already:
                     shutil.rmtree(dst)
                 _copy_task(src, dst)
                 if meta_backup is not None:
-                    meta_path.write_text(meta_backup)
+                    meta_path.write_text(meta_backup, encoding="utf-8")
                     report.preserved_meta.append(task_id)
                 else:
                     meta_path.write_text(meta_template.format(
                         today=date.today().isoformat(),
                         commit=commit,
-                    ))
+                    ), encoding="utf-8")
 
             report.imported.append(task_id)
 
@@ -193,7 +199,7 @@ def _update_gitignore_allowlist(repo_root: Path, report: ImportReport) -> None:
     gitignore = repo_root / ".gitignore"
     if not gitignore.exists():
         return
-    existing = gitignore.read_text().splitlines()
+    existing = gitignore.read_text(encoding="utf-8").splitlines()
     existing_set = set(existing)
     silver_dir = repo_root / "benchmark" / "silver"
     new_lines: list[str] = []
@@ -209,5 +215,5 @@ def _update_gitignore_allowlist(repo_root: Path, report: ImportReport) -> None:
             new_lines.append(line)
             report.small_csvs_added_to_allowlist.append(rel)
     if new_lines:
-        with gitignore.open("a") as f:
+        with gitignore.open("a", encoding="utf-8") as f:
             f.write("\n".join(new_lines) + "\n")

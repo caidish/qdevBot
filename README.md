@@ -4,7 +4,7 @@ Quantum device measurement bot built on [Pi-Agent](https://github.com/badlogic/p
 
 ## Prerequisites
 
-- Node.js >= 18
+- Node.js 20.x or >= 22
 - npm
 - (Optional) conda with `instrMCPdev` environment for instrument control
 - (Optional) Python >= 3.10 for qdevbench integration
@@ -20,7 +20,7 @@ npm run build
 npx qdevbot onboard
 
 # Configure your model provider
-# Edit ~/.qdevbot/config.json (see Configuration below)
+# Edit ~/.qdevbot/config/model.json (see Configuration below)
 
 # Start an interactive session
 npx qdevbot
@@ -36,6 +36,8 @@ npx qdevbot
 | `qdevbot onboard` | First-time setup — creates `~/.qdevbot/` |
 | `qdevbot uninstall` | Remove `~/.qdevbot/` to start fresh |
 | `qdevbot setup <dir>` | Setup workspace in a benchmark run directory |
+| `qdevbot index` | Rebuild the workspace search index |
+| `qdevbot index --status` | Show workspace index statistics |
 | `qdevbot help` | Show help |
 
 ### Modes
@@ -88,51 +90,90 @@ The default `measurement` profile is unchanged.
 
 ## Configuration
 
-After running `qdevbot onboard`, edit `~/.qdevbot/config.json`:
+After running `qdevbot onboard`, edit the split config files under
+`~/.qdevbot/config/` (Windows: `%USERPROFILE%\.qdevbot\config\`):
+
+- `model.json` — model provider, default model, thinking level
+- `instrmcp.json` — instrMCP connection and parameter filtering
+- `mcp.json` — other MCP servers
+- `setting.json` — memory/background/subagent settings
+
+Example `model.json`:
 
 ```json
 {
-  "models": {
-    "providers": {
-      "anthropic": {
-        "baseUrl": "https://api.anthropic.com",
-        "apiKey": "sk-ant-...",
-        "api": "anthropic-messages",
-        "models": [
-          {
-            "id": "claude-sonnet-4-5-20250929",
-            "name": "Claude Sonnet 4.5",
-            "reasoning": true,
-            "input": ["text", "image"],
-            "cost": { "input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite": 3.75 },
-            "contextWindow": 200000,
-            "maxTokens": 16384
-          }
-        ]
-      }
-    }
-  },
-  "agent": {
-    "defaultModel": "anthropic/claude-sonnet-4-5-20250929",
-    "thinkingLevel": "high"
-  },
-  "mcp": {
-    "instrMCP": {
-      "command": "python",
-      "args": ["path/to/claude_launcher.py"]
+  "defaultModel": "anthropic/claude-sonnet-4-5-20250929",
+  "thinkingLevel": "high",
+  "providers": {
+    "anthropic": {
+      "baseUrl": "https://api.anthropic.com",
+      "apiKey": "sk-ant-...",
+      "api": "anthropic-messages",
+      "models": [
+        {
+          "id": "claude-sonnet-4-5-20250929",
+          "name": "Claude Sonnet 4.5",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "cost": { "input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite": 3.75 },
+          "contextWindow": 200000,
+          "maxTokens": 16384
+        }
+      ]
     }
   }
 }
 ```
 
+Example `instrmcp.json`:
+
+```json
+{
+  "command": "python",
+  "args": ["path/to/claude_launcher.py"]
+}
+```
+
+Legacy `~/.qdevbot/config.json` is only used for automatic migration.
+
+### Windows Notes
+
+- Use `npm ci` for reproducible installs. If `better-sqlite3` needs to build
+  from source, install Visual Studio 2022 Build Tools with C++ support.
+- The `bash` tool uses Git Bash when available and falls back to PowerShell on
+  native Windows. Without Git Bash, use PowerShell syntax in shell commands.
+- Set `QDEVBOT_HOME` to relocate user state; Windows also honors
+  `%USERPROFILE%` and normalizes Git Bash-style `/c/Users/...` paths.
+- Docker benchmark runs use Python to call `docker compose` directly; the
+  optional `docker/run*.sh` scripts still require Git Bash or WSL.
+
 ### instrMCP Connection
 
-When `mcp.instrMCP` is configured, qdevBot spawns the instrMCP server as a subprocess and communicates via MCP protocol (STDIO JSON-RPC). This gives the agent access to:
+When `instrmcp.json` is configured, qdevBot spawns or connects to the instrMCP
+server and communicates via MCP protocol (STDIO JSON-RPC or HTTP). This gives
+the agent access to:
 
 - **qcodes_\*** — Instrument control (list, get_info, get, set, snapshot)
 - **notebook_\*** — Jupyter control (execute_cell, get_variables)
 - **measureit_\*** — Sweep measurements (sweep1d, sweep2d, sweep0d)
 - **database_\*** — Data management (initialize, get_runs, get_run_data)
+
+For HTTP mode:
+
+```json
+{
+  "url": "http://localhost:8123/mcp"
+}
+```
+
+For STDIO mode:
+
+```json
+{
+  "command": "python",
+  "args": ["path/to/claude_launcher.py"]
+}
+```
 
 ## User State
 
@@ -140,7 +181,10 @@ All persistent state lives under `~/.qdevbot/`:
 
 | Path | Contents |
 |------|----------|
-| `config.json` | Model providers, agent settings, MCP config |
+| `config/model.json` | Model providers, default model, thinking level |
+| `config/instrmcp.json` | instrMCP connection, parameter filter, disabled tools |
+| `config/mcp.json` | Generic MCP servers |
+| `config/setting.json` | Memory, background, compaction, subagents |
 | `workspace/` | Physics domain knowledge (SOUL.md, AGENTS.md, skills/, etc.) |
 | `workspace/memory/` | Categorized persistent memory (knowledge, procedures, preferences, daily logs) |
 | `sessions/` | Persistent session history (JSONL) |
@@ -187,7 +231,7 @@ Recent memories are automatically included in the system prompt: all preferences
 
 In addition to static prompt loading, qdevBot automatically searches memory before each LLM turn using Pi-Agent's `transformContext` hook. When you ask a question, relevant memories are found via FTS5 full-text search and injected as a `<recalled-memories>` block into the context — no need for the agent to explicitly call `memory_search`.
 
-Configure auto-recall in `~/.qdevbot/config.json`:
+Configure auto-recall in `~/.qdevbot/config/setting.json`:
 
 ```json
 {
@@ -233,7 +277,14 @@ await botSession.dispose();
 
 ```bash
 conda activate instrMCPdev  # or your preferred Python environment
-cd qdevbot && pip install -e ".[bench]"
+python -m pip install -e "./qdevbot[bench]"
+```
+
+PowerShell:
+
+```powershell
+conda activate instrMCPdev  # after `conda init powershell`
+python -m pip install -e ".\qdevbot[bench]"
 ```
 
 ```python
@@ -258,8 +309,8 @@ npm test
 
 # Python tests
 conda activate instrMCPdev  # or your preferred Python environment
-cd qdevbot && pip install -e .
-pytest ../tests/test_compat.py
+python -m pip install -e "./qdevbot[bench]"
+python -m pytest tests/test_compat.py
 ```
 
 ## Project Structure
@@ -283,7 +334,7 @@ src/
 │   └── sections/         9 prompt section builders (tooling, mcp, skills, memory, etc.)
 ├── tools/
 │   ├── read.ts           Read tool: ranges, hash, image/PDF, line truncation
-│   ├── bash.ts           Bash tool (conda instrMCPdev prefix)
+│   ├── bash.ts           Shell tool (Bash, or PowerShell fallback on Windows)
 │   ├── write.ts          Write tool (wraps Pi-Agent)
 │   ├── patch.ts          patch + multi_patch (replaces edit; whitespace-tolerant)
 │   ├── search.ts         fs_search (ripgrep) + find_files (fast-glob)

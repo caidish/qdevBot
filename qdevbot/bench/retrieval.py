@@ -30,7 +30,7 @@ def _read_json_or(path: Path, default: dict) -> dict:
     if not path.exists():
         return default
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return default
 
@@ -45,7 +45,7 @@ def _extract_final_response(agent_log_path: Path) -> str:
     """
     if not agent_log_path.exists():
         return ""
-    text = agent_log_path.read_text()
+    text = agent_log_path.read_text(encoding="utf-8")
     if not text.strip():
         return ""
     try:
@@ -103,7 +103,7 @@ def write_summary(seed_run_dir: Path, *, task_id: str, model: str) -> Path:
         raise ImportError("qdevbench is not installed (pip install qdevbot[bench])")
 
     payload = build_agent_result(seed_run_dir, task_id=task_id, model=model)
-    (seed_run_dir / "agent_result.json").write_text(json.dumps(payload, indent=2))
+    (seed_run_dir / "agent_result.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     # Upstream ResultExtractor writes to ``output_base / task_id / run_dir.name``.
     # qdevbot's seed dir layout is ``.../tasks/<task_id>/seed-<n>``, so passing

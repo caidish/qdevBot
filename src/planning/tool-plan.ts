@@ -63,14 +63,14 @@ export function createPlanTool(workspaceDir: string): ToolDefinition {
       if (existsSync(filepath)) {
         return ok({
           error: "plan_exists",
-          filepath,
+          filepath: toPortablePath(filepath),
           message: `Plan file already exists at ${filepath}. Bump the version to create a revision.`,
         });
       }
 
       writeFileSync(filepath, p.content, "utf-8");
       return ok({
-        filepath,
+        filepath: toPortablePath(filepath),
         plan_name: p.plan_name,
         version: p.version,
       });
@@ -83,4 +83,8 @@ function ok(data: unknown): AgentToolResult<unknown> {
     content: [{ type: "text", text: JSON.stringify(data) }],
     details: {},
   };
+}
+
+function toPortablePath(path: string): string {
+  return path.replace(/\\/g, "/");
 }

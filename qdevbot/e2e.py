@@ -1,8 +1,8 @@
 """
 Docker-based end-to-end benchmark runner for qdevBot.
 
-Wraps `docker/run.sh` so callers can launch the agent + instrMCP sidecar
-and get a structured result back, instead of parsing shell output.
+Launches the agent + instrMCP sidecar through Docker Compose and returns a
+structured result instead of requiring callers to parse shell output.
 
 Example:
 
@@ -15,10 +15,11 @@ Example:
 from __future__ import annotations
 
 import json
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .bench.instructions import generate_instruction_files
+from .bench.runner import run_compose_task
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCKER_DIR = REPO_ROOT / "docker"
@@ -27,7 +28,7 @@ ARTIFACTS_DIR = DOCKER_DIR / "artifacts"
 
 @dataclass
 class E2EResult:
-    """Outcome of a single `docker/run.sh` invocation."""
+    """Outcome of a single Docker E2E invocation."""
 
     reward: int
     exit_code: int
@@ -41,9 +42,9 @@ class E2EResult:
 
 def run_e2e(timeout_seconds: int = 1500) -> E2EResult:
     """
-    Run the Docker E2E harness (`docker/run.sh`) and return a parsed result.
+    Run the Docker E2E harness and return a parsed result.
 
-    Prerequisites handled by `run.sh` itself: `docker/.env` must exist and
+    Prerequisites: `docker/.env` must exist and
     `qdevbench-sidecar-base:latest` must be available. See `docker/README.md`.
 
     Args:
@@ -53,18 +54,29 @@ def run_e2e(timeout_seconds: int = 1500) -> E2EResult:
     Returns:
         E2EResult. reward is 0 on failure, 1 on smoke success.
     """
-    subprocess.run(
-        ["./run.sh"],
-        cwd=DOCKER_DIR,
-        timeout=timeout_seconds,
-        check=False,
+    task_id = "QDB_11I1RKMGG"
+    task_dir = REPO_ROOT / "benchmark" / "silver" / task_id
+    if not task_dir.is_dir():
+        raise FileNotFoundError(f"task dir not found: {task_dir}")
+
+    instr_dir = ARTIFACTS_DIR / "instructions"
+    trace_file = ARTIFACTS_DIR / "trace.jsonl"
+    generate_instruction_files(task_dir, instr_dir)
+    run_compose_task(
+        task_dir=task_dir,
+        task_id=task_id,
+        instructions_dir=instr_dir,
+        artifacts_dir=ARTIFACTS_DIR,
+        trace_file=trace_file,
+        project="qdevbot-phase27-smoke",
+        timeout_sec=timeout_seconds,
     )
 
     reward_file = ARTIFACTS_DIR / "reward.txt"
     result_file = ARTIFACTS_DIR / "result.json"
 
-    reward = int(reward_file.read_text().strip()) if reward_file.exists() else 0
-    result_json = json.loads(result_file.read_text()) if result_file.exists() else None
+    reward = int(reward_file.read_text(encoding="utf-8").strip()) if reward_file.exists() else 0
+    result_json = json.loads(result_file.read_text(encoding="utf-8")) if result_file.exists() else None
 
     return E2EResult(
         reward=reward,

@@ -3,9 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 import json
+import subprocess
 
 from qdevbot.bench.runner import (
     compose_project_name,
+    run_compose_task,
     run_one_task,
     RunOneResult,
 )
@@ -21,6 +23,78 @@ def test_compose_project_name_is_unique_per_slot():
     assert all(c.isalnum() or c in "-_" for c in a)
 
 
+def test_run_compose_task_invokes_docker_compose_directly(tmp_path: Path, monkeypatch):
+    """The Windows-critical path should call docker compose directly, not .sh scripts."""
+    docker_dir = tmp_path / "docker"
+    docker_dir.mkdir()
+    (docker_dir / ".env").write_text("QDEVBOT_MODEL=test\n", encoding="utf-8")
+    config_dir = tmp_path / "config"
+    monkeypatch.setenv("QDEVBOT_CONFIG_DIR", str(config_dir))
+
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append((args, kwargs))
+        return subprocess.CompletedProcess(args, 0)
+
+    with patch("qdevbot.bench.runner.DOCKER_DIR", docker_dir), \
+         patch("qdevbot.bench.runner.subprocess.run", side_effect=fake_run):
+        code = run_compose_task(
+            task_dir=tmp_path / "task",
+            task_id="Q",
+            instructions_dir=tmp_path / "instructions",
+            artifacts_dir=tmp_path / "artifacts",
+            trace_file=tmp_path / "trace" / "trace.jsonl",
+            project="qdevbot-bench-test",
+            timeout_sec=77,
+        )
+
+    assert code == 0
+    assert calls[0][0] == ["docker", "image", "inspect", "qdevbench-sidecar-base:latest"]
+    assert calls[1][0] == [
+        "docker", "compose", "-p", "qdevbot-bench-test", "--env-file", ".env",
+        "up", "--build", "--abort-on-container-exit",
+    ]
+    assert calls[1][1]["cwd"] == docker_dir
+    assert calls[1][1]["timeout"] == 77
+    env = calls[1][1]["env"]
+    assert env["COMPOSE_ARTIFACTS_DIR"] == str((tmp_path / "artifacts").resolve())
+    assert env["COMPOSE_TASK_DIR"] == str((tmp_path / "task").resolve())
+    assert env["COMPOSE_INSTRUCTIONS_DIR"] == str((tmp_path / "instructions").resolve())
+    assert env["COMPOSE_TRACE_FILE"] == str((tmp_path / "trace" / "trace.jsonl").resolve())
+    assert env["COMPOSE_HOST_CONFIG_DIR"] == str(config_dir.resolve())
+    assert calls[2][0] == ["docker", "compose", "-p", "qdevbot-bench-test", "--env-file", ".env", "down", "-v"]
+
+
+def test_run_compose_task_times_out_and_runs_compose_down(tmp_path: Path, monkeypatch):
+    docker_dir = tmp_path / "docker"
+    docker_dir.mkdir()
+    (docker_dir / ".env").write_text("QDEVBOT_MODEL=test\n", encoding="utf-8")
+    monkeypatch.setenv("QDEVBOT_CONFIG_DIR", str(tmp_path / "config"))
+    calls = []
+
+    def fake_run(args, **kwargs):
+        calls.append((args, kwargs))
+        if "up" in args:
+            raise subprocess.TimeoutExpired(args, kwargs.get("timeout"))
+        return subprocess.CompletedProcess(args, 0)
+
+    with patch("qdevbot.bench.runner.DOCKER_DIR", docker_dir), \
+         patch("qdevbot.bench.runner.subprocess.run", side_effect=fake_run):
+        code = run_compose_task(
+            task_dir=tmp_path / "task",
+            task_id="Q",
+            instructions_dir=tmp_path / "instructions",
+            artifacts_dir=tmp_path / "artifacts",
+            trace_file=tmp_path / "trace" / "trace.jsonl",
+            project="qdevbot-bench-test",
+            timeout_sec=5,
+        )
+
+    assert code == 124
+    assert any("down" in call[0] for call in calls)
+
+
 def test_run_one_task_reads_reward_and_result_for_specific_seed(tmp_path: Path):
     """run_one_task writes artifacts under seed-<n>/ and returns a TaskRow with seed."""
     task_dir = tmp_path / "task"
@@ -30,9 +104,8 @@ def test_run_one_task_reads_reward_and_result_for_specific_seed(tmp_path: Path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
 
-    def fake_subprocess_run(cmd, **kwargs):
-        i = cmd.index("--artifacts-dir")
-        adir = Path(cmd[i + 1])
+    def fake_run_compose_task(**kwargs):
+        adir = Path(kwargs["artifacts_dir"])
         adir.mkdir(parents=True, exist_ok=True)
         (adir / "reward.txt").write_text("1\n")
         (adir / "result.json").write_text(json.dumps({
@@ -40,13 +113,11 @@ def test_run_one_task_reads_reward_and_result_for_specific_seed(tmp_path: Path):
             "duration_seconds": 12.5, "db_count": 1, "png_count": 1, "model": "m",
         }))
         (adir / "agent.log").write_text("...")
-        i = cmd.index("--trace-file")
-        Path(cmd[i + 1]).parent.mkdir(parents=True, exist_ok=True)
-        Path(cmd[i + 1]).write_text('{"type": "agent_start"}\n')
-        class R: returncode = 0
-        return R()
+        Path(kwargs["trace_file"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(kwargs["trace_file"]).write_text('{"type": "agent_start"}\n')
+        return 0
 
-    with patch("qdevbot.bench.runner.subprocess.run", side_effect=fake_subprocess_run):
+    with patch("qdevbot.bench.runner.run_compose_task", side_effect=fake_run_compose_task):
         result = run_one_task(
             task_dir=task_dir, task_id="QDB_TEST", run_dir=run_dir,
             slot_id=0, run_id="run_x", timeout_sec=900, seed=2,
@@ -64,11 +135,7 @@ def test_run_one_task_records_error_on_subprocess_failure(tmp_path: Path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
 
-    def boom(cmd, **kwargs):
-        class R: returncode = 2
-        return R()
-
-    with patch("qdevbot.bench.runner.subprocess.run", side_effect=boom):
+    with patch("qdevbot.bench.runner.run_compose_task", return_value=2):
         result = run_one_task(
             task_dir=task_dir, task_id="Q", run_dir=run_dir,
             slot_id=0, run_id="run_x", timeout_sec=900, seed=0,
@@ -86,15 +153,13 @@ def test_run_one_task_handles_malformed_reward_file(tmp_path: Path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
 
-    def garbage_reward(cmd, **kwargs):
-        i = cmd.index("--artifacts-dir")
-        adir = Path(cmd[i + 1])
+    def garbage_reward(**kwargs):
+        adir = Path(kwargs["artifacts_dir"])
         adir.mkdir(parents=True, exist_ok=True)
         (adir / "reward.txt").write_text("not a number\n")
-        class R: returncode = 0
-        return R()
+        return 0
 
-    with patch("qdevbot.bench.runner.subprocess.run", side_effect=garbage_reward):
+    with patch("qdevbot.bench.runner.run_compose_task", side_effect=garbage_reward):
         result = run_one_task(
             task_dir=task_dir, task_id="Q", run_dir=run_dir,
             slot_id=0, run_id="run_x", timeout_sec=900, seed=0,

@@ -6,16 +6,24 @@ with per-run telemetry and decoupled grading.
 ## Prerequisites
 
 - `qdevbench-sidecar-base:latest` Docker image (built once from the qdevbench
-  repo: `docker build -t qdevbench-sidecar-base:latest ~/Documents/GitHub/qdevbench/docker/sidecar-base/`)
+  repo). PowerShell example:
+  `docker build -t qdevbench-sidecar-base:latest "$HOME\Documents\GitHub\qdevbench\docker\sidecar-base"`
+  Bash example:
+  `docker build -t qdevbench-sidecar-base:latest ~/Documents/GitHub/qdevbench/docker/sidecar-base/`
 - `docker/.env` (copy from `.env.example`, set `ANTHROPIC_API_KEY` /
   `QDEVBOT_MODEL` as needed)
 - `OPENAI_API_KEY` exported in your shell when grading (used by qdevbench's
   judge LLM, not by the agent run)
 - `pip install qdevbench` (sister repo; needed by the grader's two-stage
   `ExtractedRunGrader` — not needed for task discovery, which is in-repo)
-- `pip install -e qdevbot` from the qdevBot repo root
+- `python -m pip install -e "./qdevbot[bench]"` from the qdevBot repo root
+  (PowerShell: `python -m pip install -e ".\qdevbot[bench]"`)
 
 ## Quick start
+
+PowerShell and Bash both use the same CLI; replace paths with Windows paths as
+needed. The harness calls `docker compose` directly and does not require host
+Bash.
 
 ```bash
 qdevbot-bench init                                          # write defaults to ~/.qdevbot/bench.json
@@ -84,3 +92,7 @@ does not block re-running the same task with `seed=1`.
 
 CLI flag > `~/.qdevbot/bench.json` > env vars (`QDEVBOT_TASK_ROOT`,
 `QDEVBOT_MODEL`, `QDEVBOT_JUDGE_MODEL`) > built-in defaults.
+
+Paths from CLI flags, `bench.json`, and env vars are expanded and stored as
+absolute paths so Windows relative paths do not depend on the current working
+directory during later grading/reporting.

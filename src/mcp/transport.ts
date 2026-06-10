@@ -32,11 +32,13 @@ export class MCPTransport implements IMCPTransport {
    * Spawn the instrMCP subprocess and set up communication.
    */
   async start(): Promise<void> {
-    const env = { ...process.env, ...this.options.env };
+    const env = mergeEnv(process.env, this.options.env);
 
     this.process = spawn(this.options.command, this.options.args, {
       stdio: ["pipe", "pipe", "pipe"],
       env,
+      shell: process.platform === "win32",
+      windowsHide: true,
     });
 
     if (!this.process.stdout || !this.process.stdin) {
@@ -85,11 +87,11 @@ export class MCPTransport implements IMCPTransport {
     this.readline = null;
 
     if (this.process) {
-      this.process.kill("SIGTERM");
+      killProcessTree(this.process, false);
       // Give it a moment, then force kill
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
-          this.process?.kill("SIGKILL");
+          if (this.process) killProcessTree(this.process, true);
           resolve();
         }, 3000);
         this.process!.on("exit", () => {
@@ -134,4 +136,44 @@ export class MCPTransport implements IMCPTransport {
     }
     this.pendingRequests.clear();
   }
+}
+
+function mergeEnv(
+  base: NodeJS.ProcessEnv,
+  overrides?: Record<string, string>,
+): NodeJS.ProcessEnv {
+  if (process.platform !== "win32" || !overrides) {
+    return { ...base, ...overrides };
+  }
+
+  const out: NodeJS.ProcessEnv = { ...base };
+  const keyMap = new Map(Object.keys(out).map((key) => [key.toLowerCase(), key]));
+  for (const [key, value] of Object.entries(overrides)) {
+    const existing = keyMap.get(key.toLowerCase());
+    if (existing) {
+      out[existing] = value;
+    } else {
+      out[key] = value;
+      keyMap.set(key.toLowerCase(), key);
+    }
+  }
+  return out;
+}
+
+function killProcessTree(child: ChildProcess, force: boolean): void {
+  if (!child.pid) return;
+  if (process.platform === "win32") {
+    spawn("taskkill", [
+      ...(force ? ["/F"] : []),
+      "/T",
+      "/PID",
+      String(child.pid),
+    ], {
+      stdio: "ignore",
+      detached: true,
+      windowsHide: true,
+    });
+    return;
+  }
+  child.kill(force ? "SIGKILL" : "SIGTERM");
 }

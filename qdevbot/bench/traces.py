@@ -18,7 +18,7 @@ def parse_trace(path: Path) -> list[dict[str, Any]]:
     if not Path(path).exists():
         return []
     out: list[dict[str, Any]] = []
-    for line in Path(path).read_text().splitlines():
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
             continue

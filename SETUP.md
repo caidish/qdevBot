@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Node.js** >= 18 ([download](https://nodejs.org/))
+- **Node.js** 20.x or >= 22 ([download](https://nodejs.org/))
 - **npm** (comes with Node.js)
 - (Optional) **Python** >= 3.10 with conda — for instrument control and qdevbench
 - (Optional) **instrMCP** server — for quantum device instrument access
@@ -18,7 +18,8 @@ npm run build
 
 ## First-Time Setup
 
-Run the onboard command to create the user state directory (`~/.qdevbot/`):
+Run the onboard command to create the user state directory (`~/.qdevbot/`;
+on Windows this is `%USERPROFILE%\.qdevbot\` unless `QDEVBOT_HOME` is set):
 
 ```bash
 npx qdevbot onboard
@@ -40,7 +41,8 @@ This creates:
 
 ## Configuration
 
-All config lives in `~/.qdevbot/config/` as 4 focused files. Edit the ones relevant to your setup.
+All config lives in `~/.qdevbot/config/` as 4 focused files (Windows:
+`%USERPROFILE%\.qdevbot\config\`). Edit the ones relevant to your setup.
 
 ### model.json — Model Provider
 
@@ -189,8 +191,14 @@ To reset the workspace to defaults: `npx qdevbot uninstall` then `npx qdevbot on
 
 ```bash
 conda activate instrMCPdev  # or your preferred Python environment
-cd qdevbot
-pip install -e ".[bench]"
+python -m pip install -e "./qdevbot[bench]"
+```
+
+PowerShell:
+
+```powershell
+conda activate instrMCPdev  # after `conda init powershell`
+python -m pip install -e ".\qdevbot[bench]"
 ```
 
 See the [README](README.md) for programmatic Python usage.

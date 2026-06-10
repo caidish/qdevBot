@@ -28,7 +28,7 @@ def _parse_data_file(station_yaml: Path) -> list[str]:
     """
     if not station_yaml.exists():
         return []
-    text = station_yaml.read_text()
+    text = station_yaml.read_text(encoding="utf-8")
     out = []
     for m in re.finditer(r"^\s*data_file:\s*(.+?)\s*$", text, re.MULTILINE):
         raw = m.group(1).strip().strip('"').strip("'")

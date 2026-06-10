@@ -155,7 +155,26 @@ export interface SettingConfig {
 
 // --- Path constants ---
 
-const QDEVBOT_DIR = join(homedir(), ".qdevbot");
+function userHomeDir(): string {
+  if (process.env.QDEVBOT_HOME) return normalizeHomeForPlatform(process.env.QDEVBOT_HOME);
+  if (process.platform === "win32") {
+    return process.env.USERPROFILE || normalizeMsysHome(process.env.HOME) || homedir();
+  }
+  return process.env.HOME || homedir();
+}
+
+function normalizeHomeForPlatform(home: string): string {
+  return process.platform === "win32" ? normalizeMsysHome(home) ?? home : home;
+}
+
+function normalizeMsysHome(home: string | undefined): string | undefined {
+  if (!home) return undefined;
+  const m = /^\/([a-zA-Z])\/(.*)$/.exec(home);
+  if (m) return `${m[1].toUpperCase()}:\\${m[2].replace(/\//g, "\\")}`;
+  return home;
+}
+
+const QDEVBOT_DIR = join(userHomeDir(), ".qdevbot");
 const LEGACY_CONFIG_PATH = join(QDEVBOT_DIR, "config.json");
 const CONFIG_DIR = join(QDEVBOT_DIR, "config");
 const MODEL_CONFIG_PATH = join(CONFIG_DIR, "model.json");
@@ -208,12 +227,16 @@ export function getMemoryDir(): string {
 function loadJsonFile<T>(path: string, fallback: T): T {
   if (existsSync(path)) {
     try {
-      return JSON.parse(readFileSync(path, "utf-8")) as T;
+      return JSON.parse(stripBom(readFileSync(path, "utf-8"))) as T;
     } catch {
       return fallback;
     }
   }
   return fallback;
+}
+
+function stripBom(text: string): string {
+  return text.replace(/^\uFEFF/, "");
 }
 
 function saveJsonFile(path: string, data: unknown): void {
@@ -342,7 +365,7 @@ export function composeConfig(
  */
 export function migrateConfigIfNeeded(): void {
   if (existsSync(LEGACY_CONFIG_PATH) && !existsSync(CONFIG_DIR)) {
-    const raw = readFileSync(LEGACY_CONFIG_PATH, "utf-8");
+    const raw = stripBom(readFileSync(LEGACY_CONFIG_PATH, "utf-8"));
     const old = JSON.parse(raw) as QdevBotConfig;
     const { model, instrMcp, genericMcp, setting } = splitOldConfig(old);
 
@@ -376,7 +399,7 @@ export function loadConfig(): QdevBotConfig {
 
   // Fallback: legacy config.json (shouldn't happen post-migration)
   if (existsSync(LEGACY_CONFIG_PATH)) {
-    return JSON.parse(readFileSync(LEGACY_CONFIG_PATH, "utf-8")) as QdevBotConfig;
+    return JSON.parse(stripBom(readFileSync(LEGACY_CONFIG_PATH, "utf-8"))) as QdevBotConfig;
   }
 
   return getDefaultConfig();
@@ -730,7 +753,7 @@ export { resolveCompactionConfig };
 
 const DEFAULT_SUBAGENT: SubagentConfig = {
   enabled: true,
-  logDir: join(homedir(), ".qdevbot", "subagent-logs"),
+  logDir: join(userHomeDir(), ".qdevbot", "subagent-logs"),
   maxLogFiles: 100,
   roles: {},
 };

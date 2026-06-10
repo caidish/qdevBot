@@ -5,7 +5,7 @@
 
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join, relative } from "path";
-import { exec } from "child_process";
+import { spawn } from "child_process";
 import { getWorkspaceDir } from "../config.js";
 
 export interface WorkspaceFile {
@@ -74,5 +74,26 @@ export function listWorkspaceFiles(): WorkspaceFile[] {
  * Open a file with the system default application.
  */
 export function openFile(filePath: string): void {
-  exec(`open "${filePath}"`);
+  const platform = process.platform;
+  const command = platform === "win32" ? "powershell.exe"
+    : platform === "darwin" ? "open"
+      : "xdg-open";
+  const args = platform === "win32"
+    ? [
+        "-NoLogo",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Start-Process -LiteralPath $args[0]",
+        filePath,
+      ]
+    : [filePath];
+
+  const child = spawn(command, args, {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.unref();
 }

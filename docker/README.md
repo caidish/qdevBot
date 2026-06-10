@@ -16,6 +16,14 @@ and produced at least one measurement artifact (`.db` or `.png`).
 
 3. An Anthropic API key.
 
+On native Windows PowerShell, use the same Docker build command from the
+sidecar directory, for example:
+
+```powershell
+Set-Location "$HOME\Documents\GitHub\qdevbench\docker\sidecar-base"
+docker build -t qdevbench-sidecar-base:latest .
+```
+
 ## Run
 
 ```bash
@@ -24,6 +32,16 @@ cp .env.example .env
 $EDITOR .env          # set ANTHROPIC_API_KEY (and optionally QDEVBOT_MODEL)
 ./run.sh
 ```
+
+PowerShell users can run the smoke test through Python without Git Bash:
+
+```powershell
+Copy-Item .\docker\.env.example .\docker\.env
+notepad .\docker\.env
+python -c "from qdevbot import run_e2e; print(run_e2e())"
+```
+
+The `run.sh` and `run_one.sh` scripts are kept for POSIX/Git Bash/WSL usage.
 
 The run takes roughly 10–15 minutes: image build (~3 min, first time
 only), sidecar startup (~1 min), agent measurement loop (~5–10 min).
@@ -48,13 +66,14 @@ All outputs land in `docker/artifacts/`:
 **`reward=0` with no `.db`/`.png`** — check `artifacts/agent.log`:
 
 - Agent connecting? Look for `instrmcp` tool calls in the log.
-- Sidecar healthy? `docker compose logs instrmcp | head -50`.
+- Sidecar healthy? `docker compose logs instrmcp | head -50`
+  (PowerShell: `docker compose logs instrmcp | Select-Object -First 50`).
 - Timeout? Default cap is 900 s (raise via `QDEVBOT_TIMEOUT_SEC` in `.env`).
 
 **Stale artifacts.** `run.sh` deletes `reward.txt`, `result.json`, and
 `agent.log` at the start of each run but keeps `.db` / `.png` files so
 you can inspect history. Wipe `docker/artifacts/*` manually for a clean
-slate.
+slate (PowerShell: `Remove-Item .\docker\artifacts\* -Force`).
 
 ## Design reference
 
@@ -76,9 +95,9 @@ qdevbot-bench grade <run-id>
 qdevbot-bench report <run-id>
 ```
 
-The orchestrator shells out to `docker/run_one.sh` (a parameterized version
-of `run.sh`) for each task. Each parallel slot uses a unique compose project
-name to avoid collisions. Task definitions are now in-repo under
+The Python orchestrator calls `docker compose` directly for each task, so it
+works from native Windows without a host Bash dependency. Each parallel slot
+uses a unique compose project name to avoid collisions. Task definitions are now in-repo under
 `benchmark/silver/` — no local checkout of qdevbench is needed for running
 tasks.
 
@@ -86,7 +105,7 @@ See `qdevbot/bench/README.md` for full CLI reference, manifest schema, and
 trace schema.
 
 Prerequisites: same as `./run.sh` (Docker + `qdevbench-sidecar-base:latest`
-+ `.env`), plus `pip install -e qdevbot`, `pip install qdevbench`, and
++ `.env`), plus `python -m pip install -e "./qdevbot[bench]"`, `pip install qdevbench`, and
 `OPENAI_API_KEY` for the grading step. (`pip install qdevbench` is only
 needed for grading — the two-stage `ExtractedRunGrader` lives in the sister
 repo.)
