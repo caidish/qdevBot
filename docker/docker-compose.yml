@@ -8,10 +8,15 @@ services:
   instrmcp:
     image: qdevbench-sidecar-base:latest
     volumes:
-      # Mount the task as a RO source at /app/task_ro; the sidecar's
-      # populate_task_workspace step copies files to a writable /app/task
-      # at startup. The legacy `/app/task:ro` mount blocked this copy.
-      - ${COMPOSE_TASK_DIR}:/app/task_ro:ro
+      # Mount the task at /app/task RO (sidecar's WORKDIR + where Jupyter
+      # opens task.ipynb from). The `Databases/` overlay below provides a
+      # writable subdir so the export loop and any DB writes succeed.
+      # See qdevbench-delivery_2/tasks/qdb_*/environment/docker-compose.yaml
+      # for the reference pattern. The earlier `/app/task_ro:ro` mount was
+      # wrong: the sidecar's old populate_task_workspace step was removed,
+      # so the agent never saw task.ipynb at /app/task/.
+      - ${COMPOSE_TASK_DIR}:/app/task:ro
+      - instrmcp_databases:/app/task/Databases
       # Mount the shared artifacts volume at BOTH /app/artifacts (the
       # sidecar's native export loop path) AND /artifacts (the path the
       # agent instructs the kernel to write to). Without the second
@@ -52,3 +57,9 @@ services:
       # etc.) and model.json propagate into the container. Optional: if
       # absent, the entrypoint falls back to ANTHROPIC_API_KEY in .env.
       - ${HOME}/.qdevbot/config:/host-config:ro
+
+volumes:
+  # Writable overlay for /app/task/Databases — scoped per docker-compose
+  # project (run_one.sh sets a unique --project per task/seed), so parallel
+  # runs never collide.
+  instrmcp_databases:
