@@ -213,6 +213,7 @@ const MCP_CONFIG_PATH = join(CONFIG_DIR, "mcp.json");
 const SETTING_CONFIG_PATH = join(CONFIG_DIR, "setting.json");
 const HISTORY_PATH = join(QDEVBOT_DIR, "history.json");
 const SESSIONS_DIR = join(QDEVBOT_DIR, "sessions");
+const GOALS_DIR = join(QDEVBOT_DIR, "goals");
 const WORKSPACE_DIR = join(QDEVBOT_DIR, "workspace");
 const MEMORY_DIR = join(WORKSPACE_DIR, "memory");
 const LOGS_DIR = join(QDEVBOT_DIR, "logs");
@@ -238,6 +239,11 @@ export function getHistoryPath(): string {
 
 export function getSessionsDir(): string {
   return SESSIONS_DIR;
+}
+
+/** Directory holding per-session goal sidecar JSON (Spec 2). */
+export function getGoalsDir(): string {
+  return GOALS_DIR;
 }
 
 export function getWorkspaceDir(): string {
