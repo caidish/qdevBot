@@ -16,13 +16,25 @@ class GitHubGateway(typing.Protocol):
 
 
 class GhCliGitHubGateway:
-    """Real implementation: delegates to the `gh` CLI."""
+    """Real implementation: delegates to the `gh` CLI.
+
+    The body is passed via `--body-file -` (stdin) so it never appears in argv
+    (i.e. not visible in `ps`).
+    """
 
     def create_issue(self, title: str, body: str, labels: list[str]) -> str:
-        argv = ["gh", "issue", "create", "--title", title, "--body", body]
+        argv = ["gh", "issue", "create", "--title", title, "--body-file", "-"]
         for lbl in labels:
             argv += ["--label", lbl]
-        result = subprocess.run(argv, capture_output=True, text=True, check=False)
+        try:
+            result = subprocess.run(
+                argv, input=body, capture_output=True, text=True,
+                check=False, timeout=120,
+            )
+        except FileNotFoundError as e:
+            raise RuntimeError("gh CLI not found; install GitHub CLI to post issues") from e
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError("gh issue create timed out after 120s") from e
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip())
         return result.stdout.strip()

@@ -7,7 +7,7 @@ from .orchestrator import EvolutionContext, run_workflow, bench_to_issue_workflo
 from .schema import EvolutionRun, StageRecord
 from .store import EvolutionStore
 from .gateways.github import GitHubGateway, GhCliGitHubGateway, FakeGitHubGateway
-from .stages.post import post_issue
+from .stages.post import post_issue, AlreadyPostedError
 
 
 def run_bench_to_issue(seed_dir, store: EvolutionStore) -> EvolutionRun:
@@ -23,6 +23,6 @@ __all__ = [
     "EvolutionContext", "run_workflow", "bench_to_issue_workflow",
     "run_bench_to_issue",
     # MVP-2
-    "post_issue",
+    "post_issue", "AlreadyPostedError",
     "GitHubGateway", "GhCliGitHubGateway", "FakeGitHubGateway",
 ]

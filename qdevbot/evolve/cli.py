@@ -9,6 +9,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from .store import EvolutionStore, DEFAULT_RUNS_ROOT
 from .orchestrator import EvolutionContext, run_workflow, bench_to_issue_workflow
 from .stages.ingest import find_latest_seed_dir
 from .gateways.github import GhCliGitHubGateway, GitHubGateway
-from .stages.post import post_issue
+from .stages.post import post_issue, AlreadyPostedError
 
 
 def _make_github_gateway() -> GitHubGateway:
@@ -93,37 +94,53 @@ def cmd_issue(args) -> int:
         print(f"error loading run {args.run_id}: {e}", file=sys.stderr)
         return 2
 
-    gateway = _make_github_gateway()
     dry_run = not args.post
     extra_labels = args.label if args.label else []
 
-    try:
-        result = post_issue(store, run, gateway, dry_run=dry_run, extra_labels=extra_labels)
-    except FileNotFoundError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-    except RuntimeError as e:
-        print(f"error posting issue: {e}", file=sys.stderr)
-        return 1
-
     if dry_run:
-        # Build the gh command that WOULD be run
-        label_flags = "".join(f" --label {lbl}" for lbl in result.labels)
-        gh_cmd = f'gh issue create --title "{result.title}" --body <body>{label_flags}'
+        # SAFETY: do not construct the gateway in the dry-run path at all.
+        # We still call post_issue (dry_run=True) to compute title/labels;
+        # it never touches a gateway, so pass None.
+        try:
+            result = post_issue(store, run, None, dry_run=True, extra_labels=extra_labels)
+        except FileNotFoundError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        # Build the gh command that WOULD be run, with --body-file - (stdin).
+        argv = ["gh", "issue", "create", "--title", result.title, "--body-file", "-"]
+        for lbl in result.labels:
+            argv += ["--label", lbl]
+        gh_cmd = shlex.join(argv)
         print("DRY RUN (use --post to file):")
         print(f"  Title:  {result.title}")
         print(f"  Labels: {', '.join(result.labels)}")
         print(f"  gh command: {gh_cmd}")
-        # Read and show the first ~15 lines of the body
-        from pathlib import Path as _Path
         draft_path = store.run_dir(run.run_id) / "issue_draft.md"
         body_lines = draft_path.read_text().splitlines()
         print("  Body preview (first 15 lines):")
         for line in body_lines[:15]:
             print(f"    {line}")
-    else:
-        print(result.issue_url)
+        return 0
 
+    # --post path: construct the gateway only here.
+    gateway = _make_github_gateway()
+    try:
+        result = post_issue(store, run, gateway, dry_run=False,
+                            extra_labels=extra_labels, force=args.force)
+    except FileNotFoundError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except AlreadyPostedError as e:
+        print(f"run already posted at {e.url}; use --force to post again", file=sys.stderr)
+        return 3
+    except RuntimeError as e:
+        print(f"error posting issue: {e}", file=sys.stderr)
+        return 1
+
+    print(result.issue_url)
+    if result.record_error:
+        print(f"warning: posted at {result.issue_url} but failed to record locally: "
+              f"{result.record_error}", file=sys.stderr)
     return 0
 
 
@@ -157,6 +174,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help=f"evolution runs root (default: {DEFAULT_RUNS_ROOT})")
     pi.add_argument("--post", action="store_true",
                     help="actually post to GitHub (default: dry-run only)")
+    pi.add_argument("--force", action="store_true",
+                    help="post even if this run was already posted (re-post)")
     pi.add_argument("--label", action="append", metavar="LABEL",
                     help="extra label to add (repeatable)")
     pi.set_defaults(func=cmd_issue)

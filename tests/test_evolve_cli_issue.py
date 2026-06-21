@@ -138,3 +138,68 @@ def test_issue_extra_label_passed_through(tmp_path: Path, capsys, monkeypatch):
           "--post", "--label", "phase-27"])
     assert len(fake_gw.calls) == 1
     assert "phase-27" in fake_gw.calls[0]["labels"]
+
+
+# ---------------------------------------------------------------------------
+# HARDENING: dry-run must NOT construct the gateway
+# ---------------------------------------------------------------------------
+
+def test_issue_dryrun_does_not_construct_gateway(tmp_path: Path, capsys, monkeypatch):
+    store, run, out_root = _make_drafted_run(tmp_path)
+    constructed = {"count": 0}
+    import qdevbot.evolve.cli as cli_mod
+
+    def factory():
+        constructed["count"] += 1
+        return FakeGitHubGateway()
+
+    monkeypatch.setattr(cli_mod, "_make_github_gateway", factory)
+    rc = main(["issue", "--run-id", run.run_id, "--out-root", str(out_root)])
+    assert rc == 0
+    assert constructed["count"] == 0, "dry-run must not construct the gateway"
+
+
+# ---------------------------------------------------------------------------
+# HARDENING: duplicate guard via CLI → exit 3
+# ---------------------------------------------------------------------------
+
+def test_issue_already_posted_exits_3(tmp_path: Path, capsys, monkeypatch):
+    store, run, out_root = _make_drafted_run(tmp_path)
+    fake_gw = FakeGitHubGateway()
+    import qdevbot.evolve.cli as cli_mod
+    monkeypatch.setattr(cli_mod, "_make_github_gateway", lambda: fake_gw)
+    # First post succeeds
+    assert main(["issue", "--run-id", run.run_id, "--out-root", str(out_root), "--post"]) == 0
+    capsys.readouterr()
+    # Second post (no --force) is refused
+    rc = main(["issue", "--run-id", run.run_id, "--out-root", str(out_root), "--post"])
+    assert rc == 3
+    err = capsys.readouterr().err
+    assert "already posted" in err
+    assert len(fake_gw.calls) == 1, "duplicate guard must not re-post"
+
+
+def test_issue_force_reposts_exit_0(tmp_path: Path, capsys, monkeypatch):
+    store, run, out_root = _make_drafted_run(tmp_path)
+    fake_gw = FakeGitHubGateway()
+    import qdevbot.evolve.cli as cli_mod
+    monkeypatch.setattr(cli_mod, "_make_github_gateway", lambda: fake_gw)
+    assert main(["issue", "--run-id", run.run_id, "--out-root", str(out_root), "--post"]) == 0
+    capsys.readouterr()
+    rc = main(["issue", "--run-id", run.run_id, "--out-root", str(out_root), "--post", "--force"])
+    assert rc == 0
+    assert len(fake_gw.calls) == 2
+
+
+# ---------------------------------------------------------------------------
+# HARDENING: dry-run command preview reflects --body-file -
+# ---------------------------------------------------------------------------
+
+def test_issue_dryrun_preview_uses_body_file(tmp_path: Path, capsys, monkeypatch):
+    store, run, out_root = _make_drafted_run(tmp_path)
+    fake_gw = FakeGitHubGateway()
+    import qdevbot.evolve.cli as cli_mod
+    monkeypatch.setattr(cli_mod, "_make_github_gateway", lambda: fake_gw)
+    main(["issue", "--run-id", run.run_id, "--out-root", str(out_root)])
+    out = capsys.readouterr().out
+    assert "--body-file -" in out
