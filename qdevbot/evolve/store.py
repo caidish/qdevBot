@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -53,7 +54,10 @@ class EvolutionStore:
         return f"stages/{name}.json"
 
     def write_text(self, run: EvolutionRun, rel_path: str, text: str) -> str:
-        p = self.run_dir(run.run_id) / rel_path
+        run_dir = self.run_dir(run.run_id).resolve()
+        p = (run_dir / rel_path).resolve()
+        if not p.is_relative_to(run_dir):
+            raise ValueError(f"rel_path escapes run dir: {rel_path!r}")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
         return rel_path
@@ -76,6 +80,7 @@ class EvolutionStore:
             if rj.exists():
                 try:
                     out.append(EvolutionRun.from_json(rj.read_text()))
-                except Exception:
+                except Exception as e:
+                    print(f"warning: skipping unreadable run {d.name}: {e}", file=sys.stderr)
                     continue
         return out

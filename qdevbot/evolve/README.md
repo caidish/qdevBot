@@ -12,6 +12,7 @@ qdevbot-evolve analyze --run-dir ~/.qdevbot/bench/runs/<run>/tasks/<task>/seed-0
 
 # analyze the most recent bench run
 qdevbot-evolve analyze --latest
+# (use --bench-runs-root <path> to override where --latest searches; default: ~/.qdevbot/bench/runs/)
 
 # list / inspect evolution runs
 qdevbot-evolve list
