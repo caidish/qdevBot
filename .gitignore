@@ -12,6 +12,9 @@ dist/
 # TypeScript incremental
 *.tsbuildinfo
 
+# Generated workspace search index (created by ephemeral/E2E runs against the template)
+workspace/memory/index.sqlite
+
 # Environment
 .env
 .env.*
