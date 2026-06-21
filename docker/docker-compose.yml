@@ -49,6 +49,10 @@ services:
       - QDEVBOT_TRACE_FILE=/trace.jsonl
       - TASK_ID=${TASK_ID}
     volumes:
+      # Built on the host by run_one.sh; mounted to avoid recompiling during
+      # Docker image rebuilds for every src/ change.
+      - ../dist:/app/dist:ro
+      - ../workspace:/app/workspace:ro
       - ${COMPOSE_TASK_DIR}:/task:ro
       - ${COMPOSE_ARTIFACTS_DIR}:/artifacts
       - ${COMPOSE_INSTRUCTIONS_DIR}:/instructions:ro
