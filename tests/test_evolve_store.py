@@ -47,5 +47,7 @@ def test_write_text_and_events_and_list(tmp_path: Path):
     lines = (tmp_path / "evo_t3" / "events.jsonl").read_text().splitlines()
     assert any(json.loads(l).get("event") == "stage_ok" for l in lines)
 
+    store.create_run(workflow="bench_to_issue", input_kind="bench_run",
+                     input_ref="/x", run_id="evo_t3b")
     runs = store.list_runs()
-    assert [r.run_id for r in runs] == ["evo_t3"]
+    assert [r.run_id for r in runs] == ["evo_t3b", "evo_t3"]
