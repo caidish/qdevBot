@@ -148,7 +148,8 @@ def detect_patterns(calls: list[ToolCall], agent_start_t: float) -> list[dict]:
             "confidence": "high",
             "evidence": f"Template URIs surfaced in {len(template_hits)} tool result(s) "
                         f"(first at t+{(template_hits[0].t_start or t0) - t0:.0f}s) but the agent "
-                        f"never called `instrmcp({{resources: true}})` or `mcp_get_resource`.",
+                        f"never called `instrmcp({{resources: true}})` or `mcp_get_resource`. "
+                        f"Templates were visible but unfetched.",
             "refs": [c.call_id for c in template_hits[:2]],
         })
 
@@ -182,7 +183,9 @@ def detect_patterns(calls: list[ToolCall], agent_start_t: float) -> list[dict]:
                 "label": "discovery_starvation",
                 "confidence": "high",
                 "evidence": "instrMCP `status` response did not surface a `resources` count "
-                            "field, and the agent never called `{resources: true}`.",
+                            "field, and the agent never called `{resources: true}`. The "
+                            "templates path is invisible to a normal status→search→describe "
+                            "discovery loop.",
                 "refs": [],
             })
 
@@ -195,7 +198,8 @@ def detect_patterns(calls: list[ToolCall], agent_start_t: float) -> list[dict]:
             "label": "closest_miss_no_action",
             "confidence": "high",
             "evidence": f"Agent ran a `safety_check` at "
-                        f"t+{(safety_calls[-1].t_start or t0) - t0:.0f}s but never wrote a "
+                        f"t+{(safety_calls[-1].t_start or t0) - t0:.0f}s (implies an action was "
+                        f"being prepared) but never wrote a "
                         "`Sweep1D(`/`Sweep2D(`/`SimulSweep(` instantiation into any cell.",
             "refs": [safety_calls[-1].call_id],
         })
