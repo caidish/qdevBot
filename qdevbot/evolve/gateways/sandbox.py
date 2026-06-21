@@ -49,7 +49,14 @@ class Sandbox:
             cmds.append(shlex.join(["git", "-C", str(dest), "checkout", commit]))
         return cmds
 
-    def teardown(self, path: Path, keep: bool = False) -> None:
-        """Remove sandbox if not keep and path is inside an evolve run dir."""
-        if not keep:
-            shutil.rmtree(path, ignore_errors=True)
+    def teardown(self, sandbox_path: Path, *, run_dir: Path, keep: bool = False) -> None:
+        """Remove sandbox only if it is inside run_dir. Refuse to delete anything outside."""
+        if keep:
+            return
+        sandbox_path = Path(sandbox_path)
+        run_dir = Path(run_dir)
+        sp = sandbox_path.resolve()
+        rd = run_dir.resolve()
+        if not sp.is_relative_to(rd):
+            raise ValueError(f"refusing to teardown path outside run_dir: {sandbox_path}")
+        shutil.rmtree(sp, ignore_errors=True)

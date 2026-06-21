@@ -1,6 +1,8 @@
 """Reproduce stage: clone repo into sandbox and run coding agent to reproduce an issue."""
 from __future__ import annotations
 
+import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -37,9 +39,10 @@ Issue body:
 Your task:
 1. Run the minimal commands needed to reproduce this issue in the current workspace.
 2. Observe whether the issue is present or absent.
-3. Conclude your response with EXACTLY one of these verdict lines:
-   REPRO: PRESENT - <brief evidence of what you observed>
-   REPRO: ABSENT - <brief explanation of why it is not reproducible>
+3. Conclude your response with EXACTLY one of these verdict lines on a line by itself:
+   REPRO: PRESENT
+   REPRO: ABSENT
+   Then on the following line(s), write your evidence.
 
 Use only the files and tools available in this workspace. Keep commands minimal.
 """
@@ -60,24 +63,26 @@ def reproduce_issue(
     run: EvolutionRun,
     gateway,
     sandbox: Sandbox,
-    runner: CodingAgentRunner,
+    runner: Optional[CodingAgentRunner],
     *,
     dry_run: bool = True,
     repo_root: Path,
     commit: Optional[str] = None,
     model: Optional[str] = None,
+    issue: Optional[dict] = None,
 ) -> ReproduceOutput:
     """
     dry_run=True (default): No clone, no agent. Writes stages/reproduce.json with plan.
     dry_run=False: Clone repo, run agent, parse verdict, write stage + checkpoint.
 
-    Issue is fetched via gateway.view_issue(run.input_ref).
+    Issue is fetched via gateway.view_issue(run.input_ref) unless `issue` is provided.
     Sandbox dest = store.run_dir(run.run_id) / "sandbox"
     """
     started_at = utcnow_iso()
 
-    # Fetch issue
-    issue = gateway.view_issue(run.input_ref)
+    # Fetch issue (skip gateway call if pre-loaded issue dict provided)
+    if issue is None:
+        issue = gateway.view_issue(run.input_ref)
     classification = classify_issue(issue)
     prompt = build_repro_prompt(issue, classification)
     dest = store.run_dir(run.run_id) / "sandbox"
@@ -96,6 +101,15 @@ def reproduce_issue(
             "t": utcnow_iso(),
             "classification": classification,
         })
+        run.stages.append(StageRecord(
+            name="reproduce",
+            status="skipped",
+            started_at=started_at,
+            finished_at=utcnow_iso(),
+            output_path="stages/reproduce.json",
+        ))
+        run.status = "planned"
+        store.checkpoint(run)
         return ReproduceOutput(
             ran_agent=False,
             dry_run=True,
@@ -117,14 +131,27 @@ def reproduce_issue(
     result = runner.run(task)
     run.agent = runner.name
 
-    # Parse verdict from output
+    # Copy transcript out of sandbox before potential teardown
+    run_dir = store.run_dir(run.run_id)
+    saved_transcript_path: Optional[str] = None
+    if result.transcript_path and Path(result.transcript_path).exists():
+        transcripts_dir = run_dir / "transcripts"
+        transcripts_dir.mkdir(parents=True, exist_ok=True)
+        dest_transcript = transcripts_dir / "reproduce-transcript.txt"
+        shutil.copy2(result.transcript_path, dest_transcript)
+        saved_transcript_path = str(dest_transcript)
+
+    # Parse verdict from output using anchored regex (Fix 7)
     output = result.output or ""
-    if "REPRO: PRESENT" in output:
-        status = "issue_reproduced"
-    elif "REPRO: ABSENT" in output:
-        status = "issue_absent"
-    else:
+    if result.status != "ok":
         status = "error"
+    else:
+        matches = re.findall(r"(?m)^REPRO:\s*(PRESENT|ABSENT)\s*$", output)
+        if not matches:
+            status = "error"
+        else:
+            verdict = matches[-1]   # take the LAST anchored verdict
+            status = "issue_reproduced" if verdict == "PRESENT" else "issue_absent"
 
     run.status = status
     finished_at = utcnow_iso()
@@ -137,6 +164,7 @@ def reproduce_issue(
         "status": status,
         "exit_code": result.exit_code,
         "output_snippet": output[:500],
+        "transcript_path": saved_transcript_path,
     }
     store.write_stage(run, "reproduce", stage_data)
 
@@ -164,5 +192,5 @@ def reproduce_issue(
         classification=classification,
         status=status,
         evidence=output,
-        transcript_path=result.transcript_path,
+        transcript_path=saved_transcript_path,
     )

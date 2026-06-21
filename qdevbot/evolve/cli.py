@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from .store import EvolutionStore, DEFAULT_RUNS_ROOT
+from .store import EvolutionStore, DEFAULT_RUNS_ROOT, utcnow_iso
 from .orchestrator import EvolutionContext, run_workflow, bench_to_issue_workflow
 from .stages.ingest import find_latest_seed_dir
 from .gateways.github import GhCliGitHubGateway, GitHubGateway
@@ -156,25 +156,56 @@ def cmd_issue(args) -> int:
 
 
 def cmd_reproduce(args) -> int:
+    from .schema import StageRecord
     store = EvolutionStore(runs_root=Path(args.out_root) if args.out_root else DEFAULT_RUNS_ROOT)
     run = store.create_run(workflow="issue_to_pr", input_kind="github_issue", input_ref=args.issue)
     gateway = _make_github_gateway()
     sandbox = Sandbox()
-    runner = _make_coding_agent_runner(getattr(args, 'model', None))
     dry_run = not args.run_agent
-    repo_root = Path(args.repo) if args.repo else Path(__file__).resolve().parents[3]
+    repo_root = Path(args.repo) if args.repo else Path(__file__).resolve().parents[2]
     commit = getattr(args, 'commit', None)
     keep_sandbox = getattr(args, 'keep_sandbox', False)
 
-    result = reproduce_issue(
-        store, run, gateway, sandbox, runner,
-        dry_run=dry_run, repo_root=repo_root, commit=commit,
-        model=getattr(args, 'model', None),
-    )
+    # Fix 5: only construct runner when --run-agent is set
+    runner = _make_coding_agent_runner(getattr(args, 'model', None)) if args.run_agent else None
+
+    # Fix 4: load issue from JSON file if provided (skips gateway.view_issue)
+    preloaded_issue = None
+    if getattr(args, 'issue_json', None):
+        with open(args.issue_json) as f:
+            preloaded_issue = json.load(f)
+
+    started_at = utcnow_iso()
+    try:
+        result = reproduce_issue(
+            store, run, gateway, sandbox, runner,
+            dry_run=dry_run, repo_root=repo_root, commit=commit,
+            model=getattr(args, 'model', None),
+            issue=preloaded_issue,
+        )
+    except Exception as e:
+        # Fix 6: catch any error, record it, teardown partial sandbox, print message
+        run.status = "error"
+        run.stages.append(StageRecord(
+            name="reproduce",
+            status="error",
+            started_at=started_at,
+            finished_at=utcnow_iso(),
+            error=str(e),
+        ))
+        store.checkpoint(run)
+        if not keep_sandbox:
+            try:
+                dest = store.run_dir(run.run_id) / "sandbox"
+                sandbox.teardown(dest, run_dir=store.run_dir(run.run_id))
+            except Exception:
+                pass
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
     if not dry_run and not keep_sandbox:
         dest = store.run_dir(run.run_id) / "sandbox"
-        sandbox.teardown(dest)
+        sandbox.teardown(dest, run_dir=store.run_dir(run.run_id))
 
     if dry_run:
         print("DRY RUN (use --run-agent to execute):")
@@ -251,6 +282,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--model", help="model for coding agent")
     pr.add_argument("--keep-sandbox", dest="keep_sandbox", action="store_true",
                     help="keep sandbox dir after run")
+    pr.add_argument("--issue-json", dest="issue_json",
+                    help="path to a JSON file with issue fields (skips the gh issue view call)")
     pr.set_defaults(func=cmd_reproduce)
 
     return p

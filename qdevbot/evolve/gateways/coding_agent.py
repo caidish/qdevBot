@@ -64,18 +64,33 @@ class CodexRunner:
                 transcript_path=None,
                 output="codex CLI not found",
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            # Decode partial output (may be bytes when capture_output=True, text=True won't reach here,
+            # but guard anyway)
+            partial_stdout = exc.stdout or ""
+            partial_stderr = exc.stderr or ""
+            if isinstance(partial_stdout, bytes):
+                partial_stdout = partial_stdout.decode(errors="replace")
+            if isinstance(partial_stderr, bytes):
+                partial_stderr = partial_stderr.decode(errors="replace")
+            transcript_content = partial_stdout + "\n--- STDERR ---\n" + partial_stderr
+            try:
+                Path(transcript_path).write_text(transcript_content)
+            except Exception:
+                transcript_path = None
             return AgentRunResult(
                 status="timeout",
                 exit_code=-1,
-                transcript_path=None,
-                output="codex timed out",
+                transcript_path=transcript_path,
+                output=partial_stdout,
             )
 
-        output = result.stdout
-        # Write transcript
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        transcript_content = stdout + "\n--- STDERR ---\n" + stderr
+        # Write transcript (stdout + stderr)
         try:
-            Path(transcript_path).write_text(output)
+            Path(transcript_path).write_text(transcript_content)
         except Exception:
             transcript_path = None
 
@@ -84,7 +99,7 @@ class CodexRunner:
             status=status,
             exit_code=result.returncode,
             transcript_path=transcript_path,
-            output=output,
+            output=stdout,
         )
 
 

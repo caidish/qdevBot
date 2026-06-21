@@ -168,7 +168,7 @@ def test_reproduce_present(tmp_path):
         "labels": ["bug"], "state": "open", "url": "https://github.com/x/y/issues/42"
     }})
     fake_result = AgentRunResult(status="ok", exit_code=0, transcript_path=None,
-                                  output="Some output\nREPRO: PRESENT - saw the crash")
+                                  output="Some output\nREPRO: PRESENT\nsaw the crash")
     runner = FakeCodingAgentRunner(fake_result)
     sandbox = Sandbox()
     repo = make_git_repo(tmp_path)
@@ -201,7 +201,7 @@ def test_reproduce_absent(tmp_path):
         "labels": [], "state": "open", "url": "https://github.com/x/y/issues/10"
     }})
     fake_result = AgentRunResult(status="ok", exit_code=0, transcript_path=None,
-                                  output="Ran tests.\nREPRO: ABSENT - no crash observed")
+                                  output="Ran tests.\nREPRO: ABSENT\nno crash observed")
     runner = FakeCodingAgentRunner(fake_result)
     sandbox = Sandbox()
     repo = make_git_repo(tmp_path)
@@ -211,3 +211,170 @@ def test_reproduce_absent(tmp_path):
     assert out.status == "issue_absent"
     reloaded = store.load_run(run.run_id)
     assert reloaded.status == "issue_absent"
+
+
+# --- Fix 2: teardown containment tests ---
+def test_teardown_refuses_outside_run_dir(tmp_path):
+    from qdevbot.evolve.gateways.sandbox import Sandbox
+    outside = tmp_path / "important_dir"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("do not delete")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    sb = Sandbox()
+    with pytest.raises(ValueError):
+        sb.teardown(outside, run_dir=run_dir)
+    assert outside.exists()
+    assert (outside / "keep.txt").exists()
+
+
+def test_teardown_inside_run_dir_removes_it(tmp_path):
+    from qdevbot.evolve.gateways.sandbox import Sandbox
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    sandbox_dir = run_dir / "sandbox"
+    sandbox_dir.mkdir()
+    (sandbox_dir / "file.txt").write_text("content")
+    sb = Sandbox()
+    sb.teardown(sandbox_dir, run_dir=run_dir)
+    assert not sandbox_dir.exists()
+
+
+# --- Fix 3: transcript survives teardown ---
+def test_transcript_survives_teardown(tmp_path):
+    from qdevbot.evolve.store import EvolutionStore
+    from qdevbot.evolve.gateways.github import FakeGitHubGateway
+    from qdevbot.evolve.gateways.sandbox import Sandbox
+    from qdevbot.evolve.gateways.coding_agent import AgentRunResult, AgentTask
+    from qdevbot.evolve.stages.reproduce import reproduce_issue
+
+    store = EvolutionStore(runs_root=tmp_path / "runs")
+    run = store.create_run(workflow="issue_to_pr", input_kind="github_issue", input_ref="42")
+    gateway = FakeGitHubGateway(issues={"42": {
+        "number": 42, "title": "T", "body": "B",
+        "labels": ["bug"], "state": "open", "url": "http://x"
+    }})
+    repo = make_git_repo(tmp_path)
+    sandbox = Sandbox()
+
+    class TranscriptWritingRunner:
+        name = "fake"
+        def __init__(self):
+            self.tasks = []
+        def run(self, task):
+            tp = task.workspace / ".codex-transcript.txt"
+            tp.write_text("AGENT TRANSCRIPT EVIDENCE\nREPRO: PRESENT\nsaw it\n")
+            self.tasks.append(task)
+            return AgentRunResult(status="ok", exit_code=0, transcript_path=str(tp),
+                                  output="REPRO: PRESENT\nsaw it")
+
+    runner = TranscriptWritingRunner()
+    out = reproduce_issue(store, run, gateway, sandbox, runner, dry_run=False, repo_root=repo)
+
+    # Tear down the sandbox (simulating the CLI's default teardown)
+    dest = store.run_dir(run.run_id) / "sandbox"
+    sandbox.teardown(dest, run_dir=store.run_dir(run.run_id))
+
+    # The transcript copy must survive
+    saved = store.run_dir(run.run_id) / "transcripts" / "reproduce-transcript.txt"
+    assert saved.exists()
+    assert "AGENT TRANSCRIPT EVIDENCE" in saved.read_text()
+    assert out.transcript_path == str(saved)
+
+
+# --- Fix 8: dry-run sets run.status = "planned" ---
+def test_dry_run_run_status_planned(tmp_path):
+    from qdevbot.evolve.store import EvolutionStore
+    from qdevbot.evolve.gateways.github import FakeGitHubGateway
+    from qdevbot.evolve.gateways.sandbox import Sandbox
+    from qdevbot.evolve.stages.reproduce import reproduce_issue
+
+    store = EvolutionStore(runs_root=tmp_path / "runs")
+    run = store.create_run(workflow="issue_to_pr", input_kind="github_issue", input_ref="42")
+    gateway = FakeGitHubGateway(issues={"42": {
+        "number": 42, "title": "T", "body": "B",
+        "labels": ["bug"], "state": "open", "url": "http://x"
+    }})
+    repo = make_git_repo(tmp_path)
+    sandbox = Sandbox()
+
+    out = reproduce_issue(store, run, gateway, sandbox, None, dry_run=True, repo_root=repo)
+    assert out.status == "planned"
+
+    reloaded = store.load_run(run.run_id)
+    assert reloaded.status == "planned"
+    assert any(s.name == "reproduce" and s.status == "skipped" for s in reloaded.stages)
+
+
+# --- Fix 7: stricter verdict parsing tests ---
+def test_verdict_error_status_input(tmp_path):
+    """result.status=error → stage status 'error' even if output has REPRO: PRESENT"""
+    from qdevbot.evolve.store import EvolutionStore
+    from qdevbot.evolve.gateways.github import FakeGitHubGateway
+    from qdevbot.evolve.gateways.sandbox import Sandbox
+    from qdevbot.evolve.gateways.coding_agent import FakeCodingAgentRunner, AgentRunResult
+    from qdevbot.evolve.stages.reproduce import reproduce_issue
+
+    store = EvolutionStore(runs_root=tmp_path / "runs")
+    run = store.create_run(workflow="issue_to_pr", input_kind="github_issue", input_ref="42")
+    gateway = FakeGitHubGateway(issues={"42": {
+        "number": 42, "title": "T", "body": "B",
+        "labels": ["bug"], "state": "open", "url": "http://x"
+    }})
+    # status=error but output contains REPRO: PRESENT on its own line
+    fake_result = AgentRunResult(status="error", exit_code=1, transcript_path=None,
+                                  output="REPRO: PRESENT\nevidence here")
+    runner = FakeCodingAgentRunner(fake_result)
+    sandbox = Sandbox()
+    repo = make_git_repo(tmp_path)
+
+    out = reproduce_issue(store, run, gateway, sandbox, runner, dry_run=False, repo_root=repo)
+    assert out.status == "error"
+
+
+def test_verdict_last_wins(tmp_path):
+    """ABSENT then PRESENT on own lines → issue_reproduced (last wins)"""
+    from qdevbot.evolve.store import EvolutionStore
+    from qdevbot.evolve.gateways.github import FakeGitHubGateway
+    from qdevbot.evolve.gateways.sandbox import Sandbox
+    from qdevbot.evolve.gateways.coding_agent import FakeCodingAgentRunner, AgentRunResult
+    from qdevbot.evolve.stages.reproduce import reproduce_issue
+
+    store = EvolutionStore(runs_root=tmp_path / "runs")
+    run = store.create_run(workflow="issue_to_pr", input_kind="github_issue", input_ref="42")
+    gateway = FakeGitHubGateway(issues={"42": {
+        "number": 42, "title": "T", "body": "B",
+        "labels": ["bug"], "state": "open", "url": "http://x"
+    }})
+    fake_result = AgentRunResult(status="ok", exit_code=0, transcript_path=None,
+                                  output="REPRO: ABSENT\nfirst attempt\nREPRO: PRESENT\nconfirmed")
+    runner = FakeCodingAgentRunner(fake_result)
+    sandbox = Sandbox()
+    repo = make_git_repo(tmp_path)
+
+    out = reproduce_issue(store, run, gateway, sandbox, runner, dry_run=False, repo_root=repo)
+    assert out.status == "issue_reproduced"
+
+
+def test_verdict_timeout(tmp_path):
+    """result.status=timeout → stage status 'error'"""
+    from qdevbot.evolve.store import EvolutionStore
+    from qdevbot.evolve.gateways.github import FakeGitHubGateway
+    from qdevbot.evolve.gateways.sandbox import Sandbox
+    from qdevbot.evolve.gateways.coding_agent import FakeCodingAgentRunner, AgentRunResult
+    from qdevbot.evolve.stages.reproduce import reproduce_issue
+
+    store = EvolutionStore(runs_root=tmp_path / "runs")
+    run = store.create_run(workflow="issue_to_pr", input_kind="github_issue", input_ref="42")
+    gateway = FakeGitHubGateway(issues={"42": {
+        "number": 42, "title": "T", "body": "B",
+        "labels": ["bug"], "state": "open", "url": "http://x"
+    }})
+    fake_result = AgentRunResult(status="timeout", exit_code=-1, transcript_path=None,
+                                  output="partial output")
+    runner = FakeCodingAgentRunner(fake_result)
+    sandbox = Sandbox()
+    repo = make_git_repo(tmp_path)
+
+    out = reproduce_issue(store, run, gateway, sandbox, runner, dry_run=False, repo_root=repo)
+    assert out.status == "error"
