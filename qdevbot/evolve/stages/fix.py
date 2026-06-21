@@ -35,8 +35,9 @@ Issue body:
 Your task:
 1. Implement the MINIMUM code change that fixes this issue. No new features, no refactoring beyond what is necessary.
 2. Keep your changes surgical — touch only what you must.
-3. Do not add tests or documentation unless the fix requires it.
-4. When done, briefly summarize what you changed and why.
+3. Add ONE focused regression test that fails on the old behavior and passes with your fix, IF the change is unit-testable (e.g. a pure function, a parser, a classifier). Put it in the existing test suite (tests/ for Python, the matching *.test.ts / tests/ file for TypeScript) and match the surrounding test style. Skip the test only if the change genuinely cannot be unit-tested (e.g. a Dockerfile or pure docs edit) — say so in your summary if you skip it.
+4. Do not add other tests or documentation beyond that one regression test.
+5. When done, briefly summarize what you changed, why, and how the test exercises it.
 """
 
 
@@ -154,6 +155,7 @@ def fix_issue(
     commit: Optional[str] = None,
     base: str = "main",
     issue: Optional[dict] = None,
+    model: Optional[str] = None,
 ) -> FixOutput:
     """
     dry_run=True (default): No sandbox, no agent, no validation, no git, no PR.
@@ -212,7 +214,7 @@ def fix_issue(
     sandbox_info = sandbox.create(repo_root, dest, commit)
     run.sandbox_path = sandbox_info.path
 
-    task = AgentTask(prompt=prompt, workspace=dest)
+    task = AgentTask(prompt=prompt, workspace=dest, model=model)
     result = runner.run(task)
     run.agent = runner.name
 
@@ -295,7 +297,16 @@ def fix_issue(
     # Validate if requested
     validation_report: Optional[ValidationReport] = None
     if validate:
-        validation_report = validator.run(dest, [])
+        # Pass the committed change set so the validator picks language-appropriate gates.
+        try:
+            names = subprocess.run(
+                ["git", "diff", "--name-only", "HEAD~1", "HEAD"], cwd=str(dest),
+                capture_output=True, text=True, timeout=30,
+            )
+            touched = [f for f in names.stdout.splitlines() if f.strip()]
+        except Exception:
+            touched = []
+        validation_report = validator.run(dest, touched)
         if not validation_report.ok:
             status = "validation_failed"
             pr_body = render_pr_body(issue, classification, diff, validation_report)

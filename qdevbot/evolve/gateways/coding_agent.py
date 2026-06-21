@@ -38,11 +38,12 @@ class CodexRunner:
     name = "codex"
 
     def run(self, task: AgentTask) -> AgentRunResult:
-        model = task.model or "gpt-4.1"
-        argv = [
-            "codex", "exec",
-            "--skip-git-repo-check",
-            "-m", model,
+        # No model → let codex use its own configured default (config.toml). The old
+        # hardcoded "gpt-4.1" is rejected by ChatGPT-account codex.
+        argv = ["codex", "exec", "--skip-git-repo-check"]
+        if task.model:
+            argv += ["-m", task.model]
+        argv += [
             "--sandbox", "workspace-write",
             "-C", str(task.workspace),
             "-",
