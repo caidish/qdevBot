@@ -4,6 +4,7 @@ Subcommands:
   analyze   ingest a bench seed dir and write a local issue_draft.md
   list      list evolution runs
   show      print one run's summary + draft path
+  issue     post (or dry-run) a drafted issue to GitHub
 """
 from __future__ import annotations
 
@@ -14,6 +15,13 @@ from pathlib import Path
 from .store import EvolutionStore, DEFAULT_RUNS_ROOT
 from .orchestrator import EvolutionContext, run_workflow, bench_to_issue_workflow
 from .stages.ingest import find_latest_seed_dir
+from .gateways.github import GhCliGitHubGateway, GitHubGateway
+from .stages.post import post_issue
+
+
+def _make_github_gateway() -> GitHubGateway:
+    """Seam for monkeypatching in tests — returns the real gh-CLI gateway."""
+    return GhCliGitHubGateway()
 
 DEFAULT_BENCH_RUNS_ROOT = Path.home() / ".qdevbot" / "bench" / "runs"
 
@@ -73,6 +81,52 @@ def cmd_show(args) -> int:
     return 0
 
 
+def cmd_issue(args) -> int:
+    store = EvolutionStore(runs_root=Path(args.out_root) if args.out_root else DEFAULT_RUNS_ROOT)
+    run_json = store.run_dir(args.run_id) / "run.json"
+    if not run_json.exists():
+        print(f"run not found: {args.run_id}", file=sys.stderr)
+        return 2
+    try:
+        run = store.load_run(args.run_id)
+    except Exception as e:
+        print(f"error loading run {args.run_id}: {e}", file=sys.stderr)
+        return 2
+
+    gateway = _make_github_gateway()
+    dry_run = not args.post
+    extra_labels = args.label if args.label else []
+
+    try:
+        result = post_issue(store, run, gateway, dry_run=dry_run, extra_labels=extra_labels)
+    except FileNotFoundError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except RuntimeError as e:
+        print(f"error posting issue: {e}", file=sys.stderr)
+        return 1
+
+    if dry_run:
+        # Build the gh command that WOULD be run
+        label_flags = "".join(f" --label {lbl}" for lbl in result.labels)
+        gh_cmd = f'gh issue create --title "{result.title}" --body <body>{label_flags}'
+        print("DRY RUN (use --post to file):")
+        print(f"  Title:  {result.title}")
+        print(f"  Labels: {', '.join(result.labels)}")
+        print(f"  gh command: {gh_cmd}")
+        # Read and show the first ~15 lines of the body
+        from pathlib import Path as _Path
+        draft_path = store.run_dir(run.run_id) / "issue_draft.md"
+        body_lines = draft_path.read_text().splitlines()
+        print("  Body preview (first 15 lines):")
+        for line in body_lines[:15]:
+            print(f"    {line}")
+    else:
+        print(result.issue_url)
+
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qdevbot-evolve", description="qdevBot self-evolving module")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -95,6 +149,17 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("run_id")
     ps.add_argument("--out-root", dest="out_root")
     ps.set_defaults(func=cmd_show)
+
+    pi = sub.add_parser("issue", help="post (or dry-run) a drafted issue to GitHub")
+    pi.add_argument("--run-id", dest="run_id", required=True,
+                    help="run_id of a drafted evolution run")
+    pi.add_argument("--out-root", dest="out_root",
+                    help=f"evolution runs root (default: {DEFAULT_RUNS_ROOT})")
+    pi.add_argument("--post", action="store_true",
+                    help="actually post to GitHub (default: dry-run only)")
+    pi.add_argument("--label", action="append", metavar="LABEL",
+                    help="extra label to add (repeatable)")
+    pi.set_defaults(func=cmd_issue)
 
     return p
 
