@@ -3,12 +3,25 @@
  * Includes proxy operations, concise mode, tool safety annotations, and resources.
  */
 
-import type { ToolAnnotations } from "../../mcp/types.js";
+import type { ToolAnnotations, MCPToolInfo, InstrumentInventoryEntry } from "../../mcp/types.js";
+
+const CORE_TOOL_NAMES = new Set([
+  "measureit_sweep1d",
+  "measureit_sweep2d",
+  "qcodes_get_parameter_values",
+  "qcodes_instrument_info",
+]);
+
+function isCoreTool(name: string): boolean {
+  return CORE_TOOL_NAMES.has(name) || name.startsWith("database_");
+}
 
 export function buildMCPSection(
   mcpToolNames: string[],
   annotations?: Map<string, ToolAnnotations>,
   disabledTools?: Set<string>,
+  mcpToolSchemas: MCPToolInfo[] = [],
+  instrumentInventory: InstrumentInventoryEntry[] = [],
 ): string {
   const lines: string[] = [
     "## instrMCP",
@@ -36,6 +49,42 @@ export function buildMCPSection(
     "- `mcp_*` — MCP resources (list, get)",
   ];
 
+  if (instrumentInventory.length > 0) {
+    lines.push("");
+    lines.push("### Station Instruments");
+    for (const instr of instrumentInventory) {
+      const type = instr.type ? ` (${instr.type})` : "";
+      const params = formatParameterList(instr.parameters || []);
+      lines.push(`- \`${instr.name}\`${type}${params}`);
+    }
+  }
+
+  const coreTools = mcpToolSchemas.filter(
+    (tool) => isCoreTool(tool.name) && !disabledTools?.has(tool.name),
+  );
+  const coreToolNames = new Set(coreTools.map((tool) => tool.name));
+  const coreToolsWithoutSchemas = mcpToolNames.filter(
+    (name) => isCoreTool(name) && !disabledTools?.has(name) && !coreToolNames.has(name),
+  );
+  if (coreTools.length > 0 || coreToolsWithoutSchemas.length > 0) {
+    lines.push("");
+    lines.push("### Preloaded Core Tools");
+    lines.push("Call these directly with `instrmcp({ tool: \"tool_name\", args: {...} })`; no search/describe is needed first.");
+    for (const tool of coreTools) {
+      lines.push("");
+      lines.push(`#### \`${tool.name}\``);
+      if (tool.description) lines.push(tool.description);
+      lines.push("Input schema:");
+      lines.push("```json");
+      lines.push(formatSchema(tool.inputSchema || {}));
+      lines.push("```");
+    }
+    if (coreToolsWithoutSchemas.length > 0) {
+      lines.push("");
+      lines.push(`Core tools loaded without schemas: ${coreToolsWithoutSchemas.map((name) => `\`${name}\``).join(", ")}`);
+    }
+  }
+
   // Tool safety classification from annotations
   if (annotations && annotations.size > 0) {
     const readOnly: string[] = [];
@@ -58,7 +107,23 @@ export function buildMCPSection(
   }
 
   lines.push("");
-  lines.push("Always search for tools before calling. Always describe before first use.");
+  if (coreTools.length > 0 || coreToolsWithoutSchemas.length > 0) {
+    lines.push("Use `search`/`describe` for long-tail tools or when a needed schema is not preloaded.");
+  } else {
+    lines.push("Search for tools before calling. Describe before first use.");
+  }
 
   return lines.join("\n");
+}
+
+function formatParameterList(parameters: string[]): string {
+  if (parameters.length === 0) return "";
+  const maxParams = 12;
+  const shown = parameters.slice(0, maxParams);
+  const suffix = parameters.length > maxParams ? `, ... (+${parameters.length - maxParams} more)` : "";
+  return `: ${shown.map((p) => `\`${p}\``).join(", ")}${suffix}`;
+}
+
+function formatSchema(schema: Record<string, unknown>): string {
+  return JSON.stringify(schema, null, 2);
 }

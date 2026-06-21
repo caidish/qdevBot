@@ -293,6 +293,8 @@ export async function createQdevBotSession(
     workspaceDir,
     activeTools: activeToolNames,
     mcpToolNames: instrMCPAdapter?.getToolNames() ?? [],
+    mcpToolSchemas: instrMCPAdapter?.getTools() ?? [],
+    mcpInstrumentInventory: instrMCPAdapter?.getInstrumentInventory() ?? [],
     mcpAnnotations: instrMCPAdapter?.getAnnotations(),
     disabledTools: instrMCPAdapter ? new Set(instrMCPAdapter.getDisabledTools()) : undefined,
     hasDelegate: subagentRunner !== null,

@@ -25,7 +25,7 @@ import { parseModelRef, resolveToolsConfig, resolveHooksConfig } from "../config
 import { resolveModelFromConfig } from "../model-resolver.js";
 import { resolveRoleConfig, loadRoles } from "./role-registry.js";
 import { createSubagentTools } from "./tool-factory.js";
-import { buildSubagentPrompt, buildTaskMessage } from "./prompt-builder.js";
+import { buildSubagentPrompt, buildTaskMessage, type SubagentPromptMCPContext } from "./prompt-builder.js";
 import { TranscriptLogger } from "./transcript.js";
 import type {
   SubagentRole,
@@ -130,7 +130,14 @@ export class SubagentRunner {
 
     try {
       // 7. Build system prompt
-      const systemPrompt = buildSubagentPrompt(roleConfig, workspaceDir, task, context);
+      const mcpPromptAdapter = roleConfig.mcpAccess === "own-readwrite" ? toolSet.ownAdapter : parentAdapter;
+      const systemPrompt = buildSubagentPrompt(
+        roleConfig,
+        workspaceDir,
+        task,
+        context,
+        buildSubagentMCPContext(mcpPromptAdapter),
+      );
 
       // 8. Create ephemeral session + settings managers
       const sessionManager = SessionManager.inMemory(process.cwd());
@@ -351,4 +358,26 @@ export class SubagentRunner {
       transcriptPath,
     };
   }
+}
+
+function buildSubagentMCPContext(adapter: InstrMCPAdapter | null): SubagentPromptMCPContext | undefined {
+  if (!adapter) return undefined;
+  const maybeAdapter = adapter as InstrMCPAdapter & {
+    getToolNames?: () => string[];
+    getTools?: () => ReturnType<InstrMCPAdapter["getTools"]>;
+    getInstrumentInventory?: () => ReturnType<InstrMCPAdapter["getInstrumentInventory"]>;
+    getAnnotations?: () => Map<string, import("../mcp/types.js").ToolAnnotations>;
+    getDisabledTools?: () => string[];
+  };
+  return {
+    mcpToolNames: typeof maybeAdapter.getToolNames === "function" ? maybeAdapter.getToolNames() : [],
+    mcpToolSchemas: typeof maybeAdapter.getTools === "function" ? maybeAdapter.getTools() : [],
+    mcpInstrumentInventory: typeof maybeAdapter.getInstrumentInventory === "function"
+      ? maybeAdapter.getInstrumentInventory()
+      : [],
+    mcpAnnotations: typeof maybeAdapter.getAnnotations === "function" ? maybeAdapter.getAnnotations() : undefined,
+    disabledTools: typeof maybeAdapter.getDisabledTools === "function"
+      ? new Set(maybeAdapter.getDisabledTools())
+      : undefined,
+  };
 }

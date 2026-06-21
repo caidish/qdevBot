@@ -16,7 +16,7 @@ import {
   isParameterHidden,
   type ParamFilterConfig,
 } from "./param-filter.js";
-import type { MCPToolInfo, MCPResource, ToolAnnotations } from "./types.js";
+import type { MCPToolInfo, MCPResource, ToolAnnotations, InstrumentInventoryEntry } from "./types.js";
 import { loadInstrMCPConfig, saveInstrMCPConfig, type MCPServerConfig } from "../config.js";
 
 export interface AdapterStatus {
@@ -61,6 +61,7 @@ export class InstrMCPAdapter {
   private paramFilter: ParamFilterConfig;
   private disabledTools: Set<string>;
   private instrumentDriverMap: Map<string, string> = new Map(); // "dac1" → "MockDAC"
+  private instrumentInventory: InstrumentInventoryEntry[] = [];
   private discoveryPromise: Promise<void> | null = null;
 
   constructor(config: MCPServerConfig) {
@@ -82,8 +83,9 @@ export class InstrMCPAdapter {
     const tools = this.manager.getTools();
     const resources = this.manager.getResources();
     this.cache.save([...tools], [...resources]);
-    // Discover instruments in background — awaited by call() before filtering
+    // Discover instruments at startup so the system prompt can include station context.
     this.discoveryPromise = this.discoverInstruments().catch(() => {});
+    await this.discoveryPromise;
   }
 
   /**
@@ -93,11 +95,14 @@ export class InstrMCPAdapter {
     const result = await this.manager.callTool("qcodes_instrument_info", { name: "*" });
     const data = unwrapMCPResult(result);
     if (data && typeof data === "object" && Array.isArray((data as any).instruments)) {
+      this.instrumentDriverMap.clear();
       for (const instr of (data as any).instruments) {
         if (instr.name && instr.type) {
           this.instrumentDriverMap.set(instr.name, instr.type);
         }
       }
+      const inventoryData = this.paramFilter.enabled ? filterInstrumentList(data, this.paramFilter) : data;
+      this.instrumentInventory = extractInstrumentInventory(inventoryData);
     }
   }
 
@@ -286,6 +291,16 @@ export class InstrMCPAdapter {
   }
 
   /**
+   * Get discovered tool metadata (from cache or live).
+   */
+  getTools(): MCPToolInfo[] {
+    const tools = this.manager.isConnected()
+      ? [...this.manager.getTools()]
+      : this.cache.getTools();
+    return tools.filter((t) => !this.disabledTools.has(t.name));
+  }
+
+  /**
    * Get tool count (from cache or live).
    */
   getToolCount(): number {
@@ -366,6 +381,13 @@ export class InstrMCPAdapter {
   }
 
   /**
+   * Get compact station inventory discovered at startup.
+   */
+  getInstrumentInventory(): InstrumentInventoryEntry[] {
+    return this.instrumentInventory;
+  }
+
+  /**
    * Lookup driver type for an instance name.
    */
   getDriverType(instanceName: string): string | undefined {
@@ -441,4 +463,34 @@ export function unwrapMCPResult(result: unknown): unknown {
     }
   }
   return result;
+}
+
+function extractInstrumentInventory(data: unknown): InstrumentInventoryEntry[] {
+  if (!data || typeof data !== "object") return [];
+  const instruments = (data as { instruments?: unknown }).instruments;
+  if (!Array.isArray(instruments)) return [];
+
+  return instruments.flatMap((instr) => {
+    if (!instr || typeof instr !== "object") return [];
+    const obj = instr as Record<string, unknown>;
+    if (typeof obj.name !== "string") return [];
+    return [{
+      name: obj.name,
+      type: typeof obj.type === "string" ? obj.type : undefined,
+      parameters: extractParameterNames(obj),
+    }];
+  });
+}
+
+function extractParameterNames(instr: Record<string, unknown>): string[] {
+  if (Array.isArray(instr.all_parameters)) {
+    return instr.all_parameters.filter((p): p is string => typeof p === "string");
+  }
+  if (Array.isArray(instr.parameters)) {
+    return instr.parameters.filter((p): p is string => typeof p === "string");
+  }
+  if (instr.parameters && typeof instr.parameters === "object") {
+    return Object.keys(instr.parameters as Record<string, unknown>);
+  }
+  return [];
 }
