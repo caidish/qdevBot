@@ -1,0 +1,81 @@
+"""Filesystem persistence for evolution runs (run dir + checkpoints + events)."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from .schema import EvolutionRun
+
+DEFAULT_RUNS_ROOT = Path.home() / ".qdevbot" / "evolve" / "runs"
+
+
+def utcnow_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def make_run_id(workflow: str, now: Optional[datetime] = None) -> str:
+    now = now or datetime.now(timezone.utc)
+    return f"evo_{now.strftime('%Y-%m-%d_%H%M%S')}_{workflow}"
+
+
+class EvolutionStore:
+    def __init__(self, runs_root: Path = DEFAULT_RUNS_ROOT):
+        self.runs_root = Path(runs_root)
+
+    def run_dir(self, run_id: str) -> Path:
+        return self.runs_root / run_id
+
+    def create_run(self, *, workflow: str, input_kind: str, input_ref: str,
+                   repo_commit: Optional[str] = None,
+                   run_id: Optional[str] = None) -> EvolutionRun:
+        rid = run_id or make_run_id(workflow)
+        run = EvolutionRun(
+            run_id=rid, workflow=workflow, input_kind=input_kind,
+            input_ref=input_ref, repo_commit=repo_commit,
+            status="running", started_at=utcnow_iso(),
+        )
+        (self.run_dir(rid) / "stages").mkdir(parents=True, exist_ok=True)
+        self.checkpoint(run)
+        self.append_event(run, {"event": "run_created", "t": run.started_at})
+        return run
+
+    def checkpoint(self, run: EvolutionRun) -> None:
+        d = self.run_dir(run.run_id)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "run.json").write_text(run.to_json())
+
+    def write_stage(self, run: EvolutionRun, name: str, data: dict) -> str:
+        d = self.run_dir(run.run_id) / "stages"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{name}.json").write_text(json.dumps(data, indent=2, default=str))
+        return f"stages/{name}.json"
+
+    def write_text(self, run: EvolutionRun, rel_path: str, text: str) -> str:
+        p = self.run_dir(run.run_id) / rel_path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        return rel_path
+
+    def append_event(self, run: EvolutionRun, obj: dict) -> None:
+        p = self.run_dir(run.run_id) / "events.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a") as f:
+            f.write(json.dumps(obj, default=str) + "\n")
+
+    def load_run(self, run_id: str) -> EvolutionRun:
+        return EvolutionRun.from_json((self.run_dir(run_id) / "run.json").read_text())
+
+    def list_runs(self) -> list[EvolutionRun]:
+        if not self.runs_root.exists():
+            return []
+        out: list[EvolutionRun] = []
+        for d in sorted(self.runs_root.iterdir(), reverse=True):
+            rj = d / "run.json"
+            if rj.exists():
+                try:
+                    out.append(EvolutionRun.from_json(rj.read_text()))
+                except Exception:
+                    continue
+        return out
