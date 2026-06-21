@@ -12,6 +12,7 @@ import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, getWork
 import { startRPCServer } from "./rpc.js";
 import { subscribeToSession } from "./events.js";
 import { TraceEmitter } from "./telemetry/trace.js";
+import { ANALYTICAL_CONCLUSION_PROMPT, needsAnalyticalConclusion } from "./final-response.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -388,9 +389,16 @@ async function runJSON(args: CLIArgs): Promise<void> {
 
   try {
     await botSession.session.prompt(args.message);
+    let response = chunks.join("");
+    if (needsAnalyticalConclusion(response)) {
+      const conclusionStart = chunks.length;
+      await botSession.session.prompt(ANALYTICAL_CONCLUSION_PROMPT);
+      const conclusion = chunks.slice(conclusionStart).join("").trim();
+      if (conclusion) response = conclusion;
+    }
     const output = {
       status: "completed",
-      response: chunks.join(""),
+      response,
       tool_calls: toolCalls,
     };
     console.log(JSON.stringify(output, null, 2));
