@@ -722,7 +722,7 @@ Input: GitHub issue. Implement after Workflow B is stable.
 
 Input: qdevbot benchmark run or `qdevbot-bench` checkpoint output. This is the first implementation path.
 
-- [ ] Ingest run directory, manifest, trace JSONL, grade reports, smoke results, and generated artifacts.
+- [x] Ingest run directory, manifest, trace JSONL, grade reports, smoke results, and generated artifacts. (MVP-1: `qdevbot/evolve/stages/ingest.py`)
 - [ ] Rank failures by impact: harness defect, qdevBot defect, flaky environment, task/data issue, or unknown.
 - [ ] Analyze agent traces for harness smells: missing artifacts, bad paths, timeout policy, grader mismatch, sidecar/instrMCP failure, flaky seed behavior.
 - [ ] Confirm suspected harness bugs with a minimal reproduction command or reduced task case.
@@ -748,7 +748,7 @@ Input: qdevbot benchmark run or `qdevbot-bench` checkpoint output. This is the f
 ### MVP Milestones
 
 - [x] MVP 0: design doc with interfaces, run schema, safety policy, and frontend wireframe. → `docs/superpowers/specs/2026-06-21-self-evolving-module-design.md`
-- [ ] MVP 1: benchmark-run analyzer ingests a run directory and produces a local filesystem issue draft with evidence.
+- [x] MVP 1: benchmark-run analyzer ingests a run directory and produces a local filesystem issue draft with evidence. → `qdevbot/evolve/` (Workflow B: ingest→rank→analyze→draft); plan `docs/superpowers/plans/2026-06-21-evolve-mvp1-bench-to-issue-draft.md`.
 - [ ] MVP 2: benchmark-run analyzer files a GitHub issue with labels and artifact links.
 - [ ] MVP 3: local git-clone sandbox + single-agent Codex issue reproducer can produce `issue_absent` or `issue_reproduced`.
 - [ ] MVP 4: issue reproducer can implement a fix, run validation, create a branch, and draft a PR; support both Codex and Claude Code through the same shell-out runner interface.
