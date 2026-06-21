@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,6 +33,26 @@ from .retrieval import write_summary
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _recover_parse_failure_score(grade: dict) -> None:
+    if grade.get("status") != "ok" or grade.get("total_score") != 0.0:
+        return
+
+    feedback = grade.get("feedback")
+    if not isinstance(feedback, str):
+        return
+    if not feedback.startswith("Grading failed: Failed to parse LLM response as JSON"):
+        return
+
+    match = re.search(r'"value"\s*:\s*(\d+)', feedback)
+    if not match:
+        return
+
+    score = float(match.group(1))
+    max_score = float(grade.get("max_score") or 0.0)
+    grade["total_score"] = score
+    grade["percentage"] = (score / max_score * 100.0) if max_score else 0.0
 
 
 def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
@@ -80,6 +101,7 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
                                  .relative_to(run_task_dir.parent.parent.parent))
                 if (run_task_dir / "summary" / "technical_analysis.md").exists() else None,
         }
+        _recover_parse_failure_score(grade)
     except Exception as exc:
         grade = {
             "status": "error",
