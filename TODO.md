@@ -669,3 +669,87 @@ Cloudflare-fronted endpoints (first hit: `Deepseek` → `api1.gauge-forge.com`) 
 - [x] `src/config.ts`: optional `ProviderConfig.headers` for per-provider override (wins over default).
 - [x] Verified end-to-end via CLI: DeepSeek `openai-completions` → `"42"` (was empty); default anthropic model → `"42"` (no regression). 1013 tests pass (1 pre-existing env failure unrelated).
 - [x] Writeup: `docs/troubleshooting/cloudflare-403-provider-user-agent.md`.
+
+## Self-Evolving Module — Draft TODO (2026-06-21)
+
+Goal: build a local-first evolver workflow that copies the current qdevBot into an isolated sandbox, lets coding agents such as Codex and Claude Code implement and test changes, and only promotes evidence-backed results through GitHub issues/branches/PRs.
+
+### Decisions to Discuss First
+
+- [x] Define the first MVP scope: start with benchmark-run → GitHub issue because it is simpler; add GitHub issue → fix PR after that path is stable.
+- [x] Choose the orchestrator runtime: local CLI first; no GitHub Actions/workflow engine for MVP.
+- [x] Choose the sandbox strategy: local git clone of the current repo into an isolated run directory.
+- [x] Choose the coding-agent adapter boundary: shell out to Codex/Claude Code CLIs behind a shared runner interface.
+- [x] Choose the persistent state store: filesystem-first run directories with JSON/JSONL metadata and captured artifacts.
+- [x] Choose the frontend stack: standalone lightweight TUI, separate from the main qdevBot TUI.
+
+### Mature References to Study
+
+- [ ] Codex CLI: use non-interactive `codex exec` style shell-out, sandbox/approval controls, JSON/log capture where available.
+- [ ] Claude Code CLI: use `claude -p`/print mode, output-format controls, allowed/disallowed tools, and permission mode settings.
+- [ ] Aider: study Git-first CLI coding workflow, scripting mode, automatic commits, and repo-map ergonomics.
+- [ ] SWE-agent / mini-SWE-agent: study benchmark-oriented issue fixing, per-run trajectories, reproducible environments, and evaluation harness design.
+- [ ] OpenHands: study heavier web/runtime architecture only as a reference point; avoid adopting its full stack for MVP.
+- [ ] GitHub CLI: use `gh issue create`, `gh pr create`, labels, comments, and artifact links as the first GitHub integration layer.
+
+### Shared Evolver Core
+
+- [ ] Define an `EvolutionRun` schema: input kind, repo commit, sandbox path, branch name, agent used, status, artifacts, score delta, issue/PR links.
+- [ ] Define allowed evolution layers: tools, memory/workspace knowledge, and architecture/code; require each run to declare which layer it changes.
+- [ ] Implement sandbox creation from current repo: clean local git clone, dependency install strategy, inherited config policy, and deterministic cleanup.
+- [ ] Implement a common coding-agent runner interface: task prompt, workspace path, timeout, budget, environment, transcript capture, and exit status.
+- [ ] Implement branch/PR gateway: create branch, commit sandbox diff, push, open PR, attach run artifacts, and never mutate `main` directly.
+- [ ] Implement validation gates: reproduction evidence, `npx tsc --noEmit`, relevant vitest subset/full suite, benchmark delta when applicable, and reviewer summary.
+- [ ] Implement artifact capture: traces, command logs, diffs, screenshots/plots, benchmark reports, rejected-run explanations, and final JSON result.
+- [ ] Implement safety boundaries: secret redaction, command allowlist/denylist, max runtime, max cost, network policy, and sandbox teardown.
+
+### Workflow A — GitHub Issue to Fix PR
+
+Input: GitHub issue. Implement after Workflow B is stable.
+
+- [ ] Fetch issue body, labels, comments, linked PRs, and current repo context.
+- [ ] Classify issue type: real bug, feature request, harness bug, duplicate, unclear, or invalid.
+- [ ] Build a reproduction plan before coding; record assumptions and expected failure signal.
+- [ ] Run reproduction in sandbox; if it cannot be reproduced, produce a rejection report with commands and evidence.
+- [ ] If reproduced, ask the coding agent to implement the minimum fix against the sandbox branch.
+- [ ] Run targeted tests first, then broader validation; capture before/after evidence.
+- [ ] Produce one of two terminal outputs:
+  - [ ] `issue_absent`: issue does not exist / cannot be reproduced, with evidence.
+  - [ ] `issue_fixed`: issue exists, reproduced by evidence X, fixed by diff Y, verified by evidence Z.
+- [ ] Open a GitHub PR from the evolver branch with reproduction steps, fix summary, validation logs, and benchmark results if relevant.
+
+### Workflow B — Benchmark Run to GitHub Issue
+
+Input: qdevbot benchmark run or `qdevbot-bench` checkpoint output. This is the first implementation path.
+
+- [ ] Ingest run directory, manifest, trace JSONL, grade reports, smoke results, and generated artifacts.
+- [ ] Rank failures by impact: harness defect, qdevBot defect, flaky environment, task/data issue, or unknown.
+- [ ] Analyze agent traces for harness smells: missing artifacts, bad paths, timeout policy, grader mismatch, sidecar/instrMCP failure, flaky seed behavior.
+- [ ] Confirm suspected harness bugs with a minimal reproduction command or reduced task case.
+- [ ] Generate a GitHub issue with observed behavior, expected behavior, evidence, affected tasks/seeds, artifact links, and suggested fix direction.
+- [ ] Add labels such as `evolving`, `benchmark`, `harness`, `bug`, or `needs-triage`.
+- [ ] Reuse or extend the existing evolve-from-benchmark issue workflow where possible.
+
+### Evolution Targets
+
+- [ ] Tool evolution: identify missing/weak tools from traces, propose tool API changes, add tests, and measure benchmark impact.
+- [ ] Memory evolution: extract stable lessons from successful/failed runs, update workspace memory/templates, and avoid leaking task-specific answers.
+- [ ] Architecture evolution: propose code-level changes only when tool/memory updates are insufficient; require stronger tests and benchmark evidence.
+- [ ] Add a policy that every evolution run states why its chosen layer is the smallest sufficient change.
+
+### Visual Frontend
+
+- [ ] Build a standalone lightweight TUI dashboard showing active/completed evolutions, input type, agent, branch, status, score delta, issue/PR links, and elapsed time.
+- [ ] Add a workflow detail view: timeline, reproduction result, coding iterations, validation commands, benchmark comparison, and artifacts.
+- [ ] Add TUI controls for starting an issue run, starting a benchmark-analysis run, cancelling a run, and retrying from a checkpoint.
+- [ ] Add a diff/evidence viewer for PR-ready changes and rejected issues.
+- [ ] Keep the first TUI intentionally small and separate from qdevBot; prioritize observability and run control over editing workflows.
+
+### MVP Milestones
+
+- [x] MVP 0: design doc with interfaces, run schema, safety policy, and frontend wireframe. → `docs/superpowers/specs/2026-06-21-self-evolving-module-design.md`
+- [ ] MVP 1: benchmark-run analyzer ingests a run directory and produces a local filesystem issue draft with evidence.
+- [ ] MVP 2: benchmark-run analyzer files a GitHub issue with labels and artifact links.
+- [ ] MVP 3: local git-clone sandbox + single-agent Codex issue reproducer can produce `issue_absent` or `issue_reproduced`.
+- [ ] MVP 4: issue reproducer can implement a fix, run validation, create a branch, and draft a PR; support both Codex and Claude Code through the same shell-out runner interface.
+- [ ] MVP 5: standalone lightweight TUI for run status, artifacts, PRs, and benchmark deltas.
