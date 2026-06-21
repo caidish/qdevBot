@@ -33,9 +33,15 @@ DEFAULT_RUNS_ROOT = Path.home() / ".qdevbot" / "bench" / "runs"
 
 
 def create_issue(title: str, body: str, label: str = "evolving") -> str:
+    # Re-redact at the posting boundary and pass the body via stdin (--body-file -)
+    # so it never appears in the process argv. Mirrors qdevbot.evolve's GitHubGateway.
+    from qdevbot.evolve.safety import env_secret_values, redact_secrets
+    extra = env_secret_values()
+    safe_title = redact_secrets(title, extra)
+    safe_body = redact_secrets(body, extra)
     proc = subprocess.run(
-        ["gh", "issue", "create", "--label", label, "--title", title, "--body", body],
-        capture_output=True, text=True, check=False,
+        ["gh", "issue", "create", "--label", label, "--title", safe_title, "--body-file", "-"],
+        input=safe_body, capture_output=True, text=True, check=False,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"gh issue create failed: {proc.stderr.strip() or proc.stdout.strip()}")
