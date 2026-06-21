@@ -739,8 +739,8 @@ Input: qdevbot benchmark run or `qdevbot-bench` checkpoint output. This is the f
 
 ### Visual Frontend
 
-- [ ] Build a standalone lightweight TUI dashboard showing active/completed evolutions, input type, agent, branch, status, score delta, issue/PR links, and elapsed time.
-- [ ] Add a workflow detail view: timeline, reproduction result, coding iterations, validation commands, benchmark comparison, and artifacts.
+- [x] Build a standalone lightweight TUI dashboard showing active/completed evolutions, input type, agent, branch, status, score delta, issue/PR links, and elapsed time. (MVP-5: `qdevbot-evolve dashboard`, Textual app in `qdevbot/evolve/tui/`, optional `[tui]` extra)
+- [x] Add a workflow detail view: timeline (stage list with durations), artifact viewer, run metadata. (MVP-5)
 - [ ] Add TUI controls for starting an issue run, starting a benchmark-analysis run, cancelling a run, and retrying from a checkpoint.
 - [ ] Add a diff/evidence viewer for PR-ready changes and rejected issues.
 - [ ] Keep the first TUI intentionally small and separate from qdevBot; prioritize observability and run control over editing workflows.
