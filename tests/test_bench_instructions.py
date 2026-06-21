@@ -23,6 +23,22 @@ def test_generates_both_files_from_task_json(tmp_path: Path):
     assert ".db" in mem                      # save-as-db hint present
 
 
+def test_agent_memory_requires_data_grounded_computation(tmp_path: Path):
+    task_dir = tmp_path / "task"
+    (task_dir / ".data").mkdir(parents=True)
+    (task_dir / ".data" / "task.json").write_text(json.dumps({
+        "id": "QDB-Q8WXFE78J",
+        "prompt": "The expected efficiency is xi ~ 0.06. Verify it.",
+    }))
+    out = tmp_path / "scratch"
+    generate_instruction_files(task_dir, out)
+    mem = (out / "agent_memory.md").read_text()
+    assert "Treat that as setup, not as the answer" in mem
+    assert "MUST execute at least one notebook cell" in mem
+    assert "device's `_data`" in mem
+    assert "`qcodes_get_parameter_values`" in mem
+
+
 def test_missing_task_json_raises(tmp_path: Path):
     import pytest
     with pytest.raises(FileNotFoundError):
