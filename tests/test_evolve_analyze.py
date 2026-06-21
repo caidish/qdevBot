@@ -3,12 +3,12 @@ from qdevbot.evolve.stages.ingest import RunBundle
 from qdevbot.evolve.stages.analyze import analyze
 
 
-def _bundle(calls):
+def _bundle(calls, *, agent_start_t=0.0):
     return RunBundle(
         seed_dir="s", run_dir="r", run_id="run_x", task_id="QDB_1", seed=0,
         status="smoke_fail", reward=0, duration_seconds=120.0, exit_code=0,
         db_count=0, png_count=0, model="m", qdevbot_commit="abc",
-        agent_start_t=0.0, agent_end_t=10.0, calls=calls,
+        agent_start_t=agent_start_t, agent_end_t=10.0, calls=calls,
     )
 
 
@@ -28,3 +28,11 @@ def test_analyze_clean_run_has_no_patterns():
                       is_error=False, duration_ms=5, t_start=1.0)]
     out = analyze(_bundle(calls))
     assert out.patterns == []
+
+
+def test_analyze_handles_none_agent_start_t():
+    calls = [ToolCall(call_id="c1", name="instrmcp", args_str='{"status": true}',
+                      result_str="", is_error=False, duration_ms=5, t_start=2.0)]
+    out = analyze(_bundle(calls, agent_start_t=None))
+    # t0 falls back to 0.0, so first_status is the raw t_start
+    assert out.milestones["first_status"] == 2.0
