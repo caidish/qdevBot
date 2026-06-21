@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>qdevBot · Loop &amp; Goal Mode — Implementation Plan</title>
+<style>
+  :root {
+    --bg:#f6f8f6; --surface:#fff; --surface-2:#eef2ee; --ink:#16201a; --ink-soft:#445049;
+    --ink-faint:#84908a; --line:#e3eae4; --line-strong:#cfdcd4;
+    --accent:#1f9d57; --accent-2:#0e7c6f; --loop:#0e9aa1; --loop-bg:#e3f6f6;
+    --goal:#7c3aed; --goal-bg:#f1e9ff; --warn:#c9700a; --bad:#d23b53; --ok:#1f9d57;
+    --code-bg:#172019; --code-ink:#e7f0ea; --radius:13px;
+    --shadow:0 1px 2px rgba(16,32,26,.05),0 8px 22px rgba(16,32,26,.06);
+    --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.6;font-size:15.5px;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent-2);text-decoration:none}
+  a:hover{text-decoration:underline}
+  code{font-family:var(--mono);font-size:.86em;background:var(--surface-2);padding:.12em .4em;border-radius:6px;border:1px solid var(--line)}
+  pre{font-family:var(--mono);background:var(--code-bg);color:var(--code-ink);padding:16px 18px;border-radius:11px;overflow-x:auto;font-size:12.8px;line-height:1.55;margin:12px 0}
+  pre code{background:none;border:none;padding:0;color:inherit;font-size:inherit}
+  .layout{display:grid;grid-template-columns:236px 1fr;max-width:1180px;margin:0 auto}
+  nav.toc{position:sticky;top:0;align-self:start;height:100vh;overflow-y:auto;padding:26px 16px 40px 26px;border-right:1px solid var(--line)}
+  nav.toc .brand{font-weight:800;font-size:16px;letter-spacing:-.02em}
+  nav.toc .brand span{color:var(--accent)}
+  nav.toc .sub{color:var(--ink-faint);font-size:12px;margin-bottom:18px}
+  nav.toc a{display:block;color:var(--ink-soft);font-size:13px;padding:5px 10px;border-radius:8px;margin:1px 0}
+  nav.toc a:hover{background:var(--surface-2);text-decoration:none}
+  nav.toc a.active{color:var(--accent-2);background:#e6f6ec;font-weight:600}
+  nav.toc .grp{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink-faint);margin:16px 0 6px 10px;font-weight:700}
+  main{padding:34px 42px 120px;min-width:0}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--accent);margin-bottom:12px}
+  .eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--accent)}
+  h1{font-size:32px;line-height:1.15;letter-spacing:-.025em;margin:0 0 12px;font-weight:800}
+  .lede{font-size:16.5px;color:var(--ink-soft);max-width:72ch;margin:0 0 16px}
+  .meta-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+  .pill{font-size:12px;font-weight:600;padding:4px 11px;border-radius:999px;background:var(--surface);border:1px solid var(--line-strong);color:var(--ink-soft)}
+  section{scroll-margin-top:18px;margin:0 0 30px}
+  h2{font-size:22px;letter-spacing:-.02em;margin:40px 0 8px;font-weight:800;padding-bottom:8px;border-bottom:1px solid var(--line)}
+  h3{font-size:16px;margin:22px 0 6px;font-weight:700}
+  h4{font-size:13px;margin:14px 0 4px;font-weight:700;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.04em}
+  ul,ol{margin:8px 0;padding-left:22px}
+  li{margin:5px 0}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;box-shadow:var(--shadow);margin:14px 0}
+  .callout{border-left:4px solid var(--accent);background:var(--surface);border-radius:0 12px 12px 0;padding:13px 17px;margin:14px 0;box-shadow:var(--shadow)}
+  .callout.warn{border-color:var(--warn)}
+  table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.3px}
+  th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-faint);font-weight:700;background:var(--surface-2)}
+  tr:last-child td{border-bottom:none}
+  .tbl-wrap{border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:var(--shadow)}
+  .tbl-wrap table{margin:0}
+
+  /* phase card */
+  .phase{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);margin:16px 0;overflow:hidden}
+  .phase > .head{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);background:linear-gradient(0deg,#fbfdfb,#fff)}
+  .phase .pid{font-family:var(--mono);font-weight:800;font-size:13px;color:#fff;background:var(--accent);border-radius:8px;padding:4px 10px;white-space:nowrap}
+  .phase .ptitle{font-weight:800;font-size:16px;letter-spacing:-.01em}
+  .phase .pmeta{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  .phase .body{padding:14px 18px}
+  .badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px}
+  .b-dep{background:var(--surface-2);color:var(--ink-soft);border:1px solid var(--line-strong)}
+  .b-loop{background:var(--loop-bg);color:#0a7378}
+  .b-goal{background:var(--goal-bg);color:#6320d6}
+  .b-e2e{background:#fff4e0;color:#8a4d05}
+  .meta-line{font-size:12.5px;color:var(--ink-soft);margin:2px 0}
+  .meta-line b{color:var(--ink)}
+  .steps{list-style:none;padding-left:0;margin:10px 0}
+  .steps li{position:relative;padding-left:30px;margin:7px 0;font-size:14px}
+  .steps li::before{content:"☐";position:absolute;left:4px;top:-1px;color:var(--accent);font-weight:800;font-size:15px}
+  .steps li.test::before{content:"✎";color:var(--bad)}
+  .steps li .sid{font-family:var(--mono);font-size:11.5px;color:var(--ink-faint);margin-right:6px}
+  .done{margin-top:10px;font-size:13px;background:#e6f6ec;border:1px solid #bfe6cc;border-radius:9px;padding:8px 12px}
+  .done b{color:#146b3c}
+  .ref{font-family:var(--mono);font-size:12px}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;margin:8px 0 0;font-size:12.5px;color:var(--ink-soft)}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .sw{width:12px;height:12px;border-radius:3px;display:inline-block}
+  footer{max-width:1180px;margin:0 auto;padding:22px 42px 60px;color:var(--ink-faint);font-size:13px;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<div class="layout">
+  <nav class="toc">
+    <div class="brand">qdev<span>Bot</span></div>
+    <div class="sub">Loop &amp; Goal Mode — Plan</div>
+    <a href="#how">How to work this plan</a>
+    <a href="#deps">Phase dependencies</a>
+    <div class="grp">Phases</div>
+    <a href="#p0">P0 · Scaffolding</a>
+    <a href="#p1">P1 · ContinuationDriver</a>
+    <a href="#p2">P2 · GoalStore</a>
+    <a href="#p3">P3 · Goal mode</a>
+    <a href="#p4">P4 · Durability</a>
+    <a href="#p5">P5 · Goal queue</a>
+    <a href="#p6">P6 · Recap</a>
+    <a href="#p7">P7 · Surfaces</a>
+    <a href="#p8">P8 · Bench E2E</a>
+    <div class="grp">Done</div>
+    <a href="#dod">Definition of done</a>
+  </nav>
+
+  <main>
+    <header>
+      <div class="eyebrow"><span class="dot"></span> Implementation plan · TDD · 2026-06-22</div>
+      <h1>Loop &amp; Goal Mode — Implementation Plan</h1>
+      <p class="lede">Spec-driven, test-first execution of the
+        <a href="../specs/2026-06-22-loop-goal-mode-spec.html">Loop &amp; Goal Mode design spec</a>.
+        Nine phases (P0–P8). Each phase is <b>red → green</b>: write its tests first (including the
+        real-API E2E it owns), then implement until they pass. The spec is the single source of truth;
+        every phase points back at its spec anchors and E2E IDs (<code>spec#…</code>, <code>E2E-…</code>)
+        rather than restating detail.</p>
+      <div class="meta-row">
+        <span class="pill">branch: <code>loop-goal-mode</code></span>
+        <span class="pill">spec: <code>docs/superpowers/specs/2026-06-22-loop-goal-mode-spec.html</code></span>
+        <span class="pill">9 phases · TDD</span>
+      </div>
+      <div class="legend">
+        <span><i class="sw" style="background:#d23b53"></i> ✎ write a test first (red)</span>
+        <span><i class="sw" style="background:#1f9d57"></i> ☐ implementation step</span>
+      </div>
+    </header>
+
+    <!-- HOW -->
+    <section id="how">
+      <h2>How to work this plan</h2>
+      <div class="card">
+        <h4>The loop, every phase</h4>
+        <ol>
+          <li><b>Read</b> the phase's spec anchors (linked in its header).</li>
+          <li><b>Write the tests first</b> — the unit/integration tests <em>and</em> the real-API E2E the phase owns. Run them: they fail (red).</li>
+          <li><b>Implement</b> the listed steps until every test passes (green).</li>
+          <li><b>Verify</b> with the commands below; check the phase's "Done when" box.</li>
+          <li><b>Commit</b> the phase on <code>loop-goal-mode</code> before starting the next.</li>
+        </ol>
+      </div>
+
+      <div class="card">
+        <h4>Verify commands</h4>
+<pre><code># type + unit/integration (fast, no API)
+npx tsc --noEmit
+npx vitest run
+
+# real-API E2E (gated; needs a configured cheap model)
+QDEVBOT_E2E=1 npx vitest run tests/e2e            # T1 — RPC/driver mechanics
+
+# Python (bench wrapper / evolve)
+source ~/miniforge3/etc/profile.d/conda.sh &amp;&amp; conda activate instrMCPdev
+cd qdevbot &amp;&amp; pytest
+
+# Docker task reward (T2, P8 only)
+python -c "from qdevbot import run_e2e; print(run_e2e(goals=[...]).reward)"</code></pre>
+      </div>
+
+      <div class="callout warn">
+        <b>Real-API E2E discipline.</b> T1 E2E spawn a real qdevBot session and call the model. Gate them
+        behind <code>QDEVBOT_E2E=1</code> + an API key so keyless CI skips them. Use a cheap model and
+        small file/tool-based objectives; assert on <b>structural signals</b> (turn counts, goal status,
+        sidecar JSON, emitted events) and <b>ranges</b> — never exact prose. See <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#e2e">spec#e2e</a></span>.
+      </div>
+
+      <div class="callout">
+        <b>Executing this plan.</b> Drive it directly (or via qdevBot's own goal mode once P3 lands).
+        The <code>executing-plans</code> skill expects a markdown plan — if you want to use it later,
+        generate a thin markdown mirror of these phases then; it isn't required to start.
+      </div>
+    </section>
+
+    <!-- DEPS -->
+    <section id="deps">
+      <h2>Phase dependencies</h2>
+<pre><code>P0 Scaffolding
+ └─ P1 ContinuationDriver ─────────────┐
+ └─ P2 GoalStore ── P3 Goal mode ── P4 Durability
+                       └─ P5 Goal queue ── P6 Recap
+                                              └─ P7 Surfaces (needs P1–P6) ── P8 Bench E2E</code></pre>
+      <p class="meta-line">Strictly ordered for safety, but P1 (loop) and P2 (store) are independent after
+        P0 and may proceed in parallel. P7 wires every prior phase to the TUI/RPC/bench surfaces; P8 is the
+        final real-task reward gate.</p>
+    </section>
+
+    <!-- P0 -->
+    <section id="p0">
+      <h2>Phases</h2>
+      <div class="phase">
+        <div class="head">
+          <span class="pid">P0</span><span class="ptitle">Scaffolding &amp; config</span>
+          <span class="pmeta"><span class="badge b-dep">deps: none</span></span>
+        </div>
+        <div class="body">
+          <p class="meta-line"><b>Objective:</b> module skeletons + config keys so later phases compile in isolation. No behavior.</p>
+          <p class="meta-line"><b>Files (new):</b> <code>src/loop/{driver,types}.ts</code>, <code>src/goal/{store,policy,injector,tools,recap}.ts</code> (stubs). <b>Edit:</b> <code>src/config.ts</code>.</p>
+          <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#modules">#modules</a> · <a href="../specs/2026-06-22-loop-goal-mode-spec.html#decisions">#decisions</a></span></p>
+          <ul class="steps">
+            <li class="test"><span class="sid">P0-T1</span> Unit test: config resolves <code>loop.maxIterationsDefault</code>, <code>loop.hardCap</code>, <code>goal.defaultBudget</code> (token/turn/wallClockMs), <code>goal.queue.spawnCap</code> (maxEnqueuesPerRun, maxQueueLength), <code>recap.{enabled,maxChars}</code> with sane defaults + overrides.</li>
+            <li><span class="sid">P0-S1</span> Add the config keys + <code>resolveLoopConfig</code>/<code>resolveGoalConfig</code>/<code>resolveRecapConfig</code> to <code>config.ts</code>.</li>
+            <li><span class="sid">P0-S2</span> Create the empty typed module stubs (exports, no logic) so <code>tsc</code> is green.</li>
+          </ul>
+          <div class="done"><b>Done when:</b> <code>npx tsc --noEmit</code> clean + P0-T1 green.</div>
+        </div>
+      </div>
+
+      <!-- P1 -->
+      <div class="phase" id="p1">
+        <div class="head">
+          <span class="pid">P1</span><span class="ptitle">ContinuationDriver + end_loop</span>
+          <span class="pmeta"><span class="badge b-dep">deps: P0</span><span class="badge b-loop">Spec 1</span><span class="badge b-e2e">E2E-L1..L3</span></span>
+        </div>
+        <div class="body">
+          <p class="meta-line"><b>Objective:</b> the re-prompt loop above <code>session.prompt()</code> — the foundation both modes share.</p>
+          <p class="meta-line"><b>Files:</b> <code>src/loop/driver.ts</code>, <code>types.ts</code>, <code>src/loop/end-loop-tool.ts</code>.</p>
+          <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#loop">#loop</a> · <a href="../specs/2026-06-22-loop-goal-mode-spec.html#loop-api">#loop-api</a> · <a href="../specs/2026-06-22-loop-goal-mode-spec.html#loop-stop">#loop-stop</a></span></p>
+          <ul class="steps">
+            <li class="test"><span class="sid">P1-T1</span> Unit: iteration cap stops at N; early <code>end_loop</code> → <code>model_stop</code>; abort mid-turn → <code>aborted</code>; usage aggregation; hard-cap backstop; doom-loop → stop.</li>
+            <li class="test"><span class="sid">P1-T2</span> E2E (real API, driver-level): <code>E2E-L1</code> (3 turns → max_iterations), <code>E2E-L2</code> (early end_loop), <code>E2E-L3</code> (abort freezes iteration).</li>
+            <li><span class="sid">P1-S1</span> Implement <code>ContinuationDriver.run({...})</code>: loop <code>prompt → await turn end → accounting → shouldContinue → continue|stop</code>; first vs continuation message.</li>
+            <li><span class="sid">P1-S2</span> Accounting + abort via session event subscription + <code>session.abort()</code> (reuse the <code>SubagentRunner</code> pattern).</li>
+            <li><span class="sid">P1-S3</span> <code>end_loop</code> tool (callback like <code>submit_result</code>) → sets the driver stop flag.</li>
+            <li><span class="sid">P1-S4</span> Wire the existing doom-loop detector as a <code>shouldContinue</code> stop signal.</li>
+          </ul>
+          <div class="done"><b>Done when:</b> P1-T1 green + <code>E2E-L1..L3</code> green (real API).</div>
+        </div>
+      </div>
+
+      <!-- P2 -->
+      <div class="phase" id="p2">
+        <div class="head">
+          <span class="pid">P2</span><span class="ptitle">GoalStore — durable state + budgets</span>
+          <span class="pmeta"><span class="badge b-dep">deps: P0</span><span class="badge b-goal">Spec 2</span></span>
+        </div>
+        <div class="body">
+          <p class="meta-line"><b>Objective:</b> the durable sidecar + single-goal lifecycle &amp; budget math (queue field present, ops added in P5).</p>
+          <p class="meta-line"><b>Files:</b> <code>src/goal/store.ts</code>.</p>
+          <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#goal-data">#goal-data</a> · <a href="../specs/2026-06-22-loop-goal-mode-spec.html#goal-life">#goal-life</a> · <a href="../specs/2026-06-22-loop-goal-mode-spec.html#goal-budget">#goal-budget</a></span></p>
+          <ul class="steps">
+            <li class="test"><span class="sid">P2-T1</span> Unit: lifecycle transitions (active↔paused/blocked, complete-transient clears); durable round-trip of <code>{schemaVersion:2, active, queue:[]}</code>; <code>normalizeAfterReplay</code> demotes active→paused &amp; drops complete; <code>computeBudgetReport</code>/<code>overBudget</code>.</li>
+            <li><span class="sid">P2-S1</span> Define <code>GoalState</code>, <code>PendingGoal</code>, sidecar read/write (atomic temp-file rename) under <code>~/.qdevbot/goals/&lt;sessionId&gt;.json</code>.</li>
+            <li><span class="sid">P2-S2</span> Lifecycle setters: <code>create/pause/resume/cancel/markBlocked/markComplete/setBudget/recordTokenUsage/incrementTurn</code>.</li>
+            <li><span class="sid">P2-S3</span> Budget math (<code>liveWallClockMs</code>, <code>computeBudgetReport</code>) + <code>normalizeAfterReplay</code> (port from <span class="ref">spec#appendix A.1</span>).</li>
+          </ul>
+          <div class="done"><b>Done when:</b> P2-T1 green; sidecar survives a write/read/normalize cycle.</div>
+        </div>
+      </div>
+
+      <!-- P3 -->
+      <div class="phase" id="p3">
+        <div class="head">
+          <span class="pid">P3</span><span class="ptitle">Goal mode end-to-end (single goal)</span>
+          <span class="pmeta"><span class="badge b-dep">deps: P1,P2</span><span class="badge b-goal">Spec 2</span><span class="badge b-e2e">E2E-G1,G2,G5</span></span>
+        </div>
+        <div class="body">
+          <p class="meta-line"><b>Objective:</b> drive one goal to <code>complete</code>/<code>blocked</code> under budget, with reminder injection.</p>
+          <p class="meta-line"><b>Files:</b> <code>src/goal/policy.ts</code>, <code>src/goal/tools.ts</code> (<code>update_goal</code>), <code>src/goal/injector.ts</code>; wire into <code>transformContext</code> in <code>src/agent.ts</code>.</p>
+          <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#goal">#goal</a> · <a href="../specs/2026-06-22-loop-goal-mode-spec.html#goal-tools">#goal-tools</a></span></p>
+          <ul class="steps">
+            <li class="test"><span class="sid">P3-T1</span> Integration: <code>update_goal(complete)</code> stops the driver + clears record; budget reached → <code>markBlocked</code>; injector emits the <code>&lt;untrusted_objective&gt;</code> reminder.</li>
+            <li class="test"><span class="sid">P3-T2</span> E2E (real API): <code>E2E-G1</code> (completes + file correct), <code>E2E-G2</code> (turn budget → blocked at 2), <code>E2E-G5</code> (impossible → blocked).</li>
+            <li><span class="sid">P3-S1</span> <code>policy</code>: continuation prompt (incl. a placeholder for the P6 recap line), <code>shouldContinue</code> = read goal status + budget at turn boundary.</li>
+            <li><span class="sid">P3-S2</span> <code>update_goal</code> tool (status enum, callback → GoalStore + driver stop flag).</li>
+            <li><span class="sid">P3-S3</span> <code>GoalInjector</code> transform phase (objective as untrusted data + budget bands); insert into the <code>transformContext</code> chain.</li>
+            <li><span class="sid">P3-S4</span> Driver checks <code>budget.overBudget</code> each turn boundary → <code>markBlocked('budget')</code>.</li>
+          </ul>
+          <div class="done"><b>Done when:</b> P3-T1 green + <code>E2E-G1,G2,G5</code> green (real API).</div>
+        </div>
+      </div>
+
+      <!-- P4 -->
+      <div class="phase" id="p4">
+        <div class="head">
+          <span class="pid">P4</span><span class="ptitle">Durability &amp; resume</span>
+          <span class="pmeta"><span class="badge b-dep">deps: P3</span><span class="badge b-goal">Spec 2</span><span class="badge b-e2e">E2E-G3,G4</span></span>
+        </div>
+        <div class="body">
+          <p class="meta-line"><b>Objective:</b> a goal survives Esc/restart and resumes.</p>
+          <p class="meta-line"><b>Files:</b> <code>src/goal/store.ts</code> (load hook), session-load wiring in <code>src/agent.ts</code>; pause-on-interrupt in the driver.</p>
+          <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#goal-life">#goal-life</a></span></p>
+          <ul class="steps">
+            <li class="test"><span class="sid">P4-T1</span> E2E (real API): <code>E2E-G4</code> (kill rpc mid-run → reload shows <code>paused</code> → <code>/goal resume</code> continues); <code>E2E-G3</code> (pause→resume→complete).</li>
+            <li><span class="sid">P4-S1</span> Run <code>normalizeAfterReplay</code> on session load; surface the restored snapshot.</li>
+            <li><span class="sid">P4-S2</span> Driver: on abort/interrupt → <code>pauseOnInterrupt</code>; on resume → reactivate + continue.</li>
+          </ul>
+          <div class="done"><b>Done when:</b> <code>E2E-G3,G4</code> green.</div>
+        </div>
+      </div>
+
+      <!-- P5 -->
+      <div class="phase" id="p5">
+        <div class="head">
+          <span class="pid">P5</span><span class="ptitle">Goal queue + enqueue_goal + auto-drain</span>
+          <span class="pmeta"><span class="badge b-dep">deps: P3</span><span class="badge b-goal">Spec 2</span><span class="badge b-e2e">E2E-Q1..Q4</span></span>
+        </div>
+        <div class="body">
+          <p class="meta-line"><b>Objective:</b> sequential autonomous pursuit — FIFO queue drained on success; non-happy paths park/advance.</p>
+          <p class="meta-line"><b>Files:</b> <code>src/goal/store.ts</code> (queue ops), <code>src/goal/policy.ts</code> (auto-drain), <code>src/goal/tools.ts</code> (<code>enqueue_goal</code> + spawn cap).</p>
+          <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#goal-queue">#goal-queue</a></span> · appendix <span class="ref">A.4</span></p>
+          <ul class="steps">
+            <li class="test"><span class="sid">P5-T1</span> Unit: <code>enqueue/list/peek/reorder/remove/clear</code>; <code>promoteNext</code> atomic write + head-restore on failure; spawn cap refuses past limit.</li>
+            <li class="test"><span class="sid">P5-T2</span> E2E (real API): <code>E2E-Q1</code> (complete→auto-promote→drain), <code>E2E-Q2</code> (blocked parks; <code>/goal skip</code>), <code>E2E-Q3</code> (cancel advances), <code>E2E-Q4</code> (model enqueue + cap).</li>
+            <li><span class="sid">P5-S1</span> Queue ops on <code>GoalStore</code>; <code>promoteNext</code> = pop head → mint active (default budget) → write new-active+shortened-queue atomically.</li>
+            <li><span class="sid">P5-S2</span> Policy auto-drain at idle turn boundary: complete → <code>promoteNext</code> + keep looping; blocked/paused → park; <code>cancel</code> → advance; <code>skip</code> → drop + promote.</li>
+            <li><span class="sid">P5-S3</span> <code>enqueue_goal</code> tool + spawn cap (maxEnqueuesPerRun, maxQueueLength) → clear refusal over cap.</li>
+          </ul>
+          <div class="done"><b>Done when:</b> P5-T1 green + <code>E2E-Q1..Q4</code> green.</div>
+        </div>
+      </div>
+
+      <!-- P6 -->
+      <div class="phase" id="p6">
+        <div class="head">
+          <span class="pid">P6</span><span class="ptitle">Recap (emit + capture for display)</span>
+          <span class="pmeta"><span class="badge b-dep">deps: P3,P5</span><span class="badge b-goal">Spec 2</span><span class="badge b-e2e">E2E-R1..R3</span></span>
+        </div>
+        <div class="body">
+          <p class="meta-line"><b>Objective:</b> agent emits a <code>&lt;recap&gt;</code> each continuation turn (in-context orientation); driver captures <code>lastRecap</code> for display only — <b>no re-injection</b>.</p>
+          <p class="meta-line"><b>Files:</b> <code>src/goal/recap.ts</code>; continuation-prompt fragment in <code>policy.ts</code>; capture hook in <code>driver.ts</code>.</p>
+          <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#goal-recap">#goal-recap</a></span></p>
+          <ul class="steps">
+            <li class="test"><span class="sid">P6-T1</span> Unit: <code>extractTag(text,"recap")</code> capture → <code>lastRecap</code>; missing block keeps prior value; <code>maxChars</code> truncation; reset on promotion.</li>
+            <li class="test"><span class="sid">P6-T2</span> E2E (real API): <code>E2E-R1</code> (recap emitted + captured + event), <code>E2E-R2</code> (reset on promotion), <code>E2E-R3</code> (missing block graceful).</li>
+            <li><span class="sid">P6-S1</span> Add the "emit a fresh <code>&lt;recap&gt;</code> first" line to the continuation prompt (goal mode on; loop opt-in).</li>
+            <li><span class="sid">P6-S2</span> Driver capture after each turn: <code>extractTag</code> on final assistant text → persist <code>lastRecap</code> (reuse <code>src/compaction/state-extractor.ts</code>).</li>
+            <li><span class="sid">P6-S3</span> Emit <code>goal.recap.updated</code>; reset <code>lastRecap</code> on queued-goal promotion.</li>
+          </ul>
+          <div class="done"><b>Done when:</b> P6-T1 green + <code>E2E-R1..R3</code> green.</div>
+        </div>
+      </div>
+
+      <!-- P7 -->
+      <div class="phase" id="p7">
+        <div class="head">
+          <span class="pid">P7</span><span class="ptitle">Surfaces — TUI · RPC · bench</span>
+          <span class="pmeta"><span class="badge b-dep">deps: P1–P6</span><span class="badge b-loop">Spec 1</span><span class="badge b-goal">Spec 2</span><span class="badge b-e2e">all T1 via RPC</span></span>
+        </div>
+        <div class="body">
+          <p class="meta-line"><b>Objective:</b> expose the modes the way real users reach them, and re-run every T1 E2E through the canonical RPC path.</p>
+          <p class="meta-line"><b>Files:</b> <code>src/tui/commands.ts</code> + <code>App.tsx</code> (route <code>handleSubmit</code>→driver, status box), <code>src/rpc.ts</code> (mode param + methods/events), <code>qdevbot/bench/runner.py</code> (ordered <code>goals[]</code>).</p>
+          <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#goal-surfaces">#goal-surfaces</a></span></p>
+          <ul class="steps">
+            <li class="test"><span class="sid">P7-T1</span> ink tests: <code>/loop</code>, <code>/goal start|status|pause|resume|cancel|budget</code>, <code>/goal queue add|list|rm|mv|clear</code>, <code>/goal skip</code> parse + status box renders goal/queue/recap.</li>
+            <li class="test"><span class="sid">P7-T2</span> Re-run the full T1 suite through real RPC: <code>E2E-L1..L3</code>, <code>E2E-G1..G5</code>, <code>E2E-Q1..Q4</code>, <code>E2E-R1..R3</code>.</li>
+            <li><span class="sid">P7-S1</span> TUI: route <code>handleSubmit</code> + background-notify through the driver; render the status box from driver/goal events; Esc → <code>pauseOnInterrupt</code>.</li>
+            <li><span class="sid">P7-S2</span> RPC: <code>mode</code> param on <code>prompt</code>; <code>goal.*</code> + <code>goal.queue.*</code> methods; <code>goal.updated</code>/<code>goal.queue.updated</code>/<code>goal.recap.updated</code> events.</li>
+            <li><span class="sid">P7-S3</span> Bench runner: accept ordered <code>goals[]</code> (first active, rest enqueued); single-objective path still works.</li>
+          </ul>
+          <div class="done"><b>Done when:</b> P7-T1 green + the full T1 E2E suite green via RPC.</div>
+        </div>
+      </div>
+
+      <!-- P8 -->
+      <div class="phase" id="p8">
+        <div class="head">
+          <span class="pid">P8</span><span class="ptitle">Docker / bench task E2E (T2)</span>
+          <span class="pmeta"><span class="badge b-dep">deps: P7</span><span class="badge b-e2e">E2E-Q5</span></span>
+        </div>
+        <div class="body">
+          <p class="meta-line"><b>Objective:</b> goal mode (with a queue) on a real qdevbench task, end-to-end reward.</p>
+          <p class="meta-line"><b>Files:</b> <code>qdevbot/e2e.py</code> / <code>docker/run.sh</code> (thread <code>goals[]</code> through), test under <code>tests/</code> or <code>qdevbot</code>.</p>
+          <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#e2e">#e2e</a></span> (Tier T2)</p>
+          <ul class="steps">
+            <li class="test"><span class="sid">P8-T1</span> <code>E2E-Q5</code>: <code>run_e2e(goals=[g1,g2])</code> on a silver task → both pursued in order, queue drains, <code>reward</code> reflects both.</li>
+            <li><span class="sid">P8-S1</span> Thread ordered <code>goals[]</code> through <code>run_e2e</code> → <code>docker/run.sh</code> → instruction files.</li>
+            <li><span class="sid">P8-S2</span> Full verification sweep (see Definition of done).</li>
+          </ul>
+          <div class="done"><b>Done when:</b> <code>E2E-Q5</code> reward as expected + full suite green.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DOD -->
+    <section id="dod">
+      <h2>Definition of done</h2>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:200px">Gate</th><th>Command / criterion</th></tr></thead>
+        <tbody>
+          <tr><td>Types</td><td><code>npx tsc --noEmit</code> clean</td></tr>
+          <tr><td>Unit + integration</td><td><code>npx vitest run</code> green</td></tr>
+          <tr><td>Real-API E2E (T1)</td><td><code>QDEVBOT_E2E=1 npx vitest run tests/e2e</code> — all 15 T1 cases (L1–3, G1–5, Q1–4, R1–3) green</td></tr>
+          <tr><td>Python</td><td><code>pytest</code> green (no regressions in <code>qdevbot/</code>)</td></tr>
+          <tr><td>Task reward (T2)</td><td><code>E2E-Q5</code> reward as expected</td></tr>
+          <tr><td>Spec parity</td><td>Every locked decision in <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#decisions">spec#decisions</a></span> is exercised by ≥1 test</td></tr>
+          <tr><td>No drift</td><td>Spec stays the single source of truth; any design change edits the HTML spec first, then the affected phase</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+  </main>
+</div>
+
+<footer>
+  qdevBot · Loop &amp; Goal Mode implementation plan · 2026-06-22 · branch <code>loop-goal-mode</code> ·
+  TDD, spec-driven · executes
+  <a href="../specs/2026-06-22-loop-goal-mode-spec.html">2026-06-22-loop-goal-mode-spec.html</a>.
+</footer>
+
+<script>
+  const links=[...document.querySelectorAll('nav.toc a')];
+  const map=new Map(links.map(a=>[a.getAttribute('href').slice(1),a]));
+  const obs=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting){links.forEach(a=>a.classList.remove('active'));const a=map.get(e.target.id);if(a)a.classList.add('active');}});},{rootMargin:'-10% 0px -75% 0px',threshold:0});
+  document.querySelectorAll('section[id],div.phase[id]').forEach(s=>obs.observe(s));
+</script>
+</body>
+</html>
