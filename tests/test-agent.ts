@@ -560,6 +560,26 @@ describe("events", () => {
     const { subscribeToSession } = await import("../src/events.js");
     expect(typeof subscribeToSession).toBe("function");
   });
+
+  it("forwards completed messages to subscribers", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    let listener: ((event: any) => void) | undefined;
+    const session = {
+      subscribe: (fn: (event: any) => void) => {
+        listener = fn;
+        return () => {};
+      },
+    };
+    const message = { role: "assistant", content: [{ type: "text", text: "intermediate output" }] };
+    const seen: unknown[] = [];
+
+    subscribeToSession(session as any, {
+      onMessageEnd: (msg) => seen.push(msg),
+    });
+
+    listener?.({ type: "message_end", message });
+    expect(seen).toEqual([message]);
+  });
 });
 
 describe("mcp", () => {
