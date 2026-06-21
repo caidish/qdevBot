@@ -217,6 +217,7 @@ def fix_issue(
                 # Truly no changes
                 status = "no_change"
                 _write_fix_stage(store, run, started_at, classification, prompt, bname, diff, None, saved_transcript_path, status)
+                run.status = status
                 store.checkpoint(run)
                 return FixOutput(
                     ran_agent=True, dry_run=False, status=status, branch=bname,

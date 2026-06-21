@@ -114,6 +114,7 @@ class ClaudeCodeRunner:
             "--output-format", "text",
             "--permission-mode", "acceptEdits",
             "--allowedTools", "Bash,Edit,Write,Read",
+            "--model", model,
         ]
         transcript_path = str(task.workspace / ".claude-transcript.txt")
         try:

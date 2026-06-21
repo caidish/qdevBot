@@ -230,6 +230,7 @@ def test_fix_issue_no_change(tmp_path):
     )
 
     assert out.status == "no_change"
+    assert run.status == "no_change"
     # No PR call
     create_pr_calls = [c for c in gateway.calls if c.get("method") == "create_pr"]
     assert len(create_pr_calls) == 0
