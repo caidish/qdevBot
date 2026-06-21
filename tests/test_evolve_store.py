@@ -51,3 +51,41 @@ def test_write_text_and_events_and_list(tmp_path: Path):
                      input_ref="/x", run_id="evo_t3b")
     runs = store.list_runs()
     assert [r.run_id for r in runs] == ["evo_t3b", "evo_t3"]
+
+
+def test_run_dir_rejects_path_traversal(tmp_path: Path):
+    import pytest
+    store = EvolutionStore(runs_root=tmp_path)
+    for bad in ["../evil", "a/b", "..", "foo/../bar", "x\\y"]:
+        with pytest.raises(ValueError):
+            store.run_dir(bad)
+
+
+def test_run_dir_accepts_normal_ids(tmp_path: Path):
+    store = EvolutionStore(runs_root=tmp_path)
+    assert store.run_dir("evo_2026-06-21_103500_bench_to_issue") == \
+        tmp_path / "evo_2026-06-21_103500_bench_to_issue"
+
+
+def test_auto_run_id_collision_creates_distinct_dirs(tmp_path: Path):
+    # Two auto-generated runs that resolve to the same second must not collide.
+    store = EvolutionStore(runs_root=tmp_path)
+    rid = "evo_2026-06-21_103500_bench_to_issue"
+    a = store.create_run(workflow="bench_to_issue", input_kind="bench_run",
+                         input_ref="/x", run_id=rid)            # explicit, occupies the slot
+    # now simulate the auto path landing on the same id by pre-creating, then auto-create twice
+    b = store.create_run(workflow="bench_to_issue", input_kind="bench_run", input_ref="/y")
+    c = store.create_run(workflow="bench_to_issue", input_kind="bench_run", input_ref="/z")
+    ids = {a.run_id, b.run_id, c.run_id}
+    assert len(ids) == 3                      # all distinct
+    assert b.run_id != c.run_id
+
+
+def test_write_stage_redacts_secrets(tmp_path: Path):
+    store = EvolutionStore(runs_root=tmp_path)
+    run = store.create_run(workflow="bench_to_issue", input_kind="bench_run",
+                           input_ref="/x", run_id="evo_redact")
+    store.write_stage(run, "analyze", {"evidence": "leaked ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"})
+    saved = (tmp_path / "evo_redact" / "stages" / "analyze.json").read_text()
+    assert "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345" not in saved
+    assert "[REDACTED]" in saved
