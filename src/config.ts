@@ -35,6 +35,49 @@ export interface BackgroundConfig {
 
 export type Profile = "measurement" | "coding";
 
+// --- Loop / Goal / Recap config (Spec 1 + Spec 2) ---
+
+/** Loop mode (ContinuationDriver) tuning. */
+export interface LoopConfig {
+  /** Default iteration cap for bare `/loop` when N is omitted. */
+  maxIterationsDefault: number;
+  /** Absolute whole-run safety ceiling (defense-in-depth across both modes). */
+  hardCap: number;
+}
+
+/** Per-goal budget limits. All optional — an unset axis is unbounded. */
+export interface GoalBudgetLimits {
+  tokenBudget?: number;
+  turnBudget?: number;
+  wallClockBudgetMs?: number;
+}
+
+/** Bounds on how many goals the model may enqueue / the queue may hold. */
+export interface GoalQueueSpawnCap {
+  maxEnqueuesPerRun: number;
+  maxQueueLength: number;
+}
+
+/** Goal mode config: default budget applied at promotion + queue spawn caps. */
+export interface GoalConfig {
+  defaultBudget: GoalBudgetLimits;
+  queue: { spawnCap: GoalQueueSpawnCap };
+}
+
+/** User-override shape for `goal` (deep-partial of GoalConfig). */
+export interface GoalConfigOverride {
+  defaultBudget?: Partial<GoalBudgetLimits>;
+  queue?: { spawnCap?: Partial<GoalQueueSpawnCap> };
+}
+
+/** Recap (self-orientation) config. */
+export interface RecapConfig {
+  /** On by default in goal mode; opt-in for bare loop mode. */
+  enabled: boolean;
+  /** Hard cap on the captured `lastRecap` length. */
+  maxChars: number;
+}
+
 export interface ToolsConfig {
   read: {
     maxFileBytes: number;
@@ -76,6 +119,9 @@ export interface QdevBotConfig {
   tools?: Partial<ToolsConfig>;
   profile?: Profile;
   hooks?: Partial<HooksConfig>;
+  loop?: Partial<LoopConfig>;
+  goal?: GoalConfigOverride;
+  recap?: Partial<RecapConfig>;
   paramFilter?: {
     enabled?: boolean;
     drivers?: Record<string, { hidden: string[] }>;
@@ -151,6 +197,9 @@ export interface SettingConfig {
   tools?: Partial<ToolsConfig>;
   profile?: Profile;
   hooks?: Partial<HooksConfig>;
+  loop?: Partial<LoopConfig>;
+  goal?: GoalConfigOverride;
+  recap?: Partial<RecapConfig>;
 }
 
 // --- Path constants ---
@@ -281,6 +330,9 @@ export function splitOldConfig(old: QdevBotConfig): {
   if (old.tools) setting.tools = old.tools;
   if (old.profile) setting.profile = old.profile;
   if (old.hooks) setting.hooks = old.hooks;
+  if (old.loop) setting.loop = old.loop;
+  if (old.goal) setting.goal = old.goal;
+  if (old.recap) setting.recap = old.recap;
 
   return {
     model: {
@@ -330,6 +382,9 @@ export function composeConfig(
   if (setting.tools) config.tools = setting.tools;
   if (setting.profile) config.profile = setting.profile;
   if (setting.hooks) config.hooks = setting.hooks;
+  if (setting.loop) config.loop = setting.loop;
+  if (setting.goal) config.goal = setting.goal;
+  if (setting.recap) config.recap = setting.recap;
 
   return config;
 }
@@ -734,6 +789,52 @@ const DEFAULT_SUBAGENT: SubagentConfig = {
   maxLogFiles: 100,
   roles: {},
 };
+
+// --- Loop / Goal / Recap defaults + resolvers ---
+
+const DEFAULT_LOOP: LoopConfig = {
+  maxIterationsDefault: 10,
+  hardCap: 50,
+};
+
+const DEFAULT_GOAL: GoalConfig = {
+  defaultBudget: {
+    turnBudget: 25,
+    tokenBudget: 500_000,
+    wallClockBudgetMs: 30 * 60 * 1000, // 30 min
+  },
+  queue: {
+    spawnCap: {
+      maxEnqueuesPerRun: 3,
+      maxQueueLength: 10,
+    },
+  },
+};
+
+const DEFAULT_RECAP: RecapConfig = {
+  enabled: true,
+  maxChars: 1500,
+};
+
+/** Resolve loop-mode config with defaults. */
+export function resolveLoopConfig(config: QdevBotConfig): LoopConfig {
+  return { ...DEFAULT_LOOP, ...config.loop };
+}
+
+/** Resolve goal-mode config with defaults (nested merge preserves siblings). */
+export function resolveGoalConfig(config: QdevBotConfig): GoalConfig {
+  return {
+    defaultBudget: { ...DEFAULT_GOAL.defaultBudget, ...config.goal?.defaultBudget },
+    queue: {
+      spawnCap: { ...DEFAULT_GOAL.queue.spawnCap, ...config.goal?.queue?.spawnCap },
+    },
+  };
+}
+
+/** Resolve recap config with defaults. */
+export function resolveRecapConfig(config: QdevBotConfig): RecapConfig {
+  return { ...DEFAULT_RECAP, ...config.recap };
+}
 
 /**
  * Resolve subagent config with defaults.
