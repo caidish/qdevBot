@@ -12,12 +12,14 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
+const MAX_RESULT_PREVIEW_BYTES = 64 * 1024;
+
 export type TraceEvent =
   | { type: "agent_start"; model?: string; profile?: "measurement" | "coding" }
   | { type: "agent_end"; status?: string; total_tokens_in?: number; total_tokens_out?: number }
   | { type: "message_end"; role?: string; tokens_in?: number; tokens_out?: number; context_pct?: number }
-  | { type: "tool_start"; name: string; args_bytes: number; call_id: string }
-  | { type: "tool_end"; call_id: string; ok: boolean; latency_ms: number; result_bytes: number }
+  | { type: "tool_start"; name: string; args_bytes: number; call_id: string; args?: unknown }
+  | { type: "tool_end"; call_id: string; ok: boolean; latency_ms: number; result_bytes: number; result_preview?: string }
   | { type: "doom_loop_detected"; pattern_length: number; repetitions: number; suppressed_by_guard: boolean }
   | { type: "reflection_injected"; tool_name: string; call_id: string }
   | { type: "tool_result_pruned"; count: number; bytes_freed: number }
@@ -40,8 +42,8 @@ export class TraceEmitter {
 
   emit(event: TraceEvent & { t?: number }): void {
     if (this.disabled) return;
-    const line = JSON.stringify({ t: event.t ?? Date.now() / 1000, ...event });
     try {
+      const line = JSON.stringify({ t: event.t ?? Date.now() / 1000, ...event });
       appendFileSync(this.path, line + "\n");
     } catch (err) {
       this.disabled = true;
@@ -53,7 +55,7 @@ export class TraceEmitter {
   recordToolStart(callId: string, name: string, args: unknown): void {
     this.startTimes.set(callId, Date.now());
     const argsBytes = byteLength(args);
-    this.emit({ type: "tool_start", name, args_bytes: argsBytes, call_id: callId });
+    this.emit({ type: "tool_start", name, args_bytes: argsBytes, call_id: callId, args });
   }
 
   recordToolEnd(callId: string, _name: string, result: unknown, isError: boolean): void {
@@ -65,6 +67,7 @@ export class TraceEmitter {
       ok: !isError,
       latency_ms: Date.now() - start,
       result_bytes: byteLength(result),
+      result_preview: preview(result),
     });
   }
 
@@ -105,4 +108,22 @@ function byteLength(v: unknown): number {
   } catch {
     return 0;
   }
+}
+
+function preview(v: unknown): string {
+  if (v === null || v === undefined) return "";
+  let text: string;
+  if (typeof v === "string") {
+    text = v;
+  } else {
+    try {
+      text = JSON.stringify(v);
+    } catch {
+      text = String(v);
+    }
+  }
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes <= MAX_RESULT_PREVIEW_BYTES) return text;
+  const truncated = Buffer.from(text, "utf8").subarray(0, MAX_RESULT_PREVIEW_BYTES).toString("utf8");
+  return `${truncated}... [truncated ${bytes - MAX_RESULT_PREVIEW_BYTES}B]`;
 }
