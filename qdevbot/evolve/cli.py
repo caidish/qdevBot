@@ -283,6 +283,7 @@ def cmd_fix(args) -> int:
             store, run, gateway, sandbox, runner, validator,
             dry_run=True, validate=args.validate, open_pr=args.open_pr,
             repo_root=repo_root, commit=commit, base=base, issue=preloaded_issue,
+            model=getattr(args, 'model', None),
         )
 
         # Print dry-run plan
@@ -314,6 +315,7 @@ def cmd_fix(args) -> int:
             store, run, gateway, sandbox, runner, validator,
             dry_run=False, validate=args.validate, open_pr=args.open_pr,
             repo_root=repo_root, commit=commit, base=base, issue=preloaded_issue,
+            model=getattr(args, 'model', None),
         )
     except Exception as e:
         run.status = "error"
