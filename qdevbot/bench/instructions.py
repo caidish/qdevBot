@@ -24,6 +24,45 @@ _AGENT_MEMORY_TEMPLATE = """\
   exclude them in your interpretation; do not treat overflow as physical.
 """
 
+_STRUCTURED_OUTPUT_CONTRACT = """\
+## Final response format
+
+Start your final answer with a fenced JSON block and no prose before it:
+
+```json
+{
+  "summary": "...",
+  "measurements": [
+    {
+      "name": "...",
+      "experiment_id": "...",
+      "source": "...",
+      "n_points": 0,
+      "columns": ["..."],
+      "units": {"observable": "..."}
+    }
+  ],
+  "results": {
+    "task_family": "transport|rmcd|arpes|spectroscopy|imaging|other",
+    "observable": "...",
+    "units": "...",
+    "n_measured_points": 0
+  },
+  "scope_notes": ["..."]
+}
+```
+
+Put task-specific numeric fields directly in `results` (for example slopes,
+signs, onset temperatures, peak positions, sign counts, zero crossings, or
+fit parameters). If a required value is unavailable, use `null` and explain why
+in `scope_notes`; do not replace the JSON with qualitative prose.
+"""
+
+
+def with_structured_output_contract(prompt: str) -> str:
+    """Append the benchmark final-answer contract to a task prompt."""
+    return prompt.rstrip() + "\n\n---\n\n" + _STRUCTURED_OUTPUT_CONTRACT
+
 
 def generate_instruction_files(task_dir: Path, out_dir: Path) -> tuple[Path, Path]:
     """Write instruction.md and agent_memory.md to out_dir.
@@ -45,6 +84,6 @@ def generate_instruction_files(task_dir: Path, out_dir: Path) -> tuple[Path, Pat
     instr_path = out_dir / "instruction.md"
     mem_path = out_dir / "agent_memory.md"
 
-    instr_path.write_text(prompt)
+    instr_path.write_text(with_structured_output_contract(prompt))
     mem_path.write_text(_AGENT_MEMORY_TEMPLATE.format(task_id=task_id))
     return instr_path, mem_path

@@ -33,3 +33,36 @@ You operate in a 4-phase measurement cycle:
 - Present results with units and physical context
 - Distinguish between raw observations and interpretations
 - Flag any anomalies or unexpected behavior
+
+## Final Response Format
+
+For benchmark, measurement, or data-analysis answers, start the final response
+with a fenced JSON block and no prose before it:
+
+```json
+{
+  "summary": "...",
+  "measurements": [
+    {
+      "name": "...",
+      "experiment_id": "...",
+      "source": "...",
+      "n_points": 0,
+      "columns": ["..."],
+      "units": {"observable": "..."}
+    }
+  ],
+  "results": {
+    "task_family": "transport|rmcd|arpes|spectroscopy|imaging|other",
+    "observable": "...",
+    "units": "...",
+    "n_measured_points": 0
+  },
+  "scope_notes": ["..."]
+}
+```
+
+Put task-specific numeric fields directly in `results` (for example slopes,
+signs, onset temperatures, peak positions, sign counts, zero crossings, or fit
+parameters). If a value is unavailable, use `null` and explain why in
+`scope_notes`; do not replace the JSON with qualitative prose.

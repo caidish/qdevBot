@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from qdevbot.bench.instructions import with_structured_output_contract
+
 logger = logging.getLogger(__name__)
 
 
@@ -109,6 +111,7 @@ class PiAgentExecutor:
             logs.append(f"Session initialized: {json.dumps(init_result)}")
 
             # Send task prompt
+            task_prompt = with_structured_output_contract(task_prompt)
             logs.append(f"Sending prompt: {task_prompt[:200]}...")
             result = self._send_request(
                 "prompt",
