@@ -41,6 +41,9 @@ def test_cli_analyze_latest(tmp_path: Path):
     rc = main(["analyze", "--latest", "--bench-runs-root", str(tmp_path / "bench"),
                "--out-root", str(out_root)])
     assert rc == 0
+    runs = list(out_root.iterdir())
+    assert len(runs) == 1
+    assert (runs[0] / "issue_draft.md").exists()
 
 
 def test_cli_list_and_show(tmp_path: Path, capsys):
