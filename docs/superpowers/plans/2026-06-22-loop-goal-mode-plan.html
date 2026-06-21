@@ -99,7 +99,6 @@
     <a href="#p5">P5 · Goal queue</a>
     <a href="#p6">P6 · Recap</a>
     <a href="#p7">P7 · Surfaces</a>
-    <a href="#p8">P8 · Bench E2E</a>
     <div class="grp">Done</div>
     <a href="#dod">Definition of done</a>
   </nav>
@@ -110,14 +109,14 @@
       <h1>Loop &amp; Goal Mode — Implementation Plan</h1>
       <p class="lede">Spec-driven, test-first execution of the
         <a href="../specs/2026-06-22-loop-goal-mode-spec.html">Loop &amp; Goal Mode design spec</a>.
-        Nine phases (P0–P8). Each phase is <b>red → green</b>: write its tests first (including the
+        Eight phases (P0–P7). Each phase is <b>red → green</b>: write its tests first (including the
         real-API E2E it owns), then implement until they pass. The spec is the single source of truth;
         every phase points back at its spec anchors and E2E IDs (<code>spec#…</code>, <code>E2E-…</code>)
         rather than restating detail.</p>
       <div class="meta-row">
         <span class="pill">branch: <code>loop-goal-mode</code></span>
         <span class="pill">spec: <code>docs/superpowers/specs/2026-06-22-loop-goal-mode-spec.html</code></span>
-        <span class="pill">9 phases · TDD</span>
+        <span class="pill">8 phases · TDD</span>
       </div>
       <div class="legend">
         <span><i class="sw" style="background:#d23b53"></i> ✎ write a test first (red)</span>
@@ -150,10 +149,7 @@ QDEVBOT_E2E=1 npx vitest run tests/e2e            # T1 — RPC/driver mechanics
 
 # Python (bench wrapper / evolve)
 source ~/miniforge3/etc/profile.d/conda.sh &amp;&amp; conda activate instrMCPdev
-cd qdevbot &amp;&amp; pytest
-
-# Docker task reward (T2, P8 only)
-python -c "from qdevbot import run_e2e; print(run_e2e(goals=[...]).reward)"</code></pre>
+cd qdevbot &amp;&amp; pytest</code></pre>
       </div>
 
       <div class="callout warn">
@@ -177,10 +173,10 @@ python -c "from qdevbot import run_e2e; print(run_e2e(goals=[...]).reward)"</cod
  └─ P1 ContinuationDriver ─────────────┐
  └─ P2 GoalStore ── P3 Goal mode ── P4 Durability
                        └─ P5 Goal queue ── P6 Recap
-                                              └─ P7 Surfaces (needs P1–P6) ── P8 Bench E2E</code></pre>
+                                              └─ P7 Surfaces (needs P1–P6)</code></pre>
       <p class="meta-line">Strictly ordered for safety, but P1 (loop) and P2 (store) are independent after
-        P0 and may proceed in parallel. P7 wires every prior phase to the TUI/RPC/bench surfaces; P8 is the
-        final real-task reward gate.</p>
+        P0 and may proceed in parallel. P7 wires every prior phase to the TUI/RPC surfaces and is the final
+        phase. Docker/bench reward is <b>out of scope</b> for this functional milestone.</p>
     </section>
 
     <!-- P0 -->
@@ -336,38 +332,19 @@ python -c "from qdevbot import run_e2e; print(run_e2e(goals=[...]).reward)"</cod
           <span class="pmeta"><span class="badge b-dep">deps: P1–P6</span><span class="badge b-loop">Spec 1</span><span class="badge b-goal">Spec 2</span><span class="badge b-e2e">all T1 via RPC</span></span>
         </div>
         <div class="body">
-          <p class="meta-line"><b>Objective:</b> expose the modes the way real users reach them, and re-run every T1 E2E through the canonical RPC path.</p>
-          <p class="meta-line"><b>Files:</b> <code>src/tui/commands.ts</code> + <code>App.tsx</code> (route <code>handleSubmit</code>→driver, status box), <code>src/rpc.ts</code> (mode param + methods/events), <code>qdevbot/bench/runner.py</code> (ordered <code>goals[]</code>).</p>
+          <p class="meta-line"><b>Objective:</b> expose the modes the way real users reach them (TUI + RPC), and re-run every T1 E2E through the canonical RPC path.</p>
+          <p class="meta-line"><b>Files:</b> <code>src/tui/commands.ts</code> + <code>App.tsx</code> (route <code>handleSubmit</code>→driver, status box), <code>src/rpc.ts</code> (mode param + methods/events).</p>
           <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#goal-surfaces">#goal-surfaces</a></span></p>
           <ul class="steps">
             <li class="test"><span class="sid">P7-T1</span> ink tests: <code>/loop</code>, <code>/goal start|status|pause|resume|cancel|budget</code>, <code>/goal queue add|list|rm|mv|clear</code>, <code>/goal skip</code> parse + status box renders goal/queue/recap.</li>
             <li class="test"><span class="sid">P7-T2</span> Re-run the full T1 suite through real RPC: <code>E2E-L1..L3</code>, <code>E2E-G1..G5</code>, <code>E2E-Q1..Q4</code>, <code>E2E-R1..R3</code>.</li>
             <li><span class="sid">P7-S1</span> TUI: route <code>handleSubmit</code> + background-notify through the driver; render the status box from driver/goal events; Esc → <code>pauseOnInterrupt</code>.</li>
             <li><span class="sid">P7-S2</span> RPC: <code>mode</code> param on <code>prompt</code>; <code>goal.*</code> + <code>goal.queue.*</code> methods; <code>goal.updated</code>/<code>goal.queue.updated</code>/<code>goal.recap.updated</code> events.</li>
-            <li><span class="sid">P7-S3</span> Bench runner: accept ordered <code>goals[]</code> (first active, rest enqueued); single-objective path still works.</li>
           </ul>
-          <div class="done"><b>Done when:</b> P7-T1 green + the full T1 E2E suite green via RPC.</div>
+          <div class="done"><b>Done when:</b> P7-T1 green + the full T1 E2E suite green via RPC. <span style="color:var(--ink-faint)">(Final phase — Docker/bench out of scope.)</span></div>
         </div>
       </div>
 
-      <!-- P8 -->
-      <div class="phase" id="p8">
-        <div class="head">
-          <span class="pid">P8</span><span class="ptitle">Docker / bench task E2E (T2)</span>
-          <span class="pmeta"><span class="badge b-dep">deps: P7</span><span class="badge b-e2e">E2E-Q5</span></span>
-        </div>
-        <div class="body">
-          <p class="meta-line"><b>Objective:</b> goal mode (with a queue) on a real qdevbench task, end-to-end reward.</p>
-          <p class="meta-line"><b>Files:</b> <code>qdevbot/e2e.py</code> / <code>docker/run.sh</code> (thread <code>goals[]</code> through), test under <code>tests/</code> or <code>qdevbot</code>.</p>
-          <p class="meta-line"><b>Spec:</b> <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#e2e">#e2e</a></span> (Tier T2)</p>
-          <ul class="steps">
-            <li class="test"><span class="sid">P8-T1</span> <code>E2E-Q5</code>: <code>run_e2e(goals=[g1,g2])</code> on a silver task → both pursued in order, queue drains, <code>reward</code> reflects both.</li>
-            <li><span class="sid">P8-S1</span> Thread ordered <code>goals[]</code> through <code>run_e2e</code> → <code>docker/run.sh</code> → instruction files.</li>
-            <li><span class="sid">P8-S2</span> Full verification sweep (see Definition of done).</li>
-          </ul>
-          <div class="done"><b>Done when:</b> <code>E2E-Q5</code> reward as expected + full suite green.</div>
-        </div>
-      </div>
     </section>
 
     <!-- DOD -->
@@ -380,7 +357,6 @@ python -c "from qdevbot import run_e2e; print(run_e2e(goals=[...]).reward)"</cod
           <tr><td>Unit + integration</td><td><code>npx vitest run</code> green</td></tr>
           <tr><td>Real-API E2E (T1)</td><td><code>QDEVBOT_E2E=1 npx vitest run tests/e2e</code> — all 15 T1 cases (L1–3, G1–5, Q1–4, R1–3) green</td></tr>
           <tr><td>Python</td><td><code>pytest</code> green (no regressions in <code>qdevbot/</code>)</td></tr>
-          <tr><td>Task reward (T2)</td><td><code>E2E-Q5</code> reward as expected</td></tr>
           <tr><td>Spec parity</td><td>Every locked decision in <span class="ref"><a href="../specs/2026-06-22-loop-goal-mode-spec.html#decisions">spec#decisions</a></span> is exercised by ≥1 test</td></tr>
           <tr><td>No drift</td><td>Spec stays the single source of truth; any design change edits the HTML spec first, then the affected phase</td></tr>
         </tbody>

@@ -596,10 +596,10 @@ PendingGoal = { id, objective, createdAt, updatedAt }   // lightweight — budge
           <p>Events: <code>goal.updated</code> + <code>goal.queue.updated</code> so clients re-render.</p>
         </div>
         <div class="card tight">
-          <h4>Bench runner</h4>
-          <p>Ordered <code>goals[]</code> input — first element becomes the active goal, the rest are
-            enqueued in order; one auto-draining run evaluates each completion. The single-objective flag
-            still works (one-element list).</p>
+          <h4>Bench runner <span class="tag-inline" style="background:#fdf0df;color:#8a4d05">deferred</span></h4>
+          <p><b>Out of scope for the functional milestone.</b> Kept in the design for later: ordered
+            <code>goals[]</code> input — first element active, the rest enqueued; single-objective flag still
+            works. Not built or tested now (no Docker/bench in this milestone).</p>
         </div>
       </div>
     </section>
@@ -677,10 +677,10 @@ PendingGoal = { id, objective, createdAt, updatedAt }   // lightweight — budge
             <code>QDEVBOT_E2E=1</code> + an API key so keyless CI skips them.</p>
         </div>
         <div class="card tight">
-          <h4>Tier T2 — Task reward (Docker bench)</h4>
-          <p><code>run_e2e()</code> → <code>docker/run.sh</code> → <code>reward.txt</code> on a real
-            qdevbench silver task with the instrMCP sidecar. Asserts end-to-end <b>reward</b> for goal mode
-            on a genuine measurement task.</p>
+          <h4>Tier T2 — Task reward (Docker bench) <span class="tag-inline" style="background:#fdf0df;color:#8a4d05">deferred · out of scope</span></h4>
+          <p><b>Out of scope for this functional milestone</b> — we test behavior, not benchmark reward, and
+            no Docker is required. Recorded for the future: <code>run_e2e()</code> → <code>reward.txt</code>
+            on a silver task. Not built or run now.</p>
         </div>
       </div>
 
@@ -721,7 +721,6 @@ PendingGoal = { id, objective, createdAt, updatedAt }   // lightweight — budge
           <tr><td><code>E2E-Q2</code><br>T1</td><td>A (tiny budget) blocks with B queued; then <code>/goal skip</code>.</td><td>On A <code>blocked</code>, B is <b>NOT</b> promoted; <code>goal.queue.updated</code> still shows B; a notice fires. <code>/goal skip</code> drops A and promotes B.</td></tr>
           <tr><td><code>E2E-Q3</code><br>T1</td><td>A active, B queued; <code>/goal cancel</code>.</td><td>A dropped; B <b>auto-promoted</b> and started.</td></tr>
           <tr><td><code>E2E-Q4</code><br>T1</td><td>Objective tells the agent to enqueue a follow-up, and to attempt more enqueues than the spawn cap.</td><td><code>enqueue_goal</code> adds an item (within cap); the follow-up runs after the current goal completes; enqueues <b>past the cap are refused</b> with a clear message.</td></tr>
-          <tr><td><code>E2E-Q5</code><br>T2</td><td><code>run_e2e(goals=[g1, g2])</code> on a silver task.</td><td>Both goals pursued in order; queue drains; <code>reward</code> reflects both objectives.</td></tr>
         </tbody>
       </table></div>
 
