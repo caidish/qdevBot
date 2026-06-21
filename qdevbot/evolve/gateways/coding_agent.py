@@ -103,6 +103,71 @@ class CodexRunner:
         )
 
 
+class ClaudeCodeRunner:
+    name = "claude-code"
+
+    def run(self, task: AgentTask) -> AgentRunResult:
+        model = task.model or "claude-sonnet-4-5"
+        argv = [
+            "claude",
+            "-p", task.prompt,
+            "--output-format", "text",
+            "--permission-mode", "acceptEdits",
+            "--allowedTools", "Bash,Edit,Write,Read",
+        ]
+        transcript_path = str(task.workspace / ".claude-transcript.txt")
+        try:
+            result = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                timeout=task.timeout_sec,
+                cwd=str(task.workspace),
+                env=task.env,
+            )
+        except FileNotFoundError:
+            return AgentRunResult(
+                status="error",
+                exit_code=-1,
+                transcript_path=None,
+                output="claude CLI not found",
+            )
+        except subprocess.TimeoutExpired as exc:
+            partial_stdout = exc.stdout or ""
+            partial_stderr = exc.stderr or ""
+            if isinstance(partial_stdout, bytes):
+                partial_stdout = partial_stdout.decode(errors="replace")
+            if isinstance(partial_stderr, bytes):
+                partial_stderr = partial_stderr.decode(errors="replace")
+            transcript_content = partial_stdout + "\n--- STDERR ---\n" + partial_stderr
+            try:
+                Path(transcript_path).write_text(transcript_content)
+            except Exception:
+                transcript_path = None
+            return AgentRunResult(
+                status="timeout",
+                exit_code=-1,
+                transcript_path=transcript_path,
+                output=partial_stdout,
+            )
+
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        transcript_content = stdout + "\n--- STDERR ---\n" + stderr
+        try:
+            Path(transcript_path).write_text(transcript_content)
+        except Exception:
+            transcript_path = None
+
+        status = "ok" if result.returncode == 0 else "error"
+        return AgentRunResult(
+            status=status,
+            exit_code=result.returncode,
+            transcript_path=transcript_path,
+            output=stdout,
+        )
+
+
 class FakeCodingAgentRunner:
     name = "fake"
 

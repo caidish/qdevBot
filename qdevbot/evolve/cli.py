@@ -31,8 +31,11 @@ def _make_github_gateway() -> GitHubGateway:
     return GhCliGitHubGateway()
 
 
-def _make_coding_agent_runner(model: Optional[str] = None) -> CodingAgentRunner:
+def _make_coding_agent_runner(model: Optional[str] = None, agent_type: str = "codex") -> CodingAgentRunner:
     """Seam for monkeypatching in tests."""
+    from .gateways.coding_agent import ClaudeCodeRunner
+    if agent_type == "claude":
+        return ClaudeCodeRunner()
     return CodexRunner()
 
 DEFAULT_BENCH_RUNS_ROOT = Path.home() / ".qdevbot" / "bench" / "runs"
@@ -235,6 +238,115 @@ def cmd_reproduce(args) -> int:
     return 0
 
 
+def cmd_fix(args) -> int:
+    from .schema import StageRecord
+    from .gateways.validation import ValidationRunner
+    from .stages.fix import fix_issue, build_fix_prompt, branch_name
+
+    # Enforce flag dependencies
+    if (args.validate or args.open_pr) and not args.run_agent:
+        print("error: --validate and --open-pr require --run-agent", file=sys.stderr)
+        return 2
+
+    store = EvolutionStore(runs_root=Path(args.out_root) if args.out_root else DEFAULT_RUNS_ROOT)
+    run = store.create_run(workflow="issue_to_pr", input_kind="github_issue", input_ref=args.issue)
+    gateway = _make_github_gateway()
+    sandbox = Sandbox()
+    dry_run = not args.run_agent
+    repo_root = Path(args.repo) if args.repo else Path(__file__).resolve().parents[2]
+    commit = getattr(args, 'commit', None)
+    keep_sandbox = getattr(args, 'keep_sandbox', False)
+    base = getattr(args, 'base', 'main')
+
+    runner = _make_coding_agent_runner(getattr(args, 'model', None), getattr(args, 'agent', 'codex')) if args.run_agent else None
+    validator = ValidationRunner() if (args.validate or dry_run) else None
+
+    # Load issue from JSON file if provided
+    preloaded_issue = None
+    if getattr(args, 'issue_json', None):
+        with open(args.issue_json) as f:
+            preloaded_issue = json.load(f)
+
+    if dry_run:
+        # Need an issue for the plan — either preloaded or fetched
+        if preloaded_issue is None:
+            try:
+                preloaded_issue = gateway.view_issue(args.issue)
+            except Exception as e:
+                print(f"error fetching issue: {e}", file=sys.stderr)
+                return 1
+
+        result = fix_issue(
+            store, run, gateway, sandbox, runner, validator,
+            dry_run=True, validate=args.validate, open_pr=args.open_pr,
+            repo_root=repo_root, commit=commit, base=base, issue=preloaded_issue,
+        )
+
+        # Print dry-run plan
+        print("DRY RUN (use --run-agent to execute):")
+        print(f"  agent:      {getattr(args, 'agent', 'codex')}")
+        print(f"  branch:     {result.branch}")
+        print(f"  pr title:   fix: {preloaded_issue.get('title', '')} (#{preloaded_issue.get('number', '')})")
+        print()
+        print("  validation commands (if --validate):")
+        if validator:
+            for cmd in validator.plan(store.run_dir(run.run_id) / "sandbox", []):
+                print(f"    {' '.join(cmd)}")
+        print()
+        stage_path = store.run_dir(run.run_id) / "stages" / "fix.json"
+        stage_data = json.loads(stage_path.read_text())
+        print("  fix prompt preview (first 10 lines):")
+        for line in stage_data.get("prompt", "").splitlines()[:10]:
+            print(f"    {line}")
+        print()
+        print("  PR body preview (first 10 lines):")
+        for line in result.pr_body.splitlines()[:10]:
+            print(f"    {line}")
+        return 0
+
+    # Non-dry-run
+    started_at = utcnow_iso()
+    try:
+        result = fix_issue(
+            store, run, gateway, sandbox, runner, validator,
+            dry_run=False, validate=args.validate, open_pr=args.open_pr,
+            repo_root=repo_root, commit=commit, base=base, issue=preloaded_issue,
+        )
+    except Exception as e:
+        run.status = "error"
+        run.stages.append(StageRecord(
+            name="fix",
+            status="error",
+            started_at=started_at,
+            finished_at=utcnow_iso(),
+            error=str(e),
+        ))
+        store.checkpoint(run)
+        if not keep_sandbox:
+            try:
+                dest = store.run_dir(run.run_id) / "sandbox"
+                sandbox.teardown(dest, run_dir=store.run_dir(run.run_id))
+            except Exception:
+                pass
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+    if not dry_run and not keep_sandbox:
+        dest = store.run_dir(run.run_id) / "sandbox"
+        sandbox.teardown(dest, run_dir=store.run_dir(run.run_id))
+
+    print(result.status)
+    if result.branch:
+        print(f"branch: {result.branch}")
+    if result.pr_url:
+        print(f"pr: {result.pr_url}")
+    transcript_dir = store.run_dir(run.run_id) / "transcripts"
+    if transcript_dir.exists():
+        for f in transcript_dir.iterdir():
+            print(f"transcript: {f}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qdevbot-evolve", description="qdevBot self-evolving module")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -285,6 +397,28 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--issue-json", dest="issue_json",
                     help="path to a JSON file with issue fields (skips the gh issue view call)")
     pr.set_defaults(func=cmd_reproduce)
+
+    pf = sub.add_parser("fix", help="fix a GitHub issue in a sandbox (Workflow A second half)")
+    pf.add_argument("--issue", required=True, help="GitHub issue number or ref")
+    pf.add_argument("--repo", help="local repo root to clone (default: qdevBot repo)")
+    pf.add_argument("--commit", help="specific commit to checkout in sandbox")
+    pf.add_argument("--base", default="main", help="base branch for PR (default: main)")
+    pf.add_argument("--out-root", dest="out_root",
+                    help=f"evolution runs root (default: {DEFAULT_RUNS_ROOT})")
+    pf.add_argument("--run-agent", dest="run_agent", action="store_true",
+                    help="actually run the coding agent (default: dry-run)")
+    pf.add_argument("--validate", action="store_true",
+                    help="run validation gates after agent (requires --run-agent)")
+    pf.add_argument("--open-pr", dest="open_pr", action="store_true",
+                    help="push branch and open PR (requires --run-agent)")
+    pf.add_argument("--keep-sandbox", dest="keep_sandbox", action="store_true",
+                    help="keep sandbox dir after run")
+    pf.add_argument("--agent", default="codex", choices=["codex", "claude"],
+                    help="which coding agent to use (default: codex)")
+    pf.add_argument("--model", help="model for coding agent")
+    pf.add_argument("--issue-json", dest="issue_json",
+                    help="path to JSON file with issue fields (skips the gh issue view call)")
+    pf.set_defaults(func=cmd_fix)
 
     return p
 

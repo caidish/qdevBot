@@ -9,10 +9,12 @@ from .schema import EvolutionRun, StageRecord
 from .store import EvolutionStore
 from .gateways.github import GitHubGateway, GhCliGitHubGateway, FakeGitHubGateway
 from .gateways.sandbox import Sandbox, SandboxInfo
-from .gateways.coding_agent import CodingAgentRunner, CodexRunner, FakeCodingAgentRunner, AgentTask, AgentRunResult
+from .gateways.coding_agent import CodingAgentRunner, CodexRunner, ClaudeCodeRunner, FakeCodingAgentRunner, AgentTask, AgentRunResult
+from .gateways.validation import ValidationRunner, FakeValidationRunner, GateResult, ValidationReport
 from .classify import classify_issue
 from .stages.post import post_issue, AlreadyPostedError
 from .stages.reproduce import build_repro_prompt, reproduce_issue, ReproduceOutput
+from .stages.fix import fix_issue, build_fix_prompt, branch_name, render_pr_body, FixOutput
 
 
 def run_bench_to_issue(seed_dir, store: EvolutionStore) -> EvolutionRun:
@@ -35,4 +37,8 @@ __all__ = [
     "CodingAgentRunner", "CodexRunner", "FakeCodingAgentRunner", "AgentTask", "AgentRunResult",
     "classify_issue",
     "build_repro_prompt", "reproduce_issue", "ReproduceOutput",
+    # MVP-4
+    "ClaudeCodeRunner",
+    "ValidationRunner", "FakeValidationRunner", "GateResult", "ValidationReport",
+    "fix_issue", "build_fix_prompt", "branch_name", "render_pr_body", "FixOutput",
 ]
