@@ -57,6 +57,32 @@ def test_run_one_task_reads_reward_and_result_for_specific_seed(tmp_path: Path):
     assert result.row.trace_path == "tasks/QDB_TEST/seed-2/trace.jsonl"
 
 
+def test_run_one_task_passes_seed_to_docker_runner(tmp_path: Path):
+    task_dir = tmp_path / "task"
+    (task_dir / ".data").mkdir(parents=True)
+    (task_dir / ".data" / "task.json").write_text(json.dumps({"id": "QDB_TEST", "prompt": "x"}))
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    captured_cmd: list[str] = []
+
+    def fake_subprocess_run(cmd, **kwargs):
+        captured_cmd.extend(cmd)
+        i = cmd.index("--artifacts-dir")
+        adir = Path(cmd[i + 1])
+        adir.mkdir(parents=True, exist_ok=True)
+        (adir / "reward.txt").write_text("1\n")
+        class R: returncode = 0
+        return R()
+
+    with patch("qdevbot.bench.runner.subprocess.run", side_effect=fake_subprocess_run):
+        run_one_task(
+            task_dir=task_dir, task_id="QDB_TEST", run_dir=run_dir,
+            slot_id=0, run_id="run_x", timeout_sec=900, seed=7,
+        )
+
+    assert captured_cmd[captured_cmd.index("--seed") + 1] == "7"
+
+
 def test_run_one_task_records_error_on_subprocess_failure(tmp_path: Path):
     task_dir = tmp_path / "task"
     (task_dir / ".data").mkdir(parents=True)

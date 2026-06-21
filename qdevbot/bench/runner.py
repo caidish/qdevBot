@@ -108,6 +108,7 @@ def run_one_task(
         "--trace-file", str(trace_file),
         "--project", project,
         "--timeout-sec", str(timeout_sec),
+        "--seed", str(seed),
     ]
     proc = subprocess.run(cmd, check=False)
 

@@ -11,6 +11,7 @@
 #
 # Optional:
 #   --timeout-sec       per-task timeout in seconds (default 900)
+#   --seed              deterministic model sampling seed
 #
 # Exit code: 0 on smoke success (reward=1), 1 otherwise.
 
@@ -26,6 +27,7 @@ ARTIFACTS_DIR=""
 TRACE_FILE=""
 PROJECT=""
 TIMEOUT_SEC="${QDEVBOT_TIMEOUT_SEC:-900}"
+SEED=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,6 +38,7 @@ while [[ $# -gt 0 ]]; do
     --trace-file) TRACE_FILE="$2"; shift 2 ;;
     --project) PROJECT="$2"; shift 2 ;;
     --timeout-sec) TIMEOUT_SEC="$2"; shift 2 ;;
+    --seed) SEED="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -71,8 +74,11 @@ export COMPOSE_INSTRUCTIONS_DIR="$INSTR_DIR"
 export COMPOSE_TRACE_FILE="$TRACE_FILE"
 export TASK_ID="$TASK_ID"
 export QDEVBOT_TIMEOUT_SEC="$TIMEOUT_SEC"
+if [[ -n "$SEED" ]]; then
+  export QDEVBOT_SEED="$SEED"
+fi
 
-echo "[run_one.sh] project=$PROJECT task=$TASK_ID timeout=${TIMEOUT_SEC}s"
+echo "[run_one.sh] project=$PROJECT task=$TASK_ID timeout=${TIMEOUT_SEC}s seed=${QDEVBOT_SEED:-unset}"
 docker compose -p "$PROJECT" --env-file .env up --build --abort-on-container-exit
 EXIT=$?
 

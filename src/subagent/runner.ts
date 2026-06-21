@@ -23,6 +23,7 @@ import type { WorkspaceIndexer } from "../retrieval/index.js";
 import { createToolResultPruner } from "../compaction/index.js";
 import { parseModelRef, resolveToolsConfig, resolveHooksConfig } from "../config.js";
 import { resolveModelFromConfig } from "../model-resolver.js";
+import { createDeterministicSeedPayloadHook, parseDeterministicSeed } from "../deterministic-seed.js";
 import { resolveRoleConfig, loadRoles } from "./role-registry.js";
 import { createSubagentTools } from "./tool-factory.js";
 import { buildSubagentPrompt, buildTaskMessage } from "./prompt-builder.js";
@@ -164,6 +165,9 @@ export class SubagentRunner {
       const transformContext = async (messages: AgentMessage[]): Promise<AgentMessage[]> => {
         return pruner(messages);
       };
+      const onPayload = createDeterministicSeedPayloadHook(
+        parseDeterministicSeed(process.env.QDEVBOT_SEED),
+      );
 
       const agent = new Agent({
         initialState: {
@@ -172,6 +176,7 @@ export class SubagentRunner {
         },
         convertToLlm,
         getApiKey,
+        onPayload,
         transformContext,
       });
 

@@ -46,6 +46,7 @@ services:
       - .env
     environment:
       - QDEVBOT_TIMEOUT_SEC=${QDEVBOT_TIMEOUT_SEC:-900}
+      - QDEVBOT_SEED=${QDEVBOT_SEED:-}
       - QDEVBOT_TRACE_FILE=/trace.jsonl
       - TASK_ID=${TASK_ID}
     volumes:

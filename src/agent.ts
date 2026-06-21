@@ -49,6 +49,7 @@ import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig } from "./config.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 import { resolveModelFromConfig } from "./model-resolver.js";
+import { createDeterministicSeedPayloadHook, parseDeterministicSeed } from "./deterministic-seed.js";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 
@@ -315,6 +316,9 @@ export async function createQdevBotSession(
   // --- Core Agent (LLM loop engine) ---
   const thinkingLevel = opts.thinkingLevel || config.agent.thinkingLevel;
   const autoRecallConfig = resolveAutoRecallConfig(config);
+  const onPayload = createDeterministicSeedPayloadHook(
+    parseDeterministicSeed(process.env.QDEVBOT_SEED),
+  );
 
   // --- Compose transformContext: pruner → state-loader → auto-recall → pending-todos → doom-loop ---
   const doomLoop = createDoomLoopTransform(hooksConfig.doomLoop, opts.trace);
@@ -344,6 +348,7 @@ export async function createQdevBotSession(
     },
     convertToLlm,
     getApiKey: configApiKeyResolver,
+    onPayload,
     transformContext,
   });
 
