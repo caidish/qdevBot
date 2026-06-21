@@ -4,10 +4,14 @@ from qdevbot.evolve.safety import redact_secrets
 def test_redacts_known_token_shapes():
     text = ("key=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "
             "gh=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 "
+            "gho=gho_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 "
+            "auth=Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0 "
             "goog=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz0123456")
     out = redact_secrets(text)
     assert "sk-ant-api03" not in out
     assert "ghp_ABCDEF" not in out
+    assert "gho_ABCDEF" not in out
+    assert "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0" not in out
     assert "AIzaSy" not in out
     assert "[REDACTED]" in out
 
