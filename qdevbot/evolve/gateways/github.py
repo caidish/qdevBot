@@ -5,6 +5,7 @@ shells out to `gh`. Tests use FakeGitHubGateway — real `gh` is never called.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import typing
 
@@ -12,6 +13,10 @@ import typing
 class GitHubGateway(typing.Protocol):
     def create_issue(self, title: str, body: str, labels: list[str]) -> str:
         """Create an issue and return its URL."""
+        ...
+
+    def view_issue(self, ref: str) -> dict:
+        """View an issue by number or ref. Returns dict with number, title, body, labels, state, url."""
         ...
 
 
@@ -39,14 +44,48 @@ class GhCliGitHubGateway:
             raise RuntimeError(result.stderr.strip())
         return result.stdout.strip()
 
+    def view_issue(self, ref: str) -> dict:
+        """Fetch issue details via gh CLI. Returns normalized dict."""
+        argv = ["gh", "issue", "view", ref, "--json", "number,title,body,labels,state,url"]
+        try:
+            result = subprocess.run(
+                argv, capture_output=True, text=True,
+                check=False, timeout=60,
+            )
+        except FileNotFoundError as e:
+            raise RuntimeError("gh CLI not found; install GitHub CLI to view issues") from e
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError("gh issue view timed out after 60s") from e
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip())
+        data = json.loads(result.stdout)
+        # gh returns labels as [{"name": "bug", ...}, ...] — normalize to list of strings
+        labels = [lbl["name"] for lbl in data.get("labels", [])]
+        return {
+            "number": data["number"],
+            "title": data["title"],
+            "body": data.get("body", ""),
+            "labels": labels,
+            "state": data.get("state", ""),
+            "url": data.get("url", ""),
+        }
+
 
 class FakeGitHubGateway:
     """Test double: records calls, returns deterministic fake URLs. Never shells out."""
 
-    def __init__(self) -> None:
+    def __init__(self, issues: dict[str, dict] | None = None) -> None:
         self.calls: list[dict] = []
+        self._issues: dict[str, dict] = issues if issues is not None else {}
 
     def create_issue(self, title: str, body: str, labels: list[str]) -> str:
         self.calls.append({"title": title, "body": body, "labels": labels})
         n = len(self.calls)
         return f"https://github.com/fake/repo/issues/{n}"
+
+    def view_issue(self, ref: str) -> dict:
+        self.calls.append({"method": "view_issue", "ref": ref})
+        key = str(ref)
+        if key not in self._issues:
+            raise RuntimeError(f"issue not found: {ref}")
+        return self._issues[key]

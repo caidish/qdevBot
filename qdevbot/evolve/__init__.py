@@ -2,12 +2,17 @@
 
 MVP-1 surface: ingest a bench run dir → local issue_draft.md.
 MVP-2 surface: post (or dry-run) a drafted issue to GitHub.
+MVP-3 surface: sandbox + Codex issue reproducer.
 """
 from .orchestrator import EvolutionContext, run_workflow, bench_to_issue_workflow
 from .schema import EvolutionRun, StageRecord
 from .store import EvolutionStore
 from .gateways.github import GitHubGateway, GhCliGitHubGateway, FakeGitHubGateway
+from .gateways.sandbox import Sandbox, SandboxInfo
+from .gateways.coding_agent import CodingAgentRunner, CodexRunner, FakeCodingAgentRunner, AgentTask, AgentRunResult
+from .classify import classify_issue
 from .stages.post import post_issue, AlreadyPostedError
+from .stages.reproduce import build_repro_prompt, reproduce_issue, ReproduceOutput
 
 
 def run_bench_to_issue(seed_dir, store: EvolutionStore) -> EvolutionRun:
@@ -25,4 +30,9 @@ __all__ = [
     # MVP-2
     "post_issue", "AlreadyPostedError",
     "GitHubGateway", "GhCliGitHubGateway", "FakeGitHubGateway",
+    # MVP-3
+    "Sandbox", "SandboxInfo",
+    "CodingAgentRunner", "CodexRunner", "FakeCodingAgentRunner", "AgentTask", "AgentRunResult",
+    "classify_issue",
+    "build_repro_prompt", "reproduce_issue", "ReproduceOutput",
 ]

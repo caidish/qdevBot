@@ -1,0 +1,102 @@
+"""Coding agent gateway: protocol + CodexRunner real impl + FakeCodingAgentRunner test double.
+
+SAFETY: Real agent (CodexRunner) is NEVER called without explicit --run-agent flag.
+Tests use FakeCodingAgentRunner only — no real codex is ever invoked in tests.
+"""
+from __future__ import annotations
+
+import subprocess
+import typing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional, Callable
+
+
+@dataclass
+class AgentTask:
+    prompt: str
+    workspace: Path
+    timeout_sec: int = 1800
+    env: Optional[dict] = None
+    model: Optional[str] = None
+
+
+@dataclass
+class AgentRunResult:
+    status: str          # "ok" | "timeout" | "error"
+    exit_code: int
+    transcript_path: Optional[str]
+    output: str
+
+
+class CodingAgentRunner(typing.Protocol):
+    name: str
+    def run(self, task: AgentTask) -> AgentRunResult: ...
+
+
+class CodexRunner:
+    name = "codex"
+
+    def run(self, task: AgentTask) -> AgentRunResult:
+        model = task.model or "gpt-4.1"
+        argv = [
+            "codex", "exec",
+            "--skip-git-repo-check",
+            "-m", model,
+            "--sandbox", "workspace-write",
+            "-C", str(task.workspace),
+            "-",
+        ]
+        transcript_path = str(task.workspace / ".codex-transcript.txt")
+        try:
+            result = subprocess.run(
+                argv,
+                input=task.prompt,
+                capture_output=True,
+                text=True,
+                timeout=task.timeout_sec,
+                env=task.env,
+            )
+        except FileNotFoundError:
+            return AgentRunResult(
+                status="error",
+                exit_code=-1,
+                transcript_path=None,
+                output="codex CLI not found",
+            )
+        except subprocess.TimeoutExpired:
+            return AgentRunResult(
+                status="timeout",
+                exit_code=-1,
+                transcript_path=None,
+                output="codex timed out",
+            )
+
+        output = result.stdout
+        # Write transcript
+        try:
+            Path(transcript_path).write_text(output)
+        except Exception:
+            transcript_path = None
+
+        status = "ok" if result.returncode == 0 else "error"
+        return AgentRunResult(
+            status=status,
+            exit_code=result.returncode,
+            transcript_path=transcript_path,
+            output=output,
+        )
+
+
+class FakeCodingAgentRunner:
+    name = "fake"
+
+    def __init__(self, result: AgentRunResult | Callable[[], AgentRunResult]):
+        self._result = result
+        self.tasks: list[AgentTask] = []
+
+    def run(self, task: AgentTask) -> AgentRunResult:
+        self.tasks.append(task)
+        if callable(self._result):
+            return self._result()
+        return self._result

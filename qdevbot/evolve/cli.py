@@ -1,28 +1,39 @@
 """Command-line entrypoint for the evolver.
 
 Subcommands:
-  analyze   ingest a bench seed dir and write a local issue_draft.md
-  list      list evolution runs
-  show      print one run's summary + draft path
-  issue     post (or dry-run) a drafted issue to GitHub
+  analyze    ingest a bench seed dir and write a local issue_draft.md
+  list       list evolution runs
+  show       print one run's summary + draft path
+  issue      post (or dry-run) a drafted issue to GitHub
+  reproduce  reproduce a GitHub issue in a sandbox
 """
 from __future__ import annotations
 
 import argparse
+import json
 import shlex
 import sys
 from pathlib import Path
+from typing import Optional
 
 from .store import EvolutionStore, DEFAULT_RUNS_ROOT
 from .orchestrator import EvolutionContext, run_workflow, bench_to_issue_workflow
 from .stages.ingest import find_latest_seed_dir
 from .gateways.github import GhCliGitHubGateway, GitHubGateway
+from .gateways.sandbox import Sandbox
+from .gateways.coding_agent import CodexRunner, CodingAgentRunner, FakeCodingAgentRunner
 from .stages.post import post_issue, AlreadyPostedError
+from .stages.reproduce import reproduce_issue
 
 
 def _make_github_gateway() -> GitHubGateway:
     """Seam for monkeypatching in tests — returns the real gh-CLI gateway."""
     return GhCliGitHubGateway()
+
+
+def _make_coding_agent_runner(model: Optional[str] = None) -> CodingAgentRunner:
+    """Seam for monkeypatching in tests."""
+    return CodexRunner()
 
 DEFAULT_BENCH_RUNS_ROOT = Path.home() / ".qdevbot" / "bench" / "runs"
 
@@ -144,6 +155,51 @@ def cmd_issue(args) -> int:
     return 0
 
 
+def cmd_reproduce(args) -> int:
+    store = EvolutionStore(runs_root=Path(args.out_root) if args.out_root else DEFAULT_RUNS_ROOT)
+    run = store.create_run(workflow="issue_to_pr", input_kind="github_issue", input_ref=args.issue)
+    gateway = _make_github_gateway()
+    sandbox = Sandbox()
+    runner = _make_coding_agent_runner(getattr(args, 'model', None))
+    dry_run = not args.run_agent
+    repo_root = Path(args.repo) if args.repo else Path(__file__).resolve().parents[3]
+    commit = getattr(args, 'commit', None)
+    keep_sandbox = getattr(args, 'keep_sandbox', False)
+
+    result = reproduce_issue(
+        store, run, gateway, sandbox, runner,
+        dry_run=dry_run, repo_root=repo_root, commit=commit,
+        model=getattr(args, 'model', None),
+    )
+
+    if dry_run:
+        print("DRY RUN (use --run-agent to execute):")
+        print(f"  classification: {result.classification}")
+        # Read stage JSON that reproduce_issue already wrote
+        stage_path = store.run_dir(run.run_id) / "stages" / "reproduce.json"
+        stage_data = json.loads(stage_path.read_text())
+        print("  sandbox commands:")
+        for cmd in stage_data.get("sandbox_commands", []):
+            print(f"    {cmd}")
+        print("  reproduction prompt:")
+        for line in stage_data.get("prompt", "").splitlines()[:20]:
+            print(f"    {line}")
+        return 0
+
+    if result.status == "error":
+        print(f"error: agent did not produce a clear verdict", file=sys.stderr)
+        print(f"sandbox: {run.sandbox_path}")
+        if result.transcript_path:
+            print(f"transcript: {result.transcript_path}")
+        return 1
+
+    print(result.status)
+    print(f"sandbox: {run.sandbox_path}")
+    if result.transcript_path:
+        print(f"transcript: {result.transcript_path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qdevbot-evolve", description="qdevBot self-evolving module")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -179,6 +235,19 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--label", action="append", metavar="LABEL",
                     help="extra label to add (repeatable)")
     pi.set_defaults(func=cmd_issue)
+
+    pr = sub.add_parser("reproduce", help="reproduce a GitHub issue in a sandbox")
+    pr.add_argument("--issue", required=True, help="GitHub issue number or ref")
+    pr.add_argument("--repo", help="local repo root to clone (default: qdevBot repo)")
+    pr.add_argument("--commit", help="specific commit to checkout in sandbox")
+    pr.add_argument("--out-root", dest="out_root",
+                    help=f"evolution runs root (default: {DEFAULT_RUNS_ROOT})")
+    pr.add_argument("--run-agent", dest="run_agent", action="store_true",
+                    help="actually run the coding agent (default: dry-run)")
+    pr.add_argument("--model", help="model for coding agent")
+    pr.add_argument("--keep-sandbox", dest="keep_sandbox", action="store_true",
+                    help="keep sandbox dir after run")
+    pr.set_defaults(func=cmd_reproduce)
 
     return p
 
