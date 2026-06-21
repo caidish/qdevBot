@@ -43,6 +43,8 @@ def run_workflow(ctx: EvolutionContext, stages: list[tuple[str, Stage]]) -> Evol
                                              "error": str(e), "t": rec.finished_at})
             ctx.store.checkpoint(ctx.run)
             return ctx.run
+    # The final stage sets the terminal run.status (e.g. "issue_drafted");
+    # run_workflow only stamps finished_at on full success.
     ctx.run.finished_at = utcnow_iso()
     ctx.store.checkpoint(ctx.run)
     return ctx.run

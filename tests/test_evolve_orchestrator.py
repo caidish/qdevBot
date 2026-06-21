@@ -60,5 +60,6 @@ def test_stage_error_is_recorded_and_resumable(tmp_path: Path):
     assert result.status == "error"
     assert result.stages[0].name == "ingest"
     assert result.stages[0].status == "error"
-    assert "trace.jsonl missing" in (result.stages[0].error or "")
+    assert result.stages[0].error is not None
+    assert "trace.jsonl missing" in result.stages[0].error
     assert store.load_run("evo_err").status == "error"
