@@ -75,6 +75,28 @@ def test_build_agent_result_handles_null_exit_code(tmp_path: Path):
     assert payload["success"] is False
 
 
+def test_build_agent_result_prefers_clean_final_response_file(tmp_path: Path):
+    from qdevbot.bench.retrieval import build_agent_result
+
+    seed_dir = tmp_path / "tasks" / "QDB_X" / "seed-0"
+    artifacts = seed_dir / "artifacts"
+    artifacts.mkdir(parents=True)
+    (artifacts / "result.json").write_text(json.dumps({
+        "task_id": "QDB_X", "exit_code": 0, "duration_seconds": 1.0,
+    }))
+    (artifacts / "agent.log").write_text(
+        '[entrypoint] Running qdevbot -m\n'
+        '{"status": "completed", "response": "noisy log copy"}\n'
+        '[entrypoint] Artifacts found: .db=0 .png=0 response_bytes=27\n'
+    )
+    (artifacts / "final_response.txt").write_text("Clean peak answer for grading.")
+    (seed_dir / "trace.jsonl").write_text("")
+
+    payload = build_agent_result(seed_dir, task_id="QDB_X", model="m")
+
+    assert payload["final_response"] == "Clean peak answer for grading."
+
+
 def test_write_summary_writes_agent_result_and_calls_extractor(tmp_path: Path):
     """write_summary writes agent_result.json then invokes ResultExtractor.extract_run."""
     from qdevbot.bench.retrieval import write_summary

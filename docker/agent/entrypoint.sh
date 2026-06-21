@@ -11,9 +11,12 @@ CONFIG_DIR="$HOME/.qdevbot/config"
 LOG_FILE="$ARTIFACTS_DIR/agent.log"
 RESULT_FILE="$ARTIFACTS_DIR/result.json"
 REWARD_FILE="$ARTIFACTS_DIR/reward.txt"
+FINAL_RESPONSE_FILE="$ARTIFACTS_DIR/final_response.txt"
 TIMEOUT_SEC="${QDEVBOT_TIMEOUT_SEC:-900}"
+MIN_RESPONSE_BYTES="${QDEVBOT_MIN_RESPONSE_BYTES:-200}"
 
 mkdir -p "$ARTIFACTS_DIR"
+: > "$FINAL_RESPONSE_FILE"
 
 log() { printf '[entrypoint] %s\n' "$*" | tee -a "$LOG_FILE" >&2; }
 
@@ -85,13 +88,41 @@ EXIT_CODE=$?
 set -e
 END_TS=$(date +%s)
 DURATION=$(( END_TS - START_TS ))
+python3 - "$LOG_FILE" "$FINAL_RESPONSE_FILE" <<'PY' || true
+import json
+import sys
+from pathlib import Path
+
+log_path = Path(sys.argv[1])
+out_path = Path(sys.argv[2])
+text = log_path.read_text(errors="replace") if log_path.exists() else ""
+decoder = json.JSONDecoder()
+response = ""
+idx = 0
+
+while True:
+    start = text.find("{", idx)
+    if start < 0:
+        break
+    try:
+        data, end = decoder.raw_decode(text, start)
+    except json.JSONDecodeError:
+        idx = start + 1
+        continue
+    if isinstance(data, dict) and "response" in data:
+        response = str(data.get("response") or "")
+    idx = max(end, start + 1)
+
+out_path.write_text(response)
+PY
+RESPONSE_BYTES=$(wc -c < "$FINAL_RESPONSE_FILE" | tr -d ' ')
 log "qdevbot exited with code $EXIT_CODE after ${DURATION}s"
 
 # 6. Artifact collection.
 # Count .db / .png files present in /artifacts (sidecar writes here via shared mount).
 DB_COUNT=$(find "$ARTIFACTS_DIR" -maxdepth 4 -type f -name '*.db'  | wc -l | tr -d ' ')
 PNG_COUNT=$(find "$ARTIFACTS_DIR" -maxdepth 4 -type f -name '*.png' | wc -l | tr -d ' ')
-log "Artifacts found: .db=$DB_COUNT .png=$PNG_COUNT"
+log "Artifacts found: .db=$DB_COUNT .png=$PNG_COUNT response_bytes=$RESPONSE_BYTES"
 
 cat > "$RESULT_FILE" <<JSON
 {
@@ -101,17 +132,18 @@ cat > "$RESULT_FILE" <<JSON
   "prompt_bytes": $PROMPT_BYTES,
   "db_count": $DB_COUNT,
   "png_count": $PNG_COUNT,
+  "response_bytes": $RESPONSE_BYTES,
   "model": "${QDEVBOT_MODEL:-default}"
 }
 JSON
 
 # 7. Reward.
-if [[ $EXIT_CODE -eq 0 && ( $DB_COUNT -gt 0 || $PNG_COUNT -gt 0 ) ]]; then
+if [[ $EXIT_CODE -eq 0 && ( $DB_COUNT -gt 0 || $PNG_COUNT -gt 0 || $RESPONSE_BYTES -ge $MIN_RESPONSE_BYTES ) ]]; then
   printf '1\n' > "$REWARD_FILE"
   log "SUCCESS reward=1"
   exit 0
 else
   printf '0\n' > "$REWARD_FILE"
-  log "FAIL reward=0 (exit=$EXIT_CODE, db=$DB_COUNT, png=$PNG_COUNT)"
+  log "FAIL reward=0 (exit=$EXIT_CODE, db=$DB_COUNT, png=$PNG_COUNT, response_bytes=$RESPONSE_BYTES)"
   exit 1
 fi

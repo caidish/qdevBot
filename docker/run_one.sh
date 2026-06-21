@@ -57,7 +57,7 @@ fi
 mkdir -p "$ARTIFACTS_DIR"
 mkdir -p "$(dirname "$TRACE_FILE")"
 : > "$TRACE_FILE"   # truncate / create
-rm -f "$ARTIFACTS_DIR/reward.txt" "$ARTIFACTS_DIR/result.json" "$ARTIFACTS_DIR/agent.log"
+rm -f "$ARTIFACTS_DIR/reward.txt" "$ARTIFACTS_DIR/result.json" "$ARTIFACTS_DIR/agent.log" "$ARTIFACTS_DIR/final_response.txt"
 
 # Always tear down on exit, even on crash.
 cleanup() {

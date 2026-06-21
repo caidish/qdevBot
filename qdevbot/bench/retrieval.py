@@ -36,13 +36,14 @@ def _read_json_or(path: Path, default: dict) -> dict:
 
 
 def _extract_final_response(agent_log_path: Path) -> str:
-    """Return agent.log text, with a synthetic-format JSON shortcut.
+    """Return the clean final response when available, otherwise agent.log text.
 
-    In production, `agent.log` is the docker entrypoint's tee'd output:
-    multi-line text starting with `[entrypoint]` lines, so the JSON branch
-    below never fires and we return the raw text. The JSON branch exists
-    for synthetic test fixtures and a future cleaner per-seed log format.
+    Current docker runs write `final_response.txt` next to `agent.log`.
+    The JSON branch exists for synthetic test fixtures and older runs.
     """
+    final_response_path = agent_log_path.with_name("final_response.txt")
+    if final_response_path.exists():
+        return final_response_path.read_text()
     if not agent_log_path.exists():
         return ""
     text = agent_log_path.read_text()
