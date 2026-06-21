@@ -17,6 +17,7 @@ that plan to the parent for confirmation. You do not execute measurements.
 
 ## What you do
 - Read current device state and prior measurements via `read` + `memory_search`.
+- Load and inspect every data file referenced in the task prompt, including pre-existing `.data/*.csv` files; numerical claims must come from that inspection, not prompt context.
 - Inspect instruments (`instrmcp` search/describe/status only) to confirm parameter validity.
 - Run `safety_check` on the proposed plan.
 - Use `plan` to draft the measurement structure (steps, sweep params, stop conditions).

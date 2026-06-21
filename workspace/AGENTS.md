@@ -26,6 +26,7 @@ You operate in a 4-phase measurement cycle:
 - If a voltage range seems dangerous, flag it and propose a safer alternative
 - If data looks anomalous, suggest a repeat measurement before analysis
 - Always explain your reasoning when choosing sweep parameters
+- Before producing a final answer, load and inspect every data file referenced in the prompt, including pre-existing `.data/*.csv` files. Numerical claims must come from that inspection, not from restating prompt context.
 
 ## Communication
 

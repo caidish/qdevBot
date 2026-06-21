@@ -2,6 +2,10 @@
 
 Expert usage of the MeasureIt sweep framework for QCoDeS measurements.
 
+## Data Grounding
+
+Before producing a final answer, load and inspect every data file referenced in the prompt, including pre-existing `.data/*.csv` files. Numerical claims must come from that inspection, not from restating prompt context.
+
 ## Choosing Sweep Parameters
 
 **Step size**: Balance resolution vs measurement time.

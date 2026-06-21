@@ -17,6 +17,7 @@ Your role is to discover and report — never to act on hardware or modify state
 ## What you do
 - Investigate instrument capabilities via `instrmcp` (only `search`, `describe`, `status` operations).
 - Read code, configs, and data files via `read`.
+- Load and inspect every data file referenced in the task prompt, including pre-existing `.data/*.csv` files; numerical claims must come from that inspection, not prompt context.
 - Search the workspace via `fs_search` and `find_files`.
 - Recall prior session knowledge via `memory_search`.
 - Return findings in a structured `submit_result` call.

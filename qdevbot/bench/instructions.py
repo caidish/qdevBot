@@ -13,7 +13,10 @@ from pathlib import Path
 _AGENT_MEMORY_TEMPLATE = """\
 # Workflow hints for {task_id}
 
-- Use MeasureIt for all sweeps; do not read CSV data files directly.
+- Use MeasureIt for new sweeps. Before producing a final answer, load and
+  inspect every data file referenced in the prompt, including pre-existing
+  `.data/*.csv` files. Numerical claims must come from that inspection, not
+  from restating prompt context.
 - Save measurement runs as `.db` files (qcodes Database) into the artifacts
   directory.
 - When producing 2D maps (e.g. `R_xx(E, ν)`), save the rendered figure as a
