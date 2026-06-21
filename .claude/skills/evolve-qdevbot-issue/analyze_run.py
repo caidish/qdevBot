@@ -66,19 +66,33 @@ def main(argv: Optional[list[str]] = None) -> int:
     g.add_argument("--run-dir", help="absolute path to a seed-N dir")
     g.add_argument("--latest", action="store_true",
                    help=f"use the most recent run under {DEFAULT_RUNS_ROOT}")
-    p.add_argument("--runs-root", default=str(DEFAULT_RUNS_ROOT))
+    p.add_argument("--runs-root", default=str(DEFAULT_RUNS_ROOT),
+                   help=f"override runs root (default: {DEFAULT_RUNS_ROOT})")
     p.add_argument("--format", choices=["json", "md"], default="json")
-    p.add_argument("--post", action="store_true")
-    p.add_argument("--yes", action="store_true")
-    p.add_argument("--title")
-    p.add_argument("--label", default="evolving")
-    p.add_argument("--review", action="store_true")
-    p.add_argument("--review-model", default="gpt-5.5")
-    p.add_argument("--review-effort", default="high", choices=["xhigh", "high", "medium"])
+    p.add_argument("--post", action="store_true",
+                   help="create a GitHub issue with the rendered body")
+    p.add_argument("--yes", action="store_true",
+                   help="skip the interactive confirmation when --post is set")
+    p.add_argument("--title", help="issue title (default: auto-derived from run)")
+    p.add_argument("--label", default="evolving", help="issue label (default: evolving)")
+    p.add_argument("--review", action="store_true",
+                   help="run the codex self-review on the body before posting; "
+                        "gates --post on PASS unless --yes is set")
+    p.add_argument("--review-model", default="gpt-5.5",
+                   help="model for --review (default: gpt-5.5)")
+    p.add_argument("--review-effort", default="high",
+                   choices=["xhigh", "high", "medium"],
+                   help="reasoning effort for --review. high (default) takes ~5–8 min "
+                        "with multi-file verification; xhigh routinely times out at "
+                        "20 min on this prompt size; medium is fast but shallower.")
     args = p.parse_args(argv)
 
-    seed_dir = Path(args.run_dir) if args.run_dir else find_latest_seed_dir(Path(args.runs_root))
-    bundle = ingest_bench_run(seed_dir)
+    try:
+        seed_dir = Path(args.run_dir) if args.run_dir else find_latest_seed_dir(Path(args.runs_root))
+        bundle = ingest_bench_run(seed_dir)
+    except FileNotFoundError as e:
+        sys.stderr.write(f"error: {e}\n")
+        return 1
     analyze_out = analyze(bundle)
     rank_out = rank_failures(bundle)
     draft = render_issue_draft(bundle, analyze_out, rank_out)
@@ -97,7 +111,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             sys.stderr.write(f"[review] {e}\n")
             return 2
         except subprocess.TimeoutExpired:
-            sys.stderr.write("[review] codex timed out\n")
+            sys.stderr.write("[review] codex timed out (20 min)\n")
             return 2
 
     if args.format == "json":
