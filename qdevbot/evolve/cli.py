@@ -350,6 +350,20 @@ def cmd_fix(args) -> int:
     return 0
 
 
+def cmd_dashboard(args) -> int:
+    """Launch the Textual TUI dashboard (requires textual extra)."""
+    try:
+        from .tui.app import run_dashboard
+    except ImportError:
+        print(
+            "textual not installed — run: pip install 'qdevbot[tui]'",
+            file=sys.stderr,
+        )
+        return 2
+    run_dashboard(args.out_root)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qdevbot-evolve", description="qdevBot self-evolving module")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -422,6 +436,11 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--issue-json", dest="issue_json",
                     help="path to JSON file with issue fields (skips the gh issue view call)")
     pf.set_defaults(func=cmd_fix)
+
+    pd = sub.add_parser("dashboard", help="launch read-only Textual TUI dashboard (requires [tui] extra)")
+    pd.add_argument("--out-root", dest="out_root",
+                    help=f"evolution runs root (default: {DEFAULT_RUNS_ROOT})")
+    pd.set_defaults(func=cmd_dashboard)
 
     return p
 

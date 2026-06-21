@@ -15,6 +15,7 @@ from .classify import classify_issue
 from .stages.post import post_issue, AlreadyPostedError
 from .stages.reproduce import build_repro_prompt, reproduce_issue, ReproduceOutput
 from .stages.fix import fix_issue, build_fix_prompt, branch_name, render_pr_body, FixOutput
+from .tui.data import RunRow, RunDetail, StageLine, run_rows, run_detail, read_artifact, status_style
 
 
 def run_bench_to_issue(seed_dir, store: EvolutionStore) -> EvolutionRun:
@@ -41,4 +42,7 @@ __all__ = [
     "ClaudeCodeRunner",
     "ValidationRunner", "FakeValidationRunner", "GateResult", "ValidationReport",
     "fix_issue", "build_fix_prompt", "branch_name", "render_pr_body", "FixOutput",
+    # MVP-5 TUI data layer (pure, no textual required)
+    "RunRow", "RunDetail", "StageLine",
+    "run_rows", "run_detail", "read_artifact", "status_style",
 ]

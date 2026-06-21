@@ -13,6 +13,7 @@ dependencies = []
 
 [project.optional-dependencies]
 bench = ["qdevbench"]
+tui = ["textual>=8"]
 dev = ["pytest", "pytest-asyncio"]
 
 [project.scripts]
