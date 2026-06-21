@@ -92,12 +92,19 @@ def test_build_fix_prompt():
 # ---------------------------------------------------------------------------
 
 def test_branch_name_with_title():
+    """branch_name is number-only — title is NOT included (SHOULD-FIX 7)."""
     from qdevbot.evolve.stages.fix import branch_name
 
     issue = {"number": 7, "title": "Some Crash Bug"}
     bname = branch_name(issue)
-    assert bname.startswith("evolve/issue-7-")
-    assert "some-crash-bug" in bname
+    assert bname == "evolve/issue-7"
+
+
+def test_branch_name():
+    """branch_name returns evolve/issue-<number> regardless of title (SHOULD-FIX 7)."""
+    from qdevbot.evolve.stages.fix import branch_name
+
+    assert branch_name({"number": 42, "title": "anything"}) == "evolve/issue-42"
 
 
 def test_branch_name_empty_title():
@@ -273,7 +280,7 @@ def test_fix_issue_fix_committed(tmp_path):
     )
 
     assert out.status == "fix_committed"
-    assert out.branch.startswith("evolve/issue-42")
+    assert out.branch == "evolve/issue-42"
     # run.branch set
     assert run.branch == out.branch
     # No create_pr called
@@ -344,12 +351,15 @@ def test_fix_issue_validation_failed(tmp_path):
 # 12. test_fix_issue_open_pr
 # ---------------------------------------------------------------------------
 
-def test_fix_issue_open_pr(tmp_path):
+def test_fix_issue_open_pr(tmp_path, monkeypatch):
+    """open_pr=True + validate=True: push_branch monkeypatched (no real push),
+    create_pr called with cwd=sandbox, branch is number-only (MUST-FIX 1, 2, 7)."""
     from qdevbot.evolve.gateways.github import FakeGitHubGateway
     from qdevbot.evolve.gateways.sandbox import Sandbox
     from qdevbot.evolve.gateways.coding_agent import AgentRunResult, AgentTask
     from qdevbot.evolve.gateways.validation import FakeValidationRunner
     from qdevbot.evolve.stages.fix import fix_issue
+    import qdevbot.evolve.stages.fix as fix_mod
 
     repo = make_git_repo(tmp_path)
     store, run = make_store_and_run(tmp_path)
@@ -369,6 +379,14 @@ def test_fix_issue_open_pr(tmp_path):
     writer = WritingRunner()
     validator = FakeValidationRunner()  # passes by default
 
+    # Monkeypatch push_branch so NO real push happens
+    push_calls: list = []
+
+    def fake_push_branch(repo_root, sandbox_path, branch):
+        push_calls.append({"repo_root": repo_root, "sandbox_path": sandbox_path, "branch": branch})
+
+    monkeypatch.setattr(fix_mod, "push_branch", fake_push_branch)
+
     out = fix_issue(
         store, run, gateway, sandbox, writer, validator,
         dry_run=False, validate=True, open_pr=True,
@@ -380,10 +398,175 @@ def test_fix_issue_open_pr(tmp_path):
     assert out.pr_url.startswith("https://github.com/fake/repo/pull/")
     # run.pr_url set
     assert run.pr_url == out.pr_url
+    # push_branch called exactly once
+    assert len(push_calls) == 1
     # create_pr called exactly once
     create_pr_calls = [c for c in gateway.calls if c.get("method") == "create_pr"]
     assert len(create_pr_calls) == 1
     call = create_pr_calls[0]
-    assert call["branch"].startswith("evolve/issue-42")
+    # branch is number-only (SHOULD-FIX 7)
+    assert call["branch"] == "evolve/issue-42"
     assert call["base"] == "main"
     assert "evolving" in (call["labels"] or [])
+    # cwd is the sandbox path (MUST-FIX 2)
+    sandbox_dir = store.run_dir(run.run_id) / "sandbox"
+    assert call["cwd"] == str(sandbox_dir)
+
+
+# ---------------------------------------------------------------------------
+# 13. test_push_branch_refuses_local_origin
+# ---------------------------------------------------------------------------
+
+def test_push_branch_refuses_local_origin(tmp_path):
+    """push_branch must raise RuntimeError when source origin is a local path (MUST-FIX 1)."""
+    from qdevbot.evolve.stages.fix import push_branch
+
+    # Create a source repo with a LOCAL path as origin
+    source = tmp_path / "source"
+    source.mkdir()
+    subprocess.run(["git", "init", "--initial-branch=main", str(source)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(source), "config", "user.email", "t@t.com"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(source), "config", "user.name", "T"], check=True, capture_output=True)
+    (source / "f.txt").write_text("x")
+    subprocess.run(["git", "-C", str(source), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(source), "commit", "-m", "init"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(source), "remote", "add", "origin", "/some/local/path"], check=True, capture_output=True)
+
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+
+    with pytest.raises(RuntimeError, match="refusing to push"):
+        push_branch(source, sandbox, "evolve/issue-1")
+
+
+# ---------------------------------------------------------------------------
+# 14. test_fix_issue_agent_error
+# ---------------------------------------------------------------------------
+
+def test_fix_issue_agent_error(tmp_path):
+    """Agent returning status='error' → FixOutput status='error', no branch, no PR (MUST-FIX 3)."""
+    from qdevbot.evolve.gateways.github import FakeGitHubGateway
+    from qdevbot.evolve.gateways.sandbox import Sandbox
+    from qdevbot.evolve.gateways.coding_agent import FakeCodingAgentRunner, AgentRunResult
+    from qdevbot.evolve.gateways.validation import FakeValidationRunner
+    from qdevbot.evolve.stages.fix import fix_issue
+
+    repo = make_git_repo(tmp_path)
+    store, run = make_store_and_run(tmp_path)
+
+    gateway = FakeGitHubGateway(issues={"42": FAKE_ISSUE})
+    sandbox = Sandbox()
+    runner = FakeCodingAgentRunner(AgentRunResult(status="error", exit_code=1, transcript_path=None, output="agent failed"))
+    validator = FakeValidationRunner()
+
+    out = fix_issue(
+        store, run, gateway, sandbox, runner, validator,
+        dry_run=False, validate=False, open_pr=False,
+        repo_root=repo, issue=FAKE_ISSUE,
+    )
+
+    assert out.status == "error"
+    assert run.status == "error"
+    # No branch committed
+    assert run.branch is None
+    # No create_pr
+    create_pr_calls = [c for c in gateway.calls if c.get("method") == "create_pr"]
+    assert len(create_pr_calls) == 0
+    # No evolve/issue-* branch in sandbox
+    sandbox_dir = store.run_dir(run.run_id) / "sandbox"
+    branch_result = subprocess.run(
+        ["git", "-C", str(sandbox_dir), "branch", "--list", "evolve/issue-*"],
+        capture_output=True, text=True,
+    )
+    assert branch_result.stdout.strip() == ""
+
+
+# ---------------------------------------------------------------------------
+# 15. test_fix_issue_open_pr_requires_validate
+# ---------------------------------------------------------------------------
+
+def test_fix_issue_open_pr_requires_validate(tmp_path):
+    """fix_issue(open_pr=True, validate=False) raises RuntimeError (SHOULD-FIX 4)."""
+    from qdevbot.evolve.gateways.github import FakeGitHubGateway
+    from qdevbot.evolve.gateways.sandbox import Sandbox
+    from qdevbot.evolve.gateways.coding_agent import FakeCodingAgentRunner, AgentRunResult
+    from qdevbot.evolve.gateways.validation import FakeValidationRunner
+    from qdevbot.evolve.stages.fix import fix_issue
+
+    repo = make_git_repo(tmp_path)
+    store, run = make_store_and_run(tmp_path)
+
+    gateway = FakeGitHubGateway(issues={"42": FAKE_ISSUE})
+    sandbox = Sandbox()
+    runner = FakeCodingAgentRunner(AgentRunResult(status="ok", exit_code=0, transcript_path=None, output=""))
+    validator = FakeValidationRunner()
+
+    with pytest.raises(RuntimeError, match="validate"):
+        fix_issue(
+            store, run, gateway, sandbox, runner, validator,
+            dry_run=False, validate=False, open_pr=True,
+            repo_root=repo, issue=FAKE_ISSUE,
+        )
+
+
+# ---------------------------------------------------------------------------
+# 16. test_fix_issue_open_pr_redacts_title
+# ---------------------------------------------------------------------------
+
+def test_fix_issue_open_pr_redacts_title(tmp_path, monkeypatch):
+    """PR title containing a secret token is redacted before create_pr (SHOULD-FIX 7)."""
+    from qdevbot.evolve.gateways.github import FakeGitHubGateway
+    from qdevbot.evolve.gateways.sandbox import Sandbox
+    from qdevbot.evolve.gateways.coding_agent import AgentRunResult, AgentTask
+    from qdevbot.evolve.gateways.validation import FakeValidationRunner
+    from qdevbot.evolve.stages.fix import fix_issue
+    import qdevbot.evolve.stages.fix as fix_mod
+
+    # Inject a fake secret into env
+    fake_token = "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    monkeypatch.setenv("MY_SECRET_TOKEN", fake_token)
+
+    # Create issue where title contains the secret
+    issue_with_secret = {
+        "number": 7,
+        "title": f"Bug caused by {fake_token}",
+        "body": "crash",
+        "labels": [],
+        "state": "open",
+        "url": "https://github.com/x/y/issues/7",
+    }
+
+    repo = make_git_repo(tmp_path)
+    store, run = make_store_and_run(tmp_path)
+
+    gateway = FakeGitHubGateway(issues={"7": issue_with_secret})
+    sandbox = Sandbox()
+
+    class WritingRunner:
+        name = "fake"
+        tasks: list = []
+
+        def run(self, task: AgentTask) -> AgentRunResult:
+            self.tasks.append(task)
+            (task.workspace / "fix.txt").write_text("fixed\n")
+            return AgentRunResult(status="ok", exit_code=0, transcript_path=None, output="ok")
+
+    writer = WritingRunner()
+    validator = FakeValidationRunner()
+
+    # Monkeypatch push_branch
+    monkeypatch.setattr(fix_mod, "push_branch", lambda *a, **kw: None)
+
+    out = fix_issue(
+        store, run, gateway, sandbox, writer, validator,
+        dry_run=False, validate=True, open_pr=True,
+        repo_root=repo, issue=issue_with_secret, base="main",
+    )
+
+    assert out.status == "pr_drafted"
+    create_pr_calls = [c for c in gateway.calls if c.get("method") == "create_pr"]
+    assert len(create_pr_calls) == 1
+    pr_call = create_pr_calls[0]
+    # The secret must NOT appear in the title
+    assert fake_token not in pr_call["title"]
+    assert "[REDACTED]" in pr_call["title"]

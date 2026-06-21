@@ -1,7 +1,6 @@
 """Fix stage: run coding agent to fix an issue, validate, commit, draft/open PR."""
 from __future__ import annotations
 
-import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -42,14 +41,40 @@ Your task:
 
 
 def branch_name(issue: dict) -> str:
-    """Generate a branch name like evolve/issue-<number>."""
+    """Generate a branch name like evolve/issue-<number> (number only — no title text)."""
     number = issue.get("number", "unknown")
-    title = issue.get("title", "")
-    # Sanitize title: lowercase, replace non-alphanumeric with dash, truncate
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].rstrip("-")
-    if slug:
-        return f"evolve/issue-{number}-{slug}"
     return f"evolve/issue-{number}"
+
+
+def push_branch(repo_root, sandbox_path, branch):
+    """Repoint the sandbox 'origin' to the SOURCE repo's GitHub upstream, then push.
+
+    Refuses if the source repo's origin is a local filesystem path (the sandbox
+    default), to avoid mutating the user's local repo.
+    """
+    # Resolve the source repo's real upstream
+    r = subprocess.run(
+        ["git", "-C", str(repo_root), "remote", "get-url", "origin"],
+        capture_output=True, text=True, timeout=30,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"cannot resolve source origin: {r.stderr.strip()}")
+    upstream = r.stdout.strip()
+    # A real GitHub upstream is http(s)://, git@host:, or ssh://. Anything else
+    # (a local path like /Users/... or file://) is refused.
+    if not (upstream.startswith("http://") or upstream.startswith("https://")
+            or upstream.startswith("git@") or upstream.startswith("ssh://")):
+        raise RuntimeError(
+            "refusing to push: source origin is local; --open-pr needs a GitHub upstream"
+        )
+    subprocess.run(
+        ["git", "-C", str(sandbox_path), "remote", "set-url", "origin", upstream],
+        check=True, capture_output=True, timeout=30,
+    )
+    subprocess.run(
+        ["git", "-C", str(sandbox_path), "push", "-u", "origin", branch],
+        check=True, capture_output=True, timeout=60,
+    )
 
 
 def render_pr_body(issue: dict, classification: str, diff: str, validation: Optional[ValidationReport]) -> str:
@@ -135,6 +160,9 @@ def fix_issue(
       Writes stages/fix.json with the plan. Returns FixOutput(dry_run=True, status="planned").
     dry_run=False: Clone, run agent, diff, commit, optionally validate, optionally PR.
     """
+    if open_pr and not validate:
+        raise RuntimeError("open_pr requires validate")
+
     started_at = utcnow_iso()
 
     # Fetch issue
@@ -197,6 +225,18 @@ def fix_issue(
         dest_transcript = transcripts_dir / "fix-transcript.txt"
         shutil.copy2(result.transcript_path, dest_transcript)
         saved_transcript_path = str(dest_transcript)
+
+    # MUST-FIX 3: terminal error if agent did not succeed
+    if result.status != "ok":
+        status = "error"
+        _write_fix_stage(store, run, started_at, classification, prompt, bname, "", None,
+                         saved_transcript_path, status)
+        run.status = status
+        store.checkpoint(run)
+        return FixOutput(
+            ran_agent=True, dry_run=False, status="error", branch=bname,
+            diff="", validation=None, pr_url=None, pr_body="",
+        )
 
     # Capture git diff
     try:
@@ -272,13 +312,11 @@ def fix_issue(
     pr_url: Optional[str] = None
     if open_pr:
         pr_title = f"fix: {issue.get('title', 'issue')} (#{issue.get('number', '')})"
+        pr_title = redact_secrets(pr_title, env_secret_values())
         pr_body = render_pr_body(issue, classification, diff, validation_report)
-        # Push branch to origin (sandbox clone: origin = repo_root)
-        subprocess.run(
-            ["git", "push", "-u", "origin", bname], cwd=str(dest),
-            check=True, capture_output=True, timeout=60,
-        )
-        pr_url = gateway.create_pr(bname, pr_title, pr_body, base, ["evolving"])
+        # Push branch: repoints sandbox origin to the source repo's GitHub upstream
+        push_branch(repo_root, dest, bname)
+        pr_url = gateway.create_pr(bname, pr_title, pr_body, base, ["evolving"], cwd=str(dest))
         run.pr_url = pr_url
         status = "pr_drafted"
     else:

@@ -247,6 +247,9 @@ def cmd_fix(args) -> int:
     if (args.validate or args.open_pr) and not args.run_agent:
         print("error: --validate and --open-pr require --run-agent", file=sys.stderr)
         return 2
+    if args.open_pr and not args.validate:
+        print("error: --open-pr requires --validate", file=sys.stderr)
+        return 2
 
     store = EvolutionStore(runs_root=Path(args.out_root) if args.out_root else DEFAULT_RUNS_ROOT)
     run = store.create_run(workflow="issue_to_pr", input_kind="github_issue", input_ref=args.issue)

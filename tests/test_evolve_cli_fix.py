@@ -193,3 +193,23 @@ def test_cli_fix_run_agent_exits_0(tmp_path, monkeypatch):
     assert rc == 0, f"Expected 0, got {rc}. stdout: {output!r} stderr: {err!r}"
     assert "fix_committed" in output or "no_change" in output
     assert len(writing_runner.tasks) == 1
+
+
+# ---------------------------------------------------------------------------
+# 5. test_cli_fix_open_pr_without_validate_exits_2
+# ---------------------------------------------------------------------------
+
+def test_cli_fix_open_pr_without_validate_exits_2(tmp_path, monkeypatch):
+    """--open-pr --run-agent without --validate exits 2 with clear error (SHOULD-FIX 4)."""
+    import qdevbot.evolve.cli as cli_mod
+
+    out_root = str(tmp_path / "runs")
+    captured_err = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", captured_err)
+
+    argv = ["fix", "--issue", "42", "--run-agent", "--open-pr", "--out-root", out_root]
+    rc = cli_mod.main(argv)
+
+    assert rc == 2
+    err_text = captured_err.getvalue()
+    assert "--open-pr requires --validate" in err_text or "--validate" in err_text

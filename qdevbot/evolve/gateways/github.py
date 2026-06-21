@@ -19,7 +19,7 @@ class GitHubGateway(typing.Protocol):
         """View an issue by number or ref. Returns dict with number, title, body, labels, state, url."""
         ...
 
-    def create_pr(self, branch: str, title: str, body: str, base: str = "main", labels: list[str] | None = None) -> str:
+    def create_pr(self, branch: str, title: str, body: str, base: str = "main", labels: list[str] | None = None, cwd: str | None = None) -> str:
         """Create a PR and return its URL."""
         ...
 
@@ -74,7 +74,7 @@ class GhCliGitHubGateway:
             "url": data.get("url", ""),
         }
 
-    def create_pr(self, branch: str, title: str, body: str, base: str = "main", labels: list[str] | None = None) -> str:
+    def create_pr(self, branch: str, title: str, body: str, base: str = "main", labels: list[str] | None = None, cwd: str | None = None) -> str:
         """Create a PR and return its URL."""
         if branch == base:
             raise ValueError("refusing to create PR: branch and base are the same")
@@ -84,7 +84,7 @@ class GhCliGitHubGateway:
         try:
             result = subprocess.run(
                 argv, input=body, capture_output=True, text=True,
-                check=False, timeout=120,
+                check=False, timeout=120, cwd=cwd,
             )
         except FileNotFoundError as e:
             raise RuntimeError("gh CLI not found; install GitHub CLI to create PRs") from e
@@ -114,6 +114,6 @@ class FakeGitHubGateway:
             raise RuntimeError(f"issue not found: {ref}")
         return self._issues[key]
 
-    def create_pr(self, branch: str, title: str, body: str, base: str = "main", labels: list[str] | None = None) -> str:
-        self.calls.append({"method": "create_pr", "branch": branch, "title": title, "body": body, "base": base, "labels": labels})
+    def create_pr(self, branch: str, title: str, body: str, base: str = "main", labels: list[str] | None = None, cwd: str | None = None) -> str:
+        self.calls.append({"method": "create_pr", "branch": branch, "title": title, "body": body, "base": base, "labels": labels, "cwd": cwd})
         return f"https://github.com/fake/repo/pull/{len(self.calls)}"

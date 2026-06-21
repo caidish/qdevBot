@@ -26,15 +26,15 @@ class ValidationRunner:
     def plan(self, workspace: Path, touched_files: list[str]) -> list[list[str]]:
         """Return the argv lists that WOULD be run (for dry-run display)."""
         return [
-            ["npx", "tsc", "--noEmit"],
-            ["npx", "vitest", "run"],
+            ["npx", "--no-install", "tsc", "--noEmit"],
+            ["npx", "--no-install", "vitest", "run"],
         ]
 
     def run(self, workspace: Path, touched_files: list[str]) -> ValidationReport:
         gates: list[GateResult] = []
 
         # Gate 1: TypeScript compile (cheap)
-        tsc_argv = ["npx", "tsc", "--noEmit"]
+        tsc_argv = ["npx", "--no-install", "tsc", "--noEmit"]
         try:
             r = subprocess.run(
                 tsc_argv, cwd=str(workspace),
@@ -51,7 +51,7 @@ class ValidationRunner:
         gates.append(GateResult(name="tsc", ok=tsc_ok, output=tsc_out))
 
         # Gate 2: vitest (expensive) — run even if tsc fails, but report overall not-ok
-        vitest_argv = ["npx", "vitest", "run"]
+        vitest_argv = ["npx", "--no-install", "vitest", "run"]
         try:
             r = subprocess.run(
                 vitest_argv, cwd=str(workspace),
@@ -81,7 +81,7 @@ class FakeValidationRunner:
         self.calls: list[dict] = []
 
     def plan(self, workspace: Path, touched_files: list[str]) -> list[list[str]]:
-        return [["npx", "tsc", "--noEmit"], ["npx", "vitest", "run"]]
+        return [["npx", "--no-install", "tsc", "--noEmit"], ["npx", "--no-install", "vitest", "run"]]
 
     def run(self, workspace: Path, touched_files: list[str]) -> ValidationReport:
         self.calls.append({"workspace": str(workspace), "touched_files": touched_files})

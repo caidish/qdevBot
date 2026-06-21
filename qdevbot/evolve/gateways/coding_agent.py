@@ -104,22 +104,29 @@ class CodexRunner:
 
 
 class ClaudeCodeRunner:
+    """Real Claude Code runner (gated behind --run-agent; untested here — fakes cover tests).
+
+    SAFETY CAVEAT: unlike CodexRunner (which uses `--sandbox workspace-write`), the Claude CLI
+    here has no built-in filesystem sandbox. cwd is set to the workspace and tools are limited to
+    Edit/Write/Read, but for UNTRUSTED issues this runner should be wrapped in an external
+    sandbox/container. Do not run it on untrusted input without isolation.
+    """
     name = "claude-code"
 
     def run(self, task: AgentTask) -> AgentRunResult:
         model = task.model or "claude-sonnet-4-5"
         argv = [
-            "claude",
-            "-p", task.prompt,
+            "claude", "-p",
             "--output-format", "text",
             "--permission-mode", "acceptEdits",
-            "--allowedTools", "Bash,Edit,Write,Read",
+            "--allowedTools", "Edit,Write,Read",
             "--model", model,
         ]
         transcript_path = str(task.workspace / ".claude-transcript.txt")
         try:
             result = subprocess.run(
                 argv,
+                input=task.prompt,
                 capture_output=True,
                 text=True,
                 timeout=task.timeout_sec,
