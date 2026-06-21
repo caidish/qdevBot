@@ -8,6 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from rich.markup import escape
+
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.widgets import DataTable, Footer, Header, Static
@@ -106,29 +108,30 @@ class EvolveDashboard(App):
         if self._detail is None:
             return
         d = self._detail
+        # Escape every dynamic field; our own [color] tags are added afterwards.
         lines = [
-            f"Run:      {d.run_id}",
-            f"Workflow: {d.workflow}",
-            f"Status:   [{status_style(d.status)}]{d.status}[/]",
-            f"Input:    {d.input_ref}",
-            f"Agent:    {d.agent or '—'}",
-            f"Branch:   {d.branch or '—'}",
-            f"Issue:    {d.issue_url or '—'}",
-            f"PR:       {d.pr_url or '—'}",
-            f"Note:     {d.note or '—'}",
+            f"Run:      {escape(d.run_id)}",
+            f"Workflow: {escape(d.workflow)}",
+            f"Status:   [{status_style(d.status)}]{escape(d.status)}[/]",
+            f"Input:    {escape(d.input_ref)}",
+            f"Agent:    {escape(d.agent or '—')}",
+            f"Branch:   {escape(d.branch or '—')}",
+            f"Issue:    {escape(d.issue_url or '—')}",
+            f"PR:       {escape(d.pr_url or '—')}",
+            f"Note:     {escape(d.note or '—')}",
             "",
             "── Stages ──",
         ]
         for s in d.stages:
-            dur = f" ({s.duration})" if s.duration else ""
-            lines.append(f"  [{status_style(s.status)}]{s.status}[/] {s.name}{dur}")
+            dur = f" ({escape(s.duration)})" if s.duration else ""
+            lines.append(f"  [{status_style(s.status)}]{escape(s.status)}[/] {escape(s.name)}{dur}")
 
         if d.artifacts:
             lines += ["", "── Artifacts ──"]
             for i, art in enumerate(d.artifacts):
                 prefix = "► " if i == self._artifact_index else "  "
-                lines.append(f"{prefix}{art}")
-            lines += ["", "Press [a] to cycle artifacts, [Enter] to view content."]
+                lines.append(f"{prefix}{escape(art)}")
+            lines += ["", r"Press \[a] to cycle artifacts, \[Enter] to view content."]
 
         self.query_one("#detail-panel", Static).update("\n".join(lines))
         self._render_artifact()
@@ -141,9 +144,10 @@ class EvolveDashboard(App):
         rel_path = self._detail.artifacts[self._artifact_index]
         try:
             content = read_artifact(self._store, self._detail.run_id, rel_path)
-            panel.update(f"── {rel_path} ──\n{content}")
+            # Escape both path and content so diffs/logs/JSON with [..] render literally.
+            panel.update(f"── {escape(rel_path)} ──\n{escape(content)}")
         except Exception as e:
-            panel.update(f"Error reading {rel_path}: {e}")
+            panel.update(f"Error reading {escape(rel_path)}: {escape(str(e))}")
 
     def action_refresh_runs(self) -> None:
         self._load_table()

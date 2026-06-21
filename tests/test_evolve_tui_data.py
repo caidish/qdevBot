@@ -203,6 +203,40 @@ class TestReadArtifact:
         result = read_artifact(store, run_id, "big.txt")
         assert len(result) <= 200 * 1024 + 100  # allow small overhead for truncation note
 
+    def test_large_file_truncation_notice(self, tmp_path):
+        """A file over the cap returns capped content + a truncation notice."""
+        from qdevbot.evolve.tui.data import read_artifact, _MAX_ARTIFACT_BYTES
+        store = EvolutionStore(runs_root=tmp_path)
+        run_id = "evo_2024-01-01_000000_bench"
+        _make_run(store, run_id=run_id)
+        run_dir = store.run_dir(run_id)
+        big = "x" * (_MAX_ARTIFACT_BYTES + 50 * 1024)
+        (run_dir / "big.txt").write_text(big)
+        result = read_artifact(store, run_id, "big.txt")
+        # A truncation notice is present.
+        assert "truncated" in result
+        # The on-disk content portion (leading 'x' run) must not exceed the cap.
+        x_count = len(result) - len(result.lstrip("x"))
+        assert x_count <= _MAX_ARTIFACT_BYTES
+
+    def test_does_not_read_whole_large_file(self, tmp_path, monkeypatch):
+        """The cap is applied while streaming — the whole file is not slurped."""
+        from qdevbot.evolve.tui import data as data_mod
+        from qdevbot.evolve.tui.data import read_artifact, _MAX_ARTIFACT_BYTES
+        store = EvolutionStore(runs_root=tmp_path)
+        run_id = "evo_2024-01-01_000000_bench"
+        _make_run(store, run_id=run_id)
+        run_dir = store.run_dir(run_id)
+        big = "x" * (_MAX_ARTIFACT_BYTES * 3)
+        (run_dir / "big.txt").write_text(big)
+        # If read_bytes() (slurp-the-whole-file) were used, this would fail.
+        from pathlib import Path as _P
+        def _boom(self):  # noqa: ANN001
+            raise AssertionError("read_bytes() must not be used — read with a cap")
+        monkeypatch.setattr(_P, "read_bytes", _boom)
+        result = read_artifact(store, run_id, "big.txt")
+        assert "truncated" in result
+
     def test_reads_nested_file(self, tmp_path):
         from qdevbot.evolve.tui.data import read_artifact
         store = EvolutionStore(runs_root=tmp_path)

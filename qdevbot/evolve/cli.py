@@ -354,12 +354,16 @@ def cmd_dashboard(args) -> int:
     """Launch the Textual TUI dashboard (requires textual extra)."""
     try:
         from .tui.app import run_dashboard
-    except ImportError:
-        print(
-            "textual not installed — run: pip install 'qdevbot[tui]'",
-            file=sys.stderr,
-        )
-        return 2
+    except ModuleNotFoundError as e:
+        # Only swallow the missing-textual case; re-raise anything else so a
+        # real bug in tui.app is not hidden behind the install hint.
+        if e.name == "textual" or (e.name or "").startswith("textual"):
+            print(
+                "textual not installed — run: pip install 'qdevbot[tui]'",
+                file=sys.stderr,
+            )
+            return 2
+        raise
     run_dashboard(args.out_root)
     return 0
 

@@ -148,10 +148,11 @@ def read_artifact(store: EvolutionStore, run_id: str, rel_path: str) -> str:
     if not target.is_relative_to(run_dir):
         raise ValueError(f"rel_path escapes run dir: {rel_path!r}")
 
-    raw = target.read_bytes()
+    # Read at most cap+1 bytes so a huge file is never fully loaded into memory.
+    with target.open("rb") as fh:
+        raw = fh.read(_MAX_ARTIFACT_BYTES + 1)
     if len(raw) > _MAX_ARTIFACT_BYTES:
-        truncated = raw[:_MAX_ARTIFACT_BYTES]
-        text = truncated.decode("utf-8", errors="replace")
+        text = raw[:_MAX_ARTIFACT_BYTES].decode("utf-8", errors="replace")
         return text + f"\n\n[... truncated at {_MAX_ARTIFACT_BYTES // 1024} KB ...]"
     return raw.decode("utf-8", errors="replace")
 
