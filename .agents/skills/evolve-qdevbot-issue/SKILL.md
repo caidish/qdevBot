@@ -171,11 +171,12 @@ The script will refuse to post unless review verdict was PASS. To force-post des
 **B. Post with custom body.** When you've manually curated a body that diverges from the script's render:
 
 ```bash
-gh issue create --label evolving --title "<title>" --body "$(cat <<'EOF'
+gh issue create --label evolving --title "<title>" --body-file - <<'EOF'
 <full body with Recommendation filled in>
 EOF
-)"
 ```
+
+(Prefer `--body-file -` over `--body "..."` so the body is passed via stdin, not the process argv — matching the shim and `qdevbot.evolve`'s GitHubGateway.)
 
 Capture the returned issue URL. Show it to the user.
 
