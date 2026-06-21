@@ -13,10 +13,12 @@ dependencies = []
 
 [project.optional-dependencies]
 bench = ["qdevbench"]
+tui = ["textual>=8"]
 dev = ["pytest", "pytest-asyncio"]
 
 [project.scripts]
 qdevbot-bench = "qdevbot.bench.cli:main"
+qdevbot-evolve = "qdevbot.evolve.cli:main"
 
 [tool.setuptools.packages.find]
 where = [".."]

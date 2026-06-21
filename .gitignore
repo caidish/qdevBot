@@ -104,3 +104,4 @@ undefined/
 !benchmark/silver/QDB_W2YJ34HTT/.data/QDB-W2YJ34HTT_I[-110]_BCDipole-vs-conductivity_zero-field.csv
 !benchmark/silver/QDB_WJ3FWNJMS/.data/QDB-WJ3FWNJMS_fig1d.csv
 !benchmark/silver/QDB_XUZ7TT87U/.data/QDB-XUZ7TT87U_Bare.csv
+*.zip
