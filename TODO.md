@@ -750,6 +750,6 @@ Input: qdevbot benchmark run or `qdevbot-bench` checkpoint output. This is the f
 - [x] MVP 0: design doc with interfaces, run schema, safety policy, and frontend wireframe. → `docs/superpowers/specs/2026-06-21-self-evolving-module-design.md`
 - [x] MVP 1: benchmark-run analyzer ingests a run directory and produces a local filesystem issue draft with evidence. → `qdevbot/evolve/` (Workflow B: ingest→rank→analyze→draft); plan `docs/superpowers/plans/2026-06-21-evolve-mvp1-bench-to-issue-draft.md`.
 - [x] MVP 2: benchmark-run analyzer files a GitHub issue with labels and artifact links.
-- [ ] MVP 3: local git-clone sandbox + single-agent Codex issue reproducer can produce `issue_absent` or `issue_reproduced`.
+- [x] MVP 3: local git-clone sandbox + single-agent Codex issue reproducer can produce `issue_absent` or `issue_reproduced`. → `qdevbot/evolve/gateways/{sandbox,coding_agent}.py`, `classify.py`, `stages/reproduce.py`, CLI `reproduce` subcommand; 17 new tests, 172 total.
 - [ ] MVP 4: issue reproducer can implement a fix, run validation, create a branch, and draft a PR; support both Codex and Claude Code through the same shell-out runner interface.
 - [ ] MVP 5: standalone lightweight TUI for run status, artifacts, PRs, and benchmark deltas.
