@@ -172,6 +172,10 @@ def cmd_reproduce(args) -> int:
         model=getattr(args, 'model', None),
     )
 
+    if not dry_run and not keep_sandbox:
+        dest = store.run_dir(run.run_id) / "sandbox"
+        sandbox.teardown(dest)
+
     if dry_run:
         print("DRY RUN (use --run-agent to execute):")
         print(f"  classification: {result.classification}")

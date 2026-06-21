@@ -4,7 +4,6 @@ import subprocess
 import sys
 import pytest
 from pathlib import Path
-import importlib
 
 
 def make_git_repo(tmp_path: Path) -> Path:
