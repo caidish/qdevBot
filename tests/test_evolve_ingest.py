@@ -57,6 +57,15 @@ def test_ingest_missing_trace_raises(tmp_path: Path):
         ingest_bench_run(seed_dir)
 
 
+def test_ingest_missing_agent_log_raises(tmp_path: Path):
+    seed_dir = tmp_path / "run_y" / "tasks" / "QDB_1" / "seed-0"
+    (seed_dir / "artifacts").mkdir(parents=True)
+    (seed_dir / "trace.jsonl").write_text('{"t": 0.0, "type": "agent_start"}\n')
+    # trace.jsonl present, artifacts/agent.log absent
+    with pytest.raises(FileNotFoundError):
+        ingest_bench_run(seed_dir)
+
+
 def test_legacy_run_dict_shape(tmp_path: Path):
     bundle = ingest_bench_run(_make_run(tmp_path))
     d = bundle.to_legacy_run_dict()

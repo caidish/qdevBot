@@ -95,7 +95,7 @@ def ingest_bench_run(seed_dir: Path) -> RunBundle:
     if not log_path.exists():
         raise FileNotFoundError(f"artifacts/agent.log missing at {log_path}")
 
-    run_dir = seed_dir.parent.parent.parent
+    run_dir = seed_dir.parent.parent.parent  # seed-N → task_id → tasks → run_dir
     manifest_path = run_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     task_id = seed_dir.parent.name
