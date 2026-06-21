@@ -75,9 +75,10 @@ def render_issue_draft(bundle: RunBundle, analyze_out: AnalyzeOutput,
 
     lines.append("## Analyze")
     lines.append("")
+    cls = rank_out.classifications[0] if rank_out.classifications else {}
     primary = rank_out.primary_bucket
-    reason = rank_out.classifications[0]["reason"] if rank_out.classifications else ""
-    conf = rank_out.classifications[0]["confidence"] if rank_out.classifications else "low"
+    reason = cls.get("reason", "")
+    conf = cls.get("confidence", "low")
     lines.append(f"**Suspected impact:** `{primary}` ({conf}) — {reason}")
     lines.append("")
     if patterns:

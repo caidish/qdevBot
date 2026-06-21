@@ -46,3 +46,11 @@ def test_draft_redacts_secrets_in_body():
     b = _bundle(calls)
     out = render_issue_draft(b, analyze(b), rank_failures(b))
     assert "sk-ant-api03" not in out.body
+
+
+def test_draft_no_patterns_uses_placeholder_recommendation():
+    b = _bundle([], status="smoke_fail")   # no calls → no patterns fire
+    out = render_issue_draft(b, analyze(b), rank_failures(b))
+    assert "No structured failure pattern detected" in out.body
+    assert "_No pattern-mapped fix" in out.body
+    assert "detected_patterns= -->" in out.body  # empty footer list
