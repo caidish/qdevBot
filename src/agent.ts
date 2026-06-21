@@ -28,10 +28,12 @@ import {
   resolveCompactionConfig,
   resolveHooksConfig,
   resolveToolsConfig,
+  resolveLoopConfig,
   type QdevBotConfig,
   type CompactionConfig,
   type Profile,
 } from "./config.js";
+import { LoopController } from "./loop/controller.js";
 import { SnapshotMap } from "./tools/internal/snapshots.js";
 import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
 import { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
@@ -93,6 +95,8 @@ export interface QdevBotSession {
   todoManager: TodoManager;
   /** Subagent runner for delegation — null when subagents are disabled. */
   subagentRunner: SubagentRunner | null;
+  /** Loop mode controller (Spec 1) — runs the continuation driver for /loop. */
+  loopController: LoopController;
   /** Workspace search indexer — null when workspace dir is unavailable. */
   workspaceIndexer: WorkspaceIndexer | null;
   /** Get the workspace indexer (lazy access for slash commands). */
@@ -270,20 +274,31 @@ export async function createQdevBotSession(
   const hooksConfig = resolveHooksConfig(config);
   const snapshots = new SnapshotMap();
   const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
-  const customTools = createCustomTools(
-    cwd,
-    toolsConfig,
-    hooksConfig,
-    snapshots,
-    instrMCPAdapter,
-    memoryManager,
-    workspaceIndexer,
-    bgConfig,
-    delegateOrchestrator,
-    subagentRunner?.getRoles() ?? null,
-    planning.tools,
-    opts.trace,
-  );
+
+  // Loop mode controller (Spec 1) — created before the session so its tools
+  // (end_loop) can be registered; the session is attached below.
+  const loopController = new LoopController({
+    loopConfig: resolveLoopConfig(config),
+    doomLoop: hooksConfig.doomLoop,
+  });
+
+  const customTools = [
+    ...createCustomTools(
+      cwd,
+      toolsConfig,
+      hooksConfig,
+      snapshots,
+      instrMCPAdapter,
+      memoryManager,
+      workspaceIndexer,
+      bgConfig,
+      delegateOrchestrator,
+      subagentRunner?.getRoles() ?? null,
+      planning.tools,
+      opts.trace,
+    ),
+    ...loopController.tools,
+  ];
   const activeToolNames = Object.keys(baseToolsOverride);
 
   // --- Build our system prompt ---
@@ -363,6 +378,9 @@ export async function createQdevBotSession(
   // --- Disable SDK auto-compaction (we manage it ourselves) ---
   session.setAutoCompactionEnabled(false);
 
+  // --- Attach the session to the loop controller (Spec 1) ---
+  loopController.attachSession(session);
+
   // --- Context usage helper ---
   function getContextUsage(): ContextUsageInfo | undefined {
     const usage = session.getContextUsage();
@@ -402,6 +420,7 @@ export async function createQdevBotSession(
     bgSignal,
     todoManager,
     subagentRunner,
+    loopController,
     workspaceDir,
     workspaceIndexer,
     getWorkspaceIndexer: () => workspaceIndexer,

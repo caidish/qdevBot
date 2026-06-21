@@ -1,15 +1,128 @@
 /**
  * ContinuationDriver (Spec 1) — the re-prompt loop above `session.prompt()`.
  *
- * P0 scaffolding stub. Implemented in P1.
+ * qdevBot delegates its turn loop to Pi-Agent: `session.prompt(msg)` runs one
+ * full turn (internally multi-step tool-use convergence). This driver sits
+ * ABOVE it and calls it repeatedly until a stop predicate fires. Loop mode and
+ * goal mode are two policies over this one driver.
+ *
+ * Loop body (per iteration):
+ *   throwIfAborted → prompt(first | continuation) → await turn end → accounting
+ *   → shouldContinue(ctx)?  no → stop(reason)
+ *                            yes → iteration++ (re-check caps)
+ *
+ * Accounting + abort reuse qdevBot's proven SubagentRunner pattern: subscribe to
+ * turn_end for token usage; `session.abort()` resolves the in-flight prompt()
+ * normally, so the driver detects the abort and stops with `aborted`.
+ *
  * See: docs/superpowers/specs/2026-06-22-loop-goal-mode-spec.html#loop-api
  */
 
-import type { DriverRunOptions, DriverResult } from "./types.js";
+import type { AgentSessionEvent } from "@mariozechner/pi-coding-agent";
+import type {
+  DriverRunOptions,
+  DriverResult,
+  DriverUsage,
+  StopReason,
+} from "./types.js";
 
 export class ContinuationDriver {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  async run(_options: DriverRunOptions): Promise<DriverResult> {
-    throw new Error("ContinuationDriver.run is not implemented yet (P1).");
+  async run(options: DriverRunOptions): Promise<DriverResult> {
+    const {
+      session,
+      signal,
+      firstMessage,
+      buildContinuation,
+      shouldContinue,
+      maxIterations,
+      hardCap,
+      onIteration,
+    } = options;
+
+    const usage: DriverUsage = {
+      turns: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      wallClockMs: 0,
+    };
+    const startedAt = Date.now();
+    let iterations = 0;
+    let lastText = "";
+    let aborted = false;
+
+    const finish = (stopReason: StopReason): DriverResult => {
+      usage.wallClockMs = Date.now() - startedAt;
+      return { stopReason, iterations, usage: { ...usage }, lastText };
+    };
+
+    // External abort signal → abort the in-flight prompt (resolves normally).
+    const onAbort = (): void => {
+      aborted = true;
+      void session.abort();
+    };
+    if (signal) {
+      if (signal.aborted) return finish("aborted");
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    // Token accounting from turn_end events (one per internal Pi turn).
+    const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+      if (event.type === "turn_end") {
+        const u = (event.message as { usage?: { input?: number; output?: number; totalTokens?: number } })?.usage;
+        if (u) {
+          if (typeof u.input === "number") usage.inputTokens = u.input;
+          if (typeof u.output === "number") usage.outputTokens += u.output;
+          if (typeof u.totalTokens === "number") usage.totalTokens = u.totalTokens;
+        }
+      }
+    });
+
+    try {
+      while (true) {
+        // Whole-run safety ceiling (defense-in-depth), checked before prompting.
+        if (iterations >= hardCap) return finish("hard_cap");
+        if (signal?.aborted || aborted) return finish("aborted");
+
+        const message =
+          iterations === 0 ? firstMessage : buildContinuation(iterations);
+
+        let promptError: unknown = null;
+        try {
+          await session.prompt(message);
+        } catch (err) {
+          promptError = err;
+        }
+
+        iterations++;
+        usage.turns = iterations;
+        usage.wallClockMs = Date.now() - startedAt;
+        lastText = session.getLastAssistantText() ?? lastText;
+
+        // Prefer the live context footprint for the token total when available.
+        const ctx = session.getContextUsage();
+        if (ctx && typeof ctx.tokens === "number") usage.totalTokens = ctx.tokens;
+
+        onIteration?.({ iteration: iterations, usage: { ...usage }, lastText });
+
+        // abort() resolves prompt() normally — detect it after the turn.
+        if (signal?.aborted || aborted) return finish("aborted");
+        if (promptError) return finish("error");
+
+        // Policy stop predicate (model_stop / blocked / budget / complete-drain…).
+        const verdict = await shouldContinue({
+          iteration: iterations,
+          usage: { ...usage },
+          lastText,
+        });
+        if (!verdict.continue) return finish(verdict.reason ?? "model_stop");
+
+        // Policy iteration cap (e.g. /loop N).
+        if (iterations >= maxIterations) return finish("max_iterations");
+      }
+    } finally {
+      unsubscribe();
+      if (signal) signal.removeEventListener("abort", onAbort);
+    }
   }
 }
