@@ -13,25 +13,29 @@ import { join } from "path";
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { AgentSession } from "@mariozechner/pi-coding-agent";
 import { GoalController } from "../src/goal/controller.js";
-import type { GoalConfig, LoopConfig } from "../src/config.js";
+import type { GoalConfig, LoopConfig, RecapConfig } from "../src/config.js";
 
 // ── Mock session ────────────────────────────────────────────────────────
 
 class MockSession {
-  readonly sessionId = "goal-sess";
   messages: AgentMessage[] = [];
   promptCount = 0;
   lastText = "";
   contextTokens = 0;
   aborted = false;
   private listeners = new Set<(e: unknown) => void>();
-  constructor(private onPrompt?: (idx: number, s: MockSession) => void | Promise<void>) {}
+  constructor(
+    private onPrompt?: (idx: number, s: MockSession) => void | Promise<void>,
+    readonly sessionId = "goal-sess",
+  ) {}
   subscribe(l: (e: unknown) => void): () => void {
     this.listeners.add(l);
     return () => this.listeners.delete(l);
   }
-  emitTurnEnd(usage: { input?: number; output?: number; totalTokens?: number } = {}): void {
-    for (const l of this.listeners) l({ type: "turn_end", message: { role: "assistant", usage }, toolResults: [] });
+  emitTurnEnd(usage: { input?: number; output?: number; totalTokens?: number } = {}, text?: string): void {
+    const message: Record<string, unknown> = { role: "assistant", usage };
+    if (text !== undefined) message.content = [{ type: "text", text }];
+    for (const l of this.listeners) l({ type: "turn_end", message, toolResults: [] });
   }
   async prompt(): Promise<void> {
     await this.onPrompt?.(this.promptCount++, this);
@@ -57,11 +61,13 @@ const goalConfig: GoalConfig = {
   defaultBudget: {}, // no implicit budget in these tests unless overridden
   queue: { spawnCap: { maxEnqueuesPerRun: 3, maxQueueLength: 10 } },
 };
+const recapOff: RecapConfig = { enabled: false, maxChars: 1500 };
 
-function makeController(session: MockSession): GoalController {
+function makeController(session: MockSession, recapConfig: RecapConfig = recapOff): GoalController {
   const c = new GoalController({
     goalConfig,
     loopConfig,
+    recapConfig,
     goalsDir: dir,
     idGen: () => `g-${++ids}`,
   });
@@ -263,6 +269,7 @@ describe("goal mode — enqueue_goal spawn cap", () => {
     const c = new GoalController({
       goalConfig: { defaultBudget: {}, queue: { spawnCap: cap } },
       loopConfig,
+      recapConfig: recapOff,
       goalsDir: dir,
       idGen: () => `g-${++ids}`,
     });
@@ -292,6 +299,85 @@ describe("goal mode — enqueue_goal spawn cap", () => {
     const third = await enqueueViaTool(c, "x3");
     expect(third.acknowledged).toBe(false);
     expect(third.message).toMatch(/full/i);
+  });
+});
+
+// ── Recap capture (P6) ──────────────────────────────────────────────────
+
+describe("goal mode — recap capture", () => {
+  const recapOn: RecapConfig = { enabled: true, maxChars: 1500 };
+
+  it("captures the turn's <recap> into the sidecar and fires goal.recap.updated", async () => {
+    let controller!: GoalController;
+    const events: { recap: string | null; goalId: string }[] = [];
+    const session = new MockSession(async (_idx, s) => {
+      s.emitTurnEnd({ totalTokens: 10 }, "<recap>State: working\nDone: started\nNext: finish</recap>");
+      const tool = controller.tools.find((t) => t.name === "update_goal")!;
+      await tool.execute("tc", { status: "complete" }, undefined, undefined, undefined as never);
+    });
+    controller = makeController(session, recapOn);
+    controller.onRecapUpdated((e) => events.push(e));
+    controller.startGoal({ objective: "X" });
+
+    const result = await controller.runGoal();
+    expect(result.stopReason).toBe("model_stop");
+    expect(events.length).toBeGreaterThanOrEqual(1);
+    expect(events[0].recap).toContain("State: working");
+  });
+
+  it("populates lastRecap on the active goal (sidecar) for a non-completing goal", async () => {
+    const session = new MockSession((_idx, s) => {
+      for (let i = 0; i < 20 && !s.aborted; i++) {
+        s.emitTurnEnd({ totalTokens: 10 }, "<recap>State: midway</recap>");
+      }
+    });
+    const controller = makeController(session, recapOn);
+    controller.startGoal({ objective: "X", budgetLimits: { turnBudget: 1 } });
+    await controller.runGoal(); // budget-blocks after 1 internal turn
+    expect(controller.peekActive()?.status).toBe("blocked");
+    expect(controller.peekActive()?.lastRecap).toContain("State: midway");
+  });
+
+  it("a turn without a <recap> keeps the prior captured value", async () => {
+    const session = new MockSession((_idx, s) => {
+      for (let i = 0; i < 20 && !s.aborted; i++) {
+        // first emit a recap, then emit turns with no recap block
+        s.emitTurnEnd({ totalTokens: 10 }, i === 0 ? "<recap>State: first</recap>" : "no recap this turn");
+      }
+    });
+    const controller = makeController(session, recapOn);
+    controller.startGoal({ objective: "X", budgetLimits: { turnBudget: 3 } });
+    await controller.runGoal();
+    expect(controller.peekActive()?.lastRecap).toContain("State: first"); // retained
+  });
+
+  it("resets lastRecap on queued-goal promotion", () => {
+    const session = new MockSession();
+    const controller = makeController(session, recapOn);
+    controller.startGoal({ objective: "A" });
+    controller.store.setRecap("A's recap");
+    expect(controller.peekActive()?.lastRecap).toBe("A's recap");
+
+    controller.enqueue("B");
+    controller.cancelAndPromote(); // drop A, promote B
+    expect(controller.peekActive()?.objective).toBe("B");
+    expect(controller.peekActive()?.lastRecap).toBeUndefined(); // fresh — reset
+  });
+
+  it("injector includes the recap instruction only when recap is enabled", () => {
+    const onSession = new MockSession(undefined, "recap-on");
+    const on = makeController(onSession, recapOn);
+    on.startGoal({ objective: "X" });
+    const onText = (on.createInjector()([{ role: "user", content: [{ type: "text", text: "hi" }] } as unknown as AgentMessage])
+      .pop() as unknown as { content: { text: string }[] }).content[0].text;
+    expect(onText).toContain("<recap>");
+
+    const offSession = new MockSession(undefined, "recap-off");
+    const off = makeController(offSession); // recap off
+    off.startGoal({ objective: "X" });
+    const offText = (off.createInjector()([{ role: "user", content: [{ type: "text", text: "hi" }] } as unknown as AgentMessage])
+      .pop() as unknown as { content: { text: string }[] }).content[0].text;
+    expect(offText).not.toContain("<recap>");
   });
 });
 

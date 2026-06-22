@@ -39,6 +39,8 @@ export interface GoalState {
   budgetLimits: GoalBudgetLimits;
   /** Reason a goal reached a terminal/parked state (e.g. "budget", "model"). */
   terminalReason?: string;
+  /** Latest captured <recap> (display/observability only; resets on promotion). */
+  lastRecap?: string;
 }
 
 /** A lightweight queued objective — no status, no counters, no budget. */
@@ -378,6 +380,15 @@ export class GoalStore {
     const g = this.sidecar.active;
     if (!g) return;
     g.turnsUsed += 1;
+    this.persist();
+  }
+
+  /** Set (or clear) the active goal's captured recap. */
+  setRecap(recap: string | null): void {
+    const g = this.sidecar.active;
+    if (!g) return;
+    if (recap === null) delete g.lastRecap;
+    else g.lastRecap = recap;
     this.persist();
   }
 

@@ -76,6 +76,12 @@ export interface DriverRunOptions {
    * wall-clock budgets mid-prompt (the SubagentRunner abort pattern).
    */
   onInternalTurn?: (usage: DriverUsage) => StopReason | null | void;
+  /**
+   * Called on each internal turn_end with the assistant message's text content.
+   * Used by goal mode to capture the emitted <recap> for display/observability
+   * (no re-injection).
+   */
+  onAssistantTurn?: (text: string) => void;
 }
 
 /** Outcome of a ContinuationDriver run. */

@@ -13,6 +13,7 @@
 
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import { computeBudgetReport, type GoalState } from "./store.js";
+import { RECAP_INSTRUCTION } from "./recap.js";
 
 /**
  * Plain-language guidance about how much budget remains. Intentionally
@@ -36,6 +37,7 @@ export function buildGoalReminder(
   state: GoalState,
   queueDepth: number,
   now: number,
+  recap = false,
 ): string {
   const r = computeBudgetReport(state, now);
   const turnPart = `turn ${state.turnsUsed}${typeof r.limits.turnBudget === "number" ? `/${r.limits.turnBudget}` : ""}`;
@@ -61,6 +63,7 @@ export function buildGoalReminder(
       "will be automatically re-prompted to continue toward the goal. Do NOT try to accomplish a " +
       "long objective all in one turn, and never loop indefinitely within a single turn.",
   );
+  if (recap) lines.push(RECAP_INSTRUCTION);
   lines.push(
     'When the objective is fully achieved AND verified, call update_goal(status="complete"). ' +
       'If it cannot be achieved, call update_goal(status="blocked") and explain why in your reply.',
@@ -75,6 +78,8 @@ export interface GoalInjectorDeps {
   /** Number of queued (pending) goals. */
   getQueueDepth: () => number;
   now?: () => number;
+  /** Include the <recap> instruction in the reminder (goal mode on). */
+  recap?: boolean;
 }
 
 /**
@@ -87,7 +92,7 @@ export function createGoalInjectorTransform(
   return (messages: AgentMessage[]): AgentMessage[] => {
     const active = deps.getActive();
     if (!active || active.status !== "active") return messages;
-    const reminder = buildGoalReminder(active, deps.getQueueDepth(), now());
+    const reminder = buildGoalReminder(active, deps.getQueueDepth(), now(), deps.recap);
     const synthetic = {
       role: "user",
       content: [{ type: "text", text: reminder }],

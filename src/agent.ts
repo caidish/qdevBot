@@ -30,6 +30,7 @@ import {
   resolveToolsConfig,
   resolveLoopConfig,
   resolveGoalConfig,
+  resolveRecapConfig,
   type QdevBotConfig,
   type CompactionConfig,
   type Profile,
@@ -290,6 +291,7 @@ export async function createQdevBotSession(
   const goalController = new GoalController({
     goalConfig: resolveGoalConfig(config),
     loopConfig,
+    recapConfig: resolveRecapConfig(config),
   });
 
   const customTools = [

@@ -38,6 +38,7 @@ export class ContinuationDriver {
       hardCap,
       onIteration,
       onInternalTurn,
+      onAssistantTurn,
     } = options;
 
     const usage: DriverUsage = {
@@ -81,6 +82,10 @@ export class ContinuationDriver {
         if (typeof u.totalTokens === "number") usage.totalTokens = u.totalTokens;
       }
       usage.wallClockMs = Date.now() - startedAt;
+      if (onAssistantTurn) {
+        const text = assistantTurnText(event.message);
+        if (text) onAssistantTurn(text);
+      }
       if (!budgetStop && onInternalTurn) {
         const reason = onInternalTurn({ ...usage });
         if (reason) {
@@ -139,4 +144,16 @@ export class ContinuationDriver {
       if (signal) signal.removeEventListener("abort", onAbort);
     }
   }
+}
+
+/** Concatenate the text blocks of an assistant message (ignores thinking/tool blocks). */
+function assistantTurnText(message: unknown): string {
+  const content = (message as { content?: unknown })?.content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((b): b is { type: string; text: string } =>
+      typeof b === "object" && b !== null && (b as { type?: unknown }).type === "text",
+    )
+    .map((b) => b.text)
+    .join("\n");
 }

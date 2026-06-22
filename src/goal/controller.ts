@@ -13,7 +13,7 @@
 
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { AgentSession, ToolDefinition } from "@mariozechner/pi-coding-agent";
-import type { GoalConfig, LoopConfig, GoalBudgetLimits } from "../config.js";
+import type { GoalConfig, LoopConfig, RecapConfig, GoalBudgetLimits } from "../config.js";
 import { ContinuationDriver } from "../loop/driver.js";
 import type { DriverResult, IterationStats } from "../loop/types.js";
 import { GoalStore, type GoalState, type GoalStatus, type PendingGoal } from "./store.js";
@@ -23,6 +23,7 @@ import {
   type UpdateGoalOutcome,
 } from "./tools.js";
 import { createGoalInjectorTransform } from "./injector.js";
+import { captureRecap } from "./recap.js";
 import {
   GOAL_CONTINUATION_PROMPT,
   buildGoalShouldContinue,
@@ -32,11 +33,15 @@ import {
 export interface GoalControllerDeps {
   goalConfig: GoalConfig;
   loopConfig: LoopConfig;
+  recapConfig: RecapConfig;
   /** Override the goals sidecar directory (testing). */
   goalsDir?: string;
   now?: () => number;
   idGen?: () => string;
 }
+
+/** Fired when the captured recap changes (TUI/RPC observability). */
+export type RecapListener = (event: { recap: string | null; goalId: string }) => void;
 
 export interface StartGoalInput {
   objective: string;
@@ -59,6 +64,7 @@ export class GoalController {
   private lastCompleted: GoalState | null = null;
   /** enqueue_goal calls made during the current drive() — reset each run. */
   private enqueuesThisRun = 0;
+  private recapListeners = new Set<RecapListener>();
 
   constructor(private readonly deps: GoalControllerDeps) {
     this.tools = [
@@ -119,7 +125,27 @@ export class GoalController {
       getActive: () => this.store.get(),
       getQueueDepth: () => this.store.getSidecar().queue.length,
       now: this.deps.now,
+      recap: this.deps.recapConfig.enabled,
     });
+  }
+
+  /** Subscribe to recap updates (goal.recap.updated). Returns an unsubscribe fn. */
+  onRecapUpdated(listener: RecapListener): () => void {
+    this.recapListeners.add(listener);
+    return () => this.recapListeners.delete(listener);
+  }
+
+  /** Capture a fresh <recap> from the turn's assistant text (display only). */
+  private captureRecapFromTurn(text: string): void {
+    if (!this.deps.recapConfig.enabled) return;
+    const active = this.store.get();
+    if (!active) return;
+    const prev = active.lastRecap ?? null;
+    const next = captureRecap(text, prev, this.deps.recapConfig.maxChars);
+    if (next !== prev) {
+      this.store.setRecap(next);
+      for (const l of this.recapListeners) l({ recap: next, goalId: active.goalId });
+    }
   }
 
   /** Create (or replace) the active goal with the config default budget applied. */
@@ -161,6 +187,7 @@ export class GoalController {
         },
       }),
       onInternalTurn: buildGoalBudgetGuard({ store: this.store, now: this.deps.now }),
+      onAssistantTurn: (text) => this.captureRecapFromTurn(text),
       maxIterations: cap,
       hardCap: cap,
       onIteration: opts.onIteration,
