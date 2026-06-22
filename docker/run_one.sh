@@ -72,6 +72,9 @@ export COMPOSE_TRACE_FILE="$TRACE_FILE"
 export TASK_ID="$TASK_ID"
 export QDEVBOT_TIMEOUT_SEC="$TIMEOUT_SEC"
 
+echo "[run_one.sh] building host dist/"
+(cd "$HERE/.." && npx tsc --incremental)
+
 echo "[run_one.sh] project=$PROJECT task=$TASK_ID timeout=${TIMEOUT_SEC}s"
 docker compose -p "$PROJECT" --env-file .env up --build --abort-on-container-exit
 EXIT=$?
