@@ -116,7 +116,8 @@ def test_grade_task_recovers_score_from_json_parse_failure_feedback(tmp_path: Pa
     fake_grader_instance.grade_run.return_value = fake_report
 
     with patch("qdevbot.bench.grader.write_summary"), \
-         patch("qdevbot.bench.grader.ExtractedRunGrader", return_value=fake_grader_instance):
+         patch("qdevbot.bench.grader._install_streaming_shim"), \
+         patch("qdevbot.bench.grader._LocalRubricGrader", return_value=fake_grader_instance):
         grade = grade_task(task_dir=task_dir, run_task_dir=run_task_dir, judge_model="gpt-5.2")
 
     assert grade["status"] == "ok"
