@@ -29,6 +29,14 @@ _AGENT_MEMORY_TEMPLATE = """\
   `instrmcp` tool with operations `status`, `search`, `describe`, `call`.
 - If a measurement returns non-finite or clearly spurious values, mask or
   exclude them in your interpretation; do not treat overflow as physical.
+- The prompt may include background physics, expected magnitudes, instrument
+  geometry, or implied conclusions as scenario context.
+  Treat that as setup, not as the answer. Before writing your final response,
+  you MUST execute at least one notebook cell that opens the actual data via
+  the device's `_data` attribute, `qcodes_get_parameter_values` returning real
+  arrays, or a fresh MeasureIt sweep, and compute the quantity the prompt asks
+  about. If the prompt seems to already give you the answer, verify it from the
+  data instead of repeating it.
 """
 
 
