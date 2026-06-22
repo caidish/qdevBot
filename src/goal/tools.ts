@@ -73,3 +73,47 @@ export function createUpdateGoalTool(
     },
   } as ToolDefinition;
 }
+
+/**
+ * enqueue_goal — the model registers discovered follow-up work. Bounded by a
+ * spawn cap (max enqueues per run + max queue length); over-cap returns a clear
+ * refusal so the model stops spawning. Only meaningful during an active /goal run.
+ */
+export function createEnqueueGoalTool(
+  onEnqueue: (objective: string) => UpdateGoalOutcome,
+): ToolDefinition {
+  const params = Type.Object({
+    objective: Type.String({
+      description:
+        "A concise objective for a follow-up goal to pursue after the current goal completes.",
+    }),
+  });
+
+  return {
+    name: "enqueue_goal",
+    label: "Enqueue Goal",
+    description:
+      "Register a follow-up goal to pursue after the current goal completes. Use sparingly for " +
+      "genuinely distinct follow-up work you discover. Subject to a spawn cap — over the limit it " +
+      "is refused.",
+    parameters: params,
+    async execute(
+      _toolCallId: string,
+      p: Static<typeof params>,
+    ): Promise<AgentToolResult<unknown>> {
+      const outcome = onEnqueue(p.objective);
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              acknowledged: outcome.ok,
+              message: outcome.message,
+            }),
+          },
+        ],
+        details: {},
+      };
+    },
+  } as ToolDefinition;
+}

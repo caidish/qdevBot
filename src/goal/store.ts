@@ -160,6 +160,107 @@ export class GoalStore {
     };
   }
 
+  /** Read view: active goal + ordered pending queue (head first). */
+  list(): { active: GoalState | null; queue: PendingGoal[] } {
+    return { active: this.get(), queue: this.sidecar.queue.map((q) => ({ ...q })) };
+  }
+
+  /** The next pending goal to promote, or null. */
+  peek(): PendingGoal | null {
+    return this.sidecar.queue[0] ? { ...this.sidecar.queue[0] } : null;
+  }
+
+  // ── Queue operations (FIFO; index 0 = head/next) ──────────────────────────
+
+  /** Validate + append a lightweight PendingGoal to the queue tail. */
+  enqueue(objective: string): PendingGoal {
+    const obj = objective?.trim() ?? "";
+    if (obj.length === 0) throw new Error("GOAL_INVALID: objective must be non-empty.");
+    if (obj.length > MAX_OBJECTIVE_CHARS) {
+      throw new Error(`GOAL_INVALID: objective exceeds ${MAX_OBJECTIVE_CHARS} chars.`);
+    }
+    const ts = new Date(this.now()).toISOString();
+    const pending: PendingGoal = { id: this.idGen(), objective: obj, createdAt: ts, updatedAt: ts };
+    this.sidecar.queue.push(pending);
+    this.persist();
+    return { ...pending };
+  }
+
+  /** Move a pending goal up/down one slot (bounds-clamped; no-op if absent/at edge). */
+  reorder(id: string, direction: "up" | "down"): void {
+    const q = this.sidecar.queue;
+    const idx = q.findIndex((p) => p.id === id);
+    if (idx < 0) return;
+    const swap = direction === "up" ? idx - 1 : idx + 1;
+    if (swap < 0 || swap >= q.length) return;
+    [q[idx], q[swap]] = [q[swap], q[idx]];
+    this.persist();
+  }
+
+  /** Remove one pending goal by id (no-op if absent). Active goal untouched. */
+  remove(id: string): void {
+    const before = this.sidecar.queue.length;
+    this.sidecar.queue = this.sidecar.queue.filter((p) => p.id !== id);
+    if (this.sidecar.queue.length !== before) this.persist();
+  }
+
+  /** Empty the queue. Active goal untouched. */
+  clearQueue(): void {
+    if (this.sidecar.queue.length === 0) return;
+    this.sidecar.queue = [];
+    this.persist();
+  }
+
+  /**
+   * The bridge: promote the head of the queue into the active slot. Gated — if a
+   * goal is already active and `replace` is not set, returns null (no promotion).
+   * Pops the head and mints a fresh GoalState (new id, counters 0, supplied
+   * budget) in ONE atomic write so a crash can't lose or double-run the head.
+   *
+   * `onActivate` runs after the write; if it throws, the head is restored and the
+   * prior active slot reinstated (kimi-code's restore-on-failure), then rethrown.
+   */
+  promoteNext(
+    opts: {
+      replace?: boolean;
+      budgetLimits?: GoalBudgetLimits;
+      onActivate?: (goal: GoalState) => void;
+    } = {},
+  ): GoalState | null {
+    if (this.sidecar.active && !opts.replace) return null;
+    const head = this.sidecar.queue[0];
+    if (!head) return null;
+
+    const prevActive = this.sidecar.active;
+    const prevQueue = this.sidecar.queue.map((q) => ({ ...q }));
+
+    const goal: GoalState = {
+      goalId: this.idGen(),
+      objective: head.objective,
+      status: "active",
+      turnsUsed: 0,
+      tokensUsed: 0,
+      wallClockMs: 0,
+      wallClockResumedAt: this.now(),
+      budgetLimits: { ...(opts.budgetLimits ?? {}) },
+    };
+    this.sidecar.active = goal;
+    this.sidecar.queue = this.sidecar.queue.slice(1);
+    this.persist();
+
+    if (opts.onActivate) {
+      try {
+        opts.onActivate(goal);
+      } catch (err) {
+        this.sidecar.active = prevActive;
+        this.sidecar.queue = prevQueue;
+        this.persist();
+        throw err;
+      }
+    }
+    return { ...goal };
+  }
+
   /** Budget report for the active goal, or null when no goal is active. */
   budgetReport(now: number = this.now()): BudgetReport | null {
     return this.sidecar.active ? computeBudgetReport(this.sidecar.active, now) : null;

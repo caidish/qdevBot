@@ -198,6 +198,103 @@ describe("goal mode — durability & resume", () => {
   });
 });
 
+// ── Queue & auto-drain (P5) ─────────────────────────────────────────────
+
+/** A controller whose model completes the current goal on its first prompt. */
+function autoCompletingController(): { controller: GoalController; session: MockSession } {
+  let controller!: GoalController;
+  const session = new MockSession(async () => {
+    const tool = controller.tools.find((t) => t.name === "update_goal")!;
+    await tool.execute("tc", { status: "complete" }, undefined, undefined, undefined as never);
+  });
+  controller = makeController(session);
+  return { controller, session };
+}
+
+describe("goal mode — queue auto-drain", () => {
+  it("completing the active goal auto-promotes and drains the queue (FIFO)", async () => {
+    const { controller } = autoCompletingController();
+    controller.startGoal({ objective: "A" });
+    controller.enqueue("B");
+    controller.enqueue("C");
+
+    const results = await controller.drive();
+    expect(results).toHaveLength(3); // A, B, C
+    expect(results.every((r) => r.stopReason === "model_stop")).toBe(true);
+    expect(controller.peekActive()).toBeNull();
+    expect(controller.listQueue().queue).toEqual([]);
+  });
+
+  it("a blocked goal parks the queue (no auto-promote); skip drops it and promotes next", async () => {
+    const session = new MockSession((_idx, s) => {
+      for (let i = 0; i < 20 && !s.aborted; i++) s.emitTurnEnd({ totalTokens: 10 });
+    });
+    const controller = makeController(session);
+    controller.startGoal({ objective: "A", budgetLimits: { turnBudget: 1 } });
+    controller.enqueue("B");
+
+    const results = await controller.drive();
+    expect(results).toHaveLength(1);
+    expect(results[0].stopReason).toBe("budget");
+    expect(controller.peekActive()?.status).toBe("blocked"); // A parked
+    expect(controller.listQueue().queue.map((q) => q.objective)).toEqual(["B"]); // not promoted
+
+    const promoted = controller.skip();
+    expect(promoted?.objective).toBe("B");
+    expect(controller.peekActive()?.objective).toBe("B");
+    expect(controller.listQueue().queue).toEqual([]);
+  });
+
+  it("cancelAndPromote drops the active goal and advances to the next", () => {
+    const session = new MockSession();
+    const controller = makeController(session);
+    controller.startGoal({ objective: "A" });
+    controller.enqueue("B");
+    const promoted = controller.cancelAndPromote();
+    expect(promoted?.objective).toBe("B");
+    expect(controller.peekActive()?.objective).toBe("B");
+    expect(controller.listQueue().queue).toEqual([]);
+  });
+});
+
+describe("goal mode — enqueue_goal spawn cap", () => {
+  function cappedController(cap: { maxEnqueuesPerRun: number; maxQueueLength: number }): GoalController {
+    const session = new MockSession();
+    const c = new GoalController({
+      goalConfig: { defaultBudget: {}, queue: { spawnCap: cap } },
+      loopConfig,
+      goalsDir: dir,
+      idGen: () => `g-${++ids}`,
+    });
+    c.attachSession(asSession(session));
+    return c;
+  }
+  async function enqueueViaTool(c: GoalController, objective: string): Promise<{ acknowledged: boolean; message: string }> {
+    const tool = c.tools.find((t) => t.name === "enqueue_goal")!;
+    const r = await tool.execute("tc", { objective }, undefined, undefined, undefined as never);
+    return JSON.parse((r as { content: { text: string }[] }).content[0].text);
+  }
+
+  it("refuses model enqueues past the per-run limit", async () => {
+    const c = cappedController({ maxEnqueuesPerRun: 2, maxQueueLength: 100 });
+    expect((await enqueueViaTool(c, "x1")).acknowledged).toBe(true);
+    expect((await enqueueViaTool(c, "x2")).acknowledged).toBe(true);
+    const third = await enqueueViaTool(c, "x3");
+    expect(third.acknowledged).toBe(false);
+    expect(third.message).toMatch(/per-run limit/i);
+    expect(c.listQueue().queue).toHaveLength(2);
+  });
+
+  it("refuses model enqueues when the queue is full", async () => {
+    const c = cappedController({ maxEnqueuesPerRun: 100, maxQueueLength: 2 });
+    expect((await enqueueViaTool(c, "x1")).acknowledged).toBe(true);
+    expect((await enqueueViaTool(c, "x2")).acknowledged).toBe(true);
+    const third = await enqueueViaTool(c, "x3");
+    expect(third.acknowledged).toBe(false);
+    expect(third.message).toMatch(/full/i);
+  });
+});
+
 // ── Injector ────────────────────────────────────────────────────────────
 
 describe("goal mode — GoalInjector", () => {

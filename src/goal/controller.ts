@@ -16,8 +16,12 @@ import type { AgentSession, ToolDefinition } from "@mariozechner/pi-coding-agent
 import type { GoalConfig, LoopConfig, GoalBudgetLimits } from "../config.js";
 import { ContinuationDriver } from "../loop/driver.js";
 import type { DriverResult, IterationStats } from "../loop/types.js";
-import { GoalStore, type GoalState, type GoalStatus } from "./store.js";
-import { createUpdateGoalTool, type UpdateGoalOutcome } from "./tools.js";
+import { GoalStore, type GoalState, type GoalStatus, type PendingGoal } from "./store.js";
+import {
+  createUpdateGoalTool,
+  createEnqueueGoalTool,
+  type UpdateGoalOutcome,
+} from "./tools.js";
 import { createGoalInjectorTransform } from "./injector.js";
 import {
   GOAL_CONTINUATION_PROMPT,
@@ -53,9 +57,14 @@ export class GoalController {
   private storeInstance: GoalStore | null = null;
   private pendingStatusChange: GoalStatus | null = null;
   private lastCompleted: GoalState | null = null;
+  /** enqueue_goal calls made during the current drive() — reset each run. */
+  private enqueuesThisRun = 0;
 
   constructor(private readonly deps: GoalControllerDeps) {
-    this.tools = [createUpdateGoalTool((status) => this.onUpdateGoal(status))];
+    this.tools = [
+      createUpdateGoalTool((status) => this.onUpdateGoal(status)),
+      createEnqueueGoalTool((objective) => this.onEnqueueGoal(objective)),
+    ];
   }
 
   attachSession(session: AgentSession): void {
@@ -172,12 +181,84 @@ export class GoalController {
     return this.store.pause();
   }
 
-  /** Resume a paused/blocked goal and drive it again to a terminal state. */
+  /**
+   * Resume a paused/blocked goal and drive it (auto-draining any queue). Returns
+   * the final DriverResult.
+   */
   async resumeAndRun(opts: RunGoalOptions = {}): Promise<DriverResult> {
     const g = this.store.get();
     if (!g) throw new Error("GoalController.resumeAndRun: no goal to resume.");
     if (g.status !== "active") this.store.resume();
-    return this.runGoal(opts);
+    const results = await this.drive(opts);
+    return results[results.length - 1];
+  }
+
+  /**
+   * Drive the active goal and AUTO-DRAIN the queue within one run: on a goal
+   * completing (model_stop), promote the next queued goal and keep looping. Any
+   * non-success terminal state (blocked / budget / paused / aborted / error)
+   * parks the queue and returns. Returns one DriverResult per goal driven.
+   */
+  async drive(opts: RunGoalOptions = {}): Promise<DriverResult[]> {
+    if (!this.session) throw new Error("GoalController.drive: no session attached.");
+    this.enqueuesThisRun = 0; // spawn cap is per-run
+    if (!this.store.get()) {
+      const promoted = this.store.promoteNext({ budgetLimits: this.deps.goalConfig.defaultBudget });
+      if (!promoted) throw new Error("GoalController.drive: no active goal and empty queue.");
+    }
+    const results: DriverResult[] = [];
+    while (true) {
+      const result = await this.runGoal(opts);
+      results.push(result);
+      if (result.stopReason === "model_stop") {
+        // Happy path → promote the next queued goal and keep going.
+        const promoted = this.store.promoteNext({
+          budgetLimits: this.deps.goalConfig.defaultBudget,
+        });
+        if (!promoted) break; // queue empty → fully drained
+        continue;
+      }
+      break; // blocked / budget / paused / aborted / error → park the queue
+    }
+    return results;
+  }
+
+  // ── Queue surface (user-authored; not spawn-capped) ───────────────────────
+
+  /** Append a follow-up objective to the queue (user action). */
+  enqueue(objective: string): PendingGoal {
+    return this.store.enqueue(objective);
+  }
+
+  /** Read view: active goal + ordered pending queue. */
+  listQueue(): { active: GoalState | null; queue: PendingGoal[] } {
+    return this.store.list();
+  }
+
+  removeFromQueue(id: string): void {
+    this.store.remove(id);
+  }
+
+  reorderQueue(id: string, direction: "up" | "down"): void {
+    this.store.reorder(id, direction);
+  }
+
+  clearQueue(): void {
+    this.store.clearQueue();
+  }
+
+  /**
+   * Drop the active goal and promote the next queued goal. Used by /goal cancel
+   * (abandon active, move on) and /goal skip (drop a parked goal, move on).
+   */
+  cancelAndPromote(): GoalState | null {
+    this.store.cancel();
+    return this.store.promoteNext({ budgetLimits: this.deps.goalConfig.defaultBudget });
+  }
+
+  /** Alias for cancelAndPromote — /goal skip on a blocked/paused goal. */
+  skip(): GoalState | null {
+    return this.cancelAndPromote();
   }
 
   // ── update_goal callback ──────────────────────────────────────────────────
@@ -205,5 +286,31 @@ export class GoalController {
         this.pendingStatusChange = "paused";
         return { ok: true, message: "Goal paused." };
     }
+  }
+
+  private onEnqueueGoal(objective: string): UpdateGoalOutcome {
+    const cap = this.deps.goalConfig.queue.spawnCap;
+    if (this.enqueuesThisRun >= cap.maxEnqueuesPerRun) {
+      return {
+        ok: false,
+        message: `Enqueue refused: reached the per-run limit of ${cap.maxEnqueuesPerRun} new goals.`,
+      };
+    }
+    if (this.store.getSidecar().queue.length >= cap.maxQueueLength) {
+      return {
+        ok: false,
+        message: `Enqueue refused: the goal queue is full (max ${cap.maxQueueLength}).`,
+      };
+    }
+    try {
+      this.store.enqueue(objective);
+    } catch (err) {
+      return { ok: false, message: (err as Error).message };
+    }
+    this.enqueuesThisRun += 1;
+    return {
+      ok: true,
+      message: `Follow-up goal queued. Queue depth: ${this.store.getSidecar().queue.length}.`,
+    };
   }
 }

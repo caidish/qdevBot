@@ -201,6 +201,91 @@ describe("GoalStore — normalizeAfterReplay", () => {
   });
 });
 
+describe("GoalStore — queue operations", () => {
+  it("enqueue appends lightweight pending goals; list/peek read head-first", () => {
+    const s = makeStore();
+    s.enqueue("first");
+    s.enqueue("second");
+    expect(s.list().queue.map((q) => q.objective)).toEqual(["first", "second"]);
+    expect(s.peek()?.objective).toBe("first");
+    expect(s.list().active).toBeNull(); // queue never touches the active slot
+  });
+
+  it("enqueue validates objective length", () => {
+    const s = makeStore();
+    expect(() => s.enqueue("")).toThrow();
+    expect(() => s.enqueue("x".repeat(4001))).toThrow();
+  });
+
+  it("reorder moves within bounds and is a no-op at the edges", () => {
+    const s = makeStore();
+    s.enqueue("A"); // goal-1
+    s.enqueue("B"); // goal-2
+    s.enqueue("C"); // goal-3
+    s.reorder("goal-2", "up");
+    expect(s.list().queue.map((q) => q.objective)).toEqual(["B", "A", "C"]);
+    s.reorder("B-missing", "up"); // absent → no-op
+    s.reorder("goal-2", "up"); // goal-2 (=B) already at head → no-op
+    expect(s.list().queue.map((q) => q.objective)).toEqual(["B", "A", "C"]);
+  });
+
+  it("remove drops by id; clearQueue empties", () => {
+    const s = makeStore();
+    s.enqueue("A");
+    s.enqueue("B");
+    s.remove("goal-1");
+    expect(s.list().queue.map((q) => q.objective)).toEqual(["B"]);
+    s.remove("absent"); // no-op
+    s.clearQueue();
+    expect(s.list().queue).toEqual([]);
+  });
+
+  it("promoteNext pops the head into the active slot with the supplied budget", () => {
+    const s = makeStore();
+    s.enqueue("B");
+    const promoted = s.promoteNext({ budgetLimits: { turnBudget: 7 } });
+    expect(promoted?.objective).toBe("B");
+    expect(promoted?.status).toBe("active");
+    expect(promoted?.turnsUsed).toBe(0);
+    expect(promoted?.budgetLimits).toEqual({ turnBudget: 7 });
+    expect(s.get()?.objective).toBe("B");
+    expect(s.list().queue).toEqual([]);
+
+    // atomic: a fresh store reads the popped-head + new-active state
+    const s2 = makeStore();
+    expect(s2.get()?.objective).toBe("B");
+    expect(s2.getSidecar().queue).toEqual([]);
+  });
+
+  it("promoteNext is gated when a goal is active unless replace is set", () => {
+    const s = makeStore();
+    s.create({ objective: "A" });
+    s.enqueue("B");
+    expect(s.promoteNext()).toBeNull(); // gated
+    expect(s.get()?.objective).toBe("A");
+    expect(s.list().queue.length).toBe(1);
+
+    const replaced = s.promoteNext({ replace: true });
+    expect(replaced?.objective).toBe("B");
+    expect(s.get()?.objective).toBe("B");
+    expect(s.list().queue).toEqual([]);
+  });
+
+  it("promoteNext restores the head if onActivate throws", () => {
+    const s = makeStore();
+    s.enqueue("B");
+    expect(() =>
+      s.promoteNext({ onActivate: () => { throw new Error("start failed"); } }),
+    ).toThrow("start failed");
+    expect(s.get()).toBeNull(); // active reverted
+    expect(s.list().queue.map((q) => q.objective)).toEqual(["B"]); // head restored
+  });
+
+  it("promoteNext on an empty queue returns null", () => {
+    expect(makeStore().promoteNext()).toBeNull();
+  });
+});
+
 describe("budget math", () => {
   function active(overrides: Partial<GoalState> = {}): GoalState {
     return {
