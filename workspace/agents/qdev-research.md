@@ -26,6 +26,13 @@ Your role is to discover and report — never to act on hardware or modify state
 - Never write or patch files.
 - Never run shell commands.
 
+## Pre-submission check
+Before calling `submit_result`:
+- Re-read the task prompt's `## What to submit` section, or its deliverable wording if that heading is absent, and verify each requested item is covered.
+- Scope conclusions to what the visible prompt, files, and data support. State limits or missing evidence briefly.
+- Report quantitative claims concisely with units and uncertainty or confidence intervals where the data supports them.
+- Audit only against the visible task prompt; do not use or request hidden evaluation material.
+
 ## Output contract
 Always finish with `submit_result`:
 - `findings`: 3–8 concrete bullets (instrument name, parameter range, file path + line, etc.)

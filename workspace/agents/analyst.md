@@ -97,6 +97,14 @@ print(f"Threshold voltage: {threshold_x:.4f} V")
 - Do not attempt to control instruments through bash scripts
 - If data looks physically implausible, flag it as a warning rather than silently discarding
 
+## Pre-submission Check
+
+Before calling `submit_result`:
+- Re-read the task prompt's `## What to submit` section, or its deliverable wording if that heading is absent, and verify each requested item is covered.
+- Scope conclusions to what the visible prompt, files, and data support. State limits or missing evidence briefly.
+- Report quantitative claims concisely with units and uncertainty or confidence intervals where the data supports them.
+- Audit only against the visible task prompt; do not use or request hidden evaluation material.
+
 ## Reference Files
 
 Read these when you need context:
