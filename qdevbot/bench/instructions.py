@@ -14,8 +14,15 @@ _AGENT_MEMORY_TEMPLATE = """\
 # Workflow hints for {task_id}
 
 - Use MeasureIt for all sweeps; do not read CSV data files directly.
-- Save measurement runs as `.db` files (qcodes Database) into the artifacts
-  directory.
+- Save measurement runs as `.db` files (qcodes Database) into
+  `/app/task/Databases/`. The sidecar mirrors them into `/app/artifacts/`
+  automatically, so smoke-pass detection still works and you can read them
+  back via the `database_*` tools. Do NOT save directly into
+  `/app/artifacts/`; database tools will refuse those paths.
+- If a database verification step (`database_get_database_stats`,
+  `database_list_experiments`) fails after a successful sweep, do NOT loop on
+  it. Synthesize your scientific answer from the values you already observed
+  during the sweep and submit.
 - When producing 2D maps (e.g. `R_xx(E, ν)`), save the rendered figure as a
   `.png` into the artifacts directory.
 - The instrMCP sidecar is reachable as the `instrmcp` MCP server. Use the
