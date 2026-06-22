@@ -111,6 +111,17 @@ describe("formatGoalStatus", () => {
     expect(text).toContain("No active goal");
     expect(text).toContain("Queue (0)");
   });
+
+  it("always shows the command reference (usage hint, like /model)", () => {
+    // With and without an active goal, the status box ends with the command list.
+    for (const view of [{ active, queue }, { active: null, queue: [] }]) {
+      const text = formatGoalStatus(view);
+      expect(text).toContain("### Commands");
+      expect(text).toContain("/goal budget");
+      expect(text).toContain("--wall-clock-ms");
+      expect(text).toContain("/goal queue");
+    }
+  });
 });
 
 describe("status box renders in the TUI (ink)", () => {

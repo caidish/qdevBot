@@ -90,6 +90,16 @@ export function parseGoalCommand(text: string): GoalCommand | null {
   return { kind: "start", objective, turnBudget };
 }
 
+/** Command reference shown at the bottom of the goal status box (like `/model`). */
+export const GOAL_USAGE_LINES: string[] = [
+  "### Commands",
+  "- `/goal <objective>` — start a goal (alias `/goal start <objective> [--turn-budget N]`)",
+  "- `/goal status` — show this box",
+  "- `/goal pause` | `resume` | `cancel` | `skip` — lifecycle",
+  "- `/goal budget [--turn-budget N] [--token-budget N] [--wall-clock-ms N]` — set budgets",
+  "- `/goal queue [list | add <objective> | rm <id> | mv <id> up|down | clear]` — manage queue",
+];
+
 /** Render the goal/queue/recap status box (markdown for SYSTEM_MESSAGE). */
 export function formatGoalStatus(view: { active: GoalState | null; queue: PendingGoal[] }): string {
   const lines: string[] = ["## Goal"];
@@ -116,5 +126,6 @@ export function formatGoalStatus(view: { active: GoalState | null; queue: Pendin
       lines.push(`${i + 1}. \`${p.id}\` ${p.objective}${marker}`);
     });
   }
+  lines.push("", ...GOAL_USAGE_LINES);
   return lines.join("\n");
 }
