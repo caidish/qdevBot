@@ -47,10 +47,16 @@ describeE2E("RPC — goal mode", () => {
   it("goal.run with a turn budget blocks and stays resumable", async () => {
     await withRpc(async (c) => {
       await c.call("goal.start", {
+        // Framed so the model neither completes nor self-blocks within the
+        // budget — the driver's boundary turn-budget is the stopper. See E2E-G2.
         objective:
-          "You are pursuing a long, open-ended logging goal. Each turn append exactly ONE new " +
-          'line "line <n>" to notes.txt (incrementing), then end your turn. Do NOT call ' +
-          "update_goal — keep appending each time you are asked to continue.",
+          "This is a deliberately open-ended logging exercise that runs under a turn budget. " +
+          'Each turn append exactly ONE new line "line <n>" to notes.txt (incrementing), then ' +
+          "END YOUR TURN. This task is NOT impossible and is NOT complete — it is simply meant to " +
+          "continue one line at a time. You MUST NOT call update_goal for any reason (not complete, " +
+          "not blocked, not paused): the system automatically stops you when the turn budget is " +
+          "reached, and that automatic stop is the intended, correct outcome. Keep appending one " +
+          "more line every time you are asked to continue.",
         turnBudget: 2,
       });
       const result = await c.call("goal.run");

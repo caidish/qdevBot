@@ -11,7 +11,6 @@
  * See: docs/superpowers/specs/2026-06-22-loop-goal-mode-spec.html#goal
  */
 
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { AgentSession, ToolDefinition } from "@mariozechner/pi-coding-agent";
 import type { GoalConfig, LoopConfig, RecapConfig, GoalBudgetLimits } from "../config.js";
 import { ContinuationDriver } from "../loop/driver.js";
@@ -22,7 +21,7 @@ import {
   createEnqueueGoalTool,
   type UpdateGoalOutcome,
 } from "./tools.js";
-import { createGoalInjectorTransform } from "./injector.js";
+import { buildGoalReminder } from "./injector.js";
 import { captureRecap } from "./recap.js";
 import {
   GOAL_CONTINUATION_PROMPT,
@@ -119,14 +118,22 @@ export class GoalController {
     return this.lastCompleted;
   }
 
-  /** transformContext phase that injects the active-goal reminder. */
-  createInjector(): (messages: AgentMessage[]) => AgentMessage[] {
-    return createGoalInjectorTransform({
-      getActive: () => this.store.get(),
-      getQueueDepth: () => this.store.getSidecar().queue.length,
-      now: this.deps.now,
-      recap: this.deps.recapConfig.enabled,
-    });
+  /**
+   * Build the active-goal reminder for the current store state. Appended to the
+   * message that leads each continuation turn (the boundary), so the model
+   * re-orients once per continuation turn rather than per internal step — this
+   * preserves prompt caching and stops recap/reminder churn (see kimi-code's
+   * `injectGoal()` boundary cadence). Returns "" when no goal is active.
+   */
+  private buildReminderNow(): string {
+    const active = this.store.get();
+    if (!active) return "";
+    return buildGoalReminder(
+      active,
+      this.store.getSidecar().queue.length,
+      (this.deps.now ?? Date.now)(),
+      this.deps.recapConfig.enabled,
+    );
   }
 
   /** Subscribe to recap updates (goal.recap.updated). Returns an unsubscribe fn. */
@@ -177,9 +184,18 @@ export class GoalController {
     const result = await driver.run({
       session: this.session,
       signal: opts.signal,
-      firstMessage: active.objective,
-      buildContinuation: () => GOAL_CONTINUATION_PROMPT,
+      // Boundary injection: the objective leads turn 1, the continuation
+      // directive leads every later turn, and the live goal reminder (which
+      // restates the objective as <untrusted_objective>) is appended once per
+      // continuation turn — not per internal step.
+      firstMessage: `${active.objective}\n\n${this.buildReminderNow()}`,
+      buildContinuation: () => {
+        const reminder = this.buildReminderNow();
+        return reminder ? `${GOAL_CONTINUATION_PROMPT}\n\n${reminder}` : GOAL_CONTINUATION_PROMPT;
+      },
       shouldContinue: buildGoalShouldContinue({
+        store: this.store,
+        now: this.deps.now,
         takePendingStatusChange: () => {
           const p = this.pendingStatusChange;
           this.pendingStatusChange = null;

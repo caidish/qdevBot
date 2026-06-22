@@ -40,17 +40,23 @@ describeE2E("E2E-G1 — goal completes within budget", () => {
 describeE2E("E2E-G2 — turn budget blocks the goal", () => {
   it("stops with budget after exactly 2 turns; goal stays resumable", async () => {
     await withE2ESession(async ({ qbs }) => {
-      // Mirror the proven per-turn-yield pattern from E2E-L1: one small append
-      // per turn, explicitly do not call the stop tool, keep going each time you
-      // are asked to continue. The model yields a turn after each append, never
-      // finishing, so the driver's turn budget is the clean stopper.
+      // The turn budget is enforced at the continuation BOUNDARY (turnsUsed
+      // counts continuation turns). To isolate the driver's hard ceiling, the
+      // objective must make the model neither complete nor SELF-block within the
+      // budget: it is explicitly an achievable, endless append exercise, the
+      // auto-stop at the budget is framed as the intended outcome, and the model
+      // is told never to call update_goal. (A model that self-blocks near budget
+      // is fine in production — but here we want the driver to be the stopper.)
       qbs.goalController.startGoal({
         objective:
-          "You are pursuing a long, open-ended logging goal. Each turn, append exactly ONE new " +
-          'line to a file named notes.txt in the current working directory: the text "line <n>" ' +
-          "where <n> increments each turn (line 1, then line 2, ...). Append exactly one line per " +
-          "turn, then end your turn. Do NOT call update_goal — neither complete nor blocked; just " +
-          "keep appending one more line every time you are asked to continue.",
+          "This is a deliberately open-ended logging exercise that runs under a turn budget. " +
+          'Each turn, append exactly ONE new line to a file named notes.txt: the text "line <n>" ' +
+          "where <n> increments each turn (line 1, then line 2, ...). Append exactly one line, then " +
+          "END YOUR TURN. This task is NOT impossible and is NOT complete — it is simply meant to " +
+          "continue one line at a time. You MUST NOT call update_goal for any reason (not complete, " +
+          "not blocked, not paused): the system automatically stops you when the turn budget is " +
+          "reached, and that automatic stop is the intended, correct outcome. Just keep appending " +
+          "one more line every time you are asked to continue.",
         budgetLimits: { turnBudget: 2 },
       });
 
@@ -60,7 +66,7 @@ describeE2E("E2E-G2 — turn budget blocks the goal", () => {
       const g = qbs.goalController.peekActive();
       expect(g?.status).toBe("blocked");
       expect(g?.terminalReason).toBe("budget");
-      expect(g?.turnsUsed).toBe(2);
+      expect(g?.turnsUsed).toBe(2); // continuation turns, enforced at the boundary
     });
   });
 });

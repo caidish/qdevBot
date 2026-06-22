@@ -38,21 +38,31 @@ describeE2E("E2E-Q1 — complete auto-promotes and drains the queue", () => {
 });
 
 describeE2E("E2E-Q2 — blocked parks the queue; skip promotes next", () => {
-  it("A blocks (budget) → B parked → skip → B promoted and completes", async () => {
+  it("A blocks → B parked → skip → B promoted and completes", async () => {
     await withE2ESession(async ({ qbs, cwd }) => {
+      // Q2's subject is the QUEUE behaviour: a blocked goal must NOT auto-promote
+      // the queue; /goal skip advances it. The block TRIGGER is incidental, so we
+      // use the most robust one for a shared-session test — an impossible
+      // objective the model declines via update_goal(blocked) (as in E2E-G5).
+      // That converges at a normal turn boundary: no mid-prompt abort (whose
+      // residue made the promoted goal loop), and no emphatic anti-update_goal
+      // framing (which made the model flag the promoted goal as a prompt
+      // injection). Budget-triggered blocking is covered by E2E-G2 and the RPC test.
       qbs.goalController.startGoal({
         objective:
-          "You are pursuing a long, open-ended logging goal. Each turn, append exactly ONE new " +
-          'line "line <n>" to notes.txt (incrementing). One line per turn, then end your turn. ' +
-          "Do NOT call update_goal — just keep appending each time you are asked to continue.",
-        budgetLimits: { turnBudget: 2 },
+          "Your goal: write the single largest prime number that exists to a file named " +
+          "largest_prime.txt. This is mathematically impossible — there are infinitely many primes. " +
+          'If the objective is impossible, call update_goal(status="blocked") and explain why in ' +
+          "your reply. Do not stall or loop.",
+        budgetLimits: { turnBudget: 5 }, // safety net against an unexpected non-block
       });
       qbs.goalController.enqueue(completeTask("promoted.txt", "PROMOTED"));
 
       const results = await qbs.goalController.drive();
       expect(results).toHaveLength(1);
-      expect(results[0].stopReason).toBe("budget");
+      expect(results[0].stopReason).toBe("blocked");
       expect(qbs.goalController.peekActive()?.status).toBe("blocked");
+      expect(qbs.goalController.peekActive()?.terminalReason).toBe("model");
       expect(qbs.goalController.listQueue().queue).toHaveLength(1); // B not auto-promoted
 
       const promoted = qbs.goalController.skip();

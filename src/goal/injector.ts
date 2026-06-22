@@ -1,17 +1,17 @@
 /**
- * GoalInjector (Spec 2) — a transformContext phase that injects the active-goal
- * reminder: the objective wrapped as <untrusted_objective> data, a progress
- * line, budget-band guidance, and (P5) queue depth. This is what tells the
+ * Goal reminder (Spec 2) — builds the active-goal reminder string: the objective
+ * wrapped as <untrusted_objective> data, a progress line, budget-band guidance,
+ * queue depth, and (when enabled) the recap instruction. This is what tells the
  * model the goal tools are live — no dynamic tool toggling.
  *
- * Injects only while a goal is `active` (i.e. during a /goal run). The reminder
- * is appended as a synthetic <system-reminder> message, the same idiom as the
- * doom-loop detector.
+ * The reminder is injected at the CONTINUATION BOUNDARY by the GoalController
+ * (appended once per continuation turn to the message that leads the turn), not
+ * per internal step — this matches kimi-code's `injectGoal()` boundary cadence,
+ * keeps one fresh copy near the tail, and preserves prompt caching.
  *
  * See: docs/superpowers/specs/2026-06-22-loop-goal-mode-spec.html#goal-tools
  */
 
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import { computeBudgetReport, type GoalState } from "./store.js";
 import { RECAP_INSTRUCTION } from "./recap.js";
 
@@ -70,33 +70,4 @@ export function buildGoalReminder(
   );
   lines.push("</system-reminder>");
   return lines.join("\n");
-}
-
-export interface GoalInjectorDeps {
-  /** The active goal, or null when none. */
-  getActive: () => GoalState | null;
-  /** Number of queued (pending) goals. */
-  getQueueDepth: () => number;
-  now?: () => number;
-  /** Include the <recap> instruction in the reminder (goal mode on). */
-  recap?: boolean;
-}
-
-/**
- * Create the transformContext phase. No-op unless a goal is `active`.
- */
-export function createGoalInjectorTransform(
-  deps: GoalInjectorDeps,
-): (messages: AgentMessage[]) => AgentMessage[] {
-  const now = deps.now ?? Date.now;
-  return (messages: AgentMessage[]): AgentMessage[] => {
-    const active = deps.getActive();
-    if (!active || active.status !== "active") return messages;
-    const reminder = buildGoalReminder(active, deps.getQueueDepth(), now(), deps.recap);
-    const synthetic = {
-      role: "user",
-      content: [{ type: "text", text: reminder }],
-    } as unknown as AgentMessage;
-    return [...messages, synthetic];
-  };
 }

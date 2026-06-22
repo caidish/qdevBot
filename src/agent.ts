@@ -345,12 +345,15 @@ export async function createQdevBotSession(
   const autoRecallConfig = resolveAutoRecallConfig(config);
 
   // --- Compose transformContext: pruner → state-loader → auto-recall → pending-todos → doom-loop ---
+  // NOTE: the active-goal reminder is NOT a phase here. It is injected once per
+  // continuation turn at the boundary (GoalController appends it to the message
+  // that leads each turn), not per internal step — matching kimi-code's
+  // boundary cadence, which preserves prompt caching and avoids recap churn.
   const doomLoop = createDoomLoopTransform(hooksConfig.doomLoop, opts.trace);
   const pruner = createToolResultPruner(compactionConfig.toolResultPruning, opts.trace);
   const stateLoader = createStateLoaderTransform(workspaceDir);
   const autoRecall = createAutoRecallTransform(memoryManager, autoRecallConfig);
   const pendingTodos = planning.transform;
-  const goalInjector = goalController.createInjector();
 
   const transformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
     // Phase 1: prune old large tool results
@@ -361,11 +364,9 @@ export async function createQdevBotSession(
     const withMem = await autoRecall(withState, signal);
     // Phase 4: inject pending-todos reminder
     const withTodos = pendingTodos(withMem);
-    // Phase 5: inject the active-goal reminder (no-op unless a goal is active)
-    const withGoal = goalInjector(withTodos);
-    // Phase 6: doom-loop detection (runs last so its synthetic reminder
+    // Phase 5: doom-loop detection (runs last so its synthetic reminder
     // doesn't contaminate auto-recall or pending-todos with off-topic text)
-    return await doomLoop(withGoal);
+    return await doomLoop(withTodos);
   };
 
   const agent = new Agent({

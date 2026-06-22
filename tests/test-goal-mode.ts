@@ -2,24 +2,29 @@
  * P3-T1 — Goal mode integration (mocked session):
  *   - update_goal(complete) stops the driver (model_stop) and clears the record.
  *   - update_goal(blocked) stops with blocked.
- *   - turn budget reached → driver stops with budget + goal markBlocked('budget').
- *   - GoalInjector emits the <untrusted_objective> reminder only while active.
+ *   - turn budget → blocks at the continuation boundary (turnsUsed counts
+ *     continuation turns); token/wall-clock budget → mid-prompt abort safety net.
+ *   - the goal reminder (<untrusted_objective> + recap when enabled) rides the
+ *     message that leads each continuation turn — once per turn, not per step.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { AgentSession } from "@mariozechner/pi-coding-agent";
 import { GoalController } from "../src/goal/controller.js";
+import { buildGoalReminder } from "../src/goal/injector.js";
+import type { GoalState } from "../src/goal/store.js";
 import type { GoalConfig, LoopConfig, RecapConfig } from "../src/config.js";
 
 // ── Mock session ────────────────────────────────────────────────────────
 
 class MockSession {
-  messages: AgentMessage[] = [];
+  messages: unknown[] = [];
   promptCount = 0;
+  /** Each message handed to prompt() — used to assert boundary injection. */
+  promptMessages: string[] = [];
   lastText = "";
   contextTokens = 0;
   aborted = false;
@@ -37,7 +42,8 @@ class MockSession {
     if (text !== undefined) message.content = [{ type: "text", text }];
     for (const l of this.listeners) l({ type: "turn_end", message, toolResults: [] });
   }
-  async prompt(): Promise<void> {
+  async prompt(message?: string): Promise<void> {
+    if (typeof message === "string") this.promptMessages.push(message);
     await this.onPrompt?.(this.promptCount++, this);
   }
   async abort(): Promise<void> {
@@ -135,24 +141,45 @@ describe("goal mode — update_goal stops the driver", () => {
 // ── Budget enforcement ──────────────────────────────────────────────────
 
 describe("goal mode — budget enforcement", () => {
-  it("aborts mid-prompt and marks blocked once the turn budget is reached", async () => {
-    // Simulate a single prompt() that runs many internal turns (the real risk:
-    // the model never converges). The budget guard must abort mid-prompt.
+  it("turn budget blocks at the continuation boundary (counts continuation turns, not steps)", async () => {
+    // Each prompt() converges (one internal turn) and never completes the goal.
+    // The turn counter advances once per continuation turn, at the boundary —
+    // so a single converged turn with many steps does NOT exhaust a turn budget.
     const session = new MockSession((_idx, s) => {
-      for (let i = 0; i < 20 && !s.aborted; i++) {
-        s.emitTurnEnd({ output: 5, totalTokens: 100 });
-      }
+      s.emitTurnEnd({ output: 5, totalTokens: 100 });
     });
     const controller = makeController(session);
     controller.startGoal({ objective: "needs many turns", budgetLimits: { turnBudget: 2 } });
 
     const result = await controller.runGoal();
     expect(result.stopReason).toBe("budget");
+    expect(result.iterations).toBe(2); // exactly two continuation turns ran
     const g = controller.peekActive();
     expect(g?.status).toBe("blocked");
     expect(g?.terminalReason).toBe("budget");
-    expect(g?.turnsUsed).toBe(2); // exactly the budget — guard stops counting after
-    expect(session.aborted).toBe(true);
+    expect(g?.turnsUsed).toBe(2); // continuation turns, not internal steps
+    expect(session.aborted).toBe(false); // boundary stop, not a mid-prompt abort
+  });
+
+  it("token budget aborts mid-prompt — the safety net for a non-converging turn", async () => {
+    // A single prompt() that never converges (the real runaway risk). The
+    // per-step guard must abort it mid-prompt before the next boundary.
+    const session = new MockSession((_idx, s) => {
+      let t = 0;
+      for (let i = 0; i < 50 && !s.aborted; i++) {
+        t += 100;
+        s.emitTurnEnd({ output: 5, totalTokens: t });
+      }
+    });
+    const controller = makeController(session);
+    controller.startGoal({ objective: "runaway turn", budgetLimits: { tokenBudget: 250 } });
+
+    const result = await controller.runGoal();
+    expect(result.stopReason).toBe("budget");
+    const g = controller.peekActive();
+    expect(g?.status).toBe("blocked");
+    expect(g?.terminalReason).toBe("budget");
+    expect(session.aborted).toBe(true); // aborted mid-prompt
   });
 });
 
@@ -333,7 +360,7 @@ describe("goal mode — recap capture", () => {
     });
     const controller = makeController(session, recapOn);
     controller.startGoal({ objective: "X", budgetLimits: { turnBudget: 1 } });
-    await controller.runGoal(); // budget-blocks after 1 internal turn
+    await controller.runGoal(); // turn budget 1 → blocks at the boundary after 1 continuation turn
     expect(controller.peekActive()?.status).toBe("blocked");
     expect(controller.peekActive()?.lastRecap).toContain("State: midway");
   });
@@ -364,60 +391,65 @@ describe("goal mode — recap capture", () => {
     expect(controller.peekActive()?.lastRecap).toBeUndefined(); // fresh — reset
   });
 
-  it("injector includes the recap instruction only when recap is enabled", () => {
-    const onSession = new MockSession(undefined, "recap-on");
-    const on = makeController(onSession, recapOn);
-    on.startGoal({ objective: "X" });
-    const onText = (on.createInjector()([{ role: "user", content: [{ type: "text", text: "hi" }] } as unknown as AgentMessage])
-      .pop() as unknown as { content: { text: string }[] }).content[0].text;
-    expect(onText).toContain("<recap>");
+  it("puts the recap instruction in the boundary message only when recap is enabled", async () => {
+    const converge = (_idx: number, s: MockSession) => s.emitTurnEnd({ totalTokens: 10 });
 
-    const offSession = new MockSession(undefined, "recap-off");
+    const onSession = new MockSession(converge, "recap-on");
+    const on = makeController(onSession, recapOn);
+    on.startGoal({ objective: "X", budgetLimits: { turnBudget: 1 } });
+    await on.runGoal();
+    expect(onSession.promptMessages[0]).toContain("<recap>");
+
+    const offSession = new MockSession(converge, "recap-off");
     const off = makeController(offSession); // recap off
-    off.startGoal({ objective: "X" });
-    const offText = (off.createInjector()([{ role: "user", content: [{ type: "text", text: "hi" }] } as unknown as AgentMessage])
-      .pop() as unknown as { content: { text: string }[] }).content[0].text;
-    expect(offText).not.toContain("<recap>");
+    off.startGoal({ objective: "X", budgetLimits: { turnBudget: 1 } });
+    await off.runGoal();
+    expect(offSession.promptMessages[0]).not.toContain("<recap>");
   });
 });
 
-// ── Injector ────────────────────────────────────────────────────────────
+// ── Boundary reminder (replaces the old per-step injector) ───────────────────
 
-describe("goal mode — GoalInjector", () => {
-  it("appends an <untrusted_objective> reminder while a goal is active", () => {
-    const session = new MockSession();
-    const controller = makeController(session);
-    controller.startGoal({ objective: "characterize the dot", completionCriterion: "plot saved" });
-    const inject = controller.createInjector();
+describe("goal reminder — buildGoalReminder", () => {
+  const base: GoalState = {
+    goalId: "g",
+    objective: "characterize the dot",
+    completionCriterion: "plot saved",
+    status: "active",
+    turnsUsed: 1,
+    tokensUsed: 10,
+    wallClockMs: 0,
+    budgetLimits: { turnBudget: 5 },
+  };
 
-    const base: AgentMessage[] = [{ role: "user", content: [{ type: "text", text: "hi" }] } as unknown as AgentMessage];
-    const out = inject(base);
-    expect(out.length).toBe(base.length + 1);
-    const text = (out[out.length - 1] as unknown as { content: { text: string }[] }).content[0].text;
-    expect(text).toContain("<untrusted_objective>");
-    expect(text).toContain("characterize the dot");
-    expect(text).toContain("plot saved");
-    expect(text).toContain("update_goal");
+  it("wraps the objective as untrusted data and names update_goal", () => {
+    const r = buildGoalReminder(base, 0, 0, false);
+    expect(r).toContain("<untrusted_objective>");
+    expect(r).toContain("characterize the dot");
+    expect(r).toContain("plot saved");
+    expect(r).toContain("update_goal");
   });
 
-  it("is a no-op when no goal is active", () => {
-    const session = new MockSession();
-    const controller = makeController(session);
-    const inject = controller.createInjector();
-    const base: AgentMessage[] = [{ role: "user", content: [{ type: "text", text: "hi" }] } as unknown as AgentMessage];
-    expect(inject(base)).toBe(base);
+  it("includes the recap instruction only when recap is enabled", () => {
+    expect(buildGoalReminder(base, 0, 0, true)).toContain("<recap>");
+    expect(buildGoalReminder(base, 0, 0, false)).not.toContain("<recap>");
   });
+});
 
-  it("stops injecting once the goal leaves active (e.g. blocked)", async () => {
-    const session = new MockSession((_idx, s) => {
-      for (let i = 0; i < 20 && !s.aborted; i++) s.emitTurnEnd({ totalTokens: 50 });
-    });
+describe("goal mode — reminder rides the continuation boundary (once per turn)", () => {
+  it("turn 1 = objective + reminder; later turns = continuation directive + reminder", async () => {
+    // Converge each turn without completing; turn budget 2 → two boundary turns.
+    const session = new MockSession((_idx, s) => s.emitTurnEnd({ totalTokens: 10 }));
     const controller = makeController(session);
-    controller.startGoal({ objective: "X", budgetLimits: { turnBudget: 1 } });
-    const inject = controller.createInjector();
-    await controller.runGoal(); // turn budget 1 → blocked after 1 internal turn
-    expect(controller.peekActive()?.status).toBe("blocked");
-    const base: AgentMessage[] = [{ role: "user", content: [{ type: "text", text: "hi" }] } as unknown as AgentMessage];
-    expect(inject(base)).toBe(base); // blocked → no reminder
+    controller.startGoal({ objective: "sweep the gate", budgetLimits: { turnBudget: 2 } });
+    await controller.runGoal();
+
+    expect(session.promptMessages).toHaveLength(2); // one message per continuation turn
+    // turn 1: objective leads, reminder appended (objective restated as data)
+    expect(session.promptMessages[0]).toContain("sweep the gate");
+    expect(session.promptMessages[0]).toContain("<untrusted_objective>");
+    // turn 2: continuation directive leads, reminder appended again
+    expect(session.promptMessages[1]).toContain("Continue working toward the goal");
+    expect(session.promptMessages[1]).toContain("<untrusted_objective>");
   });
 });

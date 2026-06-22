@@ -18,9 +18,11 @@ import type {
 } from "../loop/types.js";
 
 /**
- * Static "continue" stand-in re-sent each goal iteration. P6 prepends a recap
- * instruction; for now it is a plain continuation directive analogous to
- * kimi-code's GOAL_CONTINUATION_PROMPT.
+ * Static "continue" directive that leads each goal continuation turn. The
+ * controller appends the live goal reminder (objective + progress + budget +
+ * recap instruction) after it, so the model re-orients once per continuation
+ * turn — at the boundary, not per internal step (mirrors kimi-code's
+ * `injectGoal()` at the turn boundary).
  */
 export const GOAL_CONTINUATION_PROMPT =
   "Continue working toward the goal. Take the next concrete step. " +
@@ -34,10 +36,13 @@ export interface GoalBudgetGuardDeps {
 
 /**
  * Build the per-INTERNAL-turn budget guard (driver `onInternalTurn`). Runs on
- * every internal turn boundary DURING a prompt — a single session.prompt() runs
- * many internal turns, so the budget must be enforced here (abort mid-prompt),
- * not only between prompts. Increments the goal's turn counter, records token
- * usage, and returns "budget" (after marking the goal blocked) when over budget.
+ * every internal turn boundary DURING a prompt. It is the token / wall-clock
+ * SAFETY NET: a single session.prompt() runs many internal turns to
+ * convergence, so a non-converging turn could blow far past a token or
+ * wall-clock budget before the next continuation boundary — this aborts it
+ * mid-prompt. It does NOT count turns: `turnsUsed` is incremented once per
+ * continuation turn at the boundary (see {@link buildGoalShouldContinue}), so a
+ * turn budget alone is enforced there, not here.
  */
 export function buildGoalBudgetGuard(
   deps: GoalBudgetGuardDeps,
@@ -45,7 +50,6 @@ export function buildGoalBudgetGuard(
   const now = deps.now ?? Date.now;
   return (usage: DriverUsage): StopReason | null => {
     const { store } = deps;
-    store.incrementTurn();
     store.recordTokenUsage(usage.totalTokens);
     if (store.isOverBudget(now())) {
       store.markBlocked("budget");
@@ -56,26 +60,41 @@ export function buildGoalBudgetGuard(
 }
 
 export interface GoalShouldContinueDeps {
+  store: GoalStore;
   /** Return AND clear the pending model status change (set by update_goal). */
   takePendingStatusChange: () => GoalStatus | null;
+  now?: () => number;
 }
 
 /**
  * Build the goal-mode prompt-boundary predicate (driver `shouldContinue`),
- * evaluated when a prompt() converges. It honors a model-initiated status change
- * (complete → model_stop; blocked/paused → blocked; active → continue) and
- * otherwise re-prompts the model to keep working toward the goal. Budget is
- * handled by the per-internal-turn guard above, not here.
+ * evaluated once when a prompt() converges — i.e. once per continuation turn.
+ *
+ * This is where a continuation turn is counted: `incrementTurn()` fires here
+ * (per continuation turn, mirroring kimi-code), NOT per internal step. It then
+ * honors a model-initiated status change (complete → model_stop; blocked/paused
+ * → blocked; active → continue), and otherwise enforces the budget at the
+ * boundary (a turn budget trips here; token / wall-clock may also trip
+ * mid-prompt via the guard above) before re-prompting.
  */
 export function buildGoalShouldContinue(
   deps: GoalShouldContinueDeps,
 ): (ctx: ShouldContinueContext) => ShouldContinueResult {
+  const now = deps.now ?? Date.now;
   return (_ctx: ShouldContinueContext): ShouldContinueResult => {
+    // The continuation turn that just converged is counted here, so `turnsUsed`
+    // measures continuation turns (and includes the turn the model completes in).
+    deps.store.incrementTurn();
+
     const pending = deps.takePendingStatusChange();
     if (pending) {
       if (pending === "complete") return { continue: false, reason: "model_stop" };
       if (pending === "active") return { continue: true }; // resumed mid-run
       return { continue: false, reason: "blocked" }; // blocked | paused → park
+    }
+    if (deps.store.isOverBudget(now())) {
+      deps.store.markBlocked("budget");
+      return { continue: false, reason: "budget" };
     }
     return { continue: true }; // converged without completing → re-prompt
   };
