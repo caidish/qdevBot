@@ -217,6 +217,15 @@ describe("context", () => {
     expect(names).not.toContain("skill:safety");
   });
 
+  it("should load physicist numerical extraction guidance", () => {
+    const skills = loadSkills(WORKSPACE_DIR);
+    const physicist = skills.find((s) => s.name === "skill:physicist");
+
+    expect(physicist?.content).toContain("# Numerical Extraction");
+    expect(physicist?.content).toContain("abs(dY/dX)");
+    expect(physicist?.content).toContain("selected_perm_*");
+  });
+
   it("should return null for legacy MEMORY.md (removed)", () => {
     const memory = loadMemory(WORKSPACE_DIR);
     expect(memory).toBeNull();
@@ -559,6 +568,26 @@ describe("events", () => {
   it("subscribeToSession should be importable", async () => {
     const { subscribeToSession } = await import("../src/events.js");
     expect(typeof subscribeToSession).toBe("function");
+  });
+
+  it("forwards completed messages to subscribers", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    let listener: ((event: any) => void) | undefined;
+    const session = {
+      subscribe: (fn: (event: any) => void) => {
+        listener = fn;
+        return () => {};
+      },
+    };
+    const message = { role: "assistant", content: [{ type: "text", text: "intermediate output" }] };
+    const seen: unknown[] = [];
+
+    subscribeToSession(session as any, {
+      onMessageEnd: (msg) => seen.push(msg),
+    });
+
+    listener?.({ type: "message_end", message });
+    expect(seen).toEqual([message]);
   });
 });
 

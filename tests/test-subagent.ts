@@ -289,6 +289,21 @@ describe("KNOWN_DEFAULT_ROLES", () => {
   });
 });
 
+describe("Workspace role prompts", () => {
+  it("requires visible-prompt pre-submit audit for research and analyst roles", () => {
+    for (const roleFile of ["qdev-research.md", "analyst.md"]) {
+      const prompt = readFileSync(join(WORKSPACE_DIR, "agents", roleFile), "utf-8");
+      expect(prompt).toContain("Before calling `submit_result`");
+      expect(prompt).toContain("Re-read the task prompt's `## What to submit` section");
+      expect(prompt).toContain("verify each requested item is covered");
+      expect(prompt).toContain("Scope conclusions to what the visible prompt, files, and data support");
+      expect(prompt).toContain("Report quantitative claims concisely with units and uncertainty");
+      expect(prompt).toContain("Audit only against the visible task prompt");
+      expect(prompt).not.toMatch(/rubric|rubric_audit|task\.json|evaluation_criteria|answer/i);
+    }
+  });
+});
+
 describe("resolveRoleConfig", () => {
   it("returns scout defaults when no overrides", () => {
     const resolved = resolveRoleConfig("scout", loadedFromDefaults());

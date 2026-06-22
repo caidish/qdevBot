@@ -81,7 +81,7 @@ Capture these fields from the analyzer's JSON:
 - `body` — the script's pre-rendered markdown with everything except Recommendation filled in. You replace the `_To be filled..._` placeholder with your synthesized prose.
 
 If `patterns` is empty:
-- The analyzer doesn't recognize the failure mode yet. Inspect `agent.log` and `trace.jsonl` manually. If you find a real pattern, note it in the issue AND propose extending `analyze_run.py` to detect it next time. Add a `## Suggested analyzer extension` section to the issue body.
+- The analyzer doesn't recognize the failure mode yet. Inspect `agent.log` and `trace.jsonl` manually. If you find a real pattern, note it in the issue AND propose extending `detect_patterns()` in `qdevbot/evolve/patterns.py` to detect it next time. Add a `## Suggested analyzer extension` section to the issue body.
 
 ### 3. Pattern → fix mapping
 
@@ -171,11 +171,12 @@ The script will refuse to post unless review verdict was PASS. To force-post des
 **B. Post with custom body.** When you've manually curated a body that diverges from the script's render:
 
 ```bash
-gh issue create --label evolving --title "<title>" --body "$(cat <<'EOF'
+gh issue create --label evolving --title "<title>" --body-file - <<'EOF'
 <full body with Recommendation filled in>
 EOF
-)"
 ```
+
+(Prefer `--body-file -` over `--body "..."` so the body is passed via stdin, not the process argv — matching the shim and `qdevbot.evolve`'s GitHubGateway.)
 
 Capture the returned issue URL. Show it to the user.
 
@@ -247,10 +248,12 @@ Claude:
 
 When you encounter a failure mode the script doesn't detect:
 
-1. Add the detection to `detect_patterns()` in `analyze_run.py`. Each pattern is ~10 lines of regex/aggregation against the joined `ToolCall` list.
-2. Add the pattern label + fix recipe to the table in this skill.
+1. Add the detection to `detect_patterns()` in `qdevbot/evolve/patterns.py`. Each pattern is ~10 lines of regex/aggregation against the joined `ToolCall` list.
+2. Add the pattern label + fix recipe to `PATTERN_FIX_MAP` in `qdevbot/evolve/patterns.py` and to the table in this skill.
 3. Test against the run that surfaced the pattern (`--run-dir <path>`).
-4. Commit both the script change and the skill update in one commit: `feat(skill): detect <pattern> in analyze_run.py`.
+4. Commit both the module change and the skill update in one commit: `feat(evolve): detect <pattern> in patterns.py`.
+
+Note: `analyze_run.py` is now a thin shim that imports from `qdevbot.evolve` — detector logic no longer lives there.
 
 The corpus of detected patterns IS the harness's institutional memory of failure modes. Expand it deliberately.
 

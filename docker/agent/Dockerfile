@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Install deps (including devDependencies — we need typescript to build the CLI).
+# Install deps once; source changes should not invalidate this cached layer.
 COPY package.json package-lock.json tsconfig.json ./
 # @vscode/ripgrep downloads its prebuilt binary from GitHub releases on
 # install; anonymous IPs hit GH API rate limits (HTTP 403). Pass a token
@@ -19,12 +19,9 @@ ARG GITHUB_TOKEN=
 ENV GITHUB_TOKEN=$GITHUB_TOKEN
 RUN npm ci --include=dev
 
-# Build + link the CLI.
-# `workspace/` is the default template that `qdevbot onboard` copies into
-# $HOME/.qdevbot/workspace — it MUST ship with the image.
-COPY src ./src
-COPY workspace ./workspace
-RUN npx tsc && npm link
+# The harness bind-mounts host-built dist/ and workspace/ at runtime.
+RUN printf '%s\n' '#!/usr/bin/env bash' 'exec node /app/dist/cli.js "$@"' > /usr/local/bin/qdevbot \
+    && chmod +x /usr/local/bin/qdevbot
 
 # Entrypoint lives under docker/agent/ in the repo.
 COPY docker/agent/entrypoint.sh /entrypoint.sh

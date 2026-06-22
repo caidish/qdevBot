@@ -47,11 +47,11 @@ digraph evolve {
 
 ### 1. Run the analyzer
 
-The script lives at `.Codex/skills/evolve-qdevbot-issue/analyze_run.py`. It joins `trace.jsonl` (timestamps + call_ids) with `artifacts/agent.log` (full args + results) and emits structured findings.
+The script lives at `.claude/skills/evolve-qdevbot-issue/analyze_run.py`. It joins `trace.jsonl` (timestamps + call_ids) with `artifacts/agent.log` (full args + results) and emits structured findings.
 
 ```bash
 source ~/miniforge3/etc/profile.d/conda.sh && conda activate instrMCPdev
-python .Codex/skills/evolve-qdevbot-issue/analyze_run.py --latest --format json
+python .claude/skills/evolve-qdevbot-issue/analyze_run.py --latest --format json
 ```
 
 Other forms:
@@ -81,7 +81,7 @@ Capture these fields from the analyzer's JSON:
 - `body` — the script's pre-rendered markdown with everything except Recommendation filled in. You replace the `_To be filled..._` placeholder with your synthesized prose.
 
 If `patterns` is empty:
-- The analyzer doesn't recognize the failure mode yet. Inspect `agent.log` and `trace.jsonl` manually. If you find a real pattern, note it in the issue AND propose extending `analyze_run.py` to detect it next time. Add a `## Suggested analyzer extension` section to the issue body.
+- The analyzer doesn't recognize the failure mode yet. Inspect `agent.log` and `trace.jsonl` manually. If you find a real pattern, note it in the issue AND propose extending `detect_patterns()` in `qdevbot/evolve/patterns.py` to detect it next time. Add a `## Suggested analyzer extension` section to the issue body.
 
 ### 3. Pattern → fix mapping
 
@@ -110,9 +110,9 @@ Two ways to invoke:
 ```bash
 # After you've filled in the Recommendation section, save the body to /tmp/body.md.
 # Then:
-python .Codex/skills/evolve-qdevbot-issue/analyze_run.py --latest --review --format md
+python .claude/skills/evolve-qdevbot-issue/analyze_run.py --latest --review --format md
 # Or, when you're ready to post in one shot:
-python .Codex/skills/evolve-qdevbot-issue/analyze_run.py --latest --review --post
+python .claude/skills/evolve-qdevbot-issue/analyze_run.py --latest --review --post
 ```
 
 The script reads `review_prompt.md` (next to the script), pipes `prompt + body` to `codex exec --skip-git-repo-check -m gpt-5.5 --config model_reasoning_effort=xhigh --sandbox read-only -`, and prints the verdict + findings to stderr. With `--review --post`, posting is **gated on a `PASS` verdict** unless `--yes` is also set.
@@ -120,7 +120,7 @@ The script reads `review_prompt.md` (next to the script), pipes `prompt + body` 
 **B. Via direct codex invocation (when you've already curated the body manually):**
 
 ```bash
-{ cat .Codex/skills/evolve-qdevbot-issue/review_prompt.md; cat /tmp/body.md; } | \
+{ cat .claude/skills/evolve-qdevbot-issue/review_prompt.md; cat /tmp/body.md; } | \
   codex exec --skip-git-repo-check -m gpt-5.5 \
     --config model_reasoning_effort=high \
     --sandbox read-only - 2>/dev/null
@@ -163,7 +163,7 @@ Two ways:
 **A. Let the script post (recommended).** Cleanest path; review is part of the same invocation:
 
 ```bash
-python .Codex/skills/evolve-qdevbot-issue/analyze_run.py --latest --review --post
+python .claude/skills/evolve-qdevbot-issue/analyze_run.py --latest --review --post
 ```
 
 The script will refuse to post unless review verdict was PASS. To force-post despite a FAIL (e.g., review unavailable, or you've made an informed judgment to override), add `--yes`.
@@ -171,11 +171,12 @@ The script will refuse to post unless review verdict was PASS. To force-post des
 **B. Post with custom body.** When you've manually curated a body that diverges from the script's render:
 
 ```bash
-gh issue create --label evolving --title "<title>" --body "$(cat <<'EOF'
+gh issue create --label evolving --title "<title>" --body-file - <<'EOF'
 <full body with Recommendation filled in>
 EOF
-)"
 ```
+
+(Prefer `--body-file -` over `--body "..."` so the body is passed via stdin, not the process argv — matching the shim and `qdevbot.evolve`'s GitHubGateway.)
 
 Capture the returned issue URL. Show it to the user.
 
@@ -196,14 +197,14 @@ Lead with the task ID; lead the description with the most actionable insight.
 
 ```
 User: file an evolving issue from the last bench run
-Codex:
+Claude:
   [runs `analyze_run.py --latest --format json`]
   [parses JSON: 5 patterns detected]
   [maps each pattern to fixes in the table; writes 5-paragraph Recommendation
    citing specific timestamps, tool calls, file paths]
   [shows proposed body to user]
 User: looks good, post
-Codex:
+Claude:
   [calls `gh issue create --label evolving --title "..." --body "..."`]
   [reports issue URL]
 ```
@@ -212,7 +213,7 @@ Codex:
 
 ```
 User: file evolving for run_2026-05-15_...
-Codex:
+Claude:
   [runs analyzer; patterns: []]
   [reads agent.log manually, identifies a NEW pattern: agent created
    the right cell but lost the variable name across compactions]
@@ -226,9 +227,9 @@ Codex:
 
 ```
 User: that run got 2/4 — capture what happened
-Codex:
+Claude:
   [analyzer runs even on smoke_pass, just no failure patterns fire]
-  [Codex inspects manually, finds: agent ran one Sweep1D but skipped
+  [Claude inspects manually, finds: agent ran one Sweep1D but skipped
    the masking step, so dataset includes overflow values]
   [issue body: Observation = "smoke_pass but masking skipped", Analyze =
    "agent treated bad-data masking as optional", Recommendation =
@@ -247,10 +248,12 @@ Codex:
 
 When you encounter a failure mode the script doesn't detect:
 
-1. Add the detection to `detect_patterns()` in `analyze_run.py`. Each pattern is ~10 lines of regex/aggregation against the joined `ToolCall` list.
-2. Add the pattern label + fix recipe to the table in this skill.
+1. Add the detection to `detect_patterns()` in `qdevbot/evolve/patterns.py`. Each pattern is ~10 lines of regex/aggregation against the joined `ToolCall` list.
+2. Add the pattern label + fix recipe to `PATTERN_FIX_MAP` in `qdevbot/evolve/patterns.py` and to the table in this skill.
 3. Test against the run that surfaced the pattern (`--run-dir <path>`).
-4. Commit both the script change and the skill update in one commit: `feat(skill): detect <pattern> in analyze_run.py`.
+4. Commit both the module change and the skill update in one commit: `feat(evolve): detect <pattern> in patterns.py`.
+
+Note: `analyze_run.py` is now a thin shim that imports from `qdevbot.evolve` — detector logic no longer lives there.
 
 The corpus of detected patterns IS the harness's institutional memory of failure modes. Expand it deliberately.
 

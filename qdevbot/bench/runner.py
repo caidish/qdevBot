@@ -37,7 +37,7 @@ class RunOneResult:
 
 def _classify(reward_path: Path, returncode: int) -> str:
     """Map (returncode, reward) to a TaskStatus."""
-    if returncode == 124:                           # timeout(1) sentinel
+    if returncode in (124, 143):                    # timeout(1) sentinels
         return "timeout"
     if not reward_path.exists():
         return "error"
@@ -111,17 +111,19 @@ def run_one_task(
     ]
     proc = subprocess.run(cmd, check=False)
 
+    result_data: dict = {}
     reward_path = artifacts_dir / "reward.txt"
     result_path = artifacts_dir / "result.json"
-    status = _classify(reward_path, proc.returncode)
-
-    result_data: dict = {}
     if result_path.exists():
         try:
             result_data = json.loads(result_path.read_text())
         except json.JSONDecodeError:
             result_data = {}
 
+    exit_code = int(result_data.get("exit_code", proc.returncode))
+    status = _classify(reward_path, proc.returncode)
+    if exit_code == 143:
+        status = "timeout"
     reward = _parse_reward(reward_path)
 
     row = TaskRow(
@@ -130,7 +132,7 @@ def run_one_task(
         status=status,
         reward=reward,
         duration_seconds=float(result_data.get("duration_seconds", 0.0)),
-        exit_code=int(result_data.get("exit_code", proc.returncode)),
+        exit_code=exit_code,
         db_count=int(result_data.get("db_count", 0)),
         png_count=int(result_data.get("png_count", 0)),
         trace_path=str(trace_file.relative_to(run_dir)) if trace_file.exists() else None,
