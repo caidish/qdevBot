@@ -1,0 +1,24 @@
+instruments:
+  qdb_gerfv2ogt:
+    type: generations.devices.QDB_GERFV2OGT.device.Device_QDB_GERFV2OGT
+    parameters:
+      energy:
+        initial_value: 0.0
+        limits:
+        - -0.61999696
+        - 0.12000304
+        unit: eV
+        monitor: true
+      bin_true_e4:
+        unit: a.u.
+      bin_true_e1:
+        unit: a.u.
+      trace_difference:
+        unit: a.u.
+      normalized_asymmetry:
+        unit: '1'
+      crossover_count:
+        unit: '1'
+    init:
+      name: qdb_gerfv2ogt
+      data_file: .data/QDB-GERFV2OGT_Fig_3b.csv

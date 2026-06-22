@@ -1,113 +1,31 @@
-# Manual tests — systematic silver benchmark
+# Manual Test Plan — Evolve MVP-1 (bench → issue draft)
 
-Run from repo root with `instrMCPdev` activated:
+Activate env first: `source ~/miniforge3/etc/profile.d/conda.sh && conda activate instrMCPdev`.
+Install once so the console script exists: `pip install -e qdevbot/`.
 
-```bash
-source ~/miniforge3/etc/profile.d/conda.sh && conda activate instrMCPdev
-cd /Users/caijiaqi/Documents/GitHub/qdevBot
-```
+## Test 1: analyze a real bench seed dir
+- **Precondition:** at least one `~/.qdevbot/bench/runs/<run>/tasks/<task>/seed-0/` with `trace.jsonl` + `artifacts/agent.log`.
+- **Steps:** `qdevbot-evolve analyze --latest`
+- **Expected:** prints `evo_..._bench_to_issue: issue_drafted` and a `draft:` path; the file exists and has Observation/Analyze/Recommendation sections and a "Suspected impact" line.
+- [ ] Pass / Fail
 
-(Or from inside the worktree at `.claude/worktrees/silver-bench-systematic`.)
+## Test 2: draft content is faithful
+- **Precondition:** Test 1 ran.
+- **Steps:** open the printed `issue_draft.md`.
+- **Expected:** tool-distribution table totals match the run; any fired pattern appears under Analyze with a pattern→fix candidate under Recommendation; no secret-shaped tokens in the body.
+- [ ] Pass / Fail
 
----
+## Test 3: list + show
+- **Steps:** `qdevbot-evolve list` then `qdevbot-evolve show <run_id>`.
+- **Expected:** the run appears with status `issue_drafted`; `show` prints the stage line `ingest=ok, rank=ok, analyze=ok, draft=ok` and the draft body.
+- [ ] Pass / Fail
 
-## Test 1: import-silver dry-run lists all 49 missing tasks
+## Test 4: error path is recorded
+- **Steps:** `qdevbot-evolve analyze --run-dir /tmp/does-not-exist/seed-0`
+- **Expected:** exit code 1; stderr names the failure (`trace.jsonl missing`); `qdevbot-evolve show <run_id>` shows `status: error` with `ingest=error`.
+- [ ] Pass / Fail
 
-**Precondition:** Upstream qdevbench checkout exists at `~/Documents/GitHub/qdevbench`.
-
-**Steps:**
-1. `python -m qdevbot.bench.cli import-silver --dry-run --qdevbench-root ~/Documents/GitHub/qdevbench`
-
-**Expected:** `## Imported (49)` lists 49 task IDs; `## Skipped (already present) (1)` lists `QDB_11I1RKMGG (preserved hand-curated .eval-meta.yaml)`.
-
-**Pass:** [ ]
-
----
-
-## Test 2: fetch-data --check reports zero missing after import + fetch
-
-**Precondition:** Test 1 passed; you've run `import-silver` and `fetch-data` for real (Task 9 of the implementation plan).
-
-**Steps:**
-1. `python -m qdevbot.bench.cli fetch-data --check --qdevbench-root ~/Documents/GitHub/qdevbench`
-2. `echo "exit=$?"`
-
-**Expected:**
-- `Would fetch: 0 files (0.0 MiB)`
-- `Already present: 50`
-- exit code 0
-
-**Pass:** [ ]
-
----
-
-## Test 3: gitignore correctly excludes heavy CSVs but keeps small allowlisted ones
-
-**Steps:**
-1. Confirm no committed files exceed 1 MiB:
-   ```bash
-   find benchmark/silver -size +1M | xargs -I{} git ls-files --error-unmatch {} 2>&1 | grep -v "did not match" || echo "no tracked files >1M"
-   ```
-   Expected: `no tracked files >1M` (heavy CSVs are on disk but untracked).
-2. Confirm a small allowlisted CSV is NOT gitignored:
-   ```bash
-   git check-ignore "benchmark/silver/QDB_11I1RKMGG/.data/QDB-11I1RKMGG_panel_a.csv"; echo "exit=$?"
-   ```
-   Expected: empty output, `exit=1`.
-3. Confirm a heavy CSV IS gitignored:
-   ```bash
-   git check-ignore "benchmark/silver/QDB_LX8Z7WUKE/.data/QDB-LX8Z7WUKE_Fig. 3a.csv"; echo "exit=$?"
-   ```
-   Expected: prints the file path, `exit=0`.
-
-**Pass:** [ ]
-
----
-
-## Test 4: runner pre-flight catches missing CSV without invoking Docker
-
-**Steps:**
-1. Move a heavy CSV temporarily:
-   ```bash
-   mv "benchmark/silver/QDB_LX8Z7WUKE/.data/QDB-LX8Z7WUKE_Fig. 3a.csv" /tmp/
-   ```
-2. Run a single-task harness invocation:
-   ```bash
-   python -m qdevbot.bench.cli run --tier silver --tasks QDB_LX8Z7WUKE --seeds 1 --parallel 1
-   ```
-3. Inspect the produced artifacts:
-   ```bash
-   RUN_ID=$(ls -t ~/.qdevbot/bench/runs/ | head -1)
-   cat ~/.qdevbot/bench/runs/$RUN_ID/tasks/QDB_LX8Z7WUKE/seed-0/artifacts/preflight_error.txt
-   ```
-4. Restore:
-   ```bash
-   mv "/tmp/QDB-LX8Z7WUKE_Fig. 3a.csv" "benchmark/silver/QDB_LX8Z7WUKE/.data/"
-   ```
-
-**Expected:**
-- Step 2 finishes in seconds with status `error`.
-- `preflight_error.txt` exists and mentions `qdevbot-bench fetch-data`.
-- No Docker containers were spawned (check `docker ps -a` if uncertain).
-
-**Pass:** [ ]
-
----
-
-## Test 5: cross-harness column appears in report after a real run
-
-**Precondition:** A graded checkpoint run exists with `cross_harness.json` cached (i.e., `qdevbot-bench checkpoint --cross-harness ...` completed for at least one task).
-
-**Steps:**
-1. Locate the latest run:
-   ```bash
-   RUN_ID=$(ls -t ~/.qdevbot/bench/runs/ | head -1)
-   ```
-2. Render the report with the cross-harness column:
-   ```bash
-   python -m qdevbot.bench.cli report --cross-harness "$RUN_ID"
-   ```
-
-**Expected:** Output includes a `xharness median (n)` column with realistic values for QDB_11I1RKMGG (currently `4.00 (n=50)` per the qdevbench corpus).
-
-**Pass:** [ ]
+## Test 5: skill shim still works (regression)
+- **Steps:** `python .claude/skills/evolve-qdevbot-issue/analyze_run.py --latest --format md`
+- **Expected:** prints a valid issue body (Observation/Analyze/Recommendation); behavior matches pre-refactor.
+- [ ] Pass / Fail

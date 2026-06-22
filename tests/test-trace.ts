@@ -50,6 +50,28 @@ describe("TraceEmitter", () => {
     expect(lines[1].result_bytes).toBe("stdout output".length);
     expect(typeof lines[1].latency_ms).toBe("number");
   });
+
+  it("records tool args and result preview for analyzer traces", () => {
+    const path = join(dir, "trace.jsonl");
+    const emitter = new TraceEmitter(path);
+    const args = { code: "print('pinch off')", filename: "analysis.py" };
+    const result = { stdout: "analysis.py written", stderr: "" };
+    emitter.recordToolStart("c1", "instrmcp", args);
+    emitter.recordToolEnd("c1", "instrmcp", result, false);
+    const lines = readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines[0]).toMatchObject({
+      type: "tool_start",
+      name: "instrmcp",
+      call_id: "c1",
+      args,
+    });
+    expect(lines[1]).toMatchObject({
+      type: "tool_end",
+      call_id: "c1",
+      ok: true,
+      result_preview: JSON.stringify(result),
+    });
+  });
 });
 
 describe("phase 2 trace events", () => {

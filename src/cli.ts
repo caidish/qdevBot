@@ -351,24 +351,97 @@ async function runJSON(args: CLIArgs): Promise<void> {
   const pending = new Map<string, { name: string; args: string; startedAt: number }>();
 
   const MAX_SNIPPET = 800;
-  function snippet(value: unknown): string {
-    let s: string;
+  function stringify(value: unknown): string {
     try {
-      s = typeof value === "string" ? value : JSON.stringify(value);
+      return typeof value === "string" ? value : JSON.stringify(value);
     } catch {
-      s = String(value);
+      return String(value);
     }
+  }
+
+  function snippet(value: unknown): string {
+    let s = stringify(value);
     if (s.length > MAX_SNIPPET) s = s.slice(0, MAX_SNIPPET) + `... [truncated ${s.length - MAX_SNIPPET}B]`;
     return s;
   }
 
+  function messageRole(message: unknown): string {
+    const role = (message as { role?: unknown })?.role;
+    return typeof role === "string" ? role : "unknown";
+  }
+
+  function contentText(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return content === undefined ? "" : stringify(content);
+    return content.map((part) => {
+      if (!part || typeof part !== "object") return String(part);
+      const p = part as Record<string, unknown>;
+      if (p.type === "text" && typeof p.text === "string") return p.text;
+      if (p.type === "thinking" && typeof p.thinking === "string") return p.thinking;
+      if (p.type === "toolCall") return `[toolCall ${String(p.name ?? "")} ${stringify(p.arguments)}]`;
+      if (p.type === "image") return `[image ${String(p.mimeType ?? "")}]`;
+      return stringify(part);
+    }).join("");
+  }
+
+  function messageText(message: unknown): string {
+    const content = (message as { content?: unknown })?.content;
+    return contentText(content);
+  }
+
+  let streamLabel: "assistant" | "thinking" | null = null;
+  function writeStream(label: "assistant" | "thinking", text: string): void {
+    if (streamLabel !== label) {
+      if (streamLabel) process.stderr.write("\n");
+      process.stderr.write(`[${label}] `);
+      streamLabel = label;
+    }
+    process.stderr.write(text);
+  }
+
+  function endStream(): void {
+    if (!streamLabel) return;
+    process.stderr.write("\n");
+    streamLabel = null;
+  }
+
+  const systemPrompt = botSession.session.agent.state.systemPrompt;
+  if (systemPrompt) {
+    trace.emit({ type: "transcript", role: "system", content: systemPrompt });
+  }
+
   const unsubscribe = subscribeToSession(botSession.session, {
-    onTextDelta: (text) => chunks.push(text),
+    onTurnStart: () => {
+      endStream();
+      process.stderr.write("[qdevbot] turn_start\n");
+    },
+    onTextDelta: (text) => {
+      chunks.push(text);
+      writeStream("assistant", text);
+    },
+    onThinkingDelta: (delta) => {
+      writeStream("thinking", delta);
+    },
+    onMessageEnd: (message) => {
+      const role = messageRole(message);
+      const content = messageText(message);
+      trace.emit({ type: "transcript", role, content });
+      if (role === "assistant") {
+        trace.emit({ type: "message_end", role });
+      }
+    },
     onToolStartWithId: (id, name, toolArgs) => {
+      endStream();
       pending.set(id, { name, args: snippet(toolArgs), startedAt: Date.now() });
+      process.stderr.write(`[tool:start] ${name} ${snippet(toolArgs)}\n`);
       trace.recordToolStart(id, name, toolArgs);
     },
+    onToolUpdate: (_id, name, partialResult) => {
+      endStream();
+      process.stderr.write(`[tool:update] ${name} ${snippet(partialResult)}\n`);
+    },
     onToolEndWithId: (id, name, result, isError) => {
+      endStream();
       const started = pending.get(id);
       pending.delete(id);
       toolCalls.push({
@@ -379,15 +452,22 @@ async function runJSON(args: CLIArgs): Promise<void> {
         isError,
         duration_ms: started ? Date.now() - started.startedAt : 0,
       });
+      process.stderr.write(`[tool:end] ${name} ${isError ? "error" : "ok"} ${snippet(result)}\n`);
       trace.recordToolEnd(id, name, result, isError);
     },
+    onTurnEnd: () => {
+      endStream();
+      process.stderr.write("[qdevbot] turn_end\n");
+    },
     onAgentEnd: () => {
+      endStream();
       trace.emit({ type: "agent_end", status: "completed" });
     },
   });
 
   try {
     await botSession.session.prompt(args.message);
+    endStream();
     const output = {
       status: "completed",
       response: chunks.join(""),
@@ -395,6 +475,7 @@ async function runJSON(args: CLIArgs): Promise<void> {
     };
     console.log(JSON.stringify(output, null, 2));
   } catch (err: any) {
+    endStream();
     const output = {
       status: "error",
       error: err.message,

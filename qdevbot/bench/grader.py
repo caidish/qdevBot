@@ -31,6 +31,67 @@ from .manifest import Manifest
 from .retrieval import write_summary
 
 
+def _make_local_rubric_grader_cls():
+    """Subclass ExtractedRunGrader to resolve rubric/answer from a local task.json.
+
+    Upstream globs its own install dir for `benchmark_*/<id>/.data/task.json`, which
+    never holds qdevBot's silver tasks, so every grade fails with "Task not found in
+    contributions". We override the golden-data lookup to read the run's own task.json
+    (set via `grader._local_task_json`) which carries `rubrics` + `answer`.
+    """
+    if ExtractedRunGrader is None:
+        return None
+
+    class _LocalRubricGrader(ExtractedRunGrader):
+        _local_task_json = None
+
+        def _load_task_data_from_golden(self, task_id):
+            p = self._local_task_json
+            if p is not None and Path(p).exists():
+                try:
+                    return json.loads(Path(p).read_text())
+                except Exception:
+                    pass
+            return super()._load_task_data_from_golden(task_id)
+
+    return _LocalRubricGrader
+
+
+_LocalRubricGrader = _make_local_rubric_grader_cls()
+
+
+def _install_streaming_shim() -> None:
+    """Force the qdevbench LLM gateway to stream + reassemble.
+
+    Some OpenAI-compatible relays (e.g. the crs relay at bench.physcai.com) reject
+    non-streamed chat completions with `400 Stream must be set to true`. The grader
+    calls litellm non-streamed, so we wrap the gateway's bound `completion`/`acompletion`
+    to request stream=True and rebuild a unified response via `stream_chunk_builder`.
+    """
+    try:
+        import litellm
+        import qdevbench.llm.gateway as gw
+    except Exception:
+        return
+    # gpt-5 models reject temperature!=1; let litellm drop unsupported params.
+    litellm.drop_params = True
+    if getattr(gw, "_qdevbot_stream_shim", False):
+        return
+
+    def _wrap(orig):
+        def _streamed(*args, **kwargs):
+            if kwargs.get("stream"):
+                return orig(*args, **kwargs)
+            kwargs["stream"] = True
+            chunks = list(orig(*args, **kwargs))
+            return litellm.stream_chunk_builder(chunks, messages=kwargs.get("messages"))
+        return _streamed
+
+    if hasattr(gw, "completion"):
+        gw.completion = _wrap(gw.completion)
+    gw._qdevbot_stream_shim = True
+
+
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -72,6 +133,7 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
         return grade
 
     try:
+        _install_streaming_shim()
         # Use our canonical task_id (underscore form, matches the seed dir name)
         # so ResultExtractor writes summary/ back into the seed dir we read from.
         # Upstream's _normalize_task_id handles hyphen ↔ underscore for rubric lookup.
@@ -80,11 +142,15 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
         # Build summary/ via retrieval (writes agent_result.json + invokes ResultExtractor).
         write_summary(run_task_dir, task_id=task_id, model=judge_model)
 
-        grader = ExtractedRunGrader(
+        grader = _LocalRubricGrader(
             model=judge_model,
             analyzer_model=judge_model,
             api_key=os.getenv("OPENAI_API_KEY"),
         )
+        # Upstream resolves rubric/answer by globbing its own install dir, which never
+        # contains qdevBot's silver tasks → "Task not found in contributions". Point the
+        # grader at THIS run's local task.json (which carries rubrics + answer).
+        grader._local_task_json = task_dir / ".data" / "task.json"
         report = grader.grade_run(run_task_dir)
 
         score = float(report.score.value)

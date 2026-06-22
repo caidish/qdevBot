@@ -37,7 +37,8 @@ def test_grade_task_calls_extracted_run_grader_and_maps_grade_report(tmp_path: P
 
     fake_summary_path = run_task_dir / "summary"
     with patch("qdevbot.bench.grader.write_summary", return_value=fake_summary_path) as ws, \
-         patch("qdevbot.bench.grader.ExtractedRunGrader", return_value=fake_grader_instance):
+         patch("qdevbot.bench.grader._install_streaming_shim"), \
+         patch("qdevbot.bench.grader._LocalRubricGrader", return_value=fake_grader_instance):
         grade = grade_task(task_dir=task_dir, run_task_dir=run_task_dir, judge_model="gpt-5.2")
 
     # write_summary was called with run_task_dir (positional), task_id, and model
@@ -70,7 +71,8 @@ def test_grade_task_records_error_on_grader_exception(tmp_path: Path):
     fake_grader_instance.grade_run.side_effect = RuntimeError("judge unavailable")
 
     with patch("qdevbot.bench.grader.write_summary"), \
-         patch("qdevbot.bench.grader.ExtractedRunGrader", return_value=fake_grader_instance):
+         patch("qdevbot.bench.grader._install_streaming_shim"), \
+         patch("qdevbot.bench.grader._LocalRubricGrader", return_value=fake_grader_instance):
         grade = grade_task(task_dir=task_dir, run_task_dir=run_task_dir, judge_model="x")
 
     assert grade["status"] == "error"
@@ -158,7 +160,8 @@ def test_grade_run_skips_error_timeout_smoke_fail_tasks(tmp_path: Path):
     fake_grader_instance.grade_run.return_value = fake_report
 
     with patch("qdevbot.bench.grader.write_summary"), \
-         patch("qdevbot.bench.grader.ExtractedRunGrader", return_value=fake_grader_instance):
+         patch("qdevbot.bench.grader._install_streaming_shim"), \
+         patch("qdevbot.bench.grader._LocalRubricGrader", return_value=fake_grader_instance):
         m2 = grade_run(run_dir=run_dir, judge_model="x")
 
     a = next(t for t in m2.tasks if t.task_id == "A")
