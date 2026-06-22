@@ -94,6 +94,37 @@ def test_grade_task_records_error_when_qdevbench_unavailable(tmp_path: Path):
     assert "ImportError" in grade["error"] or "qdevbench" in grade["error"]
 
 
+def test_grade_task_recovers_score_from_json_parse_failure_feedback(tmp_path: Path):
+    task_dir = _make_task_dir(tmp_path, "QDB_LATEX")
+    run_task_dir = tmp_path / "runtask" / "tasks" / "QDB_LATEX" / "seed-0"
+    (run_task_dir / "artifacts").mkdir(parents=True)
+    (run_task_dir / "agent.log").write_text("transcript")
+
+    feedback = (
+        'Grading failed: Failed to parse LLM response as JSON: {\n'
+        '  "score": {\n'
+        '    "value": 3,\n'
+        '    "reasoning": "The response frames \\(V_D(d)\\) correctly"\n'
+        "  }\n"
+        "}"
+    )
+    fake_score = MagicMock(value=0, max=4)
+    fake_feedback = MagicMock(overall=feedback)
+    fake_report = MagicMock(score=fake_score, feedback=fake_feedback)
+
+    fake_grader_instance = MagicMock()
+    fake_grader_instance.grade_run.return_value = fake_report
+
+    with patch("qdevbot.bench.grader.write_summary"), \
+         patch("qdevbot.bench.grader._install_streaming_shim"), \
+         patch("qdevbot.bench.grader._LocalRubricGrader", return_value=fake_grader_instance):
+        grade = grade_task(task_dir=task_dir, run_task_dir=run_task_dir, judge_model="gpt-5.2")
+
+    assert grade["status"] == "ok"
+    assert grade["total_score"] == 3.0
+    assert grade["percentage"] == 75.0
+
+
 def test_grade_run_skips_error_timeout_smoke_fail_tasks(tmp_path: Path):
     task_root = tmp_path / "benchmark"
     silver = task_root / "silver"
