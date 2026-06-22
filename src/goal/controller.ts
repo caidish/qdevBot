@@ -62,7 +62,13 @@ export class GoalController {
     this.session = session;
   }
 
-  /** Lazily create the per-session store (no file write until a goal exists). */
+  /**
+   * Lazily create the per-session store (no file write until a goal exists).
+   * On first load, normalizeAfterReplay() demotes any goal left `active` by a
+   * previous process to `paused` (a continuation can't survive a restart) — a
+   * no-op for a fresh session. Within one process the store is memoized, so a
+   * goal created and running here stays `active`.
+   */
   get store(): GoalStore {
     if (!this.storeInstance) {
       if (!this.session) {
@@ -73,8 +79,19 @@ export class GoalController {
         now: this.deps.now,
         idGen: this.deps.idGen,
       });
+      this.storeInstance.normalizeAfterReplay();
     }
     return this.storeInstance;
+  }
+
+  /**
+   * Re-read the sidecar from disk and re-normalize — simulates a process
+   * restart resuming the same session. The real resume path (a fresh process /
+   * session) gets this automatically via the normalize-on-first-load above.
+   */
+  reload(): void {
+    this.storeInstance = null;
+    void this.store; // force re-creation + normalize
   }
 
   /** The active goal snapshot, or null. */
@@ -122,7 +139,7 @@ export class GoalController {
     this.pendingStatusChange = null;
     const cap = this.deps.loopConfig.hardCap;
     const driver = new ContinuationDriver();
-    return driver.run({
+    const result = await driver.run({
       session: this.session,
       signal: opts.signal,
       firstMessage: active.objective,
@@ -139,6 +156,28 @@ export class GoalController {
       hardCap: cap,
       onIteration: opts.onIteration,
     });
+
+    // pauseOnInterrupt: an aborted (Esc/shutdown) or errored run parks the goal
+    // as `paused` so it stays resumable. complete/blocked/budget already set a
+    // terminal status in the store via the tool callback / budget guard.
+    if (result.stopReason === "aborted" || result.stopReason === "error") {
+      const g = this.store.get();
+      if (g && g.status === "active") this.store.pause();
+    }
+    return result;
+  }
+
+  /** Pause the active goal (user pause). active → paused. */
+  pauseGoal(): GoalState | null {
+    return this.store.pause();
+  }
+
+  /** Resume a paused/blocked goal and drive it again to a terminal state. */
+  async resumeAndRun(opts: RunGoalOptions = {}): Promise<DriverResult> {
+    const g = this.store.get();
+    if (!g) throw new Error("GoalController.resumeAndRun: no goal to resume.");
+    if (g.status !== "active") this.store.resume();
+    return this.runGoal(opts);
   }
 
   // ── update_goal callback ──────────────────────────────────────────────────

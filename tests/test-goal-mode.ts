@@ -150,6 +150,54 @@ describe("goal mode — budget enforcement", () => {
   });
 });
 
+// ── Durability & resume (P4) ────────────────────────────────────────────
+
+describe("goal mode — durability & resume", () => {
+  it("pauseOnInterrupt: an aborted run parks the active goal as paused", async () => {
+    const ac = new AbortController();
+    const session = new MockSession((_idx, s) => {
+      for (let i = 0; i < 20 && !s.aborted; i++) s.emitTurnEnd({ totalTokens: 10 });
+    });
+    // Abort on the first internal turn (user hits Esc mid-run).
+    session.subscribe((e) => {
+      if ((e as { type: string }).type === "turn_end") ac.abort();
+    });
+    const controller = makeController(session);
+    controller.startGoal({ objective: "long task, no budget" }); // would run forever
+
+    const result = await controller.runGoal({ signal: ac.signal });
+    expect(result.stopReason).toBe("aborted");
+    expect(controller.peekActive()?.status).toBe("paused"); // resumable
+  });
+
+  it("reload() demotes a persisted active goal to paused (restart)", () => {
+    const session = new MockSession();
+    const controller = makeController(session);
+    controller.startGoal({ objective: "persisted goal" });
+    expect(controller.peekActive()?.status).toBe("active");
+
+    controller.reload(); // simulate process restart re-reading the sidecar
+    expect(controller.peekActive()?.status).toBe("paused");
+    expect(controller.peekActive()?.objective).toBe("persisted goal");
+  });
+
+  it("resumeAndRun re-activates a paused goal and drives it to completion", async () => {
+    let controller!: GoalController;
+    const session = new MockSession(async () => {
+      const tool = controller.tools.find((t) => t.name === "update_goal")!;
+      await tool.execute("tc-1", { status: "complete" }, undefined, undefined, undefined as never);
+    });
+    controller = makeController(session);
+    controller.startGoal({ objective: "X" });
+    controller.pauseGoal();
+    expect(controller.peekActive()?.status).toBe("paused");
+
+    const result = await controller.resumeAndRun();
+    expect(result.stopReason).toBe("model_stop");
+    expect(controller.peekActive()).toBeNull(); // completed after resume
+  });
+});
+
 // ── Injector ────────────────────────────────────────────────────────────
 
 describe("goal mode — GoalInjector", () => {

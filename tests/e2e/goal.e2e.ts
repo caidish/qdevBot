@@ -65,6 +65,62 @@ describeE2E("E2E-G2 — turn budget blocks the goal", () => {
   });
 });
 
+describeE2E("E2E-G3 — pause mid-run, then resume to completion", () => {
+  it("active → paused (interrupt) → active → complete", async () => {
+    await withE2ESession(async ({ qbs, cwd }) => {
+      qbs.goalController.startGoal({
+        objective:
+          "Create a file named result.txt in the current working directory containing exactly " +
+          '42, then read it back to verify, then call update_goal(status="complete").',
+      });
+
+      // Interrupt right after the first internal turn (user hits Esc mid-run).
+      const ac = new AbortController();
+      let aborted = false;
+      const unsub = qbs.session.subscribe((e: { type: string }) => {
+        if (e.type === "turn_end" && !aborted) {
+          aborted = true;
+          ac.abort();
+        }
+      });
+
+      const first = await qbs.goalController.runGoal({ signal: ac.signal });
+      unsub();
+      expect(first.stopReason).toBe("aborted");
+      expect(qbs.goalController.peekActive()?.status).toBe("paused"); // parked, resumable
+
+      // Resume → finishes the work and completes.
+      const second = await qbs.goalController.resumeAndRun();
+      expect(second.stopReason).toBe("model_stop");
+      expect(qbs.goalController.peekActive()).toBeNull();
+      expect(readFileSync(join(cwd, "result.txt"), "utf-8")).toContain("42");
+    });
+  });
+});
+
+describeE2E("E2E-G4 — survive a restart and resume", () => {
+  it("reload demotes active → paused; resume continues to completion", async () => {
+    await withE2ESession(async ({ qbs, cwd }) => {
+      qbs.goalController.startGoal({
+        objective:
+          "Create a file named resumed.txt in the current working directory containing exactly " +
+          'the word DONE, then call update_goal(status="complete").',
+      });
+      expect(qbs.goalController.peekActive()?.status).toBe("active");
+
+      // Simulate killing the process mid-run and relaunching the same session:
+      // the sidecar still shows `active`; reload re-reads it and normalizes.
+      qbs.goalController.reload();
+      expect(qbs.goalController.peekActive()?.status).toBe("paused");
+
+      const result = await qbs.goalController.resumeAndRun();
+      expect(result.stopReason).toBe("model_stop");
+      expect(qbs.goalController.peekActive()).toBeNull();
+      expect(readFileSync(join(cwd, "resumed.txt"), "utf-8")).toContain("DONE");
+    });
+  });
+});
+
 describeE2E("E2E-G5 — impossible objective blocks", () => {
   it("model calls update_goal(blocked) instead of looping forever", async () => {
     await withE2ESession(async ({ qbs }) => {
