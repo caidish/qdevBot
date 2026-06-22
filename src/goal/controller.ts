@@ -1,0 +1,170 @@
+/**
+ * GoalController (Spec 2) — wires goal mode together: owns the GoalStore, the
+ * update_goal tool, the goal-reminder injector, and runs the ContinuationDriver
+ * with the goal policy.
+ *
+ * Two-phase construction (like LoopController): created BEFORE the AgentSession
+ * so its `tools` + `injector` can be registered, then `attachSession()` is
+ * called once the session exists. The store is created lazily on first use
+ * (keyed by the session id), so sessions that never use goal mode write no file.
+ *
+ * See: docs/superpowers/specs/2026-06-22-loop-goal-mode-spec.html#goal
+ */
+
+import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentSession, ToolDefinition } from "@mariozechner/pi-coding-agent";
+import type { GoalConfig, LoopConfig, GoalBudgetLimits } from "../config.js";
+import { ContinuationDriver } from "../loop/driver.js";
+import type { DriverResult, IterationStats } from "../loop/types.js";
+import { GoalStore, type GoalState, type GoalStatus } from "./store.js";
+import { createUpdateGoalTool, type UpdateGoalOutcome } from "./tools.js";
+import { createGoalInjectorTransform } from "./injector.js";
+import {
+  GOAL_CONTINUATION_PROMPT,
+  buildGoalShouldContinue,
+  buildGoalBudgetGuard,
+} from "./policy.js";
+
+export interface GoalControllerDeps {
+  goalConfig: GoalConfig;
+  loopConfig: LoopConfig;
+  /** Override the goals sidecar directory (testing). */
+  goalsDir?: string;
+  now?: () => number;
+  idGen?: () => string;
+}
+
+export interface StartGoalInput {
+  objective: string;
+  completionCriterion?: string;
+  /** Per-goal budget overrides layered over goalConfig.defaultBudget. */
+  budgetLimits?: GoalBudgetLimits;
+}
+
+export interface RunGoalOptions {
+  signal?: AbortSignal;
+  onIteration?: (stats: IterationStats) => void;
+}
+
+export class GoalController {
+  /** Tools to register on the AgentSession (always registered; gated at runtime). */
+  readonly tools: ToolDefinition[];
+  private session: AgentSession | null = null;
+  private storeInstance: GoalStore | null = null;
+  private pendingStatusChange: GoalStatus | null = null;
+  private lastCompleted: GoalState | null = null;
+
+  constructor(private readonly deps: GoalControllerDeps) {
+    this.tools = [createUpdateGoalTool((status) => this.onUpdateGoal(status))];
+  }
+
+  attachSession(session: AgentSession): void {
+    this.session = session;
+  }
+
+  /** Lazily create the per-session store (no file write until a goal exists). */
+  get store(): GoalStore {
+    if (!this.storeInstance) {
+      if (!this.session) {
+        throw new Error("GoalController: no session attached.");
+      }
+      this.storeInstance = new GoalStore(this.session.sessionId, {
+        goalsDir: this.deps.goalsDir,
+        now: this.deps.now,
+        idGen: this.deps.idGen,
+      });
+    }
+    return this.storeInstance;
+  }
+
+  /** The active goal snapshot, or null. */
+  peekActive(): GoalState | null {
+    return this.store.get();
+  }
+
+  /** Snapshot of the last completed goal (for surfaces reporting). */
+  getLastCompleted(): GoalState | null {
+    return this.lastCompleted;
+  }
+
+  /** transformContext phase that injects the active-goal reminder. */
+  createInjector(): (messages: AgentMessage[]) => AgentMessage[] {
+    return createGoalInjectorTransform({
+      getActive: () => this.store.get(),
+      getQueueDepth: () => this.store.getSidecar().queue.length,
+      now: this.deps.now,
+    });
+  }
+
+  /** Create (or replace) the active goal with the config default budget applied. */
+  startGoal(input: StartGoalInput, opts: { replace?: boolean } = {}): GoalState {
+    const budgetLimits: GoalBudgetLimits = {
+      ...this.deps.goalConfig.defaultBudget,
+      ...input.budgetLimits,
+    };
+    this.lastCompleted = null;
+    return this.store.create(
+      {
+        objective: input.objective,
+        completionCriterion: input.completionCriterion,
+        budgetLimits,
+      },
+      opts,
+    );
+  }
+
+  /** Drive the active goal to a terminal state (complete / blocked / aborted). */
+  async runGoal(opts: RunGoalOptions = {}): Promise<DriverResult> {
+    if (!this.session) throw new Error("GoalController.runGoal: no session attached.");
+    const active = this.store.get();
+    if (!active) throw new Error("GoalController.runGoal: no active goal.");
+
+    this.pendingStatusChange = null;
+    const cap = this.deps.loopConfig.hardCap;
+    const driver = new ContinuationDriver();
+    return driver.run({
+      session: this.session,
+      signal: opts.signal,
+      firstMessage: active.objective,
+      buildContinuation: () => GOAL_CONTINUATION_PROMPT,
+      shouldContinue: buildGoalShouldContinue({
+        takePendingStatusChange: () => {
+          const p = this.pendingStatusChange;
+          this.pendingStatusChange = null;
+          return p;
+        },
+      }),
+      onInternalTurn: buildGoalBudgetGuard({ store: this.store, now: this.deps.now }),
+      maxIterations: cap,
+      hardCap: cap,
+      onIteration: opts.onIteration,
+    });
+  }
+
+  // ── update_goal callback ──────────────────────────────────────────────────
+
+  private onUpdateGoal(status: GoalStatus): UpdateGoalOutcome {
+    const active = this.store.get();
+    if (!active) {
+      return { ok: false, message: "No active goal — update_goal has no effect." };
+    }
+    switch (status) {
+      case "active":
+        this.store.resume();
+        this.pendingStatusChange = "active";
+        return { ok: true, message: "Goal resumed." };
+      case "complete":
+        this.lastCompleted = this.store.markComplete();
+        this.pendingStatusChange = "complete";
+        return { ok: true, message: "Goal marked complete." };
+      case "blocked":
+        this.store.markBlocked("model");
+        this.pendingStatusChange = "blocked";
+        return { ok: true, message: "Goal marked blocked." };
+      case "paused":
+        this.store.pause();
+        this.pendingStatusChange = "paused";
+        return { ok: true, message: "Goal paused." };
+    }
+  }
+}

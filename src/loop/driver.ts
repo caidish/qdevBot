@@ -37,6 +37,7 @@ export class ContinuationDriver {
       maxIterations,
       hardCap,
       onIteration,
+      onInternalTurn,
     } = options;
 
     const usage: DriverUsage = {
@@ -50,6 +51,8 @@ export class ContinuationDriver {
     let iterations = 0;
     let lastText = "";
     let aborted = false;
+    /** Set by onInternalTurn when a budget is exceeded mid-prompt. */
+    let budgetStop: StopReason | null = null;
 
     const finish = (stopReason: StopReason): DriverResult => {
       usage.wallClockMs = Date.now() - startedAt;
@@ -66,14 +69,23 @@ export class ContinuationDriver {
       signal.addEventListener("abort", onAbort, { once: true });
     }
 
-    // Token accounting from turn_end events (one per internal Pi turn).
+    // Token accounting + mid-prompt budget enforcement from turn_end events
+    // (one per internal Pi turn). A single prompt() runs many internal turns to
+    // convergence, so budgets must be enforced here (not just between prompts).
     const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
-      if (event.type === "turn_end") {
-        const u = (event.message as { usage?: { input?: number; output?: number; totalTokens?: number } })?.usage;
-        if (u) {
-          if (typeof u.input === "number") usage.inputTokens = u.input;
-          if (typeof u.output === "number") usage.outputTokens += u.output;
-          if (typeof u.totalTokens === "number") usage.totalTokens = u.totalTokens;
+      if (event.type !== "turn_end") return;
+      const u = (event.message as { usage?: { input?: number; output?: number; totalTokens?: number } })?.usage;
+      if (u) {
+        if (typeof u.input === "number") usage.inputTokens = u.input;
+        if (typeof u.output === "number") usage.outputTokens += u.output;
+        if (typeof u.totalTokens === "number") usage.totalTokens = u.totalTokens;
+      }
+      usage.wallClockMs = Date.now() - startedAt;
+      if (!budgetStop && onInternalTurn) {
+        const reason = onInternalTurn({ ...usage });
+        if (reason) {
+          budgetStop = reason;
+          void session.abort(); // resolves the in-flight prompt() normally
         }
       }
     });
@@ -105,6 +117,8 @@ export class ContinuationDriver {
 
         onIteration?.({ iteration: iterations, usage: { ...usage }, lastText });
 
+        // A mid-prompt budget stop is intentional — report it before abort.
+        if (budgetStop) return finish(budgetStop);
         // abort() resolves prompt() normally — detect it after the turn.
         if (signal?.aborted || aborted) return finish("aborted");
         if (promptError) return finish("error");

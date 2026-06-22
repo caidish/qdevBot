@@ -68,6 +68,14 @@ export interface DriverRunOptions {
   hardCap: number;
   /** UI / accounting callback fired after each iteration. */
   onIteration?: (stats: IterationStats) => void;
+  /**
+   * Called on each INTERNAL turn boundary (turn_end) DURING a prompt — a single
+   * session.prompt() runs many internal turns to convergence. Return a StopReason
+   * to abort the in-flight prompt and stop the whole run with that reason; return
+   * null/void to keep going. Goal mode uses this to enforce per-turn / token /
+   * wall-clock budgets mid-prompt (the SubagentRunner abort pattern).
+   */
+  onInternalTurn?: (usage: DriverUsage) => StopReason | null | void;
 }
 
 /** Outcome of a ContinuationDriver run. */

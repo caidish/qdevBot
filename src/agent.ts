@@ -29,11 +29,13 @@ import {
   resolveHooksConfig,
   resolveToolsConfig,
   resolveLoopConfig,
+  resolveGoalConfig,
   type QdevBotConfig,
   type CompactionConfig,
   type Profile,
 } from "./config.js";
 import { LoopController } from "./loop/controller.js";
+import { GoalController } from "./goal/controller.js";
 import { SnapshotMap } from "./tools/internal/snapshots.js";
 import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
 import { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
@@ -97,6 +99,8 @@ export interface QdevBotSession {
   subagentRunner: SubagentRunner | null;
   /** Loop mode controller (Spec 1) — runs the continuation driver for /loop. */
   loopController: LoopController;
+  /** Goal mode controller (Spec 2) — durable goals, budgets, queue. */
+  goalController: GoalController;
   /** Workspace search indexer — null when workspace dir is unavailable. */
   workspaceIndexer: WorkspaceIndexer | null;
   /** Get the workspace indexer (lazy access for slash commands). */
@@ -275,11 +279,17 @@ export async function createQdevBotSession(
   const snapshots = new SnapshotMap();
   const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
 
-  // Loop mode controller (Spec 1) — created before the session so its tools
-  // (end_loop) can be registered; the session is attached below.
+  // Loop + goal mode controllers (Spec 1 + 2) — created before the session so
+  // their tools (end_loop / update_goal) can be registered; the session is
+  // attached below. The goal store is created lazily, keyed by session id.
+  const loopConfig = resolveLoopConfig(config);
   const loopController = new LoopController({
-    loopConfig: resolveLoopConfig(config),
+    loopConfig,
     doomLoop: hooksConfig.doomLoop,
+  });
+  const goalController = new GoalController({
+    goalConfig: resolveGoalConfig(config),
+    loopConfig,
   });
 
   const customTools = [
@@ -298,6 +308,7 @@ export async function createQdevBotSession(
       opts.trace,
     ),
     ...loopController.tools,
+    ...goalController.tools,
   ];
   const activeToolNames = Object.keys(baseToolsOverride);
 
@@ -337,6 +348,7 @@ export async function createQdevBotSession(
   const stateLoader = createStateLoaderTransform(workspaceDir);
   const autoRecall = createAutoRecallTransform(memoryManager, autoRecallConfig);
   const pendingTodos = planning.transform;
+  const goalInjector = goalController.createInjector();
 
   const transformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
     // Phase 1: prune old large tool results
@@ -347,9 +359,11 @@ export async function createQdevBotSession(
     const withMem = await autoRecall(withState, signal);
     // Phase 4: inject pending-todos reminder
     const withTodos = pendingTodos(withMem);
-    // Phase 5: doom-loop detection (runs last so its synthetic reminder
+    // Phase 5: inject the active-goal reminder (no-op unless a goal is active)
+    const withGoal = goalInjector(withTodos);
+    // Phase 6: doom-loop detection (runs last so its synthetic reminder
     // doesn't contaminate auto-recall or pending-todos with off-topic text)
-    return await doomLoop(withTodos);
+    return await doomLoop(withGoal);
   };
 
   const agent = new Agent({
@@ -378,8 +392,9 @@ export async function createQdevBotSession(
   // --- Disable SDK auto-compaction (we manage it ourselves) ---
   session.setAutoCompactionEnabled(false);
 
-  // --- Attach the session to the loop controller (Spec 1) ---
+  // --- Attach the session to the mode controllers (Spec 1 + 2) ---
   loopController.attachSession(session);
+  goalController.attachSession(session);
 
   // --- Context usage helper ---
   function getContextUsage(): ContextUsageInfo | undefined {
@@ -421,6 +436,7 @@ export async function createQdevBotSession(
     todoManager,
     subagentRunner,
     loopController,
+    goalController,
     workspaceDir,
     workspaceIndexer,
     getWorkspaceIndexer: () => workspaceIndexer,
