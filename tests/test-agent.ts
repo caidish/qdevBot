@@ -217,6 +217,15 @@ describe("context", () => {
     expect(names).not.toContain("skill:safety");
   });
 
+  it("should load physicist numerical extraction guidance", () => {
+    const skills = loadSkills(WORKSPACE_DIR);
+    const physicist = skills.find((s) => s.name === "skill:physicist");
+
+    expect(physicist?.content).toContain("# Numerical Extraction");
+    expect(physicist?.content).toContain("abs(dY/dX)");
+    expect(physicist?.content).toContain("selected_perm_*");
+  });
+
   it("should return null for legacy MEMORY.md (removed)", () => {
     const memory = loadMemory(WORKSPACE_DIR);
     expect(memory).toBeNull();

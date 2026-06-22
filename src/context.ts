@@ -119,11 +119,19 @@ export function loadSkills(workspaceDir: string): ContextFile[] {
   const entries = readdirSync(skillsDir);
 
   for (const entry of entries) {
-    const skillPath = join(skillsDir, entry, "SKILL.md");
+    const skillDir = join(skillsDir, entry);
+    const skillPath = join(skillDir, "SKILL.md");
     if (existsSync(skillPath)) {
+      const parts = [readFileSync(skillPath, "utf-8").trim()];
+      for (const fileName of readdirSync(skillDir).filter((name) => name.endsWith(".md") && name !== "SKILL.md").sort()) {
+        const filePath = join(skillDir, fileName);
+        if (statSync(filePath).isFile()) {
+          parts.push(readFileSync(filePath, "utf-8").trim());
+        }
+      }
       skills.push({
         name: `skill:${entry}`,
-        content: readFileSync(skillPath, "utf-8").trim(),
+        content: parts.join("\n\n"),
       });
     }
   }
