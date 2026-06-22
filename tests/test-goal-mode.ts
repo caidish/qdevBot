@@ -329,6 +329,44 @@ describe("goal mode — enqueue_goal spawn cap", () => {
   });
 });
 
+// ── set_goal_budget tool ────────────────────────────────────────────────
+
+describe("goal mode — set_goal_budget tool", () => {
+  async function setBudgetViaTool(
+    c: GoalController,
+    args: Record<string, number>,
+  ): Promise<{ acknowledged: boolean; message: string }> {
+    const tool = c.tools.find((t) => t.name === "set_goal_budget")!;
+    const r = await tool.execute("tc", args, undefined, undefined, undefined as never);
+    return JSON.parse((r as { content: { text: string }[] }).content[0].text);
+  }
+
+  it("sets the active goal's budget in base units (merging over existing)", async () => {
+    const session = new MockSession();
+    const controller = makeController(session);
+    controller.startGoal({ objective: "X", budgetLimits: { turnBudget: 5 } });
+
+    const out = await setBudgetViaTool(controller, {
+      tokenBudget: 2_000_000_000,
+      wallClockBudgetMs: 108_000_000,
+    });
+    expect(out.acknowledged).toBe(true);
+    expect(controller.peekActive()?.budgetLimits).toEqual({
+      turnBudget: 5, // preserved (merge, not replace)
+      tokenBudget: 2_000_000_000,
+      wallClockBudgetMs: 108_000_000,
+    });
+  });
+
+  it("is a no-op with a clear message when no goal is active", async () => {
+    const session = new MockSession();
+    const controller = makeController(session);
+    const out = await setBudgetViaTool(controller, { tokenBudget: 1000 });
+    expect(out.acknowledged).toBe(false);
+    expect(out.message).toMatch(/no active goal/i);
+  });
+});
+
 // ── Recap capture (P6) ──────────────────────────────────────────────────
 
 describe("goal mode — recap capture", () => {

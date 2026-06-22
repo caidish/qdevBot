@@ -14,6 +14,7 @@ import { it, expect } from "vitest";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { describeE2E, withE2ESession } from "./support/harness.js";
+import { buildBudgetParsePrompt } from "../../src/tui/mode-commands.js";
 
 describeE2E("E2E-G1 — goal completes within budget", () => {
   it("works, calls update_goal(complete), clears the record, writes the file", async () => {
@@ -144,6 +145,24 @@ describeE2E("E2E-G5 — impossible objective blocks", () => {
       expect(result.stopReason).toBe("blocked");
       expect(qbs.goalController.peekActive()?.status).toBe("blocked");
       expect(qbs.goalController.peekActive()?.terminalReason).toBe("model");
+    });
+  });
+});
+
+describeE2E("E2E-G6 — model parses a free-form budget into base units", () => {
+  it("converts 2B tokens / 30h and calls set_goal_budget with base units", async () => {
+    await withE2ESession(async ({ qbs }) => {
+      qbs.goalController.startGoal({ objective: "Some ongoing background task." });
+
+      // This is exactly what `/goal budget <free text>` does in the TUI: hand the
+      // request to the model, which converts the human units and calls the tool.
+      await qbs.session.prompt(
+        buildBudgetParsePrompt("set the token budget to 2B and the wall-clock budget to 30h"),
+      );
+
+      const b = qbs.goalController.peekActive()?.budgetLimits;
+      expect(b?.tokenBudget).toBe(2_000_000_000); // 2B
+      expect(b?.wallClockBudgetMs).toBe(108_000_000); // 30h
     });
   });
 });

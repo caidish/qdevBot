@@ -17,7 +17,7 @@ import { StreamingBar } from "./components/StreamingBar.js";
 import { tuiReducer, initialState } from "./reducer.js";
 import { subscribeToSession } from "../events.js";
 import { isQuitCommand, formatHelpText, formatMemoryText, formatContextText, buildContextSections, formatMCPText, formatModelText, formatIndexText, formatSearchText } from "./commands.js";
-import { parseLoopCommand, parseGoalCommand, formatGoalStatus, type GoalCommand } from "./mode-commands.js";
+import { parseLoopCommand, parseGoalCommand, formatGoalStatus, buildBudgetParsePrompt, type GoalCommand } from "./mode-commands.js";
 import type { QdevBotSession } from "../agent.js";
 
 export const WorkspaceDirContext = createContext<string>("");
@@ -384,11 +384,25 @@ export function App({ botSession }: AppProps) {
           showGoalStatus();
           return;
         case "budget": {
-          const limits: { turnBudget?: number; tokenBudget?: number; wallClockBudgetMs?: number } = {};
-          if (cmd.turnBudget !== undefined) limits.turnBudget = cmd.turnBudget;
-          if (cmd.tokenBudget !== undefined) limits.tokenBudget = cmd.tokenBudget;
-          if (cmd.wallClockBudgetMs !== undefined) limits.wallClockBudgetMs = cmd.wallClockBudgetMs;
-          gc.store.setBudget(limits);
+          if (!gc.peekActive()) {
+            dispatch({ type: "SYSTEM_MESSAGE", text: "No active goal — start one before setting a budget." });
+            return;
+          }
+          if (!cmd.request) {
+            dispatch({ type: "SYSTEM_MESSAGE", text: "Usage: /goal budget <free text> (e.g. 100 turns, 2B tokens, 30h)" });
+            return;
+          }
+          // The model parses the human units and calls set_goal_budget.
+          dispatch({ type: "USER_PROMPT", text: `/goal budget ${cmd.request}` });
+          const ac = new AbortController();
+          modeRunAbort.current = ac;
+          try {
+            await botSession.session.prompt(buildBudgetParsePrompt(cmd.request));
+          } catch (err: any) {
+            dispatch({ type: "SESSION_ERROR", error: err.message });
+          } finally {
+            modeRunAbort.current = null;
+          }
           showGoalStatus();
           return;
         }

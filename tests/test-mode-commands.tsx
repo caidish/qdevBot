@@ -48,13 +48,16 @@ describe("parseGoalCommand", () => {
     });
   });
 
-  it("parses budget flags", () => {
+  it("captures the budget request verbatim (the model parses the units)", () => {
     expect(parseGoalCommand("/goal budget --turn-budget 4 --token-budget 1000")).toEqual({
       kind: "budget",
-      turnBudget: 4,
-      tokenBudget: 1000,
-      wallClockBudgetMs: undefined,
+      request: "--turn-budget 4 --token-budget 1000",
     });
+    expect(parseGoalCommand("/goal budget 100 turns, 2B tokens, 30h")).toEqual({
+      kind: "budget",
+      request: "100 turns, 2B tokens, 30h",
+    });
+    expect(parseGoalCommand("/goal budget")).toEqual({ kind: "budget", request: "" });
   });
 
   it("parses queue subcommands", () => {
@@ -118,7 +121,7 @@ describe("formatGoalStatus", () => {
       const text = formatGoalStatus(view);
       expect(text).toContain("### Commands");
       expect(text).toContain("/goal budget");
-      expect(text).toContain("--wall-clock-ms");
+      expect(text).toContain("2B tokens"); // free-form unit example
       expect(text).toContain("/goal queue");
     }
   });

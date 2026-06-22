@@ -19,6 +19,7 @@ import { GoalStore, type GoalState, type GoalStatus, type PendingGoal } from "./
 import {
   createUpdateGoalTool,
   createEnqueueGoalTool,
+  createSetGoalBudgetTool,
   type UpdateGoalOutcome,
 } from "./tools.js";
 import { buildGoalReminder } from "./injector.js";
@@ -69,6 +70,7 @@ export class GoalController {
     this.tools = [
       createUpdateGoalTool((status) => this.onUpdateGoal(status)),
       createEnqueueGoalTool((objective) => this.onEnqueueGoal(objective)),
+      createSetGoalBudgetTool((limits) => this.onSetGoalBudget(limits)),
     ];
   }
 
@@ -354,6 +356,22 @@ export class GoalController {
     return {
       ok: true,
       message: `Follow-up goal queued. Queue depth: ${this.store.getSidecar().queue.length}.`,
+    };
+  }
+
+  private onSetGoalBudget(limits: GoalBudgetLimits): UpdateGoalOutcome {
+    const g = this.store.setBudget(limits);
+    if (!g) {
+      return { ok: false, message: "No active goal — start one before setting a budget." };
+    }
+    const b = g.budgetLimits;
+    const parts: string[] = [];
+    if (typeof b.turnBudget === "number") parts.push(`turns ${b.turnBudget}`);
+    if (typeof b.tokenBudget === "number") parts.push(`tokens ${b.tokenBudget}`);
+    if (typeof b.wallClockBudgetMs === "number") parts.push(`wall-clock ${b.wallClockBudgetMs}ms`);
+    return {
+      ok: true,
+      message: `Budget set — ${parts.length > 0 ? parts.join(", ") : "no limits"}.`,
     };
   }
 }

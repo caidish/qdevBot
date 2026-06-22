@@ -32,7 +32,7 @@ export type GoalCommand =
   | { kind: "resume" }
   | { kind: "cancel" }
   | { kind: "skip" }
-  | { kind: "budget"; turnBudget?: number; tokenBudget?: number; wallClockBudgetMs?: number }
+  | { kind: "budget"; request: string }
   | { kind: "queue-add"; objective: string }
   | { kind: "queue-list" }
   | { kind: "queue-remove"; id: string }
@@ -58,16 +58,9 @@ export function parseGoalCommand(text: string): GoalCommand | null {
   if (rest === "skip") return { kind: "skip" };
 
   if (rest === "budget" || rest.startsWith("budget ")) {
-    const args = rest.slice("budget".length).trim();
-    const turn = extractFlag(args, "--turn-budget");
-    const token = extractFlag(turn.rest, "--token-budget");
-    const wall = extractFlag(token.rest, "--wall-clock-ms");
-    return {
-      kind: "budget",
-      turnBudget: turn.value,
-      tokenBudget: token.value,
-      wallClockBudgetMs: wall.value,
-    };
+    // Free-form: the model parses the units (2B tokens, 30h, …). We just capture
+    // the raw request after "budget" and hand it to buildBudgetParsePrompt.
+    return { kind: "budget", request: rest.slice("budget".length).trim() };
   }
 
   if (rest === "queue" || rest.startsWith("queue ")) {
@@ -96,9 +89,26 @@ export const GOAL_USAGE_LINES: string[] = [
   "- `/goal <objective>` — start a goal (alias `/goal start <objective> [--turn-budget N]`)",
   "- `/goal status` — show this box",
   "- `/goal pause` | `resume` | `cancel` | `skip` — lifecycle",
-  "- `/goal budget [--turn-budget N] [--token-budget N] [--wall-clock-ms N]` — set budgets",
+  "- `/goal budget <free text>` — set budgets, any units (e.g. `100 turns, 2B tokens, 30h`)",
   "- `/goal queue [list | add <objective> | rm <id> | mv <id> up|down | clear]` — manage queue",
 ];
+
+/**
+ * Build the instruction that turns a free-form `/goal budget <request>` into a
+ * set_goal_budget tool call. The model converts human units to base units; we
+ * only enumerate the conversions and tell it to touch a single tool.
+ */
+export function buildBudgetParsePrompt(request: string): string {
+  return (
+    `Set the CURRENT goal's budget from this request: "${request}". ` +
+    "Call the set_goal_budget tool exactly once with integer values in base units — " +
+    "turnBudget = number of continuation turns (a plain count), " +
+    "tokenBudget = raw token count (500k → 500000, 1.5M → 1500000, 2B → 2000000000), " +
+    "wallClockBudgetMs = milliseconds (90s → 90000, 30m → 1800000, 30h → 108000000). " +
+    "Include ONLY the axes named in the request; omit the rest. Do nothing else and do " +
+    "not call any other tool."
+  );
+}
 
 /** Render the goal/queue/recap status box (markdown for SYSTEM_MESSAGE). */
 export function formatGoalStatus(view: { active: GoalState | null; queue: PendingGoal[] }): string {
