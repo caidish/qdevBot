@@ -17,6 +17,7 @@ const MAX_RESULT_PREVIEW_BYTES = 64 * 1024;
 export type TraceEvent =
   | { type: "agent_start"; model?: string; profile?: "measurement" | "coding" }
   | { type: "agent_end"; status?: string; total_tokens_in?: number; total_tokens_out?: number }
+  | { type: "transcript"; role: string; content: string }
   | { type: "message_end"; role?: string; tokens_in?: number; tokens_out?: number; context_pct?: number }
   | { type: "tool_start"; name: string; args_bytes: number; call_id: string; args?: unknown }
   | { type: "tool_end"; call_id: string; ok: boolean; latency_ms: number; result_bytes: number; result_preview?: string }

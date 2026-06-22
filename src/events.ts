@@ -24,6 +24,8 @@ export interface QdevBotEventCallbacks {
   onTurnStart?: () => void;
   /** Called when a turn ends. */
   onTurnEnd?: () => void;
+  /** Called when a message is complete. */
+  onMessageEnd?: (message: unknown) => void;
   /** Called on agent start. */
   onAgentStart?: () => void;
   /** Called on agent end. */
@@ -106,6 +108,10 @@ export function subscribeToSession(
         }
         break;
       }
+
+      case "message_end":
+        callbacks.onMessageEnd?.(event.message);
+        break;
 
       case "tool_execution_start":
         activeToolCalls++;
