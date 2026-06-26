@@ -69,7 +69,13 @@ def build_agent_result(seed_run_dir: Path, *, task_id: str, model: str) -> dict[
     artifacts = seed_run_dir / "artifacts"
     result_data = _read_json_or(artifacts / "result.json", {})
     events = _parse_trace(seed_run_dir / "trace.jsonl")
-    final_response = _extract_final_response(artifacts / "agent.log")
+    # The entrypoint recovers the agent's clean answer into final_response.txt
+    # (issue #14); prefer it over re-parsing the noisy agent.log.
+    final_response_txt = artifacts / "final_response.txt"
+    if final_response_txt.exists() and final_response_txt.read_text().strip():
+        final_response = final_response_txt.read_text()
+    else:
+        final_response = _extract_final_response(artifacts / "agent.log")
 
     raw_exit = result_data.get("exit_code", 1)
     success = int(raw_exit if raw_exit is not None else 1) == 0

@@ -51,6 +51,31 @@ def test_build_agent_result_synthesizes_required_keys(tmp_path: Path):
     assert payload["traces"][0]["type"] == "agent_start"
 
 
+def test_build_agent_result_prefers_final_response_txt(tmp_path: Path):
+    """When the entrypoint wrote a clean final_response.txt, the grader uses it
+    instead of the noisy agent.log (issue #14)."""
+    from qdevbot.bench.retrieval import build_agent_result
+    seed_dir = _make_seed_dir(tmp_path)
+    artifacts = seed_dir / "artifacts"
+    # Production agent.log is interleaved entrypoint lines + JSON envelope.
+    (artifacts / "agent.log").write_text(
+        "[entrypoint] Running qdevbot -m\n"
+        '{\n  "status": "completed",\n  "response": "envelope answer"\n}\n'
+        "[entrypoint] FAIL reward=0\n"
+    )
+    (artifacts / "final_response.txt").write_text("clean recovered answer")
+    payload = build_agent_result(seed_dir, task_id="QDB_X", model="m")
+    assert payload["final_response"] == "clean recovered answer"
+
+
+def test_build_agent_result_falls_back_to_log_without_final_response(tmp_path: Path):
+    """No final_response.txt → keep the existing agent.log extraction behavior."""
+    from qdevbot.bench.retrieval import build_agent_result
+    seed_dir = _make_seed_dir(tmp_path)  # agent.log is pure-JSON envelope here
+    payload = build_agent_result(seed_dir, task_id="QDB_X", model="m")
+    assert "ν≈2" in payload["final_response"]
+
+
 def test_build_agent_result_handles_missing_files(tmp_path: Path):
     from qdevbot.bench.retrieval import build_agent_result
     seed_dir = tmp_path / "empty"

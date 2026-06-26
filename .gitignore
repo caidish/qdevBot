@@ -27,6 +27,9 @@ __pycache__/
 # User state (created at runtime)
 # ~/.qdevbot/ is outside repo
 
+# Benchmark run outputs (when --runs-root points inside the repo)
+qdevbot/runs/
+
 # IDE
 .vscode/
 .idea/

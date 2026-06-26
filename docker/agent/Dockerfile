@@ -25,6 +25,7 @@ RUN printf '%s\n' '#!/usr/bin/env bash' 'exec node /app/dist/cli.js "$@"' > /usr
 
 # Entrypoint lives under docker/agent/ in the repo.
 COPY docker/agent/entrypoint.sh /entrypoint.sh
+COPY docker/agent/extract_response.py /extract_response.py
 RUN chmod +x /entrypoint.sh
 
 ENTRYPOINT ["/entrypoint.sh"]

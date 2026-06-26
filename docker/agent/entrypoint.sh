@@ -93,6 +93,14 @@ DB_COUNT=$(find "$ARTIFACTS_DIR" -maxdepth 4 -type f -name '*.db'  | wc -l | tr 
 PNG_COUNT=$(find "$ARTIFACTS_DIR" -maxdepth 4 -type f -name '*.png' | wc -l | tr -d ' ')
 log "Artifacts found: .db=$DB_COUNT .png=$PNG_COUNT"
 
+# Recover the agent's final answer so analysis-only tasks (which the qdevbench
+# rubric grades on text, not on a saved .db/.png) can still smoke-pass. See #14.
+FINAL_RESPONSE_FILE="$ARTIFACTS_DIR/final_response.txt"
+python3 /extract_response.py "$LOG_FILE" > "$FINAL_RESPONSE_FILE" 2>/dev/null || : > "$FINAL_RESPONSE_FILE"
+RESPONSE_BYTES=$(wc -c < "$FINAL_RESPONSE_FILE" | tr -d ' ')
+MIN_RESPONSE_BYTES="${QDEVBOT_MIN_RESPONSE_BYTES:-200}"
+log "Final response recovered: $RESPONSE_BYTES bytes (min=$MIN_RESPONSE_BYTES)"
+
 cat > "$RESULT_FILE" <<JSON
 {
   "task_id": "${TASK_ID:-unknown}",
@@ -101,17 +109,21 @@ cat > "$RESULT_FILE" <<JSON
   "prompt_bytes": $PROMPT_BYTES,
   "db_count": $DB_COUNT,
   "png_count": $PNG_COUNT,
+  "response_bytes": $RESPONSE_BYTES,
   "model": "${QDEVBOT_MODEL:-default}"
 }
 JSON
 
 # 7. Reward.
-if [[ $EXIT_CODE -eq 0 && ( $DB_COUNT -gt 0 || $PNG_COUNT -gt 0 ) ]]; then
+# A run is worth grading if it exited cleanly AND produced evidence of work:
+# a saved .db/.png OR a substantial final response. The latter unblocks
+# analysis-only tasks whose rubric never required a measurement file (#14).
+if [[ $EXIT_CODE -eq 0 && ( $DB_COUNT -gt 0 || $PNG_COUNT -gt 0 || $RESPONSE_BYTES -ge $MIN_RESPONSE_BYTES ) ]]; then
   printf '1\n' > "$REWARD_FILE"
-  log "SUCCESS reward=1"
+  log "SUCCESS reward=1 (db=$DB_COUNT, png=$PNG_COUNT, response_bytes=$RESPONSE_BYTES)"
   exit 0
 else
   printf '0\n' > "$REWARD_FILE"
-  log "FAIL reward=0 (exit=$EXIT_CODE, db=$DB_COUNT, png=$PNG_COUNT)"
+  log "FAIL reward=0 (exit=$EXIT_CODE, db=$DB_COUNT, png=$PNG_COUNT, response_bytes=$RESPONSE_BYTES)"
   exit 1
 fi
