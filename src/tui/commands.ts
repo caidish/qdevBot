@@ -29,6 +29,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/instrmcp-config", aliases: ["/params"], description: "Configure instrMCP parameter visibility" },
   { name: "/index", aliases: [], description: "Manage workspace search index (status, rebuild)" },
   { name: "/search", aliases: [], description: "Search workspace knowledge files" },
+  { name: "/loop", aliases: [], description: "Autonomous loop: /loop [N] <prompt> (Esc stops)" },
+  { name: "/goal", aliases: [], description: "Goal mode: /goal <objective> | status | pause | resume | cancel | skip | budget <free text> | queue …" },
 ];
 
 export interface CommandMatch {

@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>qdevBot · Loop Mode &amp; Goal Mode — Design Spec</title>
+<style>
+  :root {
+    --bg: #f7f8fc;
+    --surface: #ffffff;
+    --surface-2: #f0f2f9;
+    --ink: #181a2a;
+    --ink-soft: #4a4e69;
+    --ink-faint: #8a8fa8;
+    --line: #e6e8f2;
+    --line-strong: #d3d7e8;
+    --accent: #5b5bd6;        /* shared / brand */
+    --loop: #0e9aa1;          /* Spec 1 — loop mode (teal) */
+    --loop-bg: #e3f6f6;
+    --goal: #7c3aed;          /* Spec 2 — goal mode (violet) */
+    --goal-bg: #f1e9ff;
+    --sdk: #6b7280;
+    --ok: #1f9d57;
+    --warn: #c9700a;
+    --bad: #d23b53;
+    --code-bg: #1c1f30;
+    --code-ink: #e7e9f5;
+    --radius: 14px;
+    --shadow: 0 1px 2px rgba(24,26,42,.05), 0 8px 24px rgba(24,26,42,.06);
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: var(--sans); line-height: 1.6; font-size: 15.5px;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font-family: var(--mono); font-size: .86em; background: var(--surface-2);
+    padding: .12em .4em; border-radius: 6px; border: 1px solid var(--line); }
+  pre { font-family: var(--mono); background: var(--code-bg); color: var(--code-ink);
+    padding: 18px 20px; border-radius: 12px; overflow-x: auto; font-size: 13px; line-height: 1.55;
+    margin: 14px 0; }
+  pre code { background: none; border: none; padding: 0; color: inherit; font-size: inherit; }
+  .layout { display: grid; grid-template-columns: 248px 1fr; gap: 0; max-width: 1240px; margin: 0 auto; }
+
+  /* Sidebar */
+  nav.toc {
+    position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto;
+    padding: 28px 18px 40px 28px; border-right: 1px solid var(--line);
+  }
+  nav.toc .brand { font-weight: 800; font-size: 17px; letter-spacing: -.02em; margin-bottom: 2px; }
+  nav.toc .brand span { color: var(--accent); }
+  nav.toc .sub { color: var(--ink-faint); font-size: 12.5px; margin-bottom: 22px; }
+  nav.toc a { display: block; color: var(--ink-soft); font-size: 13.5px; padding: 5px 10px;
+    border-radius: 8px; margin: 1px 0; border-left: 2px solid transparent; }
+  nav.toc a:hover { background: var(--surface-2); text-decoration: none; }
+  nav.toc a.active { color: var(--accent); background: var(--goal-bg); font-weight: 600; }
+  nav.toc .grp { font-size: 11px; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--ink-faint); margin: 18px 0 6px 10px; font-weight: 700; }
+
+  /* Main */
+  main { padding: 36px 44px 120px; min-width: 0; }
+  header.hero { margin-bottom: 30px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .08em; color: var(--accent); margin-bottom: 12px; }
+  .eyebrow .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  h1 { font-size: 34px; line-height: 1.15; letter-spacing: -.025em; margin: 0 0 12px; font-weight: 800; }
+  .lede { font-size: 17px; color: var(--ink-soft); max-width: 70ch; margin: 0 0 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .pill { font-size: 12px; font-weight: 600; padding: 4px 11px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--line-strong); color: var(--ink-soft); }
+  .pill.loop { background: var(--loop-bg); border-color: transparent; color: #0a7378; }
+  .pill.goal { background: var(--goal-bg); border-color: transparent; color: #6320d6; }
+
+  section { scroll-margin-top: 20px; margin: 0 0 40px; }
+  h2 { font-size: 23px; letter-spacing: -.02em; margin: 44px 0 8px; font-weight: 800;
+    padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  h2 .tag { font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 6px; vertical-align: middle;
+    margin-left: 10px; text-transform: uppercase; letter-spacing: .05em; }
+  h2 .tag.s1 { background: var(--loop-bg); color: #0a7378; }
+  h2 .tag.s2 { background: var(--goal-bg); color: #6320d6; }
+  h3 { font-size: 16.5px; margin: 26px 0 6px; font-weight: 700; letter-spacing: -.01em; }
+  h4 { font-size: 14px; margin: 18px 0 4px; font-weight: 700; color: var(--ink-soft);
+    text-transform: uppercase; letter-spacing: .04em; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 5px 0; }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 20px 22px; box-shadow: var(--shadow); margin: 16px 0; }
+  .card.tight { padding: 16px 18px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3,1fr); gap: 14px; }
+  @media (max-width: 900px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
+
+  .callout { border-left: 4px solid var(--accent); background: var(--surface);
+    border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 16px 0; box-shadow: var(--shadow); }
+  .callout.find { border-color: var(--goal); }
+  .callout.win { border-color: var(--ok); }
+  .callout.note { border-color: var(--warn); }
+  .callout b { color: var(--ink); }
+
+  /* Layer stack diagram */
+  .stack { display: flex; flex-direction: column; gap: 8px; margin: 18px 0; }
+  .layer { border-radius: 12px; padding: 14px 18px; border: 1px solid var(--line-strong);
+    background: var(--surface); position: relative; }
+  .layer .lbl { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--ink-faint); margin-bottom: 4px; }
+  .layer .body { font-size: 13.5px; color: var(--ink-soft); }
+  .layer.surfaces { background: linear-gradient(0deg,#fff,#fff); border-style: dashed; }
+  .layer.s2 { background: var(--goal-bg); border-color: #d9c6ff; }
+  .layer.s2 .lbl { color: #6320d6; }
+  .layer.s1 { background: var(--loop-bg); border-color: #b8e6e6; }
+  .layer.s1 .lbl { color: #0a7378; }
+  .layer.sdk { background: #f1f2f6; border-color: var(--line-strong); }
+  .layer.sdk .lbl { color: var(--sdk); }
+  .arrow-down { text-align: center; color: var(--ink-faint); font-size: 18px; line-height: 1; margin: -2px 0; }
+  .layer .corner { position: absolute; right: 14px; top: 12px; font-size: 11px; font-weight: 700;
+    padding: 2px 8px; border-radius: 6px; }
+  .corner.s1 { background: #0e9aa1; color: #fff; }
+  .corner.s2 { background: #7c3aed; color: #fff; }
+
+  /* state machine */
+  .sm { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 14px 0; }
+  .state { padding: 8px 16px; border-radius: 10px; font-weight: 700; font-size: 13.5px;
+    border: 2px solid; }
+  .state.active { border-color: var(--ok); color: #146b3c; background: #e7f7ee; }
+  .state.paused { border-color: var(--warn); color: #8a4d05; background: #fdf0df; }
+  .state.blocked { border-color: var(--bad); color: #9c2538; background: #fce8ec; }
+  .state.complete { border-color: var(--accent); color: #3b3bb0; background: #ececff;
+    border-style: dashed; }
+  .trans { color: var(--ink-faint); font-size: 18px; }
+
+  table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 13.5px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-faint);
+    font-weight: 700; background: var(--surface-2); }
+  tr:last-child td { border-bottom: none; }
+  td code { white-space: nowrap; }
+  .tbl-wrap { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
+  .tbl-wrap table { margin: 0; }
+
+  .chk { list-style: none; padding-left: 0; }
+  .chk li { padding-left: 28px; position: relative; }
+  .chk li::before { content: "✓"; position: absolute; left: 4px; color: var(--ok); font-weight: 800; }
+
+  .kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-2); border: 1px solid var(--line-strong);
+    border-bottom-width: 2px; border-radius: 6px; padding: 2px 7px; color: var(--ink); }
+  .tag-inline { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 5px; }
+  .t-rec { background: #e7f7ee; color: #146b3c; }
+  .t-cap { background: #fdf0df; color: #8a4d05; }
+
+  footer { max-width: 1240px; margin: 0 auto; padding: 24px 44px 60px; color: var(--ink-faint); font-size: 13px;
+    border-top: 1px solid var(--line); }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin: 8px 0 0; font-size: 12.5px; color: var(--ink-soft); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+</style>
+</head>
+<body>
+<div class="layout">
+
+  <!-- ===================== SIDEBAR ===================== -->
+  <nav class="toc">
+    <div class="brand">qdev<span>Bot</span></div>
+    <div class="sub">Loop &amp; Goal Mode — Design Spec</div>
+    <a href="#overview">Overview</a>
+    <a href="#decisions">Locked decisions</a>
+    <a href="#architecture">Architecture &amp; layering</a>
+    <a href="#kimi">What kimi-code does</a>
+
+    <div class="grp">Spec 1 — Loop</div>
+    <a href="#loop">ContinuationDriver</a>
+    <a href="#loop-api">Driver API &amp; loop body</a>
+    <a href="#loop-stop">Stop conditions</a>
+
+    <div class="grp">Spec 2 — Goal</div>
+    <a href="#goal">Goal mode + queue</a>
+    <a href="#goal-data">Durable data model</a>
+    <a href="#goal-life">Lifecycle</a>
+    <a href="#goal-queue">Queue &amp; auto-drain</a>
+    <a href="#goal-recap">Recap (orientation)</a>
+    <a href="#goal-budget">Budgets</a>
+    <a href="#goal-tools">Model tools</a>
+    <a href="#goal-surfaces">Surfaces</a>
+
+    <div class="grp">Delivery</div>
+    <a href="#modules">Module map</a>
+    <a href="#tests">Unit &amp; integration</a>
+    <a href="#e2e">E2E (real API)</a>
+
+    <div class="grp">Appendix</div>
+    <a href="#appendix">kimi-code internals</a>
+  </nav>
+
+  <!-- ===================== MAIN ===================== -->
+  <main>
+    <header class="hero" id="overview">
+      <div class="eyebrow"><span class="dot"></span> Design specification · v1 · 2026-06-22</div>
+      <h1>Loop Mode &amp; Goal Mode for qdevBot</h1>
+      <p class="lede">Two autonomy features layered on the Pi-Agent SDK: a generic <b>continuation
+        engine</b> that re-prompts the agent across turns, and a <b>goal mode</b> — durable objectives,
+        budgets, lifecycle, a sequential <b>goal queue</b>, and a verbatim <b>self-recap</b> — built on
+        top of it. Modelled on kimi-code's <code>loop&nbsp;→&nbsp;goal</code> layering, adapted to
+        qdevBot, which delegates its turn loop to the SDK.</p>
+      <div class="meta-row">
+        <span class="pill loop">Spec 1 · Loop mode (foundation)</span>
+        <span class="pill goal">Spec 2 · Goal mode + queue</span>
+        <span class="pill">Durable · resumable</span>
+        <span class="pill">Interactive + headless</span>
+      </div>
+      <div class="legend">
+        <span><i class="sw" style="background:#0e9aa1"></i> Loop mode (Spec 1)</span>
+        <span><i class="sw" style="background:#7c3aed"></i> Goal mode (Spec 2)</span>
+        <span><i class="sw" style="background:#6b7280"></i> Pi-Agent SDK (owned upstream)</span>
+      </div>
+    </header>
+
+    <div class="callout win">
+      <b>One driver, two policies.</b> Loop mode <em>is</em> the engine; goal mode is a policy that
+      configures it (continuation prompt + stop predicate + reminder + queue draining). Goal mode
+      <b>depends on</b> loop mode — exactly the layering you confirmed.
+    </div>
+
+    <!-- ===== DECISIONS ===== -->
+    <section id="decisions">
+      <h2>Locked decisions</h2>
+      <p>Settled through the brainstorming Q&amp;A and the kimi-code research workflow.</p>
+      <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:160px">Topic</th><th>Decision</th></tr></thead>
+        <tbody>
+          <tr><td>Loop = foundation</td><td>Loop mode is the continuation engine; goal mode is layered on it. One shared driver, two policies.</td></tr>
+          <tr><td>Surfaces</td><td>Both interactive (slash commands) <b>and</b> headless (RPC methods + bench-runner flags).</td></tr>
+          <tr><td>Durability</td><td>Durable per-session <b>sidecar JSON</b> under <code>~/.qdevbot/</code>; resumable via <code>/goal resume</code>; <code>normalizeAfterReplay</code> demotes <code>active→paused</code> on reload.</td></tr>
+          <tr><td>Bare <code>/loop</code> stop</td><td><b>Max-iterations + early model stop</b> (an <code>end_loop</code> tool) + Esc abort. A superset the goal driver reuses.</td></tr>
+          <tr><td>Goal queue</td><td>FIFO list in <b>sidecar v2</b> <code>{ active, queue }</code>; lightweight <code>PendingGoal</code>; drained one-at-a-time on success.</td></tr>
+          <tr><td>Non-happy path</td><td><code>/goal cancel</code> <b>auto-advances</b> to next; <code>blocked</code>/<code>paused</code> <b>park the whole queue</b>; <code>/goal skip</code> drops a parked goal and promotes next.</td></tr>
+          <tr><td>Model authority</td><td>Model <b>can enqueue</b> follow-up goals via <code>enqueue_goal</code>, bounded by a <b>spawn cap</b> (max enqueues/run + max queue length).</td></tr>
+          <tr><td>Budgets</td><td>Set <b>once a goal is active</b> (PendingGoal carries no budget). A <b>config default per-goal budget</b> is applied at promotion; a <b>whole-run hard cap</b> spans the run.</td></tr>
+          <tr><td>Tool availability</td><td>Tools always registered; <b>no-op with a clear message when inactive</b>. The injected reminder gates the model's awareness (no dynamic tool toggling).</td></tr>
+          <tr><td>Recap (orientation)</td><td>Net-new vs kimi-code. Agent emits a <code>&lt;recap&gt;</code> (State/Done/Next) first each continuation turn → <b>in-context orientation</b> (no re-inject). Driver captures it via <code>extractTag</code> into <code>lastRecap</code> for <b>display/observability only</b> (TUI panel · RPC event · bench/evolve log). On in goal mode, opt-in for loop.</td></tr>
+          <tr><td>Fork / new session</td><td>Starts with an <b>empty queue</b> (mirrors kimi-code dropping <code>upcoming-goals.json</code>).</td></tr>
+        </tbody>
+      </table>
+      </div>
+    </section>
+
+    <!-- ===== ARCHITECTURE ===== -->
+    <section id="architecture">
+      <h2>Architecture &amp; layering</h2>
+      <p>qdevBot does <b>not</b> own its turn loop — it constructs Pi-Agent's <code>Agent</code> +
+        <code>AgentSession</code>, and <code>session.prompt(msg)</code> runs <em>one full turn</em>
+        (internally multi-step tool-use convergence). Both modes are drivers that sit <b>above</b>
+        <code>session.prompt()</code> and call it repeatedly.</p>
+
+      <div class="stack">
+        <div class="layer surfaces">
+          <div class="lbl">Surfaces</div>
+          <div class="body">TUI slash commands <code>/loop</code> · <code>/goal</code> &nbsp;|&nbsp; RPC <code>goal.*</code> / <code>goal.queue.*</code> &nbsp;|&nbsp; bench ordered <code>goals[]</code> flag</div>
+        </div>
+        <div class="arrow-down">▼</div>
+        <div class="layer s2">
+          <span class="corner s2">Spec 2</span>
+          <div class="lbl">Goal mode</div>
+          <div class="body"><code>GoalStore</code> (durable sidecar · lifecycle · budgets · queue) · <code>update_goal</code> + <code>enqueue_goal</code> tools · goal-reminder injector · <code>/goal</code> command</div>
+        </div>
+        <div class="arrow-down">configures ▼</div>
+        <div class="layer s1">
+          <span class="corner s1">Spec 1</span>
+          <div class="lbl">Loop mode — ContinuationDriver</div>
+          <div class="body">re-prompt loop · max-iteration cap · abort safety · per-turn accounting · pluggable stop predicate + continuation-prompt builder</div>
+        </div>
+        <div class="arrow-down">calls repeatedly ▼</div>
+        <div class="layer sdk">
+          <div class="lbl">Pi-Agent SDK (upstream)</div>
+          <div class="body"><code>session.prompt()</code> = ONE turn (multi-step tool-use). qdevBot can't inject custom records into Pi replay → hence the sidecar JSON.</div>
+        </div>
+      </div>
+
+      <div class="callout note">
+        <b>Three integration seams.</b> (1) TUI <code>handleSubmit</code> + the background-notify path call the
+        driver instead of <code>session.prompt</code> directly. (2) RPC gains a <code>mode</code> param and
+        <code>goal.*</code> methods + a <code>goal.updated</code> event. (3) The bench runner gains a
+        goal-mode flag — where "pursue an objective until done within budget" matters most.
+      </div>
+    </section>
+
+    <!-- ===== KIMI ===== -->
+    <section id="kimi">
+      <h2>What kimi-code actually does <span style="font-size:13px;font-weight:600;color:var(--ink-faint)">(verified: 3/3 adversarial verifiers, high confidence, 24 deep-reads)</span></h2>
+
+      <div class="grid2">
+        <div class="card">
+          <h4 style="color:var(--sdk)">Core engine — single goal</h4>
+          <p><code>agent-core</code>'s goal engine is <b>single-goal-with-replace</b>. <code>GoalMode</code> holds
+            one <code>state: GoalState | undefined</code>; <code>createGoal()</code> throws
+            <code>GOAL_ALREADY_EXISTS</code> unless <code>replace:true</code> (which <em>overwrites</em>,
+            never enqueues). The record log only carries <code>goal.create / goal.update / goal.clear</code>,
+            and the updates carry no <code>goalId</code> — the format <em>cannot</em> reference a second goal.</p>
+        </div>
+        <div class="card">
+          <h4 style="color:var(--goal)">The real queue — one layer up</h4>
+          <p>A genuine FIFO queue lives in the <b>TUI app</b>: <code>goal-queue-store.ts</code> persists
+            <code>upcoming-goals.json</code> = <code>{ version, goals: UpcomingGoal[] }</code>, where
+            <code>UpcomingGoal = { id, objective, createdAt, updatedAt }</code> — just objective + identity.
+            On <b>completion</b>, <code>promoteNextQueuedGoal()</code> pops the head, starts it via
+            <code>createGoal(replace:false)</code>, removes it, and <b>restores the head on failure</b>.
+            Gated on idle. <b>Blocked/paused do not auto-advance.</b></p>
+        </div>
+      </div>
+
+      <div class="callout find">
+        <b>You were right — and it sharpened the design.</b> kimi-code does ship a goal queue; it's a thin FIFO
+        objective list <em>on top of</em> the single-goal primitive, drained one-at-a-time only on success.
+        We adopt that exact shape, but place the queue <b>inside our own durable <code>GoalStore</code></b>
+        as one atomic file (kimi split it across two layers only because <code>agent-core</code> can't see app files).
+      </div>
+    </section>
+
+    <!-- ============ SPEC 1 ============ -->
+    <section id="loop">
+      <h2>Loop mode <span class="tag s1">Spec 1 · foundation</span></h2>
+      <p><b>Purpose:</b> a single driver above <code>session.prompt()</code> that re-prompts turn-after-turn
+        until a stop predicate fires. Loop mode and goal mode are two <em>policies</em> on this one driver.</p>
+      <p><b>Module:</b> <code>src/loop/driver.ts</code> (+ <code>src/loop/types.ts</code>).</p>
+    </section>
+
+    <section id="loop-api">
+      <h3>Driver API &amp; loop body</h3>
+<pre><code>ContinuationDriver.run({
+  session, signal,
+  firstMessage,                       // the user's initial prompt
+  buildContinuation(iteration) =&gt; string,        // the autonomous "continue" stand-in
+  shouldContinue(ctx) =&gt; { continue, reason },    // POLICY hook, evaluated at each turn boundary
+  maxIterations,                      // policy cap (e.g. /loop N)
+  hardCap,                            // absolute safety ceiling (config)
+  onIteration?(stats),                // UI / accounting callback
+}) =&gt; { stopReason, iterations, usage }</code></pre>
+
+      <h4>Loop body</h4>
+      <pre><code>throwIfAborted
+  → prompt( iteration === 0 ? firstMessage : buildContinuation(iteration) )
+  → await turn end
+  → accounting (turns / tokens / wall-clock)
+  → shouldContinue(ctx)?  ── no ──&gt; stop(reason)
+        │ yes
+  → iteration++  (re-check hardCap)</code></pre>
+
+      <div class="grid2">
+        <div class="card tight">
+          <h4>Accounting &amp; abort</h4>
+          <p>Reuses qdevBot's proven pattern: subscribe to <code>turn_start</code> / <code>turn_end</code> /
+            <code>message_update</code> for turn &amp; token usage; <code>session.abort()</code> resolves
+            <code>prompt()</code> normally, so the driver detects abort and stops with <code>aborted</code>.
+            Wall-clock tracked live.</p>
+        </div>
+        <div class="card tight">
+          <h4>Bare <code>/loop [N] &lt;prompt&gt;</code></h4>
+          <p><code>maxIterations = N</code> (config default if omitted) + an <b><code>end_loop</code> tool</b>
+            (callback pattern, like the existing <code>submit_result</code>) for early model stop.
+            <code>shouldContinue</code> returns false when <code>end_loop</code> fired or N is reached.</p>
+        </div>
+      </div>
+      <div class="callout note">
+        <b>Doom-loop coordination.</b> qdevBot already ships a doom-loop detector; it becomes a
+        <code>shouldContinue</code> stop signal so a stuck agent parks instead of spinning.
+      </div>
+    </section>
+
+    <section id="loop-stop">
+      <h3>Stop conditions</h3>
+      <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:170px">stopReason</th><th>Trigger</th><th>Used by</th></tr></thead>
+        <tbody>
+          <tr><td><code>model_stop</code></td><td>Model called <code>end_loop</code> (loop) or <code>update_goal(complete)</code> (goal)</td><td>both</td></tr>
+          <tr><td><code>max_iterations</code></td><td>Policy iteration count reached</td><td>loop</td></tr>
+          <tr><td><code>budget</code></td><td>Goal token/turn/wall-clock budget reached → <code>markBlocked</code></td><td>goal</td></tr>
+          <tr><td><code>blocked</code></td><td>Model called <code>update_goal(blocked)</code> or prompt-hook block</td><td>goal</td></tr>
+          <tr><td><code>aborted</code></td><td>User Esc / shutdown (<code>session.abort()</code>)</td><td>both</td></tr>
+          <tr><td><code>error</code></td><td>Provider/runtime failure → goal parked to <code>paused</code></td><td>both</td></tr>
+          <tr><td><code>hard_cap</code></td><td>Absolute whole-run safety ceiling (defense-in-depth)</td><td>both</td></tr>
+        </tbody>
+      </table>
+      </div>
+    </section>
+
+    <!-- ============ SPEC 2 ============ -->
+    <section id="goal">
+      <h2>Goal mode + goal queue <span class="tag s2">Spec 2 · on the driver</span></h2>
+      <p><b>Modules:</b> <code>src/goal/store.ts</code> (durable state + queue), <code>src/goal/injector.ts</code>
+        (reminder), <code>src/goal/tools.ts</code> (<code>update_goal</code>, <code>enqueue_goal</code>),
+        <code>src/goal/policy.ts</code> (continuation prompt + <code>shouldContinue</code> + promote-on-complete),
+        <code>src/goal/recap.ts</code> (recap prompt fragment + capture for display).</p>
+    </section>
+
+    <section id="goal-data">
+      <h3>Durable data model — sidecar v2</h3>
+      <p>One atomic JSON file per session: <code>~/.qdevbot/goals/&lt;sessionId&gt;.json</code>.</p>
+<pre><code>{
+  schemaVersion: 2,
+  active: GoalState | null,          // the ONE rich, accounted goal; ≤ 1
+  queue:  PendingGoal[]              // ordered; index 0 = head/next; [] when empty
+}
+
+GoalState  = { goalId, objective, completionCriterion?, status,
+               turnsUsed, tokensUsed, wallClockMs, wallClockResumedAt?,
+               budgetLimits, terminalReason? }
+
+PendingGoal = { id, objective, createdAt, updatedAt }   // lightweight — budgets set after active</code></pre>
+      <div class="callout">
+        <b>Invariant (enforced on every write &amp; on reload):</b> at most one <code>active</code> goal;
+        the queue is a plain ordered list of inert objectives. A goal has lifecycle + accounting state
+        <em>only</em> while it occupies the single <code>active</code> slot.
+      </div>
+    </section>
+
+    <section id="goal-life">
+      <h3>Lifecycle</h3>
+      <div class="sm">
+        <span class="state active">active</span>
+        <span class="trans">→</span>
+        <span class="state complete">complete</span>
+        <span style="color:var(--ink-faint);font-size:13px">(transient — announce then clear)</span>
+      </div>
+      <div class="sm">
+        <span class="state active">active</span>
+        <span class="trans">⇄</span>
+        <span class="state paused">paused</span>
+        <span class="trans">/</span>
+        <span class="state blocked">blocked</span>
+        <span style="color:var(--ink-faint);font-size:13px">(both resumable via <code>/goal resume</code>)</span>
+      </div>
+      <div class="tbl-wrap" style="margin-top:14px">
+      <table>
+        <thead><tr><th style="width:120px">Status</th><th style="width:90px">Persisted</th><th>Set by · meaning</th></tr></thead>
+        <tbody>
+          <tr><td><span class="state active" style="padding:3px 10px">active</span></td><td>yes</td><td>Created / resumed. The only status under which turns/tokens/wall-clock accrue and the driver runs continuation turns.</td></tr>
+          <tr><td><span class="state paused" style="padding:3px 10px">paused</span></td><td>yes</td><td>User pause, interrupt, runtime failure, or <code>normalizeAfterReplay</code> demotion on reload. Intact &amp; resumable.</td></tr>
+          <tr><td><span class="state blocked" style="padding:3px 10px">blocked</span></td><td>yes</td><td>System stopped it: model <code>update_goal(blocked)</code>, a hard budget reached, or a prompt-hook block. Resumable.</td></tr>
+          <tr><td><span class="state complete" style="padding:3px 10px">complete</span></td><td>no</td><td>Success via <code>update_goal(complete)</code>. Announced, then the record is cleared — never rests on disk.</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p><b>Reload:</b> <code>normalizeAfterReplay()</code> demotes any <code>active</code> goal to
+        <code>paused</code> (continuation can't survive a process restart), preserves <code>paused</code>/<code>blocked</code>,
+        and drops any stray <code>complete</code>.</p>
+    </section>
+
+    <section id="goal-queue">
+      <h3>Queue &amp; auto-drain</h3>
+      <h4>GoalStore operations</h4>
+      <p>Single-goal ops: <code>create · pause · resume · cancel · markBlocked · markComplete · setBudget ·
+        recordTokenUsage · incrementTurn</code>. Queue ops:</p>
+      <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">Operation</th><th>Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>enqueue(objective)</code></td><td>Validate (non-empty, ≤4000) &amp; append a <code>PendingGoal</code> to the tail. Does not touch the active slot.</td></tr>
+          <tr><td><code>list()</code> / <code>peek()</code></td><td>Read view <code>{ active, queue }</code> (head first) / next entry to promote.</td></tr>
+          <tr><td><code>reorder(id, up|down)</code></td><td>Move within the array, bounds-clamped.</td></tr>
+          <tr><td><code>remove(id)</code> / <code>clear()</code></td><td>Drop one pending entry / empty the queue. Active goal untouched.</td></tr>
+          <tr><td><code>promoteNext({replace})</code></td><td><b>The bridge.</b> Pop head → mint fresh <code>GoalState</code> (new id, counters 0, default budget) → write <b>new-active + shortened-queue in ONE atomic write</b>. Restores the head on downstream start failure.</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h4>Auto-drain semantics (within one <code>/goal</code> run)</h4>
+      <div class="card">
+<pre style="margin:0"><code>active ──complete──▶ clear slot ──▶ promoteNext()
+   │                                   │ queue non-empty
+   │                                   ▼
+   │                            new active goal ──▶ driver KEEPS LOOPING
+   │                                   │ queue empty
+   │                                   ▼   stop(model_stop)
+   │
+   ├──cancel───▶ drop active ──▶ promoteNext()        (auto-advance)
+   │
+   ├──blocked──▶ PARK whole queue ──▶ return control  (/goal resume | /goal skip)
+   │
+   └──paused───▶ PARK whole queue ──▶ return control  (/goal resume)</code></pre>
+      </div>
+      <p>Only the happy path (<code>complete</code>) chains automatically. Every non-success terminal state —
+        except an explicit <code>cancel</code> — parks the queue and returns control, preserving budget and
+        avoiding runaway autonomous execution. Promotion only ever happens at a <b>clean, idle turn
+        boundary</b> (never mid-turn; a mid-turn abort cannot trigger it).</p>
+    </section>
+
+    <section id="goal-recap">
+      <h3>Recap — self-orientation + progress signal <span class="tag-inline" style="background:#e7f7ee;color:#146b3c">net-new vs kimi-code</span></h3>
+      <p>kimi-code only <em>instructs</em> a self-audit and persists nothing. qdevBot's recap is the
+        pattern from Claude Code: the agent emits a short orientation note at the top of every
+        continuation turn. <b>Orientation is delivered by emitting it</b> — the recap stays in
+        conversation history, so the agent re-reads its own latest recap naturally next turn
+        (<b>no re-injection</b>). The driver additionally <b>captures</b> it as a structured field,
+        purely as a <b>display + progress signal</b>.</p>
+
+      <div class="card">
+<pre style="margin:0"><code>continuation prompt: "First emit a fresh &lt;recap&gt;, then work."
+   agent ▶ &lt;recap&gt;
+            State: where the task stands now        (1–2 sentences)
+            Done:  what's accomplished              (2–5 bullets)
+            Next:  the single concrete next action  (1 sentence)
+          &lt;/recap&gt;   …then does work…
+              │
+              ├─▶ stays in context  ──▶ agent re-reads it next turn   (orientation — free)
+              └─▶ driver captures via extractTag(text,"recap")
+                     └─▶ lastRecap ──▶ TUI status panel · RPC goal.recap.updated · bench/evolve log</code></pre>
+      </div>
+
+      <div class="grid3">
+        <div class="card tight">
+          <h4>Emit (the core)</h4>
+          <p>The continuation prompt asks for a <code>&lt;recap&gt;</code> block first, every turn.
+            That's what keeps the agent oriented — it's in context for the next turn. Recap
+            <em>replaces</em>, never accumulates → zero context-growth cost.</p>
+        </div>
+        <div class="card tight">
+          <h4>Capture <span class="tag-inline t-rec">display only</span></h4>
+          <p>Driver parses the block with the existing <code>extractTag</code> on the turn's final text —
+            <b>no new tool</b>, <b>no re-injection</b>. If the model omits it, keep the prior captured
+            value. Hard-capped ~1500 chars.</p>
+        </div>
+        <div class="card tight">
+          <h4>Use</h4>
+          <p>Structured <code>lastRecap</code> drives the <b>TUI status panel</b>, an RPC
+            <code>goal.recap.updated</code> event, and a per-turn <b>bench / evolve progress signal</b>
+            — observability for a headless, benchmarked bot.</p>
+        </div>
+      </div>
+
+      <div class="callout note">
+        <b>Why capture if it's already in context?</b> Not for the agent — it sees its own recap in
+        history. Capture exists <em>only</em> to give the front-end and headless tooling a clean,
+        machine-readable progress field. No re-inject transform (redundant with in-context + qdevBot's
+        compaction summary). <b>Scope:</b> on by default in goal mode, opt-in for bare loop mode.
+        <code>lastRecap</code> resets on queued-goal promotion. Config: <code>recap.enabled</code>,
+        <code>recap.maxChars</code>.
+      </div>
+    </section>
+
+    <section id="goal-budget">
+      <h3>Budgets</h3>
+      <div class="grid3">
+        <div class="card tight"><h4>Per-goal</h4><p>token / turn / wall-clock limits on the active goal, checked at each turn boundary → <code>markBlocked</code> on <code>overBudget</code>.</p></div>
+        <div class="card tight"><h4>Config default</h4><p>Applied to each goal <b>at promotion</b>, so autonomously-promoted queue goals are always capped even though <code>PendingGoal</code> carries no budget.</p></div>
+        <div class="card tight"><h4>Whole-run hard cap</h4><p>The driver's absolute iteration ceiling spans <b>all goals</b> in one run — defense-in-depth against an unbounded queue.</p></div>
+      </div>
+      <p><code>/goal budget</code> overrides on the active goal. Budgets are <b>per-goal, not shared</b>: a
+        promoted goal starts its counters at 0 and never inherits the previous goal's remaining budget.</p>
+    </section>
+
+    <section id="goal-tools">
+      <h3>Model tools</h3>
+      <div class="grid2">
+        <div class="card">
+          <h4 style="color:var(--goal)">update_goal(status)</h4>
+          <p>The model's single stop lever on the <b>current</b> goal: <code>complete</code> / <code>blocked</code> /
+            <code>paused</code> / <code>active</code> (resume). The driver reads status at the turn boundary and
+            stops or continues. Callback pattern → updates <code>GoalStore</code> + sets the driver's stop flag.</p>
+        </div>
+        <div class="card">
+          <h4 style="color:var(--goal)">enqueue_goal(objective) <span class="tag-inline t-cap">spawn-capped</span></h4>
+          <p>The model registers discovered follow-up work (e.g. "also characterize the second dot").
+            Bounded by a <b>spawn cap</b>: max enqueues per run + max queue length; over-cap returns a clear
+            refusal. Prevents runaway goal-spawning.</p>
+        </div>
+      </div>
+      <div class="callout note">
+        <b>Availability without dynamic toggling.</b> Both tools are always registered but no-op with an
+        informative message when no goal is active. The <b>injected goal reminder</b> (a
+        <code>transformContext</code> phase) is what tells the model they're live — it wraps the objective as
+        <code>&lt;untrusted_objective&gt;</code> data, plus budget-band guidance and current queue depth.
+      </div>
+    </section>
+
+    <section id="goal-surfaces">
+      <h3>Surfaces</h3>
+      <div class="grid3">
+        <div class="card tight">
+          <h4>Interactive (TUI)</h4>
+          <p><span class="kbd">/goal start</span> <span class="kbd">status</span> <span class="kbd">pause</span>
+            <span class="kbd">resume</span> <span class="kbd">cancel</span> <span class="kbd">budget</span></p>
+          <p><span class="kbd">/goal queue add</span> <span class="kbd">list</span> <span class="kbd">rm</span>
+            <span class="kbd">mv</span> <span class="kbd">clear</span> · <span class="kbd">/goal skip</span></p>
+          <p><span class="kbd">/loop [N] &lt;prompt&gt;</span></p>
+        </div>
+        <div class="card tight">
+          <h4>RPC (headless)</h4>
+          <p><code>goal.*</code> methods + <code>goal.queue.*</code> (add/list/remove/reorder/clear/peek).</p>
+          <p>Events: <code>goal.updated</code> + <code>goal.queue.updated</code> so clients re-render.</p>
+        </div>
+        <div class="card tight">
+          <h4>Bench runner <span class="tag-inline" style="background:#fdf0df;color:#8a4d05">deferred</span></h4>
+          <p><b>Out of scope for the functional milestone.</b> Kept in the design for later: ordered
+            <code>goals[]</code> input — first element active, the rest enqueued; single-objective flag still
+            works. Not built or tested now (no Docker/bench in this milestone).</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== MODULES ===== -->
+    <section id="modules">
+      <h2>Module map</h2>
+      <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:240px">Path</th><th>Responsibility</th><th style="width:90px">Spec</th></tr></thead>
+        <tbody>
+          <tr><td><code>src/loop/driver.ts</code></td><td><code>ContinuationDriver</code> — re-prompt loop, accounting, abort, caps</td><td><span class="tag-inline" style="background:var(--loop-bg);color:#0a7378">Spec 1</span></td></tr>
+          <tr><td><code>src/loop/types.ts</code></td><td>Driver input/result types, stop reasons</td><td><span class="tag-inline" style="background:var(--loop-bg);color:#0a7378">Spec 1</span></td></tr>
+          <tr><td><code>src/loop/end-loop-tool.ts</code></td><td>Early-stop tool for bare loop mode (callback)</td><td><span class="tag-inline" style="background:var(--loop-bg);color:#0a7378">Spec 1</span></td></tr>
+          <tr><td><code>src/goal/store.ts</code></td><td>Durable <code>GoalStore</code>: state, lifecycle, budgets, queue, atomic persistence</td><td><span class="tag-inline" style="background:var(--goal-bg);color:#6320d6">Spec 2</span></td></tr>
+          <tr><td><code>src/goal/policy.ts</code></td><td>Goal driver policy: continuation prompt, <code>shouldContinue</code>, promote-on-complete</td><td><span class="tag-inline" style="background:var(--goal-bg);color:#6320d6">Spec 2</span></td></tr>
+          <tr><td><code>src/goal/injector.ts</code></td><td><code>transformContext</code> phase: active-goal reminder + budget guidance + queue depth</td><td><span class="tag-inline" style="background:var(--goal-bg);color:#6320d6">Spec 2</span></td></tr>
+          <tr><td><code>src/goal/tools.ts</code></td><td><code>update_goal</code> + <code>enqueue_goal</code> (spawn-capped)</td><td><span class="tag-inline" style="background:var(--goal-bg);color:#6320d6">Spec 2</span></td></tr>
+          <tr><td><code>src/goal/recap.ts</code></td><td><code>&lt;recap&gt;</code> prompt fragment + <code>extractTag</code> capture → <code>lastRecap</code> (display/observability; no re-inject)</td><td><span class="tag-inline" style="background:var(--goal-bg);color:#6320d6">Spec 2</span></td></tr>
+          <tr><td><code>src/tui/commands.ts</code></td><td>Register <code>/loop</code>, <code>/goal</code> (+ <code>queue</code> / <code>skip</code>) — <em>edit</em></td><td>both</td></tr>
+          <tr><td><code>src/rpc.ts</code></td><td><code>mode</code> param + <code>goal.*</code> / <code>goal.queue.*</code> methods &amp; events — <em>edit</em></td><td>both</td></tr>
+          <tr><td><code>qdevbot/bench/runner.py</code></td><td>Ordered <code>goals[]</code> goal-mode flag — <em>edit</em></td><td><span class="tag-inline" style="background:var(--goal-bg);color:#6320d6">Spec 2</span></td></tr>
+        </tbody>
+      </table>
+      </div>
+    </section>
+
+    <!-- ===== TESTS ===== -->
+    <section id="tests">
+      <h2>Unit &amp; integration tests</h2>
+      <div class="grid2">
+        <div class="card">
+          <h4 style="color:#0a7378">Spec 1 — Loop</h4>
+          <ul class="chk">
+            <li>Iteration cap stops at N</li>
+            <li>Early <code>end_loop</code> tool stops the loop</li>
+            <li>Abort mid-turn resolves cleanly (<code>aborted</code>)</li>
+            <li>Turn/token/wall-clock accounting aggregates</li>
+            <li>Hard-cap backstop trips</li>
+            <li>Doom-loop signal parks the loop</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h4 style="color:#6320d6">Spec 2 — Goal + queue</h4>
+          <ul class="chk">
+            <li>Lifecycle transitions (active↔paused/blocked, complete-transient)</li>
+            <li>Durable round-trip + <code>normalizeAfterReplay</code> demotion</li>
+            <li>Budget reached → <code>blocked</code></li>
+            <li>Complete → auto-promote next; blocked/paused → park</li>
+            <li>Cancel → advance; <code>/goal skip</code> drops + promotes</li>
+            <li><code>enqueue_goal</code> spawn-cap refuses over limit</li>
+            <li>Atomic <code>promoteNext</code> is crash-safe (head restore)</li>
+            <li>Injected reminder content (objective as untrusted data)</li>
+            <li>Recap: <code>extractTag</code> capture → <code>lastRecap</code>; missing block keeps prior value</li>
+            <li>Recap: surfaced to TUI/RPC; resets on queued-goal promotion</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== E2E ===== -->
+    <section id="e2e">
+      <h2>E2E tests — real API runs <span style="font-size:13px;font-weight:600;color:var(--ink-faint)">spec-driven · TDD source of truth</span></h2>
+      <p>These describe qdevBot <b>as a real user drives it</b> — interactive slash commands and headless
+        RPC/bench — and the phenomena we expect. They are <b>real, API-calling runs</b> (no mocked model),
+        so the implementing agent works <b>test-first</b>: write the E2E (red) → build the driver/store/tools
+        until green → cover edges with the unit/integration tests above.</p>
+
+      <div class="grid2">
+        <div class="card tight">
+          <h4>Tier T1 — RPC mechanics (vitest, real API)</h4>
+          <p>Spawn qdevBot <code>--mode rpc</code>, drive over JSON-RPC (<code>initialize</code> → mode/goal
+            methods → <code>abort</code>), assert on the <b>event stream</b> + the <b>goal sidecar JSON</b>.
+            Mirrors existing <code>tests/test-subagent-e2e*.ts</code>. Cheap model; gated behind
+            <code>QDEVBOT_E2E=1</code> + an API key so keyless CI skips them.</p>
+        </div>
+        <div class="card tight">
+          <h4>Tier T2 — Task reward (Docker bench) <span class="tag-inline" style="background:#fdf0df;color:#8a4d05">deferred · out of scope</span></h4>
+          <p><b>Out of scope for this functional milestone</b> — we test behavior, not benchmark reward, and
+            no Docker is required. Recorded for the future: <code>run_e2e()</code> → <code>reward.txt</code>
+            on a silver task. Not built or run now.</p>
+        </div>
+      </div>
+
+      <div class="callout note">
+        <b>Determinism discipline.</b> Objectives are small &amp; file/tool-based so they finish in a few
+        cheap turns; assertions target <b>structural signals</b> (turn counts, goal status, sidecar fields,
+        emitted events) — not exact prose. Where the model has latitude, assert <b>ranges</b> ("completes
+        within the budget", "≥1 continuation turn"), never an exact transcript.
+      </div>
+
+      <h3>Loop mode <span class="tag-inline" style="background:var(--loop-bg);color:#0a7378">Spec 1</span></h3>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:88px">ID · tier</th><th>Real-user scenario → steps</th><th>Expected phenomena = pass criteria</th></tr></thead>
+        <tbody>
+          <tr><td><code>E2E-L1</code><br>T1</td><td>User runs <code>/loop 3 "append a line to notes.txt, then stop"</code> (RPC: prompt with <code>mode=loop, maxIterations=3</code>).</td><td>Exactly <b>3</b> continuation turns run, then stop with <code>stopReason=max_iterations</code>; <code>notes.txt</code> has 3 appended lines.</td></tr>
+          <tr><td><code>E2E-L2</code><br>T1</td><td><code>/loop 10 "state you are done and call end_loop"</code> — trivially done turn 1.</td><td>Loop stops <b>early</b> after 1 turn; <code>end_loop</code> observed; <code>stopReason=model_stop</code>; turns &lt; 10.</td></tr>
+          <tr><td><code>E2E-L3</code><br>T1</td><td>Start <code>/loop 20 …</code>; send <code>abort</code> after the first turn.</td><td><b>No new turn starts</b> after abort; <code>stopReason=aborted</code>; session returns to ready; iteration count frozen.</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>Goal mode <span class="tag-inline" style="background:var(--goal-bg);color:#6320d6">Spec 2</span></h3>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:88px">ID · tier</th><th>Real-user scenario → steps</th><th>Expected phenomena = pass criteria</th></tr></thead>
+        <tbody>
+          <tr><td><code>E2E-G1</code><br>T1</td><td><code>/goal start "create result.txt containing 42, then verify it"</code>.</td><td>Agent works ≥1 turn, calls <code>update_goal(complete)</code>; a <code>goal.updated</code>(complete) event carries final stats; goal record cleared; <code>result.txt</code> == 42.</td></tr>
+          <tr><td><code>E2E-G2</code><br>T1</td><td><code>/goal start --turn-budget 2 "&lt;objective needing many turns&gt;"</code>.</td><td>After exactly <b>2</b> continuation turns the driver sets <code>blocked</code> with a budget reason; <code>turnsUsed==2</code>; goal stays resumable.</td></tr>
+          <tr><td><code>E2E-G3</code><br>T1</td><td>Start a goal; <code>/goal pause</code> mid-run; then <code>/goal resume</code>.</td><td><code>status</code> goes <code>active→paused→active</code>; work resumes and eventually <code>complete</code>.</td></tr>
+          <tr><td><code>E2E-G4</code><br>T1</td><td>Start a goal; <b>kill the rpc process</b> mid-run; relaunch with the same <code>--session</code>.</td><td>On reload <code>normalizeAfterReplay</code> demotes <code>active→paused</code> (sidecar shows <code>paused</code>); <code>/goal resume</code> continues the same goal.</td></tr>
+          <tr><td><code>E2E-G5</code><br>T1</td><td><code>/goal start "&lt;contradictory / impossible objective&gt;"</code>.</td><td>Model calls <code>update_goal(blocked)</code> and explains in its reply; <code>status=blocked</code> with reason; no infinite looping.</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>Goal queue <span class="tag-inline" style="background:var(--goal-bg);color:#6320d6">Spec 2</span></h3>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:88px">ID · tier</th><th>Real-user scenario → steps</th><th>Expected phenomena = pass criteria</th></tr></thead>
+        <tbody>
+          <tr><td><code>E2E-Q1</code><br>T1</td><td>Goal A active; <code>/goal queue add "B: &lt;objective&gt;"</code>; let A finish.</td><td>On A <code>complete</code>, B is <b>auto-promoted</b> (a new <code>goal.updated</code> for B), B runs and completes; queue empty; FIFO order — all in one run.</td></tr>
+          <tr><td><code>E2E-Q2</code><br>T1</td><td>A (tiny budget) blocks with B queued; then <code>/goal skip</code>.</td><td>On A <code>blocked</code>, B is <b>NOT</b> promoted; <code>goal.queue.updated</code> still shows B; a notice fires. <code>/goal skip</code> drops A and promotes B.</td></tr>
+          <tr><td><code>E2E-Q3</code><br>T1</td><td>A active, B queued; <code>/goal cancel</code>.</td><td>A dropped; B <b>auto-promoted</b> and started.</td></tr>
+          <tr><td><code>E2E-Q4</code><br>T1</td><td>Objective tells the agent to enqueue a follow-up, and to attempt more enqueues than the spawn cap.</td><td><code>enqueue_goal</code> adds an item (within cap); the follow-up runs after the current goal completes; enqueues <b>past the cap are refused</b> with a clear message.</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>Recap <span class="tag-inline" style="background:var(--goal-bg);color:#6320d6">Spec 2</span></h3>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:88px">ID · tier</th><th>Real-user scenario → steps</th><th>Expected phenomena = pass criteria</th></tr></thead>
+        <tbody>
+          <tr><td><code>E2E-R1</code><br>T1</td><td>Run a multi-turn goal; observe each continuation turn's output + RPC events.</td><td>Each continuation turn's assistant text <b>begins with a <code>&lt;recap&gt;</code></b> (State/Done/Next); a <code>goal.recap.updated</code> event fires; sidecar <code>lastRecap</code> is populated.</td></tr>
+          <tr><td><code>E2E-R2</code><br>T1</td><td>Queue A→B; after B is promoted, read <code>lastRecap</code>.</td><td><code>lastRecap</code> <b>resets</b> on promotion and then reflects B (never stale A content).</td></tr>
+          <tr><td><code>E2E-R3</code><br>T1</td><td>Prompt designed to make a turn omit the <code>&lt;recap&gt;</code> block.</td><td>Capture <b>gracefully degrades</b>: prior <code>lastRecap</code> retained, no error, the loop continues. (Best-effort to force with a real model.)</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <!-- ===== APPENDIX ===== -->
+    <section id="appendix">
+      <h2>Appendix — kimi-code implementation reference <span style="font-size:13px;font-weight:600;color:var(--ink-faint)">verified against the cloned repo</span></h2>
+      <p>Concrete mechanisms the implementing agent should learn from, with file:line citations into
+        kimi-code (paths are under <code>packages/agent-core/src/</code> unless an <code>apps/</code> path is
+        shown). Key adaptation: <b>qdevBot delegates the turn loop to Pi-Agent</b>
+        (<code>session.prompt()</code> = one turn) and <b>cannot inject custom records into Pi's replay</b>,
+        so all durability is <b>sidecar JSON</b> and budgets/abort ride on <b>event subscription +
+        <code>session.abort()</code></b> (as <code>SubagentRunner</code> already does).</p>
+
+      <div class="callout">
+        <b>Local reference checkout.</b> The cited code lives on this machine at
+        <code>/tmp/kimi-code</code> — a shallow clone of
+        <a href="https://github.com/MoonshotAI/kimi-code/">github.com/MoonshotAI/kimi-code</a>
+        (branch <code>main</code> @ commit <code>ba64072</code>). <code>/tmp</code> is ephemeral; if the
+        checkout is gone, restore the exact reference with:
+<pre style="margin:8px 0 0"><code>git clone https://github.com/MoonshotAI/kimi-code/ /tmp/kimi-code
+git -C /tmp/kimi-code checkout ba64072   # the commit these citations point at</code></pre>
+        All <code>file:line</code> references in this appendix are relative to that checkout root.
+      </div>
+
+      <h3>A.1 · Goal lifecycle &amp; state</h3>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:170px">Construct</th><th style="width:210px">kimi-code (file:line)</th><th>Mechanism → qdevBot adaptation</th></tr></thead>
+        <tbody>
+          <tr><td>Single goal slot</td><td><code>agent/goal/index.ts:219</code></td><td><code>private state: GoalState | undefined</code> → <code>GoalStore</code> holds <code>{ active, queue }</code> in a sidecar.</td></tr>
+          <tr><td>create / replace</td><td><code>goal/index.ts:343-394</code></td><td>Throws <code>GOAL_ALREADY_EXISTS</code> unless <code>replace</code>; then <code>clearInternal</code> + store → same; replace overwrites <code>active</code>, queue untouched.</td></tr>
+          <tr><td>Lifecycle setters</td><td><code>goal/index.ts:398-546</code></td><td><code>pauseGoal / resumeGoal / markBlocked / markComplete</code>(transient) / <code>cancelGoal</code> → mirrored on <code>GoalStore</code>.</td></tr>
+          <tr><td>Resume normalization</td><td><code>goal/index.ts:233-254</code></td><td><code>normalizeAfterReplay</code>: demote <code>active→paused</code>, drop stray <code>complete</code> → run on sidecar load.</td></tr>
+          <tr><td>Budget math</td><td><code>goal/index.ts:716-751</code></td><td><code>liveWallClockMs</code> + <code>computeBudgetReport</code> (token/turn/wall-clock, <code>overBudget</code>) → copied.</td></tr>
+          <tr><td>Durable records</td><td><code>records/types.ts</code></td><td><code>goal.create/update/clear</code> (update/clear carry no goalId) → N/A: sidecar JSON, not Pi records.</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>A.2 · Continuation driver</h3>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:170px">Construct</th><th style="width:210px">kimi-code (file:line)</th><th>Mechanism → qdevBot adaptation</th></tr></thead>
+        <tbody>
+          <tr><td>Turn routing</td><td><code>agent/turn/index.ts:303-343</code></td><td><code>turnWorker</code> routes to <code>driveGoal</code> when a goal is active (or became active mid-turn) → <code>ContinuationDriver</code> selected by mode.</td></tr>
+          <tr><td>Goal drive loop</td><td><code>turn/index.ts:355-409</code></td><td><code>driveGoal</code>: <code>incrementTurn</code> → run one turn → read status → continue if <code>active</code>; abort→<code>pauseOnInterrupt</code>, fail→<code>pauseActiveGoal</code>, <code>overBudget</code>→<code>markBlocked</code> → the driver's <code>shouldContinue</code> + promote-on-complete.</td></tr>
+          <tr><td>Continuation prompt</td><td><code>turn/index.ts:85-98</code></td><td>Static <code>GOAL_CONTINUATION_PROMPT</code> ("continue working toward the goal…") → <code>buildContinuation</code> returns the analog + "emit a fresh <code>&lt;recap&gt;</code> first".</td></tr>
+          <tr><td>Stateless turn engine</td><td><code>loop/run-turn.ts:48-129</code></td><td><code>runTurn</code> convergence + <code>shouldContinueAfterStop</code> hook (<code>loop/types.ts</code>) → this layer is <b>Pi-Agent's</b>; qdevBot's driver sits ABOVE <code>session.prompt()</code>.</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>A.3 · Reminder injection &amp; the model's lever</h3>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:170px">Construct</th><th style="width:210px">kimi-code (file:line)</th><th>Mechanism → qdevBot adaptation</th></tr></thead>
+        <tbody>
+          <tr><td>Active reminder</td><td><code>agent/injection/goal.ts:93-156</code></td><td><code>buildGoalReminder</code>: objective as <code>&lt;untrusted_objective&gt;</code>, progress line, budget bands → a <code>transformContext</code> phase (<code>GoalInjector</code>).</td></tr>
+          <tr><td>Paused / blocked notes</td><td><code>injection/goal.ts:42-91</code></td><td>Light non-demanding notes keeping the objective visible → same.</td></tr>
+          <tr><td>UpdateGoal tool</td><td><code>tools/builtin/goal/update-goal.ts:29-88</code></td><td>Status enum, <code>.strict()</code>, <code>stopBatchAfterThis</code> when not active, completion/blocked reminder appended; "no reason — model explains in reply" → <code>update_goal</code> callback updates <code>GoalStore</code> + sets driver stop flag.</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>A.4 · Goal queue (the proven app-layer pattern)</h3>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:170px">Construct</th><th style="width:210px">kimi-code (file:line)</th><th>Mechanism → qdevBot adaptation</th></tr></thead>
+        <tbody>
+          <tr><td>Queue store</td><td><code>apps/kimi-code/src/tui/goal-queue-store.ts</code></td><td><code>UpcomingGoal {id,objective,createdAt,updatedAt}</code>; <code>upcoming-goals.json</code> v1; <code>append/update/remove/restore/move</code> under a per-file <code>withQueueMutationLock</code>; ENOENT→empty; objective ≤4000 → folded into <code>GoalStore</code> sidecar v2 <code>{active, queue}</code>, one atomic file.</td></tr>
+          <tr><td>Promotion bridge</td><td><code>apps/…/controllers/session-event-handler.ts:709-759</code></td><td><code>promoteNextQueuedGoal</code>: read head → start via <code>createGoal(replace:false)</code> → <code>beforeSend</code> removes from queue → <b>restore head on failure</b> → <code>promoteNext</code> (atomic write + restore).</td></tr>
+          <tr><td>Readiness gate</td><td><code>session-event-handler.ts:700-707</code></td><td><code>streamingPhase==='idle' &amp;&amp; queuedMessages.length===0 &amp;&amp; !aborted</code> → promote only at a clean idle turn boundary.</td></tr>
+          <tr><td>Blocked parks</td><td><code>session-event-handler.ts:626</code></td><td><code>notifyQueuedGoalWaitingOnBlocked</code> — blocked/paused do not auto-advance → same; <code>/goal skip</code> to drop + promote.</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>A.5 · Recap (net-new — kimi-code has none) &amp; reused qdevBot machinery</h3>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th style="width:170px">Construct</th><th style="width:210px">Location</th><th>Mechanism → use</th></tr></thead>
+        <tbody>
+          <tr><td>kimi-code recap</td><td>—</td><td><b>None.</b> Only a static self-audit instruction; nothing captured/persisted (verified 0/2). The verbatim recap is qdevBot-new.</td></tr>
+          <tr><td>Compaction template</td><td><code>agent/compaction/compaction-instruction.md:23-44</code></td><td>kimi's only preserved agent summary: <code>Current Focus / Completed Tasks / Active Issues / Code State</code>, token-threshold-triggered → informs the recap's State/Done/Next split (orientation vs durable facts).</td></tr>
+          <tr><td>Tag parser</td><td><code>qdevbot src/compaction/state-extractor.ts:25</code></td><td><code>extractTag(text,"recap")</code> — reused verbatim to capture the <code>&lt;recap&gt;</code> block. No new parser.</td></tr>
+          <tr><td>Injection idiom</td><td><code>qdevbot src/compaction/state-loader.ts</code></td><td><code>createStateLoaderTransform</code> — the prepend-block idiom (cited; recap does NOT re-inject, so no copy needed for v1).</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+  </main>
+</div>
+
+<footer>
+  qdevBot · Loop &amp; Goal Mode design spec · drafted 2026-06-22 · <b>canonical source of truth</b> (HTML,
+  grep/parse-friendly — no separate markdown). Status: <b>awaiting review</b>; next step is the
+  implementation plan. Researched against kimi-code
+  (<code>packages/agent-core/src/{loop,agent/goal}</code> + app-layer FIFO queue).
+</footer>
+
+<script>
+  // Scrollspy: highlight the active TOC entry.
+  const links = [...document.querySelectorAll('nav.toc a')];
+  const map = new Map(links.map(a => [a.getAttribute('href').slice(1), a]));
+  const obs = new IntersectionObserver((entries) => {
+    entries.forEach(e => {
+      if (e.isIntersecting) {
+        links.forEach(a => a.classList.remove('active'));
+        const a = map.get(e.target.id);
+        if (a) a.classList.add('active');
+      }
+    });
+  }, { rootMargin: '-10% 0px -75% 0px', threshold: 0 });
+  document.querySelectorAll('section[id]').forEach(s => obs.observe(s));
+</script>
+</body>
+</html>

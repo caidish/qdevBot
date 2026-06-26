@@ -17,6 +17,7 @@ import { StreamingBar } from "./components/StreamingBar.js";
 import { tuiReducer, initialState } from "./reducer.js";
 import { subscribeToSession } from "../events.js";
 import { isQuitCommand, formatHelpText, formatMemoryText, formatContextText, buildContextSections, formatMCPText, formatModelText, formatIndexText, formatSearchText } from "./commands.js";
+import { parseLoopCommand, parseGoalCommand, formatGoalStatus, buildBudgetParsePrompt, type GoalCommand } from "./mode-commands.js";
 import type { QdevBotSession } from "../agent.js";
 
 export const WorkspaceDirContext = createContext<string>("");
@@ -52,6 +53,9 @@ export function App({ botSession }: AppProps) {
   const exitStreamText = useRef("");
   const exitApproved = useRef(false);
   const [exitPending, setExitPending] = useState(false);
+
+  // Per-run abort controller for an active /loop or /goal run (Esc stops it).
+  const modeRunAbort = useRef<AbortController | null>(null);
 
   const toggleWorkspace = useCallback(() => {
     setWorkspaceMode((prev) => !prev);
@@ -105,6 +109,12 @@ export function App({ botSession }: AppProps) {
       // Escape during exit-pending = force exit
       if (exitRequested.current) {
         botSession.dispose().then(() => exit());
+        return;
+      }
+      // Escape during a /loop or /goal run = abort via the driver signal
+      // (the driver calls session.abort() and a goal is parked to paused).
+      if (modeRunAbort.current) {
+        modeRunAbort.current.abort();
         return;
       }
       // Escape while agent is running = abort and return to ready
@@ -307,6 +317,115 @@ export function App({ botSession }: AppProps) {
     dispatch({ type: "TODOS_UPDATED", todos: botSession.todoManager.getAll() });
     return unsub;
   }, [botSession]);
+
+  // Show the goal/queue/recap status box as a system message.
+  const showGoalStatus = useCallback(() => {
+    dispatch({ type: "SYSTEM_MESSAGE", text: formatGoalStatus(botSession.goalController.listQueue()) });
+  }, [botSession]);
+
+  // Drive the active goal (auto-draining the queue), or resume a parked goal.
+  const runGoalDrive = useCallback(
+    async (resume: boolean) => {
+      dispatch({ type: "USER_PROMPT", text: resume ? "/goal resume" : "/goal start" });
+      const ac = new AbortController();
+      modeRunAbort.current = ac;
+      try {
+        if (resume) await botSession.goalController.resumeAndRun({ signal: ac.signal });
+        else await botSession.goalController.drive({ signal: ac.signal });
+      } catch (err: any) {
+        dispatch({ type: "SESSION_ERROR", error: err.message });
+      } finally {
+        modeRunAbort.current = null;
+      }
+      showGoalStatus();
+    },
+    [botSession, showGoalStatus],
+  );
+
+  // Route a parsed /goal command to the goal controller.
+  const handleGoalCommand = useCallback(
+    async (cmd: GoalCommand) => {
+      const gc = botSession.goalController;
+      switch (cmd.kind) {
+        case "status":
+        case "queue-list":
+          showGoalStatus();
+          return;
+        case "start": {
+          if (!cmd.objective) {
+            dispatch({ type: "SYSTEM_MESSAGE", text: "Usage: /goal <objective> [--turn-budget N]" });
+            return;
+          }
+          try {
+            gc.startGoal({
+              objective: cmd.objective,
+              budgetLimits: cmd.turnBudget ? { turnBudget: cmd.turnBudget } : undefined,
+            });
+          } catch (err: any) {
+            dispatch({ type: "SYSTEM_MESSAGE", text: `Cannot start goal: ${err.message}` });
+            return;
+          }
+          await runGoalDrive(false);
+          return;
+        }
+        case "resume":
+          await runGoalDrive(true);
+          return;
+        case "pause":
+          gc.pauseGoal();
+          showGoalStatus();
+          return;
+        case "cancel":
+          gc.cancelAndPromote();
+          showGoalStatus();
+          return;
+        case "skip":
+          gc.skip();
+          showGoalStatus();
+          return;
+        case "budget": {
+          if (!gc.peekActive()) {
+            dispatch({ type: "SYSTEM_MESSAGE", text: "No active goal — start one before setting a budget." });
+            return;
+          }
+          if (!cmd.request) {
+            dispatch({ type: "SYSTEM_MESSAGE", text: "Usage: /goal budget <free text> (e.g. 100 turns, 2B tokens, 30h)" });
+            return;
+          }
+          // The model parses the human units and calls set_goal_budget.
+          dispatch({ type: "USER_PROMPT", text: `/goal budget ${cmd.request}` });
+          const ac = new AbortController();
+          modeRunAbort.current = ac;
+          try {
+            await botSession.session.prompt(buildBudgetParsePrompt(cmd.request));
+          } catch (err: any) {
+            dispatch({ type: "SESSION_ERROR", error: err.message });
+          } finally {
+            modeRunAbort.current = null;
+          }
+          showGoalStatus();
+          return;
+        }
+        case "queue-add":
+          gc.enqueue(cmd.objective);
+          showGoalStatus();
+          return;
+        case "queue-remove":
+          gc.removeFromQueue(cmd.id);
+          showGoalStatus();
+          return;
+        case "queue-move":
+          gc.reorderQueue(cmd.id, cmd.direction);
+          showGoalStatus();
+          return;
+        case "queue-clear":
+          gc.clearQueue();
+          showGoalStatus();
+          return;
+      }
+    },
+    [botSession, showGoalStatus, runGoalDrive],
+  );
 
   // Handle user prompt submission
   const handleSubmit = useCallback(
@@ -513,6 +632,39 @@ export function App({ botSession }: AppProps) {
           dispatch({ type: "SYSTEM_MESSAGE", text: result });
           return;
         }
+
+        const loopCmd = parseLoopCommand(text);
+        if (loopCmd) {
+          if (!loopCmd.message) {
+            dispatch({ type: "SYSTEM_MESSAGE", text: "Usage: /loop [N] <prompt>" });
+            return;
+          }
+          dispatch({ type: "USER_PROMPT", text });
+          const ac = new AbortController();
+          modeRunAbort.current = ac;
+          try {
+            const result = await botSession.loopController.runLoop({
+              firstMessage: loopCmd.message,
+              maxIterations: loopCmd.maxIterations,
+              signal: ac.signal,
+            });
+            dispatch({
+              type: "SYSTEM_MESSAGE",
+              text: `Loop ended: ${result.stopReason} after ${result.iterations} iteration(s).`,
+            });
+          } catch (err: any) {
+            dispatch({ type: "SESSION_ERROR", error: err.message });
+          } finally {
+            modeRunAbort.current = null;
+          }
+          return;
+        }
+
+        const goalCmd = parseGoalCommand(text);
+        if (goalCmd) {
+          await handleGoalCommand(goalCmd);
+          return;
+        }
       }
 
       // Agent is running: queue the message via steer()
@@ -531,7 +683,7 @@ export function App({ botSession }: AppProps) {
         dispatch({ type: "SESSION_ERROR", error: err.message });
       }
     },
-    [botSession, exit]
+    [botSession, exit, handleGoalCommand]
   );
 
   // Background task actions (k = kill, m = attach)
