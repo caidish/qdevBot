@@ -466,6 +466,14 @@
 - [x] `manual_test.md` — E2E smoke test plan
 - [x] First end-to-end run: `reward.txt == 1`, 3 `.db` files (one with 5 MeasureIt runs) + 2 `.png` heatmaps, agent completed in 599s with model `custom-openai/gpt-5.4`
 
+### Fix: smoke gate too strict — analysis-only tasks dropped before grading (issue #14)
+- [x] Root cause: `docker/agent/entrypoint.sh` smoke gate required `exit==0 AND (db>0 OR png>0)`, so analysis-only tasks (e.g. `QDB_Q8WXFE78J`) whose qdevbench rubric grades a text answer were forced to `smoke_fail` → grader skipped them. Confirmed a qdevbot-harness bug, not a qdevbench/rubric bug (codex scores high on the same task with no `.db`/`.png`). Reproduced on `main`: agent did 39 tool calls / 430s, produced a 4.0/4-quality answer, but `db=0 png=0` → `smoke_fail`.
+- [x] `docker/agent/extract_response.py` — stdlib-only parser recovering the agent's clean final answer from `agent.log` (5 unit tests, `tests/test_extract_response.py`)
+- [x] `docker/agent/entrypoint.sh` — write `final_response.txt`, record `response_bytes`, relax gate to `exit==0 AND (db>0 OR png>0 OR response_bytes>=200)` (`QDEVBOT_MIN_RESPONSE_BYTES` override)
+- [x] `docker/agent/Dockerfile` — ship `extract_response.py` into the agent image
+- [x] `qdevbot/bench/retrieval.py` — grader feeds clean `final_response.txt` to the judge instead of raw `agent.log` (2 new tests)
+- [x] Verified: `QDB_Q8WXFE78J` + `QDB_RT4DFPI8O` now `smoke_pass` and grade **4.0/4** (were `smoke_fail`/skipped). 248 Python tests pass. Sibling prompt-side issue #15 already fixed by merged PR #37.
+
 ## Phase 23: Planning System Redesign — Complete
 - [x] `docs/superpowers/specs/2026-04-21-planning-system-redesign-design.md` — design spec
 - [x] `docs/superpowers/plans/2026-04-21-planning-system-redesign.md` — 15-task implementation plan
