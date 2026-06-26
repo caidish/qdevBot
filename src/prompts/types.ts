@@ -2,7 +2,7 @@
  * Prompt types for qdevBot system prompt building.
  */
 
-import type { ToolAnnotations } from "../mcp/types.js";
+import type { ToolAnnotations, MCPToolInfo, InstrumentInventoryEntry } from "../mcp/types.js";
 import type { Profile } from "../config.js";
 
 /** Prompt mode controls which sections are included in the system prompt. */
@@ -23,6 +23,10 @@ export interface PromptBuildContext {
   activeTools: string[];
   /** Names of MCP tools discovered from instrMCP server. */
   mcpToolNames: string[];
+  /** Full MCP tool metadata discovered from instrMCP server. */
+  mcpToolSchemas?: MCPToolInfo[];
+  /** Compact station inventory discovered from instrMCP. */
+  mcpInstrumentInventory?: InstrumentInventoryEntry[];
   /** Tool annotations from instrMCP (tool name → annotations). */
   mcpAnnotations?: Map<string, ToolAnnotations>;
   /** Set of disabled tool names to exclude from prompt. */

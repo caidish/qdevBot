@@ -31,7 +31,13 @@ export function buildQdevBotSystemPrompt(ctx: PromptBuildContext): string {
   sections.push(buildToolCallSection());
 
   // 3. MCP instructions
-  sections.push(buildMCPSection(ctx.mcpToolNames, ctx.mcpAnnotations, ctx.disabledTools));
+  sections.push(buildMCPSection(
+    ctx.mcpToolNames,
+    ctx.mcpAnnotations,
+    ctx.disabledTools,
+    ctx.mcpToolSchemas,
+    ctx.mcpInstrumentInventory,
+  ));
 
   // 3.5. Coding profile (only when profile === "coding")
   const codingProfile = buildCodingProfileSection(ctx.profile);

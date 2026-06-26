@@ -6,12 +6,23 @@
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import type { RoleConfig } from "./types.js";
+import { buildMCPSection } from "../prompts/sections/mcp.js";
+import type { InstrumentInventoryEntry, MCPToolInfo, ToolAnnotations } from "../mcp/types.js";
+
+export interface SubagentPromptMCPContext {
+  mcpToolNames: string[];
+  mcpToolSchemas?: MCPToolInfo[];
+  mcpInstrumentInventory?: InstrumentInventoryEntry[];
+  mcpAnnotations?: Map<string, ToolAnnotations>;
+  disabledTools?: Set<string>;
+}
 
 export function buildSubagentPrompt(
   roleConfig: RoleConfig,
   workspaceDir: string,
   _task: string,
   _context?: string,
+  mcpContext?: SubagentPromptMCPContext,
 ): string {
   const sections: string[] = [];
 
@@ -33,6 +44,16 @@ export function buildSubagentPrompt(
   // 3. Tool listing
   const toolList = [...roleConfig.baseTools, ...roleConfig.customTools].join(", ");
   sections.push(`## Available Tools\n\nYou have access to: ${toolList}`);
+
+  if (roleConfig.customTools.includes("instrmcp") && mcpContext) {
+    sections.push(buildMCPSection(
+      mcpContext.mcpToolNames,
+      mcpContext.mcpAnnotations,
+      mcpContext.disabledTools,
+      mcpContext.mcpToolSchemas,
+      mcpContext.mcpInstrumentInventory,
+    ));
+  }
 
   // 4. Submit result instructions
   sections.push(SUBMIT_RESULT_INSTRUCTIONS);

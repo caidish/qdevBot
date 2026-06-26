@@ -30,6 +30,12 @@ export interface MCPResource {
   mimeType?: string;
 }
 
+export interface InstrumentInventoryEntry {
+  name: string;
+  type?: string;
+  parameters?: string[];
+}
+
 export interface JSONRPCRequest {
   jsonrpc: "2.0";
   id: number;

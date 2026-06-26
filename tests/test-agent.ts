@@ -356,6 +356,64 @@ describe("prompts", () => {
     expect(prompt).toContain("instrmcp({ tool:");
   });
 
+  it("preloads station inventory and core MCP tool schemas", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: [
+        "qcodes_instrument_info",
+        "measureit_sweep1d",
+        "database_list_experiments",
+        "notebook_run_cell",
+      ],
+      mcpToolSchemas: [
+        {
+          name: "qcodes_instrument_info",
+          description: "Get instrument info",
+          inputSchema: {
+            type: "object",
+            properties: { name: { type: "string" } },
+          },
+        },
+        {
+          name: "measureit_sweep1d",
+          description: "Run 1D sweep measurement",
+          inputSchema: {
+            type: "object",
+            properties: {
+              sweep_param: { type: "string" },
+              start: { type: "number" },
+              stop: { type: "number" },
+            },
+          },
+        },
+        {
+          name: "notebook_run_cell",
+          description: "Run a notebook cell",
+          inputSchema: { type: "object" },
+        },
+      ],
+      mcpInstrumentInventory: [
+        {
+          name: "dac1",
+          type: "MockDAC",
+          parameters: ["ch01.voltage", "ch02.voltage"],
+        },
+      ],
+    });
+
+    expect(prompt).toContain("### Station Instruments");
+    expect(prompt).toContain("`dac1` (MockDAC): `ch01.voltage`, `ch02.voltage`");
+    expect(prompt).toContain("### Preloaded Core Tools");
+    expect(prompt).toContain("#### `measureit_sweep1d`");
+    expect(prompt).toContain('"sweep_param"');
+    expect(prompt).toContain("Core tools loaded without schemas: `database_list_experiments`");
+    expect(prompt).not.toContain("#### `notebook_run_cell`");
+    expect(prompt).not.toContain("Always search for tools before calling");
+    expect(prompt).toContain("Use `search`/`describe` for long-tail tools");
+  });
+
   it("should include concise mode instructions", () => {
     const prompt = buildQdevBotSystemPrompt({
       mode: PromptMode.Full,
