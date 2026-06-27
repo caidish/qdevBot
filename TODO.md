@@ -772,3 +772,8 @@ Closes the third workflow segment: `bench→issue` and `issue→PR` exist; **app
 - [ ] MVP 6a enabler ordering: declare enabler→dependent edges; merge enablers first, then **re-dry-run dependents against post-enabler `main`** (e.g. a smoke-gate relaxation changes what dependents can even measure).
 - [ ] MVP 6a SOP + safety: documented numbered batch-apply procedure; never mutate `main` directly without gates; recommend-revert note (`gh pr revert`) on post-merge breakage (MVP recommends, does not auto-revert); audit via `ApplyRecord`.
 - [ ] MVP 6b (later, deferred): auto-rebase, unattended auto-merge of the lowest-risk class, auto-revert, and a graded multi-seed benchmark gate if/when a grader is wired into the evolve module.
+
+## Grading judge (2026-06-26)
+
+- [x] Switch the bench grader judge from `gpt-5.2`/CRS (`OPENAI_API_KEY`) to `openrouter/deepseek/deepseek-v4-pro` via OpenRouter (`OR_API_KEY`). `DEFAULT_JUDGE_MODEL` in `qdevbot/bench/cli.py` (used by `run --grade` / `grade` / `checkpoint`); `qdevbot/bench/grader.py` reads `OR_API_KEY` and exports `OPENROUTER_API_KEY` for litellm. `max_tokens` stays uncapped (deepseek is a reasoning model). Default judge also set in `~/.qdevbot/bench.json`.
+- [x] Fix the "0/0/4 on identical input" grading bug: `qdevbot/bench/retrieval.py::_to_qdevbench_traces()` translates `tool_start`/`tool_end` into qdevbench's `tool_call`/`tool_result` schema so `ResultExtractor.extract_run` re-derives the real tool-call count (was 0 → judge scored real work "fabricated"; now 85, seed-0 grades 4.0 stable). Plus `grader.py::_repair_json_escapes()` strips ```json fences + repairs deepseek LaTeX escapes; `skip_analysis=True`. 250 tests pass.

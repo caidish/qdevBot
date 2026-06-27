@@ -9,8 +9,9 @@ with per-run telemetry and decoupled grading.
   repo: `docker build -t qdevbench-sidecar-base:latest ~/Documents/GitHub/qdevbench/docker/sidecar-base/`)
 - `docker/.env` (copy from `.env.example`, set `ANTHROPIC_API_KEY` /
   `QDEVBOT_MODEL` as needed)
-- `OPENAI_API_KEY` exported in your shell when grading (used by qdevbench's
-  judge LLM, not by the agent run)
+- `OR_API_KEY` (OpenRouter key) exported in your shell when grading — the judge
+  defaults to `openrouter/deepseek/deepseek-v4-pro` (used by qdevbench's judge
+  LLM, not by the agent run). Override the judge with `--judge-model`.
 - `pip install qdevbench` (sister repo; needed by the grader's two-stage
   `ExtractedRunGrader` — not needed for task discovery, which is in-repo)
 - `pip install -e qdevbot` from the qdevBot repo root

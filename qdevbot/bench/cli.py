@@ -25,6 +25,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_TASK_ROOT = REPO_ROOT / "benchmark"
 DEFAULT_RUNS_ROOT = Path.home() / ".qdevbot" / "bench" / "runs"
 DEFAULT_BENCH_JSON = Path.home() / ".qdevbot" / "bench.json"
+# Default LLM judge for grading: deepseek v4 pro via OpenRouter (auth from OR_API_KEY).
+DEFAULT_JUDGE_MODEL = "openrouter/deepseek/deepseek-v4-pro"
 
 
 def _load_defaults() -> dict:
@@ -100,7 +102,7 @@ def cmd_run(args, defaults) -> int:
     timeout_sec = int(_resolve(args, defaults, "timeout_sec", None, 900))
     seeds = int(_resolve(args, defaults, "seeds", None, 3))
     model = _resolve(args, defaults, "model", "QDEVBOT_MODEL", "default")
-    judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", model)
+    judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", DEFAULT_JUDGE_MODEL)
     note = getattr(args, "note", None)   # per-invocation only; bench.json keys are ignored
 
     task_ids = _select_tasks(args, defaults)
@@ -133,7 +135,7 @@ def cmd_run(args, defaults) -> int:
 
 def cmd_grade(args, defaults) -> int:
     runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
-    judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", "gpt-5.2")
+    judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", DEFAULT_JUDGE_MODEL)
     only = [args.task] if args.task else None
     m = grade_run(run_dir=runs_root / args.run_id, judge_model=judge_model, only=only)
     n_ok = sum(1 for t in m.tasks if t.grade and t.grade.get("status") == "ok")
@@ -205,7 +207,7 @@ def cmd_checkpoint(args, defaults) -> int:
     timeout_sec = int(_resolve(args, defaults, "timeout_sec", None, 900))
     seeds = int(_resolve(args, defaults, "seeds", None, 3))
     model = _resolve(args, defaults, "model", "QDEVBOT_MODEL", "default")
-    judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", model)
+    judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", DEFAULT_JUDGE_MODEL)
     note = getattr(args, "note", None)
 
     tier = "silver"
@@ -281,7 +283,7 @@ def cmd_init(args, defaults) -> int:
     DEFAULT_BENCH_JSON.write_text(json.dumps({
         "task_root": str(DEFAULT_TASK_ROOT),
         "runs_root": str(DEFAULT_RUNS_ROOT),
-        "judge_model": "gpt-5.2",
+        "judge_model": DEFAULT_JUDGE_MODEL,
         "parallel": 1,
         "timeout_sec": 900,
         "seeds": 3,

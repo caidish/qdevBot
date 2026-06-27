@@ -15,6 +15,7 @@ extraction is a future improvement (Task 6d).
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,54 @@ def _read_json_or(path: Path, default: dict) -> dict:
         return json.loads(path.read_text())
     except (json.JSONDecodeError, OSError):
         return default
+
+
+def _epoch_to_iso(value: Any) -> str | None:
+    """Epoch seconds (float/int) → the ISO form qdevbench's parse_timestamp accepts."""
+    if not isinstance(value, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(value, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _to_qdevbench_traces(events: list[dict]) -> list[dict]:
+    """Translate qdevbot trace events into the schema qdevbench's ResultExtractor re-parses.
+
+    qdevbench's `parse_tool_calls` (extractor.py) dispatches on `event_type` and never
+    recognizes our native `tool_start`/`tool_end` events, so the execution summary it
+    builds reports 0 tool calls — which makes the LLM judge score genuine work as
+    "fabricated" (the 0/0/4 grading bug). We map our tool events onto qdevbench's
+    agent-agnostic `tool_call`/`tool_result` shape; placing `tool_name` under `data`
+    also makes `detect_agent_type` classify the run as "gemini", whose tool path parses
+    these natively. (Not Harbor — our path is `ResultExtractor.extract_run`.)
+    """
+    out: list[dict] = []
+    for e in events:
+        etype = e.get("type")
+        ts = _epoch_to_iso(e.get("t") if e.get("t") is not None else e.get("ts"))
+        if etype == "tool_start":
+            out.append({
+                "event_type": "tool_call",
+                "timestamp": ts,
+                "data": {
+                    "tool_name": e.get("name", ""),
+                    "parameters": e.get("args") or {},
+                    "tool_id": e.get("call_id"),
+                },
+            })
+        elif etype == "tool_end":
+            out.append({
+                "event_type": "tool_result",
+                "timestamp": ts,
+                "data": {
+                    "tool_id": e.get("call_id"),
+                    "output": e.get("result_preview"),
+                    "is_error": not e.get("ok", True),
+                },
+            })
+    return out
 
 
 def _extract_final_response(agent_log_path: Path) -> str:
@@ -86,7 +135,9 @@ def build_agent_result(seed_run_dir: Path, *, task_id: str, model: str) -> dict[
         "model": model,
         "success": success,
         "final_response": final_response,
-        "traces": events,
+        # Translate to qdevbench's event schema so its extractor re-parses the real
+        # tool-call count (raw tool_start/tool_end events parse to 0 — the 0/0/4 bug).
+        "traces": _to_qdevbench_traces(events),
         "tool_calls_count": sum(1 for e in events if e.get("type") == "tool_start"),
         "turns": sum(1 for e in events if e.get("type") == "message_end"),
         "duration_seconds": float(result_data.get("duration_seconds", 0.0)),

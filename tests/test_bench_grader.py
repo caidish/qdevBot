@@ -171,3 +171,13 @@ def test_grade_run_skips_error_timeout_smoke_fail_tasks(tmp_path: Path):
     assert a.grade is not None and a.grade["status"] == "ok"
     assert b.grade is not None and b.grade["status"] == "skipped"
     assert c.grade is not None and c.grade["status"] == "skipped"
+
+
+def test_repair_json_escapes_handles_fences_and_latex():
+    """Reasoning judges (deepseek) wrap JSON in ```json fences and write LaTeX with
+    invalid escapes; the sanitizer must make both parseable without touching clean JSON."""
+    from qdevbot.bench.grader import _repair_json_escapes
+    fenced_latex = '```json\n{"score": {"value": 3, "reasoning": "map \\(R_{xx}\\) feature"}}\n```'
+    assert json.loads(_repair_json_escapes(fenced_latex))["score"]["value"] == 3
+    assert _repair_json_escapes('{"a": 1}') == '{"a": 1}'   # clean JSON untouched
+    assert _repair_json_escapes(None) is None               # non-str passthrough

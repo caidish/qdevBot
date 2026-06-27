@@ -46,9 +46,28 @@ def test_build_agent_result_synthesizes_required_keys(tmp_path: Path):
     assert payload["tool_calls_count"] == 1
     # turns counts message_end events
     assert payload["turns"] == 1
-    # traces is the parsed trace event list
+    # traces is translated into qdevbench's event schema (event_type/data) so the
+    # extractor's parse_tool_calls re-derives the real count (the 0/0/4 grading-bug fix).
     assert isinstance(payload["traces"], list)
-    assert payload["traces"][0]["type"] == "agent_start"
+    assert payload["traces"][0]["event_type"] == "tool_call"
+    assert payload["traces"][0]["data"]["tool_name"] == "instrmcp"
+
+
+def test_traces_are_parseable_by_qdevbench_extractor(tmp_path: Path):
+    """Regression for the 0/0/4 grading bug: agent_result['traces'] must be in the
+    event schema qdevbench's ResultExtractor re-parses (parse_tool_calls). Our raw
+    tool_start/tool_end events were invisible to it → execution_summary showed 0 tool
+    calls → the judge scored real work as 'fabricated'. The translated traces must
+    yield the real tool-call count from qdevbench's own parser."""
+    from qdevbot.bench.retrieval import build_agent_result
+    from qdevbench.extraction.parsers import parse_tool_calls
+
+    seed_dir = _make_seed_dir(tmp_path)  # trace has 1 tool_start/tool_end (instrmcp)
+    payload = build_agent_result(seed_dir, task_id="QDB_X", model="m")
+
+    tool_calls = parse_tool_calls(payload["traces"])
+    assert len(tool_calls) == 1
+    assert tool_calls[0].tool_name_raw == "instrmcp"
 
 
 def test_build_agent_result_prefers_final_response_txt(tmp_path: Path):

@@ -60,13 +60,33 @@ def _make_local_rubric_grader_cls():
 _LocalRubricGrader = _make_local_rubric_grader_cls()
 
 
-def _install_streaming_shim() -> None:
-    """Force the qdevbench LLM gateway to stream + reassemble.
+# A backslash that is NOT the start of a valid JSON escape (" \ / b f n r t u).
+_INVALID_JSON_ESCAPE = re.compile(r'\\(?![\"\\/bfnrtu])')
+_CODE_FENCE = re.compile(r'^\s*```[a-zA-Z0-9]*\s*\n|\n?\s*```\s*$')
 
-    Some OpenAI-compatible relays (e.g. the crs relay at bench.physcai.com) reject
-    non-streamed chat completions with `400 Stream must be set to true`. The grader
-    calls litellm non-streamed, so we wrap the gateway's bound `completion`/`acompletion`
-    to request stream=True and rebuild a unified response via `stream_chunk_builder`.
+
+def _repair_json_escapes(text: str) -> str:
+    """Make a reasoning judge's JSON survive json.loads.
+
+    Two deepseek-style quirks break the grader's parser:
+    - markdown code fences (```json … ```) wrapping the object;
+    - LaTeX like `\\(R_{xx}(E,\\nu)\\)` inside string values — `\\(` / `\\)` are
+      illegal JSON escapes.
+    We strip the fences and double only the *invalid* backslashes (valid escapes
+    like `\\n` / `\\"` are left intact).
+    """
+    if not isinstance(text, str):
+        return text
+    stripped = _CODE_FENCE.sub('', text)
+    return _INVALID_JSON_ESCAPE.sub(r'\\\\', stripped)
+
+
+def _install_streaming_shim() -> None:
+    """Force the qdevbench LLM gateway to stream + reassemble, and repair JSON.
+
+    Streaming is kept for relays that reject non-streamed completions and to avoid
+    timeouts on long reasoning outputs. We also repair invalid JSON escapes in the
+    reassembled content (deepseek-style LaTeX) before it reaches the grader's parser.
     """
     try:
         import litellm
@@ -84,7 +104,14 @@ def _install_streaming_shim() -> None:
                 return orig(*args, **kwargs)
             kwargs["stream"] = True
             chunks = list(orig(*args, **kwargs))
-            return litellm.stream_chunk_builder(chunks, messages=kwargs.get("messages"))
+            resp = litellm.stream_chunk_builder(chunks, messages=kwargs.get("messages"))
+            try:
+                msg = resp.choices[0].message
+                if isinstance(msg.content, str):
+                    msg.content = _repair_json_escapes(msg.content)
+            except Exception:
+                pass
+            return resp
         return _streamed
 
     if hasattr(gw, "completion"):
@@ -134,6 +161,11 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
 
     try:
         _install_streaming_shim()
+        # Judge auth via OpenRouter (deepseek v4 pro etc.): litellm reads OPENROUTER_API_KEY
+        # from the env — the gateway calls litellm without threading api_key through.
+        _or_key = os.getenv("OR_API_KEY")
+        if _or_key:
+            os.environ["OPENROUTER_API_KEY"] = _or_key
         # Use our canonical task_id (underscore form, matches the seed dir name)
         # so ResultExtractor writes summary/ back into the seed dir we read from.
         # Upstream's _normalize_task_id handles hyphen ↔ underscore for rubric lookup.
@@ -145,7 +177,12 @@ def grade_task(*, task_dir: Path, run_task_dir: Path, judge_model: str) -> dict:
         grader = _LocalRubricGrader(
             model=judge_model,
             analyzer_model=judge_model,
-            api_key=os.getenv("OPENAI_API_KEY"),
+            api_key=os.getenv("OR_API_KEY"),
+            # qdevbot agents work via instrMCP tool calls, not written .py code, so the
+            # code-analysis stage reconstructs nothing and feeds the judge "no code",
+            # which it non-deterministically turns into a false "fabricated → 0". Skip it;
+            # grade the final response + extracted data (which is the rubric's subject).
+            skip_analysis=True,
         )
         # Upstream resolves rubric/answer by globbing its own install dir, which never
         # contains qdevBot's silver tasks → "Task not found in contributions". Point the
