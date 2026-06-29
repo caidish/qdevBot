@@ -252,6 +252,7 @@ const CFG: DoomLoopConfig = {
   threshold: 3,
   errorCorrelationRequired: true,
   errorMajorityFraction: 0.5,
+  bridgeDegradedThreshold: 4,
 };
 
 interface FakeTrace {
@@ -516,5 +517,140 @@ describe("createDoomLoopTransform — inspect-getsource branch", () => {
     m.push(asstWithToolUse("g4", "notebook_add_cell", { source: "inspect.getsource(C)" }));
     const out = await t(m);
     expect(out.length).toBe(m.length); // not enough trailing matches in a row
+  });
+});
+
+import {
+  extractResultTextMap,
+  isNotebookBridgeCall,
+  isBridgeDegradedResult,
+  findNotebookBridgeDegraded,
+} from "../../src/hooks/doom-loop.js";
+
+// Helpers for notebook-bridge tests: qdevbot routes instrMCP via the `instrmcp`
+// proxy, so the real tool name lives in args.tool.
+function nbCall(id: string, tool: string): AgentMessage {
+  return asstWithToolUse(id, "instrmcp", { tool, args: {} });
+}
+const TIMEOUT_RESULT = JSON.stringify({ success: false, error: "Timeout waiting for frontend response after 2.0s" });
+const EXEC_TIMEOUT_RESULT = JSON.stringify({ status: "timeout", executed: true, has_output: false });
+const STALE_RESULT = JSON.stringify({ cell_content: "x", is_stale: true, age_ms: 120000 });
+const OK_RESULT = JSON.stringify({ success: true });
+
+describe("isNotebookBridgeCall", () => {
+  it("matches frontend-bridge notebook tools via the instrmcp proxy", () => {
+    expect(isNotebookBridgeCall(extractSignatures([nbCall("c1", "notebook_add_cell")])[0])).toBe(true);
+    expect(isNotebookBridgeCall(extractSignatures([nbCall("c1", "notebook_execute_active_cell")])[0])).toBe(true);
+    expect(isNotebookBridgeCall(extractSignatures([nbCall("c1", "notebook_move_cursor")])[0])).toBe(true);
+  });
+  it("excludes kernel/server-side notebook tools that survive a dead bridge", () => {
+    expect(isNotebookBridgeCall(extractSignatures([nbCall("c1", "notebook_list_variables")])[0])).toBe(false);
+    expect(isNotebookBridgeCall(extractSignatures([nbCall("c1", "notebook_server_status")])[0])).toBe(false);
+  });
+  it("excludes non-instrmcp tools", () => {
+    expect(isNotebookBridgeCall(extractSignatures([asstWithToolUse("c1", "bash", { cmd: "ls" })])[0])).toBe(false);
+  });
+});
+
+describe("isBridgeDegradedResult", () => {
+  it("flags frontend timeout, exec timeout, and stale snapshot", () => {
+    expect(isBridgeDegradedResult(TIMEOUT_RESULT)).toBe(true);
+    expect(isBridgeDegradedResult(EXEC_TIMEOUT_RESULT)).toBe(true);
+    expect(isBridgeDegradedResult(STALE_RESULT)).toBe(true);
+    expect(isBridgeDegradedResult("No active frontend connection for kernel abc")).toBe(true);
+  });
+  it("does not flag healthy results or empty text", () => {
+    expect(isBridgeDegradedResult(OK_RESULT)).toBe(false);
+    expect(isBridgeDegradedResult(JSON.stringify({ stale: false }))).toBe(false);
+    expect(isBridgeDegradedResult("")).toBe(false);
+  });
+});
+
+describe("findNotebookBridgeDegraded", () => {
+  function build(pairs: Array<[string, string]>): AgentMessage[] {
+    const m: AgentMessage[] = [];
+    pairs.forEach(([tool, result], i) => {
+      m.push(nbCall(`c${i}`, tool));
+      m.push(toolResult(`c${i}`, result));
+    });
+    return m;
+  }
+  it("fires when >= threshold consecutive bridge calls are degraded", () => {
+    const m = build([
+      ["notebook_add_cell", TIMEOUT_RESULT],
+      ["notebook_execute_active_cell", EXEC_TIMEOUT_RESULT],
+      ["notebook_move_cursor", TIMEOUT_RESULT],
+      ["notebook_read_active_cell", STALE_RESULT],
+    ]);
+    const r = findNotebookBridgeDegraded(extractSignatures(m), extractResultTextMap(m), 4);
+    expect(r).toEqual({ count: 4 });
+  });
+  it("returns null below threshold", () => {
+    const m = build([
+      ["notebook_add_cell", TIMEOUT_RESULT],
+      ["notebook_execute_active_cell", EXEC_TIMEOUT_RESULT],
+    ]);
+    expect(findNotebookBridgeDegraded(extractSignatures(m), extractResultTextMap(m), 4)).toBeNull();
+  });
+  it("only counts the trailing degraded run (a healthy result breaks it)", () => {
+    const m = build([
+      ["notebook_add_cell", TIMEOUT_RESULT],
+      ["notebook_add_cell", OK_RESULT], // healthy: breaks the run
+      ["notebook_execute_active_cell", EXEC_TIMEOUT_RESULT],
+      ["notebook_move_cursor", TIMEOUT_RESULT],
+      ["notebook_read_content", STALE_RESULT],
+    ]);
+    // trailing degraded run = 3 (< threshold 4)
+    expect(findNotebookBridgeDegraded(extractSignatures(m), extractResultTextMap(m), 4)).toBeNull();
+  });
+  it("ignores interspersed non-bridge calls (counts bridge calls in order)", () => {
+    const m: AgentMessage[] = [];
+    const seq: Array<[string, string]> = [
+      ["notebook_add_cell", TIMEOUT_RESULT],
+      ["notebook_execute_active_cell", EXEC_TIMEOUT_RESULT],
+      ["notebook_move_cursor", TIMEOUT_RESULT],
+      ["notebook_read_content", TIMEOUT_RESULT],
+    ];
+    seq.forEach(([tool, result], i) => {
+      m.push(nbCall(`c${i}`, tool));
+      m.push(toolResult(`c${i}`, result));
+      // interleave a healthy non-bridge qcodes read
+      m.push(asstWithToolUse(`q${i}`, "instrmcp", { tool: "qcodes_get_parameter_values", args: {} }));
+      m.push(toolResult(`q${i}`, "1.5V"));
+    });
+    const r = findNotebookBridgeDegraded(extractSignatures(m), extractResultTextMap(m), 4);
+    expect(r).toEqual({ count: 4 });
+  });
+});
+
+describe("createDoomLoopTransform — notebook bridge degraded", () => {
+  it("injects the bridge reminder when the bridge is degraded", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    const m: AgentMessage[] = [];
+    const tools = ["notebook_add_cell", "notebook_execute_active_cell", "notebook_move_cursor", "notebook_add_cell"];
+    tools.forEach((tool, i) => {
+      m.push(nbCall(`c${i}`, tool));
+      m.push(toolResult(`c${i}`, i % 2 === 0 ? TIMEOUT_RESULT : EXEC_TIMEOUT_RESULT));
+    });
+    const out = await t(m);
+    expect(out.length).toBe(m.length + 1);
+    const last = out[out.length - 1] as any;
+    expect(last.role).toBe("user");
+    const text = Array.isArray(last.content) ? last.content[0].text : last.content;
+    expect(text).toContain("notebook frontend bridge appears degraded");
+    expect(text).toContain("qcodes_get_parameter_values");
+  });
+  it("does not re-fire for the same degraded count", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    const m: AgentMessage[] = [];
+    const tools = ["notebook_add_cell", "notebook_execute_active_cell", "notebook_move_cursor", "notebook_read_content"];
+    tools.forEach((tool, i) => {
+      m.push(nbCall(`c${i}`, tool));
+      m.push(toolResult(`c${i}`, TIMEOUT_RESULT));
+    });
+    const out1 = await t(m);
+    expect(out1.length).toBe(m.length + 1); // fired
+    const out2 = await t(m); // same messages -> same count -> no re-fire
+    expect(out2.length).toBe(m.length);
   });
 });

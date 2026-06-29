@@ -93,6 +93,106 @@ export function extractErrorMap(messages: AgentMessage[]): Map<string, boolean> 
 }
 
 /**
+ * Extract the textual content of each tool result, keyed by call ID. Used by
+ * the notebook-bridge-degraded detector, which keys on result CONTENT (timeout
+ * / stale markers) rather than the SDK isError flag — instrMCP reports bridge
+ * timeouts as "successful" tool calls carrying a `{success:false, error:...}`
+ * payload, so they never set isError.
+ */
+export function extractResultTextMap(messages: AgentMessage[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const msg of messages) {
+    const m = msg as unknown as Record<string, unknown>;
+    if (m.role !== "toolResult") continue;
+    const callId = m.toolCallId as string | undefined;
+    if (!callId) continue;
+    map.set(callId, resultTextOf(m.content));
+  }
+  return map;
+}
+
+function resultTextOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return (content as Array<Record<string, unknown>>)
+      .map((b) => (typeof b.text === "string" ? b.text : ""))
+      .join("");
+  }
+  return "";
+}
+
+/**
+ * instrMCP notebook tools that round-trip through the JupyterLab frontend bridge
+ * (and therefore fail when it degrades). Excludes kernel/server-side tools like
+ * notebook_list_variables / notebook_kernel_status / notebook_server_status,
+ * which keep working when only the frontend bridge is down.
+ */
+const NOTEBOOK_BRIDGE_TOOLS = [
+  "notebook_add_cell",
+  "notebook_execute_active_cell",
+  "notebook_apply_patch",
+  "notebook_move_cursor",
+  "notebook_delete_cell",
+  "notebook_read_active_cell",
+  "notebook_read_active_cell_output",
+  "notebook_read_content",
+];
+
+/**
+ * True if this signature is a frontend-bridge notebook-control call. qdevbot
+ * routes instrMCP through the `instrmcp` proxy, so the real tool name lives in
+ * the canonicalized args as `"tool":"notebook_..."`.
+ */
+export function isNotebookBridgeCall(sig: Signature): boolean {
+  if (sig.toolName !== "instrmcp") return false;
+  return NOTEBOOK_BRIDGE_TOOLS.some((t) => sig.canonicalArgs.includes(`"tool":"${t}"`));
+}
+
+/**
+ * True if a notebook-control result shows the bridge-degradation signature:
+ * a frontend round-trip timeout, an execution-wait timeout, a stale active-cell
+ * snapshot, or a dead/absent frontend comm.
+ */
+export function isBridgeDegradedResult(text: string): boolean {
+  if (!text) return false;
+  const t = text.toLowerCase();
+  return (
+    t.includes("timeout waiting for frontend response") ||
+    t.includes("timeout after") || // "Timeout after 30.0s waiting for execution to complete"
+    t.includes('"status": "timeout"') ||
+    t.includes('"status":"timeout"') ||
+    t.includes('"is_stale": true') ||
+    t.includes('"is_stale":true') ||
+    t.includes("no active frontend connection") ||
+    t.includes("stale_reason")
+  );
+}
+
+/**
+ * Find a degraded JupyterLab notebook-frontend bridge: among the notebook-control
+ * calls (in order, ignoring interspersed non-notebook calls), count the trailing
+ * run whose results show the degradation signature. Fire when that run is
+ * ≥ `threshold`. Once the bridge dies every subsequent control call degrades, so
+ * the run grows quickly; the threshold filters out a single transient stale read.
+ */
+export function findNotebookBridgeDegraded(
+  signatures: Signature[],
+  resultTextMap: Map<string, string>,
+  threshold: number,
+): { count: number } | null {
+  const bridgeCalls = signatures.filter(isNotebookBridgeCall);
+  if (bridgeCalls.length < threshold) return null;
+  let count = 0;
+  for (let i = bridgeCalls.length - 1; i >= 0; i--) {
+    const text = resultTextMap.get(bridgeCalls[i].callId) ?? "";
+    if (isBridgeDegradedResult(text)) count += 1;
+    else break;
+  }
+  if (count < threshold) return null;
+  return { count };
+}
+
+/**
  * Find a repeating pattern at the suffix of the sequence. For each pattern
  * length L = 1..sequence.length, count how many times the last-L slice
  * repeats consecutively walking backwards. Return the FIRST hit (smallest L)
@@ -208,6 +308,20 @@ them with \`instrmcp({resources: true})\` and fetch one with
 \`instrmcp({resource_uri: '...'})\`. Use the template instead of reading source.
 </system-reminder>`;
 
+const NOTEBOOK_BRIDGE_DEGRADED_REMINDER = (n: number) =>
+  `<system-reminder>
+The JupyterLab notebook frontend bridge appears degraded: your last ${n} notebook-control
+calls (add_cell / execute_active_cell / apply_patch / move_cursor / positioned reads)
+returned timeouts or stale data, while the kernel and instruments are still reachable.
+STOP retrying the notebook bridge — further add/execute/patch/cursor calls will keep
+timing out, and re-running the active cell only re-runs a stale one. Instead, deliver the
+best supported answer from data you CAN still read: current device/station parameters
+(\`qcodes_get_parameter_values\` / \`qcodes_get_parameter_info\`), any prior sweep results,
+and \`database_*\` / \`measureit_*\` status. Clearly state that a fresh measurement could
+not be performed because the notebook execution channel was unavailable, and give a
+clearly-caveated partial conclusion rather than refusing outright.
+</system-reminder>`;
+
 /**
  * Scan the suffix of a signature list and return the run-length of consecutive
  * trailing tool calls whose canonical args contain the literal substring
@@ -252,21 +366,38 @@ export function createDoomLoopTransform(
   let lastDetection: { patternLength: number; repetitions: number } | null = null;
   let lastSuppressed: { patternLength: number; repetitions: number } | null = null;
   let lastInspectCount: number = 0;
+  let lastBridgeDegradedCount: number = 0;
 
   return async (messages: AgentMessage[]): Promise<AgentMessage[]> => {
     let signatures: Signature[];
     let errorMap: Map<string, boolean>;
     let detection: { patternLength: number; repetitions: number } | null;
     let inspect: { count: number } | null;
+    let bridge: { count: number } | null;
     try {
       signatures = extractSignatures(messages);
       errorMap = extractErrorMap(messages);
+      const resultTextMap = extractResultTextMap(messages);
       const sigKeys = signatures.map((s) => `${s.toolName} ${s.canonicalArgs}`);
       detection = findRepeatingPattern(sigKeys, config.threshold);
       inspect = findInspectGetsourceLoop(signatures, config.threshold);
+      bridge = findNotebookBridgeDegraded(signatures, resultTextMap, config.bridgeDegradedThreshold);
     } catch (err) {
       process.stderr.write(`[doom-loop] internal error: ${(err as Error).message}\n`);
       return messages;
+    }
+
+    // Notebook-bridge-degraded branch: highest precedence. When the JupyterLab
+    // frontend bridge is dead, retrying it is pure waste and the most useful
+    // nudge is "stop and answer from readable data" — not "try different args".
+    if (bridge && bridge.count > lastBridgeDegradedCount) {
+      lastBridgeDegradedCount = bridge.count;
+      const reminder = NOTEBOOK_BRIDGE_DEGRADED_REMINDER(bridge.count);
+      const synthetic = {
+        role: "user",
+        content: [{ type: "text", text: reminder }],
+      } as unknown as AgentMessage;
+      return [...messages, synthetic];
     }
 
     // Inspect-getsource branch: takes precedence over generic-pattern detection

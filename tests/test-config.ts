@@ -16,6 +16,7 @@ describe("hooks config", () => {
         threshold: 3,
         errorCorrelationRequired: true,
         errorMajorityFraction: 0.5,
+        bridgeDegradedThreshold: 4,
       },
       reflection: {
         enabled: true,
