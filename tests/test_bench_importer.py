@@ -157,6 +157,53 @@ def test_import_silver_appends_small_csv_to_gitignore_allowlist(tmp_path: Path):
     assert "!benchmark/silver/QDB_AL1/.data/QDB_AL1_small.csv" in text
 
 
+def test_import_escapes_glob_chars_in_csv_allowlist(tmp_path: Path):
+    """A CSV filename containing glob metacharacters ([ ] * ?) must be escaped in
+    its `!`-allowlist entry, or the negation silently fails to match the literal
+    filename (gitignore treats [ ] as a character class) and the CSV is dropped."""
+    from qdevbot.bench.importer import import_silver
+
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = _make_repo(tmp_path)
+    _fake_delivery_task(
+        delivery, "QDB_BR",
+        extra_files={".data/QDB_BR_I[-110]_x.csv": "a,b\n1,2\n"},
+    )
+
+    import_silver(delivery_root=delivery, repo_root=local_repo)
+
+    text = (local_repo / ".gitignore").read_text()
+    assert r"!benchmark/silver/QDB_BR/.data/QDB_BR_I\[-110\]_x.csv" in text
+    # the raw, unescaped form must NOT be written (it would be a dead entry)
+    assert "!benchmark/silver/QDB_BR/.data/QDB_BR_I[-110]_x.csv" not in text
+
+
+def test_import_inserts_allowlist_entry_in_block_not_eof(tmp_path: Path):
+    """New `!`-allowlist entries must land in the allowlist block (right after the
+    base rule), not get appended to EOF after unrelated sections — otherwise the
+    allowlist gets scattered across the file on every import."""
+    from qdevbot.bench.importer import import_silver
+
+    delivery = tmp_path / "qdevbench-delivery_2"
+    local_repo = tmp_path / "qdevbot"
+    (local_repo / "benchmark" / "silver").mkdir(parents=True)
+    (local_repo / ".gitignore").write_text(
+        "benchmark/silver/*/.data/*.csv\n"
+        "!benchmark/silver/QDB_OLD/.data/QDB_OLD_a.csv\n"
+        "\n"
+        "# IDE\n"
+        ".vscode/\n"
+    )
+    _fake_delivery_task(delivery, "QDB_NEW")
+
+    import_silver(delivery_root=delivery, repo_root=local_repo)
+
+    lines = (local_repo / ".gitignore").read_text().splitlines()
+    new_idx = lines.index("!benchmark/silver/QDB_NEW/.data/QDB_NEW_small.csv")
+    ide_idx = lines.index(".vscode/")
+    assert new_idx < ide_idx, "new allowlist entry must stay in the allowlist block, before later sections"
+
+
 def test_import_silver_dry_run_modifies_nothing(tmp_path: Path):
     from qdevbot.bench.importer import import_silver
 

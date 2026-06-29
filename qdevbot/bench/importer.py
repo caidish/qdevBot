@@ -188,13 +188,28 @@ def import_silver(
     return report
 
 
+_GITIGNORE_GLOB_META = "[]*?"
+
+
+def _escape_gitignore_glob(path: str) -> str:
+    """Escape gitignore glob metacharacters so a literal filename matches.
+    `[ ]` are character-class delimiters and `* ?` are wildcards — a filename
+    containing them must backslash-escape them or the pattern silently won't match."""
+    return "".join("\\" + ch if ch in _GITIGNORE_GLOB_META else ch for ch in path)
+
+
 def _update_gitignore_allowlist(repo_root: Path, report: ImportReport) -> None:
-    """Append `!`-allowlist entries for any small CSV under .data/ that we just imported."""
+    """Add `!`-allowlist entries for any small CSV under .data/ that we just imported.
+
+    Entries are glob-escaped (so bracketed filenames actually match) and inserted
+    into the existing allowlist block right after the base rule, so the allowlist
+    stays consolidated rather than accreting at EOF after unrelated sections.
+    """
     gitignore = repo_root / ".gitignore"
     if not gitignore.exists():
         return
-    existing = gitignore.read_text().splitlines()
-    existing_set = set(existing)
+    lines = gitignore.read_text().splitlines()
+    existing_set = set(lines)
     silver_dir = repo_root / "benchmark" / "silver"
     new_lines: list[str] = []
     for task_id in report.imported:
@@ -203,11 +218,22 @@ def _update_gitignore_allowlist(repo_root: Path, report: ImportReport) -> None:
             continue
         for csv in sorted(data_dir.glob("*.csv")):
             rel = csv.relative_to(repo_root).as_posix()
-            line = f"!{rel}"
+            line = "!" + _escape_gitignore_glob(rel)
             if line in existing_set:
                 continue
             new_lines.append(line)
             report.small_csvs_added_to_allowlist.append(rel)
-    if new_lines:
+    if not new_lines:
+        return
+    base_rule = "benchmark/silver/*/.data/*.csv"
+    if base_rule in lines:
+        i = lines.index(base_rule)
+        j = i + 1
+        while j < len(lines) and lines[j].startswith("!benchmark/silver/"):
+            j += 1
+        block = sorted(set(lines[i + 1:j]) | set(new_lines))
+        lines = lines[: i + 1] + block + lines[j:]
+        gitignore.write_text("\n".join(lines) + "\n")
+    else:
         with gitignore.open("a") as f:
             f.write("\n".join(new_lines) + "\n")
