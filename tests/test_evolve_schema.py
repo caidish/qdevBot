@@ -30,3 +30,18 @@ def test_evolution_run_defaults():
     assert run.stages == []
     assert run.artifacts == []
     assert run.issue_url is None
+    assert run.triage_category is None
+
+
+def test_evolution_run_triage_category_roundtrips():
+    run = EvolutionRun(run_id="r", workflow="triage", input_kind="bench_run",
+                       input_ref="x", triage_category="cat-1")
+    restored = EvolutionRun.from_json(run.to_json())
+    assert restored.triage_category == "cat-1"
+
+
+def test_evolution_run_loads_without_triage_category():
+    # A run.json written before this field existed must still load.
+    d = {"run_id": "r", "workflow": "bench_to_issue",
+         "input_kind": "bench_run", "input_ref": "x"}
+    assert EvolutionRun.from_dict(d).triage_category is None

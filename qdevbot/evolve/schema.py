@@ -36,6 +36,7 @@ class EvolutionRun:
     started_at: str = ""
     finished_at: Optional[str] = None
     note: Optional[str] = None
+    triage_category: Optional[str] = None  # "cat-1" | "cat-2" | "cat-3" (triage workflow)
 
     def to_dict(self) -> dict:
         return asdict(self)
