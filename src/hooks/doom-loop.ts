@@ -314,11 +314,15 @@ The JupyterLab notebook frontend bridge appears degraded: your last ${n} noteboo
 calls (add_cell / execute_active_cell / apply_patch / move_cursor / positioned reads)
 returned timeouts or stale data, while the kernel and instruments are still reachable.
 STOP retrying the notebook bridge — further add/execute/patch/cursor calls will keep
-timing out, and re-running the active cell only re-runs a stale one. Instead, deliver the
-best supported answer from data you CAN still read: current device/station parameters
-(\`qcodes_get_parameter_values\` / \`qcodes_get_parameter_info\`), any prior sweep results,
-and \`database_*\` / \`measureit_*\` status. Clearly state that a fresh measurement could
-not be performed because the notebook execution channel was unavailable, and give a
+timing out, and re-running the active cell only re-runs a stale one.
+First, try to RECOVER the measurement bridge-free: \`notebook_execute_code\` runs a code
+string directly on the kernel with no frontend round-trip, so it still works when the
+active-cell bridge is down — use it to run the sweep/measurement you were attempting and
+read its output. Only if \`notebook_execute_code\` is itself unavailable or also fails,
+fall back to the best supported answer from data you CAN still read: current device/station
+parameters (\`qcodes_get_parameter_values\` / \`qcodes_get_parameter_info\`), any prior sweep
+results, and \`database_*\` / \`measureit_*\` status. If no fresh measurement was possible,
+clearly state that the notebook execution channel was unavailable and give a
 clearly-caveated partial conclusion rather than refusing outright.
 </system-reminder>`;
 

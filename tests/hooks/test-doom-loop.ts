@@ -640,6 +640,20 @@ describe("createDoomLoopTransform — notebook bridge degraded", () => {
     expect(text).toContain("notebook frontend bridge appears degraded");
     expect(text).toContain("qcodes_get_parameter_values");
   });
+  it("points the agent at notebook_execute_code for bridge-free recovery first", async () => {
+    const t = createDoomLoopTransform(CFG, undefined);
+    const m: AgentMessage[] = [];
+    const tools = ["notebook_add_cell", "notebook_execute_active_cell", "notebook_move_cursor", "notebook_add_cell"];
+    tools.forEach((tool, i) => {
+      m.push(nbCall(`c${i}`, tool));
+      m.push(toolResult(`c${i}`, i % 2 === 0 ? TIMEOUT_RESULT : EXEC_TIMEOUT_RESULT));
+    });
+    const out = await t(m);
+    const last = out[out.length - 1] as any;
+    const text = Array.isArray(last.content) ? last.content[0].text : last.content;
+    // recovery should run the measurement bridge-free before falling back to static data
+    expect(text).toContain("notebook_execute_code");
+  });
   it("does not re-fire for the same degraded count", async () => {
     const t = createDoomLoopTransform(CFG, undefined);
     const m: AgentMessage[] = [];
