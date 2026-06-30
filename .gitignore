@@ -2,83 +2,48 @@
 node_modules/
 .npm
 
-# Build output
+# Build output (compiled TypeScript)
 dist/
+build/
 *.js
 *.js.map
 *.d.ts
 !vitest.config.ts
-
-# TypeScript incremental
 *.tsbuildinfo
-
-# Generated workspace search index (created by ephemeral/E2E runs against the template)
-workspace/memory/index.sqlite
-
-# Environment
-.env
-.env.*
-!docker/.env.example
-
-# Python bytecode (imported benchmark dirs)
-__pycache__/
-*.pyc
-
-# User state (created at runtime)
-# ~/.qdevbot/ is outside repo
-
-# Benchmark run outputs (when --runs-root points inside the repo)
-qdevbot/runs/
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# OS
-.DS_Store
-Thumbs.db
 
 # Python
 __pycache__/
 *.pyc
 *.pyo
 *.egg-info/
-dist/
-build/
 .eggs/
+
+# Testing
+.pytest_cache/
+coverage/
 
 # Logs
 logs/
 *.log
+# committed test fixture that happens to be a .log
+!tests/fixtures/agent_log_analysis_task.log
 
-# Test cache
-.pytest_cache/
+# Environment
+.env
+.env.*
+!docker/.env.example
 
-# Test coverage
-coverage/
+# Generated workspace search index (created by ephemeral/E2E runs against the template)
+workspace/memory/index.sqlite
+
+# Benchmark run outputs (when --runs-root points inside the repo)
+qdevbot/runs/
 
 # Heavy benchmark data — fetched on demand via `qdevbot-bench fetch-data`.
-# Importer maintains the !-allowlist below for CSVs ≤1 MiB that we commit.
+# The importer maintains the !-allowlist below for reference CSVs (<=1 MiB) we commit.
+# NOTE: filenames with [ ] must escape the brackets (\[ \]) — they are glob char classes.
 benchmark/silver/*/.data/*.csv
 !benchmark/silver/QDB_11I1RKMGG/.data/QDB-11I1RKMGG_panel_a.csv
-
-# Claude Code (user-local settings + worktrees)
-.claude/settings.json
-.claude/settings.local.json
-.claude/worktrees/
-
-# Stale artifact
-undefined/
-
-# Archives (prompt & plan history — shared)
-
-# Reference clones (read-only external repos kept locally for study)
-.ref_*/
-
-# Brainstorming visual companion (mockups + state)
-.superpowers/
 !benchmark/silver/QDB_2LXECTRRD/.data/QDB-2LXECTRRD_Fig. 1f.csv
 !benchmark/silver/QDB_34UT2L2YY/.data/QDB-34UT2L2YY_moesm5-magnetization-curves.csv
 !benchmark/silver/QDB_3S2OK4481/.data/QDB-3S2OK4481_Extended Data Fig. 1a.csv
@@ -107,7 +72,33 @@ undefined/
 !benchmark/silver/QDB_S7RFTH8WS/.data/QDB-S7RFTH8WS_Photoresponse_DoubleGateMap_Dev.csv
 !benchmark/silver/QDB_SUZ84YW9X/.data/QDB-SUZ84YW9X_Figure 1A.csv
 !benchmark/silver/QDB_VALOZBA06/.data/QDB-VALOZBA06_Sheet1.csv
-!benchmark/silver/QDB_W2YJ34HTT/.data/QDB-W2YJ34HTT_I[-110]_BCDipole-vs-conductivity_zero-field.csv
+!benchmark/silver/QDB_W2YJ34HTT/.data/QDB-W2YJ34HTT_I\[-110\]_BCDipole-vs-conductivity_zero-field.csv
 !benchmark/silver/QDB_WJ3FWNJMS/.data/QDB-WJ3FWNJMS_fig1d.csv
 !benchmark/silver/QDB_XUZ7TT87U/.data/QDB-XUZ7TT87U_Bare.csv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Claude Code (user-local settings + worktrees)
+.claude/settings.json
+.claude/settings.local.json
+.claude/worktrees/
+
+# Reference clones (read-only external repos kept locally for study)
+.ref_*/
+
+# Brainstorming visual companion (mockups + state)
+.superpowers/
+
+# Archives (prompt & plan history — shared)
 *.zip
+
+# Stale artifact
+undefined/
