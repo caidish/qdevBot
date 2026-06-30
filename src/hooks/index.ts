@@ -20,6 +20,13 @@ export interface DoomLoopConfig {
   errorCorrelationRequired: boolean;
   /** Fraction (0..1) of matched calls that must have errored when the guard is on. */
   errorMajorityFraction: number;
+  /**
+   * ≥ this many consecutive notebook-control calls (add_cell / execute_active_cell /
+   * apply_patch / move_cursor / positioned reads) returning timeout/stale results
+   * triggers the notebook-bridge-degraded reminder. Detects a dead JupyterLab
+   * frontend bridge so the agent stops retrying it and answers from readable data.
+   */
+  bridgeDegradedThreshold: number;
 }
 
 export interface ReflectionConfig {
@@ -39,6 +46,7 @@ export const DEFAULT_HOOKS: HooksConfig = {
     threshold: 3,
     errorCorrelationRequired: true,
     errorMajorityFraction: 0.5,
+    bridgeDegradedThreshold: 4,
   },
   reflection: {
     enabled: true,

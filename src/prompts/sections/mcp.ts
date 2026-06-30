@@ -47,6 +47,12 @@ export function buildMCPSection(
     "- `measureit_*` — Sweep measurements (1d, 2d, status, wait)",
     "- `database_*` — Data management (experiments, datasets, stats)",
     "- `mcp_*` — MCP resources (list, get)",
+    "",
+    "### If the notebook bridge stops responding",
+    "`notebook_*` cell control (add_cell, execute_active_cell, apply_patch, move_cursor, positioned reads) runs through a live JupyterLab frontend bridge that can degrade mid-session: those calls start timing out or returning stale/`is_stale` data while the kernel and instruments stay reachable (`qcodes_*` still works).",
+    "If a few notebook-control calls in a row time out or return stale data, treat the bridge as down and STOP retrying it — more add/execute/cursor calls will keep timing out, and re-executing the active cell only re-runs a stale one.",
+    "To recover, run the measurement bridge-free with `notebook_execute_code`: it executes a code string directly on the kernel (no frontend round-trip), so it keeps working when the active-cell bridge is down. Use it to run the sweep/measurement you were attempting and read its output.",
+    "Only if `notebook_execute_code` is also unavailable or fails, deliver the best supported, explicitly-caveated answer from what you CAN read — current `qcodes_get_parameter_values`/`qcodes_get_parameter_info`, prior sweep results, and `database_*`/`measureit_*` status — and state plainly that a fresh measurement could not be completed because the notebook execution channel was unavailable. A hedged partial conclusion beats a bare refusal.",
   ];
 
   if (instrumentInventory.length > 0) {
