@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "properties": {
+    "score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4,
+      "description": "Integer rubric score 0-4."
+    },
+    "reasoning": {
+      "type": "string",
+      "description": "2-5 sentences citing the reference data and the rubric band that justify the score."
+    }
+  },
+  "required": ["score", "reasoning"],
+  "additionalProperties": false
+}

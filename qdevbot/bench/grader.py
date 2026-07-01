@@ -228,11 +228,16 @@ def grade_run(
     run_dir: Path,
     judge_model: str,
     only: list[str] | None = None,
+    grader_backend: str = "llm",
+    grader_samples: int | None = None,
 ) -> Manifest:
     """Grade every (task, seed) pair in a completed run. Returns the updated Manifest.
 
-    Pairs with status `error`, `timeout`, or `smoke_fail` are skipped. Re-runs
-    are idempotent: any prior grade.json is overwritten.
+    ``grader_backend`` selects the judge: "llm" (default) is the single-shot
+    deepseek/litellm path; "codex" is the sandboxed agentic grader that loads
+    the reference data to verify claims (issue #51). Both write the same
+    grade.json schema. Pairs with status `error`, `timeout`, or `smoke_fail`
+    are skipped. Re-runs are idempotent: any prior grade.json is overwritten.
     """
     run_dir = Path(run_dir)
     manifest = Manifest.read(run_dir / "manifest.json")
@@ -249,6 +254,14 @@ def grade_run(
                 "graded_at": _utc_iso(),
             }
             (run_task_dir / "grade.json").write_text(json.dumps(grade, indent=2))
+        elif grader_backend == "codex":
+            from .codex_grader import grade_task_codex
+            grade = grade_task_codex(
+                task_dir=tier_dir / row.task_id,
+                run_task_dir=run_task_dir,
+                judge_model=judge_model,
+                samples=grader_samples,
+            )
         else:
             grade = grade_task(
                 task_dir=tier_dir / row.task_id,

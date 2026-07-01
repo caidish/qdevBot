@@ -27,6 +27,21 @@ DEFAULT_RUNS_ROOT = Path.home() / ".qdevbot" / "bench" / "runs"
 DEFAULT_BENCH_JSON = Path.home() / ".qdevbot" / "bench.json"
 # Default LLM judge for grading: deepseek v4 pro via OpenRouter (auth from OR_API_KEY).
 DEFAULT_JUDGE_MODEL = "openrouter/deepseek/deepseek-v4-pro"
+# Default judge label for the sandboxed agentic (codex) grader backend.
+DEFAULT_CODEX_JUDGE = "codex/gpt-5.5-high"
+
+
+def _resolve_grader(args, defaults, judge_model):
+    """Resolve the grader backend ("llm" | "codex") and coerce the judge label.
+
+    With --grader codex, a non-codex judge label (e.g. the deepseek default) is
+    meaningless, so fall back to the codex default unless the user passed an
+    explicit codex/* label.
+    """
+    grader = _resolve(args, defaults, "grader", "QDEVBOT_GRADER", "llm")
+    if grader == "codex" and not str(judge_model).startswith("codex/"):
+        judge_model = DEFAULT_CODEX_JUDGE
+    return grader, judge_model
 
 
 def _load_defaults() -> dict:
@@ -127,8 +142,11 @@ def cmd_run(args, defaults) -> int:
           f"smoke_fail={s['smoke_fail']} error={s['error']} timeout={s['timeout']}")
 
     if args.grade:
-        print("[bench] grading…")
-        grade_run(run_dir=runs_root / manifest.run_id, judge_model=judge_model)
+        grader, judge_model = _resolve_grader(args, defaults, judge_model)
+        samples = int(_resolve(args, defaults, "grader_samples", "QDEVBOT_GRADER_SAMPLES", 1))
+        print(f"[bench] grading… (backend={grader}, judge={judge_model}, samples={samples})")
+        grade_run(run_dir=runs_root / manifest.run_id, judge_model=judge_model,
+                  grader_backend=grader, grader_samples=samples)
 
     return 0
 
@@ -136,10 +154,51 @@ def cmd_run(args, defaults) -> int:
 def cmd_grade(args, defaults) -> int:
     runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
     judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", DEFAULT_JUDGE_MODEL)
+    grader, judge_model = _resolve_grader(args, defaults, judge_model)
+    samples = int(_resolve(args, defaults, "grader_samples", "QDEVBOT_GRADER_SAMPLES", 1))
     only = [args.task] if args.task else None
-    m = grade_run(run_dir=runs_root / args.run_id, judge_model=judge_model, only=only)
+    print(f"[bench] grading… (backend={grader}, judge={judge_model}, samples={samples})")
+    m = grade_run(run_dir=runs_root / args.run_id, judge_model=judge_model, only=only,
+                  grader_backend=grader, grader_samples=samples)
     n_ok = sum(1 for t in m.tasks if t.grade and t.grade.get("status") == "ok")
     print(f"[bench] graded {n_ok}/{len(m.tasks)} successfully")
+    return 0
+
+
+def cmd_variance(args, defaults) -> int:
+    """Grade a completed run R times per seed and mark high-variance (brittle) rubrics."""
+    runs_root = Path(_resolve(args, defaults, "runs_root", None, DEFAULT_RUNS_ROOT))
+    judge_model = _resolve(args, defaults, "judge_model", "QDEVBOT_JUDGE_MODEL", DEFAULT_JUDGE_MODEL)
+    grader, judge_model = _resolve_grader(args, defaults, judge_model)
+    repeats = int(_resolve(args, defaults, "repeats", None, 3))
+    only = [args.task] if args.task else None
+    from .variance import regrade_run, progressive_mark, render_marking_md, select_flagged
+
+    if getattr(args, "progressive", False):
+        print(f"[variance] progressive marking of completed tasks in {args.run_id} "
+              f"x{repeats} (backend={grader}, judge={judge_model})")
+        new_rows, rows = progressive_mark(run_dir=runs_root / args.run_id, judge_model=judge_model,
+                                          repeats=repeats, grader_backend=grader)
+        flagged = select_flagged(rows)
+        print(f"[variance] +{len(new_rows)} newly marked; {len(rows)} total, "
+              f"{len(flagged)} flagged brittle. Report: variance_report_progressive.md")
+        for r in new_rows:
+            print(f"  +{r['severity']:9} {r['task_id']}  within-seed={r['max_within_seed_range']} "
+                  f"overall={r['overall_range']} scores={r['seed_scores']}")
+        return 0
+
+    print(f"[variance] regrading {args.run_id} x{repeats} per seed "
+          f"(backend={grader}, judge={judge_model})")
+    rows = regrade_run(run_dir=runs_root / args.run_id, judge_model=judge_model,
+                       repeats=repeats, grader_backend=grader, only=only)
+    md = render_marking_md(rows, run_id=args.run_id, judge_model=judge_model, repeats=repeats)
+    (runs_root / args.run_id / "variance_report.md").write_text(md)
+    flagged = select_flagged(rows)
+    print(f"[variance] flagged {len(flagged)}/{len(rows)} tasks as brittle:")
+    for r in flagged:
+        print(f"  {r['severity']:9} {r['task_id']}  within-seed range={r['max_within_seed_range']:.0f} "
+              f"overall range={r['overall_range']:.0f}  scores={r['seed_scores']}")
+    print(f"[variance] wrote variance_report.json + .md under {runs_root / args.run_id}")
     return 0
 
 
@@ -242,8 +301,11 @@ def cmd_checkpoint(args, defaults) -> int:
     )
     print(f"[checkpoint] run_id={manifest.run_id}")
 
-    print("[checkpoint] grading…")
-    grade_run(run_dir=runs_root / manifest.run_id, judge_model=judge_model)
+    grader, judge_model = _resolve_grader(args, defaults, judge_model)
+    samples = int(_resolve(args, defaults, "grader_samples", "QDEVBOT_GRADER_SAMPLES", 1))
+    print(f"[checkpoint] grading… (backend={grader}, judge={judge_model}, samples={samples})")
+    grade_run(run_dir=runs_root / manifest.run_id, judge_model=judge_model,
+              grader_backend=grader, grader_samples=samples)
 
     if args.no_compare:
         return 0
@@ -373,6 +435,10 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--timeout-sec", dest="timeout_sec", type=int)
     pr.add_argument("--model")
     pr.add_argument("--judge-model", dest="judge_model")
+    pr.add_argument("--grader", choices=["llm", "codex"],
+                    help="grading backend: llm (deepseek single-shot) or codex (sandboxed agentic)")
+    pr.add_argument("--grader-samples", dest="grader_samples", type=int,
+                    help="codex grader: self-consistency votes per grade (median); default 1")
     pr.add_argument("--seeds", type=int, help="seeds per task (default 3)")
     pr.add_argument("--note", help="free-text note stored in manifest")
     pr.add_argument("--grade", action="store_true", help="run grader after batch")
@@ -383,7 +449,22 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("run_id")
     pg.add_argument("--task", help="grade only this task id")
     pg.add_argument("--judge-model", dest="judge_model")
+    pg.add_argument("--grader", choices=["llm", "codex"],
+                    help="grading backend: llm (deepseek single-shot) or codex (sandboxed agentic)")
+    pg.add_argument("--grader-samples", dest="grader_samples", type=int,
+                    help="codex grader: self-consistency votes per grade (median); default 1")
     pg.set_defaults(func=cmd_grade)
+
+    pv = sub.add_parser("variance", parents=[common])
+    pv.add_argument("run_id")
+    pv.add_argument("--repeats", type=int, help="regrades per seed (default 3)")
+    pv.add_argument("--task", help="limit to one task id")
+    pv.add_argument("--judge-model", dest="judge_model")
+    pv.add_argument("--grader", choices=["llm", "codex"],
+                    help="grading backend (default llm/deepseek)")
+    pv.add_argument("--progressive", action="store_true",
+                    help="incrementally mark only tasks whose seeds have all finished (mergeable)")
+    pv.set_defaults(func=cmd_variance)
 
     pp = sub.add_parser("report", parents=[common])
     pp.add_argument("run_id")
@@ -405,6 +486,10 @@ def build_parser() -> argparse.ArgumentParser:
     pck.add_argument("--timeout-sec", dest="timeout_sec", type=int)
     pck.add_argument("--model")
     pck.add_argument("--judge-model", dest="judge_model")
+    pck.add_argument("--grader", choices=["llm", "codex"],
+                     help="grading backend: llm (deepseek single-shot) or codex (sandboxed agentic)")
+    pck.add_argument("--grader-samples", dest="grader_samples", type=int,
+                     help="codex grader: self-consistency votes per grade (median); default 1")
     pck.add_argument("--baseline", help="run_id to compare against (default: auto-discover)")
     pck.add_argument("--no-compare", action="store_true", help="skip the comparison step")
     pck.add_argument("--note", help="free-text note stored in manifest")

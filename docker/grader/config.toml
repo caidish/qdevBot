@@ -1,0 +1,17 @@
+# Codex config for the sandboxed agentic grader.
+# Points codex at the physcai relay (same endpoint the agent uses) via an
+# OpenAI-style "responses" provider. The API key is supplied at runtime by
+# mounting the host's ~/.codex/auth.json (read-only) into CODEX_HOME — it is
+# never baked into the image.
+model = "gpt-5.5"
+model_provider = "crs"
+model_reasoning_effort = "high"
+preferred_auth_method = "apikey"
+# The physcai relay does not persist responses; mirror the host setting.
+disable_response_storage = true
+
+[model_providers.crs]
+name = "crs"
+base_url = "https://bench.physcai.com/openai"
+wire_api = "responses"
+requires_openai_auth = true
