@@ -116,3 +116,22 @@ Use `.claude/agents/` experts for domain knowledge:
 - Python wrapper: `from qdevbot import run_e2e`. `run_e2e()` shells out to `docker/run.sh` and returns an `E2EResult` (reward, exit_code, duration_seconds, db_files, png_files, notebook, agent_log, result_json).
 - Prereqs: `docker/.env` (copied from `.env.example`) and `qdevbench-sidecar-base:latest` built once from `~/Documents/GitHub/qdevbench/docker/sidecar-base/`.
 - Setup details: `docker/README.md`. Design: `docs/superpowers/specs/2026-04-21-docker-e2e-benchmark-design.md`.
+
+## Benchmarking (qdevbot-bench)
+Systematic eval against the in-repo silver/golden qdevbench suites, docker-per-(task,seed). Full reference: `qdevbot/bench/README.md`. Run in conda env `instrMCPdev`.
+
+**Canonical evolve round** (full silver × 3 seeds, parallel, agentic codex grader):
+```bash
+docker build -f docker/grader/Dockerfile -t qdevbot-grader:latest .   # codex grader image, build once
+npx tsc                                                               # REQUIRED — agent runs host-built dist/, not src/
+export GITHUB_TOKEN=$(gh auth token)                                  # agent cold build needs it (@vscode/ripgrep)
+caffeinate -i qdevbot-bench run --tier silver --seeds 3 --parallel 3 --grade --grader codex --timeout-sec 3600
+```
+Then evolve the low scorers with the `evolve-qdevbot-issue` skill. For harness A/B, use `qdevbot-bench checkpoint` (auto-compares to baseline).
+
+**Non-obvious behavior (the traps that cost a session each):**
+- **Agent code = host-built `dist/`**, bind-mounted at runtime (not baked into the image). Always `npx tsc` before a run or it silently tests stale code.
+- **Sidecar bakes instrMCP** — `qdevbench-sidecar-base:latest` pins `INSTRMCP_TAG`. After ANY instrMCP change, rebuild the sidecar or the bench exercises the OLD instrMCP. Rebuild *plain* (BuildKit manifest-list images break run_one.sh's `docker image inspect` → error=18): `docker buildx build --provenance=false --sbom=false --load --build-arg INSTRMCP_TAG=<tag> -t qdevbench-sidecar-base:latest ~/Documents/GitHub/qdevbench/docker/sidecar-base/`.
+- **Grading**: `--grader codex` (agentic gpt-5.5-high, *sees* the reference CSV, needs `~/.codex/auth.json` + the grader image) is the trustworthy judge; `--grader llm` (deepseek single-shot via `OR_API_KEY`) is fast but blind. Bump `--grader-samples 3-5` on rubric-boundary tasks.
+- **Wedge / infra-fix validation**: run *without* `--grade`, then scan traces for the failure signature (e.g. `/tmp/bridge_repro/scan_wedge.py` for the notebook-bridge wedge). Quality grading is a separate concern from infra-fix validation.
+- Long runs: `caffeinate -i` + detached; full 47×3 ≈ 11h. Watch disk — agent images accumulate per-run.
