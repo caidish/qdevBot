@@ -370,6 +370,55 @@ def cmd_dashboard(args) -> int:
     return 0
 
 
+def cmd_triage_run(args) -> int:
+    """Enumerate low-scoring tasks from a bench run and prep per-task triage evidence.
+
+    The agent then applies the `triage-bench-failure` skill to each pending run
+    (one-by-one) and records the verdict via `triage-record`. This command never
+    classifies or posts.
+    """
+    bench_root = Path(args.bench_runs_root) if args.bench_runs_root else DEFAULT_BENCH_RUNS_ROOT
+    bench_run_dir = bench_root / args.bench_run_id
+    if not (bench_run_dir / "manifest.json").exists():
+        print(f"bench run not found: {bench_run_dir / 'manifest.json'}", file=sys.stderr)
+        return 2
+    store = EvolutionStore(runs_root=Path(args.out_root) if args.out_root else DEFAULT_RUNS_ROOT)
+    from .triage import prepare_triage_runs, select_low_scorers
+    means = {ls.task_id: ls.mean for ls in select_low_scorers(bench_run_dir, args.threshold)}
+    runs = prepare_triage_runs(bench_run_dir, store, threshold=args.threshold)
+    print(f"[triage] {len(runs)} low-scorer(s) below {args.threshold} in {args.bench_run_id}:")
+    for r in runs:
+        print(f"  {r.note:18s}  mean={means.get(r.note)}  evo_run={r.run_id}  ({r.status})")
+    if runs:
+        print("Next per task: apply the `triage-bench-failure` skill, then "
+              "`triage-record --run-id <id> --category cat-N ...`; for cat-1/cat-3 "
+              "follow with `issue --run-id <id> --post`.")
+    return 0
+
+
+def cmd_triage_record(args) -> int:
+    """Record the agent's triage verdict (category + drafted body) onto a triage run.
+
+    cat-1/cat-3 leave the run `issue_drafted` (postable via `issue --post`);
+    cat-2 routes upstream (terminal in-module — the agent files it on qdevbench).
+    """
+    store = EvolutionStore(runs_root=Path(args.out_root) if args.out_root else DEFAULT_RUNS_ROOT)
+    try:
+        run = store.load_run(args.run_id)
+    except Exception as e:
+        print(f"error loading run {args.run_id}: {e}", file=sys.stderr)
+        return 2
+    body = sys.stdin.read() if args.body_file == "-" else Path(args.body_file).read_text()
+    from .triage import record_triage
+    try:
+        record_triage(store, run, category=args.category, title=args.title, body=body)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print(f"{run.run_id}: recorded {args.category} → {run.status}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="qdevbot-evolve", description="qdevBot self-evolving module")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -447,6 +496,31 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument("--out-root", dest="out_root",
                     help=f"evolution runs root (default: {DEFAULT_RUNS_ROOT})")
     pd.set_defaults(func=cmd_dashboard)
+
+    pt = sub.add_parser("triage-run",
+                        help="enumerate low-scoring tasks from a bench run + prep triage evidence")
+    pt.add_argument("--bench-run-id", dest="bench_run_id", required=True,
+                    help="bench run id to enumerate low-scorers from")
+    pt.add_argument("--bench-runs-root", dest="bench_runs_root",
+                    help=f"bench runs root (default: {DEFAULT_BENCH_RUNS_ROOT})")
+    pt.add_argument("--threshold", type=float, default=3.0,
+                    help="per-task mean grade below which a task is a low-scorer (default 3.0)")
+    pt.add_argument("--out-root", dest="out_root",
+                    help=f"evolution runs root (default: {DEFAULT_RUNS_ROOT})")
+    pt.set_defaults(func=cmd_triage_run)
+
+    ptr = sub.add_parser("triage-record",
+                         help="record a triage verdict (category + drafted body) onto a triage run")
+    ptr.add_argument("--run-id", dest="run_id", required=True,
+                     help="evolution run_id of a triage_pending run")
+    ptr.add_argument("--category", required=True, choices=["cat-1", "cat-2", "cat-3"],
+                     help="cat-1 harness-evolve | cat-2 config-faulty | cat-3 harness-weakness")
+    ptr.add_argument("--title", required=True, help="issue title")
+    ptr.add_argument("--body-file", dest="body_file", required=True,
+                     help="path to the drafted body, or '-' for stdin")
+    ptr.add_argument("--out-root", dest="out_root",
+                     help=f"evolution runs root (default: {DEFAULT_RUNS_ROOT})")
+    ptr.set_defaults(func=cmd_triage_record)
 
     return p
 

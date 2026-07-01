@@ -67,6 +67,28 @@ checkpointing `run.json` after each stage. The analysis core (tool distribution,
 milestones, the 5 failure-pattern detectors) is shared with the
 `evolve-qdevbot-issue` skill, which is now a thin shim over this module.
 
+### Workflow B′: triage ALL low-scorers in a graded run
+
+`analyze` handles one seed; `triage-run` reviews **every** low-scoring task in a graded
+bench run and preps a per-task evidence bundle, so the agent can classify each one-by-one
+with the `triage-bench-failure` skill before filing anything.
+
+```bash
+# enumerate low-scorers (per-task mean grade < threshold) + prep evidence each
+qdevbot-evolve triage-run --bench-run-id <run_id> [--threshold 3.0]
+#   → one `triage_pending` run per low-scorer, with stages/triage_evidence.json
+#     (worst-seed grader feedback + per-seed scores + instruction + analyzer patterns)
+
+# after applying the skill, record the verdict, then reuse the existing issue path
+qdevbot-evolve triage-record --run-id <id> --category cat-1|cat-2|cat-3 --title "…" --body-file draft.md
+qdevbot-evolve issue --run-id <id> [--post]   # cat-1/cat-3 only (evolving → qdevBot)
+```
+
+`triage.py` reuses `bench.compare._task_aggregate` for scoring and the existing
+`ingest`/`analyze` stages for patterns; grade.json is read only in `triage.py`, never in
+`ingest` (its no-grade contract). cat-1→`harness`, cat-3→`bug` labels (both keep
+`evolving`+`benchmark`); **cat-2 routes to the qdevbench upstream** and is terminal here.
+
 ### Workflow A: issue → fix PR
 
 Both `reproduce` and `fix` are **gated** — they do nothing irreversible unless you
