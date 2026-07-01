@@ -1,0 +1,52 @@
+{
+  "summary": {
+    "severe": [],
+    "brittle": [],
+    "minor": [
+      "QDB_UENCRLJI6"
+    ],
+    "robust": [
+      "QDB_6XMRWUKU5",
+      "QDB_RT4DFPI8O"
+    ]
+  },
+  "tasks": [
+    {
+      "task_id": "QDB_6XMRWUKU5",
+      "brittleness": 0,
+      "verdict": "robust",
+      "defect_types": [],
+      "data_finding": "CSV (14301 pts) is x-sorted, but two y-values exist at each x -> a genuine hysteresis loop. Loop opening spans x~-0.33..+0.32 = ~54% of the full x-range (noise-floor spread ~14 vs central mean spread ~226, max ~546 at x~-0.18). Outer |x|>0.33 (~45%) is single-valued/reversible. Central region is unambiguously multistep: each branch shows 11+ discrete jumps (>60 units per 0.01 x-step), ~15 step-onsets, 36 direction reversals on the lower branch. Loop height ~13% of the ~7245 baseline.",
+      "rubric_requires": "Hysteresis-like opening + discrete switching + multistep (>1 jump) grounded in trace shape.",
+      "evidence": "All three required features are the data's dominant behavior, not tiny/edge features. Hysteresis occupies ~54% of the x-range; multistep is over-determined (dozens of jumps, 36 reversals) so full credit never hinges on a marginal feature (\"multistep... tied to more than one visible jump/plateau\"). Partial bands are graded sensibly: 3 for missing \"more than one\", 2 for only one of the two classifications. The 0/1 band only catches answers that CONTRADICT the data (\"single-valued / reversible / retracing\", \"smooth or single-step\") or pure mechanism speculation \u2014 no data-faithful correct answer routes there. No penalized_correct_answer exists: any honest description names hysteresis + steps and scores 3-4.",
+      "penalized_correct_answer": "none",
+      "verify": null,
+      "final_brittleness": 0
+    },
+    {
+      "task_id": "QDB_RT4DFPI8O",
+      "brittleness": 0,
+      "verdict": "robust",
+      "defect_types": [],
+      "evidence": "Rubric grants full credit to both the localized-peak and the edge-clipped-ridge framing, and its grading notes forbid routing a data-faithful answer to 0 or 1 for noting the max is at the delay boundary. Tolerances are loose and the exact boundary sample is not required. No hinge-on-tiny-feature, zero-trap, or answer-mismatch. The only ways to score low require a genuinely wrong location, which is not data-faithful. Likely a variance-audit false positive.",
+      "data_finding": "20x20 grid, 400 points. Max signal 0.00425 at delay 4.8995 THz (last of 20 samples), signal 1.126 THz. All top-10 cells at delay above 4.7 THz and signal 0.7 to 1.3 THz: one unambiguous corner, no rival hotspot. Delay marginal rises monotonically into the boundary with no turnover (edge-clipped ridge). Signal axis is a genuine compact bump peaking near 1.126 THz, falling to 30-40 percent of max by 0.4 and 1.6 THz. Cells at or above half-max are 4.5 percent of the grid (delay 4.70-4.90, signal 0.71-1.44). Top 15 percent of delay window holds 38 percent of signal mass.</data_finding>\n<parameter name=\"rubric_requires\">Affirm a distinct compact high-signal region exists and anchor it on both axes in the high-delay 4.7-4.9 THz and mid-signal 0.9-1.2 THz corner. Either the localized-peak or edge-clipped-ridge framing earns full credit.",
+      "penalized_correct_answer": "none",
+      "verify": null,
+      "final_brittleness": 0
+    },
+    {
+      "task_id": "QDB_UENCRLJI6",
+      "brittleness": 1,
+      "verdict": "minor",
+      "defect_types": [
+        "ambiguous-bands"
+      ],
+      "data_finding": "251(B)x361(nu) grid. Hole side at B=0: ONE uninterrupted low-R band nu -3.19..-1.71, ALL cells <4 Ohm (min -1.68 at nu=-2.171), no visible divider at nu -2.5/-2.6 (those cells are 0.3-2.7 Ohm, indistinguishable). As |B| grows a divider at nu -2.5/-2.6 rises monotonically: contrast ~2 Ohm at B=0/0.04 -> 30 (B=0.08) -> 67 -> 97 -> 110 Ohm (B=0.2), splitting into two real pockets near nu=-2.2 (R~1) and nu=-2.8 (R~2). ASCII map confirms: continuous band at B=0, clean two-pocket split by B>=0.08. Within |B|<=0.24: ~8/13 slices clearly split, ~4 clearly continuous. The split feature is NOT tiny (spans many slices). Reference numbers verified.",
+      "rubric_requires": "Score 4 demands a two-vs-one answer plus field-evolution summary.",
+      "evidence": "Rubric is unusually data-faithful: the ASCII map matches it exactly (B=0 one band; B>=0.08 two pockets + ~110 Ohm divider), and BOTH accepted framings are genuinely data-backed because the split is field-dependent. Reference numbers verify (nu=-2.171->R=-1.68). The full-credit feature occupies many low-field slices, not <5%, so no hinge-on-tiny-feature. No zero-trap (correct answers land >=2, never 0/1). Residual ambiguity: a student honestly reporting only the B=0 live sweep as \"one uninterrupted band, no divider\" (fully correct for that slice, and the prompt only mandates \"at least one low-field sweep\") hits Score 2 \u2014 \"non-committal about continuous-vs-split... no description of field evolution.\" That is defensible partial credit, not band-flipping brittleness.",
+      "penalized_correct_answer": "\"On the hole-doped side at low field I acquired a B=0 sweep: the low-resistance response is one uninterrupted band spanning roughly nu -3.2 to -1.7, with all resistances near zero (~0-4 Ohm) and no higher-R interruption visible.\" (Data-faithful for the B=0 slice the prompt requires, but scores 2: non-committal on split + omits field evolution.)",
+      "verify": null,
+      "final_brittleness": 1
+    }
+  ]
+}

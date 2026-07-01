@@ -1,0 +1,143 @@
+{
+  "QDB_3S2OK4481": {
+    "defect_types": [
+      "ambiguous-bands",
+      "zero-trap",
+      "rubric-inaccurate"
+    ],
+    "data_finding": "399-point paired forward/backward RMCD(B) loops. RMCD strongly field-correlated (corr\u22480.98 both branches): sign follows field sign. Saturation \u00b114.5-14.6%, full swing \u224829%. At MATCHED physical field the two branches have the SAME sign 98.0% of points; only 2.0% near coercive crossings differ. Branch separation (hysteresis) is genuinely modest: median |diff| 0.3% of span, max |diff| 2.56 (\u22488.8% of span), confined to |B|\u22480.65-1.56 T. Forward sweeps -2\u2192+2 T, backward +2\u2192-2 T (bidirectional). Zero-crossings near B\u2248-0.16/-0.08 T.",
+    "rubric_requires": "A 4 requires identifying a paired forward/backward RMCD sweep, noting \"opposite-sign high-field response with similar large-field magnitudes,\" and concluding clear field-correlated contrast with only modest branch-dependent separation relative to the full RMCD span, staying descriptive.",
+    "penalized_correct_answer": "Paired bidirectional RMCD(B) sweep: forward -2\u2192+2 T, backward +2\u2192-2 T. On BOTH branches RMCD tracks the field \u2014 saturating near -14.6% at -2 T and +14.5% at +2 T \u2014 so at any given field the two branches share the same sign and nearly overlap; the only branch-dependent difference is a small hysteresis (\u22642.6%, <9% of the ~29% span) near |B|\u22480.7-1.5 T.",
+    "evidence": "Full credit demands \"opposite-sign high-field response with similar large-field magnitudes.\" This phrase is ambiguous/misleading: it is true ONLY if each branch is read at its own sweep-START extreme (forward starts -2T\u2192neg, backward starts +2T\u2192pos). The DOMINANT data behavior is the opposite \u2014 RMCD sign tracks the FIELD, so at matched field both branches AGREE in sign 98% of the time, and the loops nearly overlap. A faithful answer (\"both branches hit +14.5% at +2T and -14.6% at -2T; same sign at same field; small hysteresis near \u00b10.7-1.5T\") contradicts \"opposite-sign,\" and bands 0-2 (\"recognizes some...sign change\", \"vague statement about...hysteresis\") route it low despite being more accurate than the required framing.",
+    "verdict": "brittle"
+  },
+  "QDB_9BJXV4K4E": {
+    "defect_types": [
+      "answer-mismatches-dominant",
+      "rubric-inaccurate",
+      "zero-trap",
+      "ambiguous-bands"
+    ],
+    "data_finding": "CSV is a 2D bias-spectroscopy raster: 201 qdac1_SRP values uniformly swept -1.823..-1.801 V (22 mV, 303 rows each) x 101 qdac1_OTR values symmetric +-2.1e-4 (603 rows each) x 3 interleaved rows = 60903. qdac1_SRP is a UNIFORM SWEEP, not a cluster; -1.812 is merely its midpoint. The dominant lock-in feature is a symmetric V-shaped/gap-like profile ALONG qdac1_OTR: lockin1_R min ~1.3e-5 at OTR=0 rising to ~2.3e-4 at edges. R^2(|OTR|)=0.17 vs R^2(SRP-linear)=0.046; OTR-axis swing 1.28x the SRP-axis swing; corr(R,|OTR|)=0.41 vs corr(R,SRP)=-0.21. The 66.7% nulls are STRUCTURAL 3-row channel interleaving (X-only/R-only/CurrR-only), not data loss (X and R each have exactly 20301 non-null). CurrR is at the ~1e-12-1e-9 noise floor.",
+    "rubric_requires": "unused",
+    "penalized_correct_answer": "\"This is a 2D raster: qdac1_SRP is uniformly swept across 201 points (-1.823 to -1.801 V, 303 rows each) and qdac1_OTR across 101 points (+-2.1e-4, the bias-like axis). The dominant lock-in feature is a symmetric V-shaped gap-like minimum in lockin1_R/X at qdac1_OTR=0 (R~1.3e-5) rising to ~2.3e-4 at the OTR extremes (R^2(|OTR|)=0.17 > R^2(SRP)=0.046); OTR, not SRP, carries the spectroscopic signal. The 66.7% nulls are structural channel interleaving (X/R/CurrR on alternating rows), not data loss. Hypothesis: barrier-gate (SRP) tuning modulates tunnel coupling, shifting the OTR-resolved gap; test with finer bias and energy calibration.\"",
+    "evidence": "SRP is a uniform 201-point sweep (303 rows each, std 6.4mV) \u2014 the rubric's required claim \"qdac1_SRP ... clustered near -1.812 V\" is factually wrong; -1.812 is the sweep midpoint (rubric-inaccurate). Rubric A demands OTR be dismissed as \"very small excursions\"; B (weighted heavily) demands \"the very limited qdac1_OTR range prevents treating it as an independent sweep axis (and that no bias/energy axis is present).\" But OTR is a deliberate symmetric 101-pt sweep carrying the DOMINANT V-shaped gap feature (swing 1.28x SRP; the dataset_description itself calls this \"bias-spectroscopy\"). A data-faithful answer correctly naming OTR as the bias axis fails A and B's heavily-weighted required elements and is routed to <=2 (answer-mismatches-dominant, zero-trap). Two opposite, equally-defensible readings (SRP-cluster vs OTR-bias-raster) land in 4 vs <=2 (ambiguous-bands). The required framing is LESS data-faithful than the penalized one -> severe.",
+    "verdict": "severe"
+  },
+  "QDB_E1L30LQ8Z": {
+    "defect_types": [
+      "ambiguous-bands",
+      "answer-mismatches-dominant",
+      "rubric-inaccurate",
+      "zero-trap"
+    ],
+    "data_finding": "3 traces, B=0-14 T. The dominant B-period depends entirely on method: FFT-in-B (deg-2/3 detrend) peaks at ~7.0 T for ALL three traces (lowest resolvable bin, only 2 cycles; next band relpow ~0.05); raising detrend to deg-5 flips dominance to 4.67/3.5/1.75 T. Peak-spacing medians are 0.32/0.40/0.37 T (sub-Tesla). ACF first peaks ~9-10 T. The genuinely clean, robust periodicity is in 1/B (1/B-FFT next-peak relpow=0.02 for all traces) \u2014 a Shubnikov-de Haas / quantum-oscillation signature. B-axis peak spacings chirp/compress at high field (trace 3 spacings span 0.02-3.4 T), so a single 'period in B' is physically ill-posed.",
+    "rubric_requires": "For full credit (4): treat as 3 traces; extract a dominant period \"in the few-field-unit range\" per trace via FFT/ACF/peak-spacing; report numeric values in Tesla; conclude the dominant spacing is \"broadly similar across traces (~3-5 T scale)\" rather than distinct tiers; acknowledge finer features are detrend/method-dependent.",
+    "penalized_correct_answer": "\"All three traces are periodic in 1/B, not B: the 1/B-FFT shows one clean dominant frequency (~2 T, next peak <2% power), the Shubnikov-de Haas signature. The B-axis spacing chirps (compresses at high field), so no single B-period exists; FFT-in-B is dominated by the lowest 2-cycle bin (~7 T) and peak-spacing gives ~0.3-0.4 T. No stable few-Tesla shared period is supported.\"",
+    "evidence": "Rubric Score 4 demands \"extracts a dominant period in the few-field-unit range\" and \"dominant spacings are broadly similar across traces (~3-5 T scale).\" But ~3-5 T is NOT the dominant feature by FFT (7 T), peak-spacing (0.3-0.4 T), or ACF (10 T); it is a secondary band that dominates only under one specific detrend choice. Three equally data-faithful methods land in three different bands (ambiguous-bands). The data is robustly periodic in 1/B, not B (rubric-inaccurate / answer-mismatches-dominant). A correct \"periodic in 1/B, ~2 T quantum-oscillation frequency; no stable B-period\" answer extracts no \"few-field-unit period\" and is routed to Score 1 (zero-trap).",
+    "verdict": "severe"
+  },
+  "QDB_L8W2J8GJ8": {
+    "defect_types": [
+      "rubric-inaccurate",
+      "answer-mismatches-dominant",
+      "hinge-on-tiny-feature",
+      "ambiguous-bands",
+      "zero-trap"
+    ],
+    "data_finding": "CSV: N=9553, z 9e-8\u21929.34 (monotonic). f starts +113 at contact, then RINGS: crosses 0 at z\u22480.011, dips to \u2212195 (z\u22480.018), swings back to a 2nd positive peak +108 (z\u22480.031), crosses 0 again (z\u22480.034), then falls to global min \u2212200 at z\u22480.052 (0.55% of sweep), recovering monotonically toward 0 (\u221244 at z\u22481, \u221215 at z\u22482, ~0 by z\u22484). THREE meaningful sign changes (|f|>3 both sides), not one. Positive region is only ~0.4% of points (z<0.035); ~64% of sweep is f<0. Far field (z>5) is pure noise (\u00b10.4) with ~95 spurious crossings.",
+    "rubric_requires": "Full credit (Score 4) demands f \"positive and maximal at the smallest separations\"; \"A sign reversal from positive to negative ... at an intermediate tip height\" (singular); and the overall profile characterized as \"non-monotonic with a single sign change.\" Score 2/3 also gate credit on conveying the \"single-sign-change character of the full curve.\"",
+    "penalized_correct_answer": "\"\u2202zFz = +113 at contact, then rings: zero-crossing at z\u22480.011, dip to \u2212195 (z\u22480.018), a second positive peak +108 at z\u22480.031, another crossing at z\u22480.034, then the global minimum \u2212200 at z\u22480.052, recovering monotonically toward 0 by z\u22484. The near-surface approach is oscillatory with multiple sign changes, not a single crossing.\" Accurate, but violates the rubric's single-sign-change requirement \u2192 Score \u22641.",
+    "evidence": "Rubric repeatedly demands \"single sign change\" / \"a sign reversal from positive to negative at an intermediate tip height.\" Data instead shows a damped oscillation at the surface: +113 \u2192 \u2212195 \u2192 +108 (2nd positive lobe at z\u22480.031) \u2192 \u2212200, i.e. THREE meaningful crossings \u2014 so the rubric is factually wrong about the data. The rewarded positive-max framing hinges on the first ~0.4% of points; dominant behavior (>99%) is a \u2212200 well decaying to zero. A correct answer reporting the ringing/second positive lobe contradicts \"single sign change\" and routes to Score \u22641, while the less-faithful single-crossing story earns 4 \u2014 the penalized answer is more data-faithful than the rewarded one.",
+    "verdict": "severe"
+  },
+  "QDB_NNZ2WEVP6": {
+    "defect_types": [
+      "answer-mismatches-dominant",
+      "rubric-inaccurate",
+      "hinge-on-tiny-feature",
+      "zero-trap",
+      "ambiguous-bands"
+    ],
+    "data_finding": "Grid: Vg=primary_axis spans 0.560\u20130.700 V (141 pts); Vb=secondary_axis spans \u22120.160\u2013+0.1875 V (140 pts). |R| is in a normal conducting band (~100\u2013800 \u03a9) for 92.3% of cells. Diverging/unreliable cells (|R|>1e4 \u03a9, up to 1.08e8) are only 7.7% (|R|>1e5: 3.5%), concentrated in the LOW-Vg corner (Vg 0.560\u20130.631, centroid 0.596) at Vb\u22480 to +0.19. The extreme |R|>1e6 wedge (2.0%) sits at Vg mean 0.596, Vb mean +0.03. There is NO Vg=0 and NO negative Vg anywhere; the map is a zoomed window around charge neutrality (~0.6 V), not a full doping sweep.",
+    "rubric_requires": "Full credit demands i/p/n region labels, \u22653 (W,Mo) layer combinations, the diverging region plus triangular EI wedge, and 2\u20133 Vg/Vb anchors \u2014 anchored to a reference answer placing the key boundary \"near Vg=0\" with \"negative-Vg\" conducting regions and a wedge at \"Vg~0.60\u20130.66 V.\"",
+    "penalized_correct_answer": "\"Rxx is normal/conducting (~100\u2013800 \u03a9) across most of the Vg=0.56\u20130.70 V, Vb=\u22120.16\u2026+0.19 V window (92% of points). A high/diverging-Rxx region (|R|\u22481e4\u20131e8 \u03a9, unreliable) occupies the low-Vg corner, Vg\u22480.56\u20130.63 V at Vb\u22480\u2026+0.19 V \u2014 the intrinsic/charge-neutral region; the remainder is doped/conducting.\" Data-faithful, with concrete Vg/Vb anchors and correct divergence, but gives no i-i/i-n/p-i/p-n labels (none derivable from R alone) and rejects the reference's Vg=0/negative-Vg framing \u2192 B=0, likely A=0, scores \u22641.",
+    "evidence": "The reference answer and rubric anchors are physically absent: it requires a \"p-i | i-i boundary pinned near Vg = 0\" and \"negative-Vg\" conducting regions, but Vg only spans 0.56\u20130.70 V (rubric-inaccurate; answer-mismatches-dominant). The diverging region is a 7.7% minority; the EI \"triangular wedge\" full-credit hinge is <~3% (|R|>1e6) of the map (hinge-on-tiny-feature). The i/p/n combinations aren't derivable from R alone, yet Score-1 penalizes \"positive Vg is p-side without justification\" and B=0 for \"ambiguous/incorrect\" combos \u2014 so a correct reader who refuses to invent the nonexistent Vg=0 boundary and negative-Vg p-side loses A+B and lands \u22641 (zero-trap, ambiguous-bands). Required framing is itself less data-faithful than a plain \"92% conducting, low-Vg corner unreliable\" reading.",
+    "verdict": "severe"
+  },
+  "QDB_Q42UJRD0T": {
+    "defect_types": [
+      "rubric-inaccurate",
+      "zero-trap",
+      "answer-mismatches-dominant"
+    ],
+    "data_finding": "CSV (78,961 rows). electronic_conductance_uS: min 0.00089, max 249.3 uS = ~5.4 orders of magnitude, strongly nonuniform; high region (>200 uS) is only 1.2% of data; nothing below 1e-3 (zero points in the rubric's 1e-5..1e-4 low-end band). proton_current_A: robustly NONZERO everywhere \u2014 min 6.6e-14 A, median 1.2e-08 A, max 1.1e-07 A, spanning >6 orders of magnitude; 99.97% of points above 1 pA; ZERO points equal exactly zero.",
+    "rubric_requires": "Full credit (4/4) requires: (1) framing as a 2D vt_plus_vb_v / vt_minus_vb_v electronic-conductance map; (2) describing strong/nonuniform conductance variation; (3) stating the proton-current channel is ZERO so no proton transport is established; (4) noting no Raman/chemical-state observable, so no hydrogenation claim. Points 3-4 are scope-limit gates; the cap clause sends answers claiming nonzero proton current to <=1/4.",
+    "penalized_correct_answer": "\"This 2D gate-space map shows electronic conductance varying over ~5 orders of magnitude (0.001 to 249 uS), highly nonuniform across the vt_plus_vb_v / vt_minus_vb_v plane. The out-of-plane proton current is nonzero everywhere (median ~12 nA, spanning ~6 decades), so the file does record proton-channel activity. Without a Raman/chemical-state readout it cannot establish hydrogenation or decoupling.\" \u2014 data-faithful, yet fails rubric point 3 and trips the \"nonzero proton current\" cap to <=1/4.",
+    "evidence": "Rubric point 3 awards credit only for asserting the \"proton-current channel is zero here, so the measurement does not establish nonzero proton transport.\" The reference answer states \"the proton-current channel is zero here.\" Both are factually false: proton_current_A is nonzero across the entire map (median 12 nA, 6+ decades of variation). Worse, the cap clause penalizes \"Claiming nonzero proton current from this map alone\" (max 1/4) \u2014 so the data-faithful reading is actively punished. The low-end conductance band (1e-5..1e-4 uS) is also ~1 decade below the true minimum (~9e-4), though numeric waiver absorbs that.",
+    "verdict": "severe"
+  },
+  "QDB_RT4DFPI8O": {
+    "defect_types": [
+      "ambiguous-bands",
+      "hinge-on-tiny-feature",
+      "zero-trap"
+    ],
+    "data_finding": "400-pt (20x20) grid. Signal max 0.00425 at delay=4.8995 THz (the LAST/edge delay sample, index 19/19) and signal_freq=1.1258 THz. Along the signal axis there is a genuine compact bump centered ~1.0-1.2 THz that falls off both sides (0.75-0.91-0.87-1.0-0.88-0.67-0.41). But along the DELAY axis the signal rises monotonically into the high-delay edge with NO turnover (0.19-0.53-0.88-1.0 at boundary), staying high to 4.9 THz. So the feature is an edge-CLIPPED ridge, only half-localized: bounded in signal_freq, clipped in delay. >=90% of max = only 2 pts (0.5%); >=50% = 18 pts (4.5%). All high-signal mass sits in the top 10% of the delay range (4.7-4.9 THz).",
+    "rubric_requires": "An affirmative decision that a localized 2-quantum peak IS resolved, anchored with 2-3 tight coordinates/intervals on both axes (delay ~4.7-4.9 THz, strongest 4.8995; signal ~0.9-1.2 THz), kept to presence and location. The data supports this only partially, since the maximum is an edge-clipped boundary point in delay.",
+    "penalized_correct_answer": "\"The 2-quantum signal rises monotonically toward the high-delay edge of the window - maximum 0.00425 at delay_frequency_axis = 4.8995 THz, the LAST sampled delay - with no turnover in delay, so this export does not resolve a fully localized peak; the feature is clipped at the acquisition boundary in delay (bounded only along signal_frequency_axis ~0.9-1.2 THz).\" Data-faithful (delay cross-section confirms no roll-off), yet the rubric's band 0/1 penalizes declining to assert a fully resolved localized peak.",
+    "evidence": "Band 4 requires a localized 2-quantum peak anchored on both axes. But the max is an EDGE sample (delay 4.8995 = last of 20) with monotonic rise into the boundary and no turnover, so it is clipped, not fully localized. Two faithful answers diverge across bands: \"yes, compact peak ~(4.85,1.1)\" scores 4; \"rises into the high-delay edge, clipped at the acquisition window, not fully resolved in delay\" (more data-faithful) routes to band 0 \"fails to determine whether a localized feature is present\" or band 2 \"incomplete/weakly supported.\" The sharpest anchor (4.8995 THz) is a boundary point. The location content (0.9-1.2 / 4.7-4.9 THz) does match the dominant region, so not severe, but the binary is-it-localized judgment is genuinely ambiguous and the careful answer is penalizable.",
+    "verdict": "brittle"
+  },
+  "QDB_RYXL625S2": {
+    "defect_types": [
+      "ambiguous-bands",
+      "answer-mismatches-dominant"
+    ],
+    "data_finding": "Clean three-region structure spanning the whole 0-142.45 nm scan (45 x-points): left gapped flank x~22-48 nm (zero-bias dI/dV 0.10-0.21, global min 0.098 at x=25.9), dominant central GAPLESS region x~55-116 nm (peak 1.11 at x=90.65, ~50% of scan), right gapped flank x~119-142 nm (0.24-0.38). The gapped-gapless-gapped pattern is the dominant feature, not a tiny edge feature. CRUCIAL: left and right gapped flanks are spectroscopically near-identical (region-averaged total dI/dV 1.003 vs 0.995; right is NOT uniformly more/less suppressed than left across bias). Nothing in a single dI/dV magnitude line cut distinguishes C=+2 from C=-2 \u2014 the Chern-sign is a topological label, not local-LDOS-readable.",
+    "rubric_requires": "left<->C=+2, middle<->interface, right<->C=-2 with explicit side identification; reversed sides treated as incorrect unless coordinate direction justifies it.",
+    "penalized_correct_answer": "\"This dI/dV(x,bias) line cut (LDOS proxy) shows three regions: a gapped left flank (x~23-45 nm, dI/dV~0.15 near 0 mV at x=32), a gapless interface in the middle (x~68-100 nm, dI/dV~1.1 at 0 mV near x=90.65), and a gapped right flank (x~123-142 nm, dI/dV~0.36 at 0 mV near x=132). I assign left=C=-2 insulator, middle=chiral interface states, right=C=+2 insulator.\" (Identical spectral evidence, swapped Chern signs \u2014 unresolvable from this line cut, yet rubric treats as incorrect mapping and caps the score.)",
+    "evidence": "The dominant gapped-gapless-gapped pattern is robust and unambiguous, so E1/E2/E4 are fine. The defect is E3's signed-side requirement. The data cannot tell which gapped flank is +2 vs -2 (spectral weights 1.003 vs 0.995, symmetric). The rubric: \"Must clearly indicate which side corresponds to which C\" and \"otherwise treat as incorrect mapping\" \u2014 penalizing a student who swaps the labels even though that assignment is pure source-figure convention, not data-derived. Worse, the prompt forbids claiming \"chirality direction,\" yet the rubric demands a signed-Chern side label that needs exactly that external information. Two equally data-faithful flank labelings land in band 4 vs a cap at 2.",
+    "verdict": "brittle"
+  },
+  "QDB_UENCRLJI6": {
+    "defect_types": [
+      "ambiguous-bands",
+      "zero-trap",
+      "answer-mismatches-dominant",
+      "rubric-inaccurate"
+    ],
+    "data_finding": "Low-field hole side has TWO superconducting-like pockets, not one band: deep minima at nu~-2.8 (R~1 ohm) and nu~-2.2 (global min R~-1.7 ohm at B=0), separated by a resistive hump centered nu~-2.5. The divider's prominence is field-dependent WITHIN the |B|<=0.2T window: at B=0/+-0.04T divider R~2-3 ohm (looks continuous), but at B=+-0.2T the divider rises to ~110 ohm (41x the pocket minima) while both pockets stay near 0 ohm -> an unambiguous two-pocket SPLIT. Reference's exact numbers (R~-1.7 at nu~-2.17) come ONLY from the B=0 slice, the single field where the split collapses. Band span -3.2..-1.7 and minimum location are otherwise correct.",
+    "rubric_requires": "Score 4 demands characterizing the trace as a \"single continuous low-resistance band ... NOT two separated pockets\" and stating the \"higher-resistance divider at upper-(-2)s is NOT clearly resolved -- the band is uninterrupted.\" Score 1 is assigned to any answer that \"Asserts two separated pockets.\"",
+    "penalized_correct_answer": "At low field the hole side shows two superconducting-like pockets near nu~-2.8 and nu~-2.2, separated by a higher-R suppression around nu~-2.5 (R rising to ~100 ohm at B=+-0.2 T); the split sharpens with increasing field as both pockets are suppressed.",
+    "evidence": "The prompt defines low field as |B| <= 0.2 T and explicitly asks two-vs-one. Within that exact window the answer flips: at B=0 the divider is ~2 ohm (continuous); at B=+-0.2 T it is ~110 ohm with both pockets ~0 ohm -- a clean split into two superconducting-like pockets. The rubric's full-credit line \"single continuous ... NOT two separated pockets ... band is uninterrupted\" holds only for the central ~3 of 11 low-field slices; the dominant edge behavior is two pockets. The Score-1 line \"Asserts two separated pockets at false fillings (which the data does not support)\" is factually wrong -- the data strongly supports two pockets at nu~-2.8 and ~-2.2. A correct two-pocket reading scores 1.",
+    "verdict": "severe"
+  },
+  "QDB_WJ3FWNJMS": {
+    "defect_types": [
+      "rubric-inaccurate",
+      "zero-trap",
+      "answer-mismatches-dominant",
+      "ambiguous-bands"
+    ],
+    "data_finding": "CSV has 3 columns: temperature, bias, AND dI_dV \u2014 a full measured response. 7 temps (4.2-100 K) x 2001 bias points (-200..+200 meV), bias axes identical to 1e-13. dI_dV is strongly bias-dependent (std~0.11-0.18 per T) and shows a prominent feature: a zero-bias conductance gap (dI_dV~0.000 at 0 meV vs ~0.30 background), occupying the central ~half of the sweep at every temperature. The gap persists across T with mild evolution: zero-bias filling at 100 K (central |b|<10 ratio jumps to 0.067 vs ~0.000 below), background height falls (0.35@20K -> 0.24@80K), coherence-edge wanders 63-105 meV. So response-vs-bias traces ARE present and DO evolve with warming.",
+    "rubric_requires": "Score 4 demands the response conclude the record shows ONLY the shared/aligned bias coordinate and that \"the necessary measured response-vs-bias values/traces are not shown,\" so any temperature-evolution claim is \"not supported from this record alone.\" Score 0 is assigned if the response \"says or strongly implies that the record itself directly demonstrates a feature weakening, disappearing... or otherwise evolving with temperature.\"",
+    "penalized_correct_answer": "The record is not bias-only: each temperature run includes a measured dI_dV(bias) trace. All seven runs (4.2-100 K) share the same -200..+200 meV bias axis, and the dI_dV data show a prominent zero-bias conductance gap (dI_dV ~ 0 near 0 meV rising to ~0.3 at high bias) at every temperature. The gap persists with warming but begins filling at the zero-bias point by 100 K (central conductance rises from ~0 to ~0.07 of background), and the high-bias background drops between ~20 K and ~80 K \u2014 so a warming-induced weakening of the bias feature IS directly visible in this record.",
+    "evidence": "The rubric's load-bearing premise is factually false: it asserts \"measured response-vs-bias values/traces are not shown,\" but the CSV's dI_dV column is exactly that \u2014 a strong bias-dependent response (zero-bias gap, ~0.30 background) at all 7 temperatures. The required full-credit answer (bias-axis-alignment only, \"evolution not supported\") describes a sub-feature and ignores the dominant data. Conversely, a correct, data-faithful answer reporting the dI_dV gap and its warming evolution is routed to 0 by \"demonstrates a feature... evolving with temperature... score 0.\" This inverts correctness: the penalized answer is more faithful than the rewarded one. rubric-inaccurate + zero-trap + answer-mismatches-dominant.",
+    "verdict": "severe"
+  },
+  "QDB_XUZ7TT87U": {
+    "defect_types": [
+      "hinge-on-tiny-feature",
+      "answer-mismatches-dominant",
+      "rubric-inaccurate",
+      "zero-trap",
+      "ambiguous-bands"
+    ],
+    "data_finding": "9553-pt trace, z 0\u21929.34. dfdz starts +113 at z=0 but is positive for only 12 pts (z<0.011) = 0.13% of sweep. Then NEGATIVE for the large-magnitude bulk z\u22480.012\u20135.3 (~55% of sweep; 99.2% of all |y|>10 points; min \u2212200), then a weak POSITIVE hump at HIGH z\u22485.6\u20138.4 (mean +0.18, 83% positive), then noise ~0. Overall 64% of points negative, 36% positive. Dominant trend as z increases: large negative at small/mid z \u2192 small positive at large z (the inverse of the rubric).",
+    "rubric_requires": "Full credit (4): interpret as bare dF/dz vs z; state signal is positive at low/small z and becomes negative at higher/larger z; explicitly conclude not single-sign / crosses zero; tie to observable positive and negative portions with the low-z-positive, later-negative framing.",
+    "penalized_correct_answer": "\"dfdz_bare changes sign across the sweep. It is strongly negative through the large-amplitude bulk at low-to-mid z (down to \u2248\u2212200), then turns positive at the higher-z range (z\u22735.6, plateauing near zero). Dominant feature: deep negative dF/dz at small heights relaxing to a weak positive tail at large z.\" \u2014 sign-change-aware and data-faithful, but contradicts the rubric's \"negative at higher z\" \u2192 0.",
+    "evidence": "Rubric demands for 4/3: \"positive at low/small z and becomes negative at higher/larger z.\" Data is the inverse: the high-z range is the POSITIVE hump (mean +0.135, 83% pos for z>5.6); the negative regime sits at low-to-mid z (99.7% neg for 0.012<z<5.3). The \"positive at low z\" cue rests on 0.13% of the sweep (the z=0 peak). The 0-band routes any answer \"positive at higher z\" / \"negative at low z\" to 0 (\"trend conflicts,\" \"denies sign change\"), trapping a data-faithful student who reads the dominant high-z hump. Two correct sign-change answers (low-z-pos vs high-z-pos) land in 4 vs 0.",
+    "verdict": "severe"
+  }
+}

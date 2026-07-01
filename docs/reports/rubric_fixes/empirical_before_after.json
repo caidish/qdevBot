@@ -1,0 +1,193 @@
+{
+  "run_id": "run_2026-06-27_152143_silver",
+  "tier1": [
+    {
+      "task_id": "QDB_XUZ7TT87U",
+      "before": {
+        "severity": "moderate",
+        "overall_range": 4.0,
+        "max_within_seed_range": 0.0,
+        "seed_scores": {
+          "2": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "1": [
+            4.0,
+            4.0,
+            4.0
+          ],
+          "0": [
+            4.0,
+            4.0,
+            4.0
+          ]
+        }
+      },
+      "after": {
+        "severity": "moderate",
+        "overall_range": 3.0,
+        "max_within_seed_range": 1.0,
+        "seed_scores": {
+          "2": [
+            4.0,
+            4.0,
+            4.0
+          ],
+          "1": [
+            4.0,
+            4.0,
+            4.0
+          ],
+          "0": [
+            1.0,
+            2.0,
+            2.0
+          ]
+        }
+      }
+    },
+    {
+      "task_id": "QDB_3S2OK4481",
+      "before": {
+        "severity": "moderate",
+        "overall_range": 4.0,
+        "max_within_seed_range": 1.0,
+        "seed_scores": {
+          "0": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "2": [
+            4.0,
+            4.0,
+            4.0
+          ],
+          "1": [
+            4.0,
+            4.0,
+            4.0
+          ]
+        }
+      },
+      "after": {
+        "severity": "moderate",
+        "overall_range": 4.0,
+        "max_within_seed_range": 0.0,
+        "seed_scores": {
+          "0": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "2": [
+            4.0,
+            4.0,
+            4.0
+          ],
+          "1": [
+            4.0,
+            4.0,
+            4.0
+          ]
+        }
+      }
+    },
+    {
+      "task_id": "QDB_RT4DFPI8O",
+      "before": {
+        "severity": "moderate",
+        "overall_range": 4.0,
+        "max_within_seed_range": 1.0,
+        "seed_scores": {
+          "0": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "1": [
+            4.0,
+            4.0,
+            4.0
+          ],
+          "2": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      "after": {
+        "severity": "moderate",
+        "overall_range": 4.0,
+        "max_within_seed_range": 1.0,
+        "seed_scores": {
+          "0": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "1": [
+            4.0,
+            4.0,
+            4.0
+          ],
+          "2": [
+            0.0,
+            0.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "task_id": "QDB_UENCRLJI6",
+      "before": {
+        "severity": "moderate",
+        "overall_range": 2.0,
+        "max_within_seed_range": 1.0,
+        "seed_scores": {
+          "0": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "1": [
+            3.0,
+            2.0,
+            2.0
+          ],
+          "2": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      },
+      "after": {
+        "severity": "minor",
+        "overall_range": 1.0,
+        "max_within_seed_range": 1.0,
+        "seed_scores": {
+          "0": [
+            2.0,
+            1.0,
+            1.0
+          ],
+          "1": [
+            2.0,
+            1.0,
+            2.0
+          ],
+          "2": [
+            2.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}

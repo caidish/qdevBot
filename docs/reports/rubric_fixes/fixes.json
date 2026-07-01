@@ -1,0 +1,102 @@
+{
+  "QDB_XUZ7TT87U": {
+    "changed": [
+      "answer",
+      "rubrics",
+      "evaluation_criteria"
+    ],
+    "change_summary": "The old answer/rubric required \"positive at low z, becomes negative at higher z,\" but the data shows the inverse: the dominant large-amplitude behavior is strongly NEGATIVE at small/mid z (global min \u2248 \u2212200 near z\u22480.05; the negative bulk z\u22480.012\u20135.3 is ~57% of the sweep and 99.2% of all |y|>10 points), relaxing to a WEAK POSITIVE tail at large z (z\u22485.6\u20138.4, mean +0.18, ~450\u00d7 smaller in magnitude). The \"positive at low z\" cue rested on only 12 points (z<0.011 = 0.13% of the sweep). I rewrote the answer to describe the dominant negative-well \u2192 positive-tail trend, made full credit hinge on the genuine sign change rather than a specific (and wrong) direction, accepted either data-faithful ordering, and reserved Score 0 for answers that deny the sign change or claim the large-amplitude bulk is positive \u2014 so the data-faithful \"negative at low/mid z, positive at high z\" reading can no longer be routed to 0.",
+    "verify_ok": false,
+    "verify_issues": "I re-derived ground truth from QDB-XUZ7TT87U_Bare.csv (9553 pts, z 0->9.344, y -200.02..+113.28): 64.3% negative / 35.7% positive; global min -200.02 at z=0.052; the large-amplitude NEGATIVE bulk sits at low/mid z (z~0.012-5.3 = 56.6% of sweep; 99.2% of all |y|>10 points are negative; |y|>50 only fo"
+  },
+  "QDB_WJ3FWNJMS": {
+    "changed": [
+      "answer",
+      "rubrics",
+      "evaluation_criteria"
+    ],
+    "change_summary": "The old rubric's load-bearing premise was factually false: it claimed the record shows \"only a shared bias coordinate\" and that \"measured response-vs-bias traces are not shown,\" awarded 4 for concluding no temperature evolution is supportable, and routed any temperature-evolution claim to 0. But the CSV has 3 columns including dI_dV \u2014 a strong measured response: a zero-bias conductance gap (dI/dV \u2248 0 at 0 meV vs ~0.24\u20130.35 background) occupying ~57\u201367% of the sweep at all 7 temperatures, with identical bias axes (diff ~5.7e-14), the gap persisting 4.2\u201380 K and filling in at 100 K (central/background ratio jumps from ~0.00 to ~0.067) plus background softening (~0.35 at 20 K \u2192 ~0.24 at 80 K). I rewrote the answer and rubric so full credit describes the dominant gap and its mild warming evolution, both honest framings (persists vs. weakens) score 3\u20134, and 0 is reserved for genuinely wrong answers (gap deepens, no gap, no response data, or off-topic).",
+    "verify_ok": true,
+    "verify_issues": "All five checks PASS. Independently re-derived ground truth from QDB-WJ3FWNJMS_fig1d.csv (conda instrMCPdev) confirms the rewrite and refutes the original rubric.\n\nDATA (independently verified):\n- 3 columns: temperature, bias, dI_dV. 7 temps (4.2,5,20,40,60,80,100 K), 2001 pts each, bias -200..+200 "
+  },
+  "QDB_Q42UJRD0T": {
+    "changed": [
+      "answer",
+      "rubrics",
+      "evaluation_criteria"
+    ],
+    "change_summary": "The old answer and rubric (point 3 + cap clause) asserted \"the proton-current channel is zero here\" and penalized any answer \"claiming nonzero proton current\" \u2014 but proton_current_A is nonzero at all 78,961 points (min 6.6e-14 A, median 1.2e-08 A, zero points equal zero), so the rubric was factually wrong and actively routed the only data-faithful reading to <=1/4. I rewrote the proton-scope criterion to credit the correct observation (channel nonzero, ~6 decades) while still requiring the conclusion stay scoped, removed the false zero-current cap, fixed the low-end conductance band (true min ~9e-4 uS, nothing below 1e-3, not 1e-5..1e-4), and grounded the answer in the dominant data structure: a strongly anisotropic ~5-decade conductance falloff (0.001-249 uS) along vt_plus_vb_v with near-flat dependence on vt_minus_vb_v.",
+    "verify_ok": false,
+    "verify_issues": "I re-derived ground truth from the CSV (78,961 rows) independently. The rubric rewrite is GOOD and correctly fixes the original zero-trap, but the new_ANSWER contains one factual error that fails checks (a)/(d).\n\nCONFIRMED CORRECT in the rewrite:\n- Conductance span: min 0.000885 uS, max 249.3 uS, ~5"
+  },
+  "QDB_E1L30LQ8Z": {
+    "changed": [
+      "answer",
+      "rubrics",
+      "evaluation_criteria"
+    ],
+    "change_summary": "The old answer/rubric demanded a \"~3-5 T shared B-period\" for full credit, but the data show that is a detrend-dependent FFT artifact: an FFT in B is dominated by the lowest 1-2 cycle bins (~14/7 T) and the apparent dominant period jumps across bands (~7 T \u2192 4.67/3.5/1.75 T) with detrend order, while direct peak-spacing is unstable (sub-Tesla to several T). The genuinely robust, dominant behavior is that the oscillations are periodic in 1/B (Shubnikov-de Haas signature) and identical across all three traces (per-trace 1/B spectra correlate at ~1.0), with B-axis spacing chirping toward high field so no single B-period is well-defined. I rewrote the answer to describe this dominant 1/B-periodic, shared-across-traces behavior, and rewrote the rubric so full credit goes to any data-faithful framing (1/B view, or a B-period view that adds the shared-scale + method-sensitivity caveats), removed the requirement for a specific few-Tesla number, and restricted Score 0 to genuinely wrong/opposite/nonresponsive answers so the correct \"periodic in 1/B, no stable B-period\" answer is no longer trapped at Score 1.",
+    "verify_ok": true,
+    "verify_issues": "PASS. I independently reloaded benchmark/silver/QDB_E1L30LQ8Z/.data/QDB-E1L30LQ8Z_Fig1d.csv and re-derived ground truth; every load-bearing claim in the rewrite holds.\n\nOriginal defect (audit verdict \"severe\"): the old rubric awarded full credit only for a \"~3-5 T shared B-period,\" a detrend-depende"
+  },
+  "QDB_UENCRLJI6": {
+    "changed": [
+      "answer",
+      "rubrics",
+      "evaluation_criteria"
+    ],
+    "change_summary": "The old rubric awarded full credit (4) only for \"a single continuous low-resistance band ... NOT two separated pockets\" and routed any two-pocket answer to Score 1, but the data contradict this: the low-field (|B| \u2264 0.2 T) hole side has TWO near-zero-resistance pockets (\u03bd \u2248 -2.2, global min R \u2248 -1.7 \u03a9 at B=0; and \u03bd \u2248 -2.8, R \u2248 -1 \u03a9) separated by a divider near \u03bd \u2248 -2.5/-2.6 that rises monotonically from ~2-3 \u03a9 at B=0 to ~110 \u03a9 at |B|=0.2 T (\u2248100\u00d7 the pocket minima), so 7 of 11 low-field slices show a clearly resolved split. The reference's continuous-band numbers come only from the single B=0 slice where the split collapses. I rewrote the answer and rubric so full credit goes to the data-faithful two-pocket / field-dependent-split reading (and equally accepts the \"continuous at B=0, splits with field\" framing), reserved Score 0/1 for genuinely wrong location or opposite claims, and removed the false \"two pockets at false fillings the data does not support\" trap.",
+    "verify_ok": true,
+    "verify_issues": "All five checks pass. I re-derived ground truth from the CSV (251 B-values x 361 nu, regular grid; low field = |B|<=0.2 T = 11 slices) and confirmed every load-bearing claim in the rewrite.\n\n(a) new_answer is data-faithful and in scope. Verified: hole-side global low-field min R=-1.68 ohm at nu=-2.1"
+  },
+  "QDB_3S2OK4481": {
+    "changed": [
+      "answer",
+      "rubrics",
+      "evaluation_criteria"
+    ],
+    "change_summary": "The old rubric/answer hinged full credit on \"opposite-sign high-field response with similar large-field magnitudes,\" which is only true when each branch is read at its own sweep-start endpoint; the DOMINANT data behavior (corr~0.98 on both branches; matched-field same-sign 98% of points; loops nearly overlap; saturation -14.6% at -2 T and +14.5% at +2 T on BOTH branches) is that RMCD tracks the FIELD, so a faithful answer contradicting \"opposite-sign\" was routed to bands 0-2. I rewrote 4 to reward the field-correlated framing (large opposite-sign saturation at the two field extremes, comparable branch magnitudes, modest hysteresis \u22642.6%/<9% of the ~29% span at |B|~0.7-1.5 T), explicitly accept both the \"opposite-sign-at-extremes\" and \"same-sign-at-matched-field/overlapping\" readings as equally valid, and restricted Score 0 to answers the data contradicts (no response channel, one branch dominant, or large span-scale separation) rather than valid alternative framings.",
+    "verify_ok": true,
+    "verify_issues": "All five checks pass. I independently re-derived ground truth from the CSV (399 paired points): forward_field sweeps -2->+2 T, backward +2->-2 T (bidirectional); corr(field,RMCD)=0.9799 forward / 0.9796 backward (field-correlated on both branches); saturation -14.636 at -2 T and ~+14.5/+14.6% at +2 "
+  },
+  "QDB_L8W2J8GJ8": {
+    "changed": [
+      "answer",
+      "rubrics",
+      "evaluation_criteria"
+    ],
+    "change_summary": "The rubric was factually wrong about the data and contained a zero-trap. The CSV (N=9553, z monotonic 9e-8\u21929.34) shows \u2202zFz = +113 at contact (global max), then RINGS near the surface (z<0.05, ~0.5% of the sweep) with THREE meaningful sign changes (+113 \u2192 \u2212195 \u2192 a second positive lobe +109 at z\u22480.031 \u2192 global min \u2212200 at z\u22480.05), after which the dominant ~99% of the sweep is a deep negative well recovering monotonically to ~0 by z\u22734 (64% of points are negative). The old rubric repeatedly demanded a \"single sign change\"/\"a sign reversal,\" routing a data-faithful answer that reports the ringing/second lobe to Score \u22641 while rewarding the less-accurate single-crossing story with 4. I rewrote the rubric and answer so full credit hinges on the dominant negative well plus correct near-surface sign/attribution, explicitly accept either a single-crossing or a ringing/multi-crossing framing, removed the single-sign-change requirement, restricted the 0 band to genuinely wrong dominant behavior, and flagged that far-field crossings (z\u22734) are noise (\u00b10.4).",
+    "verify_ok": true,
+    "verify_issues": "Adversarially verified against the CSV (N=9553, z monotonic 9e-8->9.34). All five checks pass; the rewrite correctly fixes the original single-sign-change zero-trap and the answer/data mismatch.\n\nIndependently re-derived ground truth (all confirmed): f=+113.28 at contact = global max; near-surface R"
+  },
+  "QDB_NNZ2WEVP6": {
+    "changed": [
+      "answer",
+      "rubrics",
+      "evaluation_criteria"
+    ],
+    "change_summary": "The old answer/rubric hinged full credit on physically-absent features: a \"p-i | i-i boundary near Vg=0\" and \"negative-Vg conducting regions\" (the scan only spans Vg=0.56-0.70 V \u2014 no Vg=0, no negative Vg), on inventing (W,Mo) i/p/n combinations not derivable from Rxx magnitude, and on the EI \"triangular wedge\" that is <3% of the map; it also routed a correct map-reader who declined these to <=1. I re-grounded everything in the data: the dominant behavior is normal conducting Rxx (~100-800 ohm) over ~92% of cells, with divergence (|Rxx|~1e4-1e8 ohm) confined to the low-Vg corner (Vg~0.56-0.63 V, ~8% of cells; >1e6 ohm only ~2%). Full credit (4) now hinges on correctly separating the dominant conducting region from the minority low-Vg diverging region with in-window anchors plus the intrinsic/charge-neutral association; i/p/n combinations and the wedge are bonuses, the 0 band is reserved for answers that invert/mislocate the dominant behavior, and the Vg=0/negative-Vg framing is no longer required or expected.",
+    "verify_ok": true,
+    "verify_issues": "The rewrite passes all five adversarial checks. I re-derived ground truth independently from the CSV (15,707 rows; Vg=primary_axis 0.560-0.700 V, 141 pts; Vb=secondary_axis -0.160 to +0.1875 V, 140 pts) and verified every numeric claim in new_answer/new_rubrics:\n\n(a) FAITHFUL & IN-SCOPE: Dominant be"
+  },
+  "QDB_RT4DFPI8O": {
+    "changed": [
+      "answer",
+      "rubrics",
+      "evaluation_criteria"
+    ],
+    "change_summary": "Defects (ambiguous-bands, hinge-on-tiny-feature, zero-trap): full credit hinged on asserting a \"fully localized\" peak with the sharpest anchor (4.8995 THz) being the LAST sampled delay (index 19/20), where the signal rises monotonically into the boundary with no turnover \u2014 an edge-clipped ridge, not a fully enclosed peak. The \u226590% region is only 2 pts (0.5%) and \u226550% only 18 pts (4.5%), all in the top ~10% of the delay range. A data-faithful answer noting the delay-edge clipping was routed to band 0/2 while a less-careful \"localized peak\" answer scored 4. I rewrote the rubric and answer so full credit accepts BOTH framings \u2014 \"localized peak\" and \"boundary-clipped high-signal ridge (compact in signal frequency ~0.9\u20131.2 THz, peaking ~1.126 THz; concentrated against the high-delay edge ~4.7\u20134.9 THz)\" \u2014 both factually correct. The 0 band now only catches genuinely wrong answers (no feature, wrong axes, wrong region), removing the is-it-fully-localized trap; the boundary anchor (4.8995 THz) is no longer required specifically.",
+    "verify_ok": true,
+    "verify_issues": "All five checks pass; the rewrite correctly fixes the original ambiguous-bands / hinge-on-tiny-feature / zero-trap defect. Re-derived ground truth from the CSV (400 rows = 20 delay x 20 signal-freq grid): max two_quantum_peak_signal = 0.004247 at delay=4.8995 THz (LAST delay sample, index 19/20) and"
+  },
+  "QDB_RYXL625S2": {
+    "changed": [
+      "answer",
+      "rubrics",
+      "evaluation_criteria"
+    ],
+    "change_summary": "The rubric was brittle: its E3 demanded a specific signed flank mapping (left=C=+2, right=C=-2) and treated the reversed labeling as \"incorrect mapping\" (cap at 2), even though the data cannot distinguish the two \u2014 the gapped flanks are spectroscopically near-identical (region-averaged dI/dV 1.003 left vs 0.995 right, bias-dependence correlation ~0.92, and the right flank's zero-bias is actually slightly higher, 0.32 vs 0.16). The Chern-sign is a topological label, not local-LDOS-readable, and the prompt itself forbids chirality-direction claims, so two equally data-faithful labelings split across bands 4 vs cap-2. I rewrote E3 (and the answer, eval criteria, and 0-band) to require the complete three-way mapping of the dominant gapped-gapless-gapped structure (left flank ~22-48 nm, central gapless ~55-116 nm spanning ~40% of the scan with peak 1.11 at x=90.65, right flank ~119-142 nm) onto the two insulators plus the chiral interface, while accepting EITHER flank-to-sign ordering \u2014 or an explicit \"sign not determinable from this line cut\" \u2014 at full credit, and removed the signed-side penalty so a correct answer can no longer be routed to 0-2 on that basis.",
+    "verify_ok": true,
+    "verify_issues": "PASS. I loaded the CSV (45 x-points over 0-142.45 nm, 121 bias points -60..+60 mV) and re-derived ground truth. The rewrite correctly fixes the original brittleness defect and introduces no new traps.\n\n(a) new_answer faithful & in scope \u2014 YES. Every quantitative anchor verified against the data:\n  -"
+  }
+}
