@@ -23,6 +23,8 @@
 | Bias voltage | -10 mV to +10 mV | 1 mV |
 | Top gates | -2V to +2V | 10 mV |
 
+> These are conservative **defaults for ramp safety, not measurement limits**. Before a fresh sweep, read the parameter's actual validator span (`qcodes_get_instrument_info`) and size the sweep range to *that* span — it may be far wider than this table (e.g. a bias validator allowing ±200 meV). A window much narrower than the device allows cannot resolve the feature you were asked to measure; sanity-check the resulting point count before concluding.
+
 ## Before Any Measurement
 
 - [ ] Verify all instrument connections
