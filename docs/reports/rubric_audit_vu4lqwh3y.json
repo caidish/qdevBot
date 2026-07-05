@@ -1,0 +1,10 @@
+{
+  "task_id": "QDB_VU4LQWH3Y",
+  "brittleness": 1,
+  "verdict": "minor",
+  "defect_types": ["ambiguous-bands"],
+  "final_brittleness": 1,
+  "data_finding": "199x201 grid (39999 pts). One dominant POSITIVE RMCD hotspot: peak +0.561% at row52/col28, ~812 px connected component (thr 0.3), lower-left (small column index). 92.6% of the map is |RMCD|<0.1 (weak/speckle). ONE tapering band, NOT two pockets. CSV holds only row_index/column_index -- no nu/D_eps0 physical columns -- so nu=-1 vs nu=-2/3 cannot be derived from the CSV; requires external paper/notebook calibration.",
+  "evidence": "Core claim robust (single dominant +0.56% hotspot, lower-left, positive unambiguous). Brittleness is the physical anchor: Score-4 leans on 'anchor to nu=-1' + 'nu=-2/3 much weaker', neither derivable from the index-only CSV. The Score-4 'or notes grid-indices... with caveat' clause PARTIALLY rescues an honest index answer (lands 2-3), so NO zero-trap -> downgraded 2->1.",
+  "note": "Supersedes the stale static-audit brittleness-2 flag and the earlier unverified 'cat-2 sev-2' triage note. Re-audit run wf_52d60d33-06a (2026-07-02). Agent lever (real grade driver): both seeds asserted a physical filling nu=-2 the index-only data cannot establish -> scope over-claim, folded into qdevBot#59. Per the minor-defect precedent + user gate 'if the zero-trap confirms' (it did not), NO rubric rewrite."
+}
