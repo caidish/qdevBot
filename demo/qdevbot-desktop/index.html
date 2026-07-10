@@ -122,7 +122,8 @@
 
     .floating { position: fixed; z-index: 20; display: none; overflow: hidden; border: 1px solid rgba(155, 176, 219, .24); border-radius: 16px; background: rgba(25, 32, 48, .96); box-shadow: var(--shadow); backdrop-filter: blur(18px); }
     .floating.open { display: block; }
-    .float-head { display: flex; align-items: center; padding: 13px 15px; border-bottom: 1px solid var(--line); }
+    .float-head { display: flex; align-items: center; padding: 13px 15px; border-bottom: 1px solid var(--line); cursor: grab; user-select: none; }
+    .float-head:active { cursor: grabbing; }
     .float-head b { font-size: 13px; }
     .close { margin-left: auto; color: #9aa8c1; border: 0; background: transparent; font-size: 16px; }
     #instrument-window { top: 140px; right: 22px; width: 360px; }
@@ -227,7 +228,7 @@
     </div>
   </main>
 
-  <aside class="floating" id="instrument-window" aria-label="Instrument List">
+  <aside class="floating" id="instrument-window" data-draggable aria-label="Instrument List">
     <div class="float-head"><b>Instrument List</b><span class="meta">SQUID Lab Station</span><button class="close" data-close="instrument-window">×</button></div>
     <div class="instrument-row"><span class="dot"></span><div><b>VI Mapper</b><span>LabVIEW COM · field / temperature</span></div><span class="readout" id="gate-readout">0.000 T</span></div>
     <div class="instrument-row"><span class="dot"></span><div><b>OE1022D lock-in</b><span>QCoDeS · serial</span></div><span class="readout" id="lockin-readout">1.26 µV</span></div>
@@ -235,7 +236,7 @@
     <div class="instrument-row"><span class="dot amber"></span><div><b>Nanonis</b><span>QCoDeS · TCP controller</span></div><span class="readout">connected</span></div>
   </aside>
 
-  <aside class="floating" id="dashboard-window" aria-label="Real-time Measurement Dashboard">
+  <aside class="floating" id="dashboard-window" data-draggable aria-label="Real-time Measurement Dashboard">
     <div class="float-head"><b>Real-time Measurement Dashboard</b><span class="meta">Experiment layout</span><button class="close" data-close="dashboard-window">×</button></div>
     <div class="dashboard-grid">
       <section class="metric-card"><div class="metric-label">Lock-in R · 60 s</div><div class="metric-value" id="live-signal">1.26 <span class="metric-unit">µV</span></div><div class="wave"></div></section>
@@ -273,6 +274,27 @@
     document.getElementById("instrument-toggle").addEventListener("click", () => toggleFloating("instrument-window"));
     document.getElementById("dashboard-toggle").addEventListener("click", () => toggleFloating("dashboard-window"));
     document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => document.getElementById(button.dataset.close).classList.remove("open")));
+
+    document.querySelectorAll("[data-draggable]").forEach((windowElement) => {
+      windowElement.addEventListener("pointerdown", (event) => {
+        if (!event.target.closest(".float-head") || event.target.closest("button")) return;
+        const bounds = windowElement.getBoundingClientRect();
+        const offsetX = event.clientX - bounds.left;
+        const offsetY = event.clientY - bounds.top;
+        windowElement.style.right = "auto";
+        windowElement.style.bottom = "auto";
+        const move = (moveEvent) => {
+          windowElement.style.left = `${Math.max(8, moveEvent.clientX - offsetX)}px`;
+          windowElement.style.top = `${Math.max(58, moveEvent.clientY - offsetY)}px`;
+        };
+        const release = () => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", release);
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", release);
+      });
+    });
 
     const input = document.getElementById("agent-input");
     const slashMenu = document.getElementById("slash-menu");

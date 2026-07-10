@@ -26,6 +26,12 @@ test("instrument window leaves the notebook expansion header unobstructed", () =
   assert.match(html, /#instrument-window\s*\{[\s\S]*?top:\s*140px;/);
 });
 
+test("floating instrument and dashboard windows expose drag handles", () => {
+  assert.match(html, /id="instrument-window"[^>]*data-draggable/);
+  assert.match(html, /id="dashboard-window"[^>]*data-draggable/);
+  assert.match(html, /windowElement\.addEventListener\("pointerdown"/);
+});
+
 test("desktop shell keeps controls inside the viewport", () => {
   assert.match(html, /body\s*\{[\s\S]*?(?:^|[;{])\s*height:\s*100vh;[\s\S]*?overflow:\s*hidden;/m);
   assert.match(html, /\.app-shell\s*\{\s*height:\s*100vh;/);
