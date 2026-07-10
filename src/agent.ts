@@ -54,13 +54,14 @@ import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig } from "./config.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 import { resolveModelFromConfig } from "./model-resolver.js";
-import { resolve, dirname } from "path";
+import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { existsSync, readdirSync } from "fs";
 
 export interface CreateQdevBotSessionOptions {
   /** Working directory for the agent (default: process.cwd()) */
   cwd?: string;
-  /** Session ID for persistence (default: new random session) */
+  /** Resume a persisted session by ID, unique ID prefix, file name, or path (default: new random session) */
   sessionId?: string;
   /** Resume an existing session file path */
   resumeSession?: string;
@@ -144,6 +145,12 @@ export async function createQdevBotSession(
     sessionManager = SessionManager.inMemory(cwd);
   } else if (opts.resumeSession) {
     sessionManager = SessionManager.open(opts.resumeSession, getSessionsDir());
+  } else if (opts.sessionId) {
+    const sessionsDir = getSessionsDir();
+    sessionManager = SessionManager.open(
+      resolveSessionFile(opts.sessionId, sessionsDir),
+      sessionsDir
+    );
   } else {
     sessionManager = SessionManager.create(cwd, getSessionsDir());
   }
@@ -452,6 +459,39 @@ export async function createQdevBotSession(
   };
 }
 
+
+/**
+ * Resolve a session reference (ID, unique ID prefix, file name, or path) to an
+ * existing session file. Session files are named `<timestamp>_<sessionId>.jsonl`.
+ * Throws when nothing matches — SessionManager.open() on a nonexistent path
+ * would silently start a new session, which is exactly the bug this prevents
+ * (issue #61: `--session <id>` created a new session instead of resuming).
+ */
+export function resolveSessionFile(ref: string, sessionsDir: string): string {
+  const asPath = resolve(ref);
+  if (ref.endsWith(".jsonl") && existsSync(asPath)) return asPath;
+
+  const files = existsSync(sessionsDir)
+    ? readdirSync(sessionsDir).filter((f) => f.endsWith(".jsonl"))
+    : [];
+  const matches = files.filter((f) => {
+    if (f === ref) return true;
+    const id = f.slice(f.indexOf("_") + 1, -".jsonl".length);
+    return id.startsWith(ref);
+  });
+
+  if (matches.length === 0) {
+    throw new Error(
+      `Session "${ref}" not found in ${sessionsDir}. Pass a session ID, unique ID prefix, or session file path.`
+    );
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `Session "${ref}" is ambiguous (matches ${matches.join(", ")}). Use a longer prefix or the file name.`
+    );
+  }
+  return join(sessionsDir, matches[0]);
+}
 
 /**
  * Get path to the default workspace template bundled with the package.
