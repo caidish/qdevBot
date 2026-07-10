@@ -99,6 +99,7 @@ Thumbs.db
 
 # Brainstorming visual companion (mockups + state)
 .superpowers/
+.worktrees/
 
 # Archives (prompt & plan history — shared)
 *.zip
