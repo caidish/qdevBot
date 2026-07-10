@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>QDevBot Desktop · Prototype</title>
+  <style>
+    :root {
+      --ink: #eaf0ff;
+      --muted: #8f9bb4;
+      --line: rgba(166, 182, 222, .16);
+      --canvas: #10141f;
+      --panel: #151b29;
+      --panel-2: #1b2334;
+      --panel-3: #222c40;
+      --blue: #7ba7ff;
+      --mint: #57d5b8;
+      --yellow: #f5c85d;
+      --red: #ff7d8b;
+      --shadow: 0 24px 60px rgba(0, 0, 0, .38);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      min-width: 1020px;
+      height: 100vh;
+      margin: 0;
+      overflow: hidden;
+      color: var(--ink);
+      background: radial-gradient(circle at 62% -20%, #253760 0, transparent 34%), var(--canvas);
+      font: 14px/1.45 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    .app-shell { height: 100vh; display: grid; grid-template-rows: 50px 1fr; }
+    .topbar { display: flex; align-items: center; gap: 16px; padding: 0 18px; border-bottom: 1px solid var(--line); background: rgba(15, 19, 30, .82); backdrop-filter: blur(18px); }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 760; letter-spacing: -.02em; }
+    .brand-mark { width: 21px; height: 21px; display: grid; place-items: center; color: #10141f; border-radius: 7px; background: linear-gradient(135deg, var(--mint), var(--blue)); font-size: 12px; }
+    .crumb { color: var(--muted); font-size: 12px; }
+    .topbar-spacer { flex: 1; }
+    .state { display: inline-flex; align-items: center; gap: 7px; color: #b8c2d9; font-size: 12px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 12px color-mix(in srgb, var(--mint) 80%, transparent); }
+    .dot.amber { background: var(--yellow); box-shadow: 0 0 12px rgba(245, 200, 93, .6); }
+    .dot.red { background: var(--red); box-shadow: 0 0 12px rgba(255, 125, 139, .6); }
+    .shell { min-height: 0; display: grid; grid-template-columns: 244px minmax(390px, 1.2fr) minmax(350px, .8fr); }
+
+    #project-manager { position: relative; overflow: hidden; border-right: 1px solid var(--line); background: rgba(18, 23, 35, .86); transition: width .25s ease, padding .25s ease; }
+    #project-manager.collapsed { width: 54px; }
+    #project-manager.collapsed .project-content { opacity: 0; pointer-events: none; }
+    .project-toggle { position: absolute; z-index: 3; right: 10px; top: 12px; width: 28px; height: 28px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; background: #1a2130; }
+    .project-content { height: 100%; padding: 62px 13px 18px; transition: opacity .15s ease; }
+    .project-head { display: flex; justify-content: space-between; align-items: center; margin: 0 6px 14px; }
+    .project-name { font-size: 13px; font-weight: 700; }
+    .meta { color: var(--muted); font-size: 11px; }
+    .nav-label { margin: 20px 7px 7px; color: #75819b; font-size: 10px; font-weight: 800; letter-spacing: .12em; }
+    .tree-item, .session { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 8px; color: #b9c4da; border: 0; border-radius: 8px; background: transparent; text-align: left; }
+    .tree-item:hover, .session:hover, .session.active { color: #f4f7ff; background: rgba(113, 145, 208, .13); }
+    .tree-item strong { color: #eaf0ff; font-size: 12px; }
+    .indent { margin-left: 16px; border-left: 1px solid rgba(154, 176, 220, .18); }
+    .session { font-size: 12px; }
+    .session .dot { flex: 0 0 auto; width: 7px; height: 7px; }
+    .session time { margin-left: auto; color: #72809a; font-size: 10px; }
+    .station-card { margin-top: 18px; padding: 12px; border: 1px solid rgba(87, 213, 184, .22); border-radius: 12px; background: linear-gradient(145deg, rgba(33, 78, 77, .32), rgba(23, 30, 45, .2)); }
+    .station-card b { display: block; margin-top: 4px; font-size: 12px; }
+
+    #agent-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: rgba(20, 26, 40, .76); }
+    .pane-head { display: flex; align-items: center; min-height: 74px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+    .eyebrow { color: var(--mint); font-size: 10px; font-weight: 800; letter-spacing: .13em; text-transform: uppercase; }
+    .pane-title { margin: 2px 0 0; font-size: 16px; letter-spacing: -.02em; }
+    .head-actions { display: flex; gap: 7px; margin-left: auto; }
+    .icon-button { display: inline-grid; place-items: center; width: 32px; height: 32px; color: #aebbd3; border: 1px solid var(--line); border-radius: 9px; background: #202940; }
+    .icon-button:hover { color: white; border-color: rgba(123, 167, 255, .6); }
+    .agent-scroll { flex: 1; overflow: auto; padding: 20px; }
+    .session-strip { display: flex; align-items: center; gap: 10px; margin-bottom: 19px; padding: 10px 12px; color: #c0cbe0; border: 1px solid rgba(123, 167, 255, .22); border-radius: 10px; background: rgba(63, 89, 145, .13); font-size: 12px; }
+    .message { max-width: 92%; margin-bottom: 15px; padding: 12px 13px; border-radius: 13px; }
+    .message .author { margin-bottom: 6px; color: #91a0bc; font-size: 11px; font-weight: 750; }
+    .message.assistant { border: 1px solid rgba(159, 180, 225, .15); background: #20293a; }
+    .message.user { margin-left: auto; color: #e8efff; background: linear-gradient(135deg, #304d86, #345b9d); }
+    .plan-card { margin: 17px 0 20px; padding: 15px; border: 1px solid rgba(87, 213, 184, .28); border-radius: 14px; background: linear-gradient(135deg, rgba(35, 91, 83, .55), rgba(30, 45, 63, .7)); }
+    .plan-top { display: flex; align-items: center; gap: 8px; }
+    .plan-top b { font-size: 13px; }
+    .pill { margin-left: auto; padding: 3px 7px; color: #b9ffe8; border-radius: 99px; background: rgba(87, 213, 184, .13); font-size: 10px; font-weight: 750; }
+    .plan-step { display: flex; gap: 9px; margin-top: 12px; color: #c9d4e6; font-size: 12px; }
+    .step-no { display: grid; flex: 0 0 auto; place-items: center; width: 19px; height: 19px; color: #a5ffea; border-radius: 50%; background: rgba(87, 213, 184, .16); font-size: 10px; font-weight: 800; }
+    .activity-label { margin: 3px 0 9px; color: #8795ae; font-size: 11px; font-weight: 750; }
+    .activity { padding: 9px 0 9px 12px; border-left: 2px solid #405070; color: #aeb9ce; font-size: 12px; }
+    .activity.complete { border-color: var(--mint); }
+    .activity.current { border-color: var(--blue); color: #eaf0ff; }
+    .composer { position: relative; padding: 14px 20px 18px; border-top: 1px solid var(--line); background: rgba(17, 22, 34, .78); }
+    .composer-wrap { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 13px; border: 1px solid rgba(145, 164, 207, .25); border-radius: 12px; background: #151d2b; }
+    .composer input { flex: 1; min-width: 0; color: #eaf0ff; border: 0; outline: 0; background: transparent; }
+    .composer input::placeholder { color: #6d7a93; }
+    .send { padding: 7px 11px; color: #061418; border: 0; border-radius: 8px; background: var(--mint); font-size: 12px; font-weight: 800; }
+    .slash-menu { position: absolute; z-index: 5; bottom: 66px; left: 25px; right: 25px; display: none; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: #20293a; box-shadow: var(--shadow); }
+    .slash-menu.show { display: block; }
+    .slash-option { display: flex; gap: 12px; padding: 8px; color: #c7d2e7; border-radius: 7px; font-size: 12px; }
+    .slash-option b { color: #f5f8ff; min-width: 62px; }
+
+    #notebook-pane { min-width: 0; overflow: hidden; border-left: 1px solid var(--line); background: #f3f6fb; color: #1d2737; transition: width .25s ease; }
+    .notebook-head { display: flex; align-items: center; min-height: 74px; padding: 14px 18px; border-bottom: 1px solid #dce3ed; background: #f9fbfe; }
+    .notebook-head .eyebrow { color: #507bd1; }
+    .notebook-title { margin: 2px 0 0; color: #172237; font-size: 15px; letter-spacing: -.02em; }
+    .notebook-actions { display: flex; gap: 7px; margin-left: auto; }
+    .focus-button { padding: 8px 10px; color: #315baf; border: 1px solid #c9d9f4; border-radius: 9px; background: #eef4ff; font-size: 12px; font-weight: 750; }
+    .notebook-body { height: calc(100% - 74px); overflow: auto; padding: 17px; }
+    .nb-banner { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; padding: 10px; color: #42628c; border: 1px solid #d7e6fd; border-radius: 10px; background: #eff6ff; font-size: 12px; }
+    .cell-card { margin-bottom: 12px; overflow: hidden; border: 1px solid #dce3ed; border-radius: 12px; background: white; box-shadow: 0 5px 12px rgba(28, 49, 82, .05); cursor: pointer; }
+    .cell-card:hover { border-color: #9ebaf0; transform: translateY(-1px); }
+    .cell-header { display: flex; align-items: center; gap: 9px; padding: 11px 12px; }
+    .cell-icon { display: grid; place-items: center; width: 25px; height: 25px; color: #4b72bd; border-radius: 7px; background: #e8f0ff; font-size: 11px; font-weight: 800; }
+    .cell-name { font-weight: 760; font-size: 12px; }
+    .cell-meta { margin-left: auto; color: #71829b; font-size: 10px; }
+    .cell-preview { padding: 0 12px 12px 46px; color: #687893; font-family: "SFMono-Regular", Consolas, monospace; font-size: 11px; }
+    .plot { height: 90px; margin: 0 12px 12px 46px; border-radius: 8px; background: linear-gradient(135deg, #eaf4ff, #e4f8f1); position: relative; overflow: hidden; }
+    .plot::before { content: ""; position: absolute; inset: 10px; background: linear-gradient(167deg, transparent 22%, #6d92d9 23% 25%, transparent 26% 38%, #53bda4 39% 42%, transparent 43%); opacity: .8; }
+    .pending-cell { border-style: dashed; border-color: #b7c5d8; background: #f9fbfd; }
+    body.notebook-focus .shell { grid-template-columns: 54px minmax(285px, .62fr) minmax(610px, 1.38fr); }
+    body.notebook-focus #project-manager { width: 54px; }
+    body.notebook-focus #project-manager .project-content { opacity: 0; pointer-events: none; }
+    body.notebook-focus .notebook-body { padding: 25px 8%; }
+    body.notebook-focus .cell-preview { font-size: 12px; }
+
+    .floating { position: fixed; z-index: 20; display: none; overflow: hidden; border: 1px solid rgba(155, 176, 219, .24); border-radius: 16px; background: rgba(25, 32, 48, .96); box-shadow: var(--shadow); backdrop-filter: blur(18px); }
+    .floating.open { display: block; }
+    .float-head { display: flex; align-items: center; padding: 13px 15px; border-bottom: 1px solid var(--line); }
+    .float-head b { font-size: 13px; }
+    .close { margin-left: auto; color: #9aa8c1; border: 0; background: transparent; font-size: 16px; }
+    #instrument-window { top: 140px; right: 22px; width: 360px; }
+    .instrument-row { display: grid; grid-template-columns: 9px 1fr auto; gap: 10px; align-items: center; padding: 13px 15px; border-bottom: 1px solid var(--line); }
+    .instrument-row:last-child { border: 0; }
+    .instrument-row b { display: block; font-size: 12px; }
+    .instrument-row span { color: var(--muted); font-size: 11px; }
+    .readout { color: #dce7ff; font-family: "SFMono-Regular", Consolas, monospace; font-size: 11px; }
+    #dashboard-window { right: 28px; bottom: 24px; width: 510px; }
+    .dashboard-grid { display: grid; grid-template-columns: 1.2fr .8fr; gap: 11px; padding: 12px; }
+    .metric-card { min-height: 132px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #202a3d; }
+    .metric-label { color: #9daac2; font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+    .metric-value { margin-top: 7px; font-size: 24px; font-weight: 760; letter-spacing: -.04em; }
+    .metric-unit { color: var(--muted); font-size: 11px; }
+    .wave { height: 46px; margin-top: 13px; border-radius: 6px; background: repeating-linear-gradient(90deg, transparent 0 15px, rgba(130, 153, 200, .1) 16px), linear-gradient(172deg, transparent 35%, #5bd2bb 37% 41%, transparent 43% 60%, #789fff 62% 65%, transparent 67%); }
+    .heat { height: 84px; margin-top: 12px; border-radius: 7px; background: radial-gradient(circle at 35% 70%, #f5cc65, transparent 22%), radial-gradient(circle at 67% 35%, #75b7ff, transparent 27%), linear-gradient(135deg, #1d2944, #384a70); }
+    .dashboard-foot { display: flex; gap: 8px; padding: 0 12px 13px; color: #8f9db6; font-size: 11px; }
+    .key { padding: 2px 5px; border: 1px solid var(--line); border-radius: 5px; background: #252f43; }
+    @media (max-width: 1100px) { .shell { grid-template-columns: 210px minmax(370px, 1fr) minmax(330px, .75fr); } }
+  </style>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">Q</span> QDevBot Desktop</div>
+      <span class="crumb">Auto Tip Measurement / SQUID tip V-I sweep</span>
+      <div class="topbar-spacer"></div>
+      <span class="state"><span class="dot"></span> Instrument control active</span>
+      <span class="state"><span class="dot"></span> qdevBot ready</span>
+    </header>
+
+    <div class="shell">
+      <aside id="project-manager">
+        <button class="project-toggle" id="project-toggle" aria-label="Toggle project manager">☰</button>
+        <div class="project-content">
+          <div class="project-head"><div><div class="meta">PROJECT</div><div class="project-name">Auto Tip Measurement</div></div><span class="meta">⌘P</span></div>
+          <div class="nav-label">EXPERIMENTS</div>
+          <button class="tree-item"><span>⌄</span><strong>SQUID tip V-I sweep</strong></button>
+          <div class="indent">
+            <button class="tree-item"><span>▣</span> Main notebook</button>
+            <button class="session active" data-session="08"><span class="dot"></span> Session 08 <time>running</time></button>
+            <button class="session" data-session="07"><span class="dot amber"></span> Session 07 <time>completed</time></button>
+            <button class="session" data-session="06"><span class="dot red"></span> Session 06 <time>interrupted</time></button>
+          </div>
+          <button class="tree-item"><span>›</span><strong>Tip conditioning</strong></button>
+          <button class="tree-item"><span>›</span><strong>Field calibration</strong></button>
+          <div class="nav-label">FILES</div>
+          <button class="tree-item">▸ data</button>
+          <button class="tree-item">▸ artifacts</button>
+          <button class="tree-item">◫ readme.md</button>
+          <div class="station-card"><div class="meta">STATION PROFILE</div><b>SQUID Lab Station</b><span class="state"><span class="dot"></span> Health check passed</span></div>
+        </div>
+      </aside>
+
+      <section id="agent-pane">
+        <div class="pane-head">
+          <div><div class="eyebrow">Active control session</div><h1 class="pane-title">QDevBot Agent</h1></div>
+          <div class="head-actions">
+            <button class="icon-button" id="instrument-toggle" title="Instrument List">⌁</button>
+            <button class="icon-button" id="dashboard-toggle" title="Real-time dashboard">◫</button>
+            <button class="icon-button" title="Session settings">•••</button>
+          </div>
+        </div>
+        <div class="agent-scroll">
+          <div class="session-strip"><span class="dot"></span><span id="session-title">Session 08 is running in the background</span><span class="pill">InstrMCP connected</span></div>
+          <article class="message assistant"><div class="author">QDevBot</div>I restored the control session and checked the SQUID lab station. GS210, Lake Shore, VI Mapper, lock-in, DC source, and Nanonis are reachable. The field is <b>0.000 T</b> and the probe is stable.</article>
+          <article class="message user"><div class="author">You</div>Run one gentle SQUID tip V-I sweep at B = 0 T and save the result.</article>
+          <section class="plan-card">
+            <div class="plan-top"><span class="dot"></span><b>Execution plan</b><span class="pill">awaiting consent</span></div>
+            <div class="plan-step"><span class="step-no">1</span><span>Read VI Mapper field, VTI, probe temperature, and lock-in status.</span></div>
+            <div class="plan-step"><span class="step-no">2</span><span>Confirm the B = 0 T configuration, then run the 201-point V-I sweep.</span></div>
+          </section>
+          <div class="activity-label">RECENT ACTIVITY</div>
+          <div class="activity complete">Station health check completed · 09:42</div>
+          <div class="activity complete">Session 07 V-I data indexed into this Experiment</div>
+          <div class="activity current">Waiting for InstrMCP consent in JupyterLab</div>
+        </div>
+        <div class="composer">
+          <div class="slash-menu" id="slash-menu">
+            <div class="slash-option"><b>/goal</b><span>Goal status, lifecycle, budget, and queue</span></div>
+            <div class="slash-option"><b>/loop</b><span>Autonomous loop with an iteration limit</span></div>
+            <div class="slash-option"><b>/mcp</b><span>InstrMCP status and tools</span></div>
+            <div class="slash-option"><b>/model</b><span>Show or change model and thinking level</span></div>
+          </div>
+          <div class="composer-wrap"><input id="agent-input" placeholder="Describe the next experiment or type / for commands" /><button class="send" id="send-button">Send</button></div>
+        </div>
+      </section>
+
+      <section id="notebook-pane">
+        <div class="notebook-head">
+          <div><div class="eyebrow">Notebook · compact cell flow</div><h2 class="notebook-title">SQUID_TIP_measure.ipynb</h2></div>
+          <div class="notebook-actions"><button class="focus-button" id="focus-button">Expand JupyterLab ↗</button></div>
+        </div>
+        <div class="notebook-body">
+          <div class="nb-banner"><span class="dot"></span> Startup cells group instruments by transport: VISA, LabVIEW COM, serial, and TCP.</div>
+          <article class="cell-card" data-cell="setup"><div class="cell-header"><span class="cell-icon">01</span><span class="cell-name">instrMCP + station startup</span><span class="cell-meta">8 cells · executed</span></div><div class="cell-preview">%mcp_start<br>station.load_config_file("station.yaml")<br>load GS210, LS335, VI Mapper, lock-in, DC source, Nanonis</div></article>
+          <article class="cell-card" data-cell="scan"><div class="cell-header"><span class="cell-icon">02</span><span class="cell-name">SQUID tip V-I sweep · B = 0 T</span><span class="cell-meta">Run 17 · completed</span></div><div class="cell-preview">vi_mapper.h_start(0.0)<br>vi_mapper.h_end(0.0)<br>vi_mapper.run()</div><div class="plot"></div></article>
+          <article class="cell-card" data-cell="analysis"><div class="cell-header"><span class="cell-icon">03</span><span class="cell-name">Data import + I-V analysis</span><span class="cell-meta">UP / DOWN traces</span></div><div class="cell-preview">I_up = up[0] / R_fb * 1e6<br>ax.plot(bias * 1e3, I_up)</div></article>
+          <article class="cell-card pending-cell" data-cell="next"><div class="cell-header"><span class="cell-icon">+</span><span class="cell-name">Next tip measurement</span><span class="cell-meta">Agent plan ready</span></div><div class="cell-preview">Open this card to inspect the pending JupyterLab cell and consent request.</div></article>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <aside class="floating" id="instrument-window" aria-label="Instrument List">
+    <div class="float-head"><b>Instrument List</b><span class="meta">SQUID Lab Station</span><button class="close" data-close="instrument-window">×</button></div>
+    <div class="instrument-row"><span class="dot"></span><div><b>VI Mapper</b><span>LabVIEW COM · field / temperature</span></div><span class="readout" id="gate-readout">0.000 T</span></div>
+    <div class="instrument-row"><span class="dot"></span><div><b>OE1022D lock-in</b><span>QCoDeS · serial</span></div><span class="readout" id="lockin-readout">1.26 µV</span></div>
+    <div class="instrument-row"><span class="dot"></span><div><b>GS210 + DC205</b><span>QCoDeS · voltage sources</span></div><span class="readout">outputs safe</span></div>
+    <div class="instrument-row"><span class="dot amber"></span><div><b>Nanonis</b><span>QCoDeS · TCP controller</span></div><span class="readout">connected</span></div>
+  </aside>
+
+  <aside class="floating" id="dashboard-window" aria-label="Real-time Measurement Dashboard">
+    <div class="float-head"><b>Real-time Measurement Dashboard</b><span class="meta">Experiment layout</span><button class="close" data-close="dashboard-window">×</button></div>
+    <div class="dashboard-grid">
+      <section class="metric-card"><div class="metric-label">Lock-in R · 60 s</div><div class="metric-value" id="live-signal">1.26 <span class="metric-unit">µV</span></div><div class="wave"></div></section>
+      <section class="metric-card"><div class="metric-label">V-I sweep progress</div><div class="metric-value" id="scan-progress">62<span class="metric-unit">%</span></div><div class="meta" style="margin-top:13px">125 / 201 points<br><span class="state"><span class="dot"></span> B = 0 T</span></div></section>
+      <section class="metric-card" style="grid-column: span 2"><div class="metric-label">Bias voltage × current</div><div class="heat"></div></section>
+    </div>
+    <div class="dashboard-foot"><span class="key">D</span> Toggle dashboard <span class="key">⌘</span><span class="key">I</span> Instrument List</div>
+  </aside>
+
+  <script>
+    const body = document.body;
+    const projectManager = document.getElementById("project-manager");
+    const notebookPane = document.getElementById("notebook-pane");
+    const sessions = document.querySelectorAll(".session");
+    const sessionTitle = document.getElementById("session-title");
+    const sessionText = { "08": "Session 08 is running in the background", "07": "Session 07 completed yesterday at 18:14", "06": "Session 06 stopped after an interrupted connection" };
+
+    document.getElementById("project-toggle").addEventListener("click", () => projectManager.classList.toggle("collapsed"));
+    document.getElementById("focus-button").addEventListener("click", () => {
+      body.classList.toggle("notebook-focus");
+      document.getElementById("focus-button").textContent = body.classList.contains("notebook-focus") ? "Compact cell flow ↙" : "Expand JupyterLab ↗";
+    });
+    document.querySelectorAll(".cell-card").forEach((cell) => cell.addEventListener("click", () => {
+      body.classList.add("notebook-focus");
+      document.getElementById("focus-button").textContent = "Compact cell flow ↙";
+      cell.style.borderColor = "#658fe0";
+    }));
+    sessions.forEach((session) => session.addEventListener("click", () => {
+      sessions.forEach((item) => item.classList.remove("active"));
+      session.classList.add("active");
+      sessionTitle.textContent = sessionText[session.dataset.session];
+    }));
+
+    function toggleFloating(id) { document.getElementById(id).classList.toggle("open"); }
+    document.getElementById("instrument-toggle").addEventListener("click", () => toggleFloating("instrument-window"));
+    document.getElementById("dashboard-toggle").addEventListener("click", () => toggleFloating("dashboard-window"));
+    document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => document.getElementById(button.dataset.close).classList.remove("open")));
+
+    const input = document.getElementById("agent-input");
+    const slashMenu = document.getElementById("slash-menu");
+    input.addEventListener("input", () => slashMenu.classList.toggle("show", input.value.startsWith("/")));
+    document.getElementById("send-button").addEventListener("click", () => { if (input.value.trim()) { input.value = ""; slashMenu.classList.remove("show"); } });
+    document.addEventListener("keydown", (event) => {
+      if (event.key.toLowerCase() === "d" && !event.metaKey && document.activeElement !== input) toggleFloating("dashboard-window");
+      if (event.metaKey && event.key.toLowerCase() === "i") toggleFloating("instrument-window");
+    });
+
+    let tick = 0;
+    setInterval(() => {
+      tick += 1;
+      const signal = (1.26 + Math.sin(tick / 2.5) * .07).toFixed(2);
+      document.getElementById("live-signal").innerHTML = `${signal} <span class="metric-unit">µV</span>`;
+      document.getElementById("lockin-readout").textContent = `${signal} µV`;
+      document.getElementById("gate-readout").textContent = `${(Math.sin(tick / 5) * .001).toFixed(4)} T`;
+      document.getElementById("scan-progress").innerHTML = `${Math.min(62 + tick, 99)}<span class="metric-unit">%</span>`;
+    }, 1800);
+  </script>
+</body>
+</html>
