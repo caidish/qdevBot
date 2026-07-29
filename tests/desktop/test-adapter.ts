@@ -216,6 +216,10 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.list");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.inspect");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.review.confirm");
+    expect((response.payload as any).capabilities).toContain("station.assistant.draft.list");
+    expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.list");
+    expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.get");
+    expect((response.payload as any).capabilities).toContain("station.detail.get");
     expect((response.payload as any).capabilities).toContain("station.assistant.profile.preview");
     expect((response.payload as any).capabilities).toContain("station.assistant.revision.commit");
     expect((response.payload as any).capabilities).toContain("station.revision.executionTrust.review");
@@ -236,6 +240,51 @@ describe("DesktopAdapter", () => {
         harness: { model: { modelId: "gpt-5.6-terra", thinkingLevel: "xhigh" } },
       },
     });
+  });
+
+  it("returns project-free Station detail without claiming a current live health check", async () => {
+    const { adapter, station } = setup();
+    expect(await adapter.handle(request("station.detail.get", { stationId: station.stationId }))).toMatchObject({
+      ok: true,
+      payload: {
+        station: {
+          stationId: station.stationId,
+          health: "unknown",
+          controlReadiness: "ready",
+        },
+        health: {
+          registry: {
+            authority: "registry-summary",
+            status: "unknown",
+            checkedAt: null,
+            liveVerified: false,
+          },
+          live: {
+            authority: "project-runtime-health",
+            status: "project-context-required",
+            projectIdRequired: true,
+            health: null,
+          },
+        },
+      },
+    });
+    expect(await adapter.handle(request("station.detail.get", {
+      stationId: station.stationId,
+      projectId: "forged",
+    } as never))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown fields|invalid/i) } });
+  });
+
+  it("lists durable Station Assistant drafts without caller-supplied discovery state", async () => {
+    const { adapter } = setup();
+    const created = await adapter.handle(request("station.assistant.draft.save", { name: "Recoverable draft" }));
+    expect(created).toMatchObject({ ok: true, payload: { draft: { name: "Recoverable draft" } } });
+    const draftId = (created.payload as any).draft.draftId;
+    expect(await adapter.handle(request("station.assistant.draft.list", {}))).toMatchObject({
+      ok: true,
+      payload: { drafts: [{ draftId, name: "Recoverable draft" }] },
+    });
+    expect(await adapter.handle(request("station.assistant.draft.list", { draftId } as never)))
+      .toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown fields/i) } });
   });
 
   it("hydrates the current branch of a linked persistent Session without accepting caller paths", async () => {

@@ -10,6 +10,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   unlinkSync,
@@ -510,6 +511,25 @@ export class DesktopStationDriverAssistantService {
     } finally {
       release();
     }
+  }
+
+  listDrafts(): DesktopStationAssistantDraft[] {
+    const entries = readdirSync(this.draftsPath, { withFileTypes: true });
+    if (entries.length > 4_096) throw new Error("Station Assistant draft inventory exceeds the supported limit.");
+    const draftIds = entries.map((entry) => {
+      if (!UUID_PATTERN.test(entry.name) || !entry.isDirectory() || entry.isSymbolicLink()) {
+        throw new Error("Station Assistant draft inventory contains an unsafe entry.");
+      }
+      const path = join(this.draftsPath, entry.name);
+      const status = lstatSync(path);
+      if (!status.isDirectory() || status.isSymbolicLink()) {
+        throw new Error("Station Assistant draft inventory contains an unsafe entry.");
+      }
+      return entry.name;
+    }).sort();
+    return draftIds
+      .map((draftId) => this.getDraft(draftId))
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.draftId.localeCompare(right.draftId));
   }
 
   withDraftRevisionLock<T>(

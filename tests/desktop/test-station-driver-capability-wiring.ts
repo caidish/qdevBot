@@ -332,6 +332,52 @@ describe.sequential("Station capability observation adapter and profile wiring",
     expect(encodedPreview).not.toContain('"runtimeVerified":true');
   }, 180_000);
 
+  it("enumerates and retrieves only durable reviews matching the current draft, model, and runtime", async () => {
+    const first = createAdapter();
+    const staged = await stageAndReview(first.adapter);
+    const model = modelFor(staged.driver.driverRevisionId);
+    const inventory = await inspectInstrument(first.adapter, staged.draft, model, "meter_a");
+    const review = await confirmInventory(first.adapter, inventory);
+
+    const restarted = createAdapter(first.configDirectory);
+    const query = {
+      draftId: staged.draft.draftId,
+      expectedRevision: staged.draft.revision,
+      model,
+    };
+    expect(await rpc(restarted.adapter, "station.assistant.driver.capability.list", query)).toMatchObject({
+      ok: true,
+      payload: {
+        capabilities: [{
+          inventoryId: inventory.inventoryId,
+          capabilityReviewId: review.reviewId,
+          sourceReviewId: staged.draft.driverReview.reviewId,
+          instrumentName: "meter_a",
+          parameterCount: inventory.suggestedParameterPaths.length,
+          observationStatus: "observed",
+          trustedInventoryCompletion: false,
+          complete: false,
+          runtimeVerified: false,
+        }],
+      },
+    });
+    expect(await rpc(restarted.adapter, "station.assistant.driver.capability.get", {
+      ...query,
+      inventoryId: inventory.inventoryId,
+    })).toMatchObject({
+      ok: true,
+      payload: { capability: { inventory, review } },
+    });
+
+    restarted.runtime.setDrifted(true);
+    expect(await rpc(restarted.adapter, "station.assistant.driver.capability.list", query))
+      .toMatchObject({ ok: true, payload: { capabilities: [] } });
+    expect(await rpc(restarted.adapter, "station.assistant.driver.capability.get", {
+      ...query,
+      inventoryId: inventory.inventoryId,
+    })).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unavailable|stale/i) } });
+  }, 120_000);
+
   it("fails closed on model, instrument, runtime, source-review, source-file, and forged-confirmation drift", async () => {
     const fixture = createAdapter();
     const staged = await stageAndReview(fixture.adapter);

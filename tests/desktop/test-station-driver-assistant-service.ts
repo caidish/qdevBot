@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
@@ -101,6 +101,30 @@ describe("DesktopStationDriverAssistantService", () => {
     expect(statSync(join(root, "stations", ".drafts", created.draftId, "draft.json")).mode & 0o777).toBe(0o600);
     expect(service.saveDraft({ draftId: created.draftId, expectedRevision: 1, name: "Renamed" }).revision).toBe(2);
     expect(() => service.saveDraft({ draftId: created.draftId, expectedRevision: 1, name: "Stale" })).toThrow(/changed/i);
+  });
+
+  it("rediscovers every durable draft deterministically and fails closed on unsafe inventory entries", () => {
+    const { root, service } = setup();
+    const first = service.saveDraft({ name: "First Station" });
+    const second = service.saveDraft({ name: "Second Station" });
+    const updated = service.saveDraft({
+      draftId: first.draftId,
+      expectedRevision: first.revision,
+      name: "First Station Renamed",
+    });
+
+    const listed = service.listDrafts();
+    expect(listed).toHaveLength(2);
+    expect(new Set(listed.map((draft) => draft.draftId))).toEqual(new Set([first.draftId, second.draftId]));
+    expect(listed.find((draft) => draft.draftId === first.draftId)).toEqual(updated);
+    expect(new DesktopStationDriverAssistantService(join(root, "stations"), () => pythonPath).listDrafts()).toEqual(listed);
+
+    const unsafeId = randomUUID();
+    symlinkSync(
+      join(root, "stations", ".drafts", first.draftId),
+      join(root, "stations", ".drafts", unsafeId),
+    );
+    expect(() => service.listDrafts()).toThrow(/unsafe/i);
   });
 
   it("stages a content-addressed driver with device/SDK evidence using AST only", async () => {

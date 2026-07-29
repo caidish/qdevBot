@@ -992,10 +992,50 @@ export class DesktopStationDriverCapabilityService {
     if (!this.reviewStoragePath) return null;
     const path = join(this.reviewStoragePath, `${reviewedCapabilityLookupId(input)}.json`);
     if (!existsSync(path)) return null;
+    return this.readReviewedCapability(path, input);
+  }
+
+  listReviewedParameterCapabilities(): DesktopStationDriverReviewedCapability[] {
+    if (!this.reviewStoragePath) return [];
+    const entries = readdirSync(this.reviewStoragePath, { withFileTypes: true });
+    if (entries.length > 4_096) throw new Error("Station capability review inventory exceeds the supported limit.");
+    return entries.map((entry) => {
+      if (!/^[a-f0-9]{64}\.json$/.test(entry.name) || !entry.isFile() || entry.isSymbolicLink()) {
+        throw new Error("Station capability review inventory contains an unsafe entry.");
+      }
+      const path = join(this.reviewStoragePath!, entry.name);
+      const record = this.readReviewedCapability(path);
+      const query = this.reviewedCapabilityQuery(record.inventory);
+      if (entry.name !== `${reviewedCapabilityLookupId(query)}.json`) {
+        throw new Error("Persisted Station capability review lookup identity is corrupt.");
+      }
+      return record;
+    }).sort((left, right) => (
+      right.review.confirmedAt.localeCompare(left.review.confirmedAt)
+      || left.inventory.inventoryId.localeCompare(right.inventory.inventoryId)
+    ));
+  }
+
+  private readReviewedCapability(
+    path: string,
+    expectedQuery?: DesktopStationDriverReviewedCapabilityQuery,
+  ): DesktopStationDriverReviewedCapability {
     const record = readSignedCapabilityRecord<DesktopStationDriverReviewedCapability>(path, this.reviewSigningKey);
     const inventory = record.inventory;
     const review = record.review;
-    const actualQuery: DesktopStationDriverReviewedCapabilityQuery = {
+    const actualQuery = this.reviewedCapabilityQuery(inventory);
+    if (expectedQuery && canonicalJson(actualQuery) !== canonicalJson(expectedQuery)) {
+      throw new Error("Reviewed Station parameter capability record does not match its lookup authority.");
+    }
+    this.observedInventories.set(inventory.inventoryId, structuredClone(inventory));
+    this.requireReviewedAllowedParameterPaths(inventory, review);
+    return { inventory: structuredClone(inventory), review: structuredClone(review) };
+  }
+
+  private reviewedCapabilityQuery(
+    inventory: DesktopStationDriverCapabilityInventoryV1,
+  ): DesktopStationDriverReviewedCapabilityQuery {
+    const query: DesktopStationDriverReviewedCapabilityQuery = {
       driverRevisionId: inventory.driverRevisionId,
       sourceSha256: inventory.sourceSha256,
       reviewId: inventory.reviewId,
@@ -1003,12 +1043,7 @@ export class DesktopStationDriverCapabilityService {
       structuredModelSha256: inventory.structuredModelSha256,
       instrumentName: inventory.instrumentName,
     };
-    if (canonicalJson(actualQuery) !== canonicalJson(input)) {
-      throw new Error("Reviewed Station parameter capability record does not match its lookup authority.");
-    }
-    this.observedInventories.set(inventory.inventoryId, structuredClone(inventory));
-    this.requireReviewedAllowedParameterPaths(inventory, review);
-    return { inventory: structuredClone(inventory), review: structuredClone(review) };
+    return query;
   }
 
   requireReviewedAllowedParameterPaths(

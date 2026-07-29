@@ -156,6 +156,7 @@ describe.sequential("persistent reviewed Station driver capability observations"
     const restarted = new DesktopStationDriverCapabilityService({ storagePath });
     const restored = restarted.findReviewedParameterCapability(reviewQuery(input));
     expect(restored).toEqual({ inventory, review });
+    expect(restarted.listReviewedParameterCapabilities()).toEqual([{ inventory, review }]);
     expect(restarted.requireReviewedAllowedParameterPaths(restored!.inventory, restored!.review))
       .toEqual(review.allowedParameterPaths);
     expect(JSON.stringify(restored)).toContain('"trustedInventoryCompletion":false');
@@ -223,6 +224,8 @@ describe.sequential("persistent reviewed Station driver capability observations"
     chmodSync(reviewPath, 0o600);
     expect(() => new DesktopStationDriverCapabilityService({ storagePath })
       .findReviewedParameterCapability(reviewQuery(input))).toThrow(/authentication|corrupt/i);
+    expect(() => new DesktopStationDriverCapabilityService({ storagePath })
+      .listReviewedParameterCapabilities()).toThrow(/authentication|corrupt/i);
 
     writeFileSync(reviewPath, originalReviewRecord, { encoding: "utf8", mode: 0o600 });
     const reviewTarget = join(storagePath, "review-target.json");
@@ -230,9 +233,16 @@ describe.sequential("persistent reviewed Station driver capability observations"
     symlinkSync(reviewTarget, reviewPath);
     expect(() => new DesktopStationDriverCapabilityService({ storagePath })
       .findReviewedParameterCapability(reviewQuery(input))).toThrow(/unsafe|corrupt/i);
+    expect(() => new DesktopStationDriverCapabilityService({ storagePath })
+      .listReviewedParameterCapabilities()).toThrow(/unsafe/i);
 
     unlinkSync(reviewPath);
     renameSync(reviewTarget, reviewPath);
+    const wrongReviewPath = join(storagePath, "reviews", `${"0".repeat(64)}.json`);
+    renameSync(reviewPath, wrongReviewPath);
+    expect(() => new DesktopStationDriverCapabilityService({ storagePath })
+      .listReviewedParameterCapabilities()).toThrow(/lookup identity|corrupt/i);
+    renameSync(wrongReviewPath, reviewPath);
     const inventoryPath = join(storagePath, "inventories", readdirSync(join(storagePath, "inventories"))[0]!);
     const originalInventoryRecord = readFileSync(inventoryPath, "utf8");
     const tamperedInventoryEnvelope = JSON.parse(originalInventoryRecord) as { payload: { instrumentName: string } };

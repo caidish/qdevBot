@@ -49,7 +49,11 @@ import { DesktopStationDriverAssistantService } from "./station-driver-assistant
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "./station-promotion-service.js";
 import { DesktopStationDriverProbeService } from "./station-driver-probe-service.js";
-import { DesktopStationDriverCapabilityService } from "./station-driver-capability-service.js";
+import {
+  DesktopStationDriverCapabilityService,
+  type DesktopStationDriverReviewedCapability,
+} from "./station-driver-capability-service.js";
+import type { DesktopStructuredStationV1 } from "./station-yaml-builder-service.js";
 import {
   DesktopMacOSDriverProbeSandbox,
   type DesktopDriverProbeSandbox,
@@ -1399,6 +1403,11 @@ export class DesktopAdapter {
           });
           return this.success(request, { draft }) as DesktopResponse<M>;
         }
+        case "station.assistant.draft.list": {
+          const payload = request.payload as Record<string, unknown>;
+          if (Object.keys(payload).length > 0) throw new Error("Station Assistant draft list request contains unknown fields.");
+          return this.success(request, { drafts: this.stationDriverAssistantService.listDrafts() }) as DesktopResponse<M>;
+        }
         case "station.assistant.draft.get": {
           const payload = request.payload as DesktopRequest<"station.assistant.draft.get">["payload"];
           return this.success(request, { draft: this.stationDriverAssistantService.getDraft(payload.draftId) }) as DesktopResponse<M>;
@@ -1546,6 +1555,43 @@ export class DesktopAdapter {
             runtimeVerified: false,
           });
           return this.success(request, { review }) as DesktopResponse<M>;
+        }
+        case "station.assistant.driver.capability.list": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.capability.list">["payload"];
+          if (Object.keys(payload).some((key) => !["draftId", "expectedRevision", "model"].includes(key))) {
+            throw new Error("Station driver capability list request contains unknown fields.");
+          }
+          const capabilities = this.reviewedCapabilitiesForModel(payload).map(({ inventory, review }) => ({
+            inventoryId: inventory.inventoryId,
+            capabilityReviewId: review.reviewId,
+            sourceReviewId: inventory.reviewId,
+            driverRevisionId: inventory.driverRevisionId,
+            sourceSha256: inventory.sourceSha256,
+            runtimeFingerprintHash: inventory.runtimeFingerprintHash,
+            structuredModelSha256: inventory.structuredModelSha256,
+            instrumentName: inventory.instrumentName,
+            reviewedParameterPathsSha256: review.reviewedParameterPathsSha256,
+            parameterCount: review.allowedParameterPaths.length,
+            confirmedAt: review.confirmedAt,
+            observationStatus: "observed" as const,
+            trustedInventoryCompletion: false as const,
+            complete: false as const,
+            runtimeVerified: false as const,
+          }));
+          return this.success(request, { capabilities }) as DesktopResponse<M>;
+        }
+        case "station.assistant.driver.capability.get": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.capability.get">["payload"];
+          if (
+            Object.keys(payload).some((key) => !["draftId", "expectedRevision", "model", "inventoryId"].includes(key)) ||
+            typeof payload.inventoryId !== "string" || !/^[a-f0-9]{64}$/.test(payload.inventoryId)
+          ) throw new Error("Station driver capability get request is invalid or contains unknown fields.");
+          const matches = this.reviewedCapabilitiesForModel(payload)
+            .filter(({ inventory }) => inventory.inventoryId === payload.inventoryId);
+          if (matches.length !== 1) {
+            throw new Error("Reviewed Station capability is unavailable or stale for the current draft, model, and runtime.");
+          }
+          return this.success(request, { capability: matches[0]! }) as DesktopResponse<M>;
         }
         case "station.assistant.profile.preview": {
           const payload = request.payload as DesktopRequest<"station.assistant.profile.preview">["payload"];
@@ -1719,6 +1765,33 @@ export class DesktopAdapter {
             controlDescriptor,
           });
           return this.success(request, { station: this.stationSummary(station) }) as DesktopResponse<M>;
+        }
+        case "station.detail.get": {
+          const payload = request.payload as DesktopRequest<"station.detail.get">["payload"];
+          if (
+            Object.keys(payload).some((key) => key !== "stationId") ||
+            typeof payload.stationId !== "string"
+          ) throw new Error("Station detail request is invalid or contains unknown fields.");
+          const station = this.stationSummary(this.requireStationRegistry().get(payload.stationId));
+          return this.success(request, {
+            station,
+            health: {
+              registry: {
+                authority: "registry-summary" as const,
+                status: station.health,
+                safetyLock: station.safetyLock,
+                checkedAt: null,
+                liveVerified: false as const,
+              },
+              live: {
+                authority: "project-runtime-health" as const,
+                status: "project-context-required" as const,
+                projectIdRequired: true as const,
+                health: null,
+                reason: "A fresh Station health check requires Project-scoped runtime or simulator state and Project audit context. Open a Project and call station.health.",
+              },
+            },
+          }) as DesktopResponse<M>;
         }
         case "station.health": {
           const payload = request.payload as { projectId: string; stationId: string; allowIdentityQueries: boolean };
@@ -2826,6 +2899,53 @@ export class DesktopAdapter {
       driverExecutionAuthorization: station.driverExecutionAuthorization
         ? structuredClone(station.driverExecutionAuthorization) : undefined,
     };
+  }
+
+  private reviewedCapabilitiesForModel(input: {
+    draftId: string;
+    expectedRevision: number;
+    model: DesktopStructuredStationV1;
+  }): DesktopStationDriverReviewedCapability[] {
+    if (
+      typeof input.draftId !== "string" || !Number.isInteger(input.expectedRevision) || input.expectedRevision < 1 ||
+      !input.model || typeof input.model !== "object" || Array.isArray(input.model) ||
+      input.model.schemaVersion !== "qdevbot.station-yaml-builder/1" ||
+      !Array.isArray(input.model.instruments) || input.model.instruments.length < 1 || input.model.instruments.length > 256
+    ) throw new Error("Station driver capability recovery request is invalid.");
+    const instrumentNames = new Set<string>();
+    const driverRevisionIds: string[] = [];
+    for (const instrument of input.model.instruments) {
+      if (
+        !instrument || typeof instrument !== "object" ||
+        typeof instrument.name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(instrument.name) ||
+        typeof instrument.driverRevisionId !== "string" || !/^[a-f0-9]{64}$/.test(instrument.driverRevisionId) ||
+        instrumentNames.has(instrument.name)
+      ) throw new Error("Station driver capability recovery model is invalid.");
+      instrumentNames.add(instrument.name);
+      if (!driverRevisionIds.includes(instrument.driverRevisionId)) driverRevisionIds.push(instrument.driverRevisionId);
+    }
+    const reviewedDrivers = this.stationDriverAssistantService.resolveReviewedStaticCapabilities({
+      draftId: input.draftId,
+      expectedRevision: input.expectedRevision,
+      driverRevisionIds,
+    });
+    const drivers = new Map(reviewedDrivers.map((candidate) => [candidate.driver.driverRevisionId, candidate]));
+    const dependencies = [...new Set(reviewedDrivers.flatMap((candidate) => candidate.driver.dependencies))].sort();
+    const runtimeFingerprintHash = this.runtimeEnvironmentService.fingerprint(dependencies).fingerprintHash;
+    const structuredModelSha256 = createHash("sha256").update(canonicalJson(input.model)).digest("hex");
+    return this.stationDriverCapabilityService.listReviewedParameterCapabilities().filter(({ inventory, review }) => {
+      const instrument = input.model.instruments.find((candidate) => candidate.name === inventory.instrumentName);
+      const driver = instrument ? drivers.get(instrument.driverRevisionId) : undefined;
+      return Boolean(
+        instrument && driver && inventory.driverRevisionId === instrument.driverRevisionId &&
+        inventory.sourceSha256 === driver.driver.sourceSha256 && inventory.reviewId === driver.review.reviewId &&
+        inventory.runtimeFingerprintHash === runtimeFingerprintHash &&
+        inventory.structuredModelSha256 === structuredModelSha256 &&
+        inventory.observationStatus === "observed" && inventory.trustedInventoryCompletion === false &&
+        inventory.complete === false && inventory.runtimeVerified === false &&
+        review.inventoryId === inventory.inventoryId && review.allowedParameterPaths.length === inventory.suggestedParameterPaths.length
+      );
+    });
   }
 
   private appendAudit(

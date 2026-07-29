@@ -9,6 +9,7 @@ import type { DesktopStructuredStationV1 } from "./station-yaml-builder-service.
 import type {
   DesktopStationDriverCapabilityInventoryV1,
   DesktopStationDriverObservedParameterReviewV1,
+  DesktopStationDriverReviewedCapability,
 } from "./station-driver-capability-service.js";
 
 export const DESKTOP_SCHEMA_VERSION = "1.0.0" as const;
@@ -65,6 +66,44 @@ export interface DesktopStationSummary {
   driverProbe?: DesktopStationDriverProbeEvidence;
   executionTrustStatus?: "missing" | "authorized" | "stale" | "bundled-pinned";
   driverExecutionAuthorization?: DesktopStationDriverExecutionAuthorization;
+}
+
+export interface DesktopStationDetail {
+  station: DesktopStationSummary;
+  health: {
+    registry: {
+      authority: "registry-summary";
+      status: DesktopStationSummary["health"];
+      safetyLock: boolean;
+      checkedAt: null;
+      liveVerified: false;
+    };
+    live: {
+      authority: "project-runtime-health";
+      status: "project-context-required";
+      projectIdRequired: true;
+      health: null;
+      reason: string;
+    };
+  };
+}
+
+export interface DesktopStationDriverCapabilityReviewSummary {
+  inventoryId: string;
+  capabilityReviewId: string;
+  sourceReviewId: string;
+  driverRevisionId: string;
+  sourceSha256: string;
+  runtimeFingerprintHash: string;
+  structuredModelSha256: string;
+  instrumentName: string;
+  reviewedParameterPathsSha256: string;
+  parameterCount: number;
+  confirmedAt: string;
+  observationStatus: "observed";
+  trustedInventoryCompletion: false;
+  complete: false;
+  runtimeVerified: false;
 }
 
 export interface DesktopStationLibraryDriver {
@@ -972,6 +1011,7 @@ export interface DesktopRequestPayloads {
   "station.endpoint.add": { name: string; endpoint: DesktopMcpEndpoint };
   "station.assistant.catalog": Record<string, never>;
   "station.assistant.draft.save": { draftId?: string; expectedRevision?: number; name: string };
+  "station.assistant.draft.list": Record<string, never>;
   "station.assistant.draft.get": { draftId: string };
   "station.assistant.audit.list": { draftId: string };
   "station.assistant.driver.stage": {
@@ -1018,6 +1058,17 @@ export interface DesktopRequestPayloads {
     expectedSuggestedParameterPathsSha256: string;
     confirmed: boolean;
   };
+  "station.assistant.driver.capability.list": {
+    draftId: string;
+    expectedRevision: number;
+    model: DesktopStructuredStationV1;
+  };
+  "station.assistant.driver.capability.get": {
+    draftId: string;
+    expectedRevision: number;
+    model: DesktopStructuredStationV1;
+    inventoryId: string;
+  };
   "station.assistant.profile.preview": {
     draftId: string;
     expectedRevision: number;
@@ -1059,6 +1110,7 @@ export interface DesktopRequestPayloads {
     controlDescriptorJson?: string;
     validatedHash: string;
   };
+  "station.detail.get": { stationId: string };
   "station.health": { projectId: string; stationId: string; allowIdentityQueries: boolean };
   "notebook.summary": { projectId: string; experimentId: string };
   "project.files.list": { projectId: string; relativePath?: string };
@@ -1211,6 +1263,7 @@ export interface DesktopResponsePayloads {
   "station.endpoint.add": { station: DesktopStationSummary };
   "station.assistant.catalog": { catalog: DesktopStationAssistantCatalog };
   "station.assistant.draft.save": { draft: DesktopStationAssistantDraft };
+  "station.assistant.draft.list": { drafts: DesktopStationAssistantDraft[] };
   "station.assistant.draft.get": { draft: DesktopStationAssistantDraft };
   "station.assistant.audit.list": { entries: DesktopStationAssistantAuditEntry[] };
   "station.assistant.driver.stage": { draft: DesktopStationAssistantDraft; driver: DesktopStationDriverRevisionWithSource };
@@ -1227,6 +1280,8 @@ export interface DesktopResponsePayloads {
   };
   "station.assistant.driver.capability.inspect": { inventory: DesktopStationDriverCapabilityInventoryV1 };
   "station.assistant.driver.capability.review.confirm": { review: DesktopStationDriverObservedParameterReviewV1 };
+  "station.assistant.driver.capability.list": { capabilities: DesktopStationDriverCapabilityReviewSummary[] };
+  "station.assistant.driver.capability.get": { capability: DesktopStationDriverReviewedCapability };
   "station.assistant.profile.preview": { preview: DesktopStationProfilePreview };
   "station.assistant.revision.commit": { revision: DesktopStationRevision };
   "station.revision.list": { revisions: DesktopStationRevision[] };
@@ -1245,6 +1300,7 @@ export interface DesktopResponsePayloads {
   };
   "station.draft.validate": { validation: DesktopStationDraftValidation };
   "station.create": { station: DesktopStationSummary };
+  "station.detail.get": DesktopStationDetail;
   "station.health": { station: DesktopStationSummary; health: DesktopStationHealth };
   "notebook.summary": { notebook: DesktopNotebookSummary };
   "project.files.list": {
@@ -1570,6 +1626,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.endpoint.add": true,
   "station.assistant.catalog": true,
   "station.assistant.draft.save": true,
+  "station.assistant.draft.list": true,
   "station.assistant.draft.get": true,
   "station.assistant.audit.list": true,
   "station.assistant.driver.stage": true,
@@ -1579,6 +1636,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.assistant.driver.attachment.list": true,
   "station.assistant.driver.capability.inspect": true,
   "station.assistant.driver.capability.review.confirm": true,
+  "station.assistant.driver.capability.list": true,
+  "station.assistant.driver.capability.get": true,
   "station.assistant.profile.preview": true,
   "station.assistant.revision.commit": true,
   "station.revision.list": true,
@@ -1592,6 +1651,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.resource.identityQuery": true,
   "station.draft.validate": true,
   "station.create": true,
+  "station.detail.get": true,
   "station.health": true,
   "notebook.summary": true,
   "project.files.list": true,
