@@ -304,9 +304,6 @@ export class SimulatedStationProviderService {
     const key = `${kind}:${operationId}`;
     const existing = this.state.operations[key];
     if (existing) return { ...existing, idempotentReplay: true };
-    if (Object.values(this.state.operations).some((operation) => operation.operationId === operationId)) {
-      throw new Error(`operationId ${operationId} was already used for a different safety operation.`);
-    }
     this.state.parameters["demo_gate.dac1"] = 0;
     const operation: PersistedSimulatorOperation = {
       operationId,

@@ -82,11 +82,21 @@ describe("SimulatedStationProviderService", () => {
       .rejects.toThrow(/does not support preserveDeclaredState/i);
   });
 
-  it("rejects reusing one operationId for a different operation kind", async () => {
+  it("executes abort and finalization once per phase under one durable operationId", async () => {
     const { service } = setup();
-    await service.requestSafety("abort", "operation-kind-bound");
-    await expect(service.requestSafety("finalize", "operation-kind-bound"))
-      .rejects.toThrow(/already used for a different safety operation/i);
+    const firstAbort = await service.requestSafety("abort", "operation-phased");
+    const firstFinalize = await service.requestSafety("finalize", "operation-phased");
+    const replayAbort = await service.requestSafety("abort", "operation-phased");
+    const replayFinalize = await service.requestSafety("finalize", "operation-phased");
+
+    expect(firstAbort).toMatchObject({ kind: "abort", executionCount: 1, idempotentReplay: false });
+    expect(firstFinalize).toMatchObject({ kind: "finalize", executionCount: 1, idempotentReplay: false });
+    expect(replayAbort).toMatchObject({ kind: "abort", executionCount: 1, idempotentReplay: true });
+    expect(replayFinalize).toMatchObject({ kind: "finalize", executionCount: 1, idempotentReplay: true });
+    await expect(service.verifySafetyState("operation-phased")).resolves.toMatchObject({
+      safe: true,
+      readbacks: { "demo_gate.dac1": 0 },
+    });
   });
 
   it("reports unsafe readbacks without mutating them during verification", async () => {
