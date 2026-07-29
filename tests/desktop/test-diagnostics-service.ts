@@ -1,5 +1,7 @@
 import { gunzipSync } from "node:zlib";
 import {
+  chmodSync,
+  linkSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -63,12 +65,12 @@ describe("DesktopDiagnosticsService", () => {
   it("exports allowlisted raw logs locally with credentials redacted", () => {
     const item = fixture();
     const auditPath = join(item.projectPath, ".qdevbot", "audit", `${item.experiment.experimentId}.jsonl`);
-    mkdirSync(join(item.projectPath, ".qdevbot", "audit"), { recursive: true });
+    mkdirSync(join(item.projectPath, ".qdevbot", "audit"), { recursive: true, mode: 0o700 });
     writeFileSync(auditPath, [
       JSON.stringify({ summary: "Bearer raw-secret", details: { OPENAI_API_KEY: "sk-live-secret-value" } }),
       JSON.stringify({ endpoint: "https://example.test/mcp?token=query-secret", password: "password-secret" }),
       "",
-    ].join("\n"), "utf8");
+    ].join("\n"), { encoding: "utf8", mode: 0o600 });
     new DesktopRawLogStore(item.projectPath, item.experiment.experimentId).append({
       source: "agent",
       event: "tool.failed",
@@ -114,5 +116,11 @@ describe("DesktopDiagnosticsService", () => {
     const auditLink = join(item.projectPath, ".qdevbot", "operations.jsonl");
     symlinkSync(outside, auditLink);
     expect(() => item.service.export({ destinationPath: join(item.destinationRoot, "second.json.gz") })).toThrow(/log.*symbolic link/i);
+
+    rmSync(auditLink);
+    chmodSync(outside, 0o600);
+    linkSync(outside, auditLink);
+    expect(() => item.service.export({ destinationPath: join(item.destinationRoot, "third.json.gz") }))
+      .toThrow(/private|one link|single.link/i);
   });
 });

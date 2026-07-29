@@ -17,6 +17,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import type { Stats } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
@@ -28,6 +29,20 @@ import type { DesktopProjectStore } from "./project-store.js";
 
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const MAX_BUNDLE_SOURCE_BYTES = 50 * 1024 * 1024;
+
+function currentUid(): number {
+  const getuid = process.getuid;
+  if (typeof getuid !== "function") throw new Error("Diagnostics export requires an operating system user identity.");
+  return getuid();
+}
+
+function isPrivateLogFile(info: Stats): boolean {
+  return info.isFile()
+    && !info.isSymbolicLink()
+    && info.nlink === 1
+    && info.uid === currentUid()
+    && (info.mode & 0o777) === 0o600;
+}
 
 export interface DesktopDiagnosticsServiceOptions {
   adapterVersion: string;
@@ -188,16 +203,36 @@ export class DesktopDiagnosticsService {
       if (!existsSync(path)) return [];
       const info = lstatSync(path);
       if (info.isSymbolicLink()) throw new Error(`Diagnostics log cannot be a symbolic link: ${relative(metadataRoot, path)}`);
-      if (!info.isFile()) throw new Error(`Diagnostics log must be a regular file: ${relative(metadataRoot, path)}`);
+      if (!isPrivateLogFile(info)) {
+        throw new Error(`Diagnostics log must be a current-user 0600 private regular file with one link: ${relative(metadataRoot, path)}`);
+      }
       if (info.size > MAX_LOG_BYTES) throw new Error(`Diagnostics log exceeds the 10 MiB limit: ${relative(metadataRoot, path)}`);
       total += info.size;
       if (total > MAX_BUNDLE_SOURCE_BYTES) throw new Error("Diagnostics logs exceed the 50 MiB export limit.");
       const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
         const opened = fstatSync(descriptor);
+        const current = lstatSync(path);
+        if (
+          !isPrivateLogFile(opened)
+          || !isPrivateLogFile(current)
+          || opened.dev !== current.dev
+          || opened.ino !== current.ino
+        ) throw new Error(`Diagnostics log changed while it was being opened: ${relative(metadataRoot, path)}`);
         const content = readFileSync(descriptor, "utf8");
         const finished = fstatSync(descriptor);
-        if (finished.size !== opened.size || finished.mtimeMs !== opened.mtimeMs) {
+        const after = lstatSync(path);
+        if (
+          !isPrivateLogFile(finished)
+          || !isPrivateLogFile(after)
+          || opened.dev !== finished.dev
+          || opened.ino !== finished.ino
+          || opened.dev !== after.dev
+          || opened.ino !== after.ino
+          || finished.size !== opened.size
+          || finished.mtimeMs !== opened.mtimeMs
+          || after.size !== finished.size
+        ) {
           throw new Error(`Diagnostics log changed during export: ${relative(metadataRoot, path)}`);
         }
         return [{ relativePath: relative(metadataRoot, path), content: redactSecrets(content) }];
