@@ -759,7 +759,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         { ignoreConfiguredDisabledTools: true },
       );
       try {
-        await adapter.connect();
+        // Before the nonce-bound JupyterLab consent frontend attests, only
+        // establish the MCP transport and inspect tool metadata. Instrument
+        // discovery performs a qcodes_instrument_info read and must remain
+        // behind waitForControlFrontend().
+        await adapter.connect({ discoverInstruments: false });
         const toolFailures = validateControlToolNames(adapter.getToolNames());
         if (toolFailures.length > 0) throw new Error(toolFailures.join(" "));
         await this.mcp?.disconnect().catch(() => {});

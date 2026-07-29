@@ -4,7 +4,7 @@
  * InstrMCPAdapter, proxy tool, and transport auto-detection.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -1110,6 +1110,25 @@ describe("InstrMCPAdapter status() — resource counts", () => {
     const adapter = new InstrMCPAdapter({ url: "http://test/mcp" });
     const s = adapter.status() as any;
     expect(s.resourceCount).toBe(0);
+  });
+});
+
+describe("InstrMCPAdapter consent-gated connection", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("can connect transport and tool metadata without reading instrument inventory", async () => {
+    const { InstrMCPManager } = await import("../src/mcp/manager.js");
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    vi.spyOn(InstrMCPManager.prototype, "connect").mockResolvedValue();
+    vi.spyOn(InstrMCPManager.prototype, "getTools").mockReturnValue([]);
+    vi.spyOn(InstrMCPManager.prototype, "getResources").mockReturnValue([]);
+    const discover = vi.spyOn(InstrMCPAdapter.prototype, "discoverInstruments");
+
+    const adapter = new InstrMCPAdapter({ url: "http://127.0.0.1:8123/mcp" });
+    await adapter.connect({ discoverInstruments: false });
+
+    expect(InstrMCPManager.prototype.connect).toHaveBeenCalledOnce();
+    expect(discover).not.toHaveBeenCalled();
   });
 });
 

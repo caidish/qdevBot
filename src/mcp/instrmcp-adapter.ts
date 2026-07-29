@@ -101,13 +101,17 @@ export class InstrMCPAdapter {
   /**
    * Explicitly connect to the instrMCP server.
    */
-  async connect(): Promise<void> {
+  async connect(options: { discoverInstruments?: boolean } = {}): Promise<void> {
     await this.manager.connect();
     // Update cache with fresh tool + resource metadata so search/status
     // remain useful when offline.
     const tools = this.manager.getTools();
     const resources = this.manager.getResources();
     this.cache.save([...tools], [...resources]);
+    if (options.discoverInstruments === false) {
+      this.discoveryPromise = null;
+      return;
+    }
     // Discover instruments at startup so the system prompt can include station context.
     this.discoveryPromise = this.discoverInstruments().catch(() => {});
     await this.discoveryPromise;
