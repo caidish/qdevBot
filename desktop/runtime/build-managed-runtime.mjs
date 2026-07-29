@@ -11,10 +11,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readlinkSync,
+  realpathSync,
   readdirSync,
   renameSync,
   rmSync,
   symlinkSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -69,9 +71,15 @@ function gitRevision(path) {
 }
 
 function assertPythonSource(path, label) {
-  const resolved = resolve(path);
-  if (!existsSync(resolved) || !lstatSync(resolved).isDirectory() || !existsSync(join(resolved, "pyproject.toml"))) {
-    throw new Error(`${label} must be a real Python source tree with pyproject.toml: ${resolved}`);
+  const requested = resolve(path);
+  let resolved;
+  try {
+    resolved = realpathSync(requested);
+  } catch {
+    throw new Error(`${label} must be a real Python source tree with pyproject.toml: ${requested}`);
+  }
+  if (!statSync(resolved).isDirectory() || !existsSync(join(resolved, "pyproject.toml"))) {
+    throw new Error(`${label} must be a real Python source tree with pyproject.toml: ${requested}`);
   }
   return resolved;
 }

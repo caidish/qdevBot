@@ -188,6 +188,7 @@ function verifyExtractedTree(root, expected) {
 }
 
 export function probeRuntimePython(pythonPath, runtimeRoot) {
+  const canonicalRuntimeRoot = realpathSync(runtimeRoot);
   const script = [
     "import importlib.metadata as metadata, importlib.util, json, os, platform, sys",
     `modules = ${JSON.stringify(MODULE_BY_DISTRIBUTION)}`,
@@ -210,14 +211,14 @@ export function probeRuntimePython(pythonPath, runtimeRoot) {
     },
   });
   const result = JSON.parse(output.trim());
-  if (!within(runtimeRoot, result.executable)) {
-    throw new Error("Managed runtime Python resolves outside the packaged runtime.");
+  if (!within(canonicalRuntimeRoot, result.executable)) {
+    throw new Error(`Managed runtime Python resolves outside the packaged runtime: ${result.executable}`);
   }
   for (const name of MANAGED_RUNTIME_DISTRIBUTIONS) {
     if (typeof result.packages?.[name] !== "string" || !result.packages[name]) {
       throw new Error(`Managed runtime package is missing: ${name}.`);
     }
-    if (typeof result.modulePaths?.[name] !== "string" || !within(runtimeRoot, result.modulePaths[name])) {
+    if (typeof result.modulePaths?.[name] !== "string" || !within(canonicalRuntimeRoot, result.modulePaths[name])) {
       throw new Error(`Managed runtime module resolves outside the packaged runtime: ${name}.`);
     }
   }
