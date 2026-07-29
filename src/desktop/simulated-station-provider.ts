@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "./contract.js";
+import type { DesktopStationSafetyProvider } from "./station-safety-provider-registry.js";
 
 export const SIMULATED_STATION_PROVIDER_ID = "qdevbot.simulated-station";
 export const SIMULATED_STATION_DRIVER_FILENAME = "qdevbot_desktop_simulator.py";
@@ -279,7 +280,10 @@ export class SimulatedStationProviderService {
     return body as SimulatedSafetyResult;
   }
 
-  async verifySafetyState(): Promise<SimulatedSafetyVerification> {
+  async verifySafetyState(operationId?: string): Promise<SimulatedSafetyVerification> {
+    if (operationId !== undefined && !Object.values(this.state.operations).some((operation) => operation.operationId === operationId)) {
+      throw new Error(`No simulated safety operation is recorded for operationId ${operationId}.`);
+    }
     const endpoint = await this.start();
     const response = await fetch(`${endpoint.url}/v1/parameter/demo_gate/dac1`, {
       headers: { Authorization: `Bearer ${endpoint.token}` },
@@ -318,5 +322,63 @@ export class SimulatedStationProviderService {
 
   private persist(): void {
     writeJsonAtomic(this.statePath, this.state);
+  }
+}
+
+/** Registry-facing adapter for the bundled independent simulator safety path. */
+export class DesktopSimulatedStationSafetyProvider implements DesktopStationSafetyProvider {
+  readonly providerId = SIMULATED_STATION_PROVIDER_ID;
+  readonly providerRevision = SIMULATED_STATION_PROVIDER_REVISION;
+
+  constructor(private readonly service: SimulatedStationProviderService) {}
+
+  async checkHealth(_snapshotId: string, _allowIdentityQueries: boolean) {
+    const result = await this.service.verifySafetyState();
+    return {
+      healthy: true,
+      readbacks: [{
+        instrument: "demo_gate",
+        parameter: "dac1",
+        value: result.readbacks["demo_gate.dac1"],
+        observedAt: new Date().toISOString(),
+      }],
+    };
+  }
+
+  async abort(operationId: string) {
+    const result = await this.service.requestSafety("abort", operationId);
+    return {
+      operationId,
+      steps: [{
+        stepId: "simulator-abort",
+        status: "completed" as const,
+        detail: result.idempotentReplay ? "Previously completed result returned." : "Simulated gate returned to zero.",
+      }],
+    };
+  }
+
+  async finalize(operationId: string, preserveDeclaredState: boolean) {
+    const result = await this.service.requestSafety("finalize", operationId, preserveDeclaredState);
+    return {
+      operationId,
+      steps: [{
+        stepId: "simulator-finalize",
+        status: "completed" as const,
+        detail: result.idempotentReplay ? "Previously completed result returned." : "Simulated gate returned to zero.",
+      }],
+    };
+  }
+
+  async readFinal(operationId: string) {
+    const result = await this.service.verifySafetyState(operationId);
+    return {
+      operationId,
+      readbacks: [{
+        instrument: "demo_gate",
+        parameter: "dac1",
+        value: result.readbacks["demo_gate.dac1"],
+        observedAt: new Date().toISOString(),
+      }],
+    };
   }
 }

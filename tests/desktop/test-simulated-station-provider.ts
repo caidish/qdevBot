@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   SIMULATED_STATION_PROVIDER_REVISION,
+  DesktopSimulatedStationSafetyProvider,
   SimulatedStationProviderService,
   simulatedStationControlDescriptor,
 } from "../../src/desktop/simulated-station-provider.js";
@@ -106,6 +107,30 @@ describe("SimulatedStationProviderService", () => {
       safe: false,
       failedInstruments: ["demo_gate"],
       readbacks: { "demo_gate.dac1": -0.25 },
+    });
+  });
+
+  it("implements the registry provider protocol with attributed fresh readbacks", async () => {
+    const { service } = setup();
+    const provider = new DesktopSimulatedStationSafetyProvider(service);
+    const endpoint = await service.start();
+    await fetch(`${endpoint.url}/v1/parameter/demo_gate/dac1`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${endpoint.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ value: 0.4 }),
+    });
+
+    await expect(provider.checkHealth("snapshot-1", false)).resolves.toMatchObject({
+      healthy: true,
+      readbacks: [{ instrument: "demo_gate", parameter: "dac1", value: 0.4 }],
+    });
+    await expect(provider.finalize("operation-1", false)).resolves.toMatchObject({
+      operationId: "operation-1",
+      steps: [{ stepId: "simulator-finalize", status: "completed" }],
+    });
+    await expect(provider.readFinal("operation-1")).resolves.toMatchObject({
+      operationId: "operation-1",
+      readbacks: [{ instrument: "demo_gate", parameter: "dac1", value: 0 }],
     });
   });
 
