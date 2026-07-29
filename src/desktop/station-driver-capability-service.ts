@@ -2,11 +2,21 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
   mkdtempSync,
+  openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -157,12 +167,27 @@ export interface DesktopStationDriverCapabilityInspection {
 }
 
 export interface DesktopStationDriverCapabilityServiceOptions {
+  storagePath?: string;
   sandboxExecutablePath?: string;
   timeoutMs?: number;
   maxDepth?: number;
   maxItems?: number;
   maxOutputBytes?: number;
   maxSourceBytes?: number;
+}
+
+export interface DesktopStationDriverReviewedCapabilityQuery {
+  driverRevisionId: string;
+  sourceSha256: string;
+  reviewId: string;
+  runtimeFingerprintHash: string;
+  structuredModelSha256: string;
+  instrumentName: string;
+}
+
+export interface DesktopStationDriverReviewedCapability {
+  inventory: DesktopStationDriverCapabilityInventoryV1;
+  review: DesktopStationDriverObservedParameterReviewV1;
 }
 
 interface NormalizedInspection {
@@ -601,6 +626,103 @@ function exactRuntimeIdentity(runtime: Omit<DesktopRuntimeFingerprint, "createdA
   }
 }
 
+const CAPABILITY_RECORD_SCHEMA = "qdevbot.station-driver-capability-record/1" as const;
+
+function ensurePrivateDirectory(path: string): void {
+  if (!existsSync(path)) mkdirSync(path, { recursive: true, mode: 0o700 });
+  const status = lstatSync(path);
+  if (!status.isDirectory() || status.isSymbolicLink()) {
+    throw new Error("Station capability storage is unsafe.");
+  }
+  chmodSync(path, 0o700);
+}
+
+function fsyncDirectory(path: string): void {
+  const descriptor = openSync(path, constants.O_RDONLY);
+  try { fsyncSync(descriptor); } finally { closeSync(descriptor); }
+}
+
+function readOrCreateCapabilityKey(storagePath: string): Buffer {
+  const path = join(storagePath, ".authority.key");
+  if (!existsSync(path)) {
+    const key = randomBytes(32);
+    let descriptor: number | null = null;
+    try {
+      descriptor = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      writeFileSync(descriptor, key);
+      fsyncSync(descriptor);
+      fsyncDirectory(storagePath);
+      return key;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    } finally {
+      if (descriptor !== null) closeSync(descriptor);
+    }
+  }
+  const status = lstatSync(path);
+  if (!status.isFile() || status.isSymbolicLink() || status.nlink !== 1 || status.size !== 32) {
+    throw new Error("Station capability authority key is unsafe or corrupt.");
+  }
+  chmodSync(path, 0o600);
+  const key = readFileSync(path);
+  if (key.length !== 32) throw new Error("Station capability authority key is corrupt.");
+  return key;
+}
+
+function signedRecordMac(key: Buffer, payload: unknown): string {
+  return createHmac("sha256", key)
+    .update("qdevbot.station-driver-capability-record\0")
+    .update(canonicalJson(payload))
+    .digest("hex");
+}
+
+function writeSignedCapabilityRecord(path: string, key: Buffer, payload: unknown): void {
+  const directory = dirname(path);
+  const temporary = join(directory, `.${basename(path)}.${process.pid}.${randomBytes(12).toString("hex")}.tmp`);
+  const envelope = {
+    schemaVersion: CAPABILITY_RECORD_SCHEMA,
+    payload,
+    recordMac: signedRecordMac(key, payload),
+  };
+  let descriptor: number | null = null;
+  try {
+    descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    writeFileSync(descriptor, `${JSON.stringify(envelope)}\n`, "utf8");
+    fsyncSync(descriptor);
+    closeSync(descriptor);
+    descriptor = null;
+    renameSync(temporary, path);
+    chmodSync(path, 0o600);
+    fsyncDirectory(directory);
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
+    if (existsSync(temporary)) unlinkSync(temporary);
+  }
+}
+
+function readSignedCapabilityRecord<T>(path: string, key: Buffer): T {
+  const status = lstatSync(path);
+  if (!status.isFile() || status.isSymbolicLink() || status.nlink !== 1 || status.size > 8 * 1024 * 1024) {
+    throw new Error("Station capability record is unsafe or corrupt.");
+  }
+  const envelope = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  if (
+    !envelope || typeof envelope !== "object" || Array.isArray(envelope) ||
+    Object.keys(envelope).sort().join(",") !== "payload,recordMac,schemaVersion" ||
+    envelope.schemaVersion !== CAPABILITY_RECORD_SCHEMA || typeof envelope.recordMac !== "string" ||
+    !SHA256_PATTERN.test(envelope.recordMac)
+  ) throw new Error("Station capability record is corrupt.");
+  const expected = signedRecordMac(key, envelope.payload);
+  if (!timingSafeEqual(Buffer.from(envelope.recordMac, "hex"), Buffer.from(expected, "hex"))) {
+    throw new Error("Station capability record authentication failed.");
+  }
+  return envelope.payload as T;
+}
+
+function reviewedCapabilityLookupId(input: DesktopStationDriverReviewedCapabilityQuery): string {
+  return sha256(canonicalJson({ policyRevision: POLICY_REVISION, ...input }));
+}
+
 function stationValueToPlain(value: DesktopStationValueV1, depth = 0): unknown {
   if (depth > 16) throw new Error("Station model init value exceeds the capability probe depth limit.");
   switch (value.kind) {
@@ -767,7 +889,10 @@ export class DesktopStationDriverCapabilityService {
   private readonly maxItems: number;
   private readonly maxOutputBytes: number;
   private readonly maxSourceBytes: number;
-  private readonly reviewSigningKey = randomBytes(32);
+  private readonly storagePath: string | null;
+  private readonly inventoryStoragePath: string | null;
+  private readonly reviewStoragePath: string | null;
+  private readonly reviewSigningKey: Buffer;
   private readonly observedInventories = new Map<string, DesktopStationDriverCapabilityInventoryV1>();
 
   constructor(options: DesktopStationDriverCapabilityServiceOptions = {}) {
@@ -784,6 +909,19 @@ export class DesktopStationDriverCapabilityService {
       !Number.isInteger(this.maxOutputBytes) || this.maxOutputBytes < 4_096 || this.maxOutputBytes > 8 * 1024 * 1024 ||
       !Number.isInteger(this.maxSourceBytes) || this.maxSourceBytes < 1_024 || this.maxSourceBytes > 4 * 1024 * 1024
     ) throw new Error("Station driver capability budgets are invalid.");
+    this.storagePath = options.storagePath ? resolve(options.storagePath) : null;
+    if (this.storagePath) {
+      ensurePrivateDirectory(this.storagePath);
+      this.inventoryStoragePath = join(this.storagePath, "inventories");
+      this.reviewStoragePath = join(this.storagePath, "reviews");
+      ensurePrivateDirectory(this.inventoryStoragePath);
+      ensurePrivateDirectory(this.reviewStoragePath);
+      this.reviewSigningKey = readOrCreateCapabilityKey(this.storagePath);
+    } else {
+      this.inventoryStoragePath = null;
+      this.reviewStoragePath = null;
+      this.reviewSigningKey = randomBytes(32);
+    }
   }
 
   async inspect(input: DesktopStationDriverCapabilityInspection): Promise<DesktopStationDriverCapabilityInventoryV1> {
@@ -805,7 +943,7 @@ export class DesktopStationDriverCapabilityService {
     confirmed: boolean;
   }): DesktopStationDriverObservedParameterReviewV1 {
     if (input.confirmed !== true) throw new Error("Explicit parameter capability review confirmation is required.");
-    const inventory = this.observedInventories.get(input.expectedInventoryId);
+    const inventory = this.loadObservedInventory(input.expectedInventoryId);
     if (!inventory) throw new Error("Observed parameter inventory is not a current host-owned observation.");
     if (
       inventory.schemaVersion !== POLICY_REVISION || inventory.inventoryId !== input.expectedInventoryId ||
@@ -838,7 +976,39 @@ export class DesktopStationDriverCapabilityService {
       confirmedAt,
       allowedParameterPaths: suggested,
     };
-    return { ...attestation, reviewId: this.signReview(attestation) };
+    const review = { ...attestation, reviewId: this.signReview(attestation) };
+    this.persistReviewedCapability(inventory, review);
+    return review;
+  }
+
+  findReviewedParameterCapability(
+    input: DesktopStationDriverReviewedCapabilityQuery,
+  ): DesktopStationDriverReviewedCapability | null {
+    if (
+      !SHA256_PATTERN.test(input.driverRevisionId) || !SHA256_PATTERN.test(input.sourceSha256) ||
+      !UUID_PATTERN.test(input.reviewId) || !SHA256_PATTERN.test(input.runtimeFingerprintHash) ||
+      !SHA256_PATTERN.test(input.structuredModelSha256) || !IDENTIFIER_PATTERN.test(input.instrumentName)
+    ) throw new Error("Reviewed Station parameter capability query is invalid.");
+    if (!this.reviewStoragePath) return null;
+    const path = join(this.reviewStoragePath, `${reviewedCapabilityLookupId(input)}.json`);
+    if (!existsSync(path)) return null;
+    const record = readSignedCapabilityRecord<DesktopStationDriverReviewedCapability>(path, this.reviewSigningKey);
+    const inventory = record.inventory;
+    const review = record.review;
+    const actualQuery: DesktopStationDriverReviewedCapabilityQuery = {
+      driverRevisionId: inventory.driverRevisionId,
+      sourceSha256: inventory.sourceSha256,
+      reviewId: inventory.reviewId,
+      runtimeFingerprintHash: inventory.runtimeFingerprintHash,
+      structuredModelSha256: inventory.structuredModelSha256,
+      instrumentName: inventory.instrumentName,
+    };
+    if (canonicalJson(actualQuery) !== canonicalJson(input)) {
+      throw new Error("Reviewed Station parameter capability record does not match its lookup authority.");
+    }
+    this.observedInventories.set(inventory.inventoryId, structuredClone(inventory));
+    this.requireReviewedAllowedParameterPaths(inventory, review);
+    return { inventory: structuredClone(inventory), review: structuredClone(review) };
   }
 
   requireReviewedAllowedParameterPaths(
@@ -863,11 +1033,51 @@ export class DesktopStationDriverCapabilityService {
 
   private rememberInventory(inventory: DesktopStationDriverCapabilityInventoryV1): void {
     this.observedInventories.set(inventory.inventoryId, structuredClone(inventory));
+    if (this.inventoryStoragePath) {
+      writeSignedCapabilityRecord(
+        join(this.inventoryStoragePath, `${inventory.inventoryId}.json`),
+        this.reviewSigningKey,
+        inventory,
+      );
+    }
     while (this.observedInventories.size > 128) {
       const oldest = this.observedInventories.keys().next().value as string | undefined;
       if (!oldest) break;
       this.observedInventories.delete(oldest);
     }
+  }
+
+  private loadObservedInventory(inventoryId: string): DesktopStationDriverCapabilityInventoryV1 | undefined {
+    if (!SHA256_PATTERN.test(inventoryId)) return undefined;
+    const memory = this.observedInventories.get(inventoryId);
+    if (memory) return structuredClone(memory);
+    if (!this.inventoryStoragePath) return undefined;
+    const path = join(this.inventoryStoragePath, `${inventoryId}.json`);
+    if (!existsSync(path)) return undefined;
+    const inventory = readSignedCapabilityRecord<DesktopStationDriverCapabilityInventoryV1>(path, this.reviewSigningKey);
+    if (inventory.inventoryId !== inventoryId) throw new Error("Persisted Station capability inventory identity is corrupt.");
+    this.observedInventories.set(inventoryId, structuredClone(inventory));
+    return inventory;
+  }
+
+  private persistReviewedCapability(
+    inventory: DesktopStationDriverCapabilityInventoryV1,
+    review: DesktopStationDriverObservedParameterReviewV1,
+  ): void {
+    if (!this.reviewStoragePath) return;
+    const query: DesktopStationDriverReviewedCapabilityQuery = {
+      driverRevisionId: inventory.driverRevisionId,
+      sourceSha256: inventory.sourceSha256,
+      reviewId: inventory.reviewId,
+      runtimeFingerprintHash: inventory.runtimeFingerprintHash,
+      structuredModelSha256: inventory.structuredModelSha256,
+      instrumentName: inventory.instrumentName,
+    };
+    writeSignedCapabilityRecord(
+      join(this.reviewStoragePath, `${reviewedCapabilityLookupId(query)}.json`),
+      this.reviewSigningKey,
+      { inventory, review } satisfies DesktopStationDriverReviewedCapability,
+    );
   }
 
   private signReview(attestation: Omit<DesktopStationDriverObservedParameterReviewV1, "reviewId">): string {

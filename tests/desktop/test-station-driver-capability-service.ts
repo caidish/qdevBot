@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -286,6 +286,49 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
 
     const callerMutatedInventory = { ...inventory, observedAt: new Date(0).toISOString() };
     expect(() => provider.requireReviewedAllowedParameterPaths(callerMutatedInventory, reviewed)).toThrow(/invalid|stale/i);
+  }, 60_000);
+
+  it("persists an exact host-authenticated review across restart and rejects record tampering", async () => {
+    const source = [
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter(name='reading')",
+      "",
+    ].join("\n");
+    const input = inspection(source);
+    const storagePath = tempRoot("qdevbot-capability-persistence-");
+    const first = service({ storagePath });
+    const inventory = await first.inspect(input);
+    const review = first.confirmObservedParameterReview({
+      expectedInventoryId: inventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: sha256(canonicalJson(inventory.suggestedParameterPaths)),
+      confirmed: true,
+    });
+    const query = {
+      driverRevisionId: input.driver.driverRevisionId,
+      sourceSha256: input.driver.sourceSha256,
+      reviewId: input.review.reviewId,
+      runtimeFingerprintHash: input.runtimeFingerprint.fingerprintHash,
+      structuredModelSha256: input.structuredModelSha256,
+      instrumentName: input.instrumentName,
+    };
+
+    const restarted = service({ storagePath });
+    expect(restarted.findReviewedParameterCapability(query)).toEqual({ inventory, review });
+    expect(restarted.findReviewedParameterCapability({
+      ...query,
+      structuredModelSha256: "f".repeat(64),
+    })).toBeNull();
+
+    const reviewFiles = readdirSync(join(storagePath, "reviews"));
+    expect(reviewFiles).toHaveLength(1);
+    const reviewPath = join(storagePath, "reviews", reviewFiles[0]!);
+    const envelope = JSON.parse(readFileSync(reviewPath, "utf8"));
+    envelope.payload.review.allowedParameterPaths = ["forged"];
+    writeFileSync(reviewPath, `${JSON.stringify(envelope)}\n`, "utf8");
+    expect(() => service({ storagePath }).findReviewedParameterCapability(query)).toThrow(/authentication/i);
   }, 60_000);
 
   it("fails closed and records caught file, device, network, subprocess and dynamic-exec attempts", async () => {

@@ -214,6 +214,8 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.stage");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.detach");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.list");
+    expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.inspect");
+    expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.review.confirm");
     expect((response.payload as any).capabilities).toContain("station.assistant.profile.preview");
     expect((response.payload as any).capabilities).toContain("station.assistant.revision.commit");
     expect((response.payload as any).capabilities).toContain("station.revision.executionTrust.review");
@@ -1123,7 +1125,7 @@ describe("DesktopAdapter", () => {
       condaEnvironmentRunner: () => [],
       probeRunner: () => ({
         pythonVersion: "3.13.5",
-        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0" },
+        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0", qmeasure: "1.2.7" },
       }),
     });
     const { adapter, experiment, projectPath } = setup({ runtimeEnvironmentService });
@@ -1369,7 +1371,7 @@ describe("DesktopAdapter", () => {
       condaEnvironmentRunner: () => [conda],
       probeRunner: () => ({
         pythonVersion: "3.13.5",
-        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0" },
+        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0", qmeasure: "1.2.7" },
       }),
       fingerprintRunner: (_pythonPath, dependencies) => ({
         python: {
@@ -1385,9 +1387,9 @@ describe("DesktopAdapter", () => {
           version: "3.13.5",
           implementation: "CPython", platform: "Darwin", machine: "arm64",
         },
-        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0" },
+        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0", qmeasure: "1.2.7" },
         packageArtifacts: Object.fromEntries([
-          ["ipykernel", "6.30.0"], ["instrmcp", "2.3.5"], ["jupyterlab", "4.5.6"], ["qcodes", "0.56.0"],
+          ["ipykernel", "6.30.0"], ["instrmcp", "2.3.5"], ["jupyterlab", "4.5.6"], ["qcodes", "0.56.0"], ["qmeasure", "1.2.7"],
         ].map(([name, version]) => [name, {
           version,
           metadataSha256: "3".repeat(64),
@@ -1477,6 +1479,7 @@ describe("DesktopAdapter", () => {
       instrmcp: "2.3.5",
       jupyterlab: "4.5.6",
       qcodes: "0.56.0",
+      qmeasure: "1.2.7",
     };
     const manifest: DesktopManagedRuntimeManifest = {
       schemaVersion: 1,
@@ -1498,6 +1501,7 @@ describe("DesktopAdapter", () => {
         instrmcp: versions.instrmcp,
         jupyterlab: versions.jupyterlab,
         qcodes: versions.qcodes,
+        qmeasure: versions.qmeasure,
       },
     });
     const environmentService = new DesktopRuntimeEnvironmentService({

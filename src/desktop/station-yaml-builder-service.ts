@@ -105,7 +105,7 @@ export interface DesktopStationYamlResolvedDriver {
   requiresPort: boolean;
   allowedParameterPaths: string[];
   reservedAliasNames: string[];
-  capabilityEvidence: "reviewed-static" | "probed-runtime";
+  capabilityEvidence: "reviewed-static" | "reviewed-runtime-observation" | "probed-runtime";
   runtimeVerified: boolean;
 }
 
@@ -265,12 +265,16 @@ function normalizeDriverBinding(value: unknown, expectedRevisionId: string): Des
   if (!MODULE_PATTERN.test(moduleName) || !IDENTIFIER_PATTERN.test(className) || isSensitiveMaterialName(moduleName) || isSensitiveMaterialName(className)) {
     throw new Error("Resolved driver module and class must be Python identifiers.");
   }
-  if (value.capabilityEvidence !== "reviewed-static" && value.capabilityEvidence !== "probed-runtime") {
+  if (
+    value.capabilityEvidence !== "reviewed-static" &&
+    value.capabilityEvidence !== "reviewed-runtime-observation" &&
+    value.capabilityEvidence !== "probed-runtime"
+  ) {
     throw new Error("Resolved driver capability evidence kind is invalid.");
   }
   if (typeof value.runtimeVerified !== "boolean") throw new Error("Resolved driver runtime verification flag is invalid.");
-  if (value.capabilityEvidence === "reviewed-static" && value.runtimeVerified) {
-    throw new Error("Reviewed-static driver capabilities cannot claim runtime verification.");
+  if (["reviewed-static", "reviewed-runtime-observation"].includes(String(value.capabilityEvidence)) && value.runtimeVerified) {
+    throw new Error("Reviewed static or observed driver capabilities cannot claim runtime verification.");
   }
   if (value.capabilityEvidence === "probed-runtime" && !value.runtimeVerified) {
     throw new Error("Probed-runtime driver capabilities require runtime verification evidence.");

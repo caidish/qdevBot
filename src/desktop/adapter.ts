@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -47,6 +47,7 @@ import { DesktopStationDriverAssistantService } from "./station-driver-assistant
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "./station-promotion-service.js";
 import { DesktopStationDriverProbeService } from "./station-driver-probe-service.js";
+import { DesktopStationDriverCapabilityService } from "./station-driver-capability-service.js";
 import {
   DesktopMacOSDriverProbeSandbox,
   type DesktopDriverProbeSandbox,
@@ -75,6 +76,17 @@ function validateInstrMcpToolName(value: string): string {
     throw new Error("InstrMCP tool name is invalid.");
   }
   return name;
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 function validateInstrMcpParamFilter(value: DesktopInstrMcpParamFilter): DesktopInstrMcpParamFilter {
@@ -299,6 +311,7 @@ export interface DesktopAdapterOptions {
   stationRegistry?: DesktopStationRegistry;
   stationDraftService?: DesktopStationDraftService;
   stationDriverAssistantService?: DesktopStationDriverAssistantService;
+  stationDriverCapabilityService?: DesktopStationDriverCapabilityService;
   stationProfileRevisionService?: DesktopStationProfileRevisionService;
   stationPromotionService?: DesktopStationPromotionService;
   stationDriverProbeService?: DesktopStationDriverProbeService;
@@ -519,6 +532,7 @@ export class DesktopAdapter {
   private readonly credentialStore: DesktopCredentialStore;
   private readonly stationDraftService: DesktopStationDraftService;
   private readonly stationDriverAssistantService: DesktopStationDriverAssistantService;
+  private readonly stationDriverCapabilityService: DesktopStationDriverCapabilityService;
   private readonly stationProfileRevisionService: DesktopStationProfileRevisionService;
   private readonly stationDriverProbeReceiptVerifier: DesktopStationDriverProbeReceiptVerifier;
   private readonly stationDriverProbeRuntimeVerifier: DesktopStationDriverProbeRuntimeVerifier;
@@ -573,11 +587,15 @@ export class DesktopAdapter {
       join(this.configService.configDirectory, "stations"),
       () => this.runtimeEnvironmentService.getSelectedPythonPath(),
     );
+    this.stationDriverCapabilityService = options.stationDriverCapabilityService ?? new DesktopStationDriverCapabilityService({
+      storagePath: join(this.configService.configDirectory, "stations", ".capabilities"),
+    });
     this.stationProfileRevisionService = options.stationProfileRevisionService ?? new DesktopStationProfileRevisionService({
       storagePath: join(this.configService.configDirectory, "stations"),
       driverAssistant: this.stationDriverAssistantService,
       stationDraftService: this.stationDraftService,
       runtimeEnvironmentService: this.runtimeEnvironmentService,
+      driverCapabilityService: this.stationDriverCapabilityService,
     });
     this.stationDriverProbeReceiptVerifier = (evidence, receipt) =>
       this.stationProfileRevisionService.verifyDriverProbeReceipt(evidence, receipt);
@@ -1242,6 +1260,97 @@ export class DesktopAdapter {
             throw new Error("Driver attachment list request contains unknown fields.");
           }
           return this.success(request, this.stationDriverAssistantService.listDriverAttachments(payload.draftId)) as DesktopResponse<M>;
+        }
+        case "station.assistant.driver.capability.inspect": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.capability.inspect">["payload"];
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload) ||
+            Object.keys(payload).some((key) => !["draftId", "expectedRevision", "model", "instrumentName"].includes(key)) ||
+            typeof payload.draftId !== "string" || !Number.isInteger(payload.expectedRevision) ||
+            typeof payload.instrumentName !== "string" ||
+            !payload.model || typeof payload.model !== "object" || Array.isArray(payload.model) ||
+            !Array.isArray(payload.model.instruments)
+          ) throw new Error("Station driver capability inspection request is invalid or contains unknown fields.");
+          const matchingInstruments = payload.model.instruments.filter((instrument) => (
+            instrument && typeof instrument === "object" && instrument.name === payload.instrumentName
+          ));
+          if (matchingInstruments.length !== 1) throw new Error("Station capability instrument selection is invalid.");
+          const selectedInstrument = matchingInstruments[0]!;
+          const driverRevisionIds = [...new Set(payload.model.instruments.map((instrument) => instrument.driverRevisionId))];
+          const capabilities = this.stationDriverAssistantService.resolveReviewedStaticCapabilities({
+            draftId: payload.draftId,
+            expectedRevision: payload.expectedRevision,
+            driverRevisionIds,
+          });
+          const capability = capabilities.find((candidate) => (
+            candidate.driver.driverRevisionId === selectedInstrument.driverRevisionId
+          ));
+          if (!capability) throw new Error("Station capability instrument does not use a reviewed attached driver.");
+          const dependencies = [...new Set(capabilities.flatMap((candidate) => candidate.driver.dependencies))].sort();
+          const { createdAt: _createdAt, ...runtimeFingerprint } = this.runtimeEnvironmentService.fingerprint(dependencies);
+          const structuredModelSha256 = createHash("sha256").update(canonicalJson(payload.model)).digest("hex");
+          const inventory = await this.stationDriverCapabilityService.inspect({
+            runtimeFingerprint,
+            driver: {
+              driverRevisionId: capability.driver.driverRevisionId,
+              sourceSha256: capability.driver.sourceSha256,
+              moduleName: capability.driver.moduleName,
+              className: capability.driver.className,
+              source: capability.driver.source,
+            },
+            review: {
+              reviewId: capability.review.reviewId,
+              driverRevisionId: capability.review.driverRevisionId,
+              sourceSha256: capability.review.sourceSha256,
+              confirmed: true,
+            },
+            model: payload.model,
+            structuredModelSha256,
+            instrumentName: payload.instrumentName,
+          });
+          this.appendAudit("station", inventory.observationStatus === "observed"
+            ? "Station driver capability candidate ran in the macOS sandbox; inventory completion remains unauthenticated"
+            : "Station driver capability sandbox observation failed closed", {
+            inventoryId: inventory.inventoryId,
+            driverRevisionId: inventory.driverRevisionId,
+            sourceSha256: inventory.sourceSha256,
+            reviewId: inventory.reviewId,
+            runtimeFingerprintHash: inventory.runtimeFingerprintHash,
+            structuredModelSha256: inventory.structuredModelSha256,
+            instrumentName: inventory.instrumentName,
+            observationStatus: inventory.observationStatus,
+            trustedInventoryCompletion: false,
+            runtimeVerified: false,
+            candidateSourceExecuted: true,
+            instrumentInstantiated: inventory.instrumentInstantiated,
+            externalIoAllowed: false,
+          });
+          return this.success(request, { inventory }) as DesktopResponse<M>;
+        }
+        case "station.assistant.driver.capability.review.confirm": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.capability.review.confirm">["payload"];
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload) ||
+            Object.keys(payload).some((key) => ![
+              "expectedInventoryId", "expectedSuggestedParameterPathsSha256", "confirmed",
+            ].includes(key)) ||
+            typeof payload.expectedInventoryId !== "string" ||
+            typeof payload.expectedSuggestedParameterPathsSha256 !== "string" ||
+            typeof payload.confirmed !== "boolean"
+          ) throw new Error("Station driver capability review request is invalid or contains unknown fields.");
+          const review = this.stationDriverCapabilityService.confirmObservedParameterReview(payload);
+          this.appendAudit("station", "Observed Station driver parameter paths explicitly reviewed by the local user", {
+            inventoryId: review.inventoryId,
+            reviewId: review.reviewId,
+            driverRevisionId: review.driverRevisionId,
+            sourceSha256: review.sourceSha256,
+            runtimeFingerprintHash: review.runtimeFingerprintHash,
+            structuredModelSha256: review.structuredModelSha256,
+            reviewedParameterPathsSha256: review.reviewedParameterPathsSha256,
+            trustedInventoryCompletion: false,
+            runtimeVerified: false,
+          });
+          return this.success(request, { review }) as DesktopResponse<M>;
         }
         case "station.assistant.profile.preview": {
           const payload = request.payload as DesktopRequest<"station.assistant.profile.preview">["payload"];

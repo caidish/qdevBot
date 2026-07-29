@@ -155,6 +155,7 @@ export async function startDesktopSupervisorServer(
     stationRegistry: options.stationRegistry,
     stationDraftService: options.stationDraftService,
     stationDriverAssistantService: options.stationDriverAssistantService,
+    stationDriverCapabilityService: options.stationDriverCapabilityService,
     stationProfileRevisionService: options.stationProfileRevisionService,
     stationPromotionService: options.stationPromotionService,
     stationDriverProbeService: options.stationDriverProbeService,

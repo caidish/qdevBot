@@ -6,6 +6,10 @@
  */
 
 import type { DesktopStructuredStationV1 } from "./station-yaml-builder-service.js";
+import type {
+  DesktopStationDriverCapabilityInventoryV1,
+  DesktopStationDriverObservedParameterReviewV1,
+} from "./station-driver-capability-service.js";
 
 export const DESKTOP_SCHEMA_VERSION = "1.0.0" as const;
 export const QDEVBOT_DESKTOP_ADAPTER_VERSION = "0.1.0" as const;
@@ -454,7 +458,7 @@ export interface DesktopStationProfilePreview {
   };
   readiness: {
     importable: boolean;
-    driverVerification: "reviewed-static-only";
+    driverVerification: "reviewed-static-only" | "reviewed-runtime-observation";
     runtimeDriverVerified: false;
     controlReady: false;
     controlReadiness: Exclude<DesktopStationSummary["controlReadiness"], "ready">;
@@ -927,6 +931,17 @@ export interface DesktopRequestPayloads {
     expectedDriverRevisionId: string;
   };
   "station.assistant.driver.attachment.list": { draftId: string };
+  "station.assistant.driver.capability.inspect": {
+    draftId: string;
+    expectedRevision: number;
+    model: DesktopStructuredStationV1;
+    instrumentName: string;
+  };
+  "station.assistant.driver.capability.review.confirm": {
+    expectedInventoryId: string;
+    expectedSuggestedParameterPathsSha256: string;
+    confirmed: boolean;
+  };
   "station.assistant.profile.preview": {
     draftId: string;
     expectedRevision: number;
@@ -1128,6 +1143,8 @@ export interface DesktopResponsePayloads {
     draft: DesktopStationAssistantDraft;
     attachments: Array<{ attachment: DesktopStationDriverAttachment; driver: DesktopStationDriverRevisionWithSource }>;
   };
+  "station.assistant.driver.capability.inspect": { inventory: DesktopStationDriverCapabilityInventoryV1 };
+  "station.assistant.driver.capability.review.confirm": { review: DesktopStationDriverObservedParameterReviewV1 };
   "station.assistant.profile.preview": { preview: DesktopStationProfilePreview };
   "station.assistant.revision.commit": { revision: DesktopStationRevision };
   "station.revision.list": { revisions: DesktopStationRevision[] };
@@ -1450,6 +1467,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.assistant.driver.attachment.stage": true,
   "station.assistant.driver.attachment.detach": true,
   "station.assistant.driver.attachment.list": true,
+  "station.assistant.driver.capability.inspect": true,
+  "station.assistant.driver.capability.review.confirm": true,
   "station.assistant.profile.preview": true,
   "station.assistant.revision.commit": true,
   "station.revision.list": true,

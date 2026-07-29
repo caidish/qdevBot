@@ -41,6 +41,7 @@ import type {
 } from "./station-driver-assistant-service.js";
 import type { DesktopStationDraftService } from "./station-draft-service.js";
 import type { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import type { DesktopStationDriverCapabilityService } from "./station-driver-capability-service.js";
 import {
   DesktopStationYamlBuilderService,
   type DesktopStructuredStationV1,
@@ -220,6 +221,7 @@ export interface DesktopStationProfileRevisionServiceOptions {
   driverAssistant: DriverAssistant;
   stationDraftService: DraftValidator;
   runtimeEnvironmentService: RuntimeEnvironment;
+  driverCapabilityService?: Pick<DesktopStationDriverCapabilityService, "findReviewedParameterCapability">;
   now?: () => Date;
   randomTokenBytes?: () => Buffer;
   faultInjector?: (stage:
@@ -1161,10 +1163,62 @@ export class DesktopStationProfileRevisionService {
     if (draft.revision !== input.expectedRevision) throw new Error("Station draft changed; reload it before previewing.");
     const snapshotHash = draftSnapshotSha256(draft);
     const revisionIds = referencedDriverRevisionIds(input.model);
-    const capabilities = this.options.driverAssistant.resolveReviewedStaticCapabilities({
+    const staticCapabilities = this.options.driverAssistant.resolveReviewedStaticCapabilities({
       draftId: input.draftId,
       expectedRevision: input.expectedRevision,
       driverRevisionIds: revisionIds,
+    });
+    const dependencies = [...new Set(staticCapabilities.flatMap((capability) => capability.driver.dependencies))].sort();
+    const fingerprintBeforeValidation = this.options.runtimeEnvironmentService.fingerprint(dependencies);
+    withoutRuntimeTimestamp(fingerprintBeforeValidation);
+    if (input.expectedRuntimeFingerprintHash && input.expectedRuntimeFingerprintHash !== fingerprintBeforeValidation.fingerprintHash) {
+      throw new Error("Selected runtime environment changed after the expected fingerprint was recorded.");
+    }
+    const structuredModelSha256 = sha256(canonicalJson(input.model));
+    const capabilities = staticCapabilities.map((capability) => {
+      const instrumentModels = input.model.instruments.filter((instrument) => (
+        instrument.driverRevisionId === capability.driver.driverRevisionId
+      ));
+      const reviewed = this.options.driverCapabilityService && instrumentModels.length > 0
+        ? instrumentModels.map((instrument) => this.options.driverCapabilityService!.findReviewedParameterCapability({
+            driverRevisionId: capability.driver.driverRevisionId,
+            sourceSha256: capability.driver.sourceSha256,
+            reviewId: capability.review.reviewId,
+            runtimeFingerprintHash: fingerprintBeforeValidation.fingerprintHash,
+            structuredModelSha256,
+            instrumentName: instrument.name,
+          }))
+        : [];
+      if (reviewed.length !== instrumentModels.length || reviewed.some((entry) => entry === null)) return capability;
+      const exactReviews = reviewed.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+      const allowedParameterPaths = exactReviews.slice(1).reduce(
+        (intersection, entry) => intersection.filter((path) => entry.review.allowedParameterPaths.includes(path)),
+        [...exactReviews[0]!.review.allowedParameterPaths],
+      ).sort();
+      const capabilityRevisionId = sha256(canonicalJson({
+        policyRevision: "qdevbot.station-driver-capability-review-binding/1",
+        staticCapabilityRevisionId: capability.binding.capabilityRevisionId,
+        driverRevisionId: capability.driver.driverRevisionId,
+        runtimeFingerprintHash: fingerprintBeforeValidation.fingerprintHash,
+        structuredModelSha256,
+        observations: exactReviews.map(({ inventory, review }) => ({
+          instrumentName: inventory.instrumentName,
+          inventoryId: inventory.inventoryId,
+          reviewId: review.reviewId,
+          reviewedParameterPathsSha256: review.reviewedParameterPathsSha256,
+        })).sort((left, right) => left.instrumentName.localeCompare(right.instrumentName)),
+        allowedParameterPaths,
+      }));
+      return {
+        ...capability,
+        binding: {
+          ...capability.binding,
+          capabilityRevisionId,
+          allowedParameterPaths,
+          capabilityEvidence: "reviewed-runtime-observation" as const,
+          runtimeVerified: false,
+        },
+      };
     });
     const capabilityMap = new Map(capabilities.map((capability) => [capability.driver.driverRevisionId, capability]));
     const builder = new DesktopStationYamlBuilderService((driverRevisionId) => {
@@ -1172,12 +1226,6 @@ export class DesktopStationProfileRevisionService {
       if (!capability) throw new Error("Station model references an unresolved reviewed driver capability.");
       return capability.binding;
     }).preview(input.model);
-    const dependencies = [...new Set(capabilities.flatMap((capability) => capability.driver.dependencies))].sort();
-    const fingerprintBeforeValidation = this.options.runtimeEnvironmentService.fingerprint(dependencies);
-    withoutRuntimeTimestamp(fingerprintBeforeValidation);
-    if (input.expectedRuntimeFingerprintHash && input.expectedRuntimeFingerprintHash !== fingerprintBeforeValidation.fingerprintHash) {
-      throw new Error("Selected runtime environment changed after the expected fingerprint was recorded.");
-    }
     const validation = await this.options.stationDraftService.validate({
       name: draft.name,
       stationYaml: builder.stationYaml,
@@ -1263,7 +1311,8 @@ export class DesktopStationProfileRevisionService {
       policies,
       readiness: {
         importable,
-        driverVerification: "reviewed-static-only",
+        driverVerification: capabilities.every((capability) => capability.binding.capabilityEvidence === "reviewed-runtime-observation")
+          ? "reviewed-runtime-observation" : "reviewed-static-only",
         runtimeDriverVerified: false,
         controlReady: false,
         controlReadiness,
