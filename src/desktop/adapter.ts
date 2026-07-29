@@ -34,6 +34,7 @@ import {
 } from "./lifecycle-supervisor.js";
 import { LocalDesktopRuntimeDriver } from "./local-runtime-driver.js";
 import { simulatedStationControlDescriptor } from "./simulated-station-provider.js";
+import { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
 import type { MCPServerConfig } from "../config.js";
 
 export type DesktopAgentBridgeEvent = {
@@ -66,6 +67,7 @@ export interface DesktopAdapterOptions {
   createAgentBridge?: DesktopAgentBridgeFactory;
   emitEvent?: (event: DesktopEvent) => void;
   configService?: DesktopConfigService;
+  runtimeEnvironmentService?: DesktopRuntimeEnvironmentService;
   stationRegistry?: DesktopStationRegistry;
   stationDraftService?: DesktopStationDraftService;
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
@@ -237,6 +239,7 @@ export class DesktopAdapter {
   private readonly createAgentBridge: DesktopAgentBridgeFactory;
   private readonly eventSink: (event: DesktopEvent) => void;
   private readonly configService: DesktopConfigService;
+  private readonly runtimeEnvironmentService: DesktopRuntimeEnvironmentService;
   private readonly stationDraftService: DesktopStationDraftService;
   private stationRegistry: DesktopStationRegistry | null;
   private readonly checkStation: NonNullable<DesktopAdapterOptions["checkStation"]>;
@@ -257,6 +260,9 @@ export class DesktopAdapter {
     this.createAgentBridge = options.createAgentBridge ?? createDefaultAgentBridge;
     this.eventSink = options.emitEvent ?? (() => {});
     this.configService = options.configService ?? new DesktopConfigService();
+    this.runtimeEnvironmentService = options.runtimeEnvironmentService ?? new DesktopRuntimeEnvironmentService({
+      configDirectory: this.configService.configDirectory,
+    });
     this.stationDraftService = options.stationDraftService ?? new DesktopStationDraftService();
     this.stationRegistry = options.stationRegistry ?? null;
     this.checkStation = options.checkStation ?? (async (station) => ({
@@ -270,7 +276,10 @@ export class DesktopAdapter {
     }));
     this.recentProjects = options.recentProjects ?? new DesktopRecentProjects();
     this.createRuntimeDriver = options.createRuntimeDriver
-      ?? ((project) => new LocalDesktopRuntimeDriver({ projectPath: project.projectPath }));
+      ?? ((project) => new LocalDesktopRuntimeDriver({
+        projectPath: project.projectPath,
+        pythonPath: this.runtimeEnvironmentService.getSelectedPythonPath(),
+      }));
   }
 
   async handle<M extends DesktopRequestMethod>(request: DesktopRequest<M>): Promise<DesktopResponse<M>> {
@@ -545,6 +554,24 @@ export class DesktopAdapter {
           }, request.requestId);
           return this.success(request, result) as DesktopResponse<M>;
         }
+        case "runtime.environment.list":
+          return this.success(request, { environments: this.runtimeEnvironmentService.list() }) as DesktopResponse<M>;
+        case "runtime.environment.probe": {
+          const payload = request.payload as DesktopRequest<"runtime.environment.probe">["payload"];
+          return this.success(request, {
+            environment: this.runtimeEnvironmentService.probe(payload.kind, payload.path),
+          }) as DesktopResponse<M>;
+        }
+        case "runtime.environment.select": {
+          const payload = request.payload as DesktopRequest<"runtime.environment.select">["payload"];
+          const runtime = this.lifecycle?.getStatus();
+          if (runtime && (runtime.projectServer !== "stopped" || runtime.controlExperimentId)) {
+            throw new Error("Close the active Project runtime before changing its Python environment.");
+          }
+          return this.success(request, {
+            environment: this.runtimeEnvironmentService.select(payload.kind, payload.path),
+          }) as DesktopResponse<M>;
+        }
         case "station.import": {
           const payload = request.payload as { projectId?: string; sourcePath: string; name?: string };
           if (payload.projectId) this.requireProject(payload.projectId);
@@ -654,11 +681,25 @@ export class DesktopAdapter {
           return this.success(request, { layout }) as DesktopResponse<M>;
         }
         case "config.get":
-          return this.success(request, this.configService.get()) as DesktopResponse<M>;
+          return this.success(request, {
+            ...this.configService.get(),
+            environment: this.runtimeEnvironmentService.getSelected(),
+          }) as DesktopResponse<M>;
         case "config.saveProvider":
           return this.success(request, this.configService.saveProvider(
             request.payload as DesktopRequest<"config.saveProvider">["payload"],
           )) as DesktopResponse<M>;
+        case "config.verifyProvider":
+          return this.success(request, await this.configService.verifyProvider(
+            (request.payload as DesktopRequest<"config.verifyProvider">["payload"]).provider,
+          )) as DesktopResponse<M>;
+        case "config.removeProvider": {
+          const payload = request.payload as DesktopRequest<"config.removeProvider">["payload"];
+          return this.success(request, this.configService.removeProvider(
+            payload.provider,
+            payload.confirm,
+          )) as DesktopResponse<M>;
+        }
         case "model.list":
           return this.success(request, {
             models: this.configService.listModels((request.payload as { provider?: string }).provider),

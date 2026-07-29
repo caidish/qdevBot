@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -18,6 +18,7 @@ import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
 import type { DesktopRuntimeDriver } from "../../src/desktop/lifecycle-supervisor.js";
 import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
+import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 
 const roots: string[] = [];
 
@@ -77,7 +78,7 @@ function request<M extends DesktopRequest["method"]>(
   } as DesktopRequest<M>;
 }
 
-function setup() {
+function setup(options: { runtimeEnvironmentService?: DesktopRuntimeEnvironmentService } = {}) {
   const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-adapter-"));
   roots.push(projectPath);
   const projectStore = DesktopProjectStore.create(projectPath, "Adapter Project");
@@ -129,6 +130,7 @@ function setup() {
     createAgentBridge,
     emitEvent: (event) => events.push(event),
     configService: new DesktopConfigService(join(projectPath, "test-config")),
+    runtimeEnvironmentService: options.runtimeEnvironmentService,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
     createRuntimeDriver: () => runtimeDriver,
@@ -403,5 +405,45 @@ describe("DesktopAdapter", () => {
     });
     expect(events.some((event) => event.eventType === "safety.locked")).toBe(true);
     expect(events.some((event) => event.eventType === "safety.resolved")).toBe(true);
+  });
+
+  it("routes real runtime discovery and blocks environment changes while the Project runtime is active", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-adapter-runtime-"));
+    roots.push(root);
+    const conda = join(root, "conda-env");
+    mkdirSync(join(conda, "bin"), { recursive: true });
+    writeFileSync(join(conda, "bin", "python"), "#!/bin/sh\n", "utf8");
+    chmodSync(join(conda, "bin", "python"), 0o700);
+    const environmentService = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(root, "config"),
+      managedEnvironmentPath: join(root, "managed"),
+      processEnvironment: {},
+      condaEnvironmentRunner: () => [conda],
+      probeRunner: () => ({
+        pythonVersion: "3.13.5",
+        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0" },
+      }),
+    });
+    const { adapter, experiment, projectPath } = setup({ runtimeEnvironmentService: environmentService });
+
+    const listed = await adapter.handle(request("runtime.environment.list", {}));
+    expect(listed).toMatchObject({
+      ok: true,
+      payload: { environments: expect.arrayContaining([expect.objectContaining({ path: conda, status: "ready" })]) },
+    });
+    expect(await adapter.handle(request("runtime.environment.select", { kind: "conda", path: conda })))
+      .toMatchObject({ ok: true, payload: { environment: { selected: true, status: "ready" } } });
+
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    expect(await adapter.handle(request("runtime.environment.select", { kind: "conda", path: conda })))
+      .toMatchObject({ ok: false, error: { message: expect.stringMatching(/close the active Project runtime/i) } });
   });
 });

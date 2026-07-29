@@ -43,11 +43,36 @@ function defaultProvider(provider: string, baseUrl: string | undefined, apiKey: 
   };
 }
 
+function defaultBaseUrl(provider: string): string | undefined {
+  if (/openai/i.test(provider)) return "https://api.openai.com/v1";
+  if (/anthropic/i.test(provider)) return "https://api.anthropic.com/v1";
+  return undefined;
+}
+
+function verifiedModelsUrl(provider: string, configuredBaseUrl: string): URL {
+  const value = configuredBaseUrl || defaultBaseUrl(provider);
+  if (!value) throw new Error("A Base URL is required to verify this custom provider.");
+  const base = new URL(value);
+  if (base.username || base.password || base.search || base.hash) {
+    throw new Error("Provider Base URL must not contain credentials, query parameters, or fragments.");
+  }
+  const loopback = base.hostname === "127.0.0.1" || base.hostname === "localhost" || base.hostname === "::1";
+  if (base.protocol !== "https:" && !(loopback && base.protocol === "http:")) {
+    throw new Error("Provider verification requires HTTPS except for an explicit loopback endpoint.");
+  }
+  const path = base.pathname.replace(/\/$/, "");
+  base.pathname = path.endsWith("/models") ? path : `${path}/models`;
+  return base;
+}
+
 export class DesktopConfigService {
   readonly configDirectory: string;
   readonly modelConfigPath: string;
 
-  constructor(configDirectory = join(homedir(), ".qdevbot", "config")) {
+  constructor(
+    configDirectory = join(homedir(), ".qdevbot", "config"),
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {
     this.configDirectory = configDirectory;
     this.modelConfigPath = join(configDirectory, "model.json");
   }
@@ -118,6 +143,106 @@ export class DesktopConfigService {
         name: model.name,
         reasoning: model.reasoning,
       })));
+  }
+
+  async verifyProvider(providerName: string) {
+    const provider = providerName.trim();
+    const config = this.load();
+    const configured = config.providers[provider];
+    if (!configured) throw new Error(`Provider is not configured: ${provider}.`);
+    const url = verifiedModelsUrl(provider, configured.baseUrl);
+    const modelId = modelIdFromReference(provider, config.defaultModel);
+    const startedAt = Date.now();
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method: "GET",
+        headers: providerApi(provider) === "openai-completions"
+          ? { Authorization: `Bearer ${configured.apiKey}`, Accept: "application/json" }
+          : {
+              "x-api-key": configured.apiKey,
+              "anthropic-version": "2023-06-01",
+              Accept: "application/json",
+            },
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (error) {
+      return {
+        provider,
+        reachable: false,
+        credentialAccepted: false,
+        configuredModelAvailable: false,
+        latencyMs: Date.now() - startedAt,
+        message: `Provider endpoint was not reachable: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+    const latencyMs = Date.now() - startedAt;
+    if (response.status === 401 || response.status === 403) {
+      return {
+        provider,
+        reachable: true,
+        credentialAccepted: false,
+        configuredModelAvailable: false,
+        latencyMs,
+        message: "Provider rejected the stored credential.",
+      };
+    }
+    if (!response.ok) {
+      return {
+        provider,
+        reachable: true,
+        credentialAccepted: false,
+        configuredModelAvailable: false,
+        latencyMs,
+        message: `Provider model discovery returned HTTP ${response.status}; credential acceptance was not proven.`,
+      };
+    }
+    let availableModelIds: string[] = [];
+    try {
+      const body = await response.json() as { data?: Array<{ id?: unknown }> };
+      availableModelIds = Array.isArray(body.data)
+        ? body.data.flatMap((model) => typeof model.id === "string" ? [model.id] : [])
+        : [];
+    } catch {
+      return {
+        provider,
+        reachable: true,
+        credentialAccepted: true,
+        configuredModelAvailable: false,
+        latencyMs,
+        message: "Provider returned an invalid model-discovery response.",
+      };
+    }
+    const configuredModelAvailable = availableModelIds.includes(modelId);
+    return {
+      provider,
+      reachable: true,
+      credentialAccepted: true,
+      configuredModelAvailable,
+      latencyMs,
+      message: configuredModelAvailable
+        ? `Credential accepted; configured model ${modelId} is available.`
+        : `Credential accepted; configured model ${modelId} was not listed by the provider.`,
+    };
+  }
+
+  removeProvider(providerName: string, confirm: boolean) {
+    const provider = providerName.trim();
+    if (!confirm) throw new Error("Explicit confirmation is required to remove a provider credential.");
+    const config = this.load();
+    if (!config.providers[provider]) throw new Error(`Provider is not configured: ${provider}.`);
+    delete config.providers[provider];
+    if (config.defaultModel.startsWith(`${provider}/`)) {
+      const replacement = Object.entries(config.providers)
+        .flatMap(([name, value]) => value.models.slice(0, 1).map((model) => `${name}/${model.id}`))[0];
+      config.defaultModel = replacement ?? "";
+    }
+    this.save(config);
+    return {
+      removed: true as const,
+      provider,
+      defaultModel: config.defaultModel || undefined,
+    };
   }
 
   private load(): ModelConfig {

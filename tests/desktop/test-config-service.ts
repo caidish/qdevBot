@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
 
 describe("DesktopConfigService", () => {
@@ -39,5 +39,67 @@ describe("DesktopConfigService", () => {
     expect(service.get().configuredProviders).toEqual([{ provider: "custom", hasCredential: true }]);
     expect(JSON.stringify(service.get())).not.toContain("secret");
     expect(service.listModels("custom").map((model) => model.modelId)).toEqual(["model-a", "model-b"]);
+  });
+
+  it("verifies the stored credential through real provider model discovery without returning it", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      data: [{ id: "gpt-5.6-terra" }, { id: "other-model" }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const service = new DesktopConfigService(
+      join(mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-")), "config"),
+      fetchMock as typeof fetch,
+    );
+    service.saveProvider({
+      provider: "openai",
+      baseUrl: "https://models.example/v1",
+      apiKey: "verification-secret",
+      defaultModel: "gpt-5.6-terra",
+    });
+
+    const result = await service.verifyProvider("openai");
+    expect(result).toMatchObject({
+      provider: "openai",
+      reachable: true,
+      credentialAccepted: true,
+      configuredModelAvailable: true,
+      latencyMs: expect.any(Number),
+    });
+    expect(JSON.stringify(result)).not.toContain("verification-secret");
+    expect(fetchMock).toHaveBeenCalledWith(
+      new URL("https://models.example/v1/models"),
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("fails closed on rejected credentials, unsupported responses, and non-loopback HTTP", async () => {
+    const rejected = vi.fn(async () => new Response("unauthorized secret detail", { status: 401 }));
+    const directory = join(mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-")), "config");
+    const service = new DesktopConfigService(directory, rejected as typeof fetch);
+    service.saveProvider({ provider: "custom", baseUrl: "https://models.example/v1", apiKey: "never-echo", defaultModel: "model" });
+    expect(await service.verifyProvider("custom")).toMatchObject({
+      reachable: true,
+      credentialAccepted: false,
+      configuredModelAvailable: false,
+      message: "Provider rejected the stored credential.",
+    });
+    expect(JSON.stringify(await service.verifyProvider("custom"))).not.toContain("never-echo");
+
+    service.saveProvider({ provider: "plain-http", baseUrl: "http://models.example/v1", apiKey: "secret", defaultModel: "model" });
+    await expect(service.verifyProvider("plain-http")).rejects.toThrow(/requires HTTPS/i);
+  });
+
+  it("requires confirmation to remove a credential and selects a remaining default model", () => {
+    const service = new DesktopConfigService(join(mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-")), "config"));
+    service.saveProvider({ provider: "first", baseUrl: "https://first.example/v1", apiKey: "first-secret", defaultModel: "model-a" });
+    service.saveProvider({ provider: "second", baseUrl: "https://second.example/v1", apiKey: "second-secret", defaultModel: "model-b" });
+
+    expect(() => service.removeProvider("second", false)).toThrow(/explicit confirmation/i);
+    expect(service.removeProvider("second", true)).toEqual({
+      removed: true,
+      provider: "second",
+      defaultModel: "first/model-a",
+    });
+    expect(service.get().configuredProviders.map((provider) => provider.provider)).toEqual(["first"]);
+    expect(readFileSync(service.modelConfigPath, "utf8")).not.toContain("second-secret");
   });
 });

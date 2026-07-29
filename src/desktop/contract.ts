@@ -165,6 +165,16 @@ export interface DesktopSafetyState {
   };
 }
 
+export interface DesktopRuntimeEnvironmentSummary {
+  kind: "managed" | "conda" | "venv";
+  path: string;
+  pythonPath: string;
+  selected: boolean;
+  status: "ready" | "missing" | "incompatible";
+  versions: Record<string, string>;
+  issues: string[];
+}
+
 export interface DesktopHarnessState {
   goal: { id: string; objective: string; status: string; turnsUsed?: number } | null;
   queue: Array<{ id: string; objective: string; position: number }>;
@@ -261,6 +271,9 @@ export interface DesktopRequestPayloads {
   "runtime.recover": { projectId: string; experimentId: string; component: string };
   "safety.status": { projectId: string };
   "safety.resolve": { projectId: string; experimentId: string; confirmVerifiedRecovery: boolean };
+  "runtime.environment.list": Record<string, never>;
+  "runtime.environment.probe": { kind: "managed" | "conda" | "venv"; path: string };
+  "runtime.environment.select": { kind: "managed" | "conda" | "venv"; path: string };
   "station.import": { projectId?: string; sourcePath: string; name?: string };
   "station.list": { projectId?: string };
   "station.endpoint.add": { name: string; endpoint: DesktopMcpEndpoint };
@@ -285,6 +298,8 @@ export interface DesktopRequestPayloads {
     defaultModel: string;
     thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
   };
+  "config.verifyProvider": { provider: string };
+  "config.removeProvider": { provider: string; confirm: boolean };
   "model.list": { provider?: string };
   "audit.list": { projectId: string; experimentId: string; after?: string; limit?: number };
 }
@@ -324,6 +339,9 @@ export interface DesktopResponsePayloads {
   "runtime.recover": { runtime: DesktopRuntimeStatus; stationHealth: DesktopStationHealth };
   "safety.status": { safety: DesktopSafetyState };
   "safety.resolve": { safety: DesktopSafetyState; verificationReadbacks: Record<string, unknown> };
+  "runtime.environment.list": { environments: DesktopRuntimeEnvironmentSummary[] };
+  "runtime.environment.probe": { environment: DesktopRuntimeEnvironmentSummary };
+  "runtime.environment.select": { environment: DesktopRuntimeEnvironmentSummary };
   "station.import": { station: DesktopStationSummary };
   "station.list": { stations: DesktopStationSummary[] };
   "station.endpoint.add": { station: DesktopStationSummary };
@@ -341,7 +359,7 @@ export interface DesktopResponsePayloads {
     configuredProviders: Array<{ provider: string; baseUrl?: string; hasCredential: boolean }>;
     defaultModel?: string;
     thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
-    environment?: { kind: "managed" | "conda" | "venv"; path: string };
+    environment?: DesktopRuntimeEnvironmentSummary;
   };
   "config.saveProvider": {
     saved: true;
@@ -349,6 +367,15 @@ export interface DesktopResponsePayloads {
     defaultModel: string;
     thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
   };
+  "config.verifyProvider": {
+    provider: string;
+    reachable: boolean;
+    credentialAccepted: boolean;
+    configuredModelAvailable: boolean;
+    latencyMs: number;
+    message: string;
+  };
+  "config.removeProvider": { removed: true; provider: string; defaultModel?: string };
   "model.list": {
     models: Array<{ provider: string; modelId: string; name: string; reasoning: boolean }>;
   };
@@ -514,6 +541,9 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "runtime.recover": true,
   "safety.status": true,
   "safety.resolve": true,
+  "runtime.environment.list": true,
+  "runtime.environment.probe": true,
+  "runtime.environment.select": true,
   "station.import": true,
   "station.list": true,
   "station.endpoint.add": true,
@@ -527,6 +557,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "dashboard.layout.save": true,
   "config.get": true,
   "config.saveProvider": true,
+  "config.verifyProvider": true,
+  "config.removeProvider": true,
   "model.list": true,
   "audit.list": true,
 };
