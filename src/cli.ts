@@ -531,7 +531,21 @@ async function main(): Promise<void> {
           await startDesktopAdapterServer();
           break;
         case "desktop-supervisor":
-          await startDesktopSupervisorServer();
+          {
+            const supervisor = await startDesktopSupervisorServer({
+              runtimeDirectory: process.env.QDEVBOT_DESKTOP_RUNTIME_DIRECTORY,
+            });
+            await new Promise<void>((resolvePromise, rejectPromise) => {
+              let closing = false;
+              const close = () => {
+                if (closing) return;
+                closing = true;
+                void supervisor.close().then(resolvePromise, rejectPromise);
+              };
+              process.once("SIGTERM", close);
+              process.once("SIGINT", close);
+            });
+          }
           break;
         case "json":
           await runJSON(args);

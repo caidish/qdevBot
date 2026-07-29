@@ -5,7 +5,7 @@
  * the activation glue injects real VS Code objects.
  */
 
-import type { BridgeDiagnostics, DesktopChildBridge } from "./child-bridge";
+import type { BridgeDiagnostics, DesktopTransportBridge } from "./child-bridge";
 
 export interface WebviewLike {
   postMessage(message: unknown): Thenable<boolean> | boolean;
@@ -13,7 +13,7 @@ export interface WebviewLike {
 }
 
 export interface WebviewRouterOptions {
-  bridge: DesktopChildBridge;
+  bridge: DesktopTransportBridge;
   webview: WebviewLike;
   pickDirectory?: (title: string) => Promise<string | undefined>;
   pickFile?: (title: string, filters?: Array<{ name: string; extensions: string[] }>) => Promise<string | undefined>;

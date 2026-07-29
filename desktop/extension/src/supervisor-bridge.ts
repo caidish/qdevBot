@@ -1,0 +1,338 @@
+/**
+ * Persistent Desktop supervisor transport.
+ *
+ * The extension connects to a private Unix socket owned by a qdevBot daemon.
+ * Closing a Code OSS window only closes this socket; the daemon continues to
+ * own the Agent, kernels, JupyterLab and instrument lifecycle. Requests that
+ * become ambiguous after a disconnect are rejected and are never replayed.
+ */
+
+import { spawn } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { createConnection, type Socket } from "node:net";
+import { createInterface, type Interface as ReadlineInterface } from "node:readline";
+import type { BridgeDiagnostics, DesktopTransportBridge } from "./child-bridge";
+
+interface PendingRequest {
+  resolve: (response: Record<string, unknown>) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export interface DesktopSupervisorBridgeOptions {
+  command: string;
+  args: string[];
+  expectedSchemaVersion: string;
+  runtimeDirectory?: string;
+  environment?: NodeJS.ProcessEnv;
+  startupTimeoutMs?: number;
+  handshakeTimeoutMs?: number;
+  onEvent: (message: Record<string, unknown>) => void;
+  onDiagnostics: (diagnostics: BridgeDiagnostics) => void;
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
+}
+
+function requestTimeout(request: Record<string, unknown>): number {
+  switch (request.method) {
+    case "prompt":
+      return 6 * 60 * 60_000;
+    case "runtime.managed.install":
+      return 30 * 60_000;
+    case "experiment.start":
+    case "experiment.stop":
+    case "experiment.emergencyStop":
+    case "runtime.recover":
+      return 10 * 60_000;
+    case "station.health":
+    case "station.resource.discover":
+      return 5 * 60_000;
+    default:
+      return 30_000;
+  }
+}
+
+function currentUserOwns(path: string): boolean {
+  return typeof process.getuid !== "function" || statSync(path).uid === process.getuid();
+}
+
+export class DesktopSupervisorBridge implements DesktopTransportBridge {
+  readonly runtimeDirectory: string;
+  readonly socketPath: string;
+  readonly pidPath: string;
+  private socket: Socket | null = null;
+  private lines: ReadlineInterface | null = null;
+  private supervisorPid: number | undefined;
+  private readonly pending = new Map<string, PendingRequest>();
+  private disposed = false;
+
+  constructor(private readonly options: DesktopSupervisorBridgeOptions) {
+    const directory = options.runtimeDirectory
+      ?? join(homedir(), ".qdevbot", "runtime", "desktop-supervisor");
+    if (!isAbsolute(directory)) throw new Error("Desktop supervisor runtime directory must be absolute.");
+    this.runtimeDirectory = resolve(directory);
+    this.socketPath = join(this.runtimeDirectory, "qdevbot-desktop.sock");
+    this.pidPath = join(this.runtimeDirectory, "qdevbot-desktop.pid");
+  }
+
+  get pid(): number | undefined {
+    return this.supervisorPid;
+  }
+
+  get isRunning(): boolean {
+    return this.socket !== null && !this.socket.destroyed;
+  }
+
+  async start(): Promise<void> {
+    if (this.disposed) throw new Error("Desktop supervisor bridge is already disposed.");
+    if (this.socket) throw new Error("Desktop supervisor bridge is already started.");
+    this.prepareRuntimeDirectory();
+
+    let connected = await this.tryConnect();
+    if (!connected) {
+      await this.spawnSupervisor();
+      connected = await this.waitForSupervisor();
+    }
+    if (!connected) throw new Error("Desktop supervisor did not create a reachable private socket.");
+
+    this.supervisorPid = this.readAndValidatePid();
+    this.lines = createInterface({ input: this.socket!, crlfDelay: Infinity, terminal: false });
+    this.lines.on("line", (line) => this.dispatch(line));
+    this.socket!.on("error", (error) => this.report("running", error.message));
+    this.socket!.on("close", () => this.onSocketClosed());
+    try {
+      await this.handshake();
+    } catch (error) {
+      this.report("handshake", error instanceof Error ? error.message : String(error));
+      await this.dispose();
+      throw error;
+    }
+  }
+
+  request(request: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
+    const requestId = typeof request.requestId === "string" ? request.requestId : "";
+    if (!requestId) return Promise.reject(new Error("Desktop request requires a non-empty requestId."));
+    if (this.pending.has(requestId)) {
+      return Promise.reject(new Error(`Duplicate in-flight requestId: ${requestId}`));
+    }
+    if (!this.socket || this.socket.destroyed || this.disposed) {
+      return Promise.reject(new Error("Desktop supervisor socket is not connected."));
+    }
+    const effectiveTimeout = timeoutMs ?? requestTimeout(request);
+    return new Promise((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(requestId);
+        this.report("running", `request ${requestId} timed out after ${effectiveTimeout} ms`);
+        rejectPromise(new Error(`Desktop request ${requestId} timed out after ${effectiveTimeout} ms.`));
+      }, effectiveTimeout);
+      this.pending.set(requestId, { resolve: resolvePromise, reject: rejectPromise, timer });
+      this.socket!.write(`${JSON.stringify(request)}\n`, (error) => {
+        if (error) this.failPending(requestId, error);
+      });
+    });
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    const closing = new Error("Desktop supervisor bridge is closing; the request was not replayed.");
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(closing);
+    }
+    this.pending.clear();
+    this.lines?.close();
+    this.lines = null;
+    const socket = this.socket;
+    this.socket = null;
+    if (socket && !socket.destroyed) {
+      await new Promise<void>((resolvePromise) => {
+        const timer = setTimeout(() => {
+          socket.destroy();
+          resolvePromise();
+        }, 500);
+        socket.once("close", () => {
+          clearTimeout(timer);
+          resolvePromise();
+        });
+        socket.end();
+      });
+    }
+    this.report("shutdown", "client detached; persistent supervisor left running");
+  }
+
+  private prepareRuntimeDirectory(): void {
+    if (!existsSync(this.runtimeDirectory)) {
+      mkdirSync(this.runtimeDirectory, { recursive: true, mode: 0o700 });
+    }
+    if (lstatSync(this.runtimeDirectory).isSymbolicLink() || !lstatSync(this.runtimeDirectory).isDirectory()) {
+      throw new Error("Desktop supervisor runtime directory must be a non-symbolic-link directory.");
+    }
+    if (!currentUserOwns(this.runtimeDirectory)) {
+      throw new Error("Desktop supervisor runtime directory must be owned by the current user.");
+    }
+    chmodSync(this.runtimeDirectory, 0o700);
+  }
+
+  private validateSocketBoundary(): void {
+    const socket = lstatSync(this.socketPath);
+    if (!socket.isSocket() || socket.isSymbolicLink()) {
+      throw new Error("Desktop supervisor endpoint must be a Unix socket, never a symlink or regular file.");
+    }
+    if (!currentUserOwns(this.socketPath) || (socket.mode & 0o077) !== 0) {
+      throw new Error("Desktop supervisor socket must be private and owned by the current user.");
+    }
+  }
+
+  private async tryConnect(): Promise<boolean> {
+    if (!existsSync(this.socketPath)) return false;
+    this.validateSocketBoundary();
+    try {
+      this.socket = await new Promise<Socket>((resolvePromise, rejectPromise) => {
+        const socket = createConnection(this.socketPath);
+        socket.once("connect", () => resolvePromise(socket));
+        socket.once("error", rejectPromise);
+      });
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ECONNREFUSED" || code === "ENOENT") return false;
+      throw error;
+    }
+  }
+
+  private async spawnSupervisor(): Promise<void> {
+    const child = spawn(this.options.command, this.options.args, {
+      detached: true,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        ...this.options.environment,
+        QDEVBOT_DESKTOP_RUNTIME_DIRECTORY: this.runtimeDirectory,
+      },
+    });
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => rejectPromise(new Error("Timed out while spawning the Desktop supervisor.")), 2_000);
+      child.once("spawn", () => {
+        clearTimeout(timer);
+        resolvePromise();
+      });
+      child.once("error", (error) => {
+        clearTimeout(timer);
+        rejectPromise(error);
+      });
+    });
+    this.supervisorPid = child.pid;
+    child.unref();
+  }
+
+  private async waitForSupervisor(): Promise<boolean> {
+    const deadline = Date.now() + (this.options.startupTimeoutMs ?? 15_000);
+    while (Date.now() < deadline) {
+      if (await this.tryConnect()) return true;
+      await delay(50);
+    }
+    return false;
+  }
+
+  private readAndValidatePid(): number {
+    if (!existsSync(this.pidPath)) throw new Error("Desktop supervisor PID attestation is missing.");
+    const info = lstatSync(this.pidPath);
+    if (info.isSymbolicLink() || !info.isFile() || info.size > 32 || !currentUserOwns(this.pidPath) || (info.mode & 0o077) !== 0) {
+      throw new Error("Desktop supervisor PID attestation is not a private regular file owned by the current user.");
+    }
+    const pid = Number.parseInt(readFileSync(this.pidPath, "utf8").trim(), 10);
+    if (!Number.isInteger(pid) || pid < 1) throw new Error("Desktop supervisor PID attestation is invalid.");
+    try {
+      process.kill(pid, 0);
+    } catch {
+      throw new Error("Desktop supervisor PID attestation does not identify a live process.");
+    }
+    return pid;
+  }
+
+  private async handshake(): Promise<void> {
+    const response = await this.request({
+      schemaVersion: this.options.expectedSchemaVersion,
+      requestId: "__handshake__",
+      sessionId: null,
+      method: "project.recent.list",
+      payload: {},
+    }, this.options.handshakeTimeoutMs ?? 5_000);
+    if (response.schemaVersion !== this.options.expectedSchemaVersion) {
+      throw new Error(
+        `schema mismatch: host expects ${this.options.expectedSchemaVersion}, supervisor answered ${String(response.schemaVersion)}`,
+      );
+    }
+  }
+
+  private dispatch(line: string): void {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let message: Record<string, unknown>;
+    try {
+      message = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      this.report("running", `non-protocol output on supervisor socket: ${trimmed.slice(0, 200)}`);
+      return;
+    }
+    if (typeof message.eventType === "string") {
+      this.options.onEvent(message);
+      return;
+    }
+    if (typeof message.ok === "boolean" && typeof message.requestId === "string") {
+      const pending = this.pending.get(message.requestId);
+      if (pending) {
+        this.pending.delete(message.requestId);
+        clearTimeout(pending.timer);
+        pending.resolve(message);
+      }
+      return;
+    }
+    this.report("running", `unrecognized supervisor protocol message: ${trimmed.slice(0, 200)}`);
+  }
+
+  private failPending(requestId: string, error: Error): void {
+    const pending = this.pending.get(requestId);
+    if (!pending) return;
+    this.pending.delete(requestId);
+    clearTimeout(pending.timer);
+    pending.reject(error);
+    this.report("running", `socket write failed for ${requestId}: ${error.message}`);
+  }
+
+  private onSocketClosed(): void {
+    const wasDisposed = this.disposed;
+    this.socket = null;
+    if (!wasDisposed) {
+      const ambiguous = new Error("Desktop supervisor connection closed; in-flight requests were not replayed.");
+      for (const pending of this.pending.values()) {
+        clearTimeout(pending.timer);
+        pending.reject(ambiguous);
+      }
+      this.pending.clear();
+      this.report("running", ambiguous.message);
+    }
+  }
+
+  private report(phase: BridgeDiagnostics["phase"], detail?: string): void {
+    this.options.onDiagnostics({
+      phase,
+      exitCode: null,
+      exitSignal: null,
+      stderrTail: [],
+      detail,
+    });
+  }
+}

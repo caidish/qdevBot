@@ -1,11 +1,19 @@
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
+  openSync,
+  readFileSync,
   realpathSync,
+  renameSync,
+  statSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
@@ -25,7 +33,40 @@ export interface DesktopSupervisorServerOptions extends Omit<DesktopAdapterOptio
 
 export interface DesktopSupervisorServer {
   socketPath: string;
+  pidPath: string;
   close(): Promise<void>;
+}
+
+function assertPrivateOwner(path: string, kind: string): void {
+  const info = statSync(path);
+  if (typeof process.getuid === "function" && info.uid !== process.getuid()) {
+    throw new Error(`Desktop supervisor ${kind} must be owned by the current user.`);
+  }
+}
+
+function writePidFile(runtimeDirectory: string, pidPath: string): void {
+  if (existsSync(pidPath)) {
+    if (lstatSync(pidPath).isSymbolicLink() || !lstatSync(pidPath).isFile()) {
+      throw new Error("Desktop supervisor PID path must be a regular non-symbolic-link file.");
+    }
+    unlinkSync(pidPath);
+  }
+  const temporary = join(runtimeDirectory, `.qdevbot-desktop.${process.pid}.${randomUUID()}.pid.tmp`);
+  writeFileSync(temporary, `${process.pid}\n`, { encoding: "utf8", mode: 0o600 });
+  const descriptor = openSync(temporary, "r");
+  try {
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+  renameSync(temporary, pidPath);
+  chmodSync(pidPath, 0o600);
+  const directoryDescriptor = openSync(runtimeDirectory, "r");
+  try {
+    fsyncSync(directoryDescriptor);
+  } finally {
+    closeSync(directoryDescriptor);
+  }
 }
 
 function isLiveSocket(path: string): Promise<boolean> {
@@ -82,7 +123,9 @@ export async function startDesktopSupervisorServer(
   }
   const runtimeDirectory = realpathSync(resolve(requestedDirectory));
   chmodSync(runtimeDirectory, 0o700);
+  assertPrivateOwner(runtimeDirectory, "runtime directory");
   const socketPath = join(runtimeDirectory, "qdevbot-desktop.sock");
+  const pidPath = join(runtimeDirectory, "qdevbot-desktop.pid");
   if (Buffer.byteLength(socketPath, "utf8") > 103) {
     throw new Error("Desktop supervisor runtime path is too long for a macOS Unix socket.");
   }
@@ -128,16 +171,29 @@ export async function startDesktopSupervisorServer(
   });
   await listen(server, socketPath);
   chmodSync(socketPath, 0o600);
+  assertPrivateOwner(socketPath, "socket");
+  try {
+    writePidFile(runtimeDirectory, pidPath);
+  } catch (error) {
+    await closeServer(server);
+    if (existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
+    throw error;
+  }
 
   let closed = false;
   return {
     socketPath,
+    pidPath,
     async close() {
       if (closed) return;
       closed = true;
       for (const client of clients) client.destroy();
       await closeServer(server);
       if (existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
+      if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) {
+        const recordedPid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
+        if (recordedPid === process.pid) unlinkSync(pidPath);
+      }
     },
   };
 }

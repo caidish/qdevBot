@@ -6,14 +6,14 @@
  * vscode-free: extension.ts injects VS Code objects at the edges.
  */
 
-import type { BridgeDiagnostics, DesktopChildBridge } from "./child-bridge";
+import type { BridgeDiagnostics, DesktopTransportBridge } from "./child-bridge";
 import type { WebviewRouter } from "./webview-router";
 
 export interface AdapterHubOptions {
   spawnBridge: (sinks: {
     onEvent: (event: Record<string, unknown>) => void;
     onDiagnostics: (diagnostics: BridgeDiagnostics) => void;
-  }) => DesktopChildBridge;
+  }) => DesktopTransportBridge;
   /** Host-level diagnostics surface (e.g. showErrorMessage in the extension). */
   onHostDiagnostics?: (diagnostics: BridgeDiagnostics) => void;
   /** Optional tap on every adapter event (native notification mapping). */
@@ -21,7 +21,7 @@ export interface AdapterHubOptions {
 }
 
 export class AdapterHub {
-  readonly bridge: DesktopChildBridge;
+  readonly bridge: DesktopTransportBridge;
   private readonly routers = new Set<WebviewRouter>();
 
   constructor(options: AdapterHubOptions) {

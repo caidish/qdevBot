@@ -21,6 +21,15 @@ export interface BridgeDiagnostics {
   detail?: string;
 }
 
+/** Transport-neutral boundary used by the extension host and webview router. */
+export interface DesktopTransportBridge {
+  readonly pid: number | undefined;
+  readonly isRunning: boolean;
+  start(): Promise<void>;
+  request(request: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>;
+  dispose(): Promise<void>;
+}
+
 export interface DesktopChildBridgeOptions {
   command: string;
   args: string[];
@@ -40,7 +49,7 @@ interface PendingRequest {
 
 const STDERR_TAIL_LINES = 40;
 
-export class DesktopChildBridge {
+export class DesktopChildBridge implements DesktopTransportBridge {
   private child: ChildProcess | null = null;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly stderrTail: string[] = [];
