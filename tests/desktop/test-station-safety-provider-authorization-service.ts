@@ -116,6 +116,25 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     expect(service.verify(exact, issued.authorization, { ...issued.receipt, recordMac: sha("forged") })).toBe(false);
   });
 
+  it("rejects cross-storage replay and unknown authorization or receipt fields", () => {
+    const first = new DesktopStationSafetyProviderAuthorizationService(root());
+    const second = new DesktopStationSafetyProviderAuthorizationService(root());
+    const exact = authority();
+    const issued = first.issue({ authority: exact, manualEvidenceSha256: sha("evidence"), confirmed: true });
+
+    expect(second.verify(exact, issued.authorization, issued.receipt)).toBe(false);
+    expect(first.verify(
+      exact,
+      { ...issued.authorization, unexpected: true } as typeof issued.authorization,
+      issued.receipt,
+    )).toBe(false);
+    expect(first.verify(
+      exact,
+      issued.authorization,
+      { ...issued.receipt, unexpected: true } as typeof issued.receipt,
+    )).toBe(false);
+  });
+
   it("fails closed on symlink, hardlink, weak-permission, and corrupt authorization records", () => {
     const storagePath = root();
     const service = new DesktopStationSafetyProviderAuthorizationService(storagePath);
