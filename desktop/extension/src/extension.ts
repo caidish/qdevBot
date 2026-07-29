@@ -14,7 +14,6 @@ import { randomBytes } from "node:crypto";
 import { AdapterHub, activateWithHandshake } from "./activation";
 import {
   isDevLaunchSmoke,
-  isPackagedSmoke,
   resolveAdapterCommandFor,
   shouldOpenPrimaryWorkspaceOnActivation,
 } from "./commands";
@@ -183,67 +182,12 @@ export function activate(context: vscode.ExtensionContext): void {
         });
       },
     }),
-    // Packaged host report gate: the smoke command exists only with an
-    // absolute report path AND a nonce the webview must echo back.
-    ...(isPackagedSmoke(process.env)
-      ? [
-          vscode.commands.registerCommand("qdevbot._smoke.openWorkspace", async () => {
-            const target = await openWorkspacePanel();
-            const reportPath = process.env.QDEVBOT_SMOKE_REPORT!;
-            const nonce = process.env.QDEVBOT_SMOKE_NONCE!;
-
-            // Ask the webview for its real viewport (it may still be loading).
-            let viewport: Record<string, unknown> | null = null;
-            const deadline = Date.now() + 30_000;
-            while (!viewport && Date.now() < deadline) {
-              const response = await new Promise<Record<string, unknown> | null>((resolvePromise) => {
-                const timer = setTimeout(() => resolvePromise(null), 1500);
-                const subscription = target.webview.onDidReceiveMessage((message) => {
-                  const candidate = message as { channel?: string; nonce?: string };
-                  if (candidate.channel === "smoke-report" && candidate.nonce === nonce) {
-                    clearTimeout(timer);
-                    subscription.dispose();
-                    resolvePromise(candidate as Record<string, unknown>);
-                  }
-                });
-                void target.webview.postMessage({ channel: "smoke-report-request", nonce });
-              });
-              viewport = response;
-            }
-            if (!viewport) throw new Error("webview did not answer the smoke report with the expected nonce.");
-
-            const report = {
-              hostVersion: vscode.version,
-              viewType: PANEL_VIEW_TYPE,
-              viewColumn: target.viewColumn ?? null,
-              panelVisible: target.visible,
-              viewport,
-              nonce,
-              activeAt: new Date().toISOString(),
-            };
-            await vscode.workspace.fs.writeFile(
-              vscode.Uri.file(reportPath),
-              Buffer.from(`${JSON.stringify(report, null, 2)}\n`),
-            );
-          }),
-        ]
-      : []),
     { dispose: () => void hub.dispose() },
   );
 
-  // Activation evidence and smoke triggering are strictly gated:
-  //  - packaged host report: after a successful handshake, execute the
-  //    smoke command once (it writes the report behind the nonce gate);
-  //  - dev-launch marker: Development mode + QDEVBOT_DEV_SMOKE=1;
-  //  - otherwise: just start the adapter. Production never writes reports.
-  if (isPackagedSmoke(process.env)) {
-    void hub
-      .start()
-      .then(() => vscode.commands.executeCommand("qdevbot._smoke.openWorkspace"))
-      .catch(() => {
-        /* surfaced via onHostDiagnostics */
-      });
-  } else if (isDevLaunchSmoke(context, process.env)) {
+  // The development activation marker is handshake-gated. Production uses
+  // only the normal workspace command and never exposes a test-report path.
+  if (isDevLaunchSmoke(context, process.env)) {
     const marker = vscode.Uri.joinPath(context.globalStorageUri, "activation.log");
     void activateWithHandshake({
       start: () => hub.start(),

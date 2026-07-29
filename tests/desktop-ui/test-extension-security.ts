@@ -8,7 +8,6 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   isDevLaunchSmoke,
-  isPackagedSmoke,
   resolveAdapterCommandFor,
   shouldOpenPrimaryWorkspaceOnActivation,
 } from "../../desktop/extension/src/commands";
@@ -47,22 +46,24 @@ describe("EXTSEC: adapter command resolution", () => {
   });
 });
 
-describe("EXTSEC: smoke gates", () => {
+describe("EXTSEC: development activation gate", () => {
   it("dev-launch marker requires Development mode AND QDEVBOT_DEV_SMOKE=1", () => {
     expect(isDevLaunchSmoke({ extensionMode: 2 }, { QDEVBOT_DEV_SMOKE: "1" } as never)).toBe(true);
     expect(isDevLaunchSmoke({ extensionMode: 1 }, { QDEVBOT_DEV_SMOKE: "1" } as never)).toBe(false);
     expect(isDevLaunchSmoke({ extensionMode: 2 }, {} as never)).toBe(false);
   });
+});
 
-  it("packaged report requires an absolute path AND a high-entropy nonce", () => {
-    expect(
-      isPackagedSmoke({ QDEVBOT_SMOKE_REPORT: "/tmp/r.json", QDEVBOT_SMOKE_NONCE: "0123456789abcdef" } as never),
-    ).toBe(true);
-    expect(isPackagedSmoke({ QDEVBOT_SMOKE_REPORT: "relative.json", QDEVBOT_SMOKE_NONCE: "0123456789abcdef" } as never)).toBe(
-      false,
-    );
-    expect(isPackagedSmoke({ QDEVBOT_SMOKE_REPORT: "/tmp/r.json", QDEVBOT_SMOKE_NONCE: "short" } as never)).toBe(false);
-    expect(isPackagedSmoke({ QDEVBOT_SMOKE_REPORT: "/tmp/r.json" } as never)).toBe(false);
+describe("EXTSEC: production contains no packaged test-report channel", () => {
+  it("ships only the normal workspace command and no environment-triggered report writer", () => {
+    const extension = readFileSync(new URL("../../desktop/extension/src/extension.ts", import.meta.url), "utf8");
+    const commands = readFileSync(new URL("../../desktop/extension/src/commands.ts", import.meta.url), "utf8");
+    const transport = readFileSync(new URL("../../desktop/webview/src/transport/vscode.ts", import.meta.url), "utf8");
+    const source = `${extension}\n${commands}\n${transport}`;
+    expect(source).toContain('registerCommand("qdevbot.openWorkspace"');
+    for (const forbidden of ["qdevbot._smoke", "QDEVBOT_SMOKE_REPORT", "QDEVBOT_SMOKE_NONCE", "smoke-report-request"]) {
+      expect(source).not.toContain(forbidden);
+    }
   });
 });
 

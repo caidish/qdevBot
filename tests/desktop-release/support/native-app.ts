@@ -1,22 +1,36 @@
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { _electron as electron, test as base, type ElectronApplication, type Frame, type Page } from "@playwright/test";
 import { discoverCodeOssWebviewPanelFrame, discoverNestedJupyterLabFrame } from "./frame-discovery.js";
-import { recordReleaseEvidence, type EvidenceObservation, type SurfaceObservation } from "./release-evidence.js";
+import { startReleaseModelFixture, type ReleaseModelFixture } from "./model-fixture.js";
 
 type NativeFixtures = {
   appWindow: Page;
   qdevbotWebview: Frame;
   jupyterLabFrame: Frame;
-  captureSurface: (surface: { requirementId: string; route: string; landmark: string }) => Promise<SurfaceObservation>;
-  writeReleaseEvidence: (observation: EvidenceObservation) => Promise<void>;
 };
 
 type NativeWorkerFixtures = {
   nativeApp: ElectronApplication;
+  releaseHome: string;
+  releaseModel: ReleaseModelFixture | null;
 };
 
-const RUNTIME_INJECTION_ENVIRONMENT = /^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUBYOPT|ELECTRON_RUN_AS_NODE)$/;
+const RUNTIME_INJECTION_ENVIRONMENT = /^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUBYOPT|ELECTRON_RUN_AS_NODE)$/;
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -25,50 +39,207 @@ function requireEnv(name: string): string {
 }
 
 function packagedExecutable(): string {
-  const explicit = process.env.QDEVBOT_DESKTOP_APP_EXECUTABLE;
-  if (explicit) return resolve(explicit);
-  const appPath = resolve(requireEnv("QDEVBOT_DESKTOP_APP_PATH"));
-  if (!appPath.endsWith(".app")) return appPath;
-  const macOSDirectory = resolve(appPath, "Contents/MacOS");
+  const appPath = packagedApplicationPath();
+  const macOSDirectory = realpathSync(resolve(appPath, "Contents/MacOS"));
+  if (!isInside(appPath, macOSDirectory)) throw new Error(`Packaged MacOS directory escapes its .app: ${macOSDirectory}`);
   const candidates = readdirSync(macOSDirectory)
     .map((name) => resolve(macOSDirectory, name))
-    .filter((path) => statSync(path).isFile() && !/helper/i.test(basename(path)));
+    .filter((path) => {
+      const info = lstatSync(path);
+      return info.isFile() && !info.isSymbolicLink() && !/helper/i.test(basename(path));
+    });
   if (candidates.length !== 1) throw new Error(`Expected one packaged app executable, found ${candidates.length}`);
-  return candidates[0];
+  const executable = realpathSync(candidates[0]);
+  if (!isInside(appPath, executable)) throw new Error(`Packaged executable escapes its .app: ${executable}`);
+  accessSync(executable, constants.X_OK);
+  return executable;
 }
 
-function rejectDevelopmentWindow(page: Page) {
+function packagedApplicationPath(): string {
+  const path = realpathSync(resolve(requireEnv("QDEVBOT_DESKTOP_APP_PATH")));
+  if (!path.endsWith(".app") || !statSync(path).isDirectory()) {
+    throw new Error(`QDEVBOT_DESKTOP_APP_PATH must name the real packaged .app: ${path}`);
+  }
+  return path;
+}
+
+export function rejectDevelopmentWindow(page: Page) {
   const url = page.url();
   if (/localhost|127\.0\.0\.1|vite|\/desktop\/webview\/(?:src|dist)/i.test(url)) {
     throw new Error(`Release test attached to a development/demo window: ${url}`);
   }
 }
 
-export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
-  nativeApp: [async ({}, use) => {
-    if (process.env.QDEVBOT_RELEASE_ISOLATED_MACHINE !== "1") {
-      throw new Error("Native release tests require a disposable release account/VM (QDEVBOT_RELEASE_ISOLATED_MACHINE=1)");
+function isInside(root: string, candidate: string): boolean {
+  const back = relative(root, candidate);
+  return back !== "" && back !== ".." && !back.startsWith(`..${sep}`) && !back.startsWith(sep);
+}
+
+function assertCurrentUser(path: string, label: string): void {
+  if (typeof process.getuid === "function" && lstatSync(path).uid !== process.getuid()) {
+    throw new Error(`${label} must be owned by the current user: ${path}`);
+  }
+}
+
+function validatedReleaseHome(releaseHome: string): string {
+  const requested = resolve(releaseHome);
+  const temporaryRoot = realpathSync(tmpdir());
+  const info = lstatSync(requested);
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new Error(`Release HOME must be a real directory, never a symlink: ${requested}`);
+  }
+  assertCurrentUser(requested, "Release HOME");
+  const home = realpathSync(requested);
+  if (!isInside(temporaryRoot, home) || !basename(home).startsWith("qdevbot-release-home-")) {
+    throw new Error(`Refusing release HOME outside the harness-owned temporary boundary: ${requested}`);
+  }
+  return home;
+}
+
+function validatedOwnedDirectory(path: string, home: string, label: string): string {
+  const info = lstatSync(path);
+  if (info.isSymbolicLink() || !info.isDirectory() || (info.mode & 0o077) !== 0) {
+    throw new Error(`${label} must be a private real directory, never a symlink: ${path}`);
+  }
+  assertCurrentUser(path, label);
+  const real = realpathSync(path);
+  if (!isInside(home, real)) throw new Error(`${label} escapes the isolated release HOME: ${path}`);
+  return real;
+}
+
+export type IsolatedSupervisorProcess = {
+  pid: number;
+  command: string;
+};
+
+/** Reads the daemon attestation without using a product RPC and fails closed on any ownership ambiguity. */
+export function readIsolatedSupervisorProcess(
+  releaseHome: string,
+  expectedApplicationPath = packagedApplicationPath(),
+): IsolatedSupervisorProcess | null {
+  const home = validatedReleaseHome(releaseHome);
+  let parent = home;
+  for (const name of [".qdevbot", "runtime", "desktop-supervisor"]) {
+    const path = join(parent, name);
+    if (!existsSync(path)) return null;
+    parent = validatedOwnedDirectory(path, home, `Desktop supervisor ${name} directory`);
+  }
+  const pidPath = join(parent, "qdevbot-desktop.pid");
+  if (!existsSync(pidPath)) return null;
+  const info = lstatSync(pidPath);
+  if (info.isSymbolicLink() || !info.isFile() || info.size > 32 || (info.mode & 0o077) !== 0) {
+    throw new Error(`Desktop supervisor PID attestation must be a private regular file: ${pidPath}`);
+  }
+  assertCurrentUser(pidPath, "Desktop supervisor PID attestation");
+  const realPidPath = realpathSync(pidPath);
+  if (!isInside(parent, realPidPath)) throw new Error(`Desktop supervisor PID attestation escapes its runtime directory: ${pidPath}`);
+  const rawPid = readFileSync(realPidPath, "utf8");
+  if (!/^[1-9]\d*\n?$/.test(rawPid)) throw new Error(`Desktop supervisor PID attestation is invalid: ${pidPath}`);
+  const pid = Number(rawPid.trim());
+  if (!Number.isSafeInteger(pid) || pid === process.pid) throw new Error(`Refusing unsafe Desktop supervisor PID: ${pid}`);
+
+  let processLine: string;
+  try {
+    processLine = execFileSync("/bin/ps", ["-p", String(pid), "-o", "uid=", "-o", "command="], { encoding: "utf8" }).trim();
+  } catch {
+    return null;
+  }
+  const match = processLine.match(/^(\d+)\s+([\s\S]+)$/);
+  if (!match) throw new Error(`Could not attest Desktop supervisor process ${pid}`);
+  if (typeof process.getuid === "function" && Number(match[1]) !== process.getuid()) {
+    throw new Error(`Desktop supervisor process ${pid} is not owned by the current user`);
+  }
+  const command = match[2];
+  const appRoot = realpathSync(resolve(expectedApplicationPath));
+  if (!appRoot.endsWith(".app") || !command.startsWith(`${appRoot}/`) || !command.includes("--mode desktop-supervisor")) {
+    throw new Error(`PID ${pid} is not the packaged QDevBot Desktop supervisor`);
+  }
+  return { pid, command };
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
+}
+
+async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
     }
-    const executablePath = packagedExecutable();
-    if (!existsSync(executablePath)) throw new Error(`Packaged executable does not exist: ${executablePath}`);
-    const gateDirectory = resolve(requireEnv("QDEVBOT_RELEASE_GATE_DIRECTORY"));
-    const userDataDirectory = resolve(gateDirectory, "isolated-user-data");
-    mkdirSync(userDataDirectory, { recursive: true });
-    const appEnvironment = Object.fromEntries(
-      Object.entries(process.env).filter(([name, value]) => value !== undefined
-        && !/(?:API[_-]?KEY|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name)
-        && !RUNTIME_INJECTION_ENVIRONMENT.test(name)),
-    ) as Record<string, string>;
-    const app = await electron.launch({
-      executablePath,
-      env: appEnvironment,
-      args: [
-        `--user-data-dir=${userDataDirectory}`,
-        "--disable-updates",
-      ],
-    });
-    await use(app);
-    await app.close();
+    await delay(50);
+  }
+  return false;
+}
+
+export async function terminateIsolatedSupervisor(releaseHome: string): Promise<void> {
+  const supervisor = readIsolatedSupervisorProcess(releaseHome);
+  if (!supervisor) return;
+  process.kill(supervisor.pid, "SIGTERM");
+  if (await waitForExit(supervisor.pid, 10_000)) return;
+
+  const stillOwned = readIsolatedSupervisorProcess(releaseHome);
+  if (!stillOwned || stillOwned.pid !== supervisor.pid || stillOwned.command !== supervisor.command) {
+    throw new Error(`Refusing to escalate termination for an unverified PID after SIGTERM: ${supervisor.pid}`);
+  }
+  process.kill(stillOwned.pid, "SIGKILL");
+  if (!await waitForExit(stillOwned.pid, 5_000)) {
+    throw new Error(`Verified Desktop supervisor did not exit after SIGKILL: ${stillOwned.pid}`);
+  }
+}
+
+export async function launchPackagedApplication(releaseHome: string): Promise<ElectronApplication> {
+  releaseHome = validatedReleaseHome(releaseHome);
+  const executablePath = packagedExecutable();
+  if (!existsSync(executablePath)) throw new Error(`Packaged executable does not exist: ${executablePath}`);
+  const userDataDirectory = resolve(releaseHome, "code-oss-user-data");
+  mkdirSync(userDataDirectory, { recursive: true, mode: 0o700 });
+  const appEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([name, value]) => value !== undefined
+      && !/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name)
+      && !/^QDEVBOT_/i.test(name)
+      && !RUNTIME_INJECTION_ENVIRONMENT.test(name)),
+  ) as Record<string, string>;
+  Object.assign(appEnvironment, {
+    HOME: releaseHome,
+    QDEVBOT_HOME: join(releaseHome, ".qdevbot"),
+    TMPDIR: join(releaseHome, "tmp"),
+    PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+  });
+  return electron.launch({
+    executablePath,
+    env: appEnvironment,
+    args: [`--user-data-dir=${userDataDirectory}`, "--disable-updates"],
+  });
+}
+
+export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
+  releaseHome: [async ({}, use) => {
+    const home = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
+    mkdirSync(join(home, "tmp"), { recursive: true, mode: 0o700 });
+    try {
+      await use(home);
+    } finally {
+      await terminateIsolatedSupervisor(home);
+      rmSync(validatedReleaseHome(home), { recursive: true, force: true });
+    }
+  }, { scope: "worker" }],
+  releaseModel: [async ({ releaseHome }, use) => {
+    const suite = process.env.QDEVBOT_RELEASE_SUITE;
+    const kind = suite === "native-paid" ? "paid" : suite === "native-simulated-journey" ? "deterministic" : null;
+    const fixture = kind ? await startReleaseModelFixture(kind, releaseHome) : null;
+    await use(fixture);
+    await fixture?.close();
+  }, { scope: "worker" }],
+  nativeApp: [async ({ releaseHome, releaseModel: _releaseModel }, use) => {
+    const app = await launchPackagedApplication(releaseHome);
+    try {
+      await use(app);
+    } finally {
+      await app.close().catch(() => undefined);
+    }
   }, { scope: "worker" }],
   appWindow: async ({ nativeApp }, use) => {
     const page = await nativeApp.firstWindow();
@@ -81,32 +252,7 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
     await use(await discoverCodeOssWebviewPanelFrame(appWindow));
   },
   jupyterLabFrame: async ({ qdevbotWebview }, use) => {
-    await use(await discoverNestedJupyterLabFrame(qdevbotWebview));
-  },
-  captureSurface: async ({ nativeApp, appWindow, qdevbotWebview }, use, testInfo) => {
-    await use(async (surface) => {
-      rejectDevelopmentWindow(appWindow);
-      const locator = qdevbotWebview.locator(surface.landmark);
-      const locatorCount = await locator.count();
-      const visible = locatorCount === 1 && await locator.isVisible();
-      const appProcessId = nativeApp.process().pid;
-      if (!appProcessId) throw new Error("Electron root process has no PID");
-      return {
-        ...surface,
-        observedWindowUrl: qdevbotWebview.url(),
-        locatorCount,
-        visible,
-        appProcessId,
-        playwrightTestId: testInfo.testId,
-        recordedAt: new Date().toISOString(),
-      };
-    });
-  },
-  writeReleaseEvidence: async ({ qdevbotWebview }, use) => {
-    await use(async (observation) => {
-      await qdevbotWebview.locator(observation.landmark).waitFor({ state: "visible" });
-      recordReleaseEvidence(observation);
-    });
+    await use(await discoverNestedJupyterLabFrame(qdevbotWebview, { timeoutMs: 90_000 }));
   },
 });
 

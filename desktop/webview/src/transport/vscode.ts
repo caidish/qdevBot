@@ -11,7 +11,6 @@ import type {
   DesktopResponse,
 } from "../../../../src/desktop/contract";
 import { DESKTOP_SCHEMA_VERSION, type DesktopTransport } from "./types";
-import { collectSmokeReport } from "./smoke-report";
 import { getVsCodeApi } from "./vscode-api";
 
 export interface VsCodeTransport extends DesktopTransport {
@@ -84,15 +83,6 @@ export function createVsCodeTransport(): VsCodeTransport {
     if (message.channel === "deep-link") {
       for (const listener of deepLinkListeners) listener(message.target);
       return;
-    }
-    // Dev-smoke only: the host asks for real webview viewport/landmarks;
-    // echo the nonce so the host can trust the answer.
-    const smokeRequest = message as { channel?: string; nonce?: string };
-    if (smokeRequest.channel === "smoke-report-request") {
-      api.postMessage({
-        channel: "smoke-report",
-        ...collectSmokeReport(document, window, smokeRequest.nonce ?? null),
-      });
     }
   });
   api.postMessage({ channel: "webview-ready" });

@@ -2,6 +2,12 @@ import { defineConfig } from "@playwright/test";
 
 const outputFile = process.env.QDEVBOT_NATIVE_REPORT_PATH;
 if (!outputFile) throw new Error("QDEVBOT_NATIVE_REPORT_PATH is required by the native release harness");
+const tracePolicy = process.env.QDEVBOT_NATIVE_TRACE_POLICY;
+if (tracePolicy !== "off" && tracePolicy !== "retain-on-failure") {
+  throw new Error("QDEVBOT_NATIVE_TRACE_POLICY must be off or retain-on-failure");
+}
+const paid = process.env.QDEVBOT_RELEASE_SUITE === "native-paid";
+if (paid && tracePolicy !== "off") throw new Error("Paid credential provisioning must run with Playwright tracing disabled");
 
 export default defineConfig({
   testDir: ".",
@@ -17,15 +23,15 @@ export default defineConfig({
   forbidOnly: true,
   retries: 0,
   workers: 1,
-  timeout: 180_000,
-  expect: { timeout: 15_000 },
+  timeout: 600_000,
+  expect: { timeout: 30_000 },
   reporter: [["json", { outputFile }]],
   use: {
-    screenshot: "only-on-failure",
-    trace: "on",
-    video: "retain-on-failure",
+    screenshot: paid ? "off" : "only-on-failure",
+    trace: tracePolicy,
+    video: paid ? "off" : "retain-on-failure",
   },
-  outputDir: process.env.QDEVBOT_RELEASE_GATE_DIRECTORY
-    ? `${process.env.QDEVBOT_RELEASE_GATE_DIRECTORY}/playwright-output`
+  outputDir: process.env.QDEVBOT_RELEASE_ARTIFACT_DIRECTORY
+    ? `${process.env.QDEVBOT_RELEASE_ARTIFACT_DIRECTORY}/playwright-output/${process.env.QDEVBOT_RELEASE_SUITE ?? "unknown"}`
     : "artifacts/desktop-release/playwright-output",
 });

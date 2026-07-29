@@ -25,17 +25,6 @@ export function isDevLaunchSmoke(context: { extensionMode: number }, env: NodeJS
   return context.extensionMode === 2 && env.QDEVBOT_DEV_SMOKE === "1";
 }
 
-/** Packaged host report gate: absolute report path AND a high-entropy nonce
- * the webview must echo back. Production has neither — all smoke paths off. */
-export function isPackagedSmoke(env: NodeJS.ProcessEnv): boolean {
-  return (
-    typeof env.QDEVBOT_SMOKE_REPORT === "string" &&
-    env.QDEVBOT_SMOKE_REPORT.startsWith("/") &&
-    typeof env.QDEVBOT_SMOKE_NONCE === "string" &&
-    env.QDEVBOT_SMOKE_NONCE.length >= 16
-  );
-}
-
 /** A normal installed product opens directly into its primary workspace.
  * Generic Development/Test extension hosts retain their normal workbench. */
 export function shouldOpenPrimaryWorkspaceOnActivation(
