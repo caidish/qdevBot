@@ -181,6 +181,7 @@ export class DesktopDiagnosticsService {
       join(metadataRoot, "safety-state.json"),
       ...this.filesIn(join(metadataRoot, "audit"), ".jsonl"),
       ...this.filesIn(join(metadataRoot, "data-provenance"), ".jsonl"),
+      ...this.filesInExperimentDirectories(join(metadataRoot, "raw-logs"), ".jsonl"),
     ];
     let total = 0;
     return candidates.flatMap((path) => {
@@ -215,5 +216,22 @@ export class DesktopDiagnosticsService {
       .filter((name) => name.endsWith(suffix))
       .sort()
       .map((name) => join(directory, name));
+  }
+
+  private filesInExperimentDirectories(directory: string, suffix: string): string[] {
+    if (!existsSync(directory)) return [];
+    if (lstatSync(directory).isSymbolicLink() || !statSync(directory).isDirectory()) {
+      throw new Error(`Diagnostics log directory is invalid: ${relative(this.store.projectPath, directory)}`);
+    }
+    return readdirSync(directory).sort().flatMap((experimentId) => {
+      const experimentDirectory = join(directory, experimentId);
+      if (lstatSync(experimentDirectory).isSymbolicLink() || !statSync(experimentDirectory).isDirectory()) {
+        throw new Error(`Diagnostics Experiment log directory is invalid: ${relative(this.store.projectPath, experimentDirectory)}`);
+      }
+      return readdirSync(experimentDirectory)
+        .filter((name) => name.endsWith(suffix))
+        .sort()
+        .map((name) => join(experimentDirectory, name));
+    });
   }
 }

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesktopDiagnosticsService } from "../../src/desktop/diagnostics-service.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
+import { DesktopRawLogStore } from "../../src/desktop/raw-log-store.js";
 
 const roots: string[] = [];
 
@@ -68,6 +69,11 @@ describe("DesktopDiagnosticsService", () => {
       JSON.stringify({ endpoint: "https://example.test/mcp?token=query-secret", password: "password-secret" }),
       "",
     ].join("\n"), "utf8");
+    new DesktopRawLogStore(item.projectPath, item.experiment.experimentId).append({
+      source: "agent",
+      event: "tool.failed",
+      payload: { authorization: "Bearer raw-agent-secret", message: "token=agent-secret" },
+    });
     const destinationPath = join(item.destinationRoot, "qdevbot-diagnostics.json.gz");
 
     const result = item.service.export({ destinationPath });
@@ -77,15 +83,18 @@ describe("DesktopDiagnosticsService", () => {
     expect(result).toMatchObject({
       path: destinationPath,
       sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
-      logCount: 1,
+      logCount: 2,
       uploaded: false,
     });
     expect(statSync(destinationPath).mode & 0o777).toBe(0o600);
     expect(bundle.logs[0]?.relativePath).toBe(`audit/${item.experiment.experimentId}.jsonl`);
+    expect(bundle.logs[1]?.relativePath).toBe(`raw-logs/${item.experiment.experimentId}/agent.jsonl`);
     expect(raw).not.toContain("raw-secret");
     expect(raw).not.toContain("sk-live-secret-value");
     expect(raw).not.toContain("query-secret");
     expect(raw).not.toContain("password-secret");
+    expect(raw).not.toContain("raw-agent-secret");
+    expect(raw).not.toContain("agent-secret");
     expect(raw).toContain("[REDACTED]");
   });
 
