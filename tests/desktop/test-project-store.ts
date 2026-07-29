@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
@@ -87,5 +87,68 @@ describe("DesktopProjectStore", () => {
       stationId: "station-1",
       stationSnapshotId: "snapshot-r1",
     });
+  });
+
+  it("reloads under a Project lock so two open stores cannot lose each other's Experiments", () => {
+    const path = tempProject();
+    const first = DesktopProjectStore.create(path, "Concurrent Project");
+    const second = DesktopProjectStore.open(path);
+
+    first.createExperiment({ name: "Cooldown A" });
+    second.createExperiment({ name: "Cooldown B" });
+
+    expect(first.getProject().experiments.map((experiment) => experiment.name)).toEqual([
+      "Cooldown A",
+      "Cooldown B",
+    ]);
+    expect(second.getProject().experiments).toHaveLength(2);
+  });
+
+  it("recovers a dead-owner lock but refuses a live-owner lock", () => {
+    const path = tempProject();
+    const store = DesktopProjectStore.create(path, "Locked Project");
+    const lockPath = join(path, ".qdevbot", "project.lock");
+
+    writeFileSync(lockPath, `${JSON.stringify({ pid: 999_999_999, createdAt: "2020-01-01T00:00:00.000Z" })}\n`, "utf8");
+    expect(store.createExperiment({ name: "Recovered" }).name).toBe("Recovered");
+
+    writeFileSync(lockPath, `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() })}\n`, "utf8");
+    expect(() => store.createExperiment({ name: "Blocked" })).toThrow(/another Desktop process/i);
+    rmSync(lockPath);
+  });
+
+  it("rejects duplicate names, empty names, and terminal Session state rollback", () => {
+    const path = tempProject();
+    const store = DesktopProjectStore.create(path, "Validated Project");
+    const experiment = store.createExperiment({ name: "Cooldown" });
+    expect(() => store.createExperiment({ name: "cooldown" })).toThrow(/already exists/i);
+    expect(() => store.createExperiment({ name: "  " })).toThrow(/1 to 200/i);
+
+    const session = store.createSession({
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "gpt-5.6-terra",
+    });
+    store.updateSession(session.sessionId, { status: "running" });
+    store.updateSession(session.sessionId, { status: "completed", endedAt: new Date().toISOString() });
+    expect(() => store.updateSession(session.sessionId, { status: "running" })).toThrow(/cannot transition/i);
+  });
+
+  it("fails closed on malformed Project, Experiment, and Session metadata", () => {
+    const path = tempProject();
+    const store = DesktopProjectStore.create(path, "Corruption Test");
+    const metadataPath = join(path, ".qdevbot", "project.json");
+    const project = store.getProject();
+
+    writeFileSync(metadataPath, JSON.stringify({
+      ...project,
+      metadataVersion: 1,
+      experiments: [{ experimentId: "broken", name: "Broken", mainNotebook: "broken.ipynb", createdAt: "now", sessions: [{}] }],
+    }), "utf8");
+    expect(() => DesktopProjectStore.open(path)).toThrow(/Session metadata/i);
+
+    mkdirSync(join(path, ".qdevbot"), { recursive: true });
+    writeFileSync(metadataPath, "{not-json", "utf8");
+    expect(() => DesktopProjectStore.open(path)).toThrow();
   });
 });

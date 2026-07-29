@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -83,7 +83,7 @@ function setup(options: {
   runtimeEnvironmentService?: DesktopRuntimeEnvironmentService;
   stationResourceService?: DesktopStationResourceService;
 } = {}) {
-  const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-adapter-"));
+  const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-adapter-")));
   roots.push(projectPath);
   const projectStore = DesktopProjectStore.create(projectPath, "Adapter Project");
   const stationRegistry = new DesktopStationRegistry(join(projectPath, "test-stations"));

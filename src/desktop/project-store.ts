@@ -1,13 +1,22 @@
 import {
+  closeSync,
+  chmodSync,
   existsSync,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   renameSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type {
   DesktopExperimentSummary,
   DesktopKernelMode,
@@ -35,6 +44,7 @@ export interface CreateSessionInput {
 }
 
 const METADATA_PATH = join(".qdevbot", "project.json");
+const LOCK_PATH = join(".qdevbot", "project.lock");
 
 function now(): string {
   return new Date().toISOString();
@@ -51,9 +61,92 @@ function safeSlug(value: string): string {
 
 function writeJsonAtomic(path: string, value: unknown): void {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  renameSync(temporary, path);
+  let descriptor: number | null = null;
+  try {
+    descriptor = openSync(temporary, "wx", 0o600);
+    writeFileSync(descriptor, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    fsyncSync(descriptor);
+    closeSync(descriptor);
+    descriptor = null;
+    renameSync(temporary, path);
+    const directoryDescriptor = openSync(dirname(path), "r");
+    try {
+      fsyncSync(directoryDescriptor);
+    } finally {
+      closeSync(directoryDescriptor);
+    }
+  } catch (error) {
+    if (descriptor !== null) closeSync(descriptor);
+    if (existsSync(temporary)) unlinkSync(temporary);
+    throw error;
+  }
 }
+
+function requireNonEmptyName(value: string, label: string): string {
+  const name = value.trim();
+  if (!name || name.length > 200) throw new Error(`${label} must contain 1 to 200 characters.`);
+  return name;
+}
+
+function parseMetadata(path: string): ProjectMetadata {
+  if (lstatSync(path).isSymbolicLink()) throw new Error("Project metadata cannot be a symbolic link.");
+  const metadata = JSON.parse(readFileSync(path, "utf8")) as Partial<ProjectMetadata>;
+  if (
+    metadata.metadataVersion !== 1
+    || typeof metadata.projectId !== "string"
+    || typeof metadata.name !== "string"
+    || typeof metadata.createdAt !== "string"
+    || typeof metadata.updatedAt !== "string"
+    || !Array.isArray(metadata.experiments)
+  ) {
+    throw new Error("Unsupported or invalid QDevBot Desktop Project metadata.");
+  }
+  for (const experiment of metadata.experiments) {
+    if (
+      !experiment
+      || typeof experiment.experimentId !== "string"
+      || typeof experiment.name !== "string"
+      || typeof experiment.mainNotebook !== "string"
+      || typeof experiment.createdAt !== "string"
+      || !Array.isArray(experiment.sessions)
+    ) {
+      throw new Error("Unsupported or invalid QDevBot Desktop Experiment metadata.");
+    }
+    for (const session of experiment.sessions) {
+      if (
+        !session
+        || typeof session.sessionId !== "string"
+        || session.experimentId !== experiment.experimentId
+        || !["control", "analysis"].includes(session.kernelMode)
+        || !["starting", "running", "completed", "interrupted", "failed", "stopped"].includes(session.status)
+        || typeof session.model !== "string"
+        || typeof session.startedAt !== "string"
+      ) {
+        throw new Error("Unsupported or invalid QDevBot Desktop Session metadata.");
+      }
+    }
+  }
+  return metadata as ProjectMetadata;
+}
+
+function processIsAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid < 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+const SESSION_TRANSITIONS: Readonly<Record<DesktopSessionStatus, readonly DesktopSessionStatus[]>> = {
+  starting: ["running", "failed", "interrupted", "stopped"],
+  running: ["completed", "failed", "interrupted", "stopped"],
+  completed: [],
+  interrupted: [],
+  failed: [],
+  stopped: [],
+};
 
 function emptyNotebook(): string {
   return `${JSON.stringify({
@@ -75,118 +168,134 @@ export class DesktopProjectStore {
     name: string,
     options: { confirmExisting?: boolean } = {},
   ): DesktopProjectStore {
-    mkdirSync(projectPath, { recursive: true });
-    const metadataPath = join(projectPath, METADATA_PATH);
-    if (existsSync(metadataPath)) return DesktopProjectStore.open(projectPath);
+    const normalizedName = requireNonEmptyName(name, "Project name");
+    mkdirSync(resolve(projectPath), { recursive: true });
+    const canonicalProjectPath = realpathSync(resolve(projectPath));
+    const metadataPath = join(canonicalProjectPath, METADATA_PATH);
+    if (existsSync(metadataPath)) return DesktopProjectStore.open(canonicalProjectPath);
 
-    const existing = readdirSync(projectPath).filter((entry) => entry !== ".DS_Store");
+    const existing = readdirSync(canonicalProjectPath).filter((entry) => entry !== ".DS_Store");
     if (existing.length > 0 && !options.confirmExisting) {
       throw new Error("Project directory is not empty; confirm initialization of the existing directory.");
     }
 
     for (const directory of ["experiments", "data", "artifacts", ".qdevbot"]) {
-      mkdirSync(join(projectPath, directory), { recursive: true });
+      mkdirSync(join(canonicalProjectPath, directory), { recursive: true });
     }
+    chmodSync(join(canonicalProjectPath, ".qdevbot"), 0o700);
 
     const timestamp = now();
     const metadata: ProjectMetadata = {
       metadataVersion: 1,
       projectId: randomUUID(),
-      name,
-      path: projectPath,
+      name: normalizedName,
+      path: canonicalProjectPath,
       experiments: [],
       createdAt: timestamp,
       updatedAt: timestamp,
     };
     writeJsonAtomic(metadataPath, metadata);
-    return new DesktopProjectStore(projectPath, metadata);
+    return new DesktopProjectStore(canonicalProjectPath, metadata);
   }
 
   static open(projectPath: string): DesktopProjectStore {
-    const metadataPath = join(projectPath, METADATA_PATH);
+    const canonicalProjectPath = realpathSync(resolve(projectPath));
+    const metadataPath = join(canonicalProjectPath, METADATA_PATH);
     if (!existsSync(metadataPath)) {
       throw new Error("Directory is not an initialized QDevBot Desktop Project.");
     }
-    const metadata = JSON.parse(readFileSync(metadataPath, "utf8")) as ProjectMetadata;
-    if (metadata.metadataVersion !== 1 || !metadata.projectId || !Array.isArray(metadata.experiments)) {
-      throw new Error("Unsupported or invalid QDevBot Desktop Project metadata.");
-    }
-    metadata.path = projectPath;
-    return new DesktopProjectStore(projectPath, metadata);
+    const metadata = parseMetadata(metadataPath);
+    metadata.path = canonicalProjectPath;
+    return new DesktopProjectStore(canonicalProjectPath, metadata);
   }
 
   getProject(): DesktopProjectSummary {
+    this.reload();
     return structuredClone(this.metadata);
   }
 
   createExperiment(input: CreateExperimentInput): DesktopExperimentSummary {
-    const experimentId = `${safeSlug(input.name)}-${randomUUID().slice(0, 8)}`;
+    const name = requireNonEmptyName(input.name, "Experiment name");
+    const experimentId = `${safeSlug(name)}-${randomUUID().slice(0, 8)}`;
     const notebookName = input.mainNotebook ? basename(input.mainNotebook) : "experiment.ipynb";
     if (!notebookName.endsWith(".ipynb")) {
       throw new Error("The main notebook must use the .ipynb extension.");
     }
 
-    const experimentDirectory = join(this.projectPath, "experiments", experimentId);
-    const notebookPath = join(experimentDirectory, notebookName);
-    mkdirSync(experimentDirectory, { recursive: true });
-    mkdirSync(join(this.projectPath, "data", experimentId), { recursive: true });
-    mkdirSync(join(this.projectPath, "artifacts", experimentId), { recursive: true });
-    if (!existsSync(notebookPath)) writeFileSync(notebookPath, emptyNotebook(), "utf8");
+    return this.mutate(() => {
+      if (this.metadata.experiments.some((experiment) => experiment.name.localeCompare(name, undefined, { sensitivity: "accent" }) === 0)) {
+        throw new Error(`An Experiment named “${name}” already exists in this Project.`);
+      }
+      const experimentDirectory = join(this.projectPath, "experiments", experimentId);
+      const notebookPath = join(experimentDirectory, notebookName);
+      mkdirSync(experimentDirectory, { recursive: false });
+      mkdirSync(join(this.projectPath, "data", experimentId), { recursive: false });
+      mkdirSync(join(this.projectPath, "artifacts", experimentId), { recursive: false });
+      if (!existsSync(notebookPath)) writeFileSync(notebookPath, emptyNotebook(), { encoding: "utf8", mode: 0o600 });
 
-    const experiment: DesktopExperimentSummary = {
-      experimentId,
-      name: input.name,
-      mainNotebook: relative(this.projectPath, notebookPath),
-      stationSnapshotId: input.stationSnapshotId,
-      stationId: input.stationId,
-      sessions: [],
-      createdAt: now(),
-    };
-    this.metadata.experiments.push(experiment);
-    this.persist();
-    return structuredClone(experiment);
+      const experiment: DesktopExperimentSummary = {
+        experimentId,
+        name,
+        mainNotebook: relative(this.projectPath, notebookPath),
+        stationSnapshotId: input.stationSnapshotId,
+        stationId: input.stationId,
+        sessions: [],
+        createdAt: now(),
+      };
+      this.metadata.experiments.push(experiment);
+      return structuredClone(experiment);
+    });
   }
 
   createSession(input: CreateSessionInput): DesktopSessionSummary {
-    const experiment = this.requireExperiment(input.experimentId);
-    const session: DesktopSessionSummary = {
-      sessionId: randomUUID(),
-      experimentId: input.experimentId,
-      status: "starting",
-      kernelMode: input.kernelMode,
-      model: input.model,
-      qdevbotSessionRef: input.qdevbotSessionRef,
-      startedAt: now(),
-    };
-    experiment.sessions.push(session);
-    this.persist();
-    return structuredClone(session);
+    const model = requireNonEmptyName(input.model, "Session model");
+    return this.mutate(() => {
+      const experiment = this.requireExperiment(input.experimentId);
+      const session: DesktopSessionSummary = {
+        sessionId: randomUUID(),
+        experimentId: input.experimentId,
+        status: "starting",
+        kernelMode: input.kernelMode,
+        model,
+        qdevbotSessionRef: input.qdevbotSessionRef,
+        startedAt: now(),
+      };
+      experiment.sessions.push(session);
+      return structuredClone(session);
+    });
   }
 
   freezeExperimentStation(experimentId: string, stationSnapshotId: string): DesktopExperimentSummary {
-    const experiment = this.requireExperiment(experimentId);
-    if (experiment.stationSnapshotId && experiment.stationSnapshotId !== stationSnapshotId) {
-      throw new Error("An Experiment's frozen Station snapshot cannot be replaced.");
-    }
-    experiment.stationSnapshotId = stationSnapshotId;
-    this.persist();
-    return structuredClone(experiment);
+    return this.mutate(() => {
+      const experiment = this.requireExperiment(experimentId);
+      if (experiment.stationSnapshotId && experiment.stationSnapshotId !== stationSnapshotId) {
+        throw new Error("An Experiment's frozen Station snapshot cannot be replaced.");
+      }
+      experiment.stationSnapshotId = stationSnapshotId;
+      return structuredClone(experiment);
+    });
   }
 
   updateSession(
     sessionId: string,
     update: Partial<Pick<DesktopSessionSummary, "status" | "qdevbotSessionRef" | "endedAt">>,
   ): DesktopSessionSummary {
-    for (const experiment of this.metadata.experiments) {
-      const session = experiment.sessions.find((candidate) => candidate.sessionId === sessionId);
-      if (!session) continue;
-      if (update.status) session.status = update.status as DesktopSessionStatus;
-      if (update.qdevbotSessionRef !== undefined) session.qdevbotSessionRef = update.qdevbotSessionRef;
-      if (update.endedAt !== undefined) session.endedAt = update.endedAt;
-      this.persist();
-      return structuredClone(session);
-    }
-    throw new Error(`Unknown Desktop Session: ${sessionId}`);
+    return this.mutate(() => {
+      for (const experiment of this.metadata.experiments) {
+        const session = experiment.sessions.find((candidate) => candidate.sessionId === sessionId);
+        if (!session) continue;
+        if (update.status && update.status !== session.status) {
+          if (!SESSION_TRANSITIONS[session.status].includes(update.status)) {
+            throw new Error(`Session status cannot transition from ${session.status} to ${update.status}.`);
+          }
+          session.status = update.status;
+        }
+        if (update.qdevbotSessionRef !== undefined) session.qdevbotSessionRef = update.qdevbotSessionRef;
+        if (update.endedAt !== undefined) session.endedAt = update.endedAt;
+        return structuredClone(session);
+      }
+      throw new Error(`Unknown Desktop Session: ${sessionId}`);
+    });
   }
 
   private requireExperiment(experimentId: string): DesktopExperimentSummary {
@@ -200,5 +309,64 @@ export class DesktopProjectStore {
     const metadataPath = join(this.projectPath, METADATA_PATH);
     mkdirSync(dirname(metadataPath), { recursive: true });
     writeJsonAtomic(metadataPath, this.metadata);
+  }
+
+  private reload(): void {
+    const metadataPath = join(this.projectPath, METADATA_PATH);
+    const latest = parseMetadata(metadataPath);
+    if (latest.projectId !== this.metadata.projectId) {
+      throw new Error("Project identity changed on disk; reopen the Project explicitly.");
+    }
+    latest.path = this.projectPath;
+    this.metadata = latest;
+  }
+
+  private mutate<T>(operation: () => T): T {
+    const lockPath = join(this.projectPath, LOCK_PATH);
+    mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+    const acquire = (): number => {
+      try {
+        return openSync(lockPath, "wx", 0o600);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !this.recoverStaleLock(lockPath)) throw error;
+        return openSync(lockPath, "wx", 0o600);
+      }
+    };
+    let descriptor: number;
+    try {
+      descriptor = acquire();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new Error("Project metadata is being changed by another Desktop process; retry after it finishes.");
+      }
+      throw error;
+    }
+    const lockIdentity = fstatSync(descriptor);
+    try {
+      writeFileSync(descriptor, `${JSON.stringify({ pid: process.pid, createdAt: now() })}\n`, "utf8");
+      fsyncSync(descriptor);
+      this.reload();
+      const result = operation();
+      this.persist();
+      return result;
+    } finally {
+      closeSync(descriptor);
+      if (existsSync(lockPath) && lstatSync(lockPath).ino === lockIdentity.ino) unlinkSync(lockPath);
+    }
+  }
+
+  private recoverStaleLock(lockPath: string): boolean {
+    try {
+      if (lstatSync(lockPath).isSymbolicLink()) return false;
+      const record = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown };
+      if (typeof record.pid !== "number" || processIsAlive(record.pid)) return false;
+      unlinkSync(lockPath);
+      return true;
+    } catch {
+      // A just-created or malformed lock is not safe to remove immediately.
+      return statSync(lockPath).mtimeMs < Date.now() - 10 * 60 * 1000
+        ? (unlinkSync(lockPath), true)
+        : false;
+    }
   }
 }
