@@ -181,7 +181,7 @@ function setup(options: {
 
 describe("DesktopAdapter", () => {
   it("initializes a persistent bridge and returns versioned capabilities", async () => {
-    const { adapter, createAgentBridge, projectPath } = setup();
+    const { adapter, createAgentBridge, projectPath, runtimeDriver } = setup();
     const response = await adapter.handle(request("initialize", {
       projectPath,
       modelOverride: "openai/gpt-5.6-terra",
@@ -200,6 +200,7 @@ describe("DesktopAdapter", () => {
       profile: "coding",
       instrumentAccess: "disabled",
     }));
+    expect(runtimeDriver.startProjectServer).toHaveBeenCalledWith(projectPath);
     expect(await adapter.handle(request("desktop.state.get", {}))).toMatchObject({
       ok: true,
       payload: {
@@ -207,6 +208,43 @@ describe("DesktopAdapter", () => {
         selection: { experimentId: null, sessionId: null },
         harness: { model: { modelId: "gpt-5.6-terra", thinkingLevel: "xhigh" } },
       },
+    });
+  });
+
+  it("starts the Project-scoped JupyterLab when a Project is opened", async () => {
+    const { adapter, events, projectPath, runtimeDriver } = setup();
+
+    const response = await adapter.handle(request("project.open", { path: projectPath }));
+
+    expect(response).toMatchObject({ ok: true, payload: { project: { path: projectPath } } });
+    expect(runtimeDriver.startProjectServer).toHaveBeenCalledOnce();
+    expect(events.find((event) => event.eventType === "project.server.ready")).toMatchObject({
+      payload: { jupyterLabUrl: "http://127.0.0.1:9999/lab", processState: "ready" },
+    });
+  });
+
+  it("rejects initialize re-entry without disturbing an active control Experiment", async () => {
+    const { adapter, createAgentBridge, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+
+    const reinitialized = await adapter.handle(request("initialize", { projectPath }));
+
+    expect(reinitialized).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("desktop.state.get") },
+    });
+    expect(createAgentBridge).toHaveBeenCalledTimes(2);
+    expect(runtimeDriver.stopKernel).not.toHaveBeenCalled();
+    expect(await adapter.handle(request("desktop.state.get", {}))).toMatchObject({
+      payload: { runtime: { controlExperimentId: experiment.experimentId, instrMcp: "connected" } },
     });
   });
 

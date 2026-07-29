@@ -453,6 +453,7 @@ export class DesktopAdapter {
           const payload = request.payload as { path: string; name: string };
           await this.closeCurrentProject(false);
           this.setProject(DesktopProjectStore.create(payload.path, payload.name));
+          await this.requireLifecycle().openProject();
           this.recentProjects.record(this.requireProject().getProject());
           return this.success(request, { project: this.requireProject().getProject() }) as DesktopResponse<M>;
         }
@@ -462,6 +463,7 @@ export class DesktopAdapter {
           this.setProject(payload.initializeIfNeeded
             ? DesktopProjectStore.create(payload.path, basename(payload.path), { confirmExisting: true })
             : DesktopProjectStore.open(payload.path));
+          await this.requireLifecycle().openProject();
           this.recentProjects.record(this.requireProject().getProject());
           return this.success(request, { project: this.requireProject().getProject() }) as DesktopResponse<M>;
         }
@@ -486,6 +488,7 @@ export class DesktopAdapter {
             stationId: station.stationId,
           });
           this.setProject(project);
+          await this.requireLifecycle().openProject();
           this.recentProjects.record(project.getProject());
           this.appendAudit("lifecycle", "Tutorial Project created", {
             stationId: station.stationId,
@@ -1021,8 +1024,15 @@ export class DesktopAdapter {
     if (payload.mcpEndpoint) {
       throw new Error("Desktop initialization cannot enable instrument access before a Station health gate.");
     }
-    await this.closeCurrentProject(false);
-    this.setProject(DesktopProjectStore.open(payload.projectPath));
+    const current = this.project;
+    if (current?.projectPath === payload.projectPath && this.lifecycle?.getStatus().controlExperimentId) {
+      throw new Error("This Project already has an active control Experiment; reattach with desktop.state.get instead of initialize.");
+    }
+    if (current?.projectPath !== payload.projectPath) {
+      await this.closeCurrentProject(false);
+      this.setProject(DesktopProjectStore.open(payload.projectPath));
+    }
+    await this.requireLifecycle().openProject();
     this.recentProjects.record(this.requireProject().getProject());
     this.experimentId = payload.experimentId ?? null;
     this.sessionId = payload.sessionId ?? null;
@@ -1045,6 +1055,7 @@ export class DesktopAdapter {
     const payload = request.payload;
     await this.closeCurrentProject(false);
     this.setProject(DesktopProjectStore.open(payload.projectPath));
+    await this.requireLifecycle().openProject();
     this.experimentId = payload.experimentId;
     const experiment = this.requireProject().getProject().experiments.find((item) => item.experimentId === payload.experimentId);
     const session = experiment?.sessions.find((item) => item.qdevbotSessionRef === payload.sessionRef)
