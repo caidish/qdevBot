@@ -19,6 +19,13 @@ export interface CreateTaskOptions {
   triggerReason: BackgroundTriggerReason;
   /** Cancels the detached execution itself, not just its visible task state. */
   abortExecution?: () => void;
+  /** Settles only after the detached execution itself has exited. */
+  executionSettled?: Promise<void>;
+}
+
+export interface BackgroundCancellationResult {
+  requestedIds: string[];
+  remainingIds: string[];
 }
 
 export class BackgroundTaskManager {
@@ -27,6 +34,7 @@ export class BackgroundTaskManager {
   private listeners = new Set<BackgroundEventListener>();
   private pendingNotifications: BackgroundTask[] = [];
   private readonly abortExecutions = new Map<string, () => void>();
+  private readonly executionSettlements = new Map<string, Promise<void>>();
 
   /** Create a new background task and emit "created" event. */
   create(opts: CreateTaskOptions): BackgroundTask {
@@ -42,6 +50,18 @@ export class BackgroundTaskManager {
     };
     this.tasks.set(id, task);
     if (opts.abortExecution) this.abortExecutions.set(id, opts.abortExecution);
+    if (opts.executionSettled) {
+      const settlement = opts.executionSettled.then(
+        () => undefined,
+        () => undefined,
+      );
+      this.executionSettlements.set(id, settlement);
+      void settlement.then(() => {
+        if (this.executionSettlements.get(id) === settlement) {
+          this.executionSettlements.delete(id);
+        }
+      });
+    }
     this.emit({ type: "created", task });
     return task;
   }
@@ -89,6 +109,48 @@ export class BackgroundTaskManager {
       }
     }
     return cancelled;
+  }
+
+  /**
+   * Request cancellation for every running task and wait for the detached
+   * executions themselves to exit. Tasks without settlement evidence, or
+   * executions that outlive the deadline, are reported as remaining.
+   */
+  async cancelAllAndWait(timeoutMs: number): Promise<BackgroundCancellationResult> {
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
+      throw new Error("Background cancellation timeout must be an integer between 1 and 60000 milliseconds.");
+    }
+
+    const requestedIds = this.getRunning().map((task) => task.id);
+    const remaining = new Set(requestedIds);
+    const observedSettlements: Promise<void>[] = [];
+
+    for (const id of requestedIds) {
+      const settlement = this.executionSettlements.get(id);
+      if (settlement) {
+        observedSettlements.push(settlement.then(() => {
+          remaining.delete(id);
+        }));
+      }
+    }
+
+    this.cancelAll();
+    if (remaining.size === 0) return { requestedIds, remainingIds: [] };
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    });
+    try {
+      await Promise.race([Promise.all(observedSettlements).then(() => undefined), deadline]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    return {
+      requestedIds,
+      remainingIds: requestedIds.filter((id) => remaining.has(id)),
+    };
   }
 
   /** Get a task by ID. */
@@ -165,6 +227,7 @@ export class BackgroundTaskManager {
   dispose(): void {
     this.cancelAll();
     this.abortExecutions.clear();
+    this.executionSettlements.clear();
     this.listeners.clear();
     this.pendingNotifications = [];
   }

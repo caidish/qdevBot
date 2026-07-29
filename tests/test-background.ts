@@ -203,6 +203,33 @@ describe("BackgroundTaskManager", () => {
     expect(mgr.cancel(first.id)).toBe(false);
     expect(firstAbort).toHaveBeenCalledOnce();
   });
+
+  it("waits for detached execution settlement and reports an uncooperative remainder honestly", async () => {
+    let settleFirst!: () => void;
+    const firstSettled = new Promise<void>((resolve) => { settleFirst = resolve; });
+    const first = mgr.create({
+      toolCallId: "tc-1",
+      toolName: "bash",
+      args: {},
+      triggerReason: "timeout",
+      abortExecution: settleFirst,
+      executionSettled: firstSettled,
+    });
+    const neverSettled = new Promise<void>(() => {});
+    const second = mgr.create({
+      toolCallId: "tc-2",
+      toolName: "instrmcp",
+      args: {},
+      triggerReason: "user",
+      abortExecution: vi.fn(),
+      executionSettled: neverSettled,
+    });
+
+    await expect(mgr.cancelAllAndWait(25)).resolves.toEqual({
+      requestedIds: [first.id, second.id],
+      remainingIds: [second.id],
+    });
+  });
 });
 
 // ── BackgroundSignal ──
@@ -397,8 +424,9 @@ describe("wrapToolForBackground", () => {
     expect(JSON.parse(result.content[0].text as string).taskId).toBe("bg-001");
     expect(receivedSignal?.aborted).toBe(false);
 
-    expect(mgr.cancelAll()).toEqual(["bg-001"]);
+    const reconciliation = mgr.cancelAllAndWait(1_000);
     await aborted;
+    await expect(reconciliation).resolves.toEqual({ requestedIds: ["bg-001"], remainingIds: [] });
     expect(receivedSignal?.aborted).toBe(true);
     expect(mgr.get("bg-001")?.status).toBe("cancelled");
   });

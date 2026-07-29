@@ -144,6 +144,10 @@ async function raceExecution<T>(
       args,
       triggerReason: winner.reason,
       abortExecution: () => detachedController?.abort(new Error("QDevBot graceful stop cancelled the detached background execution.")),
+      executionSettled: realExecution.then(
+        () => undefined,
+        () => undefined,
+      ),
     });
 
     // Let the real execution continue — capture result when done
