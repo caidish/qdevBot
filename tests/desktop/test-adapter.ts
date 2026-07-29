@@ -25,6 +25,7 @@ import { DesktopManagedRuntimeService, type DesktopManagedRuntimeManifest } from
 import { DesktopStationResourceService } from "../../src/desktop/station-resource-service.js";
 import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
+import { DesktopStationPromotionService } from "../../src/desktop/station-promotion-service.js";
 
 const roots: string[] = [];
 
@@ -123,6 +124,7 @@ function setup(options: {
   stationResourceService?: DesktopStationResourceService;
   credentialStore?: DesktopCredentialStore;
   stationProfileRevisionService?: DesktopStationProfileRevisionService;
+  stationPromotionService?: DesktopStationPromotionService;
 } = {}) {
   const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-adapter-")));
   roots.push(projectPath);
@@ -182,6 +184,7 @@ function setup(options: {
     stationResourceService: options.stationResourceService,
     credentialStore: options.credentialStore,
     stationProfileRevisionService: options.stationProfileRevisionService,
+    stationPromotionService: options.stationPromotionService,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
     createRuntimeDriver: () => runtimeDriver,
@@ -1789,6 +1792,95 @@ describe("DesktopAdapter", () => {
     expect(commit).toHaveBeenCalledWith({ draftId, expectedRevision: 3, validationToken });
     expect(stationRegistry.list()).toHaveLength(stationCount);
     expect(JSON.stringify(events.filter((event) => event.eventType === "audit.appended"))).not.toContain(validationToken);
+  });
+
+  it("routes receipt-verified revision discovery and promotion into the real Station Library contract", async () => {
+    const stationRevisionId = "a".repeat(64);
+    const manifestSha256 = "b".repeat(64);
+    const runtimeFingerprintHash = "c".repeat(64);
+    const revision = {
+      schemaVersion: "qdevbot.station-revision/1" as const,
+      stationRevisionId,
+      draftId: "11111111-1111-4111-8111-111111111111",
+      draftRevision: 3,
+      name: "Promoted Station",
+      stationYamlSha256: "d".repeat(64),
+      normalizedModelSha256: "e".repeat(64),
+      controlDescriptorSha256: null,
+      builderPolicyRevision: "qdevbot.station-yaml-builder/1",
+      yamlPolicyRevision: "qdevbot.station-yaml/1+yaml@2.8.2",
+      runtimeFingerprintHash,
+      qcodesVersion: "0.56.0",
+      qcodesSchemaSha256: "f".repeat(64),
+      driverBindings: [],
+      controlReadiness: "missing-safety" as const,
+      createdAt: "2026-07-29T12:01:00.000Z",
+      executionEvidence: {
+        userDriverCodeExecuted: false as const,
+        candidateSourceExecuted: false as const,
+        driverImported: false as const,
+        instrumentInstantiated: false as const,
+        deviceCommandSent: false as const,
+        networkScanPerformed: false as const,
+        connectivityChecked: false as const,
+      },
+    };
+    const listVerifiedCommittedRevisions = vi.fn(() => [revision]);
+    const getVerifiedCommittedRevisionBundle = vi.fn(() => ({ revision }));
+    const stationProfileRevisionService = {
+      listVerifiedCommittedRevisions,
+      getVerifiedCommittedRevisionBundle,
+    } as unknown as DesktopStationProfileRevisionService;
+    const promotion = {
+      schemaVersion: "qdevbot.station-promotion/1" as const,
+      stationId: `qdst_${stationRevisionId}`,
+      stationRevisionId,
+      manifestSha256,
+      runtimeFingerprintHash,
+      qcodesValidatedHash: "1".repeat(64),
+      controlReadiness: "missing-safety" as const,
+      providerResolved: false,
+      promotedAt: "2026-07-29T12:02:00.000Z",
+      userDriverCodeExecuted: false as const,
+    };
+    const station = {
+      stationId: promotion.stationId,
+      name: revision.name,
+      profilePath: "/private/stations/promoted/station.yaml",
+      profileHash: revision.stationYamlSha256,
+      stationType: "local" as const,
+      health: "unknown" as const,
+      safetyLock: false,
+      controlReadiness: "missing-safety" as const,
+      stationRevisionId,
+      stationRevisionManifestSha256: manifestSha256,
+      runtimeFingerprintHash,
+      drivers: [],
+      promotion,
+      importedAt: promotion.promotedAt,
+    };
+    const promote = vi.fn(async () => ({ station, promotion }));
+    const stationPromotionService = { promote } as unknown as DesktopStationPromotionService;
+    const { adapter } = setup({ stationProfileRevisionService, stationPromotionService });
+
+    expect(await adapter.handle(request("station.revision.list", {}))).toMatchObject({
+      ok: true,
+      payload: { revisions: [{ stationRevisionId }] },
+    });
+    expect(await adapter.handle(request("station.revision.get", { stationRevisionId }))).toMatchObject({
+      ok: true,
+      payload: { revision: { stationRevisionId } },
+    });
+    expect(await adapter.handle(request("station.revision.promote", { stationRevisionId }))).toMatchObject({
+      ok: true,
+      payload: {
+        station: { stationId: promotion.stationId, stationRevisionId, stationRevisionManifestSha256: manifestSha256 },
+        promotion: { stationRevisionId, userDriverCodeExecuted: false },
+      },
+    });
+    expect(listVerifiedCommittedRevisions).toHaveBeenCalledOnce();
+    expect(getVerifiedCommittedRevisionBundle).toHaveBeenCalledWith(stationRevisionId);
+    expect(promote).toHaveBeenCalledWith({ stationRevisionId });
   });
 
   it("routes Station resource discovery and a separately confirmed fixed identity query", async () => {

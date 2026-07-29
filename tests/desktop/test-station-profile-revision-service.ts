@@ -358,6 +358,7 @@ describe("DesktopStationProfileRevisionService", () => {
   it("rejects token forgery, cross-draft use, expiry, payload injection, and HMAC-invalid record tampering", async () => {
     const fixture = await setup();
     const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model });
+    expect(fixture.service.listVerifiedCommittedRevisions()).toEqual([]);
     const commit = { draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, validationToken: preview.validationToken! };
     await expect(fixture.service.commit({ ...commit, validationToken: `${preview.validationToken!.slice(0, -1)}A` })).rejects.toThrow(/unavailable or invalid/i);
     await expect(fixture.service.commit({ ...commit, draftId: randomUUID() })).rejects.toThrow(/unavailable or invalid/i);
@@ -424,9 +425,12 @@ describe("DesktopStationProfileRevisionService", () => {
     const request = { draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, validationToken: preview.validationToken! };
     await expect(fixture.service.commit(request)).rejects.toThrow(/injected crash/i);
     expect(committedRevisionIds(fixture.storagePath)).toEqual([preview.proposedStationRevisionId]);
+    expect(fixture.service.listVerifiedCommittedRevisions()).toEqual([]);
     fail = false;
     fixture.setNow("2026-07-29T12:30:00.000Z");
-    expect((await fixture.createService().commit(request)).stationRevisionId).toBe(preview.proposedStationRevisionId);
+    const recovered = await fixture.createService().commit(request);
+    expect(recovered.stationRevisionId).toBe(preview.proposedStationRevisionId);
+    expect(fixture.service.listVerifiedCommittedRevisions()).toEqual([recovered]);
     expect(existsSync(join(fixture.root, "candidate-executed.txt"))).toBe(false);
   });
 

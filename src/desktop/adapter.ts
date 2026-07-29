@@ -38,6 +38,7 @@ import { DesktopStationRegistry, type DesktopStationRecord } from "./station-reg
 import { DesktopStationDraftService } from "./station-draft-service.js";
 import { DesktopStationDriverAssistantService } from "./station-driver-assistant-service.js";
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
+import { DesktopStationPromotionService } from "./station-promotion-service.js";
 import { DesktopAuditStore } from "./audit-store.js";
 import { DesktopRecentProjects } from "./recent-projects.js";
 import {
@@ -287,6 +288,7 @@ export interface DesktopAdapterOptions {
   stationDraftService?: DesktopStationDraftService;
   stationDriverAssistantService?: DesktopStationDriverAssistantService;
   stationProfileRevisionService?: DesktopStationProfileRevisionService;
+  stationPromotionService?: DesktopStationPromotionService;
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
   recentProjects?: DesktopRecentProjects;
   createRuntimeDriver?: (project: DesktopProjectStore) => DesktopRuntimeDriver;
@@ -504,6 +506,7 @@ export class DesktopAdapter {
   private readonly stationDraftService: DesktopStationDraftService;
   private readonly stationDriverAssistantService: DesktopStationDriverAssistantService;
   private readonly stationProfileRevisionService: DesktopStationProfileRevisionService;
+  private stationPromotionService: DesktopStationPromotionService | null;
   private readonly stationHealthService: DesktopStationHealthService;
   private stationRegistry: DesktopStationRegistry | null;
   private readonly checkStation: NonNullable<DesktopAdapterOptions["checkStation"]>;
@@ -556,6 +559,7 @@ export class DesktopAdapter {
       stationDraftService: this.stationDraftService,
       runtimeEnvironmentService: this.runtimeEnvironmentService,
     });
+    this.stationPromotionService = options.stationPromotionService ?? null;
     this.stationRegistry = options.stationRegistry ?? null;
     this.checkStation = options.checkStation ?? ((station, allowIdentityQueries) => this.stationHealthService.check(
       station,
@@ -1197,6 +1201,40 @@ export class DesktopAdapter {
           });
           return this.success(request, { revision }) as DesktopResponse<M>;
         }
+        case "station.revision.list": {
+          const payload = request.payload as Record<string, unknown>;
+          if (Object.keys(payload).length > 0) throw new Error("Station revision list request contains unknown fields.");
+          return this.success(request, {
+            revisions: this.stationProfileRevisionService.listVerifiedCommittedRevisions(),
+          }) as DesktopResponse<M>;
+        }
+        case "station.revision.get": {
+          const payload = request.payload as DesktopRequest<"station.revision.get">["payload"];
+          if (Object.keys(payload).some((key) => key !== "stationRevisionId")) {
+            throw new Error("Station revision get request contains unknown fields.");
+          }
+          const revision = this.stationProfileRevisionService
+            .getVerifiedCommittedRevisionBundle(payload.stationRevisionId).revision;
+          return this.success(request, { revision }) as DesktopResponse<M>;
+        }
+        case "station.revision.promote": {
+          const result = await this.requireStationPromotionService().promote(
+            request.payload as DesktopRequest<"station.revision.promote">["payload"],
+          );
+          this.appendAudit("station", "Committed Station revision promoted to the Station Library", {
+            stationId: result.station.stationId,
+            stationRevisionId: result.promotion.stationRevisionId,
+            manifestSha256: result.promotion.manifestSha256,
+            runtimeFingerprintHash: result.promotion.runtimeFingerprintHash,
+            controlReadiness: result.promotion.controlReadiness,
+            providerResolved: result.promotion.providerResolved,
+            userDriverCodeExecuted: false,
+          });
+          return this.success(request, {
+            station: this.stationSummary(result.station),
+            promotion: result.promotion,
+          }) as DesktopResponse<M>;
+        }
         case "station.assistant.driver.review.confirm": {
           const payload = request.payload as DesktopRequest<"station.assistant.driver.review.confirm">["payload"];
           const draft = this.stationDriverAssistantService.confirmDriverReview(payload);
@@ -1775,6 +1813,18 @@ export class DesktopAdapter {
     return this.stationRegistry;
   }
 
+  private requireStationPromotionService(): DesktopStationPromotionService {
+    if (!this.stationPromotionService) {
+      this.stationPromotionService = new DesktopStationPromotionService({
+        revisionService: this.stationProfileRevisionService,
+        stationDraftService: this.stationDraftService,
+        runtimeEnvironmentService: this.runtimeEnvironmentService,
+        stationRegistry: this.requireStationRegistry(),
+      });
+    }
+    return this.stationPromotionService;
+  }
+
   private setProject(project: DesktopProjectStore): void {
     this.auditedMeasurementStates.clear();
     this.observabilitySnapshot = null;
@@ -2048,6 +2098,11 @@ export class DesktopAdapter {
       controlReadiness: station.controlReadiness,
       controlDescriptorHash: station.controlDescriptorHash,
       safetyProvider: station.safetyProvider ? structuredClone(station.safetyProvider) : undefined,
+      stationRevisionId: station.stationRevisionId,
+      stationRevisionManifestSha256: station.stationRevisionManifestSha256,
+      runtimeFingerprintHash: station.runtimeFingerprintHash,
+      drivers: station.drivers ? structuredClone(station.drivers) : undefined,
+      promotion: station.promotion ? structuredClone(station.promotion) : undefined,
     };
   }
 

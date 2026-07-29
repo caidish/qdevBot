@@ -53,6 +53,34 @@ export interface DesktopStationSummary {
   controlReadiness: "missing-safety" | "invalid" | "provider-unavailable" | "driver-unverified" | "ready";
   controlDescriptorHash?: string;
   safetyProvider?: { providerId: string; providerRevision: string };
+  stationRevisionId?: string;
+  stationRevisionManifestSha256?: string;
+  runtimeFingerprintHash?: string;
+  drivers?: DesktopStationLibraryDriver[];
+  promotion?: DesktopStationPromotionEvidence;
+}
+
+export interface DesktopStationLibraryDriver {
+  driverRevisionId: string;
+  sourceSha256: string;
+  capabilityRevisionId: string;
+  moduleName: string;
+  className: string;
+  dependencies: string[];
+  probeStatus: "not-run" | "passed" | "failed" | "stale";
+}
+
+export interface DesktopStationPromotionEvidence {
+  schemaVersion: "qdevbot.station-promotion/1";
+  stationId: string;
+  stationRevisionId: string;
+  manifestSha256: string;
+  runtimeFingerprintHash: string;
+  qcodesValidatedHash: string;
+  controlReadiness: Exclude<DesktopStationSummary["controlReadiness"], "invalid" | "ready">;
+  providerResolved: boolean;
+  promotedAt: string;
+  userDriverCodeExecuted: false;
 }
 
 export interface DesktopStationDraftIssue {
@@ -737,6 +765,9 @@ export interface DesktopRequestPayloads {
     expectedRevision: number;
     validationToken: string;
   };
+  "station.revision.list": Record<string, never>;
+  "station.revision.get": { stationRevisionId: string };
+  "station.revision.promote": { stationRevisionId: string };
   "station.assistant.driver.review.confirm": {
     draftId: string;
     expectedRevision: number;
@@ -918,6 +949,9 @@ export interface DesktopResponsePayloads {
   };
   "station.assistant.profile.preview": { preview: DesktopStationProfilePreview };
   "station.assistant.revision.commit": { revision: DesktopStationRevision };
+  "station.revision.list": { revisions: DesktopStationRevision[] };
+  "station.revision.get": { revision: DesktopStationRevision };
+  "station.revision.promote": { station: DesktopStationSummary; promotion: DesktopStationPromotionEvidence };
   "station.assistant.driver.review.confirm": { draft: DesktopStationAssistantDraft };
   "station.resource.discover": { discovery: DesktopStationResourceDiscovery };
   "station.resource.identityQuery": {
@@ -1233,6 +1267,9 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.assistant.driver.attachment.list": true,
   "station.assistant.profile.preview": true,
   "station.assistant.revision.commit": true,
+  "station.revision.list": true,
+  "station.revision.get": true,
+  "station.revision.promote": true,
   "station.assistant.driver.review.confirm": true,
   "station.resource.discover": true,
   "station.resource.identityQuery": true,

@@ -95,6 +95,7 @@ export async function startDesktopAdapterServer(options: DesktopAdapterServerOpt
     stationDraftService: options.stationDraftService,
     stationDriverAssistantService: options.stationDriverAssistantService,
     stationProfileRevisionService: options.stationProfileRevisionService,
+    stationPromotionService: options.stationPromotionService,
     checkStation: options.checkStation,
     recentProjects: options.recentProjects,
     createRuntimeDriver: options.createRuntimeDriver,

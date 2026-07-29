@@ -201,6 +201,7 @@ export interface DesktopStationVerifiedRevisionBundle {
   normalizedModel: DesktopStructuredStationV1;
   runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">;
   controlDescriptor: DesktopStationControlDescriptorV1 | null;
+  qcodesValidatedHash: string;
   drivers: Array<{
     binding: DesktopStationProfileDriverBinding;
     source: string;
@@ -817,6 +818,7 @@ export class DesktopStationProfileRevisionService {
       normalizedModel: structuredClone(model as DesktopStructuredStationV1),
       runtimeFingerprint: structuredClone(storedRuntime as Omit<DesktopRuntimeFingerprint, "createdAt">),
       controlDescriptor: controlDescriptor ? structuredClone(controlDescriptor) : null,
+      qcodesValidatedHash: manifest.assessment.qcodesValidatedHash,
       drivers,
     };
   }
@@ -826,6 +828,16 @@ export class DesktopStationProfileRevisionService {
     this.readCommitReceipt(stationRevisionId, bundle.manifestSha256);
     const { identity: _identity, assessment: _assessment, ...verified } = bundle;
     return verified;
+  }
+
+  listVerifiedCommittedRevisions(): DesktopStationRevision[] {
+    return readdirSync(this.revisionRefsPath)
+      .flatMap((name) => {
+        const match = /^([a-f0-9]{64})\.json$/.exec(name);
+        if (!match || !pathEntryExists(this.receiptPath(match[1]!))) return [];
+        return [this.getVerifiedCommittedRevisionBundle(match[1]!).revision];
+      })
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.stationRevisionId.localeCompare(right.stationRevisionId));
   }
 
   private assertRevisionMatchesPreviewAuthority(

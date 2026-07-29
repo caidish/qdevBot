@@ -1,0 +1,281 @@
+import { createHash } from "node:crypto";
+import type {
+  DesktopRuntimeFingerprint,
+  DesktopStationLibraryDriver,
+  DesktopStationPromotionEvidence,
+  DesktopStationSummary,
+} from "./contract.js";
+import type { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import type { DesktopStationDraftService } from "./station-draft-service.js";
+import type {
+  DesktopStationProfileRevisionService,
+  DesktopStationVerifiedRevisionBundle,
+} from "./station-profile-revision-service.js";
+import type { DesktopStationRecord, DesktopStationRegistry } from "./station-registry.js";
+import {
+  SIMULATED_STATION_PROVIDER_ID,
+  SIMULATED_STATION_PROVIDER_REVISION,
+} from "./simulated-station-provider.js";
+
+export const STATION_PROMOTION_POLICY = "qdevbot.station-promotion/1" as const;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+
+type RevisionAuthority = Pick<DesktopStationProfileRevisionService,
+  "getVerifiedCommittedRevisionBundle" | "listVerifiedCommittedRevisions">;
+type DraftValidator = Pick<DesktopStationDraftService, "validate" | "parseValidatedControlDescriptor">;
+type RuntimeAuthority = Pick<DesktopRuntimeEnvironmentService, "fingerprint">;
+type StationLibrary = Pick<DesktopStationRegistry, "persistPromotedRevision">;
+
+export interface DesktopStationPromotionServiceOptions {
+  revisionService: RevisionAuthority;
+  stationDraftService: DraftValidator;
+  runtimeEnvironmentService: RuntimeAuthority;
+  stationRegistry: StationLibrary;
+  providerResolver?: (providerId: string, providerRevision: string) => boolean;
+  now?: () => Date;
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) throw new Error("Station promotion authority contains an unsupported value.");
+  return encoded;
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function withoutRuntimeTimestamp(fingerprint: DesktopRuntimeFingerprint): Omit<DesktopRuntimeFingerprint, "createdAt"> {
+  const { createdAt: _createdAt, ...identity } = fingerprint;
+  return identity;
+}
+
+function defaultProviderResolver(providerId: string, providerRevision: string): boolean {
+  return providerId === SIMULATED_STATION_PROVIDER_ID && providerRevision === SIMULATED_STATION_PROVIDER_REVISION;
+}
+
+function exactRequest(input: { stationRevisionId: string }): void {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Station promotion request is invalid.");
+  if (Object.keys(input).some((key) => key !== "stationRevisionId")) throw new Error("Station promotion request contains unknown fields.");
+  if (typeof input.stationRevisionId !== "string" || !SHA256_PATTERN.test(input.stationRevisionId)) {
+    throw new Error("Station revision ID is invalid.");
+  }
+}
+
+export class DesktopStationPromotionService {
+  private readonly providerResolver: NonNullable<DesktopStationPromotionServiceOptions["providerResolver"]>;
+  private readonly now: () => Date;
+
+  constructor(private readonly options: DesktopStationPromotionServiceOptions) {
+    this.providerResolver = options.providerResolver ?? defaultProviderResolver;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  async promote(input: { stationRevisionId: string }): Promise<{
+    station: DesktopStationRecord;
+    promotion: DesktopStationPromotionEvidence;
+  }> {
+    exactRequest(input);
+    const bundle = structuredClone(
+      this.options.revisionService.getVerifiedCommittedRevisionBundle(input.stationRevisionId),
+    );
+    this.assertBundleSelfConsistent(bundle, input.stationRevisionId);
+    const dependencies = [...new Set(bundle.drivers.flatMap((driver) => driver.driverManifest.dependencies))].sort();
+    const runtime = this.options.runtimeEnvironmentService.fingerprint(dependencies);
+    this.assertRuntimeMatchesRevision(runtime, bundle);
+
+    const descriptorJson = bundle.controlDescriptor ? JSON.stringify(bundle.controlDescriptor) : undefined;
+    const validation = await this.options.stationDraftService.validate({
+      name: bundle.revision.name,
+      stationYaml: bundle.stationYaml,
+      ...(descriptorJson ? { controlDescriptorJson: descriptorJson } : {}),
+    }, {
+      pythonPath: runtime.environment.pythonPath,
+      executableRealPath: runtime.python.executableRealPath,
+      executableSha256: runtime.python.executableSha256,
+    });
+    if (
+      !validation.importable || validation.userDriverCodeExecuted !== false || validation.controlReady !== false ||
+      !["missing-safety", "provider-unavailable", "driver-unverified"].includes(validation.controlReadiness) ||
+      !validation.validatedHash ||
+      validation.validatedHash !== bundle.qcodesValidatedHash ||
+      validation.source.qcodesVersion !== bundle.runtimeFingerprint.packages.qcodes ||
+      validation.source.qcodesSchemaPath !== bundle.runtimeFingerprint.qcodesSchema.path ||
+      validation.source.qcodesSchemaHash !== bundle.runtimeFingerprint.qcodesSchema.sha256 ||
+      validation.source.pythonExecutableRealPath !== bundle.runtimeFingerprint.python.executableRealPath ||
+      validation.source.pythonExecutableSha256 !== bundle.runtimeFingerprint.python.executableSha256
+    ) throw new Error("Committed Station revision failed authoritative static revalidation.");
+    this.assertInstrumentInventory(validation.instruments, bundle);
+    const descriptor = this.options.stationDraftService.parseValidatedControlDescriptor({
+      name: bundle.revision.name,
+      stationYaml: bundle.stationYaml,
+      ...(descriptorJson ? { controlDescriptorJson: descriptorJson } : {}),
+      validatedHash: validation.validatedHash,
+      instrumentNames: validation.instruments.map((instrument) => instrument.name),
+    }) ?? null;
+    if (canonicalJson(descriptor) !== canonicalJson(bundle.controlDescriptor)) {
+      throw new Error("Committed Station control descriptor changed during static revalidation.");
+    }
+    const runtimeAfterValidation = this.options.runtimeEnvironmentService.fingerprint(dependencies);
+    this.assertRuntimeMatchesRevision(runtimeAfterValidation, bundle);
+
+    const providerResolved = descriptor
+      ? this.providerResolver(descriptor.safetyProvider.providerId, descriptor.safetyProvider.providerRevision)
+      : false;
+    const controlReadiness: DesktopStationPromotionEvidence["controlReadiness"] = !descriptor
+      ? "missing-safety"
+      : providerResolved ? "driver-unverified" : "provider-unavailable";
+    if (validation.controlReadiness !== controlReadiness) {
+      throw new Error("Static Station readiness does not match the exact safety provider authority.");
+    }
+    const stationId = `qdst_${bundle.revision.stationRevisionId}`;
+    const promotedAt = this.now();
+    if (!Number.isFinite(promotedAt.valueOf())) throw new Error("Station promotion clock is invalid.");
+    const promotion: DesktopStationPromotionEvidence = {
+      schemaVersion: STATION_PROMOTION_POLICY,
+      stationId,
+      stationRevisionId: bundle.revision.stationRevisionId,
+      manifestSha256: bundle.manifestSha256,
+      runtimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+      qcodesValidatedHash: validation.validatedHash,
+      controlReadiness,
+      providerResolved,
+      promotedAt: promotedAt.toISOString(),
+      userDriverCodeExecuted: false,
+    };
+    const drivers = this.libraryDrivers(bundle);
+    const station = this.options.stationRegistry.persistPromotedRevision({
+      name: bundle.revision.name,
+      stationYaml: bundle.stationYaml,
+      stationType: "local",
+      controlReadiness,
+      controlDescriptor: descriptor ?? undefined,
+      driverSources: bundle.drivers.map((driver) => {
+        if (
+          driver.driverManifest.sourceFileName !== `${driver.binding.moduleName}.py` ||
+          driver.driverManifest.sourceSha256 !== driver.binding.sourceSha256 ||
+          sha256(driver.source) !== driver.binding.sourceSha256
+        ) {
+          throw new Error("Committed Station driver source path does not match its reviewed module identity.");
+        }
+        return { relativePath: driver.driverManifest.sourceFileName, source: driver.source };
+      }),
+      stationRevisionId: bundle.revision.stationRevisionId,
+      stationRevisionManifestSha256: bundle.manifestSha256,
+      runtimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+      drivers,
+      promotion,
+    }, () => {
+      this.assertRuntimeMatchesRevision(this.options.runtimeEnvironmentService.fingerprint(dependencies), bundle);
+    });
+    if (!station.promotion) throw new Error("Promoted Station evidence is unavailable.");
+    return { station, promotion: structuredClone(station.promotion) };
+  }
+
+  private assertRuntimeMatchesRevision(
+    runtime: DesktopRuntimeFingerprint,
+    bundle: DesktopStationVerifiedRevisionBundle,
+  ): void {
+    if (
+      runtime.fingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
+      canonicalJson(withoutRuntimeTimestamp(runtime)) !== canonicalJson(bundle.runtimeFingerprint)
+    ) throw new Error("Selected runtime environment does not match the committed Station revision.");
+  }
+
+  private assertBundleSelfConsistent(bundle: DesktopStationVerifiedRevisionBundle, stationRevisionId: string): void {
+    const descriptorSha256 = bundle.controlDescriptor ? sha256(canonicalJson(bundle.controlDescriptor)) : null;
+    const functionalBindings = bundle.drivers.map((driver) => {
+      const { attachmentId: _attachmentId, reviewId: _reviewId, ...binding } = driver.binding;
+      if (
+        driver.driverManifest.driverRevisionId !== driver.binding.driverRevisionId ||
+        driver.driverManifest.sourceFileName !== `${driver.binding.moduleName}.py` ||
+        driver.driverManifest.sourceSha256 !== driver.binding.sourceSha256 ||
+        driver.driverManifest.sourceSize !== Buffer.byteLength(driver.source) ||
+        driver.driverManifest.moduleName !== driver.binding.moduleName ||
+        driver.driverManifest.className !== driver.binding.className ||
+        canonicalJson(driver.driverManifest.dependencies) !== canonicalJson(driver.binding.dependencies) ||
+        driver.driverManifest.reviewedDigest !== driver.binding.reviewedDigest ||
+        driver.review.reviewId !== driver.binding.reviewId ||
+        driver.review.driverRevisionId !== driver.binding.driverRevisionId ||
+        driver.review.sourceSha256 !== driver.binding.sourceSha256 ||
+        driver.review.reviewedDigest !== driver.binding.reviewedDigest ||
+        sha256(driver.source) !== driver.binding.sourceSha256
+      ) throw new Error("Committed Station driver evidence does not match its immutable summary.");
+      return binding;
+    }).sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
+    const revisionBindings = [...bundle.revision.driverBindings]
+      .sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
+    if (
+      bundle.revision.stationRevisionId !== stationRevisionId ||
+      !SHA256_PATTERN.test(bundle.manifestSha256) ||
+      !SHA256_PATTERN.test(bundle.qcodesValidatedHash) ||
+      sha256(bundle.stationYaml) !== bundle.revision.stationYamlSha256 ||
+      sha256(JSON.stringify(bundle.normalizedModel)) !== bundle.revision.normalizedModelSha256 ||
+      descriptorSha256 !== bundle.revision.controlDescriptorSha256 ||
+      bundle.revision.runtimeFingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
+      bundle.revision.qcodesVersion !== bundle.runtimeFingerprint.packages.qcodes ||
+      bundle.revision.qcodesSchemaSha256 !== bundle.runtimeFingerprint.qcodesSchema.sha256 ||
+      canonicalJson(functionalBindings) !== canonicalJson(revisionBindings)
+    ) throw new Error("Committed Station revision content does not match its immutable summary.");
+  }
+
+  private assertInstrumentInventory(
+    actual: Array<{ name: string; driverType: string }>,
+    bundle: DesktopStationVerifiedRevisionBundle,
+  ): void {
+    const driverTypes = new Map(bundle.drivers.map((driver) => [
+      driver.binding.driverRevisionId,
+      `${driver.binding.moduleName}.${driver.binding.className}`,
+    ]));
+    const expected = bundle.normalizedModel.instruments.map((instrument) => {
+      const driverType = driverTypes.get(instrument.driverRevisionId);
+      if (!driverType) throw new Error("Committed Station model references an unavailable driver revision.");
+      return { name: instrument.name, driverType };
+    }).sort((left, right) => left.name.localeCompare(right.name));
+    const normalizedActual = actual.map(({ name, driverType }) => ({ name, driverType }))
+      .sort((left, right) => left.name.localeCompare(right.name));
+    if (canonicalJson(normalizedActual) !== canonicalJson(expected)) {
+      throw new Error("Committed Station instrument inventory changed during static revalidation.");
+    }
+  }
+
+  private libraryDrivers(bundle: DesktopStationVerifiedRevisionBundle): DesktopStationLibraryDriver[] {
+    return bundle.drivers.map((driver) => ({
+      driverRevisionId: driver.binding.driverRevisionId,
+      sourceSha256: driver.binding.sourceSha256,
+      capabilityRevisionId: driver.binding.capabilityRevisionId,
+      moduleName: driver.binding.moduleName,
+      className: driver.binding.className,
+      dependencies: [...driver.binding.dependencies],
+      probeStatus: "not-run" as const,
+    })).sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
+  }
+}
+
+export function promotedStationSummary(station: DesktopStationRecord): DesktopStationSummary {
+  return {
+    stationId: station.stationId,
+    name: station.name,
+    snapshotId: station.snapshotId,
+    profilePath: station.profilePath,
+    profileHash: station.profileHash,
+    stationType: station.stationType,
+    health: station.health,
+    safetyLock: station.safetyLock,
+    controlReadiness: station.controlReadiness,
+    controlDescriptorHash: station.controlDescriptorHash,
+    safetyProvider: station.safetyProvider ? structuredClone(station.safetyProvider) : undefined,
+    stationRevisionId: station.stationRevisionId,
+    stationRevisionManifestSha256: station.stationRevisionManifestSha256,
+    runtimeFingerprintHash: station.runtimeFingerprintHash,
+    drivers: station.drivers ? structuredClone(station.drivers) : undefined,
+    promotion: station.promotion ? structuredClone(station.promotion) : undefined,
+  };
+}

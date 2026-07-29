@@ -65,8 +65,10 @@ export {
 } from "./desktop/operation-ledger.js";
 export {
   DesktopStationRegistry,
+  type DesktopStationRegistryOptions,
   type DesktopStationRecord,
   type DesktopStationSnapshot,
+  type PersistPromotedStationInput,
 } from "./desktop/station-registry.js";
 export { DesktopStationDraftService } from "./desktop/station-draft-service.js";
 export {
@@ -75,6 +77,11 @@ export {
   STATIC_CAPABILITY_POLICY,
   type DesktopStationVerifiedRevisionBundle,
 } from "./desktop/station-profile-revision-service.js";
+export {
+  DesktopStationPromotionService,
+  STATION_PROMOTION_POLICY,
+  type DesktopStationPromotionServiceOptions,
+} from "./desktop/station-promotion-service.js";
 export {
   DesktopStationYamlBuilderService,
   type DesktopStationYamlBuilderPreview,
