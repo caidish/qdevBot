@@ -37,6 +37,7 @@ import { DesktopConfigService } from "./config-service.js";
 import { DesktopStationRegistry, type DesktopStationRecord } from "./station-registry.js";
 import { DesktopStationDraftService } from "./station-draft-service.js";
 import { DesktopStationDriverAssistantService } from "./station-driver-assistant-service.js";
+import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
 import { DesktopAuditStore } from "./audit-store.js";
 import { DesktopRecentProjects } from "./recent-projects.js";
 import {
@@ -285,6 +286,7 @@ export interface DesktopAdapterOptions {
   stationRegistry?: DesktopStationRegistry;
   stationDraftService?: DesktopStationDraftService;
   stationDriverAssistantService?: DesktopStationDriverAssistantService;
+  stationProfileRevisionService?: DesktopStationProfileRevisionService;
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
   recentProjects?: DesktopRecentProjects;
   createRuntimeDriver?: (project: DesktopProjectStore) => DesktopRuntimeDriver;
@@ -501,6 +503,7 @@ export class DesktopAdapter {
   private readonly credentialStore: DesktopCredentialStore;
   private readonly stationDraftService: DesktopStationDraftService;
   private readonly stationDriverAssistantService: DesktopStationDriverAssistantService;
+  private readonly stationProfileRevisionService: DesktopStationProfileRevisionService;
   private readonly stationHealthService: DesktopStationHealthService;
   private stationRegistry: DesktopStationRegistry | null;
   private readonly checkStation: NonNullable<DesktopAdapterOptions["checkStation"]>;
@@ -547,6 +550,12 @@ export class DesktopAdapter {
       join(this.configService.configDirectory, "stations"),
       () => this.runtimeEnvironmentService.getSelectedPythonPath(),
     );
+    this.stationProfileRevisionService = options.stationProfileRevisionService ?? new DesktopStationProfileRevisionService({
+      storagePath: join(this.configService.configDirectory, "stations"),
+      driverAssistant: this.stationDriverAssistantService,
+      stationDraftService: this.stationDraftService,
+      runtimeEnvironmentService: this.runtimeEnvironmentService,
+    });
     this.stationRegistry = options.stationRegistry ?? null;
     this.checkStation = options.checkStation ?? ((station, allowIdentityQueries) => this.stationHealthService.check(
       station,
@@ -1159,6 +1168,34 @@ export class DesktopAdapter {
             throw new Error("Driver attachment list request contains unknown fields.");
           }
           return this.success(request, this.stationDriverAssistantService.listDriverAttachments(payload.draftId)) as DesktopResponse<M>;
+        }
+        case "station.assistant.profile.preview": {
+          const payload = request.payload as DesktopRequest<"station.assistant.profile.preview">["payload"];
+          const preview = await this.stationProfileRevisionService.preview(payload);
+          this.appendAudit("station", preview.validationToken ? "Station profile preview validated" : "Station profile preview rejected", {
+            draftId: preview.draft.draftId,
+            draftRevision: preview.draft.revision,
+            stationYamlSha256: preview.stationYamlSha256,
+            normalizedModelSha256: preview.normalizedModelSha256,
+            proposedStationRevisionId: preview.proposedStationRevisionId,
+            runtimeFingerprintHash: preview.runtimeFingerprint?.fingerprintHash,
+            importable: preview.readiness.importable,
+            userDriverCodeExecuted: false,
+          });
+          return this.success(request, { preview }) as DesktopResponse<M>;
+        }
+        case "station.assistant.revision.commit": {
+          const payload = request.payload as DesktopRequest<"station.assistant.revision.commit">["payload"];
+          const revision = await this.stationProfileRevisionService.commit(payload);
+          this.appendAudit("station", "Immutable Station revision committed", {
+            draftId: revision.draftId,
+            draftRevision: revision.draftRevision,
+            stationRevisionId: revision.stationRevisionId,
+            stationYamlSha256: revision.stationYamlSha256,
+            runtimeFingerprintHash: revision.runtimeFingerprintHash,
+            userDriverCodeExecuted: false,
+          });
+          return this.success(request, { revision }) as DesktopResponse<M>;
         }
         case "station.assistant.driver.review.confirm": {
           const payload = request.payload as DesktopRequest<"station.assistant.driver.review.confirm">["payload"];

@@ -86,6 +86,20 @@ export async function startDesktopAdapterServer(options: DesktopAdapterServerOpt
   const adapter = options.createAdapter?.(writeMessage) ?? new DesktopAdapter({
     createAgentBridge: options.createAgentBridge,
     emitEvent: writeMessage,
+    configService: options.configService,
+    runtimeEnvironmentService: options.runtimeEnvironmentService,
+    managedRuntimeService: options.managedRuntimeService,
+    stationResourceService: options.stationResourceService,
+    credentialStore: options.credentialStore,
+    stationRegistry: options.stationRegistry,
+    stationDraftService: options.stationDraftService,
+    stationDriverAssistantService: options.stationDriverAssistantService,
+    stationProfileRevisionService: options.stationProfileRevisionService,
+    checkStation: options.checkStation,
+    recentProjects: options.recentProjects,
+    createRuntimeDriver: options.createRuntimeDriver,
+    adapterVersion: options.adapterVersion,
+    codeOssRevision: options.codeOssRevision,
   });
   try {
     await runDesktopProtocolConnection({ input, output, errorOutput, handler: adapter });

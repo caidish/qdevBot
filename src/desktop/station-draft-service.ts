@@ -1,8 +1,20 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type {
   DesktopStationAssistantCatalog,
@@ -27,6 +39,7 @@ import { isolatedPythonEnvironmentBootstrap } from "./runtime-environment-servic
 const execFileAsync = promisify(execFile);
 const AUDITED_QCODES_VERSION = "0.56.0";
 const AUDITED_QCODES_SCHEMA_SHA256 = "0fc50cbed417a036c0759ec5c698b80257a18aec6a4aa3bebbc60e0505296364";
+const MAX_PINNED_PYTHON_BYTES = 256 * 1024 * 1024;
 const AUDITED_QCODES_EXAMPLE_DRIVER_TYPES = new Set([
   "qcodes.instrument_drivers.mock_instruments.MockDAC",
   "qcodes.instrument_drivers.mock_instruments.MockParabola",
@@ -38,6 +51,14 @@ interface PythonValidationResult {
   qcodesVersion: string;
   qcodesSchemaPath: string;
   qcodesSchemaHash: string;
+  pythonExecutableRealPath: string;
+  pythonExecutableSha256: string;
+}
+
+export interface DesktopStationValidationRuntimeEvidence {
+  pythonPath: string;
+  executableRealPath: string;
+  executableSha256: string;
 }
 
 interface StationReference {
@@ -88,6 +109,32 @@ function unexpectedKeys(value: Record<string, unknown>, allowed: readonly string
   return Object.keys(value).filter((key) => !allowedSet.has(key));
 }
 
+const CONTROL_DESCRIPTOR_MAX_BYTES = 256 * 1024;
+const CONTROL_REFERENCE_MAX_ITEMS = 256;
+const CONTROL_TEXT_SECRET_PATTERN = /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:authorization|bearer|cookie|credential|passcode|password|passwd|secret|token|api[\s_-]*key|access[\s_-]*(?:key|token)|auth[\s_-]*token|private[\s_-]*key|session(?:[\s_-]*(?:key|token))?|ssh(?:[\s_-]*key)?)\b|\b(?:sk|pk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{8,}|\bAKIA[A-Z0-9]{16}\b|[a-z][a-z0-9+.-]*:\/\/[^\s\/@:]+:[^\s\/@]+@)/i;
+
+function validateBoundedDescriptorText(
+  value: unknown,
+  path: string,
+  label: string,
+  maxLength: number,
+  issues: DesktopStationDraftIssue[],
+): value is string {
+  if (typeof value !== "string" || !value.trim()) {
+    issues.push({ severity: "error", code: "CONTROL_TEXT_REQUIRED", path, message: `${label} is required.` });
+    return false;
+  }
+  if (value.length > maxLength || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) || value !== value.normalize("NFC")) {
+    issues.push({ severity: "error", code: "CONTROL_TEXT_INVALID", path, message: `${label} must be bounded, printable NFC text.` });
+    return false;
+  }
+  if (CONTROL_TEXT_SECRET_PATTERN.test(value)) {
+    issues.push({ severity: "error", code: "CONTROL_CREDENTIAL_MATERIAL", path, message: `${label} must not contain credential material.` });
+    return false;
+  }
+  return true;
+}
+
 function combinedHash(
   name: string,
   stationYaml: string,
@@ -100,6 +147,41 @@ function combinedHash(
     .update("\0")
     .update(descriptor ? JSON.stringify(descriptor) : "missing-safety")
     .digest("hex");
+}
+
+function copyPinnedExecutable(
+  evidence: DesktopStationValidationRuntimeEvidence,
+  destination: string,
+): void {
+  let descriptor: number;
+  try {
+    descriptor = openSync(evidence.executableRealPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    throw new Error("Fingerprinted Python executable is unavailable or unsafe.");
+  }
+  try {
+    const before = fstatSync(descriptor);
+    if (!before.isFile() || before.size < 1 || before.size > MAX_PINNED_PYTHON_BYTES) {
+      throw new Error("Fingerprinted Python executable is unavailable or unsafe.");
+    }
+    const bytes = Buffer.alloc(before.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(descriptor, bytes, offset, bytes.length - offset, offset);
+      if (count === 0) break;
+      offset += count;
+    }
+    const after = fstatSync(descriptor);
+    if (
+      offset !== before.size || after.size !== before.size || after.dev !== before.dev || after.ino !== before.ino ||
+      after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs ||
+      createHash("sha256").update(bytes.subarray(0, offset)).digest("hex") !== evidence.executableSha256
+    ) throw new Error("Fingerprinted Python executable changed before QCoDeS validation.");
+    writeFileSync(destination, bytes.subarray(0, offset), { flag: "wx", mode: 0o700 });
+    chmodSync(destination, 0o700);
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 function validateReferences(
@@ -118,6 +200,10 @@ function validateReferences(
     });
     return false;
   }
+  if (value.length > CONTROL_REFERENCE_MAX_ITEMS) {
+    issues.push({ severity: "error", code: "CONTROL_REFERENCE_LIMIT", path, message: `${path} contains too many references.` });
+    return false;
+  }
   let valid = true;
   const seen = new Set<string>();
   value.forEach((entry, index) => {
@@ -128,18 +214,17 @@ function validateReferences(
       return;
     }
     for (const key of unexpectedKeys(entry, ["instrument", "parameter"])) {
-      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: `${entryPath}.${key}`, message: `Unknown field: ${key}.` });
+      void key;
+      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: entryPath, message: "Unknown field is not allowed." });
       valid = false;
     }
-    if (typeof entry.instrument !== "string" || !entry.instrument.trim()) {
-      issues.push({ severity: "error", code: "CONTROL_INSTRUMENT", path: `${entryPath}.instrument`, message: "Instrument is required." });
+    if (!validateBoundedDescriptorText(entry.instrument, `${entryPath}.instrument`, "Instrument", 200, issues)) {
       valid = false;
     } else if (!instrumentNames.has(entry.instrument)) {
-      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_INSTRUMENT", path: `${entryPath}.instrument`, message: `Unknown Station instrument: ${entry.instrument}.` });
+      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_INSTRUMENT", path: `${entryPath}.instrument`, message: "Referenced Station instrument is unknown." });
       valid = false;
     }
-    if (typeof entry.parameter !== "string" || !entry.parameter.trim()) {
-      issues.push({ severity: "error", code: "CONTROL_PARAMETER", path: `${entryPath}.parameter`, message: "Parameter is required." });
+    if (!validateBoundedDescriptorText(entry.parameter, `${entryPath}.parameter`, "Parameter", 500, issues)) {
       valid = false;
     }
     if (typeof entry.instrument === "string" && typeof entry.parameter === "string") {
@@ -165,7 +250,8 @@ function validateControlDescriptor(
     };
   }
   for (const key of unexpectedKeys(value, ["schemaVersion", "health", "safetyProvider"])) {
-    issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: `$.controlDescriptor.${key}`, message: `Unknown field: ${key}.` });
+    void key;
+    issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: "$.controlDescriptor", message: "Unknown field is not allowed." });
   }
   if (value.schemaVersion !== "qdevbot.station-control/1") {
     issues.push({ severity: "error", code: "CONTROL_SCHEMA_VERSION", path: "$.controlDescriptor.schemaVersion", message: "schemaVersion must be qdevbot.station-control/1." });
@@ -174,7 +260,8 @@ function validateControlDescriptor(
     issues.push({ severity: "error", code: "CONTROL_HEALTH_TYPE", path: "$.controlDescriptor.health", message: "health must be an object." });
   } else {
     for (const key of unexpectedKeys(value.health, ["readbacks", "identityQueries"])) {
-      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: `$.controlDescriptor.health.${key}`, message: `Unknown field: ${key}.` });
+      void key;
+      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: "$.controlDescriptor.health", message: "Unknown field is not allowed." });
     }
     validateReferences(value.health.readbacks, "$.controlDescriptor.health.readbacks", instrumentNames, issues, false);
     validateReferences(value.health.identityQueries, "$.controlDescriptor.health.identityQueries", instrumentNames, issues, true);
@@ -191,13 +278,13 @@ function validateControlDescriptor(
       "finalReadbacks",
       "preserveStateSupported",
     ])) {
-      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: `$.controlDescriptor.safetyProvider.${key}`, message: `Unknown field: ${key}.` });
+      void key;
+      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: "$.controlDescriptor.safetyProvider", message: "Unknown field is not allowed." });
     }
-    for (const field of ["providerId", "providerRevision", "abortSummary", "finalizationSummary"] as const) {
-      if (typeof provider[field] !== "string" || !provider[field].trim()) {
-        issues.push({ severity: "error", code: "CONTROL_PROVIDER_FIELD", path: `$.controlDescriptor.safetyProvider.${field}`, message: `${field} is required.` });
-      }
-    }
+    validateBoundedDescriptorText(provider.providerId, "$.controlDescriptor.safetyProvider.providerId", "providerId", 200, issues);
+    validateBoundedDescriptorText(provider.providerRevision, "$.controlDescriptor.safetyProvider.providerRevision", "providerRevision", 64, issues);
+    validateBoundedDescriptorText(provider.abortSummary, "$.controlDescriptor.safetyProvider.abortSummary", "abortSummary", 2_000, issues);
+    validateBoundedDescriptorText(provider.finalizationSummary, "$.controlDescriptor.safetyProvider.finalizationSummary", "finalizationSummary", 2_000, issues);
     if (typeof provider.providerRevision === "string" && !/^[a-f0-9]{64}$/i.test(provider.providerRevision)) {
       issues.push({ severity: "error", code: "CONTROL_PROVIDER_REVISION", path: "$.controlDescriptor.safetyProvider.providerRevision", message: "providerRevision must be a SHA-256 hash." });
     }
@@ -252,7 +339,7 @@ export class DesktopStationDraftService {
     name: string;
     stationYaml: string;
     controlDescriptorJson?: string;
-  }): Promise<DesktopStationDraftValidation> {
+  }, runtimeOverride?: string | DesktopStationValidationRuntimeEvidence): Promise<DesktopStationDraftValidation> {
     const stationName = input.name.trim();
     const issues: DesktopStationDraftIssue[] = [];
     if (!stationName) issues.push({ severity: "error", code: "STATION_NAME", path: "$.name", message: "Station name is required." });
@@ -260,7 +347,7 @@ export class DesktopStationDraftService {
 
     let checked: PythonValidationResult | undefined;
     if (input.stationYaml.trim()) {
-      checked = await this.validateQcodesYaml(input.stationYaml);
+      checked = await this.validateQcodesYaml(input.stationYaml, runtimeOverride);
       issues.push(...checked.errors.map((error) => ({
         severity: "error" as const,
         code: error.code ?? "QCODES_SCHEMA",
@@ -275,17 +362,16 @@ export class DesktopStationDraftService {
     let descriptor: DesktopStationControlDescriptorV1 | undefined;
     const instrumentNames = new Set(checked?.instruments.map((item) => item.name) ?? []);
     if (input.controlDescriptorJson?.trim()) {
-      try {
-        const descriptorResult = validateControlDescriptor(JSON.parse(input.controlDescriptorJson), instrumentNames);
-        descriptor = descriptorResult.descriptor;
-        issues.push(...descriptorResult.issues);
-      } catch (error) {
-        issues.push({
-          severity: "error",
-          code: "CONTROL_DESCRIPTOR_JSON",
-          path: "$.controlDescriptor",
-          message: `Control descriptor is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-        });
+      if (Buffer.byteLength(input.controlDescriptorJson, "utf8") > CONTROL_DESCRIPTOR_MAX_BYTES) {
+        issues.push({ severity: "error", code: "CONTROL_DESCRIPTOR_LIMIT", path: "$.controlDescriptor", message: "Control descriptor exceeds the size limit." });
+      } else {
+        try {
+          const descriptorResult = validateControlDescriptor(JSON.parse(input.controlDescriptorJson), instrumentNames);
+          descriptor = descriptorResult.descriptor;
+          issues.push(...descriptorResult.issues);
+        } catch {
+          issues.push({ severity: "error", code: "CONTROL_DESCRIPTOR_JSON", path: "$.controlDescriptor", message: "Control descriptor is not valid JSON." });
+        }
       }
     } else {
       issues.push({
@@ -342,22 +428,34 @@ export class DesktopStationDraftService {
     return descriptor;
   }
 
-  private async validateQcodesYaml(stationYaml: string): Promise<PythonValidationResult> {
-    const pythonPath = resolvePath(this.pythonPathResolver);
+  private async validateQcodesYaml(stationYaml: string, runtimeOverride?: string | DesktopStationValidationRuntimeEvidence): Promise<PythonValidationResult> {
+    const pythonPath = typeof runtimeOverride === "string"
+      ? runtimeOverride
+      : runtimeOverride?.pythonPath ?? resolvePath(this.pythonPathResolver);
+    if (!isAbsolute(pythonPath)) throw new Error("Station validation Python path must be absolute.");
+    if (typeof runtimeOverride === "object" && (
+      !isAbsolute(runtimeOverride.executableRealPath) || !/^[a-f0-9]{64}$/.test(runtimeOverride.executableSha256)
+    )) throw new Error("Station validation Python evidence is invalid.");
     const environmentRoot = dirname(dirname(pythonPath));
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-schema-"));
     const stationPath = join(root, "station.yaml");
+    const workerPythonPath = join(root, "fingerprinted-python");
     const isolatedHome = join(root, "home");
     mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
     writeFileSync(stationPath, stationYaml, { encoding: "utf8", mode: 0o600 });
+    const executablePath = typeof runtimeOverride === "object" ? workerPythonPath : pythonPath;
     const script = [
       ...isolatedPythonEnvironmentBootstrap(2),
-      "import hashlib, json, qcodes, sys, warnings",
+      "import hashlib, json, pathlib, sys, warnings",
+      "runtime_executable = str(pathlib.Path(sys.executable).resolve())",
+      "with open(runtime_executable, 'rb') as executable_file: runtime_executable_hash = hashlib.sha256(executable_file.read()).hexdigest()",
+      "if sys.argv[4] and runtime_executable_hash != sys.argv[4]: raise RuntimeError('Python executable content changed before QCoDeS validation.')",
+      "import qcodes",
       "from qcodes import Station",
       "from qcodes.station import SCHEMA_TEMPLATE_PATH, ValidationWarning",
       "with open(SCHEMA_TEMPLATE_PATH, 'rb') as schema_file:",
       "    schema_hash = hashlib.sha256(schema_file.read()).hexdigest()",
-      "out = {'instruments': [], 'errors': [], 'qcodesVersion': qcodes.__version__, 'qcodesSchemaPath': str(SCHEMA_TEMPLATE_PATH), 'qcodesSchemaHash': schema_hash}",
+      "out = {'instruments': [], 'errors': [], 'qcodesVersion': qcodes.__version__, 'qcodesSchemaPath': str(SCHEMA_TEMPLATE_PATH), 'qcodesSchemaHash': schema_hash, 'pythonExecutableRealPath': sys.argv[3] or runtime_executable, 'pythonExecutableSha256': runtime_executable_hash}",
       "def walk(value, path='$.stationYaml'):",
       "    if isinstance(value, dict):",
       "        for key, child in value.items():",
@@ -379,7 +477,12 @@ export class DesktopStationDraftService {
       "print(json.dumps(out))",
     ].join("\n");
     try {
-      const { stdout } = await execFileAsync(pythonPath, ["-I", "-S", "-B", "-c", script, stationPath, environmentRoot], {
+      if (typeof runtimeOverride === "object") copyPinnedExecutable(runtimeOverride, workerPythonPath);
+      const { stdout } = await execFileAsync(executablePath, [
+        "-I", "-S", "-B", "-c", script, stationPath, environmentRoot,
+        typeof runtimeOverride === "object" ? runtimeOverride.executableRealPath : "",
+        typeof runtimeOverride === "object" ? runtimeOverride.executableSha256 : "",
+      ], {
         timeout: 15_000,
         maxBuffer: 1024 * 1024,
         cwd: root,
@@ -396,6 +499,8 @@ export class DesktopStationDraftService {
         qcodesVersion: "unavailable",
         qcodesSchemaPath: "unavailable",
         qcodesSchemaHash: "unavailable",
+        pythonExecutableRealPath: "unavailable",
+        pythonExecutableSha256: "unavailable",
         errors: [{ path: "$.stationYaml", code: "QCODES_SCHEMA_PROCESS", message: `Static QCoDeS validation failed: ${error instanceof Error ? error.message : String(error)}` }],
       };
     } finally {
@@ -503,10 +608,12 @@ export class DesktopStationDraftService {
       try {
         const result = await execFileAsync(pythonPath, ["-I", "-S", "-B", "-c", [
           ...isolatedPythonEnvironmentBootstrap(1),
-          "import hashlib, json, qcodes",
+          "import hashlib, json, pathlib, qcodes, sys",
           "from qcodes.station import SCHEMA_TEMPLATE_PATH",
           "with open(SCHEMA_TEMPLATE_PATH, 'rb') as f: digest = hashlib.sha256(f.read()).hexdigest()",
-          "print(json.dumps({'qcodesVersion': qcodes.__version__, 'qcodesSchemaPath': str(SCHEMA_TEMPLATE_PATH), 'qcodesSchemaHash': digest}))",
+          "executable = str(pathlib.Path(sys.executable).resolve())",
+          "with open(executable, 'rb') as f: executable_digest = hashlib.sha256(f.read()).hexdigest()",
+          "print(json.dumps({'qcodesVersion': qcodes.__version__, 'qcodesSchemaPath': str(SCHEMA_TEMPLATE_PATH), 'qcodesSchemaHash': digest, 'pythonExecutableRealPath': executable, 'pythonExecutableSha256': executable_digest}))",
         ].join("\n"), environmentRoot], {
           timeout: 5_000,
           maxBuffer: 64 * 1024,
@@ -519,7 +626,10 @@ export class DesktopStationDraftService {
         });
         qcodesEvidence = { instruments: [], errors: [], ...JSON.parse(result.stdout.trim()) as Omit<PythonValidationResult, "instruments" | "errors"> };
       } catch {
-        qcodesEvidence = { instruments: [], errors: [], qcodesVersion: "unavailable", qcodesSchemaPath: "unavailable", qcodesSchemaHash: "unavailable" };
+        qcodesEvidence = {
+          instruments: [], errors: [], qcodesVersion: "unavailable", qcodesSchemaPath: "unavailable", qcodesSchemaHash: "unavailable",
+          pythonExecutableRealPath: "unavailable", pythonExecutableSha256: "unavailable",
+        };
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -535,6 +645,8 @@ export class DesktopStationDraftService {
       qcodesVersion: qcodesEvidence.qcodesVersion,
       qcodesSchemaPath: qcodesEvidence.qcodesSchemaPath,
       qcodesSchemaHash: qcodesEvidence.qcodesSchemaHash,
+      pythonExecutableRealPath: qcodesEvidence.pythonExecutableRealPath,
+      pythonExecutableSha256: qcodesEvidence.pythonExecutableSha256,
     };
   }
 }

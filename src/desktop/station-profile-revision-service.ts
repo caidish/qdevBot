@@ -1,0 +1,1547 @@
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  fsyncSync,
+  fstatSync,
+  lstatSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import type {
+  DesktopRuntimeFingerprint,
+  DesktopStationAssistantDraft,
+  DesktopStationControlDescriptorV1,
+  DesktopStationDraftIssue,
+  DesktopStationDraftValidation,
+  DesktopStationFunctionalDriverBinding,
+  DesktopStationProfileDriverBinding,
+  DesktopStationProfilePreview,
+  DesktopStationRevision,
+} from "./contract.js";
+import type {
+  DesktopReviewedStaticDriverCapability,
+  DesktopStationDriverAssistantService,
+} from "./station-driver-assistant-service.js";
+import type { DesktopStationDraftService } from "./station-draft-service.js";
+import type { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import {
+  DesktopStationYamlBuilderService,
+  type DesktopStructuredStationV1,
+  type DesktopStationYamlBuilderPreview,
+} from "./station-yaml-builder-service.js";
+
+export const STATION_REVISION_POLICY = "qdevbot.station-revision/1" as const;
+export const STATIC_CAPABILITY_POLICY = "qdevbot.driver-static-capability/1" as const;
+const TOKEN_SCHEMA = "qdevbot.station-preview-token/1" as const;
+const TOKEN_PREFIX = "qdstp1_";
+const TOKEN_TTL_MS = 15 * 60 * 1_000;
+const TOKEN_RECORD_MAX_BYTES = 2 * 1024 * 1024;
+const REVISION_MANIFEST_MAX_BYTES = 4 * 1024 * 1024;
+const HOST_KEY_SCHEMA = "qdevbot.station-revision-auth/1" as const;
+const RECEIPT_SCHEMA = "qdevbot.station-revision-receipt/1" as const;
+const REVISION_REF_SCHEMA = "qdevbot.station-revision-ref/1" as const;
+const TOKEN_LOCK_ATTEMPTS = 4_800;
+const TOKEN_LOCK_WAIT_MS = 25;
+const ORPHAN_BUNDLE_GRACE_MS = TOKEN_TTL_MS + (TOKEN_LOCK_ATTEMPTS * TOKEN_LOCK_WAIT_MS) + 60_000;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const BUNDLE_NAME_PATTERN = /^([a-f0-9]{64})\.([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.bundle$/;
+
+type DriverAssistant = Pick<DesktopStationDriverAssistantService,
+  "getDraft" | "resolveReviewedStaticCapabilities" | "withDraftRevisionLock">;
+type DraftValidator = Pick<DesktopStationDraftService, "validate" | "parseValidatedControlDescriptor">;
+type RuntimeEnvironment = Pick<DesktopRuntimeEnvironmentService, "fingerprint">;
+
+interface RevisionDriverArtifact {
+  binding: DesktopStationProfileDriverBinding;
+  functionalBinding: DesktopStationFunctionalDriverBinding;
+  driverManifest: Omit<DesktopReviewedStaticDriverCapability["driver"], "source" | "createdAt" | "requiresRestageForCapabilities">;
+  driverManifestSha256: string;
+  review: DesktopReviewedStaticDriverCapability["review"];
+  reviewSha256: string;
+  reviewEvidenceSha256: string;
+  source: string;
+}
+
+interface StationRevisionIdentity {
+  schemaVersion: typeof STATION_REVISION_POLICY;
+  name: string;
+  stationYamlSha256: string;
+  normalizedModel: DesktopStructuredStationV1;
+  normalizedModelSha256: string;
+  controlDescriptor: DesktopStationControlDescriptorV1 | null;
+  controlDescriptorSha256: string | null;
+  builderPolicyRevision: string;
+  yamlPolicyRevision: string;
+  staticCapabilityPolicy: typeof STATIC_CAPABILITY_POLICY;
+  runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">;
+  qcodesValidation: {
+    version: string;
+    schemaPath: string;
+    schemaSha256: string;
+  };
+  drivers: Array<{
+    binding: DesktopStationFunctionalDriverBinding;
+    driverManifestSha256: string;
+    reviewEvidenceSha256: string;
+  }>;
+  executionEvidence: DesktopStationProfilePreview["executionEvidence"];
+}
+
+interface StationRevisionProvenance {
+  draftId: string;
+  draftRevision: number;
+}
+
+interface StationRevisionAssessment {
+  controlReadiness: DesktopStationRevision["controlReadiness"];
+  qcodesValidatedHash: string;
+}
+
+interface StoredPreviewTokenPayload {
+  schemaVersion: typeof TOKEN_SCHEMA;
+  tokenHash: string;
+  state: "active" | "committing" | "committed";
+  issuedAt: string;
+  expiresAt: string;
+  draftId: string;
+  expectedRevision: number;
+  previewDraftSnapshotSha256: string;
+  previewIdentity: StationRevisionIdentity;
+  previewAssessment: StationRevisionAssessment;
+  proposedStationRevisionId: string;
+  commitStartedAt?: string;
+  committingManifestSha256?: string;
+  committedStationRevisionId?: string;
+}
+
+interface StoredTokenEnvelope {
+  payload: StoredPreviewTokenPayload;
+  recordMac: string;
+}
+
+interface StoredRevisionManifest {
+  schemaVersion: typeof STATION_REVISION_POLICY;
+  identity: StationRevisionIdentity;
+  provenance: StationRevisionProvenance;
+  assessment: StationRevisionAssessment;
+  revision: DesktopStationRevision;
+  drivers: Array<{
+    binding: DesktopStationProfileDriverBinding;
+    driverManifest: RevisionDriverArtifact["driverManifest"];
+    driverManifestSha256: string;
+    review: RevisionDriverArtifact["review"];
+    reviewSha256: string;
+  }>;
+}
+
+interface StoredCommitReceipt {
+  payload: {
+    schemaVersion: typeof RECEIPT_SCHEMA;
+    stationRevisionId: string;
+    manifestSha256: string;
+    committedAt: string;
+  };
+  recordMac: string;
+}
+
+interface StoredRevisionReference {
+  payload: {
+    schemaVersion: typeof REVISION_REF_SCHEMA;
+    stationRevisionId: string;
+    bundleName: string;
+    manifestSha256: string;
+  };
+  recordMac: string;
+}
+
+interface AuthoritativeBuild {
+  draft: DesktopStationAssistantDraft;
+  draftSnapshotSha256: string;
+  builder: DesktopStationYamlBuilderPreview;
+  capabilities: DesktopReviewedStaticDriverCapability[];
+  driverArtifacts: RevisionDriverArtifact[];
+  runtimeFingerprint: DesktopRuntimeFingerprint;
+  validation: DesktopStationDraftValidation;
+  controlDescriptor: DesktopStationControlDescriptorV1 | null;
+  preview: DesktopStationProfilePreview;
+  identity?: StationRevisionIdentity;
+  proposedStationRevisionId?: string;
+}
+
+export interface DesktopStationProfileRevisionServiceOptions {
+  storagePath: string;
+  driverAssistant: DriverAssistant;
+  stationDraftService: DraftValidator;
+  runtimeEnvironmentService: RuntimeEnvironment;
+  now?: () => Date;
+  randomTokenBytes?: () => Buffer;
+  faultInjector?: (stage:
+    | "before-revision-reference-commit-check"
+    | "after-revision-reference-link"
+    | "after-revision-publish"
+  ) => void;
+}
+
+export interface DesktopStationVerifiedRevisionBundle {
+  revision: DesktopStationRevision;
+  manifestSha256: string;
+  stationYaml: string;
+  normalizedModel: DesktopStructuredStationV1;
+  runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">;
+  controlDescriptor: DesktopStationControlDescriptorV1 | null;
+  drivers: Array<{
+    binding: DesktopStationProfileDriverBinding;
+    source: string;
+    driverManifest: RevisionDriverArtifact["driverManifest"];
+    review: RevisionDriverArtifact["review"];
+  }>;
+}
+
+interface VerifiedRevisionBundleInternal extends DesktopStationVerifiedRevisionBundle {
+  identity: StationRevisionIdentity;
+  assessment: StationRevisionAssessment;
+}
+
+class PublishedRevisionReferenceError extends Error {
+  readonly referencePublished = true;
+
+  constructor(cause: unknown) {
+    super("Station revision reference publication failed after the atomic commit point.", { cause });
+    this.name = "PublishedRevisionReferenceError";
+  }
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) throw new Error("Station revision identity contains an unsupported value.");
+  return encoded;
+}
+
+function sha256(value: string | Buffer): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function exactKeys(value: Record<string, unknown>, allowed: readonly string[], label: string): void {
+  const allowedSet = new Set(allowed);
+  const unknown = Object.keys(value).filter((key) => !allowedSet.has(key));
+  if (unknown.length > 0) throw new Error(`${label} contains unknown fields.`);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function ensurePrivateDirectory(path: string): void {
+  if (!existsSync(path)) mkdirSync(path, { recursive: false, mode: 0o700 });
+  const status = lstatSync(path);
+  if (!status.isDirectory() || status.isSymbolicLink()) throw new Error("Station revision storage directory is unsafe.");
+  chmodSync(path, 0o700);
+}
+
+function pathEntryExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function safeUnlink(path: string): boolean {
+  try {
+    unlinkSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function fsyncDirectory(path: string): void {
+  const descriptor = openSync(path, constants.O_RDONLY);
+  try {
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function writePrivateFile(path: string, contents: string | Buffer): void {
+  const descriptor = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeFileSync(descriptor, contents);
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+  chmodSync(path, 0o600);
+}
+
+function writePrivateAtomic(path: string, contents: string): void {
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writePrivateFile(temporary, contents);
+  try {
+    renameSync(temporary, path);
+    chmodSync(path, 0o600);
+    fsyncDirectory(dirname(path));
+  } catch (error) {
+    if (existsSync(temporary)) unlinkSync(temporary);
+    throw error;
+  }
+}
+
+function writePrivateNoReplaceAtomic(path: string, contents: string | Buffer): void {
+  const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.publish`);
+  writePrivateFile(temporary, contents);
+  try {
+    linkSync(temporary, path);
+    fsyncDirectory(dirname(path));
+  } finally {
+    safeUnlink(temporary);
+    fsyncDirectory(dirname(path));
+  }
+}
+
+function recoverPublicationAliases(path: string): void {
+  if (!pathEntryExists(path)) return;
+  const status = lstatSync(path);
+  if (!status.isFile() || status.isSymbolicLink() || status.nlink <= 1) return;
+  const prefix = `.${basename(path)}.`;
+  for (const name of readdirSync(dirname(path))) {
+    if (!name.startsWith(prefix) || !name.endsWith(".publish")) continue;
+    const candidate = join(dirname(path), name);
+    let candidateStatus;
+    try {
+      candidateStatus = lstatSync(candidate);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (candidateStatus.isFile() && !candidateStatus.isSymbolicLink() && candidateStatus.dev === status.dev && candidateStatus.ino === status.ino) {
+      safeUnlink(candidate);
+    }
+  }
+  fsyncDirectory(dirname(path));
+}
+
+function readPrivateFile(path: string, maxBytes: number, label: string): string {
+  let descriptor: number;
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    if (["ENOENT", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      throw new Error(`${label} is unavailable or invalid.`);
+    }
+    throw error;
+  }
+  try {
+    const status = fstatSync(descriptor);
+    if (
+      !status.isFile() || status.nlink !== 1 || status.size > maxBytes ||
+      (status.mode & 0o077) !== 0 || (typeof process.getuid === "function" && status.uid !== process.getuid())
+    ) throw new Error(`${label} is unsafe or corrupt.`);
+    const buffer = Buffer.alloc(status.size + 1);
+    let bytesRead = 0;
+    while (bytesRead < buffer.length) {
+      const count = readSync(descriptor, buffer, bytesRead, buffer.length - bytesRead, bytesRead);
+      if (count === 0) break;
+      bytesRead += count;
+    }
+    const after = fstatSync(descriptor);
+    if (
+      bytesRead !== status.size || after.size !== status.size || after.dev !== status.dev || after.ino !== status.ino ||
+      after.nlink !== status.nlink || after.mode !== status.mode || after.uid !== status.uid ||
+      after.mtimeMs !== status.mtimeMs || after.ctimeMs !== status.ctimeMs
+    ) throw new Error(`${label} changed while it was being read.`);
+    return buffer.subarray(0, bytesRead).toString("utf8");
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function draftSnapshotSha256(draft: DesktopStationAssistantDraft): string {
+  return sha256(canonicalJson({
+    draftId: draft.draftId,
+    revision: draft.revision,
+    name: draft.name,
+    driverAttachments: draft.driverAttachments.map((attachment) => ({
+      attachmentId: attachment.attachmentId,
+      driverRevisionId: attachment.driverRevisionId,
+      reviewStatus: attachment.reviewStatus,
+      reviewId: attachment.driverReview?.reviewId ?? null,
+      reviewedDigest: attachment.driverReview?.reviewedDigest ?? null,
+    })),
+  }));
+}
+
+function referencedDriverRevisionIds(model: DesktopStructuredStationV1): string[] {
+  if (!isRecord(model)) throw new Error("Station structured model must be an object.");
+  exactKeys(model, ["schemaVersion", "instruments"], "Station structured model");
+  if (model.schemaVersion !== "qdevbot.station-yaml-builder/1" || !Array.isArray(model.instruments) || model.instruments.length < 1 || model.instruments.length > 64) {
+    throw new Error("Station structured model has an invalid schema or instrument count.");
+  }
+  const revisionIds = new Set<string>();
+  for (const instrument of model.instruments) {
+    if (!isRecord(instrument)) throw new Error("Station structured instrument must be an object.");
+    exactKeys(instrument, ["name", "driverRevisionId", "address", "port", "init", "parameters"], "Station structured instrument");
+    if (typeof instrument.driverRevisionId !== "string" || !SHA256_PATTERN.test(instrument.driverRevisionId)) {
+      throw new Error("Station structured instrument driver revision is invalid.");
+    }
+    revisionIds.add(instrument.driverRevisionId);
+  }
+  return [...revisionIds].sort();
+}
+
+function withoutRuntimeTimestamp(fingerprint: DesktopRuntimeFingerprint): Omit<DesktopRuntimeFingerprint, "createdAt"> {
+  const { createdAt: _createdAt, fingerprintHash, ...baseIdentity } = fingerprint;
+  if (sha256(canonicalJson(baseIdentity)) !== fingerprintHash) {
+    throw new Error("Runtime fingerprint identity is inconsistent.");
+  }
+  return { ...baseIdentity, fingerprintHash };
+}
+
+function executionEvidence(): DesktopStationProfilePreview["executionEvidence"] {
+  return {
+    userDriverCodeExecuted: false,
+    candidateSourceExecuted: false,
+    driverImported: false,
+    instrumentInstantiated: false,
+    deviceCommandSent: false,
+    networkScanPerformed: false,
+    connectivityChecked: false,
+  };
+}
+
+function parameterReferenceIssues(
+  descriptor: DesktopStationControlDescriptorV1 | null,
+  model: DesktopStructuredStationV1,
+  bindings: ReadonlyMap<string, DesktopReviewedStaticDriverCapability>,
+): DesktopStationDraftIssue[] {
+  if (!descriptor) return [];
+  const allowed = new Map<string, Set<string>>();
+  for (const instrument of model.instruments) {
+    const binding = bindings.get(instrument.driverRevisionId);
+    if (!binding) throw new Error("Station capability binding disappeared during control validation.");
+    allowed.set(instrument.name, new Set(
+      instrument.parameters.flatMap((parameter) => parameter.alias ? [parameter.path, parameter.alias] : [parameter.path]),
+    ));
+  }
+  const issues: DesktopStationDraftIssue[] = [];
+  const groups = [
+    ["$.controlDescriptor.health.readbacks", descriptor.health.readbacks],
+    ["$.controlDescriptor.health.identityQueries", descriptor.health.identityQueries],
+    ["$.controlDescriptor.safetyProvider.finalReadbacks", descriptor.safetyProvider.finalReadbacks],
+  ] as const;
+  for (const [path, references] of groups) {
+    references.forEach((reference, index) => {
+      if (!allowed.get(reference.instrument)?.has(reference.parameter)) {
+        issues.push({
+          severity: "error",
+          code: "CONTROL_UNKNOWN_PARAMETER",
+          path: `${path}[${index}].parameter`,
+          message: "Control descriptor parameter is not present in the reviewed driver capability.",
+        });
+      }
+    });
+  }
+  return issues;
+}
+
+function instrumentEvidenceIssues(
+  validation: DesktopStationDraftValidation,
+  builder: DesktopStationYamlBuilderPreview,
+): DesktopStationDraftIssue[] {
+  const actual = validation.instruments.map(({ name, driverType }) => ({ name, driverType }))
+    .sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
+  const expected = builder.instruments.map(({ name, driverType }) => ({ name, driverType }))
+    .sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
+  return canonicalJson(actual) === canonicalJson(expected) ? [] : [{
+    severity: "error",
+    code: "QCODES_INSTRUMENT_MISMATCH",
+    path: "$.stationYaml.instruments",
+    message: "QCoDeS validation did not return the exact generated instrument names and driver types.",
+  }];
+}
+
+function publicDriverBinding(capability: DesktopReviewedStaticDriverCapability): DesktopStationProfileDriverBinding {
+  if (capability.review.schemaVersion !== "qdevbot.driver-review/2") {
+    throw new Error("Station revision requires an attachment-owned driver review.");
+  }
+  return {
+    attachmentId: capability.attachment.attachmentId,
+    driverRevisionId: capability.driver.driverRevisionId,
+    reviewId: capability.review.reviewId,
+    sourceSha256: capability.driver.sourceSha256,
+    reviewedDigest: capability.review.reviewedDigest,
+    capabilityRevisionId: capability.binding.capabilityRevisionId,
+    moduleName: capability.driver.moduleName,
+    className: capability.driver.className,
+    dependencies: [...capability.driver.dependencies],
+  };
+}
+
+function functionalDriverBinding(binding: DesktopStationProfileDriverBinding): DesktopStationFunctionalDriverBinding {
+  const { attachmentId: _attachmentId, reviewId: _reviewId, ...functional } = binding;
+  return functional;
+}
+
+function deterministicReviewEvidence(review: RevisionDriverArtifact["review"]): Record<string, unknown> {
+  return {
+    policyRevision: review.policyRevision,
+    driverRevisionId: review.driverRevisionId,
+    sourceSha256: review.sourceSha256,
+    reviewedDigest: review.reviewedDigest,
+    confirmed: review.confirmed,
+    reviewer: review.reviewer,
+  };
+}
+
+function revisionFromIdentity(
+  identity: StationRevisionIdentity,
+  provenance: StationRevisionProvenance,
+  assessment: StationRevisionAssessment,
+  stationRevisionId: string,
+  createdAt: string,
+): DesktopStationRevision {
+  return {
+    schemaVersion: STATION_REVISION_POLICY,
+    stationRevisionId,
+    draftId: provenance.draftId,
+    draftRevision: provenance.draftRevision,
+    name: identity.name,
+    stationYamlSha256: identity.stationYamlSha256,
+    normalizedModelSha256: identity.normalizedModelSha256,
+    controlDescriptorSha256: identity.controlDescriptorSha256,
+    builderPolicyRevision: identity.builderPolicyRevision,
+    yamlPolicyRevision: identity.yamlPolicyRevision,
+    runtimeFingerprintHash: identity.runtimeFingerprint.fingerprintHash,
+    qcodesVersion: identity.qcodesValidation.version,
+    qcodesSchemaSha256: identity.qcodesValidation.schemaSha256,
+    driverBindings: structuredClone(identity.drivers.map((driver) => driver.binding)),
+    controlReadiness: assessment.controlReadiness,
+    createdAt,
+    executionEvidence: structuredClone(identity.executionEvidence),
+  };
+}
+
+export class DesktopStationProfileRevisionService {
+  private readonly tokensPath: string;
+  private readonly tokenLocksPath: string;
+  private readonly revisionsPath: string;
+  private readonly revisionRefsPath: string;
+  private readonly receiptsPath: string;
+  private readonly hostKey: Buffer;
+  private readonly now: () => Date;
+  private readonly randomTokenBytes: () => Buffer;
+
+  constructor(private readonly options: DesktopStationProfileRevisionServiceOptions) {
+    this.tokensPath = join(options.storagePath, ".preview-tokens");
+    this.tokenLocksPath = join(options.storagePath, ".preview-token-locks");
+    this.revisionsPath = join(options.storagePath, ".objects", "station-revision-bundles");
+    this.revisionRefsPath = join(options.storagePath, ".station-revision-refs");
+    this.receiptsPath = join(options.storagePath, ".station-revision-receipts");
+    this.now = options.now ?? (() => new Date());
+    this.randomTokenBytes = options.randomTokenBytes ?? (() => randomBytes(32));
+    ensurePrivateDirectory(options.storagePath);
+    ensurePrivateDirectory(join(options.storagePath, ".objects"));
+    ensurePrivateDirectory(this.tokensPath);
+    ensurePrivateDirectory(this.tokenLocksPath);
+    ensurePrivateDirectory(this.revisionsPath);
+    ensurePrivateDirectory(this.revisionRefsPath);
+    ensurePrivateDirectory(this.receiptsPath);
+    this.hostKey = this.loadOrCreateHostKey();
+    this.collectStaleOrphanedRevisionBundles();
+  }
+
+  async preview(input: {
+    draftId: string;
+    expectedRevision: number;
+    model: DesktopStructuredStationV1;
+    expectedRuntimeFingerprintHash?: string;
+    controlDescriptor?: DesktopStationControlDescriptorV1;
+  }): Promise<DesktopStationProfilePreview> {
+    exactKeys(input as unknown as Record<string, unknown>, [
+      "draftId", "expectedRevision", "model", "expectedRuntimeFingerprintHash", "controlDescriptor",
+    ], "Station profile preview request");
+    if (
+      !UUID_PATTERN.test(input.draftId) || !Number.isInteger(input.expectedRevision) || input.expectedRevision < 1 ||
+      (input.expectedRuntimeFingerprintHash !== undefined && !SHA256_PATTERN.test(input.expectedRuntimeFingerprintHash))
+    ) throw new Error("Station profile preview identity is invalid.");
+    const built = await this.buildAuthoritative(input);
+    if (!built.identity || !built.proposedStationRevisionId) return built.preview;
+
+    const rawToken = this.randomTokenBytes();
+    if (!Buffer.isBuffer(rawToken) || rawToken.length !== 32) throw new Error("Station preview token generator returned invalid entropy.");
+    const validationToken = `${TOKEN_PREFIX}${rawToken.toString("base64url")}`;
+    const tokenHash = this.tokenHash(validationToken);
+    const now = this.now();
+    if (!Number.isFinite(now.valueOf())) throw new Error("Station preview clock is invalid.");
+    const expiresAt = new Date(now.valueOf() + TOKEN_TTL_MS);
+    const payload: StoredPreviewTokenPayload = {
+      schemaVersion: TOKEN_SCHEMA,
+      tokenHash,
+      state: "active",
+      issuedAt: now.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      draftId: input.draftId,
+      expectedRevision: input.expectedRevision,
+      previewDraftSnapshotSha256: built.draftSnapshotSha256,
+      previewIdentity: built.identity,
+      previewAssessment: {
+        controlReadiness: built.preview.readiness.controlReadiness,
+        qcodesValidatedHash: built.validation.validatedHash!,
+      },
+      proposedStationRevisionId: built.proposedStationRevisionId,
+    };
+    this.options.driverAssistant.withDraftRevisionLock(input.draftId, input.expectedRevision, (current) => {
+      if (draftSnapshotSha256(current) !== built.draftSnapshotSha256) {
+        throw new Error("Station draft changed before the preview token could be issued.");
+      }
+      this.assertRuntimeStillCurrent(built);
+      this.writeTokenRecord(validationToken, payload, false);
+    });
+    return {
+      ...built.preview,
+      validationToken,
+      tokenExpiresAt: expiresAt.toISOString(),
+      proposedStationRevisionId: built.proposedStationRevisionId,
+    };
+  }
+
+  async commit(input: {
+    draftId: string;
+    expectedRevision: number;
+    validationToken: string;
+  }): Promise<DesktopStationRevision> {
+    exactKeys(input as unknown as Record<string, unknown>, ["draftId", "expectedRevision", "validationToken"], "Station revision commit request");
+    if (!UUID_PATTERN.test(input.draftId) || !Number.isInteger(input.expectedRevision) || input.expectedRevision < 1) {
+      throw new Error("Station revision commit identity is invalid.");
+    }
+    this.decodeToken(input.validationToken);
+    const release = await this.acquireTokenLock(input.validationToken);
+    try {
+      const payload = this.readTokenRecord(input.validationToken);
+      if (payload.draftId !== input.draftId || payload.expectedRevision !== input.expectedRevision) {
+        throw new Error("Station validation token is unavailable or invalid for this draft.");
+      }
+      if (payload.state === "committed") {
+        if (payload.committedStationRevisionId !== payload.proposedStationRevisionId) {
+          throw new Error("Station validation token is unavailable or invalid for this draft.");
+        }
+        const bundle = this.readRevisionBundle(payload.committedStationRevisionId);
+        if (bundle.manifestSha256 !== payload.committingManifestSha256) throw new Error("Committed Station revision manifest changed after publication.");
+        this.ensureCommitReceipt(bundle.revision.stationRevisionId, payload.commitStartedAt!, bundle.manifestSha256);
+        return this.revisionForCommit(bundle.revision, payload);
+      }
+      if (payload.state === "committing" && this.hasRevision(payload.proposedStationRevisionId)) {
+        const bundle = this.readRevisionBundle(payload.proposedStationRevisionId);
+        let recoveredPayload = payload;
+        if (bundle.manifestSha256 !== payload.committingManifestSha256) {
+          this.assertRevisionMatchesPreviewAuthority(bundle, payload);
+          recoveredPayload = { ...payload, committingManifestSha256: bundle.manifestSha256 };
+          this.writeTokenRecord(input.validationToken, recoveredPayload, true);
+        }
+        this.ensureCommitReceipt(bundle.revision.stationRevisionId, recoveredPayload.commitStartedAt!, bundle.manifestSha256);
+        this.writeTokenRecord(input.validationToken, {
+          ...recoveredPayload,
+          state: "committed",
+          committedStationRevisionId: bundle.revision.stationRevisionId,
+        }, true);
+        return this.revisionForCommit(bundle.revision, recoveredPayload);
+      }
+      if (this.now().valueOf() >= Date.parse(payload.expiresAt)) {
+        throw new Error("Station validation token is unavailable or invalid for this draft.");
+      }
+      const built = await this.buildAuthoritative({
+        draftId: input.draftId,
+        expectedRevision: input.expectedRevision,
+        model: payload.previewIdentity.normalizedModel,
+        controlDescriptor: payload.previewIdentity.controlDescriptor ?? undefined,
+        expectedRuntimeFingerprintHash: payload.previewIdentity.runtimeFingerprint.fingerprintHash,
+      });
+      if (!built.identity || !built.proposedStationRevisionId || built.proposedStationRevisionId !== payload.proposedStationRevisionId) {
+        throw new Error("Station authority changed after preview; create a new preview.");
+      }
+      if (built.draftSnapshotSha256 !== payload.previewDraftSnapshotSha256) {
+        throw new Error("Station draft attachment or review authority changed after preview; create a new preview.");
+      }
+      if (canonicalJson(built.identity) !== canonicalJson(payload.previewIdentity)) {
+        throw new Error("Station authority changed after preview; create a new preview.");
+      }
+      if (
+        built.preview.readiness.controlReadiness !== payload.previewAssessment.controlReadiness ||
+        built.validation.validatedHash !== payload.previewAssessment.qcodesValidatedHash
+      ) throw new Error("Station validation assessment changed after preview; create a new preview.");
+      if (this.now().valueOf() >= Date.parse(payload.expiresAt)) {
+        throw new Error("Station validation token is unavailable or invalid for this draft.");
+      }
+      let revision!: DesktopStationRevision;
+      this.options.driverAssistant.withDraftRevisionLock(input.draftId, input.expectedRevision, (current) => {
+        if (draftSnapshotSha256(current) !== built.draftSnapshotSha256) {
+          throw new Error("Station draft changed before the immutable revision commit point.");
+        }
+        this.assertRuntimeStillCurrent(built);
+        let committing: StoredPreviewTokenPayload = payload.state === "committing" ? payload : {
+          ...payload,
+          state: "committing",
+          commitStartedAt: this.now().toISOString(),
+        };
+        const persisted = this.persistRevision(built, Date.parse(payload.expiresAt), (manifestSha256) => {
+          if (committing.committingManifestSha256 === manifestSha256) return;
+          committing = { ...committing, committingManifestSha256: manifestSha256 };
+          this.writeTokenRecord(input.validationToken, committing, true);
+        });
+        revision = persisted.revision;
+        if (committing.committingManifestSha256 !== persisted.manifestSha256) {
+          committing = { ...committing, committingManifestSha256: persisted.manifestSha256 };
+          this.writeTokenRecord(input.validationToken, committing, true);
+        }
+        this.options.faultInjector?.("after-revision-publish");
+        this.ensureCommitReceipt(revision.stationRevisionId, committing.commitStartedAt!, persisted.manifestSha256);
+        const committed: StoredPreviewTokenPayload = {
+          ...committing,
+          state: "committed",
+          committedStationRevisionId: revision.stationRevisionId,
+        };
+        this.writeTokenRecord(input.validationToken, committed, true);
+      });
+      return this.revisionForCommit(revision, payload);
+    } finally {
+      release();
+    }
+  }
+
+  getRevision(stationRevisionId: string): DesktopStationRevision {
+    return this.readRevisionBundle(stationRevisionId).revision;
+  }
+
+  private readRevisionBundle(stationRevisionId: string): VerifiedRevisionBundleInternal {
+    if (!SHA256_PATTERN.test(stationRevisionId)) throw new Error("Station revision ID is invalid.");
+    const reference = this.readRevisionReference(stationRevisionId);
+    const root = join(this.revisionsPath, reference.bundleName);
+    if (!existsSync(root)) throw new Error("Immutable Station revision is unavailable or invalid.");
+    const rootStatus = lstatSync(root);
+    if (
+      !rootStatus.isDirectory() || rootStatus.isSymbolicLink() || (rootStatus.mode & 0o077) !== 0 ||
+      (typeof process.getuid === "function" && rootStatus.uid !== process.getuid())
+    ) {
+      throw new Error("Immutable Station revision is unsafe or corrupt.");
+    }
+    const expectedRootEntries = [
+      "driver-manifests", "driver-reviews", "drivers", "manifest.json", "model.json", "runtime-fingerprint.json", "station.yaml",
+    ];
+    const manifestText = readPrivateFile(join(root, "manifest.json"), REVISION_MANIFEST_MAX_BYTES, "Station revision manifest");
+    if (sha256(manifestText) !== reference.manifestSha256) throw new Error("Station revision reference manifest hash is corrupt.");
+    const manifest = JSON.parse(manifestText) as StoredRevisionManifest;
+    if (!isRecord(manifest)) throw new Error("Station revision manifest is corrupt.");
+    exactKeys(manifest, ["schemaVersion", "identity", "provenance", "assessment", "revision", "drivers"], "Station revision manifest");
+    if (!isRecord(manifest.provenance) || !isRecord(manifest.assessment)) throw new Error("Station revision manifest is corrupt.");
+    exactKeys(manifest.provenance, ["draftId", "draftRevision"], "Station revision provenance");
+    exactKeys(manifest.assessment, ["controlReadiness", "qcodesValidatedHash"], "Station revision assessment");
+    if (manifest.schemaVersion !== STATION_REVISION_POLICY || sha256(canonicalJson(manifest.identity)) !== stationRevisionId) {
+      throw new Error("Station revision manifest identity is corrupt.");
+    }
+    const { fingerprintHash, ...runtimeIdentity } = manifest.identity.runtimeFingerprint;
+    if (
+      sha256(canonicalJson(runtimeIdentity)) !== fingerprintHash ||
+      manifest.identity.qcodesValidation.version !== manifest.identity.runtimeFingerprint.packages.qcodes ||
+      manifest.identity.qcodesValidation.schemaPath !== manifest.identity.runtimeFingerprint.qcodesSchema.path ||
+      manifest.identity.qcodesValidation.schemaSha256 !== manifest.identity.runtimeFingerprint.qcodesSchema.sha256 ||
+      !UUID_PATTERN.test(manifest.provenance.draftId) ||
+      !Number.isInteger(manifest.provenance.draftRevision) || manifest.provenance.draftRevision < 1 ||
+      !["missing-safety", "invalid", "provider-unavailable", "driver-unverified"].includes(manifest.assessment.controlReadiness) ||
+      !SHA256_PATTERN.test(manifest.assessment.qcodesValidatedHash) ||
+      !Number.isFinite(Date.parse(manifest.revision.createdAt))
+    ) throw new Error("Station revision runtime evidence is corrupt.");
+    if (manifest.identity.controlDescriptor) expectedRootEntries.push("station.control.json");
+    if (canonicalJson(readdirSync(root).sort()) !== canonicalJson(expectedRootEntries.sort())) {
+      throw new Error("Station revision contains an unexpected or missing artifact.");
+    }
+    const derivedRevision = revisionFromIdentity(
+      manifest.identity,
+      manifest.provenance,
+      manifest.assessment,
+      stationRevisionId,
+      manifest.revision.createdAt,
+    );
+    if (canonicalJson(derivedRevision) !== canonicalJson(manifest.revision)) throw new Error("Station revision summary is corrupt.");
+    const stationYaml = readPrivateFile(join(root, "station.yaml"), 256 * 1024, "Station revision YAML");
+    if (sha256(stationYaml) !== manifest.identity.stationYamlSha256) throw new Error("Station revision YAML is corrupt.");
+    const model = JSON.parse(readPrivateFile(join(root, "model.json"), 512 * 1024, "Station revision model"));
+    if (
+      sha256(JSON.stringify(model)) !== manifest.identity.normalizedModelSha256 ||
+      canonicalJson(model) !== canonicalJson(manifest.identity.normalizedModel)
+    ) throw new Error("Station revision model is corrupt.");
+    const storedRuntime = JSON.parse(readPrivateFile(join(root, "runtime-fingerprint.json"), 2 * 1024 * 1024, "Station revision runtime fingerprint"));
+    if (canonicalJson(storedRuntime) !== canonicalJson(manifest.identity.runtimeFingerprint)) {
+      throw new Error("Station revision runtime fingerprint is corrupt.");
+    }
+    let controlDescriptor: DesktopStationControlDescriptorV1 | null = null;
+    if (manifest.identity.controlDescriptor) {
+      const descriptor = JSON.parse(readPrivateFile(join(root, "station.control.json"), 512 * 1024, "Station revision control descriptor"));
+      if (
+        sha256(canonicalJson(descriptor)) !== manifest.identity.controlDescriptorSha256 ||
+        canonicalJson(descriptor) !== canonicalJson(manifest.identity.controlDescriptor)
+      ) throw new Error("Station revision control descriptor is corrupt.");
+      controlDescriptor = descriptor as DesktopStationControlDescriptorV1;
+    }
+    const drivers = this.verifyRevisionDrivers(root, manifest);
+    return {
+      revision: structuredClone(manifest.revision),
+      manifestSha256: sha256(manifestText),
+      identity: structuredClone(manifest.identity),
+      assessment: structuredClone(manifest.assessment),
+      stationYaml,
+      normalizedModel: structuredClone(model as DesktopStructuredStationV1),
+      runtimeFingerprint: structuredClone(storedRuntime as Omit<DesktopRuntimeFingerprint, "createdAt">),
+      controlDescriptor: controlDescriptor ? structuredClone(controlDescriptor) : null,
+      drivers,
+    };
+  }
+
+  getVerifiedCommittedRevisionBundle(stationRevisionId: string): DesktopStationVerifiedRevisionBundle {
+    const bundle = this.readRevisionBundle(stationRevisionId);
+    this.readCommitReceipt(stationRevisionId, bundle.manifestSha256);
+    const { identity: _identity, assessment: _assessment, ...verified } = bundle;
+    return verified;
+  }
+
+  private assertRevisionMatchesPreviewAuthority(
+    bundle: VerifiedRevisionBundleInternal,
+    payload: StoredPreviewTokenPayload,
+  ): void {
+    this.assertRevisionMatchesAuthority(bundle, payload.previewIdentity, payload.previewAssessment);
+  }
+
+  private assertRevisionMatchesBuildAuthority(
+    bundle: VerifiedRevisionBundleInternal,
+    built: AuthoritativeBuild,
+  ): void {
+    if (!built.identity || !built.validation.validatedHash) {
+      throw new Error("Station revision authority is incomplete.");
+    }
+    this.assertRevisionMatchesAuthority(bundle, built.identity, {
+      controlReadiness: built.preview.readiness.controlReadiness,
+      qcodesValidatedHash: built.validation.validatedHash,
+    });
+  }
+
+  private assertRevisionMatchesAuthority(
+    bundle: VerifiedRevisionBundleInternal,
+    identity: StationRevisionIdentity,
+    assessment: StationRevisionAssessment,
+  ): void {
+    if (
+      bundle.revision.stationRevisionId !== sha256(canonicalJson(identity)) ||
+      canonicalJson(bundle.identity) !== canonicalJson(identity) ||
+      canonicalJson(bundle.assessment) !== canonicalJson(assessment)
+    ) throw new Error("Station revision manifest does not match the committing authority record.");
+  }
+
+  private revisionForCommit(revision: DesktopStationRevision, payload: StoredPreviewTokenPayload): DesktopStationRevision {
+    return {
+      ...revision,
+      draftId: payload.draftId,
+      draftRevision: payload.expectedRevision,
+      controlReadiness: payload.previewAssessment.controlReadiness,
+    };
+  }
+
+  private async buildAuthoritative(input: {
+    draftId: string;
+    expectedRevision: number;
+    model: DesktopStructuredStationV1;
+    expectedRuntimeFingerprintHash?: string;
+    controlDescriptor?: DesktopStationControlDescriptorV1;
+  }): Promise<AuthoritativeBuild> {
+    const draft = this.options.driverAssistant.getDraft(input.draftId);
+    if (draft.revision !== input.expectedRevision) throw new Error("Station draft changed; reload it before previewing.");
+    const snapshotHash = draftSnapshotSha256(draft);
+    const revisionIds = referencedDriverRevisionIds(input.model);
+    const capabilities = this.options.driverAssistant.resolveReviewedStaticCapabilities({
+      draftId: input.draftId,
+      expectedRevision: input.expectedRevision,
+      driverRevisionIds: revisionIds,
+    });
+    const capabilityMap = new Map(capabilities.map((capability) => [capability.driver.driverRevisionId, capability]));
+    const builder = new DesktopStationYamlBuilderService((driverRevisionId) => {
+      const capability = capabilityMap.get(driverRevisionId);
+      if (!capability) throw new Error("Station model references an unresolved reviewed driver capability.");
+      return capability.binding;
+    }).preview(input.model);
+    const dependencies = [...new Set(capabilities.flatMap((capability) => capability.driver.dependencies))].sort();
+    const fingerprintBeforeValidation = this.options.runtimeEnvironmentService.fingerprint(dependencies);
+    withoutRuntimeTimestamp(fingerprintBeforeValidation);
+    if (input.expectedRuntimeFingerprintHash && input.expectedRuntimeFingerprintHash !== fingerprintBeforeValidation.fingerprintHash) {
+      throw new Error("Selected runtime environment changed after the expected fingerprint was recorded.");
+    }
+    const validation = await this.options.stationDraftService.validate({
+      name: draft.name,
+      stationYaml: builder.stationYaml,
+      ...(input.controlDescriptor ? { controlDescriptorJson: JSON.stringify(input.controlDescriptor) } : {}),
+    }, {
+      pythonPath: fingerprintBeforeValidation.environment.pythonPath,
+      executableRealPath: fingerprintBeforeValidation.python.executableRealPath,
+      executableSha256: fingerprintBeforeValidation.python.executableSha256,
+    });
+    const runtimeFingerprint = this.options.runtimeEnvironmentService.fingerprint(dependencies);
+    if (
+      runtimeFingerprint.fingerprintHash !== fingerprintBeforeValidation.fingerprintHash ||
+      canonicalJson(withoutRuntimeTimestamp(runtimeFingerprint)) !== canonicalJson(withoutRuntimeTimestamp(fingerprintBeforeValidation))
+    ) throw new Error("Selected runtime environment changed during QCoDeS validation.");
+    const issues = [...validation.issues, ...instrumentEvidenceIssues(validation, builder)];
+    if (
+      validation.source.qcodesVersion !== runtimeFingerprint.packages.qcodes ||
+      validation.source.qcodesSchemaPath !== runtimeFingerprint.qcodesSchema.path ||
+      validation.source.qcodesSchemaHash !== runtimeFingerprint.qcodesSchema.sha256 ||
+      validation.source.pythonExecutableRealPath !== runtimeFingerprint.python.executableRealPath ||
+      validation.source.pythonExecutableSha256 !== runtimeFingerprint.python.executableSha256
+    ) {
+      issues.push({
+        severity: "error",
+        code: "RUNTIME_QCODES_EVIDENCE_MISMATCH",
+        path: "$.runtime",
+        message: "QCoDeS validation evidence does not match the fingerprinted Python runtime.",
+      });
+    }
+    let controlDescriptor: DesktopStationControlDescriptorV1 | null = null;
+    if (validation.importable && validation.validatedHash) {
+      controlDescriptor = this.options.stationDraftService.parseValidatedControlDescriptor({
+        name: draft.name,
+        stationYaml: builder.stationYaml,
+        ...(input.controlDescriptor ? { controlDescriptorJson: JSON.stringify(input.controlDescriptor) } : {}),
+        validatedHash: validation.validatedHash,
+        instrumentNames: validation.instruments.map((instrument) => instrument.name),
+      }) ?? null;
+      issues.push(...parameterReferenceIssues(controlDescriptor, builder.normalizedModel, capabilityMap));
+    }
+    const controlReadiness: DesktopStationRevision["controlReadiness"] = validation.controlReadiness === "ready"
+      ? "driver-unverified"
+      : validation.controlReadiness;
+    const importable = validation.importable && controlReadiness !== "invalid" && issues.every((issue) => issue.severity !== "error");
+    const bindings = capabilities.map(publicDriverBinding)
+      .sort((left, right) => left.driverRevisionId < right.driverRevisionId ? -1 : left.driverRevisionId > right.driverRevisionId ? 1 : 0);
+    const driverArtifacts = capabilities.map((capability) => {
+      const { source, createdAt: _createdAt, requiresRestageForCapabilities: _requiresRestage, ...driverManifest } = capability.driver;
+      const binding = publicDriverBinding(capability);
+      const functionalBinding = functionalDriverBinding(binding);
+      return {
+        binding,
+        functionalBinding,
+        driverManifest,
+        driverManifestSha256: sha256(canonicalJson(driverManifest)),
+        review: structuredClone(capability.review),
+        reviewSha256: sha256(canonicalJson(capability.review)),
+        reviewEvidenceSha256: sha256(canonicalJson(deterministicReviewEvidence(capability.review))),
+        source,
+      } satisfies RevisionDriverArtifact;
+    }).sort((left, right) => left.binding.driverRevisionId < right.binding.driverRevisionId ? -1 : 1);
+    const qcodesValidation = validation.validatedHash ? {
+      validatedHash: validation.validatedHash,
+      version: validation.source.qcodesVersion,
+      schemaPath: validation.source.qcodesSchemaPath,
+      schemaSha256: validation.source.qcodesSchemaHash,
+    } : undefined;
+    const policies = {
+      revisionPolicy: STATION_REVISION_POLICY,
+      builderPolicy: builder.builderPolicyRevision,
+      yamlPolicy: builder.yamlPolicyRevision,
+      staticCapabilityPolicy: STATIC_CAPABILITY_POLICY,
+    } as const;
+    const preview: DesktopStationProfilePreview = {
+      draft: { draftId: draft.draftId, revision: draft.revision, name: draft.name },
+      stationYaml: builder.stationYaml,
+      stationYamlSha256: builder.stationYamlSha256,
+      normalizedModel: structuredClone(builder.normalizedModel),
+      normalizedModelSha256: builder.normalizedModelSha256,
+      runtimeFingerprint: structuredClone(runtimeFingerprint),
+      driverBindings: structuredClone(bindings),
+      ...(qcodesValidation ? { qcodesValidation } : {}),
+      policies,
+      readiness: {
+        importable,
+        driverVerification: "reviewed-static-only",
+        runtimeDriverVerified: false,
+        controlReady: false,
+        controlReadiness,
+      },
+      issues,
+      executionEvidence: executionEvidence(),
+    };
+    if (!importable || !qcodesValidation) {
+      return { draft, draftSnapshotSha256: snapshotHash, builder, capabilities, driverArtifacts, runtimeFingerprint, validation, controlDescriptor, preview };
+    }
+    const runtimeIdentity = withoutRuntimeTimestamp(runtimeFingerprint);
+    const identity: StationRevisionIdentity = {
+      schemaVersion: STATION_REVISION_POLICY,
+      name: draft.name,
+      stationYamlSha256: builder.stationYamlSha256,
+      normalizedModel: structuredClone(builder.normalizedModel),
+      normalizedModelSha256: builder.normalizedModelSha256,
+      controlDescriptor: controlDescriptor ? structuredClone(controlDescriptor) : null,
+      controlDescriptorSha256: controlDescriptor ? sha256(canonicalJson(controlDescriptor)) : null,
+      builderPolicyRevision: builder.builderPolicyRevision,
+      yamlPolicyRevision: builder.yamlPolicyRevision,
+      staticCapabilityPolicy: STATIC_CAPABILITY_POLICY,
+      runtimeFingerprint: runtimeIdentity,
+      qcodesValidation: {
+        version: qcodesValidation.version,
+        schemaPath: qcodesValidation.schemaPath,
+        schemaSha256: qcodesValidation.schemaSha256,
+      },
+      drivers: driverArtifacts.map((artifact) => ({
+        binding: structuredClone(artifact.functionalBinding),
+        driverManifestSha256: artifact.driverManifestSha256,
+        reviewEvidenceSha256: artifact.reviewEvidenceSha256,
+      })),
+      executionEvidence: executionEvidence(),
+    };
+    const proposedStationRevisionId = sha256(canonicalJson(identity));
+    return {
+      draft,
+      draftSnapshotSha256: snapshotHash,
+      builder,
+      capabilities,
+      driverArtifacts,
+      runtimeFingerprint,
+      validation,
+      controlDescriptor,
+      preview,
+      identity,
+      proposedStationRevisionId,
+    };
+  }
+
+  private assertRuntimeStillCurrent(built: AuthoritativeBuild): void {
+    const dependencies = [...new Set(built.capabilities.flatMap((capability) => capability.driver.dependencies))].sort();
+    const current = this.options.runtimeEnvironmentService.fingerprint(dependencies);
+    if (
+      current.fingerprintHash !== built.runtimeFingerprint.fingerprintHash ||
+      canonicalJson(withoutRuntimeTimestamp(current)) !== canonicalJson(withoutRuntimeTimestamp(built.runtimeFingerprint))
+    ) throw new Error("Selected runtime environment changed before the Station authority commit point.");
+  }
+
+  private persistRevision(
+    built: AuthoritativeBuild,
+    mustCommitBefore: number,
+    onBeforePublish: (manifestSha256: string) => void,
+  ): { revision: DesktopStationRevision; manifestSha256: string } {
+    if (!built.identity || !built.proposedStationRevisionId) throw new Error("Station revision is not importable.");
+    const stationRevisionId = built.proposedStationRevisionId;
+    if (this.now().valueOf() >= mustCommitBefore) {
+      throw new Error("Station validation token is unavailable or invalid for this draft.");
+    }
+    if (this.hasRevision(stationRevisionId)) {
+      const existing = this.readRevisionBundle(stationRevisionId);
+      this.assertRevisionMatchesBuildAuthority(existing, built);
+      onBeforePublish(existing.manifestSha256);
+      return { revision: existing.revision, manifestSha256: existing.manifestSha256 };
+    }
+    const bundleName = `${stationRevisionId}.${randomUUID()}.bundle`;
+    const bundlePath = join(this.revisionsPath, bundleName);
+    mkdirSync(bundlePath, { recursive: false, mode: 0o700 });
+    let published = false;
+    try {
+      for (const directory of ["drivers", "driver-manifests", "driver-reviews"]) ensurePrivateDirectory(join(bundlePath, directory));
+      const createdAt = this.now().toISOString();
+      const provenance: StationRevisionProvenance = {
+        draftId: built.draft.draftId,
+        draftRevision: built.draft.revision,
+      };
+      const assessment: StationRevisionAssessment = {
+        controlReadiness: built.preview.readiness.controlReadiness,
+        qcodesValidatedHash: built.validation.validatedHash!,
+      };
+      const revision = revisionFromIdentity(built.identity, provenance, assessment, stationRevisionId, createdAt);
+      const manifest: StoredRevisionManifest = {
+        schemaVersion: STATION_REVISION_POLICY,
+        identity: built.identity,
+        provenance,
+        assessment,
+        revision,
+        drivers: built.driverArtifacts.map((artifact) => ({
+          binding: artifact.binding,
+          driverManifest: artifact.driverManifest,
+          driverManifestSha256: artifact.driverManifestSha256,
+          review: artifact.review,
+          reviewSha256: artifact.reviewSha256,
+        })),
+      };
+      const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+      const manifestSha256 = sha256(manifestText);
+      if (Buffer.byteLength(manifestText) > REVISION_MANIFEST_MAX_BYTES) throw new Error("Station revision manifest exceeds the persistence budget.");
+      writePrivateFile(join(bundlePath, "manifest.json"), manifestText);
+      writePrivateFile(join(bundlePath, "station.yaml"), built.builder.stationYaml);
+      writePrivateFile(join(bundlePath, "model.json"), `${JSON.stringify(built.builder.normalizedModel, null, 2)}\n`);
+      writePrivateFile(join(bundlePath, "runtime-fingerprint.json"), `${JSON.stringify(built.identity.runtimeFingerprint, null, 2)}\n`);
+      if (built.controlDescriptor) writePrivateFile(join(bundlePath, "station.control.json"), `${JSON.stringify(built.controlDescriptor, null, 2)}\n`);
+      for (const artifact of built.driverArtifacts) {
+        writePrivateFile(join(bundlePath, "drivers", `${artifact.binding.moduleName}.py`), artifact.source);
+        writePrivateFile(join(bundlePath, "driver-manifests", `${artifact.binding.driverRevisionId}.json`), `${JSON.stringify(artifact.driverManifest, null, 2)}\n`);
+        writePrivateFile(join(bundlePath, "driver-reviews", `${artifact.binding.reviewId}.json`), `${JSON.stringify(artifact.review, null, 2)}\n`);
+      }
+      for (const directory of ["drivers", "driver-manifests", "driver-reviews"]) fsyncDirectory(join(bundlePath, directory));
+      fsyncDirectory(bundlePath);
+      fsyncDirectory(this.revisionsPath);
+      onBeforePublish(manifestSha256);
+      try {
+        published = this.publishRevisionReference(stationRevisionId, bundleName, manifestSha256, () => {
+          this.assertRuntimeStillCurrent(built);
+          if (this.now().valueOf() >= mustCommitBefore) {
+            throw new Error("Station validation token is unavailable or invalid for this draft.");
+          }
+        });
+      } catch (error) {
+        if (error instanceof PublishedRevisionReferenceError) published = true;
+        throw error;
+      }
+      if (!published) {
+        rmSync(bundlePath, { recursive: true, force: true });
+        const existing = this.readRevisionBundle(stationRevisionId);
+        this.assertRevisionMatchesBuildAuthority(existing, built);
+        return { revision: existing.revision, manifestSha256: existing.manifestSha256 };
+      }
+      return { revision, manifestSha256 };
+    } catch (error) {
+      if (!published && existsSync(bundlePath)) rmSync(bundlePath, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  private verifyRevisionDrivers(root: string, manifest: StoredRevisionManifest): DesktopStationVerifiedRevisionBundle["drivers"] {
+    if (!Array.isArray(manifest.drivers) || manifest.drivers.length !== manifest.identity.drivers.length) {
+      throw new Error("Station revision driver evidence is corrupt.");
+    }
+    const expectedSources: string[] = [];
+    const expectedManifests: string[] = [];
+    const expectedReviews: string[] = [];
+    const verified: DesktopStationVerifiedRevisionBundle["drivers"] = [];
+    for (const stored of manifest.drivers) {
+      const identity = manifest.identity.drivers.find((candidate) => candidate.binding.driverRevisionId === stored.binding.driverRevisionId);
+      if (!identity || canonicalJson(identity.binding) !== canonicalJson(functionalDriverBinding(stored.binding))) {
+        throw new Error("Station revision driver binding is corrupt.");
+      }
+      if (
+        sha256(canonicalJson(stored.driverManifest)) !== stored.driverManifestSha256 ||
+        stored.driverManifestSha256 !== identity.driverManifestSha256 ||
+        sha256(canonicalJson(stored.review)) !== stored.reviewSha256 ||
+        sha256(canonicalJson(deterministicReviewEvidence(stored.review))) !== identity.reviewEvidenceSha256
+      ) throw new Error("Station revision driver evidence is corrupt.");
+      if (
+        stored.driverManifest.driverRevisionId !== stored.binding.driverRevisionId ||
+        stored.driverManifest.sourceSha256 !== stored.binding.sourceSha256 ||
+        stored.driverManifest.reviewedDigest !== stored.binding.reviewedDigest ||
+        stored.driverManifest.moduleName !== stored.binding.moduleName || stored.driverManifest.className !== stored.binding.className ||
+        canonicalJson(stored.driverManifest.dependencies) !== canonicalJson(stored.binding.dependencies) ||
+        stored.review.reviewId !== stored.binding.reviewId || stored.review.driverRevisionId !== stored.binding.driverRevisionId ||
+        stored.review.sourceSha256 !== stored.binding.sourceSha256 || stored.review.reviewedDigest !== stored.binding.reviewedDigest
+      ) throw new Error("Station revision driver binding does not match its immutable evidence.");
+      const sourceName = `${stored.binding.moduleName}.py`;
+      const manifestName = `${stored.binding.driverRevisionId}.json`;
+      const reviewName = `${stored.binding.reviewId}.json`;
+      expectedSources.push(sourceName);
+      expectedManifests.push(manifestName);
+      expectedReviews.push(reviewName);
+      const source = readPrivateFile(join(root, "drivers", sourceName), 512 * 1024, "Station revision driver source");
+      if (sha256(source) !== stored.binding.sourceSha256) throw new Error("Station revision driver source is corrupt.");
+      const storedManifest = JSON.parse(readPrivateFile(join(root, "driver-manifests", manifestName), 512 * 1024, "Station revision driver manifest"));
+      const storedReview = JSON.parse(readPrivateFile(join(root, "driver-reviews", reviewName), 128 * 1024, "Station revision driver review"));
+      if (canonicalJson(storedManifest) !== canonicalJson(stored.driverManifest) || canonicalJson(storedReview) !== canonicalJson(stored.review)) {
+        throw new Error("Station revision driver artifact is corrupt.");
+      }
+      verified.push({
+        binding: structuredClone(stored.binding),
+        source,
+        driverManifest: structuredClone(stored.driverManifest),
+        review: structuredClone(stored.review),
+      });
+    }
+    for (const [directory, expected] of [
+      ["drivers", expectedSources], ["driver-manifests", expectedManifests], ["driver-reviews", expectedReviews],
+    ] as const) {
+      const path = join(root, directory);
+      const status = lstatSync(path);
+      if (!status.isDirectory() || status.isSymbolicLink() || (status.mode & 0o077) !== 0) {
+        throw new Error("Station revision driver directory is unsafe.");
+      }
+      if (canonicalJson(readdirSync(path).sort()) !== canonicalJson([...expected].sort())) {
+        throw new Error("Station revision driver artifact set is corrupt.");
+      }
+    }
+    return verified;
+  }
+
+  private loadOrCreateHostKey(): Buffer {
+    const path = join(this.options.storagePath, ".station-revision-auth-key");
+    if (!pathEntryExists(path)) {
+      if (
+        readdirSync(this.tokensPath).some((name) => name.endsWith(".json")) ||
+        readdirSync(this.revisionRefsPath).some((name) => name.endsWith(".json")) ||
+        readdirSync(this.receiptsPath).some((name) => name.endsWith(".json"))
+      ) throw new Error("Station revision host authentication key is missing for existing trust records.");
+      try {
+        writePrivateNoReplaceAtomic(path, `${randomBytes(32).toString("hex")}\n`);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    recoverPublicationAliases(path);
+    const encoded = readPrivateFile(path, 65, "Station revision host authentication key").trim();
+    if (!SHA256_PATTERN.test(encoded)) throw new Error("Station revision host authentication key is corrupt.");
+    return Buffer.from(encoded, "hex");
+  }
+
+  private hostMac(domain: string, payload: unknown): string {
+    return createHmac("sha256", this.hostKey)
+      .update(`${HOST_KEY_SCHEMA}\0${domain}\0${canonicalJson(payload)}`)
+      .digest("hex");
+  }
+
+  private revisionReferencePath(stationRevisionId: string): string {
+    if (!SHA256_PATTERN.test(stationRevisionId)) throw new Error("Station revision ID is invalid.");
+    return join(this.revisionRefsPath, `${stationRevisionId}.json`);
+  }
+
+  private hasRevision(stationRevisionId: string): boolean {
+    return pathEntryExists(this.revisionReferencePath(stationRevisionId));
+  }
+
+  private publishRevisionReference(
+    stationRevisionId: string,
+    bundleName: string,
+    manifestSha256: string,
+    beforeCommitPoint: () => void,
+  ): boolean {
+    const payload: StoredRevisionReference["payload"] = {
+      schemaVersion: REVISION_REF_SCHEMA,
+      stationRevisionId,
+      bundleName,
+      manifestSha256,
+    };
+    const reference: StoredRevisionReference = { payload, recordMac: this.hostMac(REVISION_REF_SCHEMA, payload) };
+    const path = this.revisionReferencePath(stationRevisionId);
+    const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.publish`);
+    let linked = false;
+    let failure: unknown;
+    try {
+      writePrivateFile(temporary, `${JSON.stringify(reference, null, 2)}\n`);
+      this.options.faultInjector?.("before-revision-reference-commit-check");
+      beforeCommitPoint();
+      linkSync(temporary, path);
+      linked = true;
+      this.options.faultInjector?.("after-revision-reference-link");
+      fsyncDirectory(dirname(path));
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      safeUnlink(temporary);
+      fsyncDirectory(dirname(path));
+    } catch (error) {
+      failure ??= error;
+    }
+    if (!failure) return true;
+    if (!linked && (failure as NodeJS.ErrnoException).code === "EEXIST") return false;
+    if (linked) throw new PublishedRevisionReferenceError(failure);
+    throw failure;
+  }
+
+  private readRevisionReference(stationRevisionId: string): StoredRevisionReference["payload"] {
+    const path = this.revisionReferencePath(stationRevisionId);
+    recoverPublicationAliases(path);
+    let reference: StoredRevisionReference;
+    try {
+      reference = JSON.parse(readPrivateFile(path, 4_096, "Station revision reference")) as StoredRevisionReference;
+    } catch {
+      throw new Error("Immutable Station revision is unavailable or invalid.");
+    }
+    if (!isRecord(reference)) throw new Error("Immutable Station revision is unavailable or invalid.");
+    exactKeys(reference, ["payload", "recordMac"], "Station revision reference");
+    if (!isRecord(reference.payload) || typeof reference.recordMac !== "string" || !SHA256_PATTERN.test(reference.recordMac)) {
+      throw new Error("Immutable Station revision is unavailable or invalid.");
+    }
+    exactKeys(reference.payload, ["schemaVersion", "stationRevisionId", "bundleName", "manifestSha256"], "Station revision reference payload");
+    if (
+      reference.payload.schemaVersion !== REVISION_REF_SCHEMA || reference.payload.stationRevisionId !== stationRevisionId ||
+      !SHA256_PATTERN.test(reference.payload.manifestSha256) ||
+      typeof reference.payload.bundleName !== "string" ||
+      !new RegExp(`^${stationRevisionId}\\.[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.bundle$`)
+        .test(reference.payload.bundleName)
+    ) throw new Error("Immutable Station revision is unavailable or invalid.");
+    const expected = this.hostMac(REVISION_REF_SCHEMA, reference.payload);
+    if (!timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(reference.recordMac, "hex"))) {
+      throw new Error("Immutable Station revision is unavailable or invalid.");
+    }
+    return reference.payload;
+  }
+
+  private collectStaleOrphanedRevisionBundles(): void {
+    const now = this.now().valueOf();
+    if (!Number.isFinite(now)) throw new Error("Station revision clock is invalid.");
+    const referenced = new Set<string>();
+    for (const name of readdirSync(this.revisionRefsPath)) {
+      const match = /^([a-f0-9]{64})\.json$/.exec(name);
+      if (!match) continue;
+      referenced.add(this.readRevisionReference(match[1]!).bundleName);
+    }
+    let removed = false;
+    for (const name of readdirSync(this.revisionsPath)) {
+      if (!BUNDLE_NAME_PATTERN.test(name) || referenced.has(name)) continue;
+      const path = join(this.revisionsPath, name);
+      const status = lstatSync(path);
+      if (
+        !status.isDirectory() || status.isSymbolicLink() || (status.mode & 0o077) !== 0 ||
+        (typeof process.getuid === "function" && status.uid !== process.getuid()) ||
+        now - status.mtimeMs < ORPHAN_BUNDLE_GRACE_MS
+      ) continue;
+      rmSync(path, { recursive: true, force: false });
+      removed = true;
+    }
+    if (removed) fsyncDirectory(this.revisionsPath);
+  }
+
+  private receiptPath(stationRevisionId: string): string {
+    if (!SHA256_PATTERN.test(stationRevisionId)) throw new Error("Station revision ID is invalid.");
+    return join(this.receiptsPath, `${stationRevisionId}.json`);
+  }
+
+  private ensureCommitReceipt(stationRevisionId: string, committedAt: string, expectedManifestSha256: string): void {
+    if (this.readRevisionBundle(stationRevisionId).manifestSha256 !== expectedManifestSha256) {
+      throw new Error("Station revision manifest does not match the committing authority record.");
+    }
+    if (pathEntryExists(this.receiptPath(stationRevisionId))) {
+      this.readCommitReceipt(stationRevisionId, expectedManifestSha256);
+      return;
+    }
+    const payload: StoredCommitReceipt["payload"] = {
+      schemaVersion: RECEIPT_SCHEMA,
+      stationRevisionId,
+      manifestSha256: expectedManifestSha256,
+      committedAt,
+    };
+    const receipt: StoredCommitReceipt = { payload, recordMac: this.hostMac(RECEIPT_SCHEMA, payload) };
+    try {
+      writePrivateNoReplaceAtomic(this.receiptPath(stationRevisionId), `${JSON.stringify(receipt, null, 2)}\n`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      this.readCommitReceipt(stationRevisionId, expectedManifestSha256);
+    }
+  }
+
+  private readCommitReceipt(stationRevisionId: string, expectedManifestSha256: string): StoredCommitReceipt["payload"] {
+    recoverPublicationAliases(this.receiptPath(stationRevisionId));
+    let receipt: StoredCommitReceipt;
+    try {
+      receipt = JSON.parse(readPrivateFile(this.receiptPath(stationRevisionId), 4_096, "Station revision commit receipt")) as StoredCommitReceipt;
+    } catch {
+      throw new Error("Station revision commit receipt is unavailable or invalid.");
+    }
+    if (!isRecord(receipt)) throw new Error("Station revision commit receipt is unavailable or invalid.");
+    exactKeys(receipt, ["payload", "recordMac"], "Station revision commit receipt");
+    if (!isRecord(receipt.payload) || typeof receipt.recordMac !== "string" || !SHA256_PATTERN.test(receipt.recordMac)) {
+      throw new Error("Station revision commit receipt is unavailable or invalid.");
+    }
+    exactKeys(receipt.payload, ["schemaVersion", "stationRevisionId", "manifestSha256", "committedAt"], "Station revision commit receipt payload");
+    if (
+      receipt.payload.schemaVersion !== RECEIPT_SCHEMA || receipt.payload.stationRevisionId !== stationRevisionId ||
+      !SHA256_PATTERN.test(receipt.payload.manifestSha256) || !Number.isFinite(Date.parse(receipt.payload.committedAt)) ||
+      receipt.payload.manifestSha256 !== expectedManifestSha256
+    ) throw new Error("Station revision commit receipt is unavailable or invalid.");
+    const expected = this.hostMac(RECEIPT_SCHEMA, receipt.payload);
+    if (!timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(receipt.recordMac, "hex"))) {
+      throw new Error("Station revision commit receipt is unavailable or invalid.");
+    }
+    return receipt.payload;
+  }
+
+  private tokenHash(token: string): string {
+    this.decodeToken(token);
+    return sha256(`${TOKEN_SCHEMA}\0${token}`);
+  }
+
+  private decodeToken(token: string): Buffer {
+    if (typeof token !== "string" || !new RegExp(`^${TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`).test(token)) {
+      throw new Error("Station validation token is unavailable or invalid for this draft.");
+    }
+    const encoded = token.slice(TOKEN_PREFIX.length);
+    const raw = Buffer.from(encoded, "base64url");
+    if (raw.length !== 32 || raw.toString("base64url") !== encoded) {
+      throw new Error("Station validation token is unavailable or invalid for this draft.");
+    }
+    return raw;
+  }
+
+  private tokenPath(token: string): string {
+    return join(this.tokensPath, `${this.tokenHash(token)}.json`);
+  }
+
+  private tokenMac(payload: StoredPreviewTokenPayload): string {
+    return this.hostMac(TOKEN_SCHEMA, payload);
+  }
+
+  private writeTokenRecord(token: string, payload: StoredPreviewTokenPayload, replace: boolean): void {
+    const tokenHash = this.tokenHash(token);
+    if (payload.tokenHash !== tokenHash) throw new Error("Station validation token record identity is invalid.");
+    const envelope: StoredTokenEnvelope = { payload, recordMac: this.tokenMac(payload) };
+    const text = `${JSON.stringify(envelope, null, 2)}\n`;
+    if (Buffer.byteLength(text) > TOKEN_RECORD_MAX_BYTES) throw new Error("Station validation token record exceeds the persistence budget.");
+    const path = this.tokenPath(token);
+    if (!replace) {
+      if (pathEntryExists(path)) throw new Error("Station validation token collision detected.");
+      try {
+        writePrivateNoReplaceAtomic(path, text);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Station validation token collision detected.");
+        throw error;
+      }
+      return;
+    }
+    readPrivateFile(path, TOKEN_RECORD_MAX_BYTES, "Station validation token");
+    writePrivateAtomic(path, text);
+  }
+
+  private readTokenRecord(token: string): StoredPreviewTokenPayload {
+    const text = readPrivateFile(this.tokenPath(token), TOKEN_RECORD_MAX_BYTES, "Station validation token");
+    let envelope: StoredTokenEnvelope;
+    try {
+      envelope = JSON.parse(text) as StoredTokenEnvelope;
+    } catch {
+      throw new Error("Station validation token is unavailable or invalid for this draft.");
+    }
+    if (!isRecord(envelope)) throw new Error("Station validation token is unavailable or invalid for this draft.");
+    exactKeys(envelope, ["payload", "recordMac"], "Station validation token envelope");
+    if (!isRecord(envelope.payload) || typeof envelope.recordMac !== "string" || !SHA256_PATTERN.test(envelope.recordMac)) {
+      throw new Error("Station validation token is unavailable or invalid for this draft.");
+    }
+    const expectedMac = this.tokenMac(envelope.payload);
+    if (!timingSafeEqual(Buffer.from(expectedMac, "hex"), Buffer.from(envelope.recordMac, "hex"))) {
+      throw new Error("Station validation token is unavailable or invalid for this draft.");
+    }
+    const payload = envelope.payload;
+    exactKeys(payload, [
+      "schemaVersion", "tokenHash", "state", "issuedAt", "expiresAt", "draftId", "expectedRevision", "previewIdentity",
+      "previewDraftSnapshotSha256", "previewAssessment", "proposedStationRevisionId", "commitStartedAt", "committingManifestSha256",
+      "committedStationRevisionId",
+    ], "Station validation token record");
+    if (!isRecord(payload.previewAssessment)) throw new Error("Station validation token is unavailable or invalid for this draft.");
+    exactKeys(payload.previewAssessment, ["controlReadiness", "qcodesValidatedHash"], "Station validation token assessment");
+    const issuedAt = Date.parse(payload.issuedAt);
+    const expiresAt = Date.parse(payload.expiresAt);
+    const commitStartedAt = payload.commitStartedAt === undefined ? undefined : Date.parse(payload.commitStartedAt);
+    if (
+      payload.schemaVersion !== TOKEN_SCHEMA || payload.tokenHash !== this.tokenHash(token) ||
+      !["active", "committing", "committed"].includes(payload.state) || !UUID_PATTERN.test(payload.draftId) ||
+      !Number.isInteger(payload.expectedRevision) || payload.expectedRevision < 1 ||
+      !Number.isFinite(issuedAt) || !Number.isFinite(expiresAt) || expiresAt - issuedAt !== TOKEN_TTL_MS ||
+      issuedAt > this.now().valueOf() ||
+      !SHA256_PATTERN.test(payload.previewDraftSnapshotSha256) ||
+      !SHA256_PATTERN.test(payload.proposedStationRevisionId) ||
+      sha256(canonicalJson(payload.previewIdentity)) !== payload.proposedStationRevisionId ||
+      !["missing-safety", "invalid", "provider-unavailable", "driver-unverified"].includes(payload.previewAssessment.controlReadiness) ||
+      !SHA256_PATTERN.test(payload.previewAssessment.qcodesValidatedHash) ||
+      (payload.state === "active" && (
+        payload.commitStartedAt !== undefined || payload.committingManifestSha256 !== undefined || payload.committedStationRevisionId !== undefined
+      )) ||
+      (payload.state !== "active" && (
+        typeof payload.commitStartedAt !== "string" || !Number.isFinite(commitStartedAt) || commitStartedAt! < issuedAt || commitStartedAt! >= expiresAt ||
+        typeof payload.committingManifestSha256 !== "string" || !SHA256_PATTERN.test(payload.committingManifestSha256)
+      )) ||
+      (payload.state !== "committed" && payload.committedStationRevisionId !== undefined) ||
+      (payload.state === "committed" && payload.committedStationRevisionId !== payload.proposedStationRevisionId)
+    ) throw new Error("Station validation token is unavailable or invalid for this draft.");
+    return payload;
+  }
+
+  private async acquireTokenLock(token: string): Promise<() => void> {
+    const tokenHash = this.tokenHash(token);
+    const path = join(this.tokenLocksPath, `${tokenHash}.lock`);
+    for (let attempt = 0; attempt < TOKEN_LOCK_ATTEMPTS; attempt += 1) {
+      const ownerToken = randomUUID();
+      try {
+        writePrivateNoReplaceAtomic(path, `${JSON.stringify({ pid: process.pid, ownerToken, acquiredAt: this.now().toISOString() })}\n`);
+        return () => {
+          recoverPublicationAliases(path);
+          const owner = JSON.parse(readPrivateFile(path, 4_096, "Station validation token lock")) as { ownerToken?: unknown };
+          if (owner.ownerToken !== ownerToken) throw new Error("Station validation token lock changed unexpectedly.");
+          unlinkSync(path);
+          fsyncDirectory(this.tokenLocksPath);
+        };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        recoverPublicationAliases(path);
+        if (this.reclaimDeadTokenLock(path)) continue;
+        await new Promise<void>((resolve) => setTimeout(resolve, TOKEN_LOCK_WAIT_MS));
+      }
+    }
+    throw new Error("Station validation token is being committed or requires lock recovery.");
+  }
+
+  private reclaimDeadTokenLock(path: string): boolean {
+    let first: string;
+    try {
+      first = readPrivateFile(path, 4_096, "Station validation token lock");
+    } catch (error) {
+      if (!pathEntryExists(path)) return true;
+      throw error;
+    }
+    let owner: Record<string, unknown>;
+    try {
+      owner = JSON.parse(first) as Record<string, unknown>;
+    } catch {
+      throw new Error("Station validation token lock is unsafe or corrupt.");
+    }
+    if (!isRecord(owner)) throw new Error("Station validation token lock is unsafe or corrupt.");
+    exactKeys(owner, ["pid", "ownerToken", "acquiredAt"], "Station validation token lock");
+    if (
+      !Number.isInteger(owner.pid) || Number(owner.pid) < 1 ||
+      typeof owner.ownerToken !== "string" || !UUID_PATTERN.test(owner.ownerToken) ||
+      typeof owner.acquiredAt !== "string" || !Number.isFinite(Date.parse(owner.acquiredAt))
+    ) throw new Error("Station validation token lock is unsafe or corrupt.");
+    try {
+      process.kill(Number(owner.pid), 0);
+      return false;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EPERM") return false;
+      if (code !== "ESRCH") throw error;
+    }
+    let second: string;
+    try {
+      second = readPrivateFile(path, 4_096, "Station validation token lock");
+    } catch (error) {
+      if (!pathEntryExists(path)) return true;
+      throw error;
+    }
+    if (second !== first) return false;
+    try {
+      unlinkSync(path);
+      fsyncDirectory(this.tokenLocksPath);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      throw error;
+    }
+  }
+}

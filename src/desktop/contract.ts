@@ -5,6 +5,8 @@
  * envelope stays identical so the UI never depends on a transport detail.
  */
 
+import type { DesktopStructuredStationV1 } from "./station-yaml-builder-service.js";
+
 export const DESKTOP_SCHEMA_VERSION = "1.0.0" as const;
 export const QDEVBOT_DESKTOP_ADAPTER_VERSION = "0.1.0" as const;
 export const QDEVBOT_CODE_OSS_REVISION = "fabdb6a30b49f79a7aba0f2ad9df9b399473380f" as const;
@@ -100,6 +102,8 @@ export interface DesktopStationAssistantSource {
   qcodesVersion: string;
   qcodesSchemaPath: string;
   qcodesSchemaHash: string;
+  pythonExecutableRealPath: string;
+  pythonExecutableSha256: string;
 }
 
 export interface DesktopStationAssistantCatalog {
@@ -219,6 +223,85 @@ export interface DesktopStationDriverAttachment {
   driverRevisionId: string;
   driverReview?: DesktopStationDriverReview;
   reviewStatus: "missing" | "legacy-reconfirmation-required" | "confirmed";
+}
+
+export interface DesktopStationProfileDriverBinding {
+  attachmentId: string;
+  driverRevisionId: string;
+  reviewId: string;
+  sourceSha256: string;
+  reviewedDigest: string;
+  capabilityRevisionId: string;
+  moduleName: string;
+  className: string;
+  dependencies: string[];
+}
+
+export type DesktopStationFunctionalDriverBinding = Omit<
+  DesktopStationProfileDriverBinding,
+  "attachmentId" | "reviewId"
+>;
+
+export interface DesktopStationProfilePreview {
+  validationToken?: string;
+  tokenExpiresAt?: string;
+  proposedStationRevisionId?: string;
+  draft: { draftId: string; revision: number; name: string };
+  stationYaml: string;
+  stationYamlSha256: string;
+  normalizedModel: DesktopStructuredStationV1;
+  normalizedModelSha256: string;
+  runtimeFingerprint?: DesktopRuntimeFingerprint;
+  driverBindings: DesktopStationProfileDriverBinding[];
+  qcodesValidation?: {
+    validatedHash: string;
+    version: string;
+    schemaPath: string;
+    schemaSha256: string;
+  };
+  policies: {
+    revisionPolicy: "qdevbot.station-revision/1";
+    builderPolicy: string;
+    yamlPolicy: string;
+    staticCapabilityPolicy: "qdevbot.driver-static-capability/1";
+  };
+  readiness: {
+    importable: boolean;
+    driverVerification: "reviewed-static-only";
+    runtimeDriverVerified: false;
+    controlReady: false;
+    controlReadiness: Exclude<DesktopStationSummary["controlReadiness"], "ready">;
+  };
+  issues: DesktopStationDraftIssue[];
+  executionEvidence: {
+    userDriverCodeExecuted: false;
+    candidateSourceExecuted: false;
+    driverImported: false;
+    instrumentInstantiated: false;
+    deviceCommandSent: false;
+    networkScanPerformed: false;
+    connectivityChecked: false;
+  };
+}
+
+export interface DesktopStationRevision {
+  schemaVersion: "qdevbot.station-revision/1";
+  stationRevisionId: string;
+  draftId: string;
+  draftRevision: number;
+  name: string;
+  stationYamlSha256: string;
+  normalizedModelSha256: string;
+  controlDescriptorSha256: string | null;
+  builderPolicyRevision: string;
+  yamlPolicyRevision: string;
+  runtimeFingerprintHash: string;
+  qcodesVersion: string;
+  qcodesSchemaSha256: string;
+  driverBindings: DesktopStationFunctionalDriverBinding[];
+  controlReadiness: Exclude<DesktopStationSummary["controlReadiness"], "ready">;
+  createdAt: string;
+  executionEvidence: DesktopStationProfilePreview["executionEvidence"];
 }
 
 export interface DesktopStationAssistantDraft {
@@ -642,6 +725,18 @@ export interface DesktopRequestPayloads {
     expectedDriverRevisionId: string;
   };
   "station.assistant.driver.attachment.list": { draftId: string };
+  "station.assistant.profile.preview": {
+    draftId: string;
+    expectedRevision: number;
+    model: DesktopStructuredStationV1;
+    expectedRuntimeFingerprintHash?: string;
+    controlDescriptor?: DesktopStationControlDescriptorV1;
+  };
+  "station.assistant.revision.commit": {
+    draftId: string;
+    expectedRevision: number;
+    validationToken: string;
+  };
   "station.assistant.driver.review.confirm": {
     draftId: string;
     expectedRevision: number;
@@ -821,6 +916,8 @@ export interface DesktopResponsePayloads {
     draft: DesktopStationAssistantDraft;
     attachments: Array<{ attachment: DesktopStationDriverAttachment; driver: DesktopStationDriverRevisionWithSource }>;
   };
+  "station.assistant.profile.preview": { preview: DesktopStationProfilePreview };
+  "station.assistant.revision.commit": { revision: DesktopStationRevision };
   "station.assistant.driver.review.confirm": { draft: DesktopStationAssistantDraft };
   "station.resource.discover": { discovery: DesktopStationResourceDiscovery };
   "station.resource.identityQuery": {
@@ -1134,6 +1231,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.assistant.driver.attachment.stage": true,
   "station.assistant.driver.attachment.detach": true,
   "station.assistant.driver.attachment.list": true,
+  "station.assistant.profile.preview": true,
+  "station.assistant.revision.commit": true,
   "station.assistant.driver.review.confirm": true,
   "station.resource.discover": true,
   "station.resource.identityQuery": true,

@@ -24,6 +24,7 @@ import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-envi
 import { DesktopManagedRuntimeService, type DesktopManagedRuntimeManifest } from "../../src/desktop/managed-runtime-service.js";
 import { DesktopStationResourceService } from "../../src/desktop/station-resource-service.js";
 import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
+import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
 
 const roots: string[] = [];
 
@@ -121,6 +122,7 @@ function setup(options: {
   managedRuntimeService?: DesktopManagedRuntimeService;
   stationResourceService?: DesktopStationResourceService;
   credentialStore?: DesktopCredentialStore;
+  stationProfileRevisionService?: DesktopStationProfileRevisionService;
 } = {}) {
   const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-adapter-")));
   roots.push(projectPath);
@@ -179,6 +181,7 @@ function setup(options: {
     managedRuntimeService: options.managedRuntimeService,
     stationResourceService: options.stationResourceService,
     credentialStore: options.credentialStore,
+    stationProfileRevisionService: options.stationProfileRevisionService,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
     createRuntimeDriver: () => runtimeDriver,
@@ -205,6 +208,8 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.stage");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.detach");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.list");
+    expect((response.payload as any).capabilities).toContain("station.assistant.profile.preview");
+    expect((response.payload as any).capabilities).toContain("station.assistant.revision.commit");
     expect(createAgentBridge).toHaveBeenCalledWith(expect.objectContaining({
       cwd: projectPath,
       model: "openai/gpt-5.6-terra",
@@ -1695,6 +1700,95 @@ describe("DesktopAdapter", () => {
       ok: true,
       payload: { driver: { driverRevisionId: first.driver.driverRevisionId } },
     });
+  });
+
+  it("routes Station preview and token-only revision commit without exposing token material in the commit response", async () => {
+    const validationToken = `qdstp1_${Buffer.alloc(32, 7).toString("base64url")}`;
+    const draftId = "11111111-1111-4111-8111-111111111111";
+    const stationRevisionId = "a".repeat(64);
+    const model = { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] } as never;
+    const preview = vi.fn(async () => ({
+      validationToken,
+      tokenExpiresAt: "2026-07-29T12:15:00.000Z",
+      proposedStationRevisionId: stationRevisionId,
+      draft: { draftId, revision: 3, name: "Reviewed Station" },
+      stationYaml: "instruments: {}\n",
+      stationYamlSha256: "b".repeat(64),
+      normalizedModel: model,
+      normalizedModelSha256: "c".repeat(64),
+      driverBindings: [],
+      policies: {
+        revisionPolicy: "qdevbot.station-revision/1",
+        builderPolicy: "qdevbot.station-yaml-builder/1",
+        yamlPolicy: "qdevbot.station-yaml/1+yaml@2.8.2",
+        staticCapabilityPolicy: "qdevbot.driver-static-capability/1",
+      },
+      readiness: {
+        importable: true,
+        driverVerification: "reviewed-static-only",
+        runtimeDriverVerified: false,
+        controlReady: false,
+        controlReadiness: "driver-unverified",
+      },
+      issues: [],
+      executionEvidence: {
+        userDriverCodeExecuted: false,
+        candidateSourceExecuted: false,
+        driverImported: false,
+        instrumentInstantiated: false,
+        deviceCommandSent: false,
+        networkScanPerformed: false,
+        connectivityChecked: false,
+      },
+    }));
+    const revision = {
+      schemaVersion: "qdevbot.station-revision/1" as const,
+      stationRevisionId,
+      draftId,
+      draftRevision: 3,
+      name: "Reviewed Station",
+      stationYamlSha256: "b".repeat(64),
+      normalizedModelSha256: "c".repeat(64),
+      controlDescriptorSha256: null,
+      builderPolicyRevision: "qdevbot.station-yaml-builder/1",
+      yamlPolicyRevision: "qdevbot.station-yaml/1+yaml@2.8.2",
+      runtimeFingerprintHash: "d".repeat(64),
+      qcodesVersion: "0.56.0",
+      qcodesSchemaSha256: "e".repeat(64),
+      driverBindings: [],
+      controlReadiness: "driver-unverified" as const,
+      createdAt: "2026-07-29T12:01:00.000Z",
+      executionEvidence: {
+        userDriverCodeExecuted: false as const,
+        candidateSourceExecuted: false as const,
+        driverImported: false as const,
+        instrumentInstantiated: false as const,
+        deviceCommandSent: false as const,
+        networkScanPerformed: false as const,
+        connectivityChecked: false as const,
+      },
+    };
+    const commit = vi.fn(async () => revision);
+    const stationProfileRevisionService = { preview, commit } as unknown as DesktopStationProfileRevisionService;
+    const { adapter, events, stationRegistry } = setup({ stationProfileRevisionService });
+    const stationCount = stationRegistry.list().length;
+
+    expect(await adapter.handle(request("station.assistant.profile.preview", {
+      draftId,
+      expectedRevision: 3,
+      model,
+    }))).toMatchObject({ ok: true, payload: { preview: { validationToken, proposedStationRevisionId: stationRevisionId } } });
+    const committed = await adapter.handle(request("station.assistant.revision.commit", {
+      draftId,
+      expectedRevision: 3,
+      validationToken,
+    }));
+    expect(committed).toMatchObject({ ok: true, payload: { revision: { stationRevisionId } } });
+    expect(JSON.stringify(committed)).not.toContain(validationToken);
+    expect(preview).toHaveBeenCalledWith({ draftId, expectedRevision: 3, model });
+    expect(commit).toHaveBeenCalledWith({ draftId, expectedRevision: 3, validationToken });
+    expect(stationRegistry.list()).toHaveLength(stationCount);
+    expect(JSON.stringify(events.filter((event) => event.eventType === "audit.appended"))).not.toContain(validationToken);
   });
 
   it("routes Station resource discovery and a separately confirmed fixed identity query", async () => {

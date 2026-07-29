@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
@@ -89,7 +89,7 @@ describe("DesktopStationDraftService", () => {
       "  const source = fs.readFileSync(args.at(-2), 'utf8').split('\\n').filter((line) => !line.includes('initial_value:')).join('\\n');",
       "  process.stdout.write(source);",
       "} else if (code.includes(\"out = {'instruments'\")) {",
-      "  process.stdout.write(JSON.stringify({ instruments: [{ name: 'source', driverType: 'lab.Source' }], errors: [], qcodesVersion: '0.56.0', qcodesSchemaPath: '/isolated/schema.json', qcodesSchemaHash: '0'.repeat(64) }));",
+      "  process.stdout.write(JSON.stringify({ instruments: [{ name: 'source', driverType: 'lab.Source' }], errors: [], qcodesVersion: '0.56.0', qcodesSchemaPath: '/isolated/schema.json', qcodesSchemaHash: '0'.repeat(64), pythonExecutableRealPath: fs.realpathSync(process.execPath), pythonExecutableSha256: '1'.repeat(64) }));",
       "} else {",
       "  process.stdout.write(JSON.stringify({ qcodesVersion: '0.56.0', qcodesSchemaPath: '/isolated/schema.json', qcodesSchemaHash: '0'.repeat(64) }));",
       "}",
@@ -169,6 +169,35 @@ describe("DesktopStationDraftService", () => {
     const result = await service.validate({ name: "Selected runtime", stationYaml });
 
     expect(result).toMatchObject({ importable: true, source: { qcodesVersion: "0.56.0" } });
+  });
+
+  it("pins schema validation to an explicit fingerprinted Python despite selection drift", async () => {
+    const selectedPython = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const executableRealPath = realpathSync(selectedPython);
+    const executableSha256 = createHash("sha256").update(readFileSync(executableRealPath)).digest("hex");
+    const service = new DesktopStationDraftService(
+      () => join(homedir(), "runtime-selected-after-fingerprint"),
+      () => join(homedir(), "instrMCP"),
+    );
+
+    const result = await service.validate({ name: "Pinned runtime", stationYaml }, {
+      pythonPath: selectedPython,
+      executableRealPath,
+      executableSha256,
+    });
+
+    expect(result).toMatchObject({
+      importable: true,
+      source: { qcodesVersion: "0.56.0", pythonExecutableRealPath: executableRealPath, pythonExecutableSha256: executableSha256 },
+    });
+
+    const mismatch = await service.validate({ name: "Mismatched runtime", stationYaml }, {
+      pythonPath: selectedPython,
+      executableRealPath,
+      executableSha256: "0".repeat(64),
+    });
+    expect(mismatch).toMatchObject({ importable: false, source: { qcodesVersion: "unavailable" } });
+    expect(mismatch.issues).toContainEqual(expect.objectContaining({ code: "QCODES_SCHEMA_PROCESS" }));
   });
 
   it("uses the audited instrMCP snapshot when the source checkout is unavailable", async () => {
@@ -357,6 +386,35 @@ describe("DesktopStationDraftService", () => {
       controlReadiness: "driver-unverified",
       userDriverCodeExecuted: false,
     });
+  });
+
+  it("rejects bounded control descriptors containing credential material without echoing it", async () => {
+    for (const secret of [
+      "Bearer station-super-secret-token",
+      "The password is station123",
+      "Send Authorization header abc123",
+      "session token: station123",
+      "session=station123",
+      "cookie: sid=station123",
+      "SSH key: station123",
+      "ssh: station123",
+      "pass\u200bword: station123",
+    ]) {
+      const result = await new DesktopStationDraftService().validate({
+        name: "Credential-free descriptor",
+        stationYaml,
+        controlDescriptorJson: JSON.stringify({
+          ...descriptor,
+          safetyProvider: { ...descriptor.safetyProvider, abortSummary: `Abort safely with ${secret}` },
+        }),
+      });
+
+      expect(result.importable).toBe(false);
+      expect(result.issues).toContainEqual(expect.objectContaining({
+        code: secret.includes("\u200b") ? "CONTROL_TEXT_INVALID" : "CONTROL_CREDENTIAL_MATERIAL",
+      }));
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
   });
 
   it("rejects a validation-to-save race", async () => {

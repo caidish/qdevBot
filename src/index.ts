@@ -70,6 +70,12 @@ export {
 } from "./desktop/station-registry.js";
 export { DesktopStationDraftService } from "./desktop/station-draft-service.js";
 export {
+  DesktopStationProfileRevisionService,
+  STATION_REVISION_POLICY,
+  STATIC_CAPABILITY_POLICY,
+  type DesktopStationVerifiedRevisionBundle,
+} from "./desktop/station-profile-revision-service.js";
+export {
   DesktopStationYamlBuilderService,
   type DesktopStationYamlBuilderPreview,
   type DesktopStationValueV1,

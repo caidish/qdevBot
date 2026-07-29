@@ -512,6 +512,21 @@ export class DesktopStationDriverAssistantService {
     }
   }
 
+  withDraftRevisionLock<T>(
+    draftId: string,
+    expectedRevision: number,
+    operation: (draft: DesktopStationAssistantDraft) => T,
+  ): T {
+    const release = this.acquireDraftLock(draftId);
+    try {
+      const draft = this.requireDraft(draftId);
+      if (draft.revision !== expectedRevision) throw new Error("Station draft changed; reload it before continuing.");
+      return operation(this.presentDraft(draft));
+    } finally {
+      release();
+    }
+  }
+
   getDriver(draftId: string): DesktopStationDriverRevisionWithSource | null {
     const release = this.acquireDraftLock(draftId);
     try {
