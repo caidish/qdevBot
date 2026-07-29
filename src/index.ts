@@ -104,6 +104,7 @@ export {
   canonicalStationSafetyAuthorityHash,
   canonicalStationSafetyAuthorizationHash,
   createBundledSimulatorSafetyAuthority,
+  isDesktopStationSafetyProviderAuthority,
   type DesktopStationSafetyProvider,
   type DesktopStationSafetyProviderAuthority,
   type DesktopStationSafetyAuthorization,
@@ -111,6 +112,10 @@ export {
   type DesktopStationSafetyAuthorizationEvidence,
   type DesktopStationSafetyAuthorizationVerifier,
 } from "./desktop/station-safety-provider-registry.js";
+export {
+  DesktopStationSafetyProviderAuthorizationService,
+  type IssueDesktopStationSafetyAuthorizationInput,
+} from "./desktop/station-safety-provider-authorization-service.js";
 export {
   DesktopStationDriverProbeService,
   type DesktopStationDriverProbeServiceOptions,
