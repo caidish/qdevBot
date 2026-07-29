@@ -41,6 +41,7 @@ function setup(health = healthy()) {
     requestGracefulStop: vi.fn(async () => ({ taskStatus: "stopped" })),
     runSafetyFinalization: vi.fn(async () => ({ finalReadbacks: { voltage: 0 } })),
     requestEmergencyStop: vi.fn(async () => ({ finalReadbacks: { voltage: 0 } })),
+    verifySafetyState: vi.fn(async () => ({ safe: true, failedInstruments: [], readbacks: { voltage: 0 } })),
   };
   const events: string[] = [];
   const supervisor = new DesktopLifecycleSupervisor(store, driver, (event) => events.push(event.eventType));
@@ -209,5 +210,45 @@ describe("DesktopLifecycleSupervisor", () => {
 
     const restarted = new DesktopLifecycleSupervisor(store, driver);
     expect(restarted.getStatus().safetyLock).toBe(true);
+  });
+
+  it("reports failed instruments and clears the lock only after explicit safe-state verification", async () => {
+    const { store, first, driver, events, supervisor } = setup();
+    vi.mocked(driver.runSafetyFinalization).mockRejectedValueOnce(new Error("final readback missed zero"));
+    vi.mocked(driver.verifySafetyState)
+      .mockResolvedValueOnce({ safe: false, failedInstruments: ["source"], readbacks: { voltage: 0.4 } })
+      .mockResolvedValueOnce({ safe: true, failedInstruments: [], readbacks: { voltage: 0 } });
+    await supervisor.openProject();
+    await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+    await supervisor.stopExperiment(first.experimentId);
+
+    expect(supervisor.getSafetyState()).toMatchObject({
+      safetyLock: true,
+      lastFailure: {
+        summary: "final readback missed zero",
+        failedInstruments: ["source"],
+        lastReadings: { voltage: 0.4 },
+      },
+    });
+    expect(events).toContain("safety.locked");
+    expect(events).toContain("notification");
+    await expect(supervisor.resolveSafetyLock(first.experimentId, false)).rejects.toThrow(/explicit confirmation/i);
+
+    const resolved = await supervisor.resolveSafetyLock(first.experimentId, true);
+    expect(resolved).toEqual({
+      safety: { safetyLock: false },
+      verificationReadbacks: { voltage: 0 },
+    });
+    expect(supervisor.getStatus().safetyLock).toBe(false);
+    const entries = readFileSync(join(store.projectPath, ".qdevbot", "operations.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { phase: string });
+    expect(entries.at(-1)?.phase).toBe("reconciled");
   });
 });

@@ -88,6 +88,27 @@ describe("SimulatedStationProviderService", () => {
       .rejects.toThrow(/already used for a different safety operation/i);
   });
 
+  it("reports unsafe readbacks without mutating them during verification", async () => {
+    const { service } = setup();
+    const endpoint = await service.start();
+    await fetch(`${endpoint.url}/v1/parameter/demo_gate/dac1`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${endpoint.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ value: -0.25 }),
+    });
+
+    await expect(service.verifySafetyState()).resolves.toEqual({
+      safe: false,
+      failedInstruments: ["demo_gate"],
+      readbacks: { "demo_gate.dac1": -0.25 },
+    });
+    await expect(service.verifySafetyState()).resolves.toEqual({
+      safe: false,
+      failedInstruments: ["demo_gate"],
+      readbacks: { "demo_gate.dac1": -0.25 },
+    });
+  });
+
   it("refuses corrupted persisted state instead of resetting hardware state silently", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-simulator-corrupt-"));
     roots.push(root);

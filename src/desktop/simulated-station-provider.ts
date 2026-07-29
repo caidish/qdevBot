@@ -118,6 +118,12 @@ export interface SimulatedSafetyResult {
   executionCount: 1;
 }
 
+export interface SimulatedSafetyVerification {
+  safe: boolean;
+  failedInstruments: string[];
+  readbacks: Record<string, number>;
+}
+
 function defaultState(): PersistedSimulatorState {
   return {
     schemaVersion: 1,
@@ -271,6 +277,23 @@ export class SimulatedStationProviderService {
     const body = await response.json() as SimulatedSafetyResult | { error?: string };
     if (!response.ok) throw new Error("error" in body && body.error ? body.error : `Simulated safety provider failed with HTTP ${response.status}.`);
     return body as SimulatedSafetyResult;
+  }
+
+  async verifySafetyState(): Promise<SimulatedSafetyVerification> {
+    const endpoint = await this.start();
+    const response = await fetch(`${endpoint.url}/v1/parameter/demo_gate/dac1`, {
+      headers: { Authorization: `Bearer ${endpoint.token}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+    const body = await response.json() as { value?: unknown; error?: string };
+    if (!response.ok || typeof body.value !== "number" || !Number.isFinite(body.value)) {
+      throw new Error(body.error ?? `Simulated safety verification failed with HTTP ${response.status}.`);
+    }
+    return {
+      safe: body.value === 0,
+      failedInstruments: body.value === 0 ? [] : ["demo_gate"],
+      readbacks: { "demo_gate.dac1": body.value },
+    };
   }
 
   private executeSafety(kind: "abort" | "finalize", operationId: string): SimulatedSafetyResult {

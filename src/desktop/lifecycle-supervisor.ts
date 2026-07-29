@@ -8,6 +8,7 @@ import type {
   DesktopKernelMode,
   DesktopMcpEndpoint,
   DesktopRuntimeStatus,
+  DesktopSafetyState,
   DesktopSessionSummary,
   DesktopStationHealth,
 } from "./contract.js";
@@ -41,6 +42,11 @@ export interface DesktopRuntimeDriver {
     stationSnapshotId: string,
     options: { operationId: string; reason?: string },
   ): Promise<{ finalReadbacks: Record<string, unknown> }>;
+  verifySafetyState(stationSnapshotId: string): Promise<{
+    safe: boolean;
+    failedInstruments: string[];
+    readbacks: Record<string, unknown>;
+  }>;
 }
 
 export type DesktopLifecycleEventSink = (event: DesktopEvent) => void;
@@ -69,16 +75,8 @@ const initialRuntime = (safetyLock = false): DesktopRuntimeStatus => ({
   safetyLock,
 });
 
-interface PersistedDesktopSafetyState {
+interface PersistedDesktopSafetyState extends DesktopSafetyState {
   schemaVersion: 1;
-  safetyLock: boolean;
-  pendingOperation?: {
-    operationId: string;
-    kind: "safety-finalization" | "emergency-stop";
-    stationSnapshotId: string;
-    startedAt: string;
-  };
-  lastFailure?: { occurredAt: string; summary: string };
 }
 
 function writeJsonAtomic(path: string, value: unknown): void {
@@ -108,6 +106,10 @@ export class DesktopLifecycleSupervisor {
       persisted.lastFailure = {
         occurredAt: new Date().toISOString(),
         summary: `Desktop restarted before ${persisted.pendingOperation.kind} ${persisted.pendingOperation.operationId} was acknowledged.`,
+        operationId: persisted.pendingOperation.operationId,
+        kind: persisted.pendingOperation.kind,
+        failedInstruments: [],
+        lastReadings: {},
       };
       writeJsonAtomic(this.safetyStatePath, persisted);
     }
@@ -116,6 +118,50 @@ export class DesktopLifecycleSupervisor {
 
   getStatus(): DesktopRuntimeStatus {
     return structuredClone(this.runtime);
+  }
+
+  getSafetyState(): DesktopSafetyState {
+    const { schemaVersion: _schemaVersion, ...state } = this.readSafetyState();
+    return structuredClone(state);
+  }
+
+  async resolveSafetyLock(
+    experimentId: string,
+    confirmVerifiedRecovery: boolean,
+  ): Promise<{ safety: DesktopSafetyState; verificationReadbacks: Record<string, unknown> }> {
+    if (!confirmVerifiedRecovery) throw new Error("Explicit confirmation is required to resolve a safety-state-unknown lock.");
+    if (!this.runtime.safetyLock) throw new Error("The Project does not have a safety-state-unknown lock.");
+    if (this.control) throw new Error("Stop the active control Experiment before resolving its safety lock.");
+    const experiment = this.store.getProject().experiments.find((candidate) => candidate.experimentId === experimentId);
+    if (!experiment?.stationSnapshotId) throw new Error("The Experiment has no frozen Station snapshot to verify.");
+    const verification = await this.driver.verifySafetyState(experiment.stationSnapshotId);
+    if (!verification.safe || verification.failedInstruments.length > 0) {
+      const current = this.readSafetyState();
+      current.safetyLock = true;
+      current.lastFailure = {
+        occurredAt: new Date().toISOString(),
+        summary: "Station safety verification did not match the provider's reviewed safe state.",
+        operationId: current.lastFailure?.operationId,
+        kind: current.lastFailure?.kind,
+        failedInstruments: verification.failedInstruments,
+        lastReadings: verification.readbacks,
+      };
+      writeJsonAtomic(this.safetyStatePath, current);
+      throw new Error(`Station remains unsafe: ${verification.failedInstruments.join(", ") || "safe-state verification failed"}.`);
+    }
+    const previous = this.readSafetyState();
+    if (previous.lastFailure?.operationId && previous.lastFailure.kind) {
+      this.operationLedger.append({
+        operationId: previous.lastFailure.operationId,
+        kind: previous.lastFailure.kind,
+        phase: "reconciled",
+        details: { verificationReadbacks: verification.readbacks },
+      });
+    }
+    this.runtime.safetyLock = false;
+    writeJsonAtomic(this.safetyStatePath, { schemaVersion: 1, safetyLock: false } satisfies PersistedDesktopSafetyState);
+    this.emit("safety.resolved", { experimentId, verificationReadbacks: verification.readbacks }, experimentId);
+    return { safety: this.getSafetyState(), verificationReadbacks: verification.readbacks };
   }
 
   async openProject(): Promise<DesktopRuntimeStatus> {
@@ -262,7 +308,7 @@ export class DesktopLifecycleSupervisor {
       this.completeSafetyOperation(operationId, "safety-finalization", finalReadbacks);
     } catch (error) {
       safetyFinalization = "failed";
-      this.failSafetyOperation(operationId, "safety-finalization", error);
+      await this.failSafetyOperation(operationId, "safety-finalization", active.stationSnapshotId!, error);
       this.emitRuntimeFailure("safety-finalization", error, false, active.sessionId);
     } finally {
       try {
@@ -306,7 +352,7 @@ export class DesktopLifecycleSupervisor {
       result = await this.driver.requestEmergencyStop(active.stationSnapshotId!, { operationId, reason });
       this.completeSafetyOperation(operationId, "emergency-stop", result.finalReadbacks);
     } catch (error) {
-      this.failSafetyOperation(operationId, "emergency-stop", error);
+      await this.failSafetyOperation(operationId, "emergency-stop", active.stationSnapshotId!, error);
       this.emitRuntimeFailure("emergency-stop", error, false, active.sessionId);
       throw error;
     }
@@ -430,6 +476,8 @@ export class DesktopLifecycleSupervisor {
         lastFailure: {
           occurredAt: new Date().toISOString(),
           summary: `Safety state could not be read: ${error instanceof Error ? error.message : String(error)}`,
+          failedInstruments: [],
+          lastReadings: {},
         },
       };
     }
@@ -470,15 +518,49 @@ export class DesktopLifecycleSupervisor {
     writeJsonAtomic(this.safetyStatePath, { schemaVersion: 1, safetyLock: false } satisfies PersistedDesktopSafetyState);
   }
 
-  private failSafetyOperation(operationId: string, kind: DesktopOperationKind, error: unknown): void {
+  private async failSafetyOperation(
+    operationId: string,
+    kind: "safety-finalization" | "emergency-stop",
+    stationSnapshotId: string,
+    error: unknown,
+  ): Promise<void> {
     const summary = error instanceof Error ? error.message : String(error);
     this.operationLedger.append({ operationId, kind, phase: "failed", details: { summary } });
+    let failedInstruments: string[] = [];
+    let lastReadings: Record<string, unknown> = {};
+    try {
+      const verification = await this.driver.verifySafetyState(stationSnapshotId);
+      failedInstruments = verification.failedInstruments;
+      lastReadings = verification.readbacks;
+    } catch (verificationError) {
+      this.operationLedger.append({
+        operationId,
+        kind,
+        phase: "failed",
+        details: { verificationFailure: verificationError instanceof Error ? verificationError.message : String(verificationError) },
+      });
+    }
     this.runtime.safetyLock = true;
     writeJsonAtomic(this.safetyStatePath, {
       schemaVersion: 1,
       safetyLock: true,
-      lastFailure: { occurredAt: new Date().toISOString(), summary },
+      lastFailure: {
+        occurredAt: new Date().toISOString(),
+        summary,
+        operationId,
+        kind,
+        failedInstruments,
+        lastReadings,
+      },
     } satisfies PersistedDesktopSafetyState);
+    this.emit("safety.locked", { operationId, failedInstruments, lastReadings, summary });
+    this.emit("notification", {
+      severity: "error",
+      title: "Station safety state is unknown",
+      body: failedInstruments.length > 0
+        ? `Hardware writes are blocked. Verify: ${failedInstruments.join(", ")}.`
+        : "Hardware writes are blocked until Station state is explicitly verified.",
+    });
   }
 
   private emitRuntimeFailure(

@@ -41,6 +41,7 @@ interface JupyterSessionResponse {
 interface LocalRuntimeDriverOptions {
   pythonPath?: string;
   runtimeRoot?: string;
+  projectPath?: string;
   parentOrigin?: string;
   mcpPort?: number;
   startTimeoutMs?: number;
@@ -236,6 +237,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     this.parentOrigin = options.parentOrigin;
     this.mcpPort = options.mcpPort ?? LOCAL_MCP_PORT;
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
+    this.projectPath = options.projectPath ? resolve(options.projectPath) : null;
   }
 
   getRuntimeIdentity() {
@@ -282,7 +284,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   async startProjectServer(projectPath: string): Promise<{ url: string }> {
     if (this.child && this.baseUrl && this.token) return { url: `${this.baseUrl}/lab?token=${this.token}` };
     if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
-    this.projectPath = resolve(projectPath);
+    const requestedProjectPath = resolve(projectPath);
+    if (this.projectPath && this.projectPath !== requestedProjectPath) {
+      throw new Error("One Desktop runtime driver cannot cross Project boundaries.");
+    }
+    this.projectPath = requestedProjectPath;
     this.runtimePath = join(this.runtimeRoot, projectHash(this.projectPath));
     mkdirSync(this.runtimePath, { recursive: true, mode: 0o700 });
     chmodSync(this.runtimePath, 0o700);
@@ -548,6 +554,15 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const provider = await this.providerForSnapshotId(stationSnapshotId);
     const result = await provider.requestSafety("abort", options.operationId);
     return { finalReadbacks: result.finalReadbacks };
+  }
+
+  async verifySafetyState(stationSnapshotId: string): Promise<{
+    safe: boolean;
+    failedInstruments: string[];
+    readbacks: Record<string, unknown>;
+  }> {
+    const provider = await this.providerForSnapshotId(stationSnapshotId);
+    return provider.verifySafetyState();
   }
 
   private async providerForSnapshotId(stationSnapshotId: string): Promise<SimulatedStationProviderService> {

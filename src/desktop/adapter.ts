@@ -269,7 +269,8 @@ export class DesktopAdapter {
       safetyLock: station.safetyLock,
     }));
     this.recentProjects = options.recentProjects ?? new DesktopRecentProjects();
-    this.createRuntimeDriver = options.createRuntimeDriver ?? (() => new LocalDesktopRuntimeDriver());
+    this.createRuntimeDriver = options.createRuntimeDriver
+      ?? ((project) => new LocalDesktopRuntimeDriver({ projectPath: project.projectPath }));
   }
 
   async handle<M extends DesktopRequestMethod>(request: DesktopRequest<M>): Promise<DesktopResponse<M>> {
@@ -521,6 +522,28 @@ export class DesktopAdapter {
             runtime: recovered.runtime,
             stationHealth: recovered.stationHealth,
           }) as DesktopResponse<M>;
+        }
+        case "safety.status": {
+          const payload = request.payload as DesktopRequest<"safety.status">["payload"];
+          this.requireProject(payload.projectId);
+          return this.success(request, { safety: this.requireLifecycle().getSafetyState() }) as DesktopResponse<M>;
+        }
+        case "safety.resolve": {
+          const payload = request.payload as DesktopRequest<"safety.resolve">["payload"];
+          this.requireProject(payload.projectId);
+          const result = await this.requireLifecycle().resolveSafetyLock(
+            payload.experimentId,
+            payload.confirmVerifiedRecovery,
+          );
+          this.appendAudit("safety", "Safety-state-unknown lock resolved after provider verification", {
+            verificationReadbacks: result.verificationReadbacks,
+          }, payload.experimentId);
+          this.emit("notification", {
+            severity: "success",
+            title: "Station safety state verified",
+            body: "Hardware writes may resume in a new control Session.",
+          }, request.requestId);
+          return this.success(request, result) as DesktopResponse<M>;
         }
         case "station.import": {
           const payload = request.payload as { projectId?: string; sourcePath: string; name?: string };

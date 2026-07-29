@@ -63,6 +63,19 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
         operationId: "runtime-smoke-emergency",
         reason: "prove the provider does not depend on the kernel",
       })).resolves.toEqual({ finalReadbacks: { "demo_gate.dac1": 0 } });
+      await driver.stopProjectServer();
+
+      const restartedDesktop = new LocalDesktopRuntimeDriver({
+        projectPath,
+        pythonPath: "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python",
+        runtimeRoot: join(root, "runtime-restarted"),
+      });
+      await expect(restartedDesktop.verifySafetyState(snapshot.snapshotId)).resolves.toEqual({
+        safe: true,
+        failedInstruments: [],
+        readbacks: { "demo_gate.dac1": 0 },
+      });
+      await restartedDesktop.stopProjectServer();
     } finally {
       await driver.stopProjectServer();
     }

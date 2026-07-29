@@ -147,6 +147,24 @@ export interface DesktopRuntimeStatus {
   safetyLock: boolean;
 }
 
+export interface DesktopSafetyState {
+  safetyLock: boolean;
+  pendingOperation?: {
+    operationId: string;
+    kind: "safety-finalization" | "emergency-stop";
+    stationSnapshotId: string;
+    startedAt: string;
+  };
+  lastFailure?: {
+    occurredAt: string;
+    summary: string;
+    operationId?: string;
+    kind?: "safety-finalization" | "emergency-stop";
+    failedInstruments: string[];
+    lastReadings: Record<string, unknown>;
+  };
+}
+
 export interface DesktopHarnessState {
   goal: { id: string; objective: string; status: string; turnsUsed?: number } | null;
   queue: Array<{ id: string; objective: string; position: number }>;
@@ -241,6 +259,8 @@ export interface DesktopRequestPayloads {
   "experiment.emergencyStop": { projectId: string; experimentId: string; reason?: string };
   "runtime.status": { projectId: string };
   "runtime.recover": { projectId: string; experimentId: string; component: string };
+  "safety.status": { projectId: string };
+  "safety.resolve": { projectId: string; experimentId: string; confirmVerifiedRecovery: boolean };
   "station.import": { projectId?: string; sourcePath: string; name?: string };
   "station.list": { projectId?: string };
   "station.endpoint.add": { name: string; endpoint: DesktopMcpEndpoint };
@@ -302,6 +322,8 @@ export interface DesktopResponsePayloads {
   };
   "runtime.status": { runtime: DesktopRuntimeStatus };
   "runtime.recover": { runtime: DesktopRuntimeStatus; stationHealth: DesktopStationHealth };
+  "safety.status": { safety: DesktopSafetyState };
+  "safety.resolve": { safety: DesktopSafetyState; verificationReadbacks: Record<string, unknown> };
   "station.import": { station: DesktopStationSummary };
   "station.list": { stations: DesktopStationSummary[] };
   "station.endpoint.add": { station: DesktopStationSummary };
@@ -400,6 +422,13 @@ export interface DesktopEventPayloads {
   "station.health": DesktopStationHealth;
   "runtime.failed": { component: string; summary: string; recoverable: boolean; affectedSessionId?: string };
   "runtime.recovered": { component: string; stationHealth: DesktopStationHealth; sessionId?: string };
+  "safety.locked": {
+    operationId: string;
+    failedInstruments: string[];
+    lastReadings: Record<string, unknown>;
+    summary: string;
+  };
+  "safety.resolved": { experimentId: string; verificationReadbacks: Record<string, unknown> };
   "experiment.stopped": {
     source: "user" | "switch" | "project-close" | "exit" | "emergency";
     taskStatus: string;
@@ -483,6 +512,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "experiment.emergencyStop": true,
   "runtime.status": true,
   "runtime.recover": true,
+  "safety.status": true,
+  "safety.resolve": true,
   "station.import": true,
   "station.list": true,
   "station.endpoint.add": true,

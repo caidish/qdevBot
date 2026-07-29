@@ -119,6 +119,11 @@ function setup() {
     requestGracefulStop: vi.fn(async () => ({ taskStatus: "stopped" })),
     runSafetyFinalization: vi.fn(async () => ({ finalReadbacks: { "demo_gate.dac1": 0 } })),
     requestEmergencyStop: vi.fn(async () => ({ finalReadbacks: { "demo_gate.dac1": 0 } })),
+    verifySafetyState: vi.fn(async () => ({
+      safe: true,
+      failedInstruments: [],
+      readbacks: { "demo_gate.dac1": 0 },
+    })),
   };
   const adapter = new DesktopAdapter({
     createAgentBridge,
@@ -338,5 +343,65 @@ describe("DesktopAdapter", () => {
     });
     expect(runtimeDriver.requestGracefulStop).toHaveBeenCalledOnce();
     expect(runtimeDriver.runSafetyFinalization).toHaveBeenCalledOnce();
+  });
+
+  it("exposes a persistent safety lock and resolves it only after explicit provider verification", async () => {
+    const { adapter, events, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    vi.mocked(runtimeDriver.runSafetyFinalization).mockRejectedValueOnce(new Error("simulated abort failure"));
+    vi.mocked(runtimeDriver.verifySafetyState)
+      .mockResolvedValueOnce({
+        safe: false,
+        failedInstruments: ["demo_gate"],
+        readbacks: { "demo_gate.dac1": 0.2 },
+      })
+      .mockResolvedValueOnce({
+        safe: true,
+        failedInstruments: [],
+        readbacks: { "demo_gate.dac1": 0 },
+      });
+    await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }));
+
+    const status = await adapter.handle(request("safety.status", { projectId }));
+    expect(status).toMatchObject({
+      ok: true,
+      payload: {
+        safety: {
+          safetyLock: true,
+          lastFailure: {
+            failedInstruments: ["demo_gate"],
+            lastReadings: { "demo_gate.dac1": 0.2 },
+          },
+        },
+      },
+    });
+    await expect(adapter.handle(request("safety.resolve", {
+      projectId,
+      experimentId: experiment.experimentId,
+      confirmVerifiedRecovery: false,
+    }))).resolves.toMatchObject({ ok: false });
+
+    const resolved = await adapter.handle(request("safety.resolve", {
+      projectId,
+      experimentId: experiment.experimentId,
+      confirmVerifiedRecovery: true,
+    }));
+    expect(resolved).toMatchObject({
+      ok: true,
+      payload: {
+        safety: { safetyLock: false },
+        verificationReadbacks: { "demo_gate.dac1": 0 },
+      },
+    });
+    expect(events.some((event) => event.eventType === "safety.locked")).toBe(true);
+    expect(events.some((event) => event.eventType === "safety.resolved")).toBe(true);
   });
 });
