@@ -28,7 +28,7 @@ Desktop implementation or an explicit, tested exclusion.
 | `--mode desktop` | versioned JSONL adapter over stdio | Canonical extension-host boundary | child-process contract tests |
 | `--model`, `--thinking` | per-launch model/effort override | Settings plus `initialize`/`experiment.start`, including `xhigh` | contract + paid E2E |
 | `--cwd`, `--session` | working directory and persistent resume | Project path and Experiment Session resume | lifecycle recovery E2E |
-| `--profile measurement\|coding` | prompt/tool profile selection | Missing from Desktop contract; add Session profile selection or document measurement-only v1 decision | P1 open |
+| `--profile measurement\|coding` | prompt/tool profile selection | Contract, Session metadata, start and resume wiring preserve both profiles; ordinary UI currently defaults new Sessions to `measurement` and does not expose an explicit profile selector | add profile-choice interaction test if both profiles remain a user-facing Desktop requirement |
 | `onboard` | creates/refreshes workspace; preserves config on refresh | First-launch wizard and managed runtime setup must call the same initialization functions | P1 open |
 | `index [--status]` | rebuild/status for workspace index | `/index` parity is implemented; first-launch/background indexing progress still needs UI evidence | unit + UI test |
 | `setup <run_dir>` | benchmark workspace setup | Automation-only; intentionally no Desktop control | regression only |
@@ -46,7 +46,7 @@ Desktop implementation or an explicit, tested exclusion.
 | `/compact [instructions]` | physics-aware compaction and usage refresh | same `bot.compact()` | success/failure/usage tests |
 | `/mcp` | status/tools/search/describe/resources/reconnect | same formatter and live adapter | subcommand matrix |
 | `/model` | inspect/switch model and thinking | same model registry/session methods | model-not-found and provider-default cases |
-| `/instrmcp-config`, `/params` | opens tool enable/disable and per-driver parameter visibility UI | **Gap:** Desktop currently returns MCP status only | implement Code OSS supervision configuration view; persist through same adapter APIs |
+| `/instrmcp-config`, `/params` | opens tool enable/disable and per-driver parameter visibility UI | Desktop Settings calls `instrmcp.config.get`, `instrmcp.tool.setEnabled`, and `instrmcp.paramFilter.save` on the live Session binding; validation and audit stay in the Adapter | real child plus Settings interaction parity cases |
 | `/index` | status/rebuild; unknown subcommand shows status | same indexer/formatter | exact-output tests |
 | `/search` | local top-10 workspace retrieval, no model turn | same indexer/formatter | empty/no-result/result tests |
 | `/loop [N] prompt` | continuation driver, live iteration, doom-loop stop, Esc abort | same controller; Desktop abort now owns an AbortSignal | abort/doom/hard-cap parity |
@@ -66,7 +66,7 @@ slash-like input remains an ordinary Agent prompt, matching the TUI.
 | Esc during loop/goal | dedicated AbortSignal; goal parks paused | implemented; expand tests |
 | Ctrl+T tool detail / Ctrl+E thinking detail | expandable UI cards | implemented in webview |
 | Ctrl+W workspace | Project Manager / workspace view | implemented |
-| Ctrl+P InstrMCP tools | MCP status panel | partial; parameter/tool configuration gap above |
+| Ctrl+P InstrMCP tools | Settings InstrMCP tool and parameter controls plus MCP status | implemented; executable CLI/Desktop parity evidence pending |
 | Ctrl+B move current tool to background | Agent background signal | no direct Desktop RPC; PRD says status panels are display-only, so invoke through Agent flow unless PRD changes |
 | Ctrl+G background panel, kill/attach | background state stream | status implemented; direct kill/attach intentionally not exposed under PRD's display-only rule |
 | command history and cursor editing | native Code OSS input/editor behavior | Code OSS interaction test pending |
@@ -78,16 +78,15 @@ slash-like input remains an ordinary Agent prompt, matching the TUI.
 
 ## Contract gaps discovered by this audit
 
-1. Add profile (`measurement`/`coding`) to Desktop initialize/start if Desktop is
-   expected to expose both existing CLI profiles.
-2. Replace `/instrmcp-config`'s placeholder behavior with the same disabled-tool
-   and parameter-filter operations as the TUI panel.
-3. Add executable parity tests for every `/mcp` and `/goal queue` subcommand,
+1. Decide whether Desktop must expose an explicit profile selector. The typed
+   contract, Session metadata, start and resume paths already preserve
+   `measurement`/`coding`; new Sessions currently use the measurement default.
+2. Add executable parity tests for every `/mcp` and `/goal queue` subcommand,
    loop/goal abort, declined/approved/forced exit, hook invocation, skill loading,
    auto-compaction, and background completion.
-4. Add a CLI oracle suite: feed the same command sequence to the TUI executor and
+3. Add a CLI oracle suite: feed the same command sequence to the TUI executor and
    Desktop executor and compare controller calls, session calls, state and text.
-5. Keep benchmark `setup`, destructive `uninstall`, and JSON/RPC presentation out
+4. Keep benchmark `setup`, destructive `uninstall`, and JSON/RPC presentation out
    of the Desktop UI, while running their existing regression tests before release.
 
 This report is an implementation inventory, not completion evidence. A row is
