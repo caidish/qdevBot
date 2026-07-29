@@ -44,6 +44,7 @@ import type {
   DesktopStationPromotionEvidence,
   DesktopStationRevision,
   DesktopStationSummary,
+  DesktopTutorialJourneyState,
 } from "../../../../src/desktop/contract";
 import type {
   DesktopStationValueV1,
@@ -65,12 +66,15 @@ import {
   fixtureStationCatalog,
   fixtureStationHealth,
   fixtureStations,
+  fixtureTutorialProject,
 } from "./fixtures";
 import { DESKTOP_SCHEMA_VERSION, type DesktopTransport } from "./types";
 import { sha256HexUtf8 } from "../state/sha256";
 
 type CapabilityInventory = DesktopResponsePayloads["station.assistant.driver.capability.inspect"]["inventory"];
 type CapabilityReview = DesktopResponsePayloads["station.assistant.driver.capability.review.confirm"]["review"];
+type CapabilityReviewSummary = DesktopResponsePayloads["station.assistant.driver.capability.list"]["capabilities"][number];
+type ReviewedCapability = DesktopResponsePayloads["station.assistant.driver.capability.get"]["capability"];
 
 export interface MockTransportOptions {
   /** Milliseconds between scripted events. Use 0 in tests, ~250 for humans. */
@@ -320,6 +324,7 @@ export class MockTransport implements DesktopTransport {
     harness: DesktopHarnessState | null;
     safety: DesktopSafetyState | null;
     observability: DesktopObservabilitySnapshot | null;
+    tutorial: DesktopTutorialJourneyState | null;
   } = {
     project: null,
     runtime: { projectServer: "stopped", agent: "stopped", kernel: "stopped", instrMcp: "disconnected", safetyLock: false },
@@ -327,7 +332,12 @@ export class MockTransport implements DesktopTransport {
     harness: null,
     safety: null,
     observability: null,
+    tutorial: null,
   };
+  /** The mock's in-memory Tutorial journey (mirrors the backend phase machine). */
+  private tutorialJourney: DesktopTutorialJourneyState | null = null;
+  /** Test hook: stage a non-empty Tutorial directory (create must refuse). */
+  nextTutorialDirNonEmpty = false;
   private managed: DesktopManagedRuntimeSummary = fixtureManagedRuntime("ready");
   private environments: DesktopRuntimeEnvironmentSummary[] = [
     fixtureConfig().environment!,
@@ -448,6 +458,11 @@ export class MockTransport implements DesktopTransport {
   nextCapabilityOutcome: "observed" | "failed" | "attempts" = "observed";
   /** Test hook: force the capability review confirm to fail with this verbatim message. */
   nextCapabilityConfirmFailure: string | null = null;
+  /** Test hooks for honest reconnect/drift paths in the newly wired discovery RPCs. */
+  nextDraftListFailure: string | null = null;
+  nextCapabilityRecoveryFailure: string | null = null;
+  capabilityRecoveryRuntimeDrifted = false;
+  nextStationDetailFailure: string | null = null;
 
   pickDirectory(title: string): Promise<string | null> {
     void title;
@@ -478,6 +493,9 @@ export class MockTransport implements DesktopTransport {
           harness: fixtureHarnessState(),
           safety: this.safety,
           observability: null,
+          tutorial: this.tutorialJourney?.projectId === this.project.projectId
+            ? structuredClone(this.tutorialJourney)
+            : null,
         };
         const controlExperimentId = this.runtime.controlExperimentId ?? null;
         const controlSessionId = controlExperimentId
@@ -569,6 +587,63 @@ export class MockTransport implements DesktopTransport {
         if (!session) {
           return this.failure(request, "SESSION_NOT_FOUND", "No session for that reference.", true);
         }
+        if (this.tutorialJourney && this.tutorialJourney.experimentId === payload.experimentId) {
+          // Tutorial lineage transfer: only the CURRENT Tutorial Session can be
+          // resumed, and the resumed segment joins the lineage (consent never
+          // crosses the boundary — incomplete approval/scan phases regress).
+          if (this.tutorialJourney.sessionId !== session.sessionId) {
+            return this.failure(
+              request,
+              "TUTORIAL_LINEAGE",
+              "Only the current Tutorial Session can be resumed as a new run segment.",
+              true,
+            );
+          }
+          session.status = "interrupted";
+          session.endedAt = new Date().toISOString();
+          const resumed = {
+            sessionId: `desk-session-${(this.sessionCounter += 1)}`,
+            experimentId: payload.experimentId,
+            status: "running" as const,
+            kernelMode: session.kernelMode,
+            model: session.model,
+            qdevbotSessionRef: session.qdevbotSessionRef,
+            startedAt: new Date().toISOString(),
+          };
+          experiment!.sessions.push(resumed);
+          this.activeSessionId = resumed.sessionId;
+          if (session.kernelMode === "control") {
+            this.runtime = {
+              ...this.runtime,
+              controlExperimentId: payload.experimentId,
+              controlSessionId: resumed.sessionId,
+              instrMcp: "connected",
+              kernel: "ready",
+              agent: "ready",
+            };
+            this.authoritative = { ...this.authoritative, runtime: this.runtime };
+          }
+          this.advanceTutorial((next) => {
+            next.sessionId = resumed.sessionId;
+            next.sessionLineage = [...next.sessionLineage, resumed.sessionId];
+            if (
+              next.phase === "approval-pending" ||
+              next.phase === "approval-resolved" ||
+              (next.phase === "scan-running" && next.measurementCompleted !== true)
+            ) {
+              next.phase = "plan-observed";
+              next.approvalId = undefined;
+              next.approvalActionId = undefined;
+              next.approvalOperation = undefined;
+              next.approvalToolName = undefined;
+              next.approvalDetailsSha256 = undefined;
+              next.measurementId = undefined;
+              next.measurementCompleted = undefined;
+            }
+          });
+          this.schedule("harness.state", fixtureHarnessState());
+          return this.success(request, { session: { ...resumed }, runtime: this.runtime });
+        }
         this.activeSessionId = session.sessionId;
         this.schedule("harness.state", fixtureHarnessState());
         return this.success(request, { session, runtime: this.runtime });
@@ -614,6 +689,7 @@ export class MockTransport implements DesktopTransport {
           harness: null,
           safety: { safetyLock: false },
           observability: null,
+          tutorial: null,
         };
         return this.success(request, { closed: true });
       }
@@ -640,15 +716,62 @@ export class MockTransport implements DesktopTransport {
         return this.success(request, structuredClone(this.authoritative));
       case "tutorial.create": {
         const payload = request.payload as { path?: string };
-        const station = this.stations[0];
-        const project: DesktopProjectSummary = {
-          ...fixtureProject(),
-          projectId: "proj-tutorial-0001",
-          name: "QDevBot Tutorial (simulated)",
-          path: payload.path ?? "/Users/scientist/Projects/qdevbot-tutorial",
+        const projectPath = payload.path ?? "/Users/scientist/QDevBot Projects/QDevBot Tutorial";
+        if (this.project.path === projectPath && this.tutorialJourney) {
+          // Idempotent reopen: the SAME journey and Project, never a duplicate.
+          const experiment = this.project.experiments[0]!;
+          const station = this.stations[0]!;
+          return this.success(request, {
+            project: structuredClone(this.project),
+            experiment: structuredClone(experiment),
+            station: structuredClone(station),
+            journey: structuredClone(this.tutorialJourney),
+          });
+        }
+        if (this.runtime.controlExperimentId && this.project.path !== projectPath) {
+          return this.failure(
+            request,
+            "CONTROL_ACTIVE",
+            "Close the active control Project before creating the Tutorial sample.",
+            true,
+          );
+        }
+        if (this.nextTutorialDirNonEmpty) {
+          return this.failure(
+            request,
+            "DIR_NOT_EMPTY",
+            "The Tutorial requires a new or empty dedicated directory; existing files were not changed.",
+            true,
+          );
+        }
+        const { project, experiment } = fixtureTutorialProject();
+        const runId = mockUuid();
+        // A fresh dedicated Project starts with an honest, idle runtime.
+        this.runtime = {
+          projectServer: "ready",
+          agent: "stopped",
+          kernel: "stopped",
+          instrMcp: "disconnected",
+          jupyterLabUrl: "http://127.0.0.1:8888/lab?token=test-token-123",
+          safetyLock: false,
         };
-        const experiment = project.experiments[0];
+        const journey: DesktopTutorialJourneyState = {
+          schemaVersion: "qdevbot.tutorial-journey/1",
+          tutorialId: mockUuid(),
+          runId,
+          projectId: project.projectId,
+          experimentId: experiment.experimentId,
+          stationId: "station-sim-01",
+          notebookPath: experiment.mainNotebook,
+          expectedMeasurementId: `tutorial-${runId}`,
+          expectedOutputPath: `data/${experiment.experimentId}/tutorial-${runId}.csv`,
+          phase: "created",
+          sessionLineage: [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
         this.project = project;
+        this.tutorialJourney = journey;
         this.recents = [
           {
             projectId: project.projectId,
@@ -657,9 +780,204 @@ export class MockTransport implements DesktopTransport {
             lastOpenedAt: new Date().toISOString(),
             available: true,
           },
-          ...this.recents,
+          ...this.recents.filter((entry) => entry.path !== project.path),
         ];
-        return this.success(request, { project, experiment, station });
+        const station = this.stations[0]!;
+        this.schedule("tutorial.updated", { journey: structuredClone(journey) });
+        return this.success(request, {
+          project: structuredClone(project),
+          experiment: structuredClone(experiment),
+          station: structuredClone(station),
+          journey: structuredClone(journey),
+        });
+      }
+      case "tutorial.status": {
+        const payload = request.payload as { projectId: string };
+        if (!this.tutorialJourney || this.tutorialJourney.projectId !== payload.projectId) {
+          return this.failure(request, "NO_TUTORIAL", "This Project has no Tutorial journey.", true);
+        }
+        return this.success(request, { journey: structuredClone(this.tutorialJourney) });
+      }
+      case "tutorial.prompt": {
+        const payload = request.payload as { projectId: string; tutorialId: string };
+        const journey = this.tutorialJourney;
+        if (!journey || journey.projectId !== payload.projectId || journey.tutorialId !== payload.tutorialId) {
+          return this.failure(request, "NO_TUTORIAL", "This Project has no Tutorial journey.", true);
+        }
+        const session = journey.sessionId
+          ? this.project.experiments
+              .find((experiment) => experiment.experimentId === journey.experimentId)
+              ?.sessions.find((candidate) => candidate.sessionId === journey.sessionId)
+          : undefined;
+        if (
+          !session ||
+          session.kernelMode !== "control" ||
+          session.status !== "running" ||
+          this.runtime.controlSessionId !== session.sessionId
+        ) {
+          return this.failure(
+            request,
+            "NO_CONTROL_SESSION",
+            "Start or resume the Tutorial control Session before sending its guided Agent prompt.",
+            true,
+          );
+        }
+        if (journey.phase !== "control-ready" && journey.phase !== "plan-observed") {
+          return this.failure(
+            request,
+            "PHASE",
+            `Tutorial phase ${journey.phase} cannot issue its guided Agent prompt.`,
+            true,
+          );
+        }
+        const promptSha256 = fixtureHash(`tutorial-prompt:${journey.runId}`);
+        this.advanceTutorial((next) => {
+          next.promptSha256 = promptSha256;
+          next.promptIssuedAt = new Date().toISOString();
+        });
+        // The scripted authority chain: each observation advances the journey
+        // in order — the UI never advances it locally.
+        this.advanceTutorial((next) => {
+          next.phase = "plan-observed";
+          next.planSha256 = fixtureHash(`plan:${journey.runId}`);
+        });
+        this.advanceTutorial((next) => {
+          next.phase = "approval-pending";
+          next.approvalId = "approval-tutorial-1";
+          next.approvalActionId = fixtureHash(`action:${journey.runId}`);
+          next.approvalOperation = "execute_cell";
+          next.approvalToolName = "notebook_execute_active_cell";
+          next.approvalDetailsSha256 = fixtureHash(`details:${journey.runId}`);
+        });
+        this.advanceTutorial((next) => {
+          next.phase = "approval-resolved";
+        });
+        this.advanceTutorial((next) => {
+          next.phase = "scan-running";
+          next.measurementId = journey.expectedMeasurementId;
+        });
+        this.schedule("measurement.progress", {
+          measurementId: journey.expectedMeasurementId,
+          completed: 25,
+          total: 25,
+          unit: "points",
+          status: "completed",
+        });
+        this.advanceTutorial((next) => {
+          next.measurementCompleted = true;
+        });
+        this.advanceTutorial((next) => {
+          next.output = {
+            outputId: `output-${journey.runId.slice(0, 8)}`,
+            measurementId: journey.expectedMeasurementId,
+            relativePath: journey.expectedOutputPath,
+            contentSha256: fixtureHash(`output:${journey.runId}`),
+            provenanceId: `provenance-${journey.runId.slice(0, 8)}`,
+          };
+        });
+        this.advanceTutorial((next) => {
+          next.notebook = {
+            relativePath: journey.notebookPath,
+            contentSha256: fixtureHash(`notebook:${journey.runId}`),
+            executedCodeCells: 1,
+            outputCount: 1,
+          };
+          next.phase = "result-recorded";
+        });
+        return this.success(request, { accepted: true as const, runId: journey.runId, promptSha256 });
+      }
+      case "tutorial.recovery.demonstrate": {
+        const payload = request.payload as { projectId: string; tutorialId: string };
+        const journey = this.tutorialJourney;
+        if (!journey || journey.projectId !== payload.projectId || journey.tutorialId !== payload.tutorialId) {
+          return this.failure(request, "NO_TUTORIAL", "This Project has no Tutorial journey.", true);
+        }
+        if (journey.phase !== "result-recorded") {
+          return this.failure(
+            request,
+            "PHASE",
+            "Tutorial recovery can begin only after the simulated scan result has recorded provenance.",
+            true,
+          );
+        }
+        if (
+          this.runtime.controlExperimentId !== journey.experimentId ||
+          this.runtime.controlSessionId !== journey.sessionId
+        ) {
+          return this.failure(request, "NO_CONTROL_SESSION", "Tutorial recovery does not own the active control Session.", true);
+        }
+        this.runtime = { ...this.runtime, instrMcp: "failed" };
+        this.authoritative = { ...this.authoritative, runtime: this.runtime };
+        this.schedule("runtime.failed", {
+          component: "instrMCP",
+          summary: "Simulated Tutorial control failure (recoverable).",
+          recoverable: true,
+        });
+        this.advanceTutorial((next) => {
+          next.phase = "recovery-required";
+        });
+        return this.success(request, { runtime: { ...this.runtime } });
+      }
+      case "tutorial.delete": {
+        const payload = request.payload as {
+          projectId: string;
+          tutorialId: string;
+          confirmDelete: boolean;
+          confirmProjectPath: string;
+        };
+        if (payload.confirmDelete !== true) {
+          return this.failure(
+            request,
+            "CONFIRM_REQUIRED",
+            "Deleting the Tutorial sample requires explicit confirmation.",
+            true,
+          );
+        }
+        const journey = this.tutorialJourney;
+        if (!journey || journey.projectId !== payload.projectId || journey.tutorialId !== payload.tutorialId) {
+          return this.failure(request, "NO_TUTORIAL", "This Project has no Tutorial journey.", true);
+        }
+        if (this.runtime.controlExperimentId) {
+          return this.failure(
+            request,
+            "SESSION_ACTIVE",
+            "Stop every active Tutorial Session before deleting the sample Project.",
+            true,
+          );
+        }
+        if (payload.confirmProjectPath !== this.project.path) {
+          return this.failure(
+            request,
+            "PATH_MISMATCH",
+            "Tutorial deletion confirmation does not match the exact Project directory.",
+            true,
+          );
+        }
+        const activeSessions = this.project.experiments
+          .flatMap((experiment) => experiment.sessions)
+          .filter((session) => session.status === "running" || session.status === "starting");
+        if (activeSessions.length > 0) {
+          return this.failure(
+            request,
+            "SESSION_ACTIVE",
+            "Reconcile or stop every persisted active Tutorial Session before deleting the sample Project.",
+            true,
+          );
+        }
+        const recoveryPath = `/Users/scientist/QDevBot Projects/.qdevbot-trash/QDevBot Tutorial-${journey.tutorialId.slice(0, 8)}-${Date.now()}`;
+        this.tutorialJourney = null;
+        this.projectActive = false;
+        this.authoritative = {
+          project: null,
+          runtime: { projectServer: "stopped", agent: "stopped", kernel: "stopped", instrMcp: "disconnected", safetyLock: false },
+          selection: { experimentId: null, sessionId: null },
+          harness: null,
+          safety: { safetyLock: false },
+          observability: null,
+          tutorial: null,
+        };
+        this.recents = this.recents.filter((entry) => entry.projectId !== journey.projectId);
+        return this.success(request, { deleted: true as const, recoverable: true as const, recoveryPath });
       }
       case "station.endpoint.add": {
         const payload = request.payload as { name: string; endpoint: { url: string; transport: string; local: boolean } };
@@ -705,6 +1023,22 @@ export class MockTransport implements DesktopTransport {
       case "station.assistant.draft.save":
         return this.assistantResponse(request, () =>
           ({ draft: this.assistantSaveDraft(request.payload as DesktopRequestPayloads["station.assistant.draft.save"]) }));
+      case "station.assistant.draft.list":
+        return this.assistantResponse(request, () => {
+          if (Object.keys(request.payload as Record<string, unknown>).length > 0) {
+            throw new MockAssistantError("Station Assistant draft list request contains unknown fields.", "INVALID_DRAFT_LIST");
+          }
+          if (this.nextDraftListFailure) {
+            const message = this.nextDraftListFailure;
+            this.nextDraftListFailure = null;
+            throw new MockAssistantError(message, "DRAFT_LIST_UNAVAILABLE");
+          }
+          return {
+            drafts: [...this.assistantDrafts.values()]
+              .map((draft) => this.presentAssistantDraft(draft))
+              .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.draftId.localeCompare(right.draftId)),
+          };
+        });
       case "station.assistant.draft.get":
         return this.assistantResponse(request, () => {
           const payload = request.payload as DesktopRequestPayloads["station.assistant.draft.get"];
@@ -778,6 +1112,18 @@ export class MockTransport implements DesktopTransport {
         return this.assistantResponse(request, () => ({
           review: this.capabilityReviewConfirm(
             request.payload as DesktopRequestPayloads["station.assistant.driver.capability.review.confirm"],
+          ),
+        }));
+      case "station.assistant.driver.capability.list":
+        return this.assistantResponse(request, () => ({
+          capabilities: this.capabilityList(
+            request.payload as DesktopRequestPayloads["station.assistant.driver.capability.list"],
+          ),
+        }));
+      case "station.assistant.driver.capability.get":
+        return this.assistantResponse(request, () => ({
+          capability: this.capabilityGet(
+            request.payload as DesktopRequestPayloads["station.assistant.driver.capability.get"],
           ),
         }));
       case "station.draft.validate": {
@@ -955,6 +1301,40 @@ export class MockTransport implements DesktopTransport {
         // Return copies: a transport boundary behaves like serialization, so
         // later mock-side mutations must never leak into client-held state.
         return this.success(request, { stations: this.stations.map((station) => ({ ...station })) });
+      case "station.detail.get":
+        return this.assistantResponse(request, () => {
+          const payload = request.payload as DesktopRequestPayloads["station.detail.get"];
+          if (
+            Object.keys(payload as Record<string, unknown>).some((key) => key !== "stationId") ||
+            typeof payload.stationId !== "string"
+          ) throw new MockAssistantError("Station detail request is invalid or contains unknown fields.", "INVALID_STATION_DETAIL");
+          if (this.nextStationDetailFailure) {
+            const message = this.nextStationDetailFailure;
+            this.nextStationDetailFailure = null;
+            throw new MockAssistantError(message, "STATION_DETAIL_UNAVAILABLE");
+          }
+          const station = this.stations.find((candidate) => candidate.stationId === payload.stationId);
+          if (!station) throw new MockAssistantError(`Unknown Station: ${payload.stationId}`, "UNKNOWN_STATION");
+          return {
+            station: structuredClone(station),
+            health: {
+              registry: {
+                authority: "registry-summary" as const,
+                status: station.health,
+                safetyLock: station.safetyLock,
+                checkedAt: null,
+                liveVerified: false as const,
+              },
+              live: {
+                authority: "project-runtime-health" as const,
+                status: "project-context-required" as const,
+                projectIdRequired: true as const,
+                health: null,
+                reason: "A fresh Station health check requires Project-scoped runtime or simulator state and Project audit context. Open a Project and call station.health.",
+              },
+            },
+          };
+        });
       case "station.health":
         return this.success(request, { station: this.stations[0], health: fixtureStationHealth() });
       case "station.resource.discover": {
@@ -1191,12 +1571,30 @@ export class MockTransport implements DesktopTransport {
         const payload = request.payload as { experimentId: string; kernelMode: "control" | "analysis"; model: string; confirmConcurrentAnalysis?: boolean };
         const experiment = this.project.experiments.find((e) => e.experimentId === payload.experimentId);
         if (!experiment) return this.failure(request, "UNKNOWN_EXPERIMENT", "Unknown Experiment.", true);
+        // Tutorial lineage guard: a second unrelated control segment for the
+        // Tutorial Experiment is refused — resume the current Session.
+        if (
+          payload.kernelMode === "control" &&
+          this.tutorialJourney &&
+          this.tutorialJourney.experimentId === payload.experimentId &&
+          this.tutorialJourney.sessionId &&
+          this.tutorialJourney.phase !== "completed" &&
+          this.tutorialJourney.phase !== "failed"
+        ) {
+          return this.failure(
+            request,
+            "TUTORIAL_LINEAGE",
+            "Resume the current Tutorial Session; starting an unrelated control segment would break its evidence lineage.",
+            true,
+          );
+        }
         const session = {
           sessionId: `desk-session-${(this.sessionCounter += 1)}`,
           experimentId: payload.experimentId,
           status: "running" as const,
           kernelMode: payload.kernelMode,
           model: payload.model,
+          qdevbotSessionRef: `qdb-agent-session-${this.sessionCounter}`,
           startedAt: new Date().toISOString(),
         };
         experiment.sessions.push(session);
@@ -1272,6 +1670,19 @@ export class MockTransport implements DesktopTransport {
                   controlFrontend: undefined,
                 };
                 this.authoritative = { ...this.authoritative, runtime: this.runtime };
+                // The backend observes control readiness itself — the Tutorial
+                // journey advances only from that authority observation.
+                if (
+                  this.tutorialJourney &&
+                  this.tutorialJourney.experimentId === payload.experimentId &&
+                  this.tutorialJourney.phase === "created"
+                ) {
+                  this.advanceTutorial((next) => {
+                    next.phase = "control-ready";
+                    next.sessionId = session.sessionId;
+                    next.sessionLineage = [session.sessionId];
+                  });
+                }
               },
             );
             this.schedule("station.health", fixtureStationHealth());
@@ -1375,6 +1786,14 @@ export class MockTransport implements DesktopTransport {
       }
       case "runtime.recover": {
         const payload = request.payload as { component: string };
+        this.runtime = { ...this.runtime, instrMcp: "connected" };
+        this.authoritative = { ...this.authoritative, runtime: this.runtime };
+        if (this.tutorialJourney?.phase === "recovery-required") {
+          this.advanceTutorial((next) => {
+            next.recoveryObserved = true;
+            next.phase = "recovered";
+          });
+        }
         this.schedule("runtime.recovered", {
           component: payload.component,
           stationHealth: fixtureStationHealth(),
@@ -1550,6 +1969,16 @@ export class MockTransport implements DesktopTransport {
         session.endedAt = new Date().toISOString();
         this.runtime = { ...this.runtime, controlExperimentId: undefined, controlSessionId: undefined, controlFrontend: undefined, instrMcp: "disconnected" };
         this.authoritative = { ...this.authoritative, project: structuredClone(this.project), runtime: this.runtime };
+        if (
+          this.tutorialJourney &&
+          this.tutorialJourney.experimentId === payload.experimentId &&
+          this.tutorialJourney.phase === "recovered"
+        ) {
+          this.advanceTutorial((next) => {
+            next.stopObserved = true;
+            next.phase = "completed";
+          });
+        }
         this.schedule("experiment.stopped", {
           source: "user",
           taskStatus: "graceful-stop",
@@ -2058,7 +2487,7 @@ export class MockTransport implements DesktopTransport {
     // Capability-review upgrade: when EVERY instrument using a driver has an
     // exact confirmed review for this model, its binding upgrades to the
     // reviewed-runtime-observation capability (intersected allowlist).
-    const structuredModelSha256 = fixtureHash(canonicalJson(model));
+    const structuredModelSha256 = sha256HexUtf8(canonicalJson(model));
     let allCapabilitiesReviewed = capabilityByRevision.size > 0;
     for (const capability of capabilityByRevision.values()) {
       const instrumentModels = model.instruments.filter(
@@ -2765,7 +3194,7 @@ export class MockTransport implements DesktopTransport {
       );
     }
     const driver = this.assistantDrivers.get(instrument.driverRevisionId)!;
-    const structuredModelSha256 = fixtureHash(canonicalJson(payload.model));
+    const structuredModelSha256 = sha256HexUtf8(canonicalJson(payload.model));
     const hints = [...driver.staticScan.parameterHints].sort();
     const outcome = this.nextCapabilityOutcome;
     const failed = outcome === "failed";
@@ -2895,6 +3324,110 @@ export class MockTransport implements DesktopTransport {
       { inventory: structuredClone(inventory), review: structuredClone(review) },
     );
     return structuredClone(review);
+  }
+
+  /** Exact durable capability index for the current draft/model/runtime. */
+  private capabilityList(
+    payload: DesktopRequestPayloads["station.assistant.driver.capability.list"],
+  ): CapabilityReviewSummary[] {
+    if (Object.keys(payload as Record<string, unknown>).some((key) => !["draftId", "expectedRevision", "model"].includes(key))) {
+      throw new MockAssistantError("Station driver capability list request contains unknown fields.", "INVALID_CAPABILITY_QUERY");
+    }
+    if (this.nextCapabilityRecoveryFailure) {
+      const message = this.nextCapabilityRecoveryFailure;
+      this.nextCapabilityRecoveryFailure = null;
+      throw new MockAssistantError(message, "CAPABILITY_RECOVERY_UNAVAILABLE");
+    }
+    const draft = this.assistantDrafts.get(payload.draftId);
+    if (!draft || draft.revision !== payload.expectedRevision) {
+      throw new MockAssistantError("Station draft changed; reload it before recovering capabilities.", "DRAFT_CONFLICT");
+    }
+    if (
+      !payload.model ||
+      payload.model.schemaVersion !== "qdevbot.station-yaml-builder/1" ||
+      !Array.isArray(payload.model.instruments) ||
+      payload.model.instruments.length === 0
+    ) throw new MockAssistantError("Station driver capability recovery model is invalid.", "INVALID_MODEL");
+    if (this.capabilityRecoveryRuntimeDrifted) return [];
+    const structuredModelSha256 = sha256HexUtf8(canonicalJson(payload.model));
+    const runtimeFingerprintHash = fixtureHash("mock-runtime-fingerprint");
+    const summaries: CapabilityReviewSummary[] = [];
+    const seen = new Set<string>();
+    for (const instrument of payload.model.instruments) {
+      if (seen.has(instrument.name)) throw new MockAssistantError("Station capability model has duplicate instruments.", "INVALID_MODEL");
+      seen.add(instrument.name);
+      const attachment = draft.attachments.find((candidate) => candidate.driverRevisionId === instrument.driverRevisionId);
+      const sourceReview = attachment?.reviewId ? this.assistantReviews.get(attachment.reviewId) : undefined;
+      const driver = attachment ? this.assistantDrivers.get(attachment.driverRevisionId) : undefined;
+      if (!attachment || !sourceReview || !driver) {
+        throw new MockAssistantError("Station capability instrument does not use a reviewed attached driver.", "REVIEW_REQUIRED");
+      }
+      const exact = this.capabilityReviewByQuery.get(
+        `${instrument.driverRevisionId}:${instrument.name}:${structuredModelSha256}`,
+      );
+      if (!exact) continue;
+      const { inventory, review } = exact;
+      if (
+        inventory.driverRevisionId !== driver.driverRevisionId ||
+        inventory.sourceSha256 !== driver.sourceSha256 ||
+        inventory.reviewId !== sourceReview.reviewId ||
+        inventory.runtimeFingerprintHash !== runtimeFingerprintHash ||
+        inventory.structuredModelSha256 !== structuredModelSha256 ||
+        inventory.observationStatus !== "observed" ||
+        inventory.trustedInventoryCompletion !== false ||
+        inventory.complete !== false ||
+        inventory.runtimeVerified !== false ||
+        review.inventoryId !== inventory.inventoryId
+      ) continue;
+      summaries.push({
+        inventoryId: inventory.inventoryId,
+        capabilityReviewId: review.reviewId,
+        sourceReviewId: inventory.reviewId,
+        driverRevisionId: inventory.driverRevisionId,
+        sourceSha256: inventory.sourceSha256,
+        runtimeFingerprintHash: inventory.runtimeFingerprintHash,
+        structuredModelSha256: inventory.structuredModelSha256,
+        instrumentName: inventory.instrumentName,
+        reviewedParameterPathsSha256: review.reviewedParameterPathsSha256,
+        parameterCount: review.allowedParameterPaths.length,
+        confirmedAt: review.confirmedAt,
+        observationStatus: "observed",
+        trustedInventoryCompletion: false,
+        complete: false,
+        runtimeVerified: false,
+      });
+    }
+    return summaries.sort((left, right) => left.instrumentName.localeCompare(right.instrumentName));
+  }
+
+  /** Fetch the exact reviewed inventory behind one index entry. */
+  private capabilityGet(
+    payload: DesktopRequestPayloads["station.assistant.driver.capability.get"],
+  ): ReviewedCapability {
+    if (
+      Object.keys(payload as Record<string, unknown>).some(
+        (key) => !["draftId", "expectedRevision", "model", "inventoryId"].includes(key),
+      ) ||
+      typeof payload.inventoryId !== "string" ||
+      !/^[a-f0-9]{64}$/.test(payload.inventoryId)
+    ) throw new MockAssistantError("Station driver capability get request is invalid or contains unknown fields.", "INVALID_CAPABILITY_QUERY");
+    const summaries = this.capabilityList({
+      draftId: payload.draftId,
+      expectedRevision: payload.expectedRevision,
+      model: payload.model,
+    });
+    if (!summaries.some((summary) => summary.inventoryId === payload.inventoryId)) {
+      throw new MockAssistantError(
+        "Reviewed Station capability is unavailable or stale for the current draft, model, and runtime.",
+        "STALE_CAPABILITY",
+      );
+    }
+    const inventory = this.capabilityInventories.get(payload.inventoryId);
+    const review = this.capabilityReviews.get(payload.inventoryId);
+    if (!inventory || !review) {
+      throw new MockAssistantError("Reviewed Station capability is unavailable or stale.", "STALE_CAPABILITY");
+    }
+    return { inventory: structuredClone(inventory), review: structuredClone(review) };
   }
 
   /** Latest simulated instrument readings; values drift per tick. */
@@ -3033,8 +3566,22 @@ export class MockTransport implements DesktopTransport {
     this.timers.push(timer);
   }
 
-  private emit<E extends DesktopEventType>(
-    eventType: E,
+  /**
+   * Advance the mock Tutorial journey by an authority observation and emit
+   * tutorial.updated. The UI never advances the journey; every transition
+   * here mirrors the backend phase machine.
+   */
+  private advanceTutorial(mutator: (journey: DesktopTutorialJourneyState) => void): void {
+    if (!this.tutorialJourney) return;
+    const next = structuredClone(this.tutorialJourney);
+    mutator(next);
+    next.updatedAt = new Date().toISOString();
+    this.tutorialJourney = next;
+    this.authoritative = { ...this.authoritative, tutorial: structuredClone(next) };
+    this.schedule("tutorial.updated", { journey: structuredClone(next) });
+  }
+
+  private emit<E extends DesktopEventType>(    eventType: E,
     payload: DesktopEventPayloads[E],
     context: { sessionId: string | null; experimentId: string | null } = {
       sessionId: this.activeSessionId,

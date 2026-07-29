@@ -8,6 +8,7 @@ import { InstrumentListWindow } from "../features/observability/InstrumentListWi
 import { ProjectManager } from "../features/project-manager/ProjectManager";
 import { ApprovalBanner } from "../features/status/ApprovalBanner";
 import { TopBarRuntime } from "../features/status/RuntimeStrip";
+import { TutorialGuide } from "../features/tutorial/TutorialGuide";
 import { useDesktopState, useDesktopStore } from "../state/desktop-store";
 
 const NARROW_BELOW = 900;
@@ -217,6 +218,7 @@ export function WorkspaceScreen() {
           <ExperimentBar />
           <NarrowSwitcher />
           <div className="qdb-narrow-panel" role="region" aria-live="polite">
+            {narrowTab === "agent" && <TutorialGuide />}
             {narrowTab === "agent" && <AgentPane />}
             {narrowTab === "notebook" && <NotebookPane />}
             {narrowTab === "pm" && <ProjectManager />}
@@ -229,6 +231,7 @@ export function WorkspaceScreen() {
             left={
               <div className="qdb-agent-column">
                 <ExperimentBar />
+                <TutorialGuide />
                 <AgentPane />
               </div>
             }

@@ -307,7 +307,7 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
     expect(store.getState().assistant.wizard.attachments).toHaveLength(1);
   });
 
-  it("AST-8 resumes a draft from the persisted lastDraftId after a fresh boot", async () => {
+  it("AST-8 rediscovers and resumes a durable draft after a fresh boot with empty prefs", async () => {
     const transport = new MockTransport({ latency: 0 });
     const prefs = createMemoryPrefsStore();
     const first = await renderStations({ transport, prefs });
@@ -315,17 +315,22 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
     await createDraft(assistant, "Resume Station");
     const draftId = first.store.getState().assistant.wizard.draft!.draftId;
 
-    // Fresh boot: new store, same transport + prefs (restart semantics).
+    // Fresh boot: new store + EMPTY prefs, same adapter. Durable discovery,
+    // not assistantLastDraftId, must find the draft.
     cleanup();
-    const second = await renderStations({ transport, prefs });
+    const requestSpy = vi.spyOn(transport, "request");
+    const second = await renderStations({ transport, prefs: createMemoryPrefsStore() });
     const reopened = await openAssistant(second.panel);
-    const resumeRow = await within(reopened).findByTestId("assistant-resume-row");
-    expect(within(resumeRow).getByTestId("assistant-last-draft-id").textContent).toBe(draftId);
-    fireEvent.click(within(resumeRow).getByTestId("assistant-resume"));
+    const discovered = await within(reopened).findByTestId(`assistant-draft-${draftId}`);
+    expect(discovered.textContent).toContain("Resume Station");
+    fireEvent.click(discovered);
 
     const identity = await within(reopened).findByTestId("assistant-draft-identity");
     expect(identity.textContent).toContain("Resume Station");
     expect(second.store.getState().assistant.wizard.draft!.draftId).toBe(draftId);
+    const listCalls = requestSpy.mock.calls.filter(([request]) => request.method === "station.assistant.draft.list");
+    expect(listCalls.length).toBeGreaterThan(0);
+    expect(listCalls.at(-1)![0].payload).toEqual({});
   });
 
   it("AST-9 renders per-field preview issues for an invalid descriptor reference", async () => {
@@ -427,6 +432,22 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
     const list = await within(reopened).findByTestId("revision-list");
     await within(list).findByTestId(`revision-${revisionId.slice(0, 12)}`);
     expect(second.store.getState().assistant.wizard.revisions.map((revision) => revision.stationRevisionId)).toContain(revisionId);
+  });
+});
+
+describe("DRAFT-LIST: durable discovery usability", () => {
+  it("shows an honest empty state, then a one-shot transport error and reconnects without a local-ID dependency", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const { panel } = await renderStations({ transport, prefs: createMemoryPrefsStore() });
+    const assistant = await openAssistant(panel);
+    await within(assistant).findByTestId("assistant-drafts-empty");
+
+    transport.nextDraftListFailure = "Station draft authority is temporarily unavailable.";
+    fireEvent.click(within(assistant).getByTestId("assistant-drafts-refresh"));
+    const error = await within(assistant).findByTestId("assistant-drafts-error");
+    expect(error.textContent).toContain("temporarily unavailable");
+    fireEvent.click(within(error).getByText("Reconnect & retry"));
+    await within(assistant).findByTestId("assistant-drafts-empty");
   });
 });
 
@@ -703,7 +724,8 @@ describe("CAP: capability inspect and review", () => {
   });
 
   it("CAP-5 a wrong draft revision fails closed and auto-refreshes", async () => {
-    const { store, client, panel } = await renderStations();
+    const prefs = createMemoryPrefsStore();
+    const { store, client, panel } = await renderStations({ prefs });
     const assistant = await driveToCapability(store, panel);
 
     // External actor renames the draft, bumping its revision behind the store.
@@ -719,9 +741,10 @@ describe("CAP: capability inspect and review", () => {
     expect(toast.textContent).toContain("Draft changed — reloaded latest");
     expect(store.getState().assistant.wizard.capabilities.dmm?.inventory ?? null).toBeNull();
     expect(within(assistant).getByTestId("assistant-draft-identity").textContent).toContain("Renamed outside");
+    expect(prefs.dump().assistantModelsByDraft?.[draft.draftId]).toBeUndefined();
   });
 
-  it("CAP-6 after a reload the capability state is unknown and a fresh inspect+confirm is required", async () => {
+  it("CAP-6 reload restores a bounded model candidate, then list/get recover only the exact durable review", async () => {
     const transport = new MockTransport({ latency: 0 });
     const prefs = createMemoryPrefsStore();
     const first = await renderStations({ transport, prefs });
@@ -731,24 +754,38 @@ describe("CAP: capability inspect and review", () => {
 
     // Restart: a brand-new store against the same transport and prefs.
     cleanup();
+    const requestSpy = vi.spyOn(transport, "request");
     const second = await renderStations({ transport, prefs });
     const reopened = await openAssistant(second.panel);
-    const resumeRow = await within(reopened).findByTestId("assistant-resume-row");
-    fireEvent.click(within(resumeRow).getByTestId("assistant-resume"));
+    const draftId = first.store.getState().assistant.wizard.draft!.draftId;
+    fireEvent.click(await within(reopened).findByTestId(`assistant-draft-${draftId}`));
     await within(reopened).findByTestId("attachment-list");
+    expect(within(reopened).getByTestId("assistant-model-candidate-restored").textContent).toContain("not trusted evidence");
+    expect(second.store.getState().assistant.wizard.model.instruments.map((instrument) => instrument.name)).toEqual(["dmm"]);
 
-    // Fail closed: nothing carried over into the new window's state.
-    expect(second.store.getState().assistant.wizard.capabilities).toEqual({});
-
-    // Rebuild the model, then the capability step demands a fresh inspection.
+    // The local model candidate carries zero trust. Only entering Capability
+    // triggers exact adapter list/get recovery for that full payload.
     await continueTo(reopened); // drivers → model
-    await addInstrument(reopened);
-    await addInitAndParameter(reopened);
+    await within(reopened).findByTestId("model-inst-dmm");
     await continueTo(reopened); // model → capability
-    await within(reopened).findByTestId("capability-unknown");
-    expect(reopened.textContent).toContain("0 of 1 instruments reviewed");
-    await reviewCapabilityViaUi(reopened);
+    await within(reopened).findByTestId("capability-recovery-success");
+    const recovered = await within(reopened).findByTestId("capability-reviewed-dmm");
+    expect(within(recovered).getByTestId("capability-reviewed-honesty-dmm").textContent).toContain("runtimeVerified: false");
+    expect(within(recovered).getByTestId("capability-reviewed-honesty-dmm").textContent).toContain("complete: false");
+    expect(within(recovered).getByTestId("capability-reviewed-honesty-dmm").textContent).toContain("trustedInventoryCompletion: false");
     expect(reopened.textContent).toContain("1 of 1 instruments reviewed");
+
+    const exactModel = second.store.getState().assistant.wizard.model;
+    const draft = second.store.getState().assistant.wizard.draft!;
+    const listCall = requestSpy.mock.calls.find(([request]) => request.method === "station.assistant.driver.capability.list");
+    expect(listCall?.[0].payload).toEqual({ draftId, expectedRevision: draft.revision, model: exactModel });
+    const getCall = requestSpy.mock.calls.find(([request]) => request.method === "station.assistant.driver.capability.get");
+    expect(getCall?.[0].payload).toEqual({
+      draftId,
+      expectedRevision: draft.revision,
+      model: exactModel,
+      inventoryId: first.store.getState().assistant.wizard.capabilities.dmm!.inventory!.inventoryId,
+    });
   });
 
   it("CAP-7 the preview is gated until every instrument is reviewed, with an explicit checklist", async () => {
@@ -764,6 +801,111 @@ describe("CAP: capability inspect and review", () => {
     await reviewCapabilityViaUi(assistant);
     expect(within(assistant).getByTestId("capability-progress").textContent).toContain("1 of 1 instruments reviewed");
     expect((within(assistant).getByTestId("assistant-continue") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("CAP-8 runtime drift yields an empty exact index and fails closed instead of restoring a review", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const { store, panel } = await renderStations({ transport });
+    const assistant = await driveToCapability(store, panel);
+    await reviewCapabilityViaUi(assistant);
+    const model = structuredClone(store.getState().assistant.wizard.model);
+
+    transport.capabilityRecoveryRuntimeDrifted = true;
+    store.wizardSetModel(model);
+    expect(await store.wizardRestoreCapabilityReviews()).toBe(false);
+    const error = await within(assistant).findByTestId("capability-recovery-error");
+    expect(error.textContent).toContain("No exact durable capability review matches");
+    expect(error.textContent).toContain("Re-inspect every instrument");
+    expect(store.getState().assistant.wizard.capabilities).toEqual({});
+    expect(within(assistant).queryByTestId("capability-reviewed-dmm")).toBeNull();
+  });
+
+  it("CAP-9 a recovery transport error accepts nothing and the retry revalidates through list/get", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const { store, panel } = await renderStations({ transport });
+    const assistant = await driveToCapability(store, panel);
+    await reviewCapabilityViaUi(assistant);
+    const model = structuredClone(store.getState().assistant.wizard.model);
+
+    store.wizardSetModel(model);
+    transport.nextCapabilityRecoveryFailure = "Capability store disconnected.";
+    expect(await store.wizardRestoreCapabilityReviews()).toBe(false);
+    const error = await within(assistant).findByTestId("capability-recovery-error");
+    expect(error.textContent).toContain("Capability store disconnected");
+    expect(store.getState().assistant.wizard.capabilities).toEqual({});
+
+    fireEvent.click(within(error).getByText("Reconnect & recover exact reviews"));
+    await within(assistant).findByTestId("capability-recovery-success");
+    expect(store.getState().assistant.wizard.capabilities.dmm?.review).toBeTruthy();
+  });
+
+  it("CAP-10 a late inspect response cannot repopulate capability state after the model changes", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const { store, panel } = await renderStations({ transport });
+    await driveToCapability(store, panel);
+    const originalRequest = transport.request.bind(transport);
+    let release!: () => void;
+    let responseReady!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const ready = new Promise<void>((resolve) => { responseReady = resolve; });
+    vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      const response = await originalRequest(request);
+      if (request.method === "station.assistant.driver.capability.inspect") {
+        responseReady();
+        await gate;
+      }
+      return response;
+    });
+
+    const inspection = store.wizardInspectCapability("dmm");
+    await ready;
+    store.wizardSetModel({
+      ...structuredClone(store.getState().assistant.wizard.model),
+      instruments: [{
+        ...structuredClone(store.getState().assistant.wizard.model.instruments[0]!),
+        parameters: [{ path: "voltage" }, { path: "current" }],
+      }],
+    });
+    release();
+
+    expect(await inspection).toBe(false);
+    expect(store.getState().assistant.wizard.capabilities).toEqual({});
+  });
+
+  it("CAP-11 a late review confirmation cannot make a changed model appear reviewed", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const { store, panel } = await renderStations({ transport });
+    const assistant = await driveToCapability(store, panel);
+    await store.wizardInspectCapability("dmm");
+    await within(assistant).findByTestId("capability-inventory-dmm");
+    const originalRequest = transport.request.bind(transport);
+    let release!: () => void;
+    let responseReady!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const ready = new Promise<void>((resolve) => { responseReady = resolve; });
+    vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      const response = await originalRequest(request);
+      if (request.method === "station.assistant.driver.capability.review.confirm") {
+        responseReady();
+        await gate;
+      }
+      return response;
+    });
+
+    const confirmation = store.wizardConfirmCapabilityReview("dmm");
+    await ready;
+    store.wizardSetModel({
+      ...structuredClone(store.getState().assistant.wizard.model),
+      instruments: [{
+        ...structuredClone(store.getState().assistant.wizard.model.instruments[0]!),
+        parameters: [{ path: "voltage" }, { path: "frequency" }],
+      }],
+    });
+    release();
+
+    expect(await confirmation).toBe(false);
+    expect(store.getState().assistant.wizard.capabilities).toEqual({});
+    expect(store.wizardCapabilityReviewProgress()).toEqual({ reviewed: 0, total: 1 });
   });
 });
 

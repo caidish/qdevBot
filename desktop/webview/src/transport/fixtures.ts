@@ -7,6 +7,7 @@
 import type {
   DesktopAuditEntry,
   DesktopDashboardLayout,
+  DesktopExperimentSummary,
   DesktopHarnessState,
   DesktopProjectSummary,
   DesktopRequestMethod,
@@ -41,6 +42,31 @@ export function fixtureManagedRuntime(state: DesktopManagedRuntimeSummary["state
 }
 
 export const FIXTURE_PROJECT_PATH = "/Users/scientist/Projects/auto-tip";
+
+export const FIXTURE_TUTORIAL_PROJECT_PATH = "/Users/scientist/QDevBot Projects/QDevBot Tutorial";
+
+/** Dedicated Tutorial sample Project: one control Experiment on the bundled simulator. */
+export function fixtureTutorialProject(): { project: DesktopProjectSummary; experiment: DesktopExperimentSummary } {
+  const experiment: DesktopExperimentSummary = {
+    experimentId: "tutorial-gate-scan",
+    name: "Simulated gate scan",
+    mainNotebook: "experiment.ipynb",
+    stationId: "station-sim-01",
+    createdAt: "2026-07-29T08:00:00.000Z",
+    sessions: [],
+  };
+  return {
+    project: {
+      projectId: "proj-tutorial-0001",
+      name: "QDevBot Tutorial",
+      path: FIXTURE_TUTORIAL_PROJECT_PATH,
+      createdAt: "2026-07-29T08:00:00.000Z",
+      updatedAt: "2026-07-29T08:00:00.000Z",
+      experiments: [experiment],
+    },
+    experiment,
+  };
+}
 
 export function fixtureProject(): DesktopProjectSummary {
   return {
@@ -443,6 +469,10 @@ export const ADAPTER_CAPABILITIES: DesktopRequestMethod[] = [
   "project.close",
   "project.recent.list",
   "tutorial.create",
+  "tutorial.status",
+  "tutorial.prompt",
+  "tutorial.recovery.demonstrate",
+  "tutorial.delete",
   "experiment.create",
   "experiment.start",
   "experiment.stop",
@@ -459,9 +489,11 @@ export const ADAPTER_CAPABILITIES: DesktopRequestMethod[] = [
   "runtime.managed.install",
   "station.import",
   "station.list",
+  "station.detail.get",
   "station.endpoint.add",
   "station.assistant.catalog",
   "station.assistant.draft.save",
+  "station.assistant.draft.list",
   "station.assistant.draft.get",
   "station.assistant.audit.list",
   "station.assistant.driver.attachment.stage",
@@ -469,6 +501,8 @@ export const ADAPTER_CAPABILITIES: DesktopRequestMethod[] = [
   "station.assistant.driver.attachment.list",
   "station.assistant.driver.capability.inspect",
   "station.assistant.driver.capability.review.confirm",
+  "station.assistant.driver.capability.list",
+  "station.assistant.driver.capability.get",
   "station.assistant.driver.review.confirm",
   "station.assistant.profile.preview",
   "station.assistant.revision.commit",

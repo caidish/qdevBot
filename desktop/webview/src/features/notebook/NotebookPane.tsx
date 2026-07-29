@@ -20,8 +20,7 @@ const CELL_STATUS_DOT: Record<string, string> = {
  */
 export function NotebookPane() {
   const store = useDesktopStore();
-  const { notebook, notebookLoading, files, filesLoading, runtime, selection, controlFrontend } = useDesktopState();
-  const [tab, setTab] = useState<"notebook" | "files" | "audit">("notebook");
+  const { notebook, notebookLoading, files, filesLoading, runtime, selection, controlFrontend, tutorial, notebookTab: tab } = useDesktopState();
   const [expanded, setExpanded] = useState(false);
   const [labPath, setLabPath] = useState<string | null>(null);
   const [preview, setPreview] = useState<{
@@ -43,8 +42,15 @@ export function NotebookPane() {
     controlFrontend &&
     controlFrontend.experimentId === selection.experimentId &&
     (controlFrontend.phase === "required" || controlFrontend.phase === "attested")
-      ? controlFrontend
-      : null;
+      ? { jupyterLabUrl: controlFrontend.jupyterLabUrl, notebookPath: controlFrontend.notebookPath }
+      : // Tutorial consent mirror: while the guided approval pends, the exact
+        // control notebook opens so the JupyterLab consent dialog stays visible.
+        tutorial &&
+        tutorial.phase === "approval-pending" &&
+        tutorial.experimentId === selection.experimentId &&
+        labUrl
+        ? { jupyterLabUrl: labUrl, notebookPath: tutorial.notebookPath }
+        : null;
   const attachSrc = attach ? buildLabFileUrl(attach.jupyterLabUrl, attach.notebookPath) : null;
   const showLab = expanded || attachSrc !== null;
   const iframeSrc = attachSrc ?? (expanded ? (labPath ? fileSrc : rootSrc) : null);
@@ -64,7 +70,7 @@ export function NotebookPane() {
         <div className="qdb-notebook-tabs" role="tablist">
           <button
             className={`qdb-tab${tab === "notebook" ? " qdb-tab--active" : ""}`}
-            onClick={() => setTab("notebook")}
+            onClick={() => store.setNotebookTab("notebook")}
             role="tab"
             aria-selected={tab === "notebook"}
             data-testid="tab-notebook"
@@ -74,7 +80,7 @@ export function NotebookPane() {
           <button
             className={`qdb-tab${tab === "files" ? " qdb-tab--active" : ""}`}
             onClick={() => {
-              setTab("files");
+              store.setNotebookTab("files");
               void store.loadFiles();
             }}
             role="tab"
@@ -85,7 +91,7 @@ export function NotebookPane() {
           </button>
           <button
             className={`qdb-tab${tab === "audit" ? " qdb-tab--active" : ""}`}
-            onClick={() => setTab("audit")}
+            onClick={() => store.setNotebookTab("audit")}
             role="tab"
             aria-selected={tab === "audit"}
             data-testid="tab-audit"

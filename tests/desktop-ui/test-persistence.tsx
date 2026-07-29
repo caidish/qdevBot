@@ -89,6 +89,91 @@ describe("PERSIST: layout preference sanitization and restore", () => {
     expect(window.height).toBeLessThanOrEqual(600);
   });
 
+  it("PERSIST-8 accepts only bounded, exact Station-model candidates and caps the draft set", () => {
+    const candidate = {
+      draftRevision: 3,
+      attachmentBindings: [{
+        attachmentId: "attachment-1",
+        driverRevisionId: "1".repeat(64),
+        sourceSha256: "2".repeat(64),
+        sourceReviewId: "review-1",
+      }],
+      model: {
+        schemaVersion: "qdevbot.station-yaml-builder/1",
+        instruments: [{
+          name: "dmm",
+          driverRevisionId: "1".repeat(64),
+          address: "USB0::1::INSTR",
+          init: [{ name: "timeout", value: { kind: "number", value: 2 } }],
+          parameters: [{ path: "voltage", label: "Voltage", unit: "V", limits: [-10, 10] }],
+        }],
+      },
+    };
+    const many = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`draft-${index}`, candidate]));
+    const sanitized = sanitizeLayoutPrefs({ assistantModelsByDraft: many });
+    expect(Object.keys(sanitized.assistantModelsByDraft ?? {})).toHaveLength(16);
+    expect(sanitized.assistantModelsByDraft?.["draft-0"]).toEqual(candidate);
+  });
+
+  it("PERSIST-9 rejects malformed, oversized, credential-key, and credential-value model candidates", () => {
+    const base = {
+      draftRevision: 1,
+      attachmentBindings: [{
+        attachmentId: "attachment-1",
+        driverRevisionId: "a".repeat(64),
+        sourceSha256: "b".repeat(64),
+        sourceReviewId: "review-1",
+      }],
+      model: {
+        schemaVersion: "qdevbot.station-yaml-builder/1",
+        instruments: [{
+          name: "meter",
+          driverRevisionId: "a".repeat(64),
+          init: [{ name: "timeout", value: { kind: "number", value: 1 } }],
+          parameters: [{ path: "voltage" }],
+        }],
+      },
+    };
+    const sanitizeOne = (value: unknown) =>
+      sanitizeLayoutPrefs({ assistantModelsByDraft: { draft: value } }).assistantModelsByDraft?.draft;
+
+    expect(sanitizeOne({ ...base, forged: true })).toBeUndefined();
+    expect(sanitizeOne({
+      ...base,
+      model: { ...base.model, instruments: [{ ...base.model.instruments[0], label: "x" }] },
+    })).toBeUndefined();
+    expect(sanitizeOne({
+      ...base,
+      model: {
+        ...base.model,
+        instruments: [{
+          ...base.model.instruments[0],
+          init: [{ name: "api_key", value: { kind: "string", value: "not-even-a-real-key" } }],
+        }],
+      },
+    })).toBeUndefined();
+    expect(sanitizeOne({
+      ...base,
+      model: {
+        ...base.model,
+        instruments: [{
+          ...base.model.instruments[0],
+          init: [{ name: "timeout", value: { kind: "string", value: `sk-${"x".repeat(24)}` } }],
+        }],
+      },
+    })).toBeUndefined();
+    expect(sanitizeOne({
+      ...base,
+      model: {
+        ...base.model,
+        instruments: [{
+          ...base.model.instruments[0],
+          parameters: [{ path: "voltage", label: "x".repeat(140_000) }],
+        }],
+      },
+    })).toBeUndefined();
+  });
+
   it("PERSIST-3 corrupt stored state fails safe to defaults, never throws", () => {
     const prefs = createMemoryPrefsStore({ splitRatio: Number.NaN, windows: { instrument: { x: "bad" } } as never });
     const store = new DesktopStore(new DesktopClient(new MockTransport({ latency: 0 })), { prefs });

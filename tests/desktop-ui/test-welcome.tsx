@@ -6,14 +6,17 @@
  */
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 /** Boot the app. Launch restore reopens the last available Project → workspace. */
 async function renderBooted(latency = 0) {
@@ -200,6 +203,97 @@ describe("WEL: Welcome information architecture", () => {
     fireEvent.change(within(panel).getByLabelText("Import station name"), { target: { value: "Picked Station" } });
     fireEvent.click(within(panel).getByText("Import"));
     await within(panel).findByText("Picked Station");
+  });
+
+  it("WEL-12 Station detail uses the exact payload and never presents a registry summary as live health", async () => {
+    const { transport } = await renderWelcome();
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.click(screen.getByTestId("action-stations"));
+    const panel = await screen.findByTestId("welcome-stations");
+    const row = await within(panel).findByTestId("station-station-sim-01");
+    expect(within(row).getByTestId("station-registry-health-station-sim-01").textContent).toContain(
+      "registry: healthy · not live",
+    );
+    expect(within(row).getByTitle("Registry summary only — not a live connection indicator").className).not.toContain("qdb-dot--ok");
+
+    fireEvent.click(within(row).getByTestId("station-detail-open-station-sim-01"));
+    const detail = await within(row).findByTestId("station-detail-station-sim-01");
+    const registry = await within(detail).findByTestId("station-detail-registry");
+    expect(registry.textContent).toContain("registry-summary");
+    expect(registry.textContent).toContain("liveVerified: false");
+    expect(registry.textContent).toContain("not proof that instruments are connected, online, or healthy now");
+    const live = within(detail).getByTestId("station-detail-live");
+    expect(live.textContent).toContain("Project context required");
+    expect(within(live).getByTestId("station-detail-project-guide").textContent).toContain("Open or create a Project");
+
+    const call = requestSpy.mock.calls.find(([request]) => request.method === "station.detail.get");
+    expect(call?.[0].payload).toEqual({ stationId: "station-sim-01" });
+  });
+
+  it("WEL-13 an active Project can run the real project-scoped health RPC from detail", async () => {
+    const { transport } = await renderBooted();
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.click(screen.getByTestId("nav-home"));
+    await screen.findByTestId("recent-projects");
+    fireEvent.click(screen.getByTestId("action-stations"));
+    const panel = await screen.findByTestId("welcome-stations");
+    const row = within(panel).getByTestId("station-station-sim-01");
+    fireEvent.click(within(row).getByTestId("station-detail-open-station-sim-01"));
+    const detail = await within(row).findByTestId("station-detail-station-sim-01");
+    fireEvent.click(within(detail).getByTestId("station-detail-check-station-sim-01"));
+    await screen.findByTestId("agent-pane");
+    const healthCall = requestSpy.mock.calls.find(([request]) => request.method === "station.health");
+    expect(healthCall?.[0].payload).toEqual({
+      projectId: "proj-fixture-0001",
+      stationId: "station-sim-01",
+      allowIdentityQueries: false,
+    });
+  });
+
+  it("WEL-14 Station detail error accepts no stale data and reconnects in place", async () => {
+    const { transport } = await renderWelcome();
+    transport.nextStationDetailFailure = "Station detail service disconnected.";
+    fireEvent.click(screen.getByTestId("action-stations"));
+    const panel = await screen.findByTestId("welcome-stations");
+    const row = within(panel).getByTestId("station-station-sim-01");
+    fireEvent.click(within(row).getByTestId("station-detail-open-station-sim-01"));
+    const error = await within(row).findByTestId("station-detail-error");
+    expect(error.textContent).toContain("service disconnected");
+    expect(within(row).queryByTestId("station-detail-registry")).toBeNull();
+    fireEvent.click(within(error).getByText("Reconnect & retry"));
+    await within(row).findByTestId("station-detail-registry");
+  });
+
+  it("WEL-15 a late Station detail response cannot replace the newer selection", async () => {
+    const { transport, store } = await renderWelcome();
+    const originalRequest = transport.request.bind(transport);
+    let release!: () => void;
+    let firstReady!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const ready = new Promise<void>((resolve) => { firstReady = resolve; });
+    let held = false;
+    vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      const response = await originalRequest(request);
+      if (request.method === "station.detail.get" && !held) {
+        held = true;
+        firstReady();
+        await gate;
+      }
+      return response;
+    });
+
+    fireEvent.click(screen.getByTestId("action-stations"));
+    const panel = await screen.findByTestId("welcome-stations");
+    fireEvent.click(within(panel).getByTestId("station-detail-open-station-sim-01"));
+    await ready;
+    fireEvent.click(within(panel).getByTestId("station-detail-open-station-real-02"));
+    const current = await within(panel).findByTestId("station-detail-station-real-02");
+    expect((await within(current).findByTestId("station-detail-registry")).textContent).toContain("Registry summary: degraded");
+    release();
+    await waitFor(() => {
+      expect(store.getState().stationDetail.stationId).toBe("station-real-02");
+      expect(store.getState().stationDetail.detail?.station.stationId).toBe("station-real-02");
+    });
   });
 
   it("NAV-4 every workspace exposes an obvious back-to-home control and discoverable Station flows", async () => {

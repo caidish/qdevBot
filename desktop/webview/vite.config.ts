@@ -20,6 +20,12 @@ export default defineConfig({
         entryFileNames: "assets/[name].js",
         chunkFileNames: "assets/[name].js",
         assetFileNames: "assets/[name].[ext]",
+        // Keep the sizeable Station Assistant workflow out of the shell chunk.
+        // The static import still loads it before render, so this changes only
+        // artifact layout and preserves webview/test behaviour.
+        manualChunks(id) {
+          if (id.includes("/src/features/station/")) return "station";
+        },
       },
     },
   },

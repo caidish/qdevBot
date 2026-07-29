@@ -39,6 +39,16 @@ function InstrumentCapability({ instrumentName }: { instrumentName: string }) {
     return (
       <div className="qdb-review" data-testid={`capability-reviewed-${instrumentName}`}>
         <h5 className="qdb-panel-title">{instrumentName} — capability review recorded</h5>
+        <ul className="qdb-badge-row" data-testid={`capability-reviewed-honesty-${instrumentName}`}>
+          <li className="qdb-tag qdb-tag--warn">observationStatus: {inventory.observationStatus}</li>
+          <li className="qdb-tag qdb-tag--warn">runtimeVerified: {String(inventory.runtimeVerified)}</li>
+          <li className="qdb-tag qdb-tag--warn">complete: {String(inventory.complete)}</li>
+          <li className="qdb-tag qdb-tag--warn">trustedInventoryCompletion: {String(inventory.trustedInventoryCompletion)}</li>
+        </ul>
+        <p className="qdb-panel-note">
+          This is an exact persisted human review of an untrusted observation. It is not runtime verification,
+          authenticated inventory completion, or driver execution authorization.
+        </p>
         <HashRow label="reviewId" value={review.reviewId} testId={`capability-review-id-${instrumentName}`} />
         <HashRow
           label="reviewedParameterPathsSha256"
@@ -240,9 +250,27 @@ export function CapabilityPanel() {
         {progress.reviewed} of {progress.total} instruments reviewed — the preview unlocks when every instrument has
         an explicit capability review.
       </p>
-      {!anyEntry && (
+      {wizard.capabilityRecovery.loading && (
+        <p className="qdb-home-hint" role="status" data-testid="capability-recovery-loading">
+          Recovering exact durable reviews for this draft revision, model, driver source, and runtime…
+        </p>
+      )}
+      {!wizard.capabilityRecovery.loading && wizard.capabilityRecovery.recovered > 0 && (
+        <p className="qdb-panel-note" role="status" data-testid="capability-recovery-success">
+          Recovered {wizard.capabilityRecovery.recovered} exact durable review{wizard.capabilityRecovery.recovered === 1 ? "" : "s"}; honesty flags remain unchanged.
+        </p>
+      )}
+      {!wizard.capabilityRecovery.loading && wizard.capabilityRecovery.error && (
+        <div className="qdb-agent-error" role="alert" data-testid="capability-recovery-error">
+          <span>{wizard.capabilityRecovery.error}</span>
+          <button className="qdb-button" onClick={() => void store.wizardRestoreCapabilityReviews()}>
+            Reconnect & recover exact reviews
+          </button>
+        </div>
+      )}
+      {!anyEntry && !wizard.capabilityRecovery.loading && !wizard.capabilityRecovery.attempted && (
         <p className="qdb-panel-note" data-testid="capability-unknown">
-          Capability review state is unknown for this draft — re-inspect each instrument to continue.
+          Capability review state is not loaded for this model yet.
         </p>
       )}
       <ul className="qdb-station-list" data-testid="capability-instruments">

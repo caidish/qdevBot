@@ -38,7 +38,7 @@ type Section = "open" | "new" | "tutorial" | "stations" | null;
  */
 export function WelcomeScreen() {
   const store = useDesktopStore();
-  const { busy, recents, recentsLoading, restoreNotice, bootError, project, runtime } = useDesktopState();
+  const { busy, recents, recentsLoading, restoreNotice, bootError, project, runtime, tutorialSkipped } = useDesktopState();
   const [section, setSection] = useState<Section>(null);
   const [activeRecent, setActiveRecent] = useState(0);
   const activeRecentRef = useRef(0);
@@ -178,7 +178,13 @@ export function WelcomeScreen() {
         {!bootError && <nav className="qdb-home-actions" aria-label="Get started">
           <ActionRow label="Open Project…" section="open" current={section} onToggle={setSection} testId="action-open" disabled={Boolean(project)} />
           <ActionRow label="New Project…" section="new" current={section} onToggle={setSection} testId="action-new" disabled={Boolean(project)} />
-          <ActionRow label="Run Tutorial…" section="tutorial" current={section} onToggle={setSection} testId="action-tutorial" disabled={Boolean(project)} />
+          {tutorialSkipped ? (
+            <button className="qdb-action-row" onClick={store.tutorialShowAgain} data-testid="tutorial-show-again">
+              <span>Tutorial hidden — show again</span>
+            </button>
+          ) : (
+            <ActionRow label="Run Tutorial…" section="tutorial" current={section} onToggle={setSection} testId="action-tutorial" disabled={Boolean(project)} />
+          )}
           <ActionRow label="Stations…" section="stations" current={section} onToggle={setSection} testId="action-stations" disabled={false} />
         </nav>}
 
@@ -186,6 +192,7 @@ export function WelcomeScreen() {
         {section === "new" && <NewProjectPanel onDone={() => setSection(null)} />}
         {section === "tutorial" && <TutorialPanel onDone={() => setSection(null)} />}
         {section === "stations" && <StationsPanel />}
+        <TutorialDeletedPanel />
 
         <footer className="qdb-home-foot">
           <span>Keys stay local in ~/.qdevbot/config/ · no telemetry</span>
@@ -418,35 +425,51 @@ function NewProjectPanel({ onDone }: { onDone: () => void }) {
 
 function TutorialPanel({ onDone }: { onDone: () => void }) {
   const store = useDesktopStore();
-  const { tutorialBusy } = useDesktopState();
-  const [path, setPath] = useState("");
+  const { tutorialBusy, tutorialAction } = useDesktopState();
   return (
     <section className="qdb-panel" data-testid="run-tutorial">
       <p className="qdb-panel-text">
-        Creates a sample Project with a simulated Station and guides you through a plan, an approval, a simulated
-        scan, and session recovery. No hardware involved.
+        Creates or reopens the dedicated sample Project with a simulated Station, then guides you through a plan,
+        the JupyterLab consent, a simulated scan, the recorded result, and session recovery. No hardware involved.
       </p>
-      <div className="qdb-form-row">
-        <label className="qdb-field qdb-field--grow">
-          <span>Tutorial directory (optional)</span>
-          <input
-            className="qdb-input"
-            value={path}
-            onChange={(event) => setPath(event.target.value)}
-            placeholder="Default: ~/QDevBot Projects/QDevBot Tutorial"
-            aria-label="Tutorial directory"
-          />
-        </label>
+      {tutorialAction.error && (
+        <p className="qdb-error-text" role="alert" data-testid="tutorial-error">
+          {tutorialAction.error}
+        </p>
+      )}
+      <div className="qdb-panel-actions">
         <button
           className="qdb-button qdb-button--primary"
           onClick={async () => {
-            await store.runTutorial(path.trim() || undefined);
-            onDone();
+            if (await store.tutorialCreate()) onDone();
           }}
           disabled={tutorialBusy}
           data-testid="run-tutorial-button"
         >
-          {tutorialBusy ? "Creating…" : "Start tutorial"}
+          {tutorialBusy ? "Creating…" : "Run Tutorial"}
+        </button>
+        <button className="qdb-button" onClick={store.tutorialDismiss} data-testid="tutorial-skip">
+          Skip
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** Post-delete receipt on Home: recoverable trash path, verbatim. */
+function TutorialDeletedPanel() {
+  const store = useDesktopStore();
+  const { tutorialBusy, tutorialDeleted } = useDesktopState();
+  if (!tutorialDeleted) return null;
+  return (
+    <section className="qdb-panel" data-testid="tutorial-deleted">
+      <p className="qdb-panel-text">
+        Tutorial sample deleted — it remains recoverable at{" "}
+        <code data-testid="tutorial-recovery-path">{tutorialDeleted.recoveryPath}</code>.
+      </p>
+      <div className="qdb-panel-actions">
+        <button className="qdb-button" onClick={() => void store.tutorialCreate()} disabled={tutorialBusy} data-testid="tutorial-recreate">
+          Recreate the Tutorial sample
         </button>
       </div>
     </section>
@@ -455,7 +478,7 @@ function TutorialPanel({ onDone }: { onDone: () => void }) {
 
 function StationsPanel() {
   const store = useDesktopStore();
-  const { stations, stationsLoading, tutorialBusy, driverProbe } = useDesktopState();
+  const { stations, stationsLoading, tutorialBusy, driverProbe, stationDetail } = useDesktopState();
   const [trustStationId, setTrustStationId] = useState<string | null>(null);
   const trustStation = trustStationId
     ? stations.find((station) => station.stationId === trustStationId) ?? null
@@ -499,8 +522,20 @@ function StationsPanel() {
           {visibleStations.map((station) => (
             <li key={station.stationId} className="qdb-station-row-wrap" data-testid={`station-${station.stationId}`}>
               <span className="qdb-station-row">
-                <span className={`qdb-dot qdb-dot--${station.health === "healthy" ? "ok" : station.health === "degraded" ? "busy" : station.health === "failed" ? "danger" : "muted"}`} />
-                <span className="qdb-station-name">{station.name}</span>
+                <span className="qdb-dot qdb-dot--muted" title="Registry summary only — not a live connection indicator" />
+                <button
+                  type="button"
+                  className="qdb-station-name qdb-station-detail-trigger"
+                  aria-expanded={stationDetail.stationId === station.stationId}
+                  aria-controls={`station-detail-${station.stationId}`}
+                  onClick={() => {
+                    if (stationDetail.stationId === station.stationId) store.closeStationDetail();
+                    else void store.loadStationDetail(station.stationId);
+                  }}
+                  data-testid={`station-detail-open-${station.stationId}`}
+                >
+                  {station.name}
+                </button>
                 <span className="qdb-station-path">{station.profilePath}</span>
                 <span className="qdb-tag" data-testid={`station-type-${station.stationId}`}>{station.stationType}</span>
                 <span
@@ -510,7 +545,9 @@ function StationsPanel() {
                 >
                   {station.controlReadiness}
                 </span>
-                <span className="qdb-station-health">{station.health}</span>
+                <span className="qdb-station-health" data-testid={`station-registry-health-${station.stationId}`}>
+                  registry: {station.health} · not live
+                </span>
                 <span
                   className={`qdb-tag ${station.safetyLock ? "qdb-tag--warn" : ""}`}
                   title={station.safetyLock ? "Safety state unknown — writes are blocked" : "No active safety lock"}
@@ -606,6 +643,7 @@ function StationsPanel() {
                   </button>
                 )}
               </span>
+              {stationDetail.stationId === station.stationId && <StationDetailPanel stationId={station.stationId} />}
             </li>
           ))}
         </ul>
@@ -716,7 +754,7 @@ function StationsPanel() {
           <div className="qdb-panel-actions">
             <button
               className="qdb-button qdb-button--primary"
-              onClick={() => void store.runTutorial()}
+              onClick={() => void store.tutorialCreate()}
               disabled={tutorialBusy}
               data-testid="station-simulated-start"
             >
@@ -832,6 +870,89 @@ function StationsPanel() {
       {trustStation && (
         <ExecutionTrustDialog station={trustStation} onClose={() => setTrustStationId(null)} />
       )}
+    </section>
+  );
+}
+
+function StationDetailPanel({ stationId }: { stationId: string }) {
+  const store = useDesktopStore();
+  const { stationDetail, project, stationHealth } = useDesktopState();
+  if (stationDetail.stationId !== stationId) return null;
+  return (
+    <section
+      id={`station-detail-${stationId}`}
+      className="qdb-station-detail"
+      aria-label="Station Library detail"
+      data-testid={`station-detail-${stationId}`}
+    >
+      <div className="qdb-assistant-section-head">
+        <div>
+          <p className="qdb-eyebrow">Station Library detail</p>
+          <h4 className="qdb-panel-title">{stationDetail.detail?.station.name ?? "Loading Station…"}</h4>
+        </div>
+        <button className="qdb-button" onClick={store.closeStationDetail} aria-label="Close Station detail">
+          Close
+        </button>
+      </div>
+
+      {stationDetail.loading ? (
+        <p className="qdb-home-hint" role="status" data-testid="station-detail-loading">Loading authoritative Library detail…</p>
+      ) : stationDetail.error ? (
+        <div className="qdb-agent-error" role="alert" data-testid="station-detail-error">
+          <span>{stationDetail.error}</span>
+          <button className="qdb-button" onClick={() => void store.loadStationDetail(stationId)}>
+            Reconnect & retry
+          </button>
+        </div>
+      ) : stationDetail.detail ? (
+        <div className="qdb-station-detail-grid">
+          <article className="qdb-station-detail-card" data-testid="station-detail-registry">
+            <span className="qdb-eyebrow">{stationDetail.detail.health.registry.authority}</span>
+            <h5>Registry summary: {stationDetail.detail.health.registry.status}</h5>
+            <ul className="qdb-badge-row">
+              <li className="qdb-tag qdb-tag--warn">liveVerified: false</li>
+              <li className="qdb-tag">checkedAt: none</li>
+              <li className={`qdb-tag${stationDetail.detail.health.registry.safetyLock ? " qdb-tag--warn" : ""}`}>
+                safetyLock: {String(stationDetail.detail.health.registry.safetyLock)}
+              </li>
+            </ul>
+            <p className="qdb-panel-note">
+              This saved registry status is useful metadata, not proof that instruments are connected, online, or healthy now.
+            </p>
+            <dl className="qdb-station-detail-data">
+              <div><dt>Profile</dt><dd><code>{stationDetail.detail.station.profilePath}</code></dd></div>
+              <div><dt>Profile hash</dt><dd><code>{stationDetail.detail.station.profileHash}</code></dd></div>
+              <div><dt>Control readiness</dt><dd>{stationDetail.detail.station.controlReadiness}</dd></div>
+            </dl>
+          </article>
+          <article className="qdb-station-detail-card qdb-station-detail-card--live" data-testid="station-detail-live">
+            <span className="qdb-eyebrow">{stationDetail.detail.health.live.authority}</span>
+            <h5>Live health: Project context required</h5>
+            <p className="qdb-panel-text">{stationDetail.detail.health.live.reason}</p>
+            {project ? (
+              <div className="qdb-panel-actions">
+                <button
+                  className="qdb-button qdb-button--primary"
+                  disabled={stationHealth.loading && stationHealth.stationId === stationId}
+                  onClick={async () => {
+                    await store.checkStationHealth(stationId);
+                    store.returnToWorkspace();
+                  }}
+                  data-testid={`station-detail-check-${stationId}`}
+                >
+                  {stationHealth.loading && stationHealth.stationId === stationId
+                    ? "Checking in Project…"
+                    : `Check live health in ${project.name}`}
+                </button>
+              </div>
+            ) : (
+              <p className="qdb-panel-note" data-testid="station-detail-project-guide">
+                Open or create a Project, then select this Station in New Experiment and run “Check Station health”.
+              </p>
+            )}
+          </article>
+        </div>
+      ) : null}
     </section>
   );
 }

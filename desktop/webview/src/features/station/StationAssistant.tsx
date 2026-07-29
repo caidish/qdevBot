@@ -32,7 +32,7 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
   const [resumeId, setResumeId] = useState("");
 
   useEffect(() => {
-    void store.wizardLoadRevisions();
+    void Promise.all([store.wizardListDrafts(), store.wizardLoadRevisions()]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -85,6 +85,13 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
           Draft “{wizard.draft.name}” · id <code>{wizard.draft.draftId}</code> · revision {wizard.draft.revision}
         </p>
       )}
+      {wizard.modelCandidateRestored && (
+        <p className="qdb-panel-note" role="status" data-testid="assistant-model-candidate-restored">
+          Restored a bounded local Station-model candidate for this exact draft revision and attachment set. It is
+          not trusted evidence: persisted capability reviews count only after the adapter revalidates the exact
+          model, runtime, driver source, and source review through capability.list/get.
+        </p>
+      )}
 
       {wizard.error && (
         <p className="qdb-error-text" role="alert" data-testid="assistant-error">
@@ -94,6 +101,66 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
 
       {wizard.step === "draft" && (
         <div data-testid="assistant-draft-step">
+          <section className="qdb-assistant-drafts" aria-labelledby="assistant-drafts-heading">
+            <div className="qdb-assistant-section-head">
+              <div>
+                <h4 className="qdb-panel-title" id="assistant-drafts-heading">Durable drafts</h4>
+                <p className="qdb-panel-note">Discovered from this adapter — browser preferences are not the source of truth.</p>
+              </div>
+              <button
+                type="button"
+                className="qdb-button"
+                onClick={() => void store.wizardListDrafts()}
+                disabled={wizard.draftsLoading}
+                data-testid="assistant-drafts-refresh"
+              >
+                {wizard.draftsLoading ? "Refreshing…" : "Refresh"}
+              </button>
+            </div>
+            {wizard.draftsError ? (
+              <div className="qdb-agent-error" role="alert" data-testid="assistant-drafts-error">
+                <span>{wizard.draftsError}</span>
+                <button className="qdb-button" onClick={() => void store.wizardListDrafts()}>Reconnect & retry</button>
+              </div>
+            ) : wizard.draftsLoading && wizard.drafts.length === 0 ? (
+              <p className="qdb-home-hint" role="status" data-testid="assistant-drafts-loading">Discovering durable drafts…</p>
+            ) : wizard.drafts.length === 0 ? (
+              <p className="qdb-home-hint" data-testid="assistant-drafts-empty">No durable drafts on this adapter. Create one below.</p>
+            ) : (
+              <ul className="qdb-draft-list" data-testid="assistant-drafts-list">
+                {wizard.drafts.map((draft) => {
+                  const active = wizard.draft?.draftId === draft.draftId;
+                  return (
+                    <li key={draft.draftId}>
+                      <button
+                        type="button"
+                        className={`qdb-draft-card${active ? " qdb-draft-card--active" : ""}`}
+                        aria-current={active ? "true" : undefined}
+                        onClick={() => void store.wizardLoadDraft(draft.draftId)}
+                        disabled={wizard.loading || active}
+                        data-testid={`assistant-draft-${draft.draftId}`}
+                      >
+                        <span className="qdb-draft-card-main">
+                          <strong>{draft.name}</strong>
+                          <code>{draft.draftId}</code>
+                        </span>
+                        <span className="qdb-draft-card-meta">
+                          revision {draft.revision} · {draft.driverAttachments.length} driver{draft.driverAttachments.length === 1 ? "" : "s"} · updated {draft.updatedAt.slice(0, 16).replace("T", " ")}
+                        </span>
+                        <span className="qdb-tag">{active ? "open" : "Resume"}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {wizard.lastDraftId && !wizard.drafts.some((draft) => draft.draftId === wizard.lastDraftId) && (
+              <p className="qdb-panel-note" data-testid="assistant-local-draft-hint">
+                Local fallback hint: <code>{wizard.lastDraftId}</code>. It was not returned by durable discovery; load it only if you expect this adapter to know it.
+              </p>
+            )}
+          </section>
+
           <form
             className="qdb-form-row"
             onSubmit={(event) => {
@@ -126,43 +193,31 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
             the Assistant reloads the latest instead of overwriting it.
           </p>
 
-          {wizard.lastDraftId && wizard.draft?.draftId !== wizard.lastDraftId && (
-            <div className="qdb-form-row" data-testid="assistant-resume-row">
-              <span className="qdb-panel-text">
-                Resume draft <code data-testid="assistant-last-draft-id">{wizard.lastDraftId}</code>?
-              </span>
-              <button
-                className="qdb-button"
-                onClick={() => void store.wizardLoadDraft(wizard.lastDraftId!)}
-                disabled={wizard.loading}
-                data-testid="assistant-resume"
-              >
-                {wizard.loading ? "Loading…" : "Resume draft"}
+          <details className="qdb-advanced">
+            <summary>Advanced: resume by exact draft ID</summary>
+            <form
+              className="qdb-form-row"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void store.wizardLoadDraft(resumeId);
+              }}
+            >
+              <label className="qdb-field qdb-field--grow">
+                <span>Draft ID</span>
+                <input
+                  className="qdb-input"
+                  value={resumeId}
+                  onChange={(event) => setResumeId(event.target.value)}
+                  placeholder="e.g. 3f8a…-…"
+                  aria-label="Draft ID to resume"
+                  data-testid="assistant-resume-input"
+                />
+              </label>
+              <button className="qdb-button" type="submit" disabled={wizard.loading || !resumeId.trim()} data-testid="assistant-resume-manual">
+                Load draft
               </button>
-            </div>
-          )}
-          <form
-            className="qdb-form-row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void store.wizardLoadDraft(resumeId);
-            }}
-          >
-            <label className="qdb-field qdb-field--grow">
-              <span>Resume by draft ID</span>
-              <input
-                className="qdb-input"
-                value={resumeId}
-                onChange={(event) => setResumeId(event.target.value)}
-                placeholder="e.g. 3f8a…-…"
-                aria-label="Draft ID to resume"
-                data-testid="assistant-resume-input"
-              />
-            </label>
-            <button className="qdb-button" type="submit" disabled={wizard.loading || !resumeId.trim()} data-testid="assistant-resume-manual">
-              Load draft
-            </button>
-          </form>
+            </form>
+          </details>
 
           <div className="qdb-assistant-revisions" data-testid="revision-list">
             <h4 className="qdb-panel-title">Committed revisions on this adapter</h4>

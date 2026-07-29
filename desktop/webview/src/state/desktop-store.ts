@@ -5,7 +5,12 @@
  */
 
 import { createContext, useContext, useSyncExternalStore } from "react";
-import { createPrefsStore, sanitizeLayoutPrefs, type PrefsStore } from "./persistence";
+import {
+  createPrefsStore,
+  sanitizeLayoutPrefs,
+  type PrefsStore,
+  type StationAssistantModelCandidatePrefs,
+} from "./persistence";
 import type {
   DesktopExperimentSummary,
   DesktopHarnessState,
@@ -19,6 +24,7 @@ import type {
   DesktopStationAssistantAuditEntry,
   DesktopStationAssistantDraft,
   DesktopStationControlDescriptorV1,
+  DesktopStationDetail,
   DesktopStationDriverAttachment,
   DesktopStationDriverEvidence,
   DesktopStationDriverRevisionWithSource,
@@ -28,6 +34,7 @@ import type {
   DesktopStationPromotionEvidence,
   DesktopStationRevision,
   DesktopStationSummary,
+  DesktopTutorialJourneyState,
 } from "../../../../src/desktop/contract";
 import type { DesktopStructuredStationV1 } from "../../../../src/desktop/station-yaml-builder-service";
 import { DesktopClient, DesktopRequestError } from "../transport/client";
@@ -226,6 +233,10 @@ export type StationCapabilityInventory =
   DesktopResponsePayloads["station.assistant.driver.capability.inspect"]["inventory"];
 export type StationCapabilityReview =
   DesktopResponsePayloads["station.assistant.driver.capability.review.confirm"]["review"];
+export type StationReviewedCapability =
+  DesktopResponsePayloads["station.assistant.driver.capability.get"]["capability"];
+export type StationCapabilityReviewSummary =
+  DesktopResponsePayloads["station.assistant.driver.capability.list"]["capabilities"][number];
 
 /** Per-instrument capability inspect/review state. Cleared on any draft or
  * model change — the backend would reject stale hashes anyway, so the UI
@@ -243,13 +254,26 @@ export interface StationAssistantWizardState {
   draft: DesktopStationAssistantDraft | null;
   /** Persisted resumable draft (prefs); survives wizardReset. */
   lastDraftId: string | null;
+  /** Adapter-authoritative durable drafts. prefs lastDraftId is only a fallback hint. */
+  drafts: DesktopStationAssistantDraft[];
+  draftsLoading: boolean;
+  draftsError: string | null;
   loading: boolean;
   saving: boolean;
   mutating: boolean;
   attachments: StationAssistantWizardAttachment[];
   model: DesktopStructuredStationV1;
+  /** True only when model came from the bounded local candidate cache. */
+  modelCandidateRestored: boolean;
   /** Capability inspect/review state per model instrument name. */
   capabilities: Record<string, StationCapabilityState>;
+  /** Exact durable-review recovery for the current draft revision + structured model + runtime. */
+  capabilityRecovery: {
+    loading: boolean;
+    attempted: boolean;
+    recovered: number;
+    error: string | null;
+  };
   preview: DesktopStationProfilePreview | null;
   previewLoading: boolean;
   committing: boolean;
@@ -280,12 +304,17 @@ export function emptyStationAssistantWizard(lastDraftId: string | null = null): 
     step: "draft",
     draft: null,
     lastDraftId,
+    drafts: [],
+    draftsLoading: false,
+    draftsError: null,
     loading: false,
     saving: false,
     mutating: false,
     attachments: [],
     model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
+    modelCandidateRestored: false,
     capabilities: {},
+    capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
     preview: null,
     previewLoading: false,
     committing: false,
@@ -345,8 +374,25 @@ export interface DesktopState {
   recents: RecentProject[];
   recentsLoading: boolean;
   tutorialBusy: boolean;
+  /** Authoritative Tutorial journey for the open Project (tutorial.updated + hydration). */
+  tutorial: DesktopTutorialJourneyState | null;
+  /** Busy/error for guide-panel actions (prompt, demonstrate, delete). */
+  tutorialAction: { busy: boolean; error: string | null };
+  /** Post-delete receipt shown on Home (recoverable trash path, verbatim). */
+  tutorialDeleted: { recoveryPath: string } | null;
+  /** Prefs-only Welcome-row dismissal; zero transport involvement. */
+  tutorialSkipped: boolean;
+  /** Right-region tab, store-owned so deep links (Tutorial guide) can drive it. */
+  notebookTab: "notebook" | "files" | "audit";
   stations: DesktopStationSummary[];
   stationsLoading: boolean;
+  /** Project-free Library detail. Its registry summary is never a live health result. */
+  stationDetail: {
+    stationId: string | null;
+    loading: boolean;
+    detail: DesktopStationDetail | null;
+    error: string | null;
+  };
   /** In-flight station.driver.probe, keyed by Station; evidence lands on the refreshed Station. */
   driverProbe: { busy: boolean; stationId: string | null; error: string | null };
   /** Driver execution-trust review/confirm flow (station.revision.executionTrust.*). */
@@ -483,8 +529,14 @@ const initialState: DesktopState = {
   recents: [],
   recentsLoading: false,
   tutorialBusy: false,
+  tutorial: null,
+  tutorialAction: { busy: false, error: null },
+  tutorialDeleted: null,
+  tutorialSkipped: false,
+  notebookTab: "notebook",
   stations: [],
   stationsLoading: false,
+  stationDetail: { stationId: null, loading: false, detail: null, error: null },
   driverProbe: { busy: false, stationId: null, error: null },
   executionTrust: { busy: false, stationRevisionId: null, review: null, authorization: null, error: null },
   instruments: { checkedAt: null, byId: {} },
@@ -591,6 +643,10 @@ export class DesktopStore {
   private dashboardSaveSequence = 0;
   private dashboardTemplateLoadSequence = 0;
   private dashboardTemplateApplySequence = 0;
+  private stationDetailSequence = 0;
+  private wizardDraftListSequence = 0;
+  private wizardCapabilityRecoverySequence = 0;
+  private wizardCapabilityRecoveryPromise: Promise<boolean> | null = null;
   private dashboardEditGeneration = 0;
   private notebookLoadSequence = 0;
   private provenanceLoadSequence = 0;
@@ -619,6 +675,7 @@ export class DesktopStore {
       splitRatio: saved.splitRatio ?? this.state.splitRatio,
       rightCollapsed: saved.rightCollapsed ?? false,
       sidebarCollapsed: saved.sidebarCollapsed ?? false,
+      tutorialSkipped: saved.tutorialSkipped ?? false,
       analysisWarningSuppression:
         saved.analysisWarningSuppression ?? this.state.analysisWarningSuppression,
       assistant: saved.assistantLastDraftId
@@ -705,6 +762,22 @@ export class DesktopStore {
         payload.project.projectId !== this.state.project.projectId
       ) return;
       this.set({ project: payload.project });
+    });
+    client.on("tutorial.updated", (payload, event) => {
+      // Project fence + stale-segment fence: only the authoritative journey of
+      // the open Project, with its own tail Session in its lineage, may drive
+      // the guide. Events never extend a lineage backwards.
+      const project = this.state.project;
+      const journey = payload.journey;
+      if (!project || event.projectId !== project.projectId || journey.projectId !== project.projectId) return;
+      if (journey.sessionId && journey.sessionLineage.at(-1) !== journey.sessionId) return;
+      const current = this.state.tutorial;
+      if (
+        current &&
+        current.runId === journey.runId &&
+        journey.sessionLineage.length < current.sessionLineage.length
+      ) return;
+      this.set({ tutorial: journey });
     });
     client.on("experiment.control.frontend.required", (payload, event) => {
       if (!this.forControlLifecycleEvent(payload.experimentId, payload.sessionId, event)) return;
@@ -1490,6 +1563,7 @@ export class DesktopStore {
         safety: safety ?? { safetyLock: false },
         selection: { experimentId: selection.experimentId, sessionId: selection.sessionId },
         agentSessionId: selection.sessionId,
+        tutorial: authoritative.tutorial ?? null,
         viewBySession: {
           ...this.state.viewBySession,
           [contextKey]: { ...existingView, harness, hydrated: selection.sessionId === null },
@@ -1593,6 +1667,7 @@ export class DesktopStore {
       harness: null,
       controlFrontend: null,
       analysisKernel: null,
+      tutorial: null,
       measurements: {},
       measurementsByExperiment: {},
       measurementRetention: { measurementsTruncated: false },
@@ -2775,6 +2850,7 @@ export class DesktopStore {
       }
       void this.loadFiles();
       void this.loadSafety();
+      void this.refreshTutorial();
     } catch (error) {
       this.set({ agentError: describeError(error) });
       throw error;
@@ -2814,7 +2890,7 @@ export class DesktopStore {
 
   /** Load everything the Welcome screen shows: recent Projects and Stations. */
   loadWelcome = async (): Promise<void> => {
-    await Promise.all([this.loadRecents(), this.loadStations()]);
+    await Promise.all([this.loadRecents(), this.loadStations(), this.wizardListDrafts()]);
   };
 
   loadRecents = async (): Promise<void> => {
@@ -2837,6 +2913,46 @@ export class DesktopStore {
       this.set({ stationsLoading: false });
       this.pushToast("error", "Station list unavailable", describeError(error));
     }
+  };
+
+  /**
+   * Load Project-free Station Library detail. The response deliberately keeps
+   * the registry summary separate from fresh Project-runtime health; the UI
+   * must never turn the former into an online/healthy claim.
+   */
+  loadStationDetail = async (stationId: string): Promise<boolean> => {
+    const requestStationId = stationId.trim();
+    if (!requestStationId) return false;
+    const sequence = ++this.stationDetailSequence;
+    this.set({ stationDetail: { stationId: requestStationId, loading: true, detail: null, error: null } });
+    try {
+      const detail = await this.client.call("station.detail.get", { stationId: requestStationId });
+      if (sequence !== this.stationDetailSequence) return false;
+      if (
+        detail.station.stationId !== requestStationId ||
+        detail.health.registry.authority !== "registry-summary" ||
+        detail.health.registry.liveVerified !== false ||
+        detail.health.registry.checkedAt !== null ||
+        detail.health.live.authority !== "project-runtime-health" ||
+        detail.health.live.status !== "project-context-required" ||
+        detail.health.live.projectIdRequired !== true ||
+        detail.health.live.health !== null
+      ) {
+        throw new Error("Station detail authority was inconsistent; no health claim was accepted.");
+      }
+      this.set({ stationDetail: { stationId: requestStationId, loading: false, detail, error: null } });
+      return true;
+    } catch (error) {
+      if (sequence !== this.stationDetailSequence) return false;
+      const message = describeError(error);
+      this.set({ stationDetail: { stationId: requestStationId, loading: false, detail: null, error: message } });
+      return false;
+    }
+  };
+
+  closeStationDetail = (): void => {
+    this.stationDetailSequence += 1;
+    this.set({ stationDetail: { stationId: null, loading: false, detail: null, error: null } });
   };
 
   /**
@@ -2957,23 +3073,167 @@ export class DesktopStore {
     await this.openProject(entry.path);
   };
 
-  /** Create the guided tutorial Project with its simulated Station, then open it. */
-  runTutorial = async (path?: string): Promise<void> => {
-    if (!this.allowRecoveredAction("Starting the tutorial")) return;
+  /** Create or reopen the dedicated Tutorial sample Project (tutorial.create). */
+  tutorialCreate = async (): Promise<boolean> => {
+    if (!this.allowRecoveredAction("Starting the tutorial")) return false;
     if (this.state.project) {
       this.pushToast("warning", "Active Project", "Close the active Project before starting the tutorial.");
-      return;
+      return false;
     }
-    this.set({ tutorialBusy: true });
+    this.set({ tutorialBusy: true, tutorialAction: { busy: false, error: null } });
     try {
-      const { project, station } = await this.client.call("tutorial.create", path ? { path } : {});
-      this.pushToast("success", "Tutorial ready", `Sample Project created with simulated Station “${station.name}”.`);
+      const { project, journey } = await this.client.call("tutorial.create", {});
+      this.set({ tutorial: journey, tutorialDeleted: null });
       await this.enterWorkspace(project);
+      this.pushToast("success", "Tutorial ready", "Sample Project created or reopened with its simulated Station.");
+      return true;
     } catch (error) {
-      this.pushToast("error", "Tutorial failed", describeError(error));
+      const message = describeError(error);
+      this.set({ tutorialAction: { busy: false, error: message } });
+      this.pushToast("error", "Tutorial failed", message);
+      return false;
     } finally {
       this.set({ tutorialBusy: false });
     }
+  };
+
+  /** Refresh the journey after opening a Project; a missing journey is normal. */
+  refreshTutorial = async (): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    try {
+      const { journey } = await this.client.call("tutorial.status", { projectId: project.projectId });
+      this.set({ tutorial: journey });
+    } catch (error) {
+      const message = describeError(error);
+      if (/no Tutorial journey/i.test(message)) {
+        if (this.state.tutorial) this.set({ tutorial: null });
+      } else {
+        this.pushToast("error", "Tutorial status failed", message);
+      }
+    }
+  };
+
+  /** Prefs-only Welcome-row dismissal: zero transport, zero files. */
+  tutorialDismiss = (): void => {
+    this.set({ tutorialSkipped: true });
+    this.prefs.save({ tutorialSkipped: true });
+  };
+
+  tutorialShowAgain = (): void => {
+    this.set({ tutorialSkipped: false });
+    this.prefs.save({ tutorialSkipped: false });
+  };
+
+  /**
+   * Send the guided Agent prompt (tutorial.prompt). Allowed only while the
+   * authoritative runtime shows the journey's own control Session connected —
+   * never from local optimism.
+   */
+  tutorialSendPrompt = async (): Promise<boolean> => {
+    const project = this.state.project;
+    const journey = this.state.tutorial;
+    if (!project || !journey) return false;
+    const runtime = this.state.runtime;
+    const controlReady = Boolean(
+      journey.sessionId &&
+        runtime?.controlExperimentId === journey.experimentId &&
+        runtime.controlSessionId === journey.sessionId &&
+        runtime.instrMcp === "connected",
+    );
+    if (!controlReady) {
+      this.pushToast(
+        "warning",
+        "Control not ready",
+        "The Tutorial control Session is not connected yet — start or resume it before sending the guided prompt.",
+      );
+      return false;
+    }
+    this.set({ tutorialAction: { busy: true, error: null } });
+    try {
+      await this.client.call("tutorial.prompt", { projectId: project.projectId, tutorialId: journey.tutorialId });
+      this.set({ tutorialAction: { busy: false, error: null } });
+      return true;
+    } catch (error) {
+      const message = describeError(error);
+      this.set({ tutorialAction: { busy: false, error: message } });
+      this.pushToast("error", "Guided prompt failed", message);
+      return false;
+    }
+  };
+
+  /** Inject the recoverable control failure (tutorial.recovery.demonstrate). */
+  tutorialDemonstrateRecovery = async (): Promise<boolean> => {
+    const project = this.state.project;
+    const journey = this.state.tutorial;
+    if (!project || !journey) return false;
+    this.set({ tutorialAction: { busy: true, error: null } });
+    try {
+      const { runtime } = await this.client.call("tutorial.recovery.demonstrate", {
+        projectId: project.projectId,
+        tutorialId: journey.tutorialId,
+      });
+      this.runtimeStatusSequence += 1;
+      this.set({ runtime, tutorialAction: { busy: false, error: null } });
+      return true;
+    } catch (error) {
+      const message = describeError(error);
+      this.set({ tutorialAction: { busy: false, error: message } });
+      this.pushToast("error", "Recovery demonstration failed", message);
+      return false;
+    }
+  };
+
+  /**
+   * Delete the sample Project (tutorial.delete). The typed path is compared
+   * byte-exact locally first — a mismatch sends NO request at all.
+   */
+  tutorialDelete = async (confirmProjectPath: string): Promise<boolean> => {
+    const project = this.state.project;
+    const journey = this.state.tutorial;
+    if (!project || !journey) return false;
+    if (confirmProjectPath !== project.path) {
+      this.set({ tutorialAction: { busy: false, error: "The typed Project directory does not match exactly." } });
+      return false;
+    }
+    this.set({ tutorialAction: { busy: true, error: null } });
+    try {
+      const result = await this.client.call("tutorial.delete", {
+        projectId: project.projectId,
+        tutorialId: journey.tutorialId,
+        confirmDelete: true,
+        confirmProjectPath,
+      });
+      this.client.setSessionContext(null);
+      this.set({
+        project: null,
+        runtime: null,
+        tutorial: null,
+        tutorialDeleted: { recoveryPath: result.recoveryPath },
+        tutorialAction: { busy: false, error: null },
+        selection: { experimentId: null, sessionId: null },
+        stream: [],
+        harness: null,
+        measurements: {},
+        measurementsByExperiment: {},
+        instruments: { checkedAt: null, byId: {} },
+        instrumentsByExperiment: {},
+        viewBySession: {},
+        screen: "welcome",
+        history: [],
+      });
+      void this.loadWelcome();
+      return true;
+    } catch (error) {
+      const message = describeError(error);
+      this.set({ tutorialAction: { busy: false, error: message } });
+      this.pushToast("error", "Delete Tutorial failed", message);
+      return false;
+    }
+  };
+
+  setNotebookTab = (tab: "notebook" | "files" | "audit"): void => {
+    this.set({ notebookTab: tab });
   };
 
   /** Import an existing station.yaml into the global Station Registry. */
@@ -3102,6 +3362,106 @@ export class DesktopStore {
     this.set({ assistant: { ...this.state.assistant, wizard: { ...this.state.assistant.wizard, ...patch } } });
   }
 
+  private wizardAttachmentBindings(
+    attachments: StationAssistantWizardAttachment[],
+  ): StationAssistantModelCandidatePrefs["attachmentBindings"] {
+    return attachments
+      .map((entry) => ({
+        attachmentId: entry.attachment.attachmentId,
+        driverRevisionId: entry.driver.driverRevisionId,
+        sourceSha256: entry.driver.sourceSha256,
+        sourceReviewId: entry.attachment.driverReview?.reviewId ?? null,
+      }))
+      .sort((left, right) => left.attachmentId.localeCompare(right.attachmentId));
+  }
+
+  private clearWizardModelCandidate(draftId: string): void {
+    const candidates = { ...(this.prefs.load().assistantModelsByDraft ?? {}) };
+    if (!(draftId in candidates)) return;
+    delete candidates[draftId];
+    this.prefs.save({ assistantModelsByDraft: candidates });
+  }
+
+  private persistWizardModelCandidate(model: DesktopStructuredStationV1): void {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    if (!draft) return;
+    if (model.instruments.length === 0) {
+      this.clearWizardModelCandidate(draft.draftId);
+      return;
+    }
+    const candidate: StationAssistantModelCandidatePrefs = {
+      draftRevision: draft.revision,
+      attachmentBindings: this.wizardAttachmentBindings(wizard.attachments),
+      model: structuredClone(model),
+    };
+    // Reuse the persistence boundary's full size/shape/credential sanitizer;
+    // an invalid candidate is deleted rather than written optimistically.
+    const accepted = sanitizeLayoutPrefs({
+      assistantModelsByDraft: { [draft.draftId]: candidate },
+    }).assistantModelsByDraft?.[draft.draftId];
+    if (!accepted) {
+      this.clearWizardModelCandidate(draft.draftId);
+      return;
+    }
+    const previous = this.prefs.load().assistantModelsByDraft ?? {};
+    const orderedIds = Object.keys(previous).filter((id) => id !== draft.draftId).slice(-15);
+    const next = Object.fromEntries(orderedIds.map((id) => [id, previous[id]!]));
+    this.prefs.save({ assistantModelsByDraft: { ...next, [draft.draftId]: accepted } });
+  }
+
+  private restoreWizardModelCandidate(
+    draft: DesktopStationAssistantDraft,
+    attachments: StationAssistantWizardAttachment[],
+  ): DesktopStructuredStationV1 | null {
+    const candidate = this.prefs.load().assistantModelsByDraft?.[draft.draftId];
+    if (!candidate) return null;
+    const exact =
+      candidate.draftRevision === draft.revision &&
+      canonicalJson(candidate.attachmentBindings) === canonicalJson(this.wizardAttachmentBindings(attachments)) &&
+      candidate.model.instruments.every((instrument) =>
+        attachments.some((entry) => entry.driver.driverRevisionId === instrument.driverRevisionId),
+      );
+    if (!exact) {
+      this.clearWizardModelCandidate(draft.draftId);
+      return null;
+    }
+    return structuredClone(candidate.model);
+  }
+
+  /** Adapter-authoritative durable draft discovery. Local prefs are only a
+   * convenience hint when this request is unavailable; they never define the
+   * discovered set. Late list responses are fenced by sequence. */
+  wizardListDrafts = async (): Promise<boolean> => {
+    const sequence = ++this.wizardDraftListSequence;
+    this.setWizard({ draftsLoading: true, draftsError: null });
+    try {
+      const { drafts } = await this.client.call("station.assistant.draft.list", {});
+      if (sequence !== this.wizardDraftListSequence) return false;
+      const seen = new Set<string>();
+      for (const draft of drafts) {
+        if (
+          draft.schemaVersion !== "qdevbot.station-assistant-draft/2" ||
+          typeof draft.draftId !== "string" ||
+          !draft.draftId ||
+          !Number.isInteger(draft.revision) ||
+          draft.revision < 1 ||
+          seen.has(draft.draftId)
+        ) throw new Error("Station Assistant draft list was malformed; no discovered drafts were accepted.");
+        seen.add(draft.draftId);
+      }
+      const ordered = [...drafts].sort(
+        (left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.draftId.localeCompare(right.draftId),
+      );
+      this.setWizard({ drafts: ordered, draftsLoading: false, draftsError: null });
+      return true;
+    } catch (error) {
+      if (sequence !== this.wizardDraftListSequence) return false;
+      this.setWizard({ drafts: [], draftsLoading: false, draftsError: describeError(error) });
+      return false;
+    }
+  };
+
   private wizardFail(title: string, error: unknown): void {
     const message = describeError(error);
     this.setWizard({
@@ -3148,6 +3508,11 @@ export class DesktopStore {
     this.pushToast("info", "Preview invalidated", "The draft changed after the preview was generated; generate a fresh preview before committing.");
   }
 
+  private invalidateWizardCapabilityRecovery(): void {
+    this.wizardCapabilityRecoverySequence += 1;
+    this.wizardCapabilityRecoveryPromise = null;
+  }
+
   private async refreshWizardAttachments(): Promise<void> {
     const draft = this.state.assistant.wizard.draft;
     if (!draft) return;
@@ -3156,7 +3521,15 @@ export class DesktopStore {
     });
     // Every attachment mutation bumps the draft revision — capability hashes
     // would mismatch server-side, so review state fails closed to unknown.
-    this.setWizard({ draft: freshDraft, attachments, capabilities: {} });
+    this.invalidateWizardCapabilityRecovery();
+    this.clearWizardModelCandidate(draft.draftId);
+    this.setWizard({
+      draft: freshDraft,
+      attachments,
+      capabilities: {},
+      capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
+      modelCandidateRestored: false,
+    });
   }
 
   /** Create the draft (or rename the open one), then move to the Drivers step. */
@@ -3176,9 +3549,21 @@ export class DesktopStore {
             name: trimmed,
           })
         : await this.client.call("station.assistant.draft.save", { name: trimmed });
+      this.invalidateWizardCapabilityRecovery();
+      if (wizard.draft) this.clearWizardModelCandidate(wizard.draft.draftId);
       this.prefs.save({ assistantLastDraftId: draft.draftId });
-      this.setWizard({ draft, lastDraftId: draft.draftId, saving: false, step: "drivers", capabilities: {} });
+      this.setWizard({
+        draft,
+        lastDraftId: draft.draftId,
+        saving: false,
+        step: "drivers",
+        capabilities: {},
+        capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
+        model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
+        modelCandidateRestored: false,
+      });
       await Promise.all([this.wizardRefresh(), this.wizardLoadAudit()]);
+      void this.wizardListDrafts();
       return true;
     } catch (error) {
       this.wizardFail("Draft save failed", error);
@@ -3197,6 +3582,8 @@ export class DesktopStore {
         this.client.call("station.assistant.driver.attachment.list", { draftId: trimmed }),
         this.client.call("station.assistant.audit.list", { draftId: trimmed }),
       ]);
+      const modelCandidate = this.restoreWizardModelCandidate(draft, attachments);
+      this.invalidateWizardCapabilityRecovery();
       this.prefs.save({ assistantLastDraftId: draft.draftId });
       this.setWizard({
         draft,
@@ -3207,9 +3594,10 @@ export class DesktopStore {
         step: "drivers",
         preview: null,
         revision: null,
-        // There is no capability list/get RPC: after a (re)load, review state
-        // is unknown and each instrument needs a fresh inspect + confirm.
         capabilities: {},
+        capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
+        model: modelCandidate ?? { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
+        modelCandidateRestored: Boolean(modelCandidate),
       });
       return true;
     } catch (error) {
@@ -3227,7 +3615,29 @@ export class DesktopStore {
         this.client.call("station.assistant.draft.get", { draftId: draft.draftId }),
         this.client.call("station.assistant.driver.attachment.list", { draftId: draft.draftId }),
       ]);
-      this.setWizard({ draft: freshDraft, attachments, loading: false });
+      const changed = freshDraft.revision !== draft.revision;
+      if (changed) {
+        this.invalidateWizardCapabilityRecovery();
+        this.clearWizardModelCandidate(draft.draftId);
+      }
+      this.setWizard({
+        draft: freshDraft,
+        attachments,
+        loading: false,
+        ...(changed
+          ? {
+              capabilities: {},
+              capabilityRecovery: {
+                loading: false,
+                attempted: true,
+                recovered: 0,
+                error: "The draft revision changed. Exact capability reviews must be recovered again or re-inspected.",
+              },
+              model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
+              modelCandidateRestored: false,
+            }
+          : {}),
+      });
     } catch (error) {
       this.wizardFail("Draft reload failed", error);
     }
@@ -3343,15 +3753,163 @@ export class DesktopStore {
   };
 
   /**
+   * Recover exact, durable capability reviews for the current draft revision,
+   * structured model, source review, and runtime. The list result is only an
+   * index: every entry is fetched and cross-checked before it can satisfy the
+   * UI gate. Empty/stale/malformed results clear all capability state and ask
+   * for re-inspection; partial exact recovery keeps only the proven entries.
+   */
+  wizardRestoreCapabilityReviews = (): Promise<boolean> => {
+    if (this.wizardCapabilityRecoveryPromise) return this.wizardCapabilityRecoveryPromise;
+    const operation = this.performWizardCapabilityRecovery();
+    this.wizardCapabilityRecoveryPromise = operation;
+    void operation.finally(() => {
+      if (this.wizardCapabilityRecoveryPromise === operation) this.wizardCapabilityRecoveryPromise = null;
+    });
+    return operation;
+  };
+
+  private async performWizardCapabilityRecovery(): Promise<boolean> {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    if (!draft || wizard.model.instruments.length === 0) return false;
+    const model = structuredClone(wizard.model);
+    const modelSha256 = sha256HexUtf8(canonicalJson(model));
+    const sequence = ++this.wizardCapabilityRecoverySequence;
+    this.setWizard({
+      capabilities: {},
+      capabilityRecovery: { loading: true, attempted: true, recovered: 0, error: null },
+    });
+    const query = { draftId: draft.draftId, expectedRevision: draft.revision, model };
+    try {
+      const { capabilities: summaries } = await this.client.call(
+        "station.assistant.driver.capability.list",
+        query,
+      );
+      if (sequence !== this.wizardCapabilityRecoverySequence) return false;
+      const byInstrument = new Map<string, StationCapabilityReviewSummary>();
+      for (const summary of summaries) {
+        if (
+          byInstrument.has(summary.instrumentName) ||
+          !model.instruments.some((instrument) => instrument.name === summary.instrumentName) ||
+          summary.observationStatus !== "observed" ||
+          summary.trustedInventoryCompletion !== false ||
+          summary.complete !== false ||
+          summary.runtimeVerified !== false
+        ) throw new Error("Recovered capability index was inconsistent; re-inspect every instrument.");
+        byInstrument.set(summary.instrumentName, summary);
+      }
+
+      const recovered = await Promise.all(
+        summaries.map(async (summary) => {
+          const { capability } = await this.client.call("station.assistant.driver.capability.get", {
+            ...query,
+            inventoryId: summary.inventoryId,
+          });
+          return { summary, capability };
+        }),
+      );
+      if (sequence !== this.wizardCapabilityRecoverySequence) return false;
+      const current = this.state.assistant.wizard;
+      if (
+        current.draft?.draftId !== draft.draftId ||
+        current.draft.revision !== draft.revision ||
+        sha256HexUtf8(canonicalJson(current.model)) !== modelSha256
+      ) return false;
+
+      const next: Record<string, StationCapabilityState> = {};
+      for (const { summary, capability } of recovered) {
+        const instrument = model.instruments.find((candidate) => candidate.name === summary.instrumentName);
+        const attachment = current.attachments.find(
+          (candidate) => candidate.driver.driverRevisionId === instrument?.driverRevisionId,
+        );
+        if (!instrument || !attachment || !this.isRecoveredCapabilityExact(summary, capability, modelSha256, attachment)) {
+          throw new Error("Recovered capability detail did not match the current model, runtime, or driver source; re-inspect every instrument.");
+        }
+        next[instrument.name] = {
+          inventory: capability.inventory,
+          review: capability.review,
+          inspecting: false,
+          confirming: false,
+          error: null,
+        };
+      }
+
+      const missing = model.instruments.filter((instrument) => !next[instrument.name]).map((instrument) => instrument.name);
+      const error = summaries.length === 0
+        ? "No exact durable capability review matches this draft revision, model, driver source, and runtime. Re-inspect every instrument."
+        : missing.length > 0
+          ? `Recovered ${summaries.length} exact review${summaries.length === 1 ? "" : "s"}; re-inspect: ${missing.join(", ")}.`
+          : null;
+      this.setWizard({
+        capabilities: next,
+        capabilityRecovery: { loading: false, attempted: true, recovered: summaries.length, error },
+      });
+      return summaries.length > 0;
+    } catch (error) {
+      if (sequence !== this.wizardCapabilityRecoverySequence) return false;
+      this.setWizard({
+        capabilities: {},
+        capabilityRecovery: {
+          loading: false,
+          attempted: true,
+          recovered: 0,
+          error: `${describeError(error)} No persisted capability review was accepted; re-inspect every instrument.`,
+        },
+      });
+      return false;
+    }
+  }
+
+  private isRecoveredCapabilityExact(
+    summary: StationCapabilityReviewSummary,
+    capability: StationReviewedCapability,
+    modelSha256: string,
+    attachment: StationAssistantWizardAttachment,
+  ): boolean {
+    const { inventory, review } = capability;
+    return (
+      summary.inventoryId === inventory.inventoryId &&
+      summary.capabilityReviewId === review.reviewId &&
+      summary.sourceReviewId === inventory.reviewId &&
+      summary.driverRevisionId === inventory.driverRevisionId &&
+      summary.sourceSha256 === inventory.sourceSha256 &&
+      summary.runtimeFingerprintHash === inventory.runtimeFingerprintHash &&
+      summary.structuredModelSha256 === inventory.structuredModelSha256 &&
+      summary.instrumentName === inventory.instrumentName &&
+      summary.reviewedParameterPathsSha256 === review.reviewedParameterPathsSha256 &&
+      summary.parameterCount === review.allowedParameterPaths.length &&
+      inventory.structuredModelSha256 === modelSha256 &&
+      inventory.driverRevisionId === attachment.driver.driverRevisionId &&
+      inventory.sourceSha256 === attachment.driver.sourceSha256 &&
+      inventory.reviewId === attachment.attachment.driverReview?.reviewId &&
+      inventory.observationStatus === "observed" &&
+      inventory.trustedInventoryCompletion === false &&
+      inventory.complete === false &&
+      inventory.runtimeVerified === false &&
+      inventory.allowedParameterPaths.length === 0 &&
+      review.inventoryId === inventory.inventoryId &&
+      review.driverRevisionId === inventory.driverRevisionId &&
+      review.sourceSha256 === inventory.sourceSha256 &&
+      review.runtimeFingerprintHash === inventory.runtimeFingerprintHash &&
+      review.structuredModelSha256 === inventory.structuredModelSha256 &&
+      review.confirmed === true
+    );
+  }
+
+  /**
    * Sandboxed capability observation for one model instrument
    * (station.assistant.driver.capability.inspect). The inventory is an
    * UNTRUSTED observation only — never a verified or complete capability set.
    */
   wizardInspectCapability = async (instrumentName: string): Promise<boolean> => {
+    if (this.wizardCapabilityRecoveryPromise) await this.wizardCapabilityRecoveryPromise;
     const wizard = this.state.assistant.wizard;
     const draft = wizard.draft;
     if (!draft) return false;
     if (wizard.capabilities[instrumentName]?.inspecting) return false;
+    const capabilitySequence = this.wizardCapabilityRecoverySequence;
+    const modelSha256 = sha256HexUtf8(canonicalJson(wizard.model));
     this.setWizard({
       capabilities: {
         ...wizard.capabilities,
@@ -3365,20 +3923,40 @@ export class DesktopStore {
         model: wizard.model,
         instrumentName,
       });
+      const current = this.state.assistant.wizard;
+      if (
+        capabilitySequence !== this.wizardCapabilityRecoverySequence ||
+        current.draft?.draftId !== draft.draftId ||
+        current.draft.revision !== draft.revision ||
+        sha256HexUtf8(canonicalJson(current.model)) !== modelSha256
+      ) return false;
       this.setWizard({
         capabilities: {
           ...this.state.assistant.wizard.capabilities,
           [instrumentName]: { inventory, review: null, inspecting: false, confirming: false, error: null },
         },
+        capabilityRecovery: {
+          loading: false,
+          attempted: true,
+          recovered: Object.values(this.state.assistant.wizard.capabilities).filter((candidate) => candidate.review).length,
+          error: null,
+        },
       });
       return true;
     } catch (error) {
+      if (capabilitySequence !== this.wizardCapabilityRecoverySequence) return false;
       if (await this.recoverWizardCasConflict(error)) return false;
       const message = describeError(error);
       this.setWizard({
         capabilities: {
           ...this.state.assistant.wizard.capabilities,
           [instrumentName]: { inventory: null, review: null, inspecting: false, confirming: false, error: message },
+        },
+        capabilityRecovery: {
+          loading: false,
+          attempted: true,
+          recovered: Object.values(this.state.assistant.wizard.capabilities).filter((candidate) => candidate.review).length,
+          error: null,
         },
       });
       this.pushToast("error", "Capability inspection failed", message);
@@ -3398,6 +3976,7 @@ export class DesktopStore {
     const entry = wizard.capabilities[instrumentName];
     if (!entry?.inventory || entry.confirming) return false;
     const inventory = entry.inventory;
+    const capabilitySequence = this.wizardCapabilityRecoverySequence;
     // Fail closed locally exactly like the backend: only a clean observation
     // may be reviewed.
     if (
@@ -3424,14 +4003,29 @@ export class DesktopStore {
         ),
         confirmed: true,
       });
+      const current = this.state.assistant.wizard.capabilities[instrumentName];
+      if (
+        capabilitySequence !== this.wizardCapabilityRecoverySequence ||
+        current?.inventory?.inventoryId !== inventory.inventoryId
+      ) return false;
       this.setWizard({
         capabilities: {
           ...this.state.assistant.wizard.capabilities,
           [instrumentName]: { inventory, review, inspecting: false, confirming: false, error: null },
         },
+        capabilityRecovery: {
+          loading: false,
+          attempted: true,
+          recovered: Object.values({
+            ...this.state.assistant.wizard.capabilities,
+            [instrumentName]: { inventory, review, inspecting: false, confirming: false, error: null },
+          }).filter((candidate) => candidate.review).length,
+          error: null,
+        },
       });
       return true;
     } catch (error) {
+      if (capabilitySequence !== this.wizardCapabilityRecoverySequence) return false;
       if (await this.recoverWizardCasConflict(error)) return false;
       const message = describeError(error);
       this.setWizard({
@@ -3450,7 +4044,15 @@ export class DesktopStore {
    * also invalidate every capability review (model hash binds the review). */
   wizardSetModel = (model: DesktopStructuredStationV1): void => {
     const hadPreview = Boolean(this.state.assistant.wizard.preview);
-    this.setWizard({ model, preview: null, capabilities: {} });
+    this.invalidateWizardCapabilityRecovery();
+    this.setWizard({
+      model,
+      modelCandidateRestored: false,
+      preview: null,
+      capabilities: {},
+      capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
+    });
+    this.persistWizardModelCandidate(model);
     if (hadPreview) {
       this.pushToast("info", "Preview cleared", "The Station model changed after the preview was generated; generate a fresh preview before committing.");
     }
@@ -3547,16 +4149,29 @@ export class DesktopStore {
   /** Step navigation (components gate which transitions are offered). */
   wizardGoToStep = (step: StationAssistantWizardStep): void => {
     this.setWizard({ step });
+    if (step === "capability" && this.state.assistant.wizard.model.instruments.length > 0) {
+      void this.wizardRestoreCapabilityReviews();
+    }
   };
 
   /** Back to the Draft step; the persisted lastDraftId survives for resume. */
   wizardReset = (): void => {
+    this.invalidateWizardCapabilityRecovery();
+    const current = this.state.assistant.wizard;
+    const reset = emptyStationAssistantWizard(current.lastDraftId);
     this.set({
       assistant: {
         ...this.state.assistant,
-        wizard: emptyStationAssistantWizard(this.state.assistant.wizard.lastDraftId),
+        wizard: {
+          ...reset,
+          drafts: current.drafts,
+          draftsLoading: current.draftsLoading,
+          draftsError: current.draftsError,
+          revisions: current.revisions,
+        },
       },
     });
+    void this.wizardListDrafts();
   };
 
   /** Register a remote InstrMCP endpoint as a Station. */
@@ -4057,6 +4672,17 @@ export class DesktopStore {
       return false;
     }
   };
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }
 
 function describeError(error: unknown): string {
