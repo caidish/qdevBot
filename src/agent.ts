@@ -58,6 +58,7 @@ import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig } from "./config.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 import { resolveModelFromConfig } from "./model-resolver.js";
+import { preserveExactOpenAIThinking } from "./exact-model-payload.js";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 
@@ -437,6 +438,13 @@ export async function createQdevBotSession(
     convertToLlm,
     getApiKey: configApiKeyResolver,
     transformContext,
+    onPayload: opts.modelResolution === "exact" && model
+      ? (payload, requestModel) => preserveExactOpenAIThinking(payload, requestModel, {
+          provider: model.provider,
+          modelId: model.id,
+          thinkingLevel,
+        })
+      : undefined,
   });
 
   // --- AgentSession with our tools ---
