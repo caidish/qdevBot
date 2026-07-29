@@ -2,9 +2,9 @@
  * Tests for qdevBot agent core functionality.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
-  loadConfig, parseModelRef, getQdevBotDir, removeUserDir,
+  parseModelRef, getQdevBotDir, removeUserDir,
   splitOldConfig, composeConfig,
   type QdevBotConfig, type ModelConfig, type InstrMCPConfig, type GenericMCPConfig, type SettingConfig,
 } from "../src/config.js";
@@ -41,11 +41,23 @@ const __dirname = dirname(__filename);
 const WORKSPACE_DIR = resolve(__dirname, "..", "workspace");
 
 describe("config", () => {
-  it("should return default config when no config file exists", () => {
-    const config = loadConfig();
-    expect(config).toBeDefined();
-    expect(config.agent).toBeDefined();
-    expect(config.agent.thinkingLevel).toBe("high");
+  it("should return default config when no config file exists", async () => {
+    const isolatedHome = mkdtempSync(join(tmpdir(), "qdevbot-config-default-"));
+    const previousHome = process.env.HOME;
+    try {
+      process.env.HOME = isolatedHome;
+      vi.resetModules();
+      const isolatedConfig = await import("../src/config.js");
+      const config = isolatedConfig.loadConfig();
+      expect(config).toBeDefined();
+      expect(config.agent).toBeDefined();
+      expect(config.agent.thinkingLevel).toBe("high");
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      vi.resetModules();
+      rmSync(isolatedHome, { recursive: true, force: true });
+    }
   });
 
   it("should parse model references correctly", () => {
