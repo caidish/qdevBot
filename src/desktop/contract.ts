@@ -89,9 +89,14 @@ export interface DesktopStationControlDescriptorV1 {
 }
 
 export interface DesktopStationAssistantSource {
+  sourceKind: "pinned-git-ref" | "bundled-fallback";
   repositoryPath: string;
+  repositoryRef: string;
   revision: string;
+  /** Repository-relative Git object path, never a claim that working-tree bytes were read. */
   stationExamplePath: string;
+  stationExampleHash: string;
+  fallbackReason?: string;
   qcodesVersion: string;
   qcodesSchemaPath: string;
   qcodesSchemaHash: string;

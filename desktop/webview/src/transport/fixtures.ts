@@ -352,9 +352,12 @@ export function fixtureRecentProjects(): RecentProjectEntry[] {
 export function fixtureStationCatalog(): StationCatalog {
   return {
     source: {
+      sourceKind: "pinned-git-ref",
       repositoryPath: "/Users/andrewwayne/instrMCP",
+      repositoryRef: "origin/main",
       revision: "7f5d8544dc107da995e0f99f78b19083dd005f49",
       stationExamplePath: "config/station.yaml",
+      stationExampleHash: "e09aa4f05e73715f751422339459a56d47dd777a03f7163edc7af3460b34cee4",
       qcodesVersion: "0.56.0",
       qcodesSchemaPath: "env/lib/python3.11/site-packages/qcodes/station/schema.json",
       qcodesSchemaHash: "sha256:9f2c4a1b7e01",

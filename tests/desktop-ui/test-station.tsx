@@ -12,12 +12,14 @@ import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
+import { fixtureStationCatalog } from "../../desktop/webview/src/transport/fixtures";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
+import type { DesktopStationAssistantCatalog } from "../../src/desktop/contract";
 
 afterEach(() => cleanup());
 
-async function renderBuilder() {
-  const transport = new MockTransport({ latency: 0 });
+async function renderBuilder(stationCatalog?: DesktopStationAssistantCatalog) {
+  const transport = new MockTransport({ latency: 0, stationCatalog });
   const client = new DesktopClient(transport);
   const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(
@@ -38,7 +40,8 @@ describe("STA: Station Builder (component, UI-only mock)", () => {
   it("STA-1 shows the real catalog identity: revision, schema, verified drivers, safety policy", async () => {
     const { builder } = await renderBuilder();
     const source = await within(builder).findByTestId("builder-source");
-    expect(source.textContent).toContain("instrMCP@7f5d854");
+    expect(source.textContent).toContain("instrMCP:origin/main@7f5d854");
+    expect(within(builder).getByTestId("builder-source-hash").textContent).toBe("e09aa4f05e73");
     expect(within(builder).getByTestId("builder-schema").textContent).toContain("schema.json");
     expect(within(builder).getByTestId("builder-drivers").textContent).toContain("mock_dac1");
     expect(within(builder).getByTestId("builder-policy").textContent).toContain("initial_value");
@@ -51,6 +54,20 @@ describe("STA: Station Builder (component, UI-only mock)", () => {
     // Canonical example is available read-only and clearly marked as hardware-writing.
     fireEvent.click(within(builder).getByTestId("builder-show-canonical"));
     expect(within(builder).getByTestId("builder-canonical").textContent).toContain("initial_value");
+  });
+
+  it("STA-1b labels the bundled audited fallback without implying a live local ref", async () => {
+    const stationCatalog = fixtureStationCatalog();
+    stationCatalog.source = {
+      ...stationCatalog.source,
+      sourceKind: "bundled-fallback",
+      repositoryPath: "bundled:instrMCP",
+      fallbackReason: "The pinned local Git object was unavailable or untrusted.",
+    };
+    const { builder } = await renderBuilder(stationCatalog);
+
+    expect(within(builder).getByTestId("builder-revision").textContent).toBe("Bundled audited snapshot@7f5d854");
+    expect(within(builder).getByTestId("builder-source-fallback").textContent).toContain("unavailable or untrusted");
   });
 
   it("STA-2 validate reports per-field issues for an invalid draft", async () => {

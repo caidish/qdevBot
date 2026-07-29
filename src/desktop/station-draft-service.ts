@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -16,8 +16,10 @@ import {
   SIMULATED_STATION_PROVIDER_REVISION,
 } from "./simulated-station-provider.js";
 import {
+  BUNDLED_INSTRMCP_REF,
   BUNDLED_INSTRMCP_REVISION,
   BUNDLED_INSTRMCP_STATION_PATH,
+  BUNDLED_INSTRMCP_STATION_SHA256,
   BUNDLED_INSTRMCP_STATION_YAML,
 } from "./instrmcp-station-reference.js";
 
@@ -32,11 +34,31 @@ interface PythonValidationResult {
 }
 
 interface StationReference {
+  sourceKind: DesktopStationAssistantSource["sourceKind"];
   repositoryPath: string;
+  repositoryRef: string;
   revision: string;
   stationExamplePath: string;
+  stationExampleHash: string;
+  fallbackReason?: string;
   yaml: string;
 }
+
+export interface DesktopStationReferencePolicy {
+  repositoryRef: string;
+  revision: string;
+  stationExamplePath: string;
+  stationExampleHash: string;
+  bundledYaml: string;
+}
+
+const DEFAULT_STATION_REFERENCE_POLICY: DesktopStationReferencePolicy = {
+  repositoryRef: BUNDLED_INSTRMCP_REF,
+  revision: BUNDLED_INSTRMCP_REVISION,
+  stationExamplePath: BUNDLED_INSTRMCP_STATION_PATH,
+  stationExampleHash: BUNDLED_INSTRMCP_STATION_SHA256,
+  bundledYaml: BUNDLED_INSTRMCP_STATION_YAML,
+};
 
 type ProviderResolver = (providerId: string, providerRevision: string) => boolean;
 type PathResolver = string | (() => string);
@@ -189,6 +211,7 @@ export class DesktopStationDraftService {
     private readonly instrMcpRepositoryResolver: PathResolver = process.env.QDEVBOT_INSTRMCP_PATH
       ?? join(homedir(), "instrMCP"),
     private readonly hasProvider: ProviderResolver = hasBundledProvider,
+    private readonly stationReferencePolicy: DesktopStationReferencePolicy = DEFAULT_STATION_REFERENCE_POLICY,
   ) {}
 
   async catalog(): Promise<DesktopStationAssistantCatalog> {
@@ -423,28 +446,48 @@ export class DesktopStationDraftService {
 
   private async stationReference(): Promise<StationReference> {
     const instrMcpRepository = resolvePath(this.instrMcpRepositoryResolver);
-    const stationExamplePath = join(instrMcpRepository, "config", "station.yaml");
-    if (existsSync(stationExamplePath)) {
-      let revision = "unavailable";
+    const policy = this.stationReferencePolicy;
+    const bundledHash = createHash("sha256").update(policy.bundledYaml).digest("hex");
+    if (bundledHash !== policy.stationExampleHash) {
+      throw new Error("The bundled instrMCP Station snapshot does not match its audited content hash.");
+    }
+    if (existsSync(instrMcpRepository)) {
       try {
-        const result = await execFileAsync("git", ["-C", instrMcpRepository, "rev-parse", "HEAD"], {
-          timeout: 5_000,
-          maxBuffer: 64 * 1024,
-        });
-        revision = result.stdout.trim();
+        const resolvedRef = await execFileAsync("git", [
+          "-C", instrMcpRepository, "rev-parse", "--verify", `${policy.repositoryRef}^{commit}`,
+        ], { timeout: 5_000, maxBuffer: 64 * 1024 });
+        const revision = resolvedRef.stdout.trim();
+        if (revision !== policy.revision) {
+          throw new Error(`${policy.repositoryRef} is not the audited instrMCP revision.`);
+        }
+        const shown = await execFileAsync("git", [
+          "-C", instrMcpRepository, "show", `${revision}:${policy.stationExamplePath}`,
+        ], { timeout: 5_000, maxBuffer: 1024 * 1024 });
+        const yaml = shown.stdout;
+        const stationExampleHash = createHash("sha256").update(yaml).digest("hex");
+        if (stationExampleHash !== policy.stationExampleHash) {
+          throw new Error("The synced instrMCP Station example does not match its audited content hash.");
+        }
+        return {
+          sourceKind: "pinned-git-ref",
+          repositoryPath: instrMcpRepository,
+          repositoryRef: policy.repositoryRef,
+          revision,
+          stationExamplePath: policy.stationExamplePath,
+          stationExampleHash,
+          yaml,
+        };
       } catch {}
-      return {
-        repositoryPath: instrMcpRepository,
-        revision,
-        stationExamplePath,
-        yaml: readFileSync(stationExamplePath, "utf8"),
-      };
     }
     return {
+      sourceKind: "bundled-fallback",
       repositoryPath: "bundled:instrMCP",
-      revision: BUNDLED_INSTRMCP_REVISION,
-      stationExamplePath: BUNDLED_INSTRMCP_STATION_PATH,
-      yaml: BUNDLED_INSTRMCP_STATION_YAML,
+      repositoryRef: policy.repositoryRef,
+      revision: policy.revision,
+      stationExamplePath: policy.stationExamplePath,
+      stationExampleHash: policy.stationExampleHash,
+      fallbackReason: "The pinned local Git object was unavailable or failed audited revision/hash verification.",
+      yaml: policy.bundledYaml,
     };
   }
 
@@ -468,9 +511,13 @@ export class DesktopStationDraftService {
       }
     }
     return {
+      sourceKind: reference.sourceKind,
       repositoryPath: reference.repositoryPath,
+      repositoryRef: reference.repositoryRef,
       revision: reference.revision,
       stationExamplePath: reference.stationExamplePath,
+      stationExampleHash: reference.stationExampleHash,
+      ...(reference.fallbackReason ? { fallbackReason: reference.fallbackReason } : {}),
       qcodesVersion: qcodesEvidence.qcodesVersion,
       qcodesSchemaPath: qcodesEvidence.qcodesSchemaPath,
       qcodesSchemaHash: qcodesEvidence.qcodesSchemaHash,

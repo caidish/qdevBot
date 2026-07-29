@@ -23,6 +23,7 @@ import type {
   DesktopRuntimeEnvironmentSummary,
   DesktopRuntimeStatus,
   DesktopSafetyState,
+  DesktopStationAssistantCatalog,
 } from "../../../../src/desktop/contract";
 import {
   ADAPTER_CAPABILITIES,
@@ -44,6 +45,7 @@ import { DESKTOP_SCHEMA_VERSION, type DesktopTransport } from "./types";
 export interface MockTransportOptions {
   /** Milliseconds between scripted events. Use 0 in tests, ~250 for humans. */
   latency?: number;
+  stationCatalog?: DesktopStationAssistantCatalog;
 }
 
 let eventSeq = 0;
@@ -119,9 +121,11 @@ export class MockTransport implements DesktopTransport {
   private sessionCounter = 0;
   private activeSessionId: string | null = null;
   private streaming = false;
+  private readonly stationCatalog: DesktopStationAssistantCatalog;
 
   constructor(options: MockTransportOptions = {}) {
     this.latency = options.latency ?? 250;
+    this.stationCatalog = structuredClone(options.stationCatalog ?? fixtureStationCatalog());
   }
 
   onEvent(listener: (event: DesktopEvent) => void): () => void {
@@ -432,7 +436,7 @@ export class MockTransport implements DesktopTransport {
         return this.success(request, { station });
       }
       case "station.assistant.catalog":
-        return this.success(request, { catalog: fixtureStationCatalog() });
+        return this.success(request, { catalog: structuredClone(this.stationCatalog) });
       case "station.draft.validate": {
         const payload = request.payload as { name: string; stationYaml: string; controlDescriptorJson?: string };
         const issues: Array<{ severity: "error" | "warning"; code: string; path: string; message: string }> = [];

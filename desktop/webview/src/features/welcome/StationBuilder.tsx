@@ -124,9 +124,16 @@ export function StationBuilder() {
           <div className="qdb-inst-reading">
             <span className="qdb-inst-key">Source</span>
             <code data-testid="builder-revision">
-              {catalog.source.repositoryPath.split("/").pop()}@{catalog.source.revision.slice(0, 7)}
+              {catalog.source.sourceKind === "pinned-git-ref"
+                ? `${catalog.source.repositoryPath.split("/").pop()}:${catalog.source.repositoryRef}@${catalog.source.revision.slice(0, 7)}`
+                : `Bundled audited snapshot@${catalog.source.revision.slice(0, 7)}`}
             </code>
+            <span className="qdb-inst-key qdb-inst-key--gap">file SHA-256</span>
+            <code data-testid="builder-source-hash">{catalog.source.stationExampleHash.slice(0, 12)}</code>
           </div>
+          {catalog.source.fallbackReason && (
+            <p className="qdb-panel-note" data-testid="builder-source-fallback">{catalog.source.fallbackReason}</p>
+          )}
           <div className="qdb-inst-reading">
             <span className="qdb-inst-key">QCoDeS</span>
             <code>{catalog.source.qcodesVersion}</code>

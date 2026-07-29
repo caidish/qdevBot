@@ -4,7 +4,9 @@
  * this reference instead of inventing a QCoDeS Station shape.
  */
 export const BUNDLED_INSTRMCP_REVISION = "7f5d8544dc107da995e0f99f78b19083dd005f49";
-export const BUNDLED_INSTRMCP_STATION_PATH = "bundled:instrMCP/config/station.yaml";
+export const BUNDLED_INSTRMCP_REF = "origin/main";
+export const BUNDLED_INSTRMCP_STATION_PATH = "config/station.yaml";
+export const BUNDLED_INSTRMCP_STATION_SHA256 = "e09aa4f05e73715f751422339459a56d47dd777a03f7163edc7af3460b34cee4";
 export const BUNDLED_INSTRMCP_STATION_YAML = `# Standard QCoDeS Station Configuration
 # This file uses the official QCoDeS station YAML format
 #
@@ -33,7 +35,7 @@ instruments:
         unit: V
         limits: [-10.0, 10.0]
         initial_value: 0.2
-
+${"        "}
   mock_dac2:
     type: qcodes.instrument_drivers.mock_instruments.MockDAC
     init:
@@ -69,5 +71,4 @@ instruments:
         unit: a.u.
         initial_value: 0.0
       noise:
-        initial_value: 1.0
-`;
+        initial_value: 1.0`;

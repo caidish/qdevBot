@@ -268,7 +268,16 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
   it("STA-INT: assistant catalog → draft.validate → station.create through the real adapter", async () => {
     // Real catalog: instrMCP-sourced identity, schema hash, verified drivers.
     const { catalog } = await client.call("station.assistant.catalog", {});
-    expect(catalog.source.revision).toMatch(/^[0-9a-f]{40}$/);
+    expect(["pinned-git-ref", "bundled-fallback"]).toContain(catalog.source.sourceKind);
+    expect(catalog.source.repositoryRef).toBe("origin/main");
+    expect(catalog.source.revision).toBe("7f5d8544dc107da995e0f99f78b19083dd005f49");
+    expect(catalog.source.stationExampleHash).toBe("e09aa4f05e73715f751422339459a56d47dd777a03f7163edc7af3460b34cee4");
+    if (catalog.source.sourceKind === "bundled-fallback") {
+      expect(catalog.source.repositoryPath).toBe("bundled:instrMCP");
+      expect(catalog.source.fallbackReason).toMatch(/pinned local Git object/i);
+    } else {
+      expect(catalog.source.fallbackReason).toBeUndefined();
+    }
     expect(catalog.source.repositoryPath).toContain("instrMCP");
     expect(catalog.source.qcodesVersion).toBeTruthy();
     expect(catalog.source.qcodesSchemaHash).toBeTruthy();

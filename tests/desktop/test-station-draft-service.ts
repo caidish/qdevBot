@@ -1,9 +1,54 @@
-import { describe, expect, it } from "vitest";
-import { homedir } from "node:os";
+import { afterEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
-import { DesktopStationDraftService } from "../../src/desktop/station-draft-service.js";
-import { BUNDLED_INSTRMCP_REVISION } from "../../src/desktop/instrmcp-station-reference.js";
+import { DesktopStationDraftService, type DesktopStationReferencePolicy } from "../../src/desktop/station-draft-service.js";
+import {
+  BUNDLED_INSTRMCP_REF,
+  BUNDLED_INSTRMCP_REVISION,
+  BUNDLED_INSTRMCP_STATION_SHA256,
+  BUNDLED_INSTRMCP_STATION_YAML,
+} from "../../src/desktop/instrmcp-station-reference.js";
+
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function git(repositoryPath: string, ...args: string[]): string {
+  return execFileSync("git", ["-C", repositoryPath, ...args], { encoding: "utf8" }).trim();
+}
+
+function createReferenceRepository(): {
+  repositoryPath: string;
+  policy: DesktopStationReferencePolicy;
+} {
+  const repositoryPath = mkdtempSync(join(tmpdir(), "qdevbot-instrmcp-reference-"));
+  roots.push(repositoryPath);
+  mkdirSync(join(repositoryPath, "config"), { recursive: true });
+  writeFileSync(join(repositoryPath, "config", "station.yaml"), BUNDLED_INSTRMCP_STATION_YAML, "utf8");
+  execFileSync("git", ["init", "-q", repositoryPath]);
+  git(repositoryPath, "config", "user.name", "QDevBot Test");
+  git(repositoryPath, "config", "user.email", "qdevbot@example.invalid");
+  git(repositoryPath, "add", "config/station.yaml");
+  git(repositoryPath, "commit", "-q", "-m", "audited station reference");
+  const revision = git(repositoryPath, "rev-parse", "HEAD");
+  git(repositoryPath, "update-ref", "refs/remotes/origin/main", revision);
+  return {
+    repositoryPath,
+    policy: {
+      repositoryRef: "origin/main",
+      revision,
+      stationExamplePath: "config/station.yaml",
+      stationExampleHash: createHash("sha256").update(BUNDLED_INSTRMCP_STATION_YAML).digest("hex"),
+      bundledYaml: BUNDLED_INSTRMCP_STATION_YAML,
+    },
+  };
+}
 
 const stationYaml = [
   "instruments:",
@@ -52,21 +97,41 @@ describe("DesktopStationDraftService", () => {
     const catalog = await service.catalog();
 
     expect(catalog.source).toMatchObject({
+      sourceKind: "bundled-fallback",
       repositoryPath: "bundled:instrMCP",
+      repositoryRef: BUNDLED_INSTRMCP_REF,
       revision: BUNDLED_INSTRMCP_REVISION,
-      stationExamplePath: "bundled:instrMCP/config/station.yaml",
+      stationExamplePath: "config/station.yaml",
+      stationExampleHash: BUNDLED_INSTRMCP_STATION_SHA256,
+      fallbackReason: expect.stringMatching(/pinned local Git object/i),
       qcodesVersion: "0.56.0",
     });
     expect(catalog.canonicalExampleYaml).toContain("MockParabola");
     expect(catalog.canonicalExampleYaml).toContain("initial_value");
+    expect(createHash("sha256").update(catalog.canonicalExampleYaml).digest("hex")).toBe(BUNDLED_INSTRMCP_STATION_SHA256);
     expect(catalog.safeStarterYaml).not.toContain("initial_value");
   });
 
-  it("derives its safe starter and verified examples from the synced instrMCP example plus selected QCoDeS schema", async () => {
-    const catalog = await new DesktopStationDraftService().catalog();
+  it("uses pinned Git-object bytes despite an ahead HEAD and dirty station worktree", async () => {
+    const { repositoryPath, policy } = createReferenceRepository();
+    writeFileSync(join(repositoryPath, "README.md"), "ahead\n", "utf8");
+    git(repositoryPath, "add", "README.md");
+    git(repositoryPath, "commit", "-q", "-m", "ahead work");
+    writeFileSync(join(repositoryPath, "config", "station.yaml"), "instruments: {}\n# dirty and untrusted\n", "utf8");
+    const catalog = await new DesktopStationDraftService(undefined, repositoryPath, undefined, policy).catalog();
 
-    expect(catalog.source.repositoryPath).toBe("/Users/andrewwayne/instrMCP");
-    expect(catalog.source.revision).toMatch(/^[a-f0-9]{40}$/);
+    expect(git(repositoryPath, "rev-parse", "HEAD")).not.toBe(policy.revision);
+    expect(git(repositoryPath, "status", "--short")).toContain("config/station.yaml");
+    expect(catalog.source).toMatchObject({
+      sourceKind: "pinned-git-ref",
+      repositoryPath,
+      repositoryRef: policy.repositoryRef,
+      revision: policy.revision,
+      stationExamplePath: "config/station.yaml",
+      stationExampleHash: policy.stationExampleHash,
+    });
+    expect(catalog.source).not.toHaveProperty("fallbackReason");
+    expect(catalog.canonicalExampleYaml).toBe(BUNDLED_INSTRMCP_STATION_YAML);
     expect(catalog.source.qcodesVersion).toBe("0.56.0");
     expect(catalog.source.qcodesSchemaHash).toMatch(/^[a-f0-9]{64}$/);
     expect(catalog.canonicalExampleYaml).toContain("initial_value");
@@ -75,6 +140,36 @@ describe("DesktopStationDraftService", () => {
       instrumentName: "mock_parabola",
       type: "qcodes.instrument_drivers.mock_instruments.MockParabola",
     });
+  });
+
+  it("falls back when origin/main is stale or missing", async () => {
+    const { repositoryPath, policy } = createReferenceRepository();
+    writeFileSync(join(repositoryPath, "README.md"), "new remote revision\n", "utf8");
+    git(repositoryPath, "add", "README.md");
+    git(repositoryPath, "commit", "-q", "-m", "move remote ref");
+    git(repositoryPath, "update-ref", "refs/remotes/origin/main", git(repositoryPath, "rev-parse", "HEAD"));
+
+    const stale = await new DesktopStationDraftService(undefined, repositoryPath, undefined, policy).catalog();
+    expect(stale.source.sourceKind).toBe("bundled-fallback");
+    expect(stale.canonicalExampleYaml).toBe(policy.bundledYaml);
+
+    git(repositoryPath, "update-ref", "-d", "refs/remotes/origin/main");
+    const missing = await new DesktopStationDraftService(undefined, repositoryPath, undefined, policy).catalog();
+    expect(missing.source.sourceKind).toBe("bundled-fallback");
+  });
+
+  it("falls back when a matching revision contains the wrong Station bytes", async () => {
+    const { repositoryPath, policy } = createReferenceRepository();
+    const bundledYaml = `${BUNDLED_INSTRMCP_STATION_YAML}\n# separately audited fallback\n`;
+    const mismatchedPolicy = {
+      ...policy,
+      stationExampleHash: createHash("sha256").update(bundledYaml).digest("hex"),
+      bundledYaml,
+    };
+
+    const catalog = await new DesktopStationDraftService(undefined, repositoryPath, undefined, mismatchedPolicy).catalog();
+    expect(catalog.source.sourceKind).toBe("bundled-fallback");
+    expect(catalog.canonicalExampleYaml).toBe(bundledYaml);
   });
 
   it("imports valid Station YAML without a descriptor as explicitly incomplete and executes no user driver code", async () => {
