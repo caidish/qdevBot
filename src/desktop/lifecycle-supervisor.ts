@@ -501,6 +501,21 @@ export class DesktopLifecycleSupervisor {
         for (const measurement of snapshot.measurements) {
           this.emit("measurement.progress", measurement, active.experimentId, active.sessionId);
         }
+        const seriesMeasurementId = snapshot.measurements.find((measurement) => measurement.status === "running")?.measurementId
+          ?? snapshot.measurements[0]?.measurementId
+          ?? "station-readbacks";
+        const x = Date.parse(snapshot.checkedAt);
+        for (const reading of snapshot.readings) {
+          for (const [channel, value] of Object.entries(reading.values)) {
+            if (typeof value !== "number" || !Number.isFinite(value)) continue;
+            this.emit("measurement.series", {
+              measurementId: seriesMeasurementId,
+              channel: `${reading.instrumentId}.${channel}`,
+              points: [{ x, y: value }],
+              append: true,
+            }, active.experimentId, active.sessionId);
+          }
+        }
       } catch (error) {
         if (!this.observabilityFailureReported && generation === this.observabilityGeneration) {
           this.observabilityFailureReported = true;
@@ -530,11 +545,13 @@ export class DesktopLifecycleSupervisor {
     if (!Array.isArray(snapshot.readings) || snapshot.readings.length > 512) {
       throw new Error("Live observability returned an invalid instrument collection.");
     }
+    let valueCount = 0;
     for (const reading of snapshot.readings) {
       if (!reading || typeof reading.instrumentId !== "string" || !reading.instrumentId.trim() || reading.instrumentId.length > 200) {
         throw new Error("Live observability returned an invalid instrument identity.");
       }
       const entries = Object.entries(reading.values ?? {});
+      valueCount += entries.length;
       if (entries.length > 512 || entries.some(([name, value]) => (
         !name || name.length > 200 || value !== null && !["string", "number", "boolean"].includes(typeof value)
         || typeof value === "number" && !Number.isFinite(value)
@@ -542,6 +559,7 @@ export class DesktopLifecycleSupervisor {
         throw new Error("Live observability returned invalid instrument values.");
       }
     }
+    if (valueCount > 512) throw new Error("Live observability returned too many instrument channels.");
     if (!Array.isArray(snapshot.measurements) || snapshot.measurements.length > 256) {
       throw new Error("Live observability returned an invalid measurement collection.");
     }
@@ -673,14 +691,20 @@ export class DesktopLifecycleSupervisor {
         lastReadings,
       },
     } satisfies PersistedDesktopSafetyState);
-    this.emit("safety.locked", { operationId, failedInstruments, lastReadings, summary });
+    const active = this.control;
+    this.emit(
+      "safety.locked",
+      { operationId, failedInstruments, lastReadings, summary },
+      active?.experimentId ?? null,
+      active?.sessionId ?? null,
+    );
     this.emit("notification", {
       severity: "error",
       title: "Station safety state is unknown",
       body: failedInstruments.length > 0
         ? `Hardware writes are blocked. Verify: ${failedInstruments.join(", ")}.`
         : "Hardware writes are blocked until Station state is explicitly verified.",
-    });
+    }, active?.experimentId ?? null, active?.sessionId ?? null);
   }
 
   private emitRuntimeFailure(
@@ -689,11 +713,12 @@ export class DesktopLifecycleSupervisor {
     recoverable: boolean,
     affectedSessionId?: string,
   ): void {
+    const active = affectedSessionId ? this.kernels.get(affectedSessionId) : this.control;
     this.emit("runtime.failed", {
       component,
       summary: error instanceof Error ? error.message : String(error),
       recoverable,
       affectedSessionId,
-    });
+    }, active?.experimentId ?? null, active?.sessionId ?? affectedSessionId ?? null);
   }
 }

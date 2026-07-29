@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
@@ -10,6 +11,8 @@ import {
   DESKTOP_REQUEST_METHODS,
   DESKTOP_ADAPTER_CAPABILITIES,
   DESKTOP_SCHEMA_VERSION,
+  QDEVBOT_CODE_OSS_REVISION,
+  QDEVBOT_DESKTOP_ADAPTER_VERSION,
   type DesktopEvent,
   type DesktopEventPayloads,
   type DesktopEventType,
@@ -39,6 +42,8 @@ import { DesktopManagedRuntimeService } from "./managed-runtime-service.js";
 import { DesktopStationResourceService } from "./station-resource-service.js";
 import { DesktopCredentialStore } from "./credential-store.js";
 import { DesktopStationHealthService } from "./station-health-service.js";
+import { DesktopDataProvenanceService } from "./data-provenance-service.js";
+import { DesktopDiagnosticsService } from "./diagnostics-service.js";
 import type { MCPServerConfig } from "../config.js";
 
 export type DesktopAgentBridgeEvent = {
@@ -81,6 +86,8 @@ export interface DesktopAdapterOptions {
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
   recentProjects?: DesktopRecentProjects;
   createRuntimeDriver?: (project: DesktopProjectStore) => DesktopRuntimeDriver;
+  adapterVersion?: string;
+  codeOssRevision?: string;
 }
 
 function controlDescriptorCandidates(profilePath: string): string[] {
@@ -258,16 +265,20 @@ export class DesktopAdapter {
   private readonly checkStation: NonNullable<DesktopAdapterOptions["checkStation"]>;
   private readonly recentProjects: DesktopRecentProjects;
   private readonly createRuntimeDriver: NonNullable<DesktopAdapterOptions["createRuntimeDriver"]>;
+  private readonly adapterVersion: string;
+  private readonly codeOssRevision: string;
   private agent: DesktopAgentBridge | null = null;
   private unsubscribeAgent: (() => void) | null = null;
   private project: DesktopProjectStore | null = null;
   private projectData: DesktopProjectDataService | null = null;
+  private dataProvenance: DesktopDataProvenanceService | null = null;
   private experimentId: string | null = null;
   private sessionId: string | null = null;
-  private activeRequestId: string | null = null;
+  private readonly requestContext = new AsyncLocalStorage<string>();
   private lifecycle: DesktopLifecycleSupervisor | null = null;
   private runtimeDriver: DesktopRuntimeDriver | null = null;
   private mcpEndpoint: DesktopMcpEndpoint | null = null;
+  private readonly auditedMeasurementStates = new Set<string>();
 
   constructor(options: DesktopAdapterOptions = {}) {
     this.createAgentBridge = options.createAgentBridge ?? createDefaultAgentBridge;
@@ -299,9 +310,15 @@ export class DesktopAdapter {
         projectPath: project.projectPath,
         pythonPath: this.runtimeEnvironmentService.getSelectedPythonPath(),
       }));
+    this.adapterVersion = options.adapterVersion ?? QDEVBOT_DESKTOP_ADAPTER_VERSION;
+    this.codeOssRevision = options.codeOssRevision ?? QDEVBOT_CODE_OSS_REVISION;
   }
 
   async handle<M extends DesktopRequestMethod>(request: DesktopRequest<M>): Promise<DesktopResponse<M>> {
+    return await this.requestContext.run(request.requestId, () => this.handleRequest(request));
+  }
+
+  private async handleRequest<M extends DesktopRequestMethod>(request: DesktopRequest<M>): Promise<DesktopResponse<M>> {
     if (request.schemaVersion !== DESKTOP_SCHEMA_VERSION) {
       return this.failure(request, "UNSUPPORTED_SCHEMA_VERSION", `Unsupported Desktop schema: ${request.schemaVersion}`, false);
     }
@@ -315,19 +332,14 @@ export class DesktopAdapter {
           return await this.initialize(request as DesktopRequest<"initialize">) as DesktopResponse<M>;
         case "prompt": {
           const agent = this.requireAgent();
-          this.activeRequestId = request.requestId;
-          try {
-            await agent.prompt((request.payload as { text: string }).text);
-            const text = (request.payload as { text: string }).text;
-            this.appendAudit("agent", "Agent input submitted", {
-              kind: text.startsWith("/") ? "slash-command" : "natural-language",
-              command: text.startsWith("/") ? text.split(/\s+/, 1)[0] : undefined,
-              characterCount: text.length,
-            });
-            this.emitHarnessState(request.requestId);
-          } finally {
-            if (this.activeRequestId === request.requestId) this.activeRequestId = null;
-          }
+          await agent.prompt((request.payload as { text: string }).text);
+          const text = (request.payload as { text: string }).text;
+          this.appendAudit("agent", "Agent input submitted", {
+            kind: text.startsWith("/") ? "slash-command" : "natural-language",
+            command: text.startsWith("/") ? text.split(/\s+/, 1)[0] : undefined,
+            characterCount: text.length,
+          });
+          this.emitHarnessState(request.requestId);
           return this.success(request, { accepted: true }) as DesktopResponse<M>;
         }
         case "complete": {
@@ -346,6 +358,14 @@ export class DesktopAdapter {
         case "dispose":
           await this.disposeAgent();
           return this.success(request, { disposed: true }) as DesktopResponse<M>;
+        case "desktop.state.get":
+          return this.success(request, {
+            project: this.project?.getProject() ?? null,
+            runtime: this.runtimeStatus(),
+            selection: { experimentId: this.experimentId, sessionId: this.sessionId },
+            harness: this.agent?.getHarnessState() ?? null,
+            safety: this.lifecycle?.getSafetyState() ?? null,
+          }) as DesktopResponse<M>;
         case "session.resume":
           return await this.resume(request as DesktopRequest<"session.resume">) as DesktopResponse<M>;
         case "project.create": {
@@ -598,14 +618,9 @@ export class DesktopAdapter {
         case "runtime.managed.install": {
           this.assertRuntimeInactive("installing or repairing the managed runtime");
           const payload = request.payload as DesktopRequest<"runtime.managed.install">["payload"];
-          this.activeRequestId = request.requestId;
-          try {
-            const runtime = this.managedRuntimeService.install(payload);
-            const environment = this.runtimeEnvironmentService.select("managed", runtime.managedPath);
-            return this.success(request, { runtime, environment }) as DesktopResponse<M>;
-          } finally {
-            if (this.activeRequestId === request.requestId) this.activeRequestId = null;
-          }
+          const runtime = this.managedRuntimeService.install(payload);
+          const environment = this.runtimeEnvironmentService.select("managed", runtime.managedPath);
+          return this.success(request, { runtime, environment }) as DesktopResponse<M>;
         }
         case "station.import": {
           const payload = request.payload as { projectId?: string; sourcePath: string; name?: string };
@@ -794,13 +809,82 @@ export class DesktopAdapter {
           if (!project.getProject().experiments.some((experiment) => experiment.experimentId === payload.experimentId)) {
             throw new Error(`Unknown Desktop Experiment: ${payload.experimentId}`);
           }
-          const entries = new DesktopAuditStore(project.projectPath, payload.experimentId).list(payload);
+          return this.success(
+            request,
+            new DesktopAuditStore(project.projectPath, payload.experimentId).page(payload),
+          ) as DesktopResponse<M>;
+        }
+        case "data.external.discover": {
+          const payload = request.payload as DesktopRequest<"data.external.discover">["payload"];
+          this.requireProject(payload.projectId);
+          const result = this.requireDataProvenance().discoverExternal(payload);
+          this.appendAudit("data", "External data source discovered", {
+            provenanceId: result.provenance.provenanceId,
+            sourcePath: result.provenance.sourcePath,
+            sourceType: result.sourceType,
+          }, payload.experimentId, payload.sessionId);
+          return this.success(request, result) as DesktopResponse<M>;
+        }
+        case "data.external.read": {
+          const payload = request.payload as DesktopRequest<"data.external.read">["payload"];
+          this.requireProject(payload.projectId);
+          const result = this.requireDataProvenance().readExternalText(payload);
+          this.appendAudit("data", "External data read in place", {
+            provenanceId: result.provenance.provenanceId,
+            sourcePath: result.provenance.sourcePath,
+            sourceSize: result.provenance.sourceSize,
+          }, payload.experimentId, payload.sessionId);
+          return this.success(request, result) as DesktopResponse<M>;
+        }
+        case "data.external.copy": {
+          const payload = request.payload as DesktopRequest<"data.external.copy">["payload"];
+          this.requireProject(payload.projectId);
+          const result = this.requireDataProvenance().copyExternal(payload);
+          this.appendAudit("data", "External data copied into the Project", {
+            provenanceId: result.provenance.provenanceId,
+            sourcePath: result.provenance.sourcePath,
+            destinationPath: result.provenance.destinationPath,
+            sha256: result.provenance.sha256,
+          }, payload.experimentId, payload.sessionId);
+          return this.success(request, result) as DesktopResponse<M>;
+        }
+        case "data.output.record": {
+          const payload = request.payload as DesktopRequest<"data.output.record">["payload"];
+          this.requireProject(payload.projectId);
+          const provenance = this.requireDataProvenance().recordProjectOutput(payload);
+          this.appendAudit("data", "Project-owned measurement output recorded", {
+            provenanceId: provenance.provenanceId,
+            sourceKind: provenance.sourceKind,
+            relativePath: provenance.sourcePath,
+            sha256: provenance.sha256,
+          }, payload.experimentId, payload.sessionId);
+          return this.success(request, { provenance }) as DesktopResponse<M>;
+        }
+        case "data.provenance.list": {
+          const payload = request.payload as DesktopRequest<"data.provenance.list">["payload"];
+          this.requireProject(payload.projectId);
           return this.success(request, {
-            entries,
-            next: payload.limit !== undefined && entries.length === payload.limit
-              ? entries[entries.length - 1]?.auditId
-              : undefined,
+            entries: this.requireDataProvenance().list(payload.experimentId),
           }) as DesktopResponse<M>;
+        }
+        case "diagnostics.summary": {
+          const payload = request.payload as DesktopRequest<"diagnostics.summary">["payload"];
+          this.requireProject(payload.projectId);
+          return this.success(request, {
+            diagnostics: this.createDiagnosticsService().summary(),
+          }) as DesktopResponse<M>;
+        }
+        case "diagnostics.export": {
+          const payload = request.payload as DesktopRequest<"diagnostics.export">["payload"];
+          this.requireProject(payload.projectId);
+          const result = this.createDiagnosticsService().export(payload);
+          this.appendAudit("data", "Local diagnostic bundle exported", {
+            destinationPath: result.path,
+            sha256: result.sha256,
+            size: result.size,
+            uploaded: result.uploaded,
+          });
+          return this.success(request, result) as DesktopResponse<M>;
         }
         default:
           return this.failure(request, "NOT_IMPLEMENTED", `Desktop method is not implemented yet: ${request.method}`, true);
@@ -868,20 +952,46 @@ export class DesktopAdapter {
     this.agent = await this.createAgentBridge(options);
     this.unsubscribeAgent = this.agent.subscribe((event) => {
       this.emit(event.eventType, event.payload);
-      if (event.eventType === "experiment.exit.requested") {
-        void this.stopFromExit();
-      } else if (event.eventType === "agent.tool.completed") {
-        const payload = event.payload as DesktopEventPayloads["agent.tool.completed"];
-        this.appendAudit("tool", "Agent tool completed", {
-          toolCallId: payload.toolCallId,
-          name: payload.name,
-          isError: payload.isError,
-        });
-      } else if (event.eventType === "approval.resolved") {
-        const payload = event.payload as DesktopEventPayloads["approval.resolved"];
-        this.appendAudit("consent", "Consent decision recorded", {
-          approvalId: payload.approvalId,
-          decision: payload.decision,
+      try {
+        if (event.eventType === "experiment.exit.requested") {
+          void this.stopFromExit();
+        } else if (event.eventType === "approval.pending") {
+          const payload = event.payload as DesktopEventPayloads["approval.pending"];
+          this.appendAudit("consent", "Instrument approval requested", {
+            approvalId: payload.approvalId,
+            summary: payload.summary,
+            sessionScopedAlwaysAllow: payload.sessionScopedAlwaysAllow,
+          });
+        } else if (event.eventType === "agent.tool.completed") {
+          const payload = event.payload as DesktopEventPayloads["agent.tool.completed"];
+          this.appendAudit("tool", "Agent tool completed", {
+            toolCallId: payload.toolCallId,
+            name: payload.name,
+            isError: payload.isError,
+          });
+        } else if (event.eventType === "approval.resolved") {
+          const payload = event.payload as DesktopEventPayloads["approval.resolved"];
+          this.appendAudit("consent", "Consent decision recorded", {
+            approvalId: payload.approvalId,
+            decision: payload.decision,
+          });
+        } else if (event.eventType === "agent.turn.completed") {
+          const payload = event.payload as DesktopEventPayloads["agent.turn.completed"];
+          this.appendAudit("agent", "Agent turn completed", {
+            usage: payload.usage,
+            plan: this.agent?.getHarnessState().plan,
+          });
+        } else if (event.eventType === "agent.error") {
+          const payload = event.payload as DesktopEventPayloads["agent.error"];
+          this.appendAudit("agent", "Agent operation failed", {
+            recoverable: payload.recoverable,
+            message: payload.message,
+          });
+        }
+      } catch (error) {
+        this.emit("agent.error", {
+          message: `Audit record failed: ${error instanceof Error ? error.message : String(error)}`,
+          recoverable: true,
         });
       }
     });
@@ -912,6 +1022,19 @@ export class DesktopAdapter {
     return this.projectData;
   }
 
+  private requireDataProvenance(): DesktopDataProvenanceService {
+    if (!this.dataProvenance) throw new Error("No Desktop Project is open.");
+    return this.dataProvenance;
+  }
+
+  private createDiagnosticsService(): DesktopDiagnosticsService {
+    return new DesktopDiagnosticsService(this.requireProject(), {
+      adapterVersion: this.adapterVersion,
+      codeOssRevision: this.codeOssRevision,
+      runtime: this.runtimeEnvironmentService.getSelected(),
+    });
+  }
+
   private requireStationRegistry(): DesktopStationRegistry {
     if (!this.stationRegistry) {
       this.stationRegistry = new DesktopStationRegistry(join(homedir(), ".qdevbot", "stations"));
@@ -920,15 +1043,120 @@ export class DesktopAdapter {
   }
 
   private setProject(project: DesktopProjectStore): void {
+    this.auditedMeasurementStates.clear();
     this.project = project;
     this.projectData = new DesktopProjectDataService(project);
+    this.dataProvenance = new DesktopDataProvenanceService(project);
     this.runtimeDriver = this.createRuntimeDriver(project);
     this.lifecycle = new DesktopLifecycleSupervisor(project, this.runtimeDriver, (event) => {
       if (event.eventType === "experiment.control.ready") {
         this.mcpEndpoint = (event.payload as DesktopEventPayloads["experiment.control.ready"]).instrMcpEndpoint;
       }
       this.eventSink(event);
+      try {
+        this.auditLifecycleEvent(event);
+      } catch (error) {
+        this.eventSink({
+          schemaVersion: DESKTOP_SCHEMA_VERSION,
+          eventId: randomUUID(),
+          requestId: event.requestId,
+          sessionId: event.sessionId,
+          projectId: event.projectId,
+          experimentId: event.experimentId,
+          eventType: "runtime.failed",
+          occurredAt: new Date().toISOString(),
+          payload: {
+            component: "audit-store",
+            summary: error instanceof Error ? error.message : String(error),
+            recoverable: true,
+            affectedSessionId: event.sessionId ?? undefined,
+          },
+        });
+      }
     });
+  }
+
+  private auditLifecycleEvent(event: DesktopEvent): void {
+    // Lifecycle envelopes carry their own correlation. Observability timers
+    // created during experiment.start must not retain that start request ID
+    // forever through AsyncLocalStorage inheritance.
+    if (this.requestContext.getStore() !== undefined) {
+      this.requestContext.exit(() => this.auditLifecycleEvent(event));
+      return;
+    }
+    const context = [event.experimentId, event.sessionId] as const;
+    switch (event.eventType) {
+      case "station.health": {
+        const payload = event.payload as DesktopEventPayloads["station.health"];
+        this.appendAudit("station", "Station health and current state recorded", {
+          checkedAt: payload.checkedAt,
+          endpointStatus: payload.endpointStatus,
+          failures: payload.failures,
+          safetyLock: payload.safetyLock,
+        }, ...context);
+        break;
+      }
+      case "runtime.failed": {
+        const payload = event.payload as DesktopEventPayloads["runtime.failed"];
+        this.appendAudit("recovery", "Runtime component failed", {
+          component: payload.component,
+          summary: payload.summary,
+          recoverable: payload.recoverable,
+          affectedSessionId: payload.affectedSessionId,
+        }, ...context);
+        break;
+      }
+      case "runtime.recovered": {
+        const payload = event.payload as DesktopEventPayloads["runtime.recovered"];
+        this.appendAudit("recovery", "Runtime component recovered after fresh Station check", {
+          component: payload.component,
+          checkedAt: payload.stationHealth.checkedAt,
+          failures: payload.stationHealth.failures,
+        }, ...context);
+        break;
+      }
+      case "safety.locked": {
+        const payload = event.payload as DesktopEventPayloads["safety.locked"];
+        this.appendAudit("safety", "Safety state became unknown and hardware writes were locked", {
+          operationId: payload.operationId,
+          failedInstruments: payload.failedInstruments,
+          lastReadings: payload.lastReadings,
+          summary: payload.summary,
+        }, ...context);
+        break;
+      }
+      case "safety.resolved": {
+        const payload = event.payload as DesktopEventPayloads["safety.resolved"];
+        this.appendAudit("safety", "Safety lock resolved after explicit fresh verification", {
+          verificationReadbacks: payload.verificationReadbacks,
+        }, ...context);
+        break;
+      }
+      case "experiment.stopped": {
+        const payload = event.payload as DesktopEventPayloads["experiment.stopped"];
+        this.appendAudit("lifecycle", "Experiment control combination stopped", {
+          source: payload.source,
+          taskStatus: payload.taskStatus,
+          safetyFinalization: payload.safetyFinalization,
+          finalReadbacks: payload.finalReadbacks,
+        }, ...context);
+        break;
+      }
+      case "measurement.progress": {
+        const payload = event.payload as DesktopEventPayloads["measurement.progress"];
+        if (!["completed", "failed", "aborted"].includes(payload.status)) break;
+        const key = `${event.sessionId ?? "none"}:${payload.measurementId}:${payload.status}`;
+        if (this.auditedMeasurementStates.has(key)) break;
+        this.auditedMeasurementStates.add(key);
+        this.appendAudit("data", `Measurement ${payload.status}`, {
+          measurementId: payload.measurementId,
+          completed: payload.completed,
+          total: payload.total,
+          unit: payload.unit,
+        }, ...context);
+        break;
+      }
+    }
   }
 
   private requireLifecycle(): DesktopLifecycleSupervisor {
@@ -950,6 +1178,7 @@ export class DesktopAdapter {
     await this.disposeAgent();
     this.project = null;
     this.projectData = null;
+    this.dataProvenance = null;
     this.lifecycle = null;
     this.runtimeDriver = null;
     this.mcpEndpoint = null;
@@ -996,27 +1225,38 @@ export class DesktopAdapter {
     summary: string,
     details?: Record<string, unknown>,
     experimentId = this.experimentId,
+    sessionId = this.sessionId,
   ): void {
     if (!this.project || !experimentId) return;
     const entry = new DesktopAuditStore(this.project.projectPath, experimentId).append({
       category,
       summary,
       details,
-      requestId: this.activeRequestId ?? undefined,
-      sessionId: this.sessionId ?? undefined,
+      requestId: this.requestContext.getStore(),
+      sessionId: sessionId ?? undefined,
       operationId: typeof details?.operationId === "string" ? details.operationId : undefined,
     });
-    this.emit("audit.appended", { entry });
+    this.eventSink({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      eventId: randomUUID(),
+      requestId: this.requestContext.getStore() ?? null,
+      sessionId,
+      projectId: this.project.getProject().projectId,
+      experimentId,
+      eventType: "audit.appended",
+      occurredAt: new Date().toISOString(),
+      payload: { entry },
+    });
   }
 
-  private emitHarnessState(requestId = this.activeRequestId): void {
+  private emitHarnessState(requestId = this.requestContext.getStore() ?? null): void {
     if (this.agent) this.emit("harness.state", this.agent.getHarnessState(), requestId);
   }
 
   private emit<E extends DesktopEventType>(
     eventType: E,
     payload: DesktopEventPayloads[E],
-    requestId = this.activeRequestId,
+    requestId = this.requestContext.getStore() ?? null,
   ): void {
     this.eventSink({
       schemaVersion: DESKTOP_SCHEMA_VERSION,

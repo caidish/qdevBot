@@ -84,9 +84,27 @@ export {
 } from "./desktop/adapter.js";
 export {
   startDesktopAdapterServer,
+  runDesktopProtocolConnection,
   type DesktopAdapterServerOptions,
+  type DesktopProtocolConnectionOptions,
   type DesktopRequestHandler,
 } from "./desktop/server.js";
+export {
+  startDesktopSupervisorServer,
+  type DesktopSupervisorServer,
+  type DesktopSupervisorServerOptions,
+} from "./desktop/supervisor-server.js";
+export {
+  DesktopDataProvenanceService,
+  type DesktopExternalDataInput,
+  type DesktopExternalDataCopyInput,
+  type DesktopProjectOutputInput,
+} from "./desktop/data-provenance-service.js";
+export {
+  DesktopDiagnosticsService,
+  type DesktopDiagnosticsServiceOptions,
+  type DesktopDiagnosticsExportInput,
+} from "./desktop/diagnostics-service.js";
 export {
   DesktopHarnessCommandExecutor,
   type DesktopHarnessCommandCallbacks,

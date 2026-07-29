@@ -1,18 +1,24 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopAuditStore } from "../../src/desktop/audit-store.js";
 
 const roots: string[] = [];
 
+function auditRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-audit-"));
+  mkdirSync(join(root, ".qdevbot"), { mode: 0o700 });
+  roots.push(root);
+  return root;
+}
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 describe("DesktopAuditStore", () => {
   it("appends and reads a durable experiment timeline", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-audit-"));
-    roots.push(root);
+    const root = auditRoot();
     const store = new DesktopAuditStore(root, "experiment-1");
 
     const first = store.append({ category: "station", summary: "Health check passed" });
@@ -20,11 +26,28 @@ describe("DesktopAuditStore", () => {
 
     expect(store.list().map((entry) => entry.auditId)).toEqual([first.auditId, second.auditId]);
     expect(store.list({ after: first.auditId })).toEqual([second]);
+    expect(store.page({ limit: 1 })).toEqual({ entries: [first], next: first.auditId });
+    expect(store.page({ after: first.auditId, limit: 1 })).toEqual({ entries: [second] });
+  });
+
+  it("filters before paginating without returning a false end cursor", () => {
+    const root = auditRoot();
+    const store = new DesktopAuditStore(root, "experiment-1");
+    store.append({ category: "agent", summary: "Plan proposed", sessionId: "session-a" });
+    store.append({ category: "station", summary: "Health passed", sessionId: "session-a" });
+    const matched = store.append({ category: "agent", summary: "Recovery plan proposed", sessionId: "session-b" });
+
+    expect(store.page({ categories: ["agent"], query: "recovery", limit: 1 })).toEqual({ entries: [matched] });
+    expect(store.page({ sessionId: "session-a", limit: 1 })).toMatchObject({
+      entries: [{ summary: "Plan proposed" }],
+      next: expect.any(String),
+    });
+    expect(() => store.page({ categories: ["unknown" as "agent"] })).toThrow(/category/i);
+    expect(() => store.page({ query: "x".repeat(201) })).toThrow(/query/i);
   });
 
   it("redacts credentials recursively before writing logs", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-audit-"));
-    roots.push(root);
+    const root = auditRoot();
     const store = new DesktopAuditStore(root, "experiment-1");
 
     store.append({
@@ -55,8 +78,7 @@ describe("DesktopAuditStore", () => {
   });
 
   it("fails closed on traversal IDs, invalid pagination, oversized details, and corrupt records", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-audit-"));
-    roots.push(root);
+    const root = auditRoot();
     expect(() => new DesktopAuditStore(root, "../../outside")).toThrow(/ID is invalid/i);
 
     const store = new DesktopAuditStore(root, "experiment-1");
@@ -71,5 +93,16 @@ describe("DesktopAuditStore", () => {
 
     writeFileSync(store.path, "{broken\n", { flag: "a" });
     expect(() => store.list()).toThrow(/record 2/i);
+  });
+
+  it("refuses to append through a symbolic-link audit log", () => {
+    const root = auditRoot();
+    const outside = join(root, "outside.log");
+    writeFileSync(outside, "preserve\n", "utf8");
+    const store = new DesktopAuditStore(root, "experiment-1");
+    symlinkSync(outside, store.path);
+
+    expect(() => store.append({ category: "agent", summary: "Must not escape" })).toThrow(/symbolic link/i);
+    expect(readFileSync(outside, "utf8")).toBe("preserve\n");
   });
 });

@@ -6,6 +6,8 @@
  */
 
 export const DESKTOP_SCHEMA_VERSION = "1.0.0" as const;
+export const QDEVBOT_DESKTOP_ADAPTER_VERSION = "0.1.0" as const;
+export const QDEVBOT_CODE_OSS_REVISION = "fabdb6a30b49f79a7aba0f2ad9df9b399473380f" as const;
 
 export type DesktopKernelMode = "control" | "analysis";
 export type DesktopSessionStatus =
@@ -271,6 +273,7 @@ export interface DesktopRequestPayloads {
   complete: { text: string; cursor: number };
   abort: Record<string, never>;
   dispose: Record<string, never>;
+  "desktop.state.get": Record<string, never>;
   "session.resume": {
     sessionRef: string;
     projectPath: string;
@@ -338,7 +341,49 @@ export interface DesktopRequestPayloads {
   "config.verifyProvider": { provider: string };
   "config.removeProvider": { provider: string; confirm: boolean };
   "model.list": { provider?: string };
-  "audit.list": { projectId: string; experimentId: string; after?: string; limit?: number };
+  "audit.list": {
+    projectId: string;
+    experimentId: string;
+    after?: string;
+    limit?: number;
+    categories?: DesktopAuditEntry["category"][];
+    sessionId?: string;
+    query?: string;
+  };
+  "data.external.discover": {
+    projectId: string;
+    experimentId: string;
+    sessionId?: string;
+    sourcePath: string;
+  };
+  "data.external.read": {
+    projectId: string;
+    experimentId: string;
+    sessionId?: string;
+    sourcePath: string;
+  };
+  "data.external.copy": {
+    projectId: string;
+    experimentId: string;
+    sessionId?: string;
+    sourcePath: string;
+    destinationKind: "data" | "artifacts";
+    destinationName?: string;
+  };
+  "data.output.record": {
+    projectId: string;
+    experimentId: string;
+    sessionId?: string;
+    sourceKind: "measureit" | "qdevbot" | "instrmcp";
+    relativePath: string;
+  };
+  "data.provenance.list": { projectId: string; experimentId: string };
+  "diagnostics.summary": { projectId: string };
+  "diagnostics.export": {
+    projectId: string;
+    destinationPath: string;
+    confirmOverwrite?: boolean;
+  };
 }
 
 export interface DesktopResponsePayloads {
@@ -347,6 +392,13 @@ export interface DesktopResponsePayloads {
   complete: { candidates: Array<{ value: string; description: string }> };
   abort: { aborted: boolean };
   dispose: { disposed: true };
+  "desktop.state.get": {
+    project: DesktopProjectSummary | null;
+    runtime: DesktopRuntimeStatus;
+    selection: { experimentId: string | null; sessionId: string | null };
+    harness: DesktopHarnessState | null;
+    safety: DesktopSafetyState | null;
+  };
   "session.resume": { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus };
   "project.create": { project: DesktopProjectSummary };
   "project.open": { project: DesktopProjectSummary };
@@ -432,6 +484,25 @@ export interface DesktopResponsePayloads {
     models: Array<{ provider: string; modelId: string; name: string; reasoning: boolean }>;
   };
   "audit.list": { entries: DesktopAuditEntry[]; next?: string };
+  "data.external.discover": {
+    provenance: DesktopDataProvenanceEntry;
+    sourceType: "file" | "directory";
+  };
+  "data.external.read": {
+    file: { path: string; content: string; encoding: "utf8"; size: number; modifiedAt: string };
+    provenance: DesktopDataProvenanceEntry;
+  };
+  "data.external.copy": { provenance: DesktopDataProvenanceEntry };
+  "data.output.record": { provenance: DesktopDataProvenanceEntry };
+  "data.provenance.list": { entries: DesktopDataProvenanceEntry[] };
+  "diagnostics.summary": { diagnostics: DesktopDiagnosticsSummary };
+  "diagnostics.export": {
+    path: string;
+    sha256: string;
+    size: number;
+    logCount: number;
+    uploaded: false;
+  };
 }
 
 export type DesktopRequestMethod = keyof DesktopRequestPayloads;
@@ -470,6 +541,33 @@ export interface DesktopAuditEntry {
     | "recovery";
   summary: string;
   details?: Record<string, unknown>;
+}
+
+export interface DesktopDataProvenanceEntry {
+  provenanceId: string;
+  experimentId: string;
+  sessionId?: string;
+  operation: "discover" | "read" | "copy" | "output";
+  sourceKind: "external" | "measureit" | "qdevbot" | "instrmcp";
+  sourcePath: string;
+  observedAt: string;
+  sourceModifiedAt: string;
+  sourceSize?: number;
+  destinationPath?: string;
+  copiedAt?: string;
+  sha256?: string;
+}
+
+export interface DesktopDiagnosticsSummary {
+  privacy: {
+    telemetryEnabled: false;
+    supportBackendConfigured: false;
+    automaticUpdatesEnabled: false;
+    exportIsLocalOnly: true;
+  };
+  adapter: { version: string; schemaVersion: typeof DESKTOP_SCHEMA_VERSION };
+  codeOss: { revision: string };
+  runtime?: DesktopRuntimeEnvironmentSummary;
 }
 
 export interface DesktopEventPayloads {
@@ -587,6 +685,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   complete: true,
   abort: true,
   dispose: true,
+  "desktop.state.get": true,
   "session.resume": true,
   "project.create": true,
   "project.open": true,
@@ -627,6 +726,13 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "config.removeProvider": true,
   "model.list": true,
   "audit.list": true,
+  "data.external.discover": true,
+  "data.external.read": true,
+  "data.external.copy": true,
+  "data.output.record": true,
+  "data.provenance.list": true,
+  "diagnostics.summary": true,
+  "diagnostics.export": true,
 };
 
 /**

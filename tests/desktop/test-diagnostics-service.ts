@@ -1,0 +1,109 @@
+import { gunzipSync } from "node:zlib";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { DesktopDiagnosticsService } from "../../src/desktop/diagnostics-service.js";
+import { DesktopProjectStore } from "../../src/desktop/project-store.js";
+
+const roots: string[] = [];
+
+function fixture() {
+  const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-diagnostics-project-"));
+  const destinationRoot = mkdtempSync(join(tmpdir(), "qdevbot-diagnostics-export-"));
+  roots.push(projectPath, destinationRoot);
+  const store = DesktopProjectStore.create(projectPath, "Project");
+  const experiment = store.createExperiment({ name: "Cooldown" });
+  const service = new DesktopDiagnosticsService(store, {
+    adapterVersion: "0.1.0",
+    codeOssRevision: "fabdb6a30b49f79a7aba0f2ad9df9b399473380f",
+    runtime: {
+      kind: "conda",
+      path: "/opt/qdevbot/runtime",
+      pythonPath: "/opt/qdevbot/runtime/bin/python",
+      selected: true,
+      status: "ready",
+      versions: { python: "3.12.2", instrmcp: "0.4.0", qcodes: "0.56.0", jupyterlab: "4.4.0" },
+      issues: [],
+    },
+  });
+  return { projectPath, destinationRoot, store, experiment, service };
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe("DesktopDiagnosticsService", () => {
+  it("reports local-only privacy and exact runtime identity", () => {
+    const item = fixture();
+
+    expect(item.service.summary()).toMatchObject({
+      privacy: {
+        telemetryEnabled: false,
+        supportBackendConfigured: false,
+        automaticUpdatesEnabled: false,
+        exportIsLocalOnly: true,
+      },
+      adapter: { version: "0.1.0" },
+      codeOss: { revision: "fabdb6a30b49f79a7aba0f2ad9df9b399473380f" },
+      runtime: { status: "ready", versions: { qcodes: "0.56.0" } },
+    });
+  });
+
+  it("exports allowlisted raw logs locally with credentials redacted", () => {
+    const item = fixture();
+    const auditPath = join(item.projectPath, ".qdevbot", "audit", `${item.experiment.experimentId}.jsonl`);
+    mkdirSync(join(item.projectPath, ".qdevbot", "audit"), { recursive: true });
+    writeFileSync(auditPath, [
+      JSON.stringify({ summary: "Bearer raw-secret", details: { OPENAI_API_KEY: "sk-live-secret-value" } }),
+      JSON.stringify({ endpoint: "https://example.test/mcp?token=query-secret", password: "password-secret" }),
+      "",
+    ].join("\n"), "utf8");
+    const destinationPath = join(item.destinationRoot, "qdevbot-diagnostics.json.gz");
+
+    const result = item.service.export({ destinationPath });
+    const raw = gunzipSync(readFileSync(destinationPath)).toString("utf8");
+    const bundle = JSON.parse(raw) as { logs: Array<{ relativePath: string; content: string }> };
+
+    expect(result).toMatchObject({
+      path: destinationPath,
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      logCount: 1,
+      uploaded: false,
+    });
+    expect(statSync(destinationPath).mode & 0o777).toBe(0o600);
+    expect(bundle.logs[0]?.relativePath).toBe(`audit/${item.experiment.experimentId}.jsonl`);
+    expect(raw).not.toContain("raw-secret");
+    expect(raw).not.toContain("sk-live-secret-value");
+    expect(raw).not.toContain("query-secret");
+    expect(raw).not.toContain("password-secret");
+    expect(raw).toContain("[REDACTED]");
+  });
+
+  it("fails closed on overwrite, symlink destinations, and symlink log sources", () => {
+    const item = fixture();
+    const destinationPath = join(item.destinationRoot, "diagnostics.json.gz");
+    writeFileSync(destinationPath, "existing", "utf8");
+    expect(() => item.service.export({ destinationPath })).toThrow(/already exists/i);
+    expect(readFileSync(destinationPath, "utf8")).toBe("existing");
+
+    const linkDestination = join(item.destinationRoot, "link.json.gz");
+    symlinkSync(destinationPath, linkDestination);
+    expect(() => item.service.export({ destinationPath: linkDestination, confirmOverwrite: true })).toThrow(/symbolic link/i);
+
+    const outside = join(item.destinationRoot, "outside.log");
+    writeFileSync(outside, "outside", "utf8");
+    const auditLink = join(item.projectPath, ".qdevbot", "operations.jsonl");
+    symlinkSync(outside, auditLink);
+    expect(() => item.service.export({ destinationPath: join(item.destinationRoot, "second.json.gz") })).toThrow(/log.*symbolic link/i);
+  });
+});

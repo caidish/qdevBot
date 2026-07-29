@@ -1,10 +1,40 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import type { DesktopAuditEntry } from "./contract.js";
 
 const SECRET_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const MAX_DETAILS_BYTES = 64 * 1024;
+const MAX_AUDIT_BYTES = 64 * 1024 * 1024;
+const AUDIT_CATEGORIES = new Set<DesktopAuditEntry["category"]>([
+  "agent", "station", "consent", "tool", "lifecycle", "data", "safety", "recovery",
+]);
+
+export interface DesktopAuditListOptions {
+  after?: string;
+  limit?: number;
+  categories?: DesktopAuditEntry["category"][];
+  sessionId?: string;
+  query?: string;
+}
+
+function within(root: string, candidate: string): boolean {
+  const path = relative(root, candidate);
+  return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !path.startsWith(sep));
+}
 
 function redactString(value: string): string {
   return value
@@ -31,8 +61,21 @@ export class DesktopAuditStore {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(experimentId)) {
       throw new Error("Audit Experiment ID is invalid.");
     }
-    this.path = join(projectPath, ".qdevbot", "audit", `${experimentId}.jsonl`);
-    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
+    const projectRoot = realpathSync(resolve(projectPath));
+    const metadataRoot = join(projectRoot, ".qdevbot");
+    if (!existsSync(metadataRoot) || lstatSync(metadataRoot).isSymbolicLink() || !lstatSync(metadataRoot).isDirectory()) {
+      throw new Error("Project metadata directory must be a non-symbolic-link directory.");
+    }
+    this.path = join(metadataRoot, "audit", `${experimentId}.jsonl`);
+    const directory = dirname(this.path);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (
+      lstatSync(directory).isSymbolicLink()
+      || !lstatSync(directory).isDirectory()
+      || !within(projectRoot, realpathSync(directory))
+    ) {
+      throw new Error("Audit directory must be a non-symbolic-link directory.");
+    }
   }
 
   append(input: Omit<DesktopAuditEntry, "auditId" | "occurredAt">): DesktopAuditEntry {
@@ -52,8 +95,16 @@ export class DesktopAuditStore {
       operationId: input.operationId,
       details,
     };
-    const descriptor = openSync(this.path, "a", 0o600);
+    if (existsSync(this.path) && lstatSync(this.path).isSymbolicLink()) {
+      throw new Error("Audit log cannot be a symbolic link.");
+    }
+    const descriptor = openSync(
+      this.path,
+      constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW,
+      0o600,
+    );
     try {
+      chmodSync(this.path, 0o600);
       writeFileSync(descriptor, `${JSON.stringify(entry)}\n`, "utf8");
       fsyncSync(descriptor);
     } finally {
@@ -62,17 +113,65 @@ export class DesktopAuditStore {
     return entry;
   }
 
-  list(options: { after?: string; limit?: number } = {}): DesktopAuditEntry[] {
-    if (!existsSync(this.path)) return [];
+  list(options: DesktopAuditListOptions = {}): DesktopAuditEntry[] {
+    return this.page(options).entries;
+  }
+
+  page(options: DesktopAuditListOptions = {}): { entries: DesktopAuditEntry[]; next?: string } {
+    if (!existsSync(this.path)) return { entries: [] };
+    if (lstatSync(this.path).isSymbolicLink() || !lstatSync(this.path).isFile()) {
+      throw new Error("Audit log must be a regular non-symbolic-link file.");
+    }
     if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 1_000)) {
       throw new Error("Audit list limit must be an integer from 1 to 1000.");
     }
-    const entries = readFileSync(this.path, "utf8")
+    if (options.categories && (
+      options.categories.length < 1
+      || options.categories.some((category) => !AUDIT_CATEGORIES.has(category))
+    )) {
+      throw new Error("Audit category filter is invalid.");
+    }
+    if (options.query !== undefined && (!options.query.trim() || options.query.length > 200)) {
+      throw new Error("Audit search query must contain 1 to 200 characters.");
+    }
+    if (options.sessionId !== undefined && (!options.sessionId.trim() || options.sessionId.length > 200)) {
+      throw new Error("Audit Session filter must contain 1 to 200 characters.");
+    }
+    const descriptor = openSync(this.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    let raw: string;
+    try {
+      const opened = fstatSync(descriptor);
+      const current = lstatSync(this.path);
+      if (current.isSymbolicLink() || current.dev !== opened.dev || current.ino !== opened.ino) {
+        throw new Error("Audit log changed while it was being opened; retry the request.");
+      }
+      if (opened.size > MAX_AUDIT_BYTES) throw new Error("Audit log exceeds the 64 MiB read limit.");
+      const before = readFileSync(descriptor, "utf8");
+      const finished = fstatSync(descriptor);
+      if (opened.size !== finished.size || opened.mtimeMs !== finished.mtimeMs) {
+        throw new Error("Audit log changed while it was being read; retry the request.");
+      }
+      raw = before;
+    } finally {
+      closeSync(descriptor);
+    }
+    const entries = raw
       .split("\n")
       .filter(Boolean)
       .map((line, index) => {
         try {
-          return JSON.parse(line) as DesktopAuditEntry;
+          const entry = JSON.parse(line) as DesktopAuditEntry;
+          if (
+            !entry
+            || typeof entry.auditId !== "string"
+            || typeof entry.occurredAt !== "string"
+            || !Number.isFinite(Date.parse(entry.occurredAt))
+            || !AUDIT_CATEGORIES.has(entry.category)
+            || typeof entry.summary !== "string"
+          ) {
+            throw new Error("invalid record");
+          }
+          return entry;
         } catch {
           throw new Error(`Audit log is corrupted at record ${index + 1}.`);
         }
@@ -81,7 +180,15 @@ export class DesktopAuditStore {
       ? entries.findIndex((entry) => entry.auditId === options.after)
       : -1;
     if (options.after && afterIndex < 0) throw new Error("Audit pagination cursor is not present in this Experiment.");
-    const result = entries.slice(afterIndex + 1);
-    return options.limit === undefined ? result : result.slice(0, options.limit);
+    const categories = options.categories ? new Set(options.categories) : null;
+    const query = options.query?.trim().toLocaleLowerCase();
+    const result = entries.slice(afterIndex + 1).filter((entry) => (
+      (!categories || categories.has(entry.category))
+      && (!options.sessionId || entry.sessionId === options.sessionId)
+      && (!query || entry.summary.toLocaleLowerCase().includes(query))
+    ));
+    if (options.limit === undefined || result.length <= options.limit) return { entries: result };
+    const page = result.slice(0, options.limit);
+    return { entries: page, next: page[page.length - 1]!.auditId };
   }
 }

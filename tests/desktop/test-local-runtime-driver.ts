@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalDesktopRuntimeDriver } from "../../src/desktop/local-runtime-driver.js";
@@ -51,6 +51,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       const endpoint = await driver.bindInstrMcp(control.kernelId, snapshot.snapshotId);
       const health = await driver.checkStation(snapshot.snapshotId);
       const live = await driver.readLiveObservability(snapshot.snapshotId);
+      expect(existsSync(join(projectPath, "data", experiment.experimentId, "qcodes.db"))).toBe(true);
 
       expect(endpoint).toEqual({
         url: "http://127.0.0.1:8123/mcp",

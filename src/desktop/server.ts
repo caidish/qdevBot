@@ -20,6 +20,13 @@ export interface DesktopAdapterServerOptions extends Omit<DesktopAdapterOptions,
   createAdapter?: (emitEvent: (event: DesktopEvent) => void) => DesktopRequestHandler;
 }
 
+export interface DesktopProtocolConnectionOptions {
+  input: Readable;
+  output: Writable;
+  errorOutput: Writable;
+  handler: DesktopRequestHandler;
+}
+
 function protocolFailure(
   requestId: string,
   sessionId: string | null,
@@ -79,6 +86,15 @@ export async function startDesktopAdapterServer(options: DesktopAdapterServerOpt
     createAgentBridge: options.createAgentBridge,
     emitEvent: writeMessage,
   });
+  await runDesktopProtocolConnection({ input, output, errorOutput, handler: adapter });
+}
+
+/** Serves one transport connection against an already-owned adapter instance. */
+export async function runDesktopProtocolConnection(options: DesktopProtocolConnectionOptions): Promise<void> {
+  const { input, output, errorOutput, handler } = options;
+  const writeMessage = (message: DesktopResponse | DesktopEvent): void => {
+    output.write(`${JSON.stringify(message)}\n`);
+  };
   const lines = createInterface({ input, crlfDelay: Infinity, terminal: false });
   const pending = new Set<Promise<void>>();
 
@@ -109,7 +125,7 @@ export async function startDesktopAdapterServer(options: DesktopAdapterServerOpt
       continue;
     }
 
-    const operation = adapter.handle(decoded as DesktopRequest)
+    const operation = handler.handle(decoded as DesktopRequest)
       .then(writeMessage)
       .catch((error: unknown) => {
         errorOutput.write(`[qdevbot-desktop] ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);

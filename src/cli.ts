@@ -11,6 +11,7 @@ import { createQdevBotSession } from "./agent.js";
 import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, getWorkspaceDir, type Profile } from "./config.js";
 import { startRPCServer } from "./rpc.js";
 import { startDesktopAdapterServer } from "./desktop/server.js";
+import { startDesktopSupervisorServer } from "./desktop/supervisor-server.js";
 import { subscribeToSession } from "./events.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 
@@ -18,7 +19,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 interface CLIArgs {
-  mode: "interactive" | "json" | "rpc" | "desktop";
+  mode: "interactive" | "json" | "rpc" | "desktop" | "desktop-supervisor";
   message?: string;
   model?: string;
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
@@ -116,6 +117,7 @@ Usage:
   qdevbot -m "sweep Vtg"          Single-shot message (JSON output)
   qdevbot --mode rpc              RPC mode (stdin/stdout JSON-RPC)
   qdevbot --mode desktop          Desktop adapter (stdin/stdout JSONL)
+  qdevbot --mode desktop-supervisor  Persistent Desktop adapter (private Unix socket)
   qdevbot onboard                 First-time setup
   qdevbot setup <run_dir>         Setup workspace in a benchmark run directory
   qdevbot uninstall               Remove ~/.qdevbot/ (config, sessions, workspace)
@@ -124,7 +126,7 @@ Usage:
   qdevbot help                    Show this help
 
 Options:
-  --mode <mode>       Mode: interactive, json, rpc, desktop (default: interactive)
+  --mode <mode>       Mode: interactive, json, rpc, desktop, desktop-supervisor (default: interactive)
   -m, --message <msg> Send single message (implies JSON mode)
   --model <ref>       Model to use (format: provider/modelId)
   --thinking <level>  Thinking level: off, minimal, low, medium, high, xhigh
@@ -139,6 +141,7 @@ Examples:
   qdevbot --model anthropic/claude-opus-4-5 --thinking high
   qdevbot --mode rpc  # For qdevbench integration
   qdevbot --mode desktop  # For the QDevBot Desktop extension host
+  qdevbot --mode desktop-supervisor  # Persistent Desktop lifecycle owner
 `);
 }
 
@@ -526,6 +529,9 @@ async function main(): Promise<void> {
           break;
         case "desktop":
           await startDesktopAdapterServer();
+          break;
+        case "desktop-supervisor":
+          await startDesktopSupervisorServer();
           break;
         case "json":
           await runJSON(args);

@@ -217,7 +217,7 @@ describe("DesktopLifecycleSupervisor", () => {
   });
 
   it("reports failed instruments and clears the lock only after explicit safe-state verification", async () => {
-    const { store, first, driver, events, supervisor } = setup();
+    const { store, first, driver, events, eventEnvelopes, supervisor } = setup();
     vi.mocked(driver.runSafetyFinalization).mockRejectedValueOnce(new Error("final readback missed zero"));
     vi.mocked(driver.verifySafetyState)
       .mockResolvedValueOnce({ safe: false, failedInstruments: ["source"], readbacks: { voltage: 0.4 } })
@@ -241,6 +241,14 @@ describe("DesktopLifecycleSupervisor", () => {
     });
     expect(events).toContain("safety.locked");
     expect(events).toContain("notification");
+    expect(eventEnvelopes.find((event) => event.eventType === "safety.locked")).toMatchObject({
+      experimentId: first.experimentId,
+      sessionId: expect.any(String),
+    });
+    expect(eventEnvelopes.find((event) => event.eventType === "notification")).toMatchObject({
+      experimentId: first.experimentId,
+      sessionId: expect.any(String),
+    });
     await expect(supervisor.resolveSafetyLock(first.experimentId, false)).rejects.toThrow(/explicit confirmation/i);
 
     const resolved = await supervisor.resolveSafetyLock(first.experimentId, true);
@@ -290,6 +298,16 @@ describe("DesktopLifecycleSupervisor", () => {
         sessionId: started.session.sessionId,
         payload: { measurementId: "sweep", completed: 25, total: 100, status: "running" },
       });
+      expect(eventEnvelopes.find((event) => event.eventType === "measurement.series")).toMatchObject({
+        experimentId: first.experimentId,
+        sessionId: started.session.sessionId,
+        payload: {
+          measurementId: "sweep",
+          channel: "source.voltage",
+          points: [{ x: Date.parse("2026-07-29T01:02:03.000Z"), y: 0.25 }],
+          append: true,
+        },
+      });
 
       await supervisor.stopExperiment(first.experimentId);
       await vi.advanceTimersByTimeAsync(1_000);
@@ -319,6 +337,8 @@ describe("DesktopLifecycleSupervisor", () => {
 
       expect(eventEnvelopes.filter((event) => event.eventType === "runtime.failed")).toHaveLength(1);
       expect(eventEnvelopes.find((event) => event.eventType === "runtime.failed")).toMatchObject({
+        experimentId: first.experimentId,
+        sessionId: expect.any(String),
         payload: { component: "live-observability", recoverable: true },
       });
       expect(supervisor.getStatus()).toMatchObject({ agent: "ready", kernel: "ready", instrMcp: "connected" });

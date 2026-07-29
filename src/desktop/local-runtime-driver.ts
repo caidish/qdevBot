@@ -51,6 +51,7 @@ const REQUIRED_CONTROL_TOOLS = [
 ] as const;
 
 type ControlStartupPhase =
+  | "database-load"
   | "station-load"
   | "extension-load"
   | "mode-configure"
@@ -68,6 +69,7 @@ interface ControlStartupStatus {
 }
 
 const CONTROL_STARTUP_PHASES = new Set<ControlStartupPhase>([
+  "database-load",
   "station-load",
   "extension-load",
   "mode-configure",
@@ -357,6 +359,7 @@ function writeKernelSpec(
   snapshot?: DesktopStationSnapshot,
   bindingNonce?: string,
   startupStatusPath?: string,
+  databasePath?: string,
   environment?: Record<string, string>,
 ): void {
   const directory = join(kernelsRoot, "kernels", kernelName);
@@ -372,8 +375,8 @@ function writeKernelSpec(
   }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 
   if (mode === "analysis") return;
-  if (!snapshot || !bindingNonce || !startupStatusPath) {
-    throw new Error("A control kernelspec requires a frozen Station snapshot, binding nonce, and startup status path.");
+  if (!snapshot || !bindingNonce || !startupStatusPath || !databasePath) {
+    throw new Error("A control kernelspec requires a frozen Station snapshot, binding nonce, startup status path, and Experiment database path.");
   }
   const binding = `${snapshot.snapshotId}:${bindingNonce}`;
   const startup = [
@@ -388,7 +391,7 @@ function writeKernelSpec(
     `__qdb_snapshot_id = ${JSON.stringify(snapshot.snapshotId)}`,
     `__qdb_binding = ${JSON.stringify(binding)}`,
     "__qdb_station = None",
-    "__qdb_phase = 'station-load'",
+    "__qdb_phase = 'database-load'",
     "def __qdb_write_status(state, phase, exc=None):",
     "    payload = {'schemaVersion': 1, 'state': state, 'phase': phase, 'snapshotId': __qdb_snapshot_id, 'binding': __qdb_binding}",
     "    if exc is not None:",
@@ -410,9 +413,15 @@ function writeKernelSpec(
     "    if os.environ.get('INSTRMCP_CONSENT_BYPASS') == '1':",
     "        raise RuntimeError('InstrMCP consent bypass is forbidden in QDevBot Desktop')",
     "    from qcodes import Station",
+    "    from qcodes.dataset.sqlite.database import initialise_or_create_database_at",
     "    __qdb_ip = get_ipython()",
     "    if __qdb_ip is None:",
     "        raise RuntimeError('Control startup requires an IPython kernel')",
+    `    __qdb_database_path = ${JSON.stringify(databasePath)}`,
+    "    initialise_or_create_database_at(__qdb_database_path)",
+    "    __qdb_ip.user_ns['qdevbot_database_path'] = __qdb_database_path",
+    "    __qdb_phase = 'station-load'",
+    "    __qdb_write_status('starting', __qdb_phase)",
     `    sys.path.insert(0, ${JSON.stringify(snapshot.driverSources.length > 0 ? dirname(snapshot.driverSources[0].path) : dirname(snapshot.profilePath))})`,
     `    __qdb_station = Station(config_file=${JSON.stringify(snapshot.profilePath)})`,
     "    __qdb_station.load_all_instruments()",
@@ -668,6 +677,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         snapshot,
         bindingNonce,
         startupStatusPath,
+        join(projectPath, "data", experimentId, "qcodes.db"),
         {
           QDEVBOT_SIMULATOR_URL: providerEndpoint.url,
           QDEVBOT_SIMULATOR_TOKEN: providerEndpoint.token,
@@ -977,7 +987,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   ): Promise<void> {
     const expectedBinding = `${binding.snapshotId}:${binding.nonce}`;
     const deadline = Date.now() + this.startTimeoutMs;
-    let lastPhase: ControlStartupPhase = "station-load";
+    let lastPhase: ControlStartupPhase = "database-load";
     while (Date.now() < deadline) {
       if (existsSync(binding.startupStatusPath)) {
         let descriptor: number | null = null;

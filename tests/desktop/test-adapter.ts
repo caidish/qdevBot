@@ -163,12 +163,21 @@ describe("DesktopAdapter", () => {
     expect(response.ok).toBe(true);
     expect(response.schemaVersion).toBe(DESKTOP_SCHEMA_VERSION);
     expect((response.payload as any).capabilities).toContain("session.resume");
+    expect((response.payload as any).capabilities).toContain("desktop.state.get");
     expect(createAgentBridge).toHaveBeenCalledWith(expect.objectContaining({
       cwd: projectPath,
       model: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
       instrumentAccess: "disabled",
     }));
+    expect(await adapter.handle(request("desktop.state.get", {}))).toMatchObject({
+      ok: true,
+      payload: {
+        project: { path: projectPath },
+        selection: { experimentId: null, sessionId: null },
+        harness: { model: { modelId: "gpt-5.6-terra", thinkingLevel: "xhigh" } },
+      },
+    });
   });
 
   it("forwards raw prompts and correlates streamed events", async () => {
@@ -184,6 +193,32 @@ describe("DesktopAdapter", () => {
       requestId: "request-prompt",
       payload: { text },
     });
+  });
+
+  it("keeps audit request correlation isolated across concurrent protocol calls", async () => {
+    const { adapter, bridges, events, experiment, projectPath } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath, experimentId: experiment.experimentId }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    let releasePrompt!: () => void;
+    bridges[0]!.prompt.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { releasePrompt = resolve; });
+    });
+
+    const prompt = adapter.handle(request("prompt", { text: "hold this turn" }));
+    await vi.waitFor(() => expect(bridges[0]!.prompt).toHaveBeenCalledOnce());
+    await adapter.handle(request("dashboard.layout.save", {
+      projectId,
+      experimentId: experiment.experimentId,
+      layout: { experimentId: experiment.experimentId, name: "Concurrent", cards: [], updatedAt: "old" },
+    }));
+    releasePrompt();
+    await prompt;
+
+    const audits = events.filter((event) => event.eventType === "audit.appended");
+    expect(audits.find((event) => event.payload.entry.summary === "Dashboard layout saved")?.requestId)
+      .toBe("request-dashboard.layout.save");
+    expect(audits.find((event) => event.payload.entry.summary === "Agent input submitted")?.requestId)
+      .toBe("request-prompt");
   });
 
   it("uses the harness command registry for cursor-aware completion", async () => {
@@ -356,6 +391,77 @@ describe("DesktopAdapter", () => {
     });
     expect(notebook).toMatchObject({ ok: true, payload: { notebook: { path: experiment.mainNotebook } } });
     expect(restored).toMatchObject({ ok: true, payload: { layout: { name: "Live" } } });
+  });
+
+  it("wires external data provenance and local-only diagnostics through the real contract", async () => {
+    const externalRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-adapter-external-")));
+    roots.push(externalRoot);
+    const sourcePath = join(externalRoot, "trace.csv");
+    writeFileSync(sourcePath, "gate,current\n0.1,2e-9\n", "utf8");
+
+    const runtimeRoot = join(externalRoot, "runtime");
+    const runtimePython = join(runtimeRoot, "bin", "python");
+    mkdirSync(join(runtimeRoot, "bin"), { recursive: true });
+    writeFileSync(runtimePython, "", "utf8");
+    const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(externalRoot, "config"),
+      managedEnvironmentPath: runtimeRoot,
+      processEnvironment: {},
+      condaEnvironmentRunner: () => [],
+      probeRunner: () => ({
+        pythonVersion: "3.13.5",
+        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0" },
+      }),
+    });
+    const { adapter, experiment, projectPath } = setup({ runtimeEnvironmentService });
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+
+    const discovered = await adapter.handle(request("data.external.discover", {
+      projectId,
+      experimentId: experiment.experimentId,
+      sourcePath,
+    }));
+    const read = await adapter.handle(request("data.external.read", {
+      projectId,
+      experimentId: experiment.experimentId,
+      sourcePath,
+    }));
+    const copied = await adapter.handle(request("data.external.copy", {
+      projectId,
+      experimentId: experiment.experimentId,
+      sourcePath,
+      destinationKind: "data",
+    }));
+    const provenance = await adapter.handle(request("data.provenance.list", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }));
+
+    expect(discovered).toMatchObject({ ok: true, payload: { sourceType: "file" } });
+    expect(read).toMatchObject({ ok: true, payload: { file: { content: expect.stringContaining("gate,current") } } });
+    expect(copied).toMatchObject({
+      ok: true,
+      payload: { provenance: { destinationPath: `data/${experiment.experimentId}/trace.csv` } },
+    });
+    expect((provenance.payload as { entries: Array<{ operation: string }> }).entries.map((entry) => entry.operation))
+      .toEqual(["discover", "read", "copy"]);
+
+    const summary = await adapter.handle(request("diagnostics.summary", { projectId }));
+    const destinationPath = join(externalRoot, "diagnostics.json.gz");
+    const exported = await adapter.handle(request("diagnostics.export", { projectId, destinationPath }));
+    expect(summary).toMatchObject({
+      ok: true,
+      payload: {
+        diagnostics: {
+          privacy: { telemetryEnabled: false, supportBackendConfigured: false, exportIsLocalOnly: true },
+          codeOss: { revision: "fabdb6a30b49f79a7aba0f2ad9df9b399473380f" },
+          runtime: { status: "ready", versions: { qcodes: "0.56.0" } },
+        },
+      },
+    });
+    expect(exported).toMatchObject({ ok: true, payload: { path: destinationPath, uploaded: false } });
+    expect(statSync(destinationPath).mode & 0o777).toBe(0o600);
   });
 
   it("freezes Station identity, binds runtime before health, and wires the Agent to the real endpoint", async () => {
