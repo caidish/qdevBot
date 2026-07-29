@@ -635,6 +635,7 @@ export interface DesktopEventPayloads {
   "agent.error": { message: string; recoverable: boolean };
   "agent.view.clear": Record<string, never>;
   "experiment.exit.requested": { source: "slash-command" };
+  "desktop.settings.requested": { section: "instrmcp" };
   "harness.state": DesktopHarnessState;
   "approval.pending": { approvalId: string; summary: string; sessionScopedAlwaysAllow: boolean };
   "approval.resolved": { approvalId: string; decision: "denied" | "allowed" | "always-allowed-session" };

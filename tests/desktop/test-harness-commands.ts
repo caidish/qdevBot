@@ -11,6 +11,7 @@ function fixture() {
   const enqueue = vi.fn();
   const clearView = vi.fn();
   const requestExit = vi.fn();
+  const requestSettings = vi.fn();
   const emitText = vi.fn();
   const emitState = vi.fn();
   const setLoopState = vi.fn();
@@ -63,6 +64,7 @@ function fixture() {
     emitState,
     clearView,
     requestExit,
+    requestSettings,
     setLoopState,
   };
   return {
@@ -72,6 +74,7 @@ function fixture() {
     enqueue,
     clearView,
     requestExit,
+    requestSettings,
     emitText,
     emitState,
     setLoopState,
@@ -148,5 +151,14 @@ describe("Desktop harness command parity", () => {
     await item.executor.submit("/model thinking xhigh");
     expect(item.bot.session.setThinkingLevel).toHaveBeenCalledWith("xhigh");
     expect(item.emitText).toHaveBeenCalledWith("Thinking level set to: xhigh");
+  });
+
+  it.each(["/instrmcp-config", "/params"])("routes %s to the real Desktop InstrMCP settings without UI-side slash parsing", async (command) => {
+    const item = fixture();
+
+    await item.executor.submit(command);
+
+    expect(item.requestSettings).toHaveBeenCalledExactlyOnceWith("instrmcp");
+    expect(item.prompt).not.toHaveBeenCalled();
   });
 });

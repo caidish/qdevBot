@@ -310,6 +310,7 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
       emitState: () => this.publishHarnessState(),
       clearView: () => this.publish({ eventType: "agent.view.clear", payload: {} }),
       requestExit: () => this.publish({ eventType: "experiment.exit.requested", payload: { source: "slash-command" } }),
+      requestSettings: (section) => this.publish({ eventType: "desktop.settings.requested", payload: { section } }),
       setLoopState: (state) => { this.loopState = state; },
     });
     this.unsubscribers.push(subscribeToSession(bot.session, {

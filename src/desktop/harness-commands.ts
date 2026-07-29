@@ -23,6 +23,7 @@ export interface DesktopHarnessCommandCallbacks {
   emitState(): void;
   clearView(): void;
   requestExit(): void;
+  requestSettings(section: "instrmcp"): void;
   setLoopState(state: { active: boolean; iteration: number; maxIterations?: number }): void;
 }
 
@@ -130,7 +131,7 @@ export class DesktopHarnessCommandExecutor {
       return;
     }
     if (text === "/instrmcp-config" || text === "/params") {
-      this.callbacks.emitText(await formatMCPText(this.bot.instrMCPAdapter));
+      this.callbacks.requestSettings("instrmcp");
       return;
     }
     if (text === "/mcp" || text.startsWith("/mcp ")) {

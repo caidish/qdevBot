@@ -841,6 +841,7 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Complete managed runtime install/repair/version attestation, credential references, local-only diagnostics export, Experiment-scoped data provenance and persistent Unix-socket supervisor foundations.
 - [x] Gate control and recovery on a nonce-bound real Jupyter InstrMCP consent-frontend attestation before any Station health read; fail closed and reap the new kernel on timeout.
 - [x] Add measurement/coding profile persistence and real InstrMCP tool/parameter configuration RPCs with policy-locked Desktop safety blocks.
+- [x] Preserve `/instrmcp-config` and `/params` command ownership in the shared harness by emitting a typed Desktop Settings navigation request instead of parsing slash commands in the webview.
 - [x] Prove the real CLI supervisor survives one window transport closing and accepts a second client on the same daemon PID without replaying ambiguous requests.
 - [x] Add a bounded, Project-owned persistent Session view endpoint so reload/resume can hydrate messages, thinking and tool results without accepting arbitrary filesystem paths.
 - [ ] Switch the built-in extension from per-window stdio ownership to the persistent supervisor and hydrate reload state through `desktop.state.get` without closing an active Project.
