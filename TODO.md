@@ -833,9 +833,10 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Add Project/Experiment/Session persistence, recent Projects, Station registry, dashboard layout, notebook/file summaries, audit store and operation ledger foundations.
 - [x] Start a real Project-scoped JupyterLab server, analysis/control kernels and InstrMCP binding in the selected `instrMCPdev` environment; keep this a runtime smoke, not a release claim.
 - [x] Replace the invented Station action DSL with the explicit QDevBot-owned Station Control Descriptor v1 spec; validate Station YAML against the selected QCoDeS 0.56.0 schema without executing user driver code.
-- [x] Derive Station Assistant examples from synced `instrMCP@7f5d854` plus installed QCoDeS schema/hash; reject `drivers.yaml` as an unverified catalog and recursively block `initial_value` startup writes.
+- [x] Derive Station Assistant examples from the exact audited `instrMCP origin/main@7f5d854` Git object plus file hash and installed QCoDeS schema/hash; label bundled fallback explicitly, reject `drivers.yaml` as an unverified catalog and recursively block `initial_value` startup writes.
 - [x] Make Station import/store fail closed: missing descriptor is importable but incomplete, invalid descriptor is rejected, arbitrary reflection/out-of-band claims are forbidden, and endpoint credentials are not persisted.
-- [x] Implement sandboxed driver validation plus low-risk VISA/USB/serial/explicit-user-TCP resource discovery; require a separate per-resource confirmation before the fixed `*IDN?` identity query.
+- [x] Implement low-risk VISA/USB/serial/explicit-user-TCP resource discovery; require a separate per-resource confirmation before the fixed `*IDN?` identity query.
+- [ ] Implement the complete Station-owned Driver Assistant: device/SDK evidence, import/generation review, content-addressed revisions, isolated user-driver probe, parameter capability inventory, driver-specific read-only connectivity and explicit promotion/revalidation.
 - [x] Implement and register the shared-state simulated safety provider; wire fresh health/final readbacks, idempotent Stop/Emergency Stop, persistent safety lock, operation ledger and failure injection.
 - [x] Enforce kernel-mode isolation: analysis kernels never attach Station/QCoDeS/InstrMCP control, while control sessions attach only the frozen Station snapshot and health-verified endpoint.
 - [x] Complete managed runtime install/repair/version attestation, credential references, local-only diagnostics export, Experiment-scoped data provenance and persistent Unix-socket supervisor foundations.
@@ -846,9 +847,11 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Add a bounded, Project-owned persistent Session view endpoint so reload/resume can hydrate messages, thinking and tool results without accepting arbitrary filesystem paths.
 - [x] Switch the built-in extension from per-window stdio ownership to the persistent supervisor and hydrate reload state through `desktop.state.get` without closing an active Project.
 - [x] Retain bounded authoritative observability across webview detach/reattach (256 measurements, 512 channels, 10k points/channel), fence stale revisions, and disclose every retention truncation in the Dashboard.
+- [x] Bridge real control-kernel series, 2D maps and output artifacts into authoritative Desktop events with binding checks, bounded payloads, content hashing and immutable Session provenance.
 - [x] Complete the read-only Instrument List truth path: control-owner task attribution, stale/disconnected semantics, driver identity/revision/logs, active QCoDeS validator bounds, and fail-closed out-of-range health gates; prove the real JupyterLab + instrMCP + QCoDeS simulator stack.
 - [x] Separate Experiment dashboard layouts from reusable templates, including explicit save/apply and confirmed overwrite without silently mutating either artifact.
 - [ ] Wire the explicit consent-frontend-required event to automatic real JupyterLab attachment; never claim control readiness before the attested event.
+- [ ] Implement the durable hands-on Tutorial journey through the real Agent/consent/simulator/measurement/provenance/recovery/Stop path; the current sample Project bootstrap alone is not completion.
 - [x] Add the independently reviewed fail-closed PRD test registry, 365 atomic schema cases, 85-case CLI inventory, manual plan and release verifier self-tests.
 - [ ] Complete Code OSS host, built-in extension, JupyterLab embedding, full PRD UI, macOS package and clean-machine install path.
 - [ ] Pass the fail-closed release registry, packaged-app Playwright journeys, simulated end-to-end lifecycle, and paid `gpt-5.6-terra` `xhigh` tests.
