@@ -106,7 +106,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     }
     if (!connected) throw new Error("Desktop supervisor did not create a reachable private socket.");
 
-    this.supervisorPid = this.readAndValidatePid();
+    this.supervisorPid = await this.waitForPidAttestation();
     this.lines = createInterface({ input: this.socket!, crlfDelay: Infinity, terminal: false });
     this.lines.on("line", (line) => this.dispatch(line));
     this.socket!.on("error", (error) => this.report("running", error.message));
@@ -260,6 +260,12 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
       throw new Error("Desktop supervisor PID attestation does not identify a live process.");
     }
     return pid;
+  }
+
+  private async waitForPidAttestation(): Promise<number> {
+    const deadline = Date.now() + 2_000;
+    while (!existsSync(this.pidPath) && Date.now() < deadline) await delay(20);
+    return this.readAndValidatePid();
   }
 
   private async handshake(): Promise<void> {
