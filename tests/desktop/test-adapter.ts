@@ -99,11 +99,12 @@ class FakeBridge implements DesktopAgentBridge {
 function request<M extends DesktopRequest["method"]>(
   method: M,
   payload: Extract<DesktopRequest, { method: M }> extends never ? any : any,
+  sessionId: string | null = null,
 ): DesktopRequest<M> {
   return {
     schemaVersion: DESKTOP_SCHEMA_VERSION,
     requestId: `request-${method}`,
-    sessionId: null,
+    sessionId,
     method,
     payload,
   } as DesktopRequest<M>;
@@ -260,6 +261,90 @@ describe("DesktopAdapter", () => {
     expect(events.find((event) => event.eventType === "agent.message.delta")).toMatchObject({
       requestId: "request-prompt",
       payload: { text },
+    });
+  });
+
+  it("routes prompts and late events by immutable Session binding", async () => {
+    const { adapter, bridges, events, experiment, projectPath } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const first = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const firstSessionId = (first.payload as { session: { sessionId: string } }).session.sessionId;
+    const second = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const secondSessionId = (second.payload as { session: { sessionId: string } }).session.sessionId;
+
+    const response = await adapter.handle(request("prompt", { text: "continue first analysis" }, firstSessionId));
+
+    expect(response.sessionId).toBe(firstSessionId);
+    expect(bridges[0].prompt).not.toHaveBeenCalled();
+    expect(bridges[1].prompt).toHaveBeenCalledWith("continue first analysis");
+    expect(bridges[2].prompt).not.toHaveBeenCalled();
+    expect(events.find((event) => (
+      event.eventType === "agent.message.delta" && event.payload.text === "continue first analysis"
+    ))).toMatchObject({
+      experimentId: experiment.experimentId,
+      sessionId: firstSessionId,
+      requestId: "request-prompt",
+    });
+    expect(firstSessionId).not.toBe(secondSessionId);
+  });
+
+  it("stops only the control Agent while a concurrent analysis remains usable", async () => {
+    const { adapter, bridges, experiment, projectPath } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const control = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const controlSessionId = (control.payload as { session: { sessionId: string } }).session.sessionId;
+    const analysis = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmConcurrentAnalysis: true,
+    }, controlSessionId));
+    const analysisSessionId = (analysis.payload as { session: { sessionId: string } }).session.sessionId;
+    const concurrentState = await adapter.handle(request("desktop.state.get", {}, analysisSessionId));
+
+    const stopped = await adapter.handle(request("experiment.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }, analysisSessionId));
+    const prompted = await adapter.handle(request("prompt", { text: "keep analysing" }, analysisSessionId));
+    const state = await adapter.handle(request("desktop.state.get", {}, analysisSessionId));
+
+    expect(stopped.ok).toBe(true);
+    expect(bridges[1].abort).toHaveBeenCalledOnce();
+    expect(bridges[1].dispose).toHaveBeenCalledOnce();
+    expect(bridges[2].abort).not.toHaveBeenCalled();
+    expect(bridges[2].dispose).not.toHaveBeenCalled();
+    expect(concurrentState).toMatchObject({
+      payload: {
+        runtime: { controlExperimentId: experiment.experimentId, instrMcp: "connected" },
+      },
+    });
+    expect(prompted).toMatchObject({ ok: true, sessionId: analysisSessionId });
+    expect(bridges[2].prompt).toHaveBeenCalledWith("keep analysing");
+    expect(state).toMatchObject({
+      payload: { runtime: { agent: "ready", kernel: "ready", instrMcp: "disconnected" } },
     });
   });
 

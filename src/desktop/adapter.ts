@@ -20,6 +20,7 @@ import {
   type DesktopHarnessState,
   type DesktopInstrMcpConfiguration,
   type DesktopInstrMcpParamFilter,
+  type DesktopKernelMode,
   type DesktopMcpEndpoint,
   type DesktopRequest,
   type DesktopRequestMethod,
@@ -118,6 +119,14 @@ export interface CreateDesktopAgentBridgeOptions {
 export type DesktopAgentBridgeFactory = (
   options: CreateDesktopAgentBridgeOptions,
 ) => Promise<DesktopAgentBridge>;
+
+interface DesktopAgentBinding {
+  readonly agent: DesktopAgentBridge;
+  readonly experimentId: string | null;
+  readonly sessionId: string | null;
+  readonly mode: DesktopKernelMode | "project";
+  unsubscribe: () => void;
+}
 
 export interface DesktopAdapterOptions {
   createAgentBridge?: DesktopAgentBridgeFactory;
@@ -348,8 +357,8 @@ export class DesktopAdapter {
   private readonly createRuntimeDriver: NonNullable<DesktopAdapterOptions["createRuntimeDriver"]>;
   private readonly adapterVersion: string;
   private readonly codeOssRevision: string;
-  private agent: DesktopAgentBridge | null = null;
-  private unsubscribeAgent: (() => void) | null = null;
+  private projectAgent: DesktopAgentBinding | null = null;
+  private readonly agentsBySession = new Map<string, DesktopAgentBinding>();
   private project: DesktopProjectStore | null = null;
   private projectData: DesktopProjectDataService | null = null;
   private dataProvenance: DesktopDataProvenanceService | null = null;
@@ -412,15 +421,15 @@ export class DesktopAdapter {
         case "initialize":
           return await this.initialize(request as DesktopRequest<"initialize">) as DesktopResponse<M>;
         case "prompt": {
-          const agent = this.requireAgent();
-          await agent.prompt((request.payload as { text: string }).text);
+          const binding = this.requireAgentBinding(request.sessionId);
+          await binding.agent.prompt((request.payload as { text: string }).text);
           const text = (request.payload as { text: string }).text;
           this.appendAudit("agent", "Agent input submitted", {
             kind: text.startsWith("/") ? "slash-command" : "natural-language",
             command: text.startsWith("/") ? text.split(/\s+/, 1)[0] : undefined,
             characterCount: text.length,
-          });
-          this.emitHarnessState(request.requestId);
+          }, binding.experimentId, binding.sessionId);
+          this.emitHarnessState(binding, request.requestId);
           return this.success(request, { accepted: true }) as DesktopResponse<M>;
         }
         case "complete": {
@@ -434,19 +443,21 @@ export class DesktopAdapter {
           }) as DesktopResponse<M>;
         }
         case "abort":
-          await this.requireAgent().abort();
+          await this.requireAgentBinding(request.sessionId).agent.abort();
           return this.success(request, { aborted: true }) as DesktopResponse<M>;
         case "dispose":
-          await this.disposeAgent();
+          await this.disposeAgentBinding(request.sessionId);
           return this.success(request, { disposed: true }) as DesktopResponse<M>;
-        case "desktop.state.get":
+        case "desktop.state.get": {
+          const binding = this.getAgentBinding(request.sessionId);
           return this.success(request, {
             project: this.project?.getProject() ?? null,
             runtime: this.runtimeStatus(),
             selection: { experimentId: this.experimentId, sessionId: this.sessionId },
-            harness: this.agent?.getHarnessState() ?? null,
+            harness: binding?.agent.getHarnessState() ?? null,
             safety: this.lifecycle?.getSafetyState() ?? null,
           }) as DesktopResponse<M>;
+        }
         case "session.resume":
           return await this.resume(request as DesktopRequest<"session.resume">) as DesktopResponse<M>;
         case "project.create": {
@@ -549,24 +560,34 @@ export class DesktopAdapter {
           });
           this.experimentId = payload.experimentId;
           this.sessionId = result.session.sessionId;
-          this.mcpEndpoint = result.mcpEndpoint ?? null;
-          if (!this.agent || payload.kernelMode === "control") {
-            await this.replaceAgent({
+          if (payload.kernelMode === "control") {
+            this.mcpEndpoint = result.mcpEndpoint ?? null;
+          }
+          let binding: DesktopAgentBinding;
+          try {
+            binding = await this.createSessionAgent({
               cwd: project.projectPath,
               model: payload.model,
               thinkingLevel: payload.thinkingLevel,
               profile: payload.profile ?? "measurement",
               instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
               instrumentAccess: payload.kernelMode === "control" ? "required" : "disabled",
-            });
-            if (this.agent?.sessionRef) {
-              result.session = project.updateSession(result.session.sessionId, {
-                qdevbotSessionRef: this.agent.sessionRef,
-              });
+            }, payload.experimentId, result.session.sessionId, payload.kernelMode);
+          } catch (error) {
+            if (payload.kernelMode === "control") {
+              await lifecycle.stopExperiment(payload.experimentId, "user").catch(() => {});
+            } else {
+              await lifecycle.stopAnalysisSession(result.session.sessionId, "user").catch(() => {});
             }
+            throw error;
           }
-          if (result.stationHealth && this.agent) {
-            await this.agent.continueAfterResume(result.stationHealth);
+          if (binding.agent.sessionRef) {
+            result.session = project.updateSession(result.session.sessionId, {
+              qdevbotSessionRef: binding.agent.sessionRef,
+            });
+          }
+          if (result.stationHealth) {
+            await binding.agent.continueAfterResume(result.stationHealth);
           }
           this.appendAudit("lifecycle", "Experiment Session started", {
             sessionId: result.session.sessionId,
@@ -578,12 +599,12 @@ export class DesktopAdapter {
           return this.success(request, {
             session: result.session,
             runtime: this.runtimeStatus(),
-          }) as DesktopResponse<M>;
+          }, result.session.sessionId) as DesktopResponse<M>;
         }
         case "experiment.stop.preview": {
           const payload = request.payload as DesktopRequest<"experiment.stop.preview">["payload"];
           this.requireProject(payload.projectId);
-          const harness = this.agent?.getHarnessState();
+          const harness = this.getControlAgent(payload.experimentId)?.agent.getHarnessState();
           const affectedTasks = [
             ...(harness?.backgroundTasks ?? []).map((task) => ({ id: task.id, label: task.toolName, status: task.status })),
             ...(harness?.subagents ?? []).map((task) => ({ id: task.id, label: task.task, status: task.status })),
@@ -597,13 +618,14 @@ export class DesktopAdapter {
         case "experiment.stop": {
           const payload = request.payload as DesktopRequest<"experiment.stop">["payload"];
           this.requireProject(payload.projectId);
-          await this.agent?.abort().catch(() => {});
+          const binding = this.getControlAgent(payload.experimentId);
+          await binding?.agent.abort().catch(() => {});
           const result = await this.requireLifecycle().stopExperiment(
             payload.experimentId,
             "user",
             payload.preserveDeclaredState ?? false,
           );
-          await this.disposeAgent();
+          if (binding) await this.disposeBinding(binding);
           this.mcpEndpoint = null;
           this.appendAudit("lifecycle", "Experiment stopped", {
             sessionId: result.session.sessionId,
@@ -618,12 +640,13 @@ export class DesktopAdapter {
         case "experiment.emergencyStop": {
           const payload = request.payload as DesktopRequest<"experiment.emergencyStop">["payload"];
           this.requireProject(payload.projectId);
-          await this.agent?.abort().catch(() => {});
+          const binding = this.getControlAgent(payload.experimentId);
+          await binding?.agent.abort().catch(() => {});
           let result;
           try {
             result = await this.requireLifecycle().emergencyStop(payload.experimentId, payload.reason);
           } finally {
-            await this.disposeAgent();
+            if (binding) await this.disposeBinding(binding);
             this.mcpEndpoint = null;
           }
           this.appendAudit("safety", "Emergency Stop requested", {
@@ -644,20 +667,25 @@ export class DesktopAdapter {
           const payload = request.payload as DesktopRequest<"runtime.recover">["payload"];
           const project = this.requireProject(payload.projectId);
           const experiment = project.getProject().experiments.find((item) => item.experimentId === payload.experimentId);
-          const session = experiment?.sessions.find((item) => item.sessionId === this.sessionId);
-          await this.agent?.abort().catch(() => {});
-          await this.disposeAgent();
+          const control = this.requireLifecycle().getControlSession();
+          if (!control || control.experimentId !== payload.experimentId) {
+            throw new Error(`Experiment ${payload.experimentId} is not the active control Experiment.`);
+          }
+          const session = experiment?.sessions.find((item) => item.sessionId === control.sessionId);
+          const binding = this.agentsBySession.get(control.sessionId);
+          await binding?.agent.abort().catch(() => {});
+          if (binding) await this.disposeBinding(binding);
           this.mcpEndpoint = null;
           const recovered = await this.requireLifecycle().recoverExperiment(payload.experimentId, payload.component);
           this.mcpEndpoint = recovered.mcpEndpoint ?? null;
           if (session?.qdevbotSessionRef) {
-            await this.replaceAgent({
+            const recoveredBinding = await this.createSessionAgent({
               cwd: project.projectPath,
               resumeSession: session.qdevbotSessionRef,
               instrMcpConfig: this.mcpEndpoint ? { url: this.mcpEndpoint.url } : undefined,
               instrumentAccess: "required",
-            });
-            await this.agent!.continueAfterResume(recovered.stationHealth);
+            }, payload.experimentId, session.sessionId, "control");
+            await recoveredBinding.agent.continueAfterResume(recovered.stationHealth);
           }
           this.appendAudit("recovery", "Runtime recovered without replay", {
             component: payload.component,
@@ -893,31 +921,39 @@ export class DesktopAdapter {
         }
         case "instrmcp.config.get":
           return this.success(request, {
-            config: this.requireAgent().getInstrMcpConfiguration(),
+            config: this.requireAgentBinding(request.sessionId).agent.getInstrMcpConfiguration(),
           }) as DesktopResponse<M>;
         case "instrmcp.tool.setEnabled": {
           const payload = request.payload as DesktopRequest<"instrmcp.tool.setEnabled">["payload"];
+          const binding = this.requireAgentBinding(request.sessionId);
           const toolName = validateInstrMcpToolName(payload.toolName);
-          const current = this.requireAgent().getInstrMcpConfiguration();
+          const current = binding.agent.getInstrMcpConfiguration();
           const tool = current.tools.find((candidate) => candidate.name === toolName);
           if (!tool) throw new Error(`Unknown InstrMCP tool: ${toolName}.`);
           if (tool.policyLocked && payload.enabled) {
             throw new Error(`Tool is disabled by Desktop safety policy and cannot be enabled: ${toolName}.`);
           }
-          const config = this.requireAgent().setInstrMcpToolEnabled(toolName, payload.enabled);
-          this.appendAudit("tool", "InstrMCP tool visibility changed", { toolName, enabled: payload.enabled });
+          const config = binding.agent.setInstrMcpToolEnabled(toolName, payload.enabled);
+          this.appendAudit(
+            "tool",
+            "InstrMCP tool visibility changed",
+            { toolName, enabled: payload.enabled },
+            binding.experimentId,
+            binding.sessionId,
+          );
           return this.success(request, { config }) as DesktopResponse<M>;
         }
         case "instrmcp.paramFilter.save": {
           const payload = request.payload as DesktopRequest<"instrmcp.paramFilter.save">["payload"];
+          const binding = this.requireAgentBinding(request.sessionId);
           const paramFilter = validateInstrMcpParamFilter(payload.paramFilter);
-          const config = this.requireAgent().setInstrMcpParamFilter(paramFilter);
+          const config = binding.agent.setInstrMcpParamFilter(paramFilter);
           this.appendAudit("tool", "InstrMCP parameter visibility changed", {
             enabled: paramFilter.enabled,
             driverCount: Object.keys(paramFilter.drivers).length,
             hiddenPatternCount: Object.values(paramFilter.drivers)
               .reduce((count, driver) => count + driver.hidden.length, 0),
-          });
+          }, binding.experimentId, binding.sessionId);
           return this.success(request, { config }) as DesktopResponse<M>;
         }
         case "model.list":
@@ -1041,14 +1077,14 @@ export class DesktopAdapter {
     this.recentProjects.record(this.requireProject().getProject());
     this.experimentId = payload.experimentId ?? null;
     this.sessionId = payload.sessionId ?? null;
-    await this.replaceAgent({
+    const binding = await this.replaceProjectAgent({
       cwd: payload.projectPath,
       model: payload.modelOverride,
       thinkingLevel: payload.thinkingLevel,
       profile: payload.profile ?? "measurement",
       instrumentAccess: "disabled",
-    });
-    this.emitHarnessState(request.requestId);
+    }, payload.experimentId ?? null);
+    this.emitHarnessState(binding, request.requestId);
     return this.success(request, {
       capabilities: [...DESKTOP_ADAPTER_CAPABILITIES],
       project: this.requireProject().getProject(),
@@ -1067,77 +1103,145 @@ export class DesktopAdapter {
       ?? experiment?.sessions[experiment.sessions.length - 1];
     if (!session) throw new Error("Persistent Agent Session is not linked to this Desktop Experiment.");
     this.sessionId = session.sessionId;
-    await this.replaceAgent({
+    const binding = await this.createSessionAgent({
       cwd: payload.projectPath,
       resumeSession: payload.sessionRef,
       profile: payload.profile ?? session.profile ?? "measurement",
       instrumentAccess: "disabled",
-    });
-    await this.agent!.continueAfterResume(payload.stationHealth);
-    this.emitHarnessState(request.requestId);
-    return this.success(request, { session, runtime: this.runtimeStatus() });
+    }, payload.experimentId, session.sessionId, session.kernelMode);
+    await binding.agent.continueAfterResume(payload.stationHealth);
+    this.emitHarnessState(binding, request.requestId);
+    return this.success(request, { session, runtime: this.runtimeStatus() }, session.sessionId);
   }
 
-  private async replaceAgent(options: CreateDesktopAgentBridgeOptions): Promise<void> {
-    await this.disposeAgent();
-    this.agent = await this.createAgentBridge(options);
-    this.unsubscribeAgent = this.agent.subscribe((event) => {
-      this.emit(event.eventType, event.payload);
+  private async replaceProjectAgent(
+    options: CreateDesktopAgentBridgeOptions,
+    experimentId: string | null,
+  ): Promise<DesktopAgentBinding> {
+    if (this.projectAgent) await this.disposeBinding(this.projectAgent);
+    const binding = await this.createAgentBinding(options, experimentId, null, "project");
+    this.projectAgent = binding;
+    return binding;
+  }
+
+  private async createSessionAgent(
+    options: CreateDesktopAgentBridgeOptions,
+    experimentId: string,
+    sessionId: string,
+    mode: DesktopKernelMode,
+  ): Promise<DesktopAgentBinding> {
+    const previous = this.agentsBySession.get(sessionId);
+    if (previous) await this.disposeBinding(previous);
+    const binding = await this.createAgentBinding(options, experimentId, sessionId, mode);
+    this.agentsBySession.set(sessionId, binding);
+    return binding;
+  }
+
+  private async createAgentBinding(
+    options: CreateDesktopAgentBridgeOptions,
+    experimentId: string | null,
+    sessionId: string | null,
+    mode: DesktopKernelMode | "project",
+  ): Promise<DesktopAgentBinding> {
+    const agent = await this.createAgentBridge(options);
+    const binding: DesktopAgentBinding = {
+      agent,
+      experimentId,
+      sessionId,
+      mode,
+      unsubscribe: () => {},
+    };
+    binding.unsubscribe = agent.subscribe((event) => {
+      this.emitForBinding(binding, event.eventType, event.payload);
       try {
         if (event.eventType === "experiment.exit.requested") {
-          void this.stopFromExit();
+          void this.stopFromExit(binding);
         } else if (event.eventType === "approval.pending") {
           const payload = event.payload as DesktopEventPayloads["approval.pending"];
           this.appendAudit("consent", "Instrument approval requested", {
             approvalId: payload.approvalId,
             summary: payload.summary,
             sessionScopedAlwaysAllow: payload.sessionScopedAlwaysAllow,
-          });
+          }, binding.experimentId, binding.sessionId);
         } else if (event.eventType === "agent.tool.completed") {
           const payload = event.payload as DesktopEventPayloads["agent.tool.completed"];
           this.appendAudit("tool", "Agent tool completed", {
             toolCallId: payload.toolCallId,
             name: payload.name,
             isError: payload.isError,
-          });
+          }, binding.experimentId, binding.sessionId);
         } else if (event.eventType === "approval.resolved") {
           const payload = event.payload as DesktopEventPayloads["approval.resolved"];
           this.appendAudit("consent", "Consent decision recorded", {
             approvalId: payload.approvalId,
             decision: payload.decision,
-          });
+          }, binding.experimentId, binding.sessionId);
         } else if (event.eventType === "agent.turn.completed") {
           const payload = event.payload as DesktopEventPayloads["agent.turn.completed"];
           this.appendAudit("agent", "Agent turn completed", {
             usage: payload.usage,
-            plan: this.agent?.getHarnessState().plan,
-          });
+            plan: binding.agent.getHarnessState().plan,
+          }, binding.experimentId, binding.sessionId);
         } else if (event.eventType === "agent.error") {
           const payload = event.payload as DesktopEventPayloads["agent.error"];
           this.appendAudit("agent", "Agent operation failed", {
             recoverable: payload.recoverable,
             message: payload.message,
-          });
+          }, binding.experimentId, binding.sessionId);
         }
       } catch (error) {
-        this.emit("agent.error", {
+        this.emitForBinding(binding, "agent.error", {
           message: `Audit record failed: ${error instanceof Error ? error.message : String(error)}`,
           recoverable: true,
         });
       }
     });
+    return binding;
   }
 
-  private async disposeAgent(): Promise<void> {
-    this.unsubscribeAgent?.();
-    this.unsubscribeAgent = null;
-    if (this.agent) await this.agent.dispose();
-    this.agent = null;
+  private async disposeBinding(binding: DesktopAgentBinding): Promise<void> {
+    binding.unsubscribe();
+    if (binding.sessionId) {
+      if (this.agentsBySession.get(binding.sessionId) === binding) {
+        this.agentsBySession.delete(binding.sessionId);
+      }
+    } else if (this.projectAgent === binding) {
+      this.projectAgent = null;
+    }
+    await binding.agent.dispose();
   }
 
-  private requireAgent(): DesktopAgentBridge {
-    if (!this.agent) throw new Error("Desktop Adapter is not initialized.");
-    return this.agent;
+  private async disposeAgentBinding(sessionId: string | null): Promise<void> {
+    const binding = this.getAgentBinding(sessionId);
+    if (binding) await this.disposeBinding(binding);
+  }
+
+  private async disposeAllAgents(): Promise<void> {
+    const bindings = [
+      ...(this.projectAgent ? [this.projectAgent] : []),
+      ...this.agentsBySession.values(),
+    ];
+    await Promise.all(bindings.map((binding) => this.disposeBinding(binding)));
+  }
+
+  private getAgentBinding(sessionId: string | null): DesktopAgentBinding | null {
+    return sessionId ? this.agentsBySession.get(sessionId) ?? null : this.projectAgent;
+  }
+
+  private requireAgentBinding(sessionId: string | null): DesktopAgentBinding {
+    const binding = this.getAgentBinding(sessionId);
+    if (!binding) {
+      throw new Error(sessionId
+        ? `Desktop Agent Session is not active: ${sessionId}.`
+        : "Desktop Adapter is not initialized.");
+    }
+    return binding;
+  }
+
+  private getControlAgent(experimentId?: string): DesktopAgentBinding | null {
+    const control = this.lifecycle?.getControlSession();
+    if (!control || experimentId && control.experimentId !== experimentId) return null;
+    return this.agentsBySession.get(control.sessionId) ?? null;
   }
 
   private requireProject(projectId?: string): DesktopProjectStore {
@@ -1304,9 +1408,9 @@ export class DesktopAdapter {
 
   private async closeCurrentProject(confirmStop: boolean): Promise<void> {
     if (!this.project) return;
-    if (confirmStop) await this.agent?.abort().catch(() => {});
+    if (confirmStop) await this.getControlAgent()?.agent.abort().catch(() => {});
     await this.lifecycle?.closeProject(confirmStop);
-    await this.disposeAgent();
+    await this.disposeAllAgents();
     this.project = null;
     this.projectData = null;
     this.dataProvenance = null;
@@ -1317,21 +1421,31 @@ export class DesktopAdapter {
     this.sessionId = null;
   }
 
-  private async stopFromExit(): Promise<void> {
-    const experimentId = this.experimentId;
-    if (!experimentId || !this.lifecycle?.getStatus().controlExperimentId) {
-      await this.disposeAgent();
+  private async stopFromExit(binding: DesktopAgentBinding): Promise<void> {
+    if (!binding.experimentId || !binding.sessionId || binding.mode === "project") {
+      await this.disposeBinding(binding);
       return;
     }
     try {
-      const result = await this.lifecycle.stopExperiment(experimentId, "exit");
-      this.appendAudit("lifecycle", "Experiment stopped by /exit", {
-        finalReadbacks: result.finalReadbacks,
-        safetyLock: result.runtime.safetyLock,
-      }, experimentId);
+      if (binding.mode === "control") {
+        const result = await this.requireLifecycle().stopExperiment(binding.experimentId, "exit");
+        this.appendAudit("lifecycle", "Experiment stopped by /exit", {
+          finalReadbacks: result.finalReadbacks,
+          safetyLock: result.runtime.safetyLock,
+        }, binding.experimentId, binding.sessionId);
+      } else {
+        await this.requireLifecycle().stopAnalysisSession(binding.sessionId, "exit");
+        this.appendAudit(
+          "lifecycle",
+          "Analysis Session stopped by /exit",
+          {},
+          binding.experimentId,
+          binding.sessionId,
+        );
+      }
     } finally {
-      await this.disposeAgent();
-      this.mcpEndpoint = null;
+      await this.disposeBinding(binding);
+      if (binding.mode === "control") this.mcpEndpoint = null;
     }
   }
 
@@ -1380,8 +1494,30 @@ export class DesktopAdapter {
     });
   }
 
-  private emitHarnessState(requestId = this.requestContext.getStore() ?? null): void {
-    if (this.agent) this.emit("harness.state", this.agent.getHarnessState(), requestId);
+  private emitHarnessState(
+    binding: DesktopAgentBinding,
+    requestId = this.requestContext.getStore() ?? null,
+  ): void {
+    this.emitForBinding(binding, "harness.state", binding.agent.getHarnessState(), requestId);
+  }
+
+  private emitForBinding<E extends DesktopEventType>(
+    binding: DesktopAgentBinding,
+    eventType: E,
+    payload: DesktopEventPayloads[E],
+    requestId = this.requestContext.getStore() ?? null,
+  ): void {
+    this.eventSink({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      eventId: randomUUID(),
+      requestId,
+      sessionId: binding.sessionId,
+      projectId: this.project?.getProject().projectId ?? null,
+      experimentId: binding.experimentId,
+      eventType,
+      occurredAt: new Date().toISOString(),
+      payload,
+    } as DesktopEvent);
   }
 
   private emit<E extends DesktopEventType>(
@@ -1404,24 +1540,29 @@ export class DesktopAdapter {
 
   private runtimeStatus() {
     const lifecycle = this.lifecycle?.getStatus();
+    const hasAgent = Boolean(this.projectAgent || this.agentsBySession.size > 0);
     if (!lifecycle) return {
       projectServer: "stopped" as const,
-      agent: this.agent ? "ready" as const : "stopped" as const,
+      agent: hasAgent ? "ready" as const : "stopped" as const,
       kernel: "stopped" as const,
       instrMcp: "disconnected" as const,
       safetyLock: false,
     };
     return {
       ...lifecycle,
-      agent: this.agent ? lifecycle.agent === "busy" ? "busy" as const : "ready" as const : lifecycle.agent,
+      agent: hasAgent ? lifecycle.agent === "busy" ? "busy" as const : "ready" as const : lifecycle.agent,
     };
   }
 
-  private success<M extends DesktopRequestMethod>(request: DesktopRequest<M>, payload: unknown): DesktopResponse<M> {
+  private success<M extends DesktopRequestMethod>(
+    request: DesktopRequest<M>,
+    payload: unknown,
+    sessionId = request.sessionId,
+  ): DesktopResponse<M> {
     return {
       schemaVersion: DESKTOP_SCHEMA_VERSION,
       requestId: request.requestId,
-      sessionId: this.sessionId,
+      sessionId,
       ok: true,
       payload: payload as DesktopResponse<M>["payload"],
     };
@@ -1436,7 +1577,7 @@ export class DesktopAdapter {
     return {
       schemaVersion: DESKTOP_SCHEMA_VERSION,
       requestId: request.requestId,
-      sessionId: this.sessionId,
+      sessionId: request.sessionId,
       ok: false,
       error: { code, message, recoverable },
     };

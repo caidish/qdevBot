@@ -151,6 +151,14 @@ export class DesktopLifecycleSupervisor {
     return structuredClone(state);
   }
 
+  getControlSession(): { experimentId: string; sessionId: string } | null {
+    if (!this.control) return null;
+    return {
+      experimentId: this.control.experimentId,
+      sessionId: this.control.sessionId,
+    };
+  }
+
   async resolveSafetyLock(
     experimentId: string,
     confirmVerifiedRecovery: boolean,
@@ -275,7 +283,7 @@ export class DesktopLifecycleSupervisor {
           controlKernelId: kernel.kernelId,
         }, input.experimentId, session.sessionId);
         stationHealth = await this.driver.checkStation(experiment.stationSnapshotId!);
-        this.emit("station.health", stationHealth, input.experimentId);
+        this.emit("station.health", stationHealth, input.experimentId, session.sessionId);
         if (
           stationHealth.endpointStatus !== "reachable" ||
           stationHealth.safetyLock ||
@@ -363,7 +371,7 @@ export class DesktopLifecycleSupervisor {
       delete this.runtime.controlExperimentId;
       this.runtime.kernel = this.kernels.size > 0 ? "ready" : "stopped";
       this.runtime.instrMcp = "disconnected";
-      this.runtime.agent = "stopped";
+      this.runtime.agent = this.kernels.size > 0 ? "ready" : "stopped";
     }
     const session = this.store.updateSession(active.sessionId, {
       status: safetyFinalization === "completed" ? "stopped" : "failed",
@@ -416,7 +424,7 @@ export class DesktopLifecycleSupervisor {
     delete this.runtime.controlExperimentId;
     this.runtime.kernel = this.kernels.size > 0 ? "ready" : "stopped";
     this.runtime.instrMcp = "disconnected";
-    this.runtime.agent = "stopped";
+    this.runtime.agent = this.kernels.size > 0 ? "ready" : "stopped";
     const session = this.store.updateSession(active.sessionId, {
       status: emergencyError ? "failed" : "stopped",
       endedAt: new Date().toISOString(),
@@ -429,6 +437,41 @@ export class DesktopLifecycleSupervisor {
     }, experimentId, active.sessionId);
     if (emergencyError) throw emergencyError;
     return { session, runtime: this.getStatus(), finalReadbacks };
+  }
+
+  async stopAnalysisSession(
+    sessionId: string,
+    source: "user" | "switch" | "project-close" | "exit" = "user",
+  ): Promise<{ session: DesktopSessionSummary; runtime: DesktopRuntimeStatus }> {
+    const active = this.kernels.get(sessionId);
+    if (!active || active.mode !== "analysis") {
+      throw new Error(`Analysis Session ${sessionId} is not active.`);
+    }
+    let stopError: unknown;
+    try {
+      await this.driver.stopKernel(active.kernelId);
+    } catch (error) {
+      stopError = error;
+      this.emitRuntimeFailure("analysis-kernel-stop", error, true, active.sessionId);
+    } finally {
+      this.kernels.delete(sessionId);
+      this.runtime.kernel = this.kernels.size > 0 ? "ready" : "stopped";
+      this.runtime.agent = this.kernels.size > 0 ? "ready" : "stopped";
+    }
+    const session = this.store.updateSession(sessionId, {
+      status: stopError ? "failed" : "stopped",
+      endedAt: new Date().toISOString(),
+    });
+    this.emit("experiment.stopped", {
+      source,
+      taskStatus: stopError
+        ? `analysis kernel stop failed: ${stopError instanceof Error ? stopError.message : String(stopError)}`
+        : "analysis stopped",
+      safetyFinalization: "not-required",
+      finalReadbacks: {},
+    }, active.experimentId, active.sessionId);
+    if (stopError) throw stopError;
+    return { session, runtime: this.getStatus() };
   }
 
   async recoverExperiment(experimentId: string, component: string): Promise<{

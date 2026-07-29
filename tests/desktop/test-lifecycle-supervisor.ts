@@ -148,6 +148,77 @@ describe("DesktopLifecycleSupervisor", () => {
     expect(driver.checkStation).toHaveBeenCalledTimes(1);
   });
 
+  it("stops one analysis Session without tearing down concurrent control", async () => {
+    const { first, second, driver, eventEnvelopes, supervisor } = setup();
+    await supervisor.openProject();
+    const control = await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+    const analysis = await supervisor.startExperiment({
+      experimentId: second.experimentId,
+      kernelMode: "analysis",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmConcurrentAnalysis: true,
+    });
+
+    const stopped = await supervisor.stopAnalysisSession(analysis.session.sessionId, "exit");
+
+    expect(stopped.session).toMatchObject({ status: "stopped", endedAt: expect.any(String) });
+    expect(driver.stopKernel).toHaveBeenCalledWith("analysis-kernel");
+    expect(driver.runSafetyFinalization).not.toHaveBeenCalled();
+    expect(supervisor.getControlSession()).toEqual({
+      experimentId: first.experimentId,
+      sessionId: control.session.sessionId,
+    });
+    expect(supervisor.getStatus()).toMatchObject({
+      controlExperimentId: first.experimentId,
+      kernel: "ready",
+      instrMcp: "connected",
+    });
+    expect(eventEnvelopes.find((event) => (
+      event.eventType === "experiment.stopped" && event.sessionId === analysis.session.sessionId
+    ))).toMatchObject({
+      experimentId: second.experimentId,
+      payload: { source: "exit", safetyFinalization: "not-required" },
+    });
+  });
+
+  it("records a failed analysis Session when its kernel cannot be stopped", async () => {
+    const { store, first, driver, eventEnvelopes, supervisor } = setup();
+    await supervisor.openProject();
+    const analysis = await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "analysis",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+    vi.mocked(driver.stopKernel).mockRejectedValueOnce(new Error("kernel did not exit"));
+
+    await expect(supervisor.stopAnalysisSession(analysis.session.sessionId, "exit"))
+      .rejects.toThrow(/kernel did not exit/i);
+
+    expect(store.getProject().experiments[0].sessions.find(
+      (session) => session.sessionId === analysis.session.sessionId,
+    )).toMatchObject({ status: "failed", endedAt: expect.any(String) });
+    expect(supervisor.getStatus()).toMatchObject({ kernel: "stopped", agent: "stopped" });
+    expect(eventEnvelopes).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        eventType: "runtime.failed",
+        sessionId: analysis.session.sessionId,
+        payload: expect.objectContaining({ component: "analysis-kernel-stop" }),
+      }),
+      expect.objectContaining({
+        eventType: "experiment.stopped",
+        sessionId: analysis.session.sessionId,
+        payload: expect.objectContaining({ taskStatus: expect.stringContaining("kernel did not exit") }),
+      }),
+    ]));
+  });
+
   it("blocks hardware execution after a failed health check", async () => {
     const health = healthy();
     health.endpointStatus = "unreachable";
