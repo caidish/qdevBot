@@ -618,9 +618,14 @@ export class DesktopAdapter {
         case "experiment.emergencyStop": {
           const payload = request.payload as DesktopRequest<"experiment.emergencyStop">["payload"];
           this.requireProject(payload.projectId);
-          const result = await this.requireLifecycle().emergencyStop(payload.experimentId, payload.reason);
-          await this.disposeAgent();
-          this.mcpEndpoint = null;
+          await this.agent?.abort().catch(() => {});
+          let result;
+          try {
+            result = await this.requireLifecycle().emergencyStop(payload.experimentId, payload.reason);
+          } finally {
+            await this.disposeAgent();
+            this.mcpEndpoint = null;
+          }
           this.appendAudit("safety", "Emergency Stop requested", {
             reason: payload.reason,
             finalReadbacks: result.finalReadbacks,

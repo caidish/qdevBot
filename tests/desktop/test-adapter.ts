@@ -715,6 +715,33 @@ describe("DesktopAdapter", () => {
     expect(events.some((event) => event.eventType === "safety.resolved")).toBe(true);
   });
 
+  it("disposes the Agent when Emergency Stop fails after fencing control", async () => {
+    const { adapter, bridges, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    vi.mocked(runtimeDriver.requestEmergencyStop).mockRejectedValueOnce(new Error("provider failed"));
+
+    const stopped = await adapter.handle(request("experiment.emergencyStop", {
+      projectId,
+      experimentId: experiment.experimentId,
+      reason: "test failure path",
+    }));
+
+    expect(stopped).toMatchObject({ ok: false, error: { message: "provider failed" } });
+    expect(bridges.at(-1)?.abort).toHaveBeenCalledOnce();
+    expect(bridges.at(-1)?.dispose).toHaveBeenCalledOnce();
+    expect(await adapter.handle(request("desktop.state.get", {}))).toMatchObject({
+      payload: { runtime: { safetyLock: true, kernel: "stopped", instrMcp: "disconnected" } },
+    });
+  });
+
   it("routes real runtime discovery and blocks environment changes while the Project runtime is active", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-adapter-runtime-"));
     roots.push(root);

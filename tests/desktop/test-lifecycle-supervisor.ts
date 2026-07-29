@@ -229,6 +229,47 @@ describe("DesktopLifecycleSupervisor", () => {
     expect(result.session.status).toBe("stopped");
   });
 
+  it("fences and tears down control even when the Emergency Stop provider fails", async () => {
+    const { store, first, driver, events, supervisor } = setup();
+    vi.mocked(driver.requestEmergencyStop).mockRejectedValueOnce(new Error("out-of-band provider unavailable"));
+    vi.mocked(driver.verifySafetyState).mockResolvedValueOnce({
+      safe: false,
+      failedInstruments: ["source"],
+      readbacks: { voltage: 0.7 },
+    });
+    await supervisor.openProject();
+    const started = await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+
+    await expect(supervisor.emergencyStop(first.experimentId, "operator pressed E-stop"))
+      .rejects.toThrow(/provider unavailable/i);
+
+    expect(driver.stopKernel).toHaveBeenCalledWith("control-kernel");
+    expect(vi.mocked(driver.stopKernel).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(driver.requestEmergencyStop).mock.invocationCallOrder[0]);
+    expect(supervisor.getStatus()).toMatchObject({
+      safetyLock: true,
+      kernel: "stopped",
+      instrMcp: "disconnected",
+      agent: "stopped",
+    });
+    expect(supervisor.getStatus().controlExperimentId).toBeUndefined();
+    expect(supervisor.getSafetyState()).toMatchObject({
+      safetyLock: true,
+      lastFailure: { failedInstruments: ["source"], lastReadings: { voltage: 0.7 } },
+    });
+    const persisted = store.getProject().experiments[0].sessions.find(
+      (session) => session.sessionId === started.session.sessionId,
+    );
+    expect(persisted).toMatchObject({ status: "failed", endedAt: expect.any(String) });
+    expect(events).toContain("safety.locked");
+    expect(events).toContain("experiment.stopped");
+  });
+
   it("fails closed after a restart with an unacknowledged safety operation", () => {
     const { store, driver } = setup();
     writeFileSync(join(store.projectPath, ".qdevbot", "safety-state.json"), JSON.stringify({

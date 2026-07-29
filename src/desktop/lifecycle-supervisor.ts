@@ -388,21 +388,28 @@ export class DesktopLifecycleSupervisor {
     }
     const active = this.control;
     this.stopObservability();
+    // Fence new writes before dispatching the out-of-band provider. The
+    // control kernel owns the live InstrMCP connection, so tearing it down
+    // first prevents a concurrent/late Agent action from racing the E-stop.
+    this.runtime.safetyLock = true;
     const operationId = this.beginSafetyOperation("emergency-stop", active.stationSnapshotId!);
-    let result: { finalReadbacks: Record<string, unknown> };
-    try {
-      this.markSafetyOperationSent(operationId, "emergency-stop");
-      result = await this.driver.requestEmergencyStop(active.stationSnapshotId!, { operationId, reason });
-      this.completeSafetyOperation(operationId, "emergency-stop", result.finalReadbacks);
-    } catch (error) {
-      await this.failSafetyOperation(operationId, "emergency-stop", active.stationSnapshotId!, error);
-      this.emitRuntimeFailure("emergency-stop", error, false, active.sessionId);
-      throw error;
-    }
+    let finalReadbacks: Record<string, unknown> = {};
+    let emergencyError: unknown;
     try {
       await this.driver.stopKernel(active.kernelId);
     } catch (error) {
       this.emitRuntimeFailure("control-kernel-stop", error, true, active.sessionId);
+    }
+    try {
+      this.markSafetyOperationSent(operationId, "emergency-stop");
+      const result = await this.driver.requestEmergencyStop(active.stationSnapshotId!, { operationId, reason });
+      finalReadbacks = result.finalReadbacks;
+      this.completeSafetyOperation(operationId, "emergency-stop", finalReadbacks);
+    } catch (error) {
+      await this.failSafetyOperation(operationId, "emergency-stop", active.stationSnapshotId!, error);
+      this.emitRuntimeFailure("emergency-stop", error, false, active.sessionId);
+      finalReadbacks = this.getSafetyState().lastFailure?.lastReadings ?? {};
+      emergencyError = error;
     }
     this.control = null;
     this.kernels.delete(active.sessionId);
@@ -411,16 +418,17 @@ export class DesktopLifecycleSupervisor {
     this.runtime.instrMcp = "disconnected";
     this.runtime.agent = "stopped";
     const session = this.store.updateSession(active.sessionId, {
-      status: "stopped",
+      status: emergencyError ? "failed" : "stopped",
       endedAt: new Date().toISOString(),
     });
     this.emit("experiment.stopped", {
       source: "emergency",
       taskStatus: reason || "emergency stop",
-      safetyFinalization: "completed",
-      finalReadbacks: result.finalReadbacks,
+      safetyFinalization: emergencyError ? "failed" : "completed",
+      finalReadbacks,
     }, experimentId, active.sessionId);
-    return { session, runtime: this.getStatus(), finalReadbacks: result.finalReadbacks };
+    if (emergencyError) throw emergencyError;
+    return { session, runtime: this.getStatus(), finalReadbacks };
   }
 
   async recoverExperiment(experimentId: string, component: string): Promise<{
