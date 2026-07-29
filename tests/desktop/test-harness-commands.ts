@@ -8,6 +8,7 @@ import {
 function fixture() {
   const prompt = vi.fn(async () => {});
   const steer = vi.fn();
+  const abort = vi.fn(async () => {});
   const enqueue = vi.fn();
   const clearView = vi.fn();
   const requestExit = vi.fn();
@@ -24,6 +25,7 @@ function fixture() {
     session: {
       prompt,
       steer,
+      abort,
       model: {
         id: "model",
         name: "Model",
@@ -71,6 +73,7 @@ function fixture() {
     executor: new DesktopHarnessCommandExecutor(bot, callbacks),
     prompt,
     steer,
+    abort,
     enqueue,
     clearView,
     requestExit,
@@ -96,6 +99,14 @@ describe("Desktop harness command parity", () => {
     await item.executor.submit("/goal queue add later");
     expect(item.steer).toHaveBeenCalledWith("/goal queue add later");
     expect(item.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("routes ordinary abort to the real AgentSession", async () => {
+    const item = fixture();
+
+    await item.executor.abort();
+
+    expect(item.abort).toHaveBeenCalledOnce();
   });
 
   it("handles help/clear locally and preserves the TUI Agent-approved exit guard", async () => {
@@ -127,11 +138,78 @@ describe("Desktop harness command parity", () => {
     expect(item.requestExit).toHaveBeenCalledOnce();
   });
 
+  it("does not request exit when the Agent reports unfinished critical work", async () => {
+    const item = fixture();
+    item.prompt.mockImplementationOnce(async () => {
+      item.executor.observeTextDelta("A safety finalization is still pending.");
+    });
+
+    await item.executor.submit("/quit");
+
+    expect(item.requestExit).not.toHaveBeenCalled();
+  });
+
   it("routes goal queue commands through GoalController", async () => {
     const item = fixture();
     await item.executor.submit("/goal queue add characterize cooldown");
     expect(item.enqueue).toHaveBeenCalledWith("characterize cooldown");
     expect(item.emitState).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["/goal pause", "pauseGoal", []],
+    ["/goal cancel", "cancelAndPromote", []],
+    ["/goal skip", "skip", []],
+    ["/goal queue rm goal-1", "removeFromQueue", ["goal-1"]],
+    ["/goal queue mv goal-1 up", "reorderQueue", ["goal-1", "up"]],
+    ["/goal queue mv goal-1 down", "reorderQueue", ["goal-1", "down"]],
+    ["/goal queue clear", "clearQueue", []],
+  ] as const)("routes %s through GoalController.%s", async (command, method, args) => {
+    const item = fixture();
+
+    await item.executor.submit(command);
+
+    expect((item.bot.goalController[method] as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(...args);
+    expect(item.emitState).toHaveBeenCalled();
+  });
+
+  it("starts a goal with its exact objective and turn budget", async () => {
+    const item = fixture();
+
+    await item.executor.submit("/goal start characterize cooldown --turn-budget 2");
+
+    expect(item.bot.goalController.startGoal).toHaveBeenCalledWith({
+      objective: "characterize cooldown",
+      budgetLimits: { turnBudget: 2 },
+    });
+    expect(item.bot.goalController.drive).toHaveBeenCalledOnce();
+  });
+
+  it("resumes a goal through the persistent controller", async () => {
+    const item = fixture();
+
+    await item.executor.submit("/goal resume");
+
+    expect(item.bot.goalController.resumeAndRun).toHaveBeenCalledOnce();
+  });
+
+  it("fails goal budget parsing closed without an active goal", async () => {
+    const item = fixture();
+
+    await item.executor.submit("/goal budget 100 turns");
+
+    expect(item.prompt).not.toHaveBeenCalled();
+    expect(item.emitText).toHaveBeenCalledWith(expect.stringContaining("No active goal"));
+  });
+
+  it("delegates free-form goal budget conversion to the Agent only for an active goal", async () => {
+    const item = fixture();
+    (item.bot.goalController.peekActive as ReturnType<typeof vi.fn>).mockReturnValue({ status: "active" });
+
+    await item.executor.submit("/goal budget 100 turns, 2B tokens, 30h");
+
+    expect(item.prompt).toHaveBeenCalledWith(expect.stringMatching(/100 turns, 2B tokens, 30h/));
+    expect(item.prompt).toHaveBeenCalledWith(expect.stringMatching(/set_goal_budget tool exactly once/));
   });
 
   it("runs loop mode through LoopController and publishes live loop state", async () => {
@@ -146,11 +224,84 @@ describe("Desktop harness command parity", () => {
     expect(item.setLoopState).toHaveBeenLastCalledWith({ active: false, iteration: 0, maxIterations: 3 });
   });
 
+  it("shows loop usage without starting the controller when the prompt is missing", async () => {
+    const item = fixture();
+
+    await item.executor.submit("/loop");
+
+    expect(item.runLoop).not.toHaveBeenCalled();
+    expect(item.emitText).toHaveBeenCalledWith("Usage: /loop [N] <prompt>");
+  });
+
+  it("aborts a running loop with its dedicated signal instead of aborting the Agent session", async () => {
+    const item = fixture();
+    let release!: () => void;
+    item.runLoop.mockImplementationOnce(async (options: { signal: AbortSignal }) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      expect(options.signal.aborted).toBe(true);
+      return { stopReason: "aborted", iterations: 0, usage: {}, lastText: "" };
+    });
+    const running = item.executor.submit("/loop 30 repeat");
+    await vi.waitFor(() => expect(item.runLoop).toHaveBeenCalledOnce());
+
+    await item.executor.abort();
+    release();
+    await running;
+
+    expect(item.abort).not.toHaveBeenCalled();
+  });
+
   it("changes thinking through the existing AgentSession model surface", async () => {
     const item = fixture();
     await item.executor.submit("/model thinking xhigh");
     expect(item.bot.session.setThinkingLevel).toHaveBeenCalledWith("xhigh");
     expect(item.emitText).toHaveBeenCalledWith("Thinking level set to: xhigh");
+  });
+
+  it("rejects an invalid thinking level without mutating the Agent session", async () => {
+    const item = fixture();
+
+    await item.executor.submit("/model thinking impossible");
+
+    expect(item.bot.session.setThinkingLevel).not.toHaveBeenCalled();
+    expect(item.emitText).toHaveBeenCalledWith(expect.stringContaining("Invalid thinking level"));
+  });
+
+  it("switches only to a model resolved by the Agent's existing registry", async () => {
+    const item = fixture();
+    const model = { id: "gpt-5.6-terra", provider: "openai" };
+    (item.bot.session.modelRegistry.find as ReturnType<typeof vi.fn>).mockReturnValue(model);
+
+    await item.executor.submit("/model openai/gpt-5.6-terra");
+
+    expect(item.bot.session.modelRegistry.find).toHaveBeenCalledWith("openai", "gpt-5.6-terra");
+    expect(item.bot.session.setModel).toHaveBeenCalledWith(model);
+  });
+
+  it("reports an unknown model without calling setModel", async () => {
+    const item = fixture();
+
+    await item.executor.submit("/model missing/model");
+
+    expect(item.bot.session.setModel).not.toHaveBeenCalled();
+    expect(item.emitText).toHaveBeenCalledWith(expect.stringContaining("Model not found"));
+  });
+
+  it("forwards compaction instructions through the existing qdevbot compactor", async () => {
+    const item = fixture();
+
+    await item.executor.submit("/compact retain calibration");
+
+    expect(item.bot.compact).toHaveBeenCalledWith("retain calibration");
+    expect(item.emitState).toHaveBeenCalled();
+  });
+
+  it("keeps unknown slash-like input as an ordinary Agent prompt", async () => {
+    const item = fixture();
+
+    await item.executor.submit("/future-command exact payload");
+
+    expect(item.prompt).toHaveBeenCalledWith("/future-command exact payload");
   });
 
   it.each(["/instrmcp-config", "/params"])("routes %s to the real Desktop InstrMCP settings without UI-side slash parsing", async (command) => {
