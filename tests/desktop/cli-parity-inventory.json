@@ -1,9 +1,12 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
+  "executableTestFiles": [
+    "tests/desktop/test-cli-parity-executable.ts"
+  ],
   "sourceHashes": {
     "src/tui/commands.ts": "3574c5038ac1dbd81ab9ee8377547862f685ec542bb8b3035f46e994bd724910",
     "src/tui/mode-commands.ts": "1ed1c6e42a5ced5b03bb0aeac7bd9d2071dcd9e77ed7b300ace4ada3ddc47536",
-    "src/desktop/harness-commands.ts": "e218ff27e92372668e98a983365b5131ce095ad1649d3fcc417f472904a3e983"
+    "src/desktop/harness-commands.ts": "ed0a5d004b68bf2bf5b2edb3a7f19bcdf79ad852c2d552504a6ac119c0420857"
   },
   "commands": [
     {
@@ -80,7 +83,7 @@
       "cases": [
         { "caseId": "CLI-INSTRCFG-001", "input": "/instrmcp-config", "semantic": "open tool and parameter visibility configuration" },
         { "caseId": "CLI-INSTRCFG-002", "input": "/params", "semantic": "alias has identical semantics" },
-        { "caseId": "CLI-INSTRCFG-003", "input": "/instrmcp-config", "semantic": "persist disabled tool and driver parameter filters" }
+        { "caseId": "CLI-INSTRCFG-003", "input": "/instrmcp-config", "semantic": "open the persisted Desktop tool and driver parameter filter surface without an Agent turn" }
       ]
     },
     {
@@ -151,7 +154,7 @@
         { "caseId": "CLI-EXIT-002", "input": "/exit", "semantic": "Agent declines and explains critical work" },
         { "caseId": "CLI-EXIT-003", "input": "/exit then /exit", "semantic": "second exit forces" },
         { "caseId": "CLI-EXIT-004", "input": "/quit", "semantic": "legacy alias follows exit guard" },
-        { "caseId": "CLI-EXIT-005", "input": "/exit", "semantic": "approved exit invokes host Stop finalization" }
+        { "caseId": "CLI-EXIT-005", "input": "/exit", "semantic": "approved exit emits the host-owned request used for Stop finalization" }
       ]
     }
   ],
@@ -165,9 +168,9 @@
     { "caseId": "CLI-HARNESS-007", "semantic": "skill loading" },
     { "caseId": "CLI-HARNESS-008", "semantic": "prompt composition" },
     { "caseId": "CLI-HARNESS-009", "semantic": "permission and safety policy" },
-    { "caseId": "CLI-HARNESS-010", "semantic": "auto-compaction threshold and notification" },
-    { "caseId": "CLI-HARNESS-011", "semantic": "background completion follow-up" },
-    { "caseId": "CLI-HARNESS-012", "semantic": "full harness state field parity" },
+    { "caseId": "CLI-HARNESS-010", "semantic": "shared physics-aware compaction thresholds and completion notification" },
+    { "caseId": "CLI-HARNESS-011", "semantic": "background completion event and follow-up notification drain" },
+    { "caseId": "CLI-HARNESS-012", "semantic": "live Session fields consumed by command and harness state surfaces" },
     { "caseId": "CLI-HARNESS-013", "semantic": "persistent Session resume" },
     { "caseId": "CLI-HARNESS-014", "semantic": "unknown slash-like input remains ordinary prompt" },
     { "caseId": "CLI-HARNESS-015", "semantic": "adapter unavailable causes no Desktop-side command execution" }

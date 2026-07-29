@@ -31,6 +31,7 @@
       "runner": "commands",
       "commands": [
         ["npm", "run", "build"],
+        ["node", "tests/desktop/verify-cli-parity-inventory.mjs"],
         ["npm", "run", "desktop:typecheck"],
         ["npm", "run", "desktop:ext:build"]
       ],
@@ -51,6 +52,7 @@
         "tests/desktop/test-config-service.ts",
         "tests/desktop/test-credential-store.ts",
         "tests/desktop/test-harness-commands.ts",
+        "tests/desktop/test-cli-parity-executable.ts",
         "tests/desktop/test-project-store.ts",
         "tests/desktop/test-station-yaml-builder-service.ts",
         "tests/desktop/test-station-driver-assistant-service.ts",
