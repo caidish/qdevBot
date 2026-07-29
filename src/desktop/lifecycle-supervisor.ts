@@ -291,13 +291,18 @@ export class DesktopLifecycleSupervisor {
         this.runtime.instrMcp = "connecting";
         const endpoint = await this.driver.bindInstrMcp(kernel.kernelId, experiment.stationSnapshotId!);
         mcpEndpoint = endpoint || undefined;
-        this.emit("experiment.control.frontend.required", {
+        const controlFrontend = {
+          phase: "required" as const,
           experimentId: input.experimentId,
           sessionId: session.sessionId,
           controlKernelId: kernel.kernelId,
           jupyterLabUrl: this.runtime.jupyterLabUrl!,
-        }, input.experimentId, session.sessionId);
+          notebookPath: experiment.mainNotebook,
+        };
+        this.runtime.controlFrontend = controlFrontend;
+        this.emit("experiment.control.frontend.required", controlFrontend, input.experimentId, session.sessionId);
         await this.driver.waitForControlFrontend(kernel.kernelId, experiment.stationSnapshotId!);
+        this.runtime.controlFrontend = { ...controlFrontend, phase: "attested" };
         this.emit("experiment.control.frontend.attested", {
           experimentId: input.experimentId,
           sessionId: session.sessionId,
@@ -328,6 +333,16 @@ export class DesktopLifecycleSupervisor {
           stationSnapshotId: experiment.stationSnapshotId!,
         }, input.experimentId, session.sessionId);
       } catch (error) {
+        if (
+          this.runtime.controlFrontend?.sessionId === session.sessionId &&
+          this.runtime.controlFrontend.phase === "required"
+        ) {
+          this.runtime.controlFrontend = {
+            ...this.runtime.controlFrontend,
+            phase: "failed",
+            failure: "attestation-failed",
+          };
+        }
         await this.driver.stopKernel(kernel.kernelId).catch(() => {});
         this.lastControlHealth = null;
         this.kernels.delete(session.sessionId);
@@ -396,6 +411,7 @@ export class DesktopLifecycleSupervisor {
       this.lastControlHealth = null;
       delete this.runtime.controlExperimentId;
       delete this.runtime.controlSessionId;
+      delete this.runtime.controlFrontend;
       this.runtime.kernel = this.kernels.size > 0 ? "ready" : "stopped";
       this.runtime.instrMcp = "disconnected";
       this.runtime.agent = this.kernels.size > 0 ? "ready" : "stopped";
@@ -451,6 +467,7 @@ export class DesktopLifecycleSupervisor {
     this.kernels.delete(active.sessionId);
     delete this.runtime.controlExperimentId;
     delete this.runtime.controlSessionId;
+    delete this.runtime.controlFrontend;
     this.runtime.kernel = this.kernels.size > 0 ? "ready" : "stopped";
     this.runtime.instrMcp = "disconnected";
     this.runtime.agent = this.kernels.size > 0 ? "ready" : "stopped";
@@ -530,13 +547,22 @@ export class DesktopLifecycleSupervisor {
     let stationHealth: DesktopStationHealth;
     try {
       endpoint = await this.driver.bindInstrMcp(kernel.kernelId, active.stationSnapshotId);
-      this.emit("experiment.control.frontend.required", {
+      const experiment = this.store.getProject().experiments.find(
+        (candidate) => candidate.experimentId === active.experimentId,
+      );
+      if (!experiment) throw new Error(`Unknown Desktop Experiment: ${active.experimentId}`);
+      const controlFrontend = {
+        phase: "required" as const,
         experimentId: active.experimentId,
         sessionId: active.sessionId,
         controlKernelId: kernel.kernelId,
         jupyterLabUrl: this.runtime.jupyterLabUrl!,
-      }, active.experimentId, active.sessionId);
+        notebookPath: experiment.mainNotebook,
+      };
+      this.runtime.controlFrontend = controlFrontend;
+      this.emit("experiment.control.frontend.required", controlFrontend, active.experimentId, active.sessionId);
       await this.driver.waitForControlFrontend(kernel.kernelId, active.stationSnapshotId);
+      this.runtime.controlFrontend = { ...controlFrontend, phase: "attested" };
       this.emit("experiment.control.frontend.attested", {
         experimentId: active.experimentId,
         sessionId: active.sessionId,
@@ -552,6 +578,16 @@ export class DesktopLifecycleSupervisor {
         stationHealth.failures.length > 0
       ) throw new Error("Station health check failed after runtime recovery; hardware execution remains blocked.");
     } catch (error) {
+      if (
+        this.runtime.controlFrontend?.sessionId === active.sessionId &&
+        this.runtime.controlFrontend.phase === "required"
+      ) {
+        this.runtime.controlFrontend = {
+          ...this.runtime.controlFrontend,
+          phase: "failed",
+          failure: "attestation-failed",
+        };
+      }
       await this.driver.stopKernel(kernel.kernelId).catch(() => {});
       this.lastControlHealth = null;
       this.runtime.kernel = "failed";

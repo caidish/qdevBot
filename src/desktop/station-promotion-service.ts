@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type {
   DesktopRuntimeFingerprint,
+  DesktopStationDriverExecutionAuthorization,
   DesktopStationLibraryDriver,
   DesktopStationPromotionEvidence,
   DesktopStationSummary,
@@ -12,16 +13,13 @@ import type {
   DesktopStationVerifiedRevisionBundle,
 } from "./station-profile-revision-service.js";
 import type { DesktopStationRecord, DesktopStationRegistry } from "./station-registry.js";
-import {
-  SIMULATED_STATION_PROVIDER_ID,
-  SIMULATED_STATION_PROVIDER_REVISION,
-} from "./simulated-station-provider.js";
 
 export const STATION_PROMOTION_POLICY = "qdevbot.station-promotion/1" as const;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 
 type RevisionAuthority = Pick<DesktopStationProfileRevisionService,
-  "getVerifiedCommittedRevisionBundle" | "listVerifiedCommittedRevisions">;
+  "getVerifiedCommittedRevisionBundle" | "listVerifiedCommittedRevisions"> & Partial<Pick<DesktopStationProfileRevisionService,
+    "findVerifiedDriverExecutionAuthorizationRecord">>;
 type DraftValidator = Pick<DesktopStationDraftService, "validate" | "parseValidatedControlDescriptor">;
 type RuntimeAuthority = Pick<DesktopRuntimeEnvironmentService, "fingerprint">;
 type StationLibrary = Pick<DesktopStationRegistry, "persistPromotedRevision">;
@@ -57,8 +55,11 @@ function withoutRuntimeTimestamp(fingerprint: DesktopRuntimeFingerprint): Omit<D
   return identity;
 }
 
-function defaultProviderResolver(providerId: string, providerRevision: string): boolean {
-  return providerId === SIMULATED_STATION_PROVIDER_ID && providerRevision === SIMULATED_STATION_PROVIDER_REVISION;
+function defaultProviderResolver(_providerId: string, _providerRevision: string): boolean {
+  // The bundled simulator bypasses revision promotion through its exact pinned
+  // registry path. Its provider tuple must never authorize an arbitrary
+  // user-created Station that merely copies the tuple.
+  return false;
 }
 
 function exactRequest(input: { stationRevisionId: string }): void {
@@ -129,23 +130,46 @@ export class DesktopStationPromotionService {
     const providerResolved = descriptor
       ? this.providerResolver(descriptor.safetyProvider.providerId, descriptor.safetyProvider.providerRevision)
       : false;
-    const controlReadiness: DesktopStationPromotionEvidence["controlReadiness"] = !descriptor
-      ? "missing-safety"
-      : providerResolved ? "driver-unverified" : "provider-unavailable";
-    if (validation.controlReadiness !== controlReadiness) {
+    const executionAuthorizationRecord = this.options.revisionService.findVerifiedDriverExecutionAuthorizationRecord?.(
+      bundle.revision.stationRevisionId,
+    ) ?? null;
+    if (executionAuthorizationRecord) this.assertExecutionAuthorizationMatchesBundle(
+      executionAuthorizationRecord.authorization,
+      bundle,
+    );
+    const staticControlReadiness = !descriptor
+      ? "missing-safety" as const
+      : providerResolved ? "driver-unverified" as const : "provider-unavailable" as const;
+    const controlReadiness: DesktopStationSummary["controlReadiness"] =
+      providerResolved && executionAuthorizationRecord ? "ready" : staticControlReadiness;
+    if (validation.controlReadiness !== staticControlReadiness) {
       throw new Error("Static Station readiness does not match the exact safety provider authority.");
     }
     const stationId = `qdst_${bundle.revision.stationRevisionId}`;
     const promotedAt = this.now();
     if (!Number.isFinite(promotedAt.valueOf())) throw new Error("Station promotion clock is invalid.");
-    const promotion: DesktopStationPromotionEvidence = {
-      schemaVersion: STATION_PROMOTION_POLICY,
+    const promotion: DesktopStationPromotionEvidence = executionAuthorizationRecord && controlReadiness === "ready" ? {
+      schemaVersion: "qdevbot.station-promotion/2",
       stationId,
       stationRevisionId: bundle.revision.stationRevisionId,
       manifestSha256: bundle.manifestSha256,
       runtimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
       qcodesValidatedHash: validation.validatedHash,
       controlReadiness,
+      providerResolved,
+      promotedAt: promotedAt.toISOString(),
+      userDriverCodeExecuted: false,
+      executionTrustStatus: "authorized",
+      executionAuthorizationId: executionAuthorizationRecord.authorization.authorizationId,
+      executionAuthoritySha256: executionAuthorizationRecord.authorization.authoritySha256,
+    } : {
+      schemaVersion: STATION_PROMOTION_POLICY,
+      stationId,
+      stationRevisionId: bundle.revision.stationRevisionId,
+      manifestSha256: bundle.manifestSha256,
+      runtimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+      qcodesValidatedHash: validation.validatedHash,
+      controlReadiness: staticControlReadiness,
       providerResolved,
       promotedAt: promotedAt.toISOString(),
       userDriverCodeExecuted: false,
@@ -172,11 +196,58 @@ export class DesktopStationPromotionService {
       runtimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
       drivers,
       promotion,
+      ...(executionAuthorizationRecord ? {
+        driverExecutionAuthorization: executionAuthorizationRecord.authorization,
+        driverExecutionAuthorizationReceipt: executionAuthorizationRecord.receipt,
+      } : {}),
     }, () => {
       this.assertRuntimeMatchesRevision(this.options.runtimeEnvironmentService.fingerprint(dependencies), bundle);
     });
     if (!station.promotion) throw new Error("Promoted Station evidence is unavailable.");
     return { station, promotion: structuredClone(station.promotion) };
+  }
+
+  private assertExecutionAuthorizationMatchesBundle(
+    authorization: DesktopStationDriverExecutionAuthorization,
+    bundle: DesktopStationVerifiedRevisionBundle,
+  ): void {
+    const authority = authorization.authority;
+    const drivers = new Map(authority.drivers.map((driver) => [driver.driverRevisionId, driver]));
+    if (
+      authorization.schemaVersion !== "qdevbot.driver-execution-authorization/1" ||
+      authorization.confirmed !== true || authorization.authorizer !== "local-user" ||
+      authorization.scope !== "exact-station-revision" || authorization.userDriverCodeExecuted !== false ||
+      authorization.trustedImportCompletionClaimed !== false ||
+      sha256(canonicalJson(authority)) !== authorization.authoritySha256 ||
+      authority.schemaVersion !== "qdevbot.driver-execution-trust-authority/1" ||
+      authority.policyRevision !== "qdevbot.driver-execution-trust/1" ||
+      authority.stationRevisionId !== bundle.revision.stationRevisionId ||
+      authority.manifestSha256 !== bundle.manifestSha256 ||
+      authority.runtimeFingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
+      authority.qcodesValidatedHash !== bundle.qcodesValidatedHash ||
+      authority.stationYamlSha256 !== bundle.revision.stationYamlSha256 ||
+      authority.controlDescriptorSha256 !== bundle.revision.controlDescriptorSha256 ||
+      drivers.size !== bundle.drivers.length ||
+      bundle.drivers.some((driver) => {
+        const trusted = drivers.get(driver.binding.driverRevisionId);
+        return !trusted || trusted.attachmentId !== driver.binding.attachmentId ||
+          trusted.reviewId !== driver.binding.reviewId || trusted.sourceSha256 !== driver.binding.sourceSha256 ||
+          trusted.reviewedDigest !== driver.binding.reviewedDigest ||
+          trusted.capabilityRevisionId !== driver.binding.capabilityRevisionId ||
+          trusted.driverManifestSha256 !== sha256(canonicalJson(driver.driverManifest)) ||
+          trusted.reviewEvidenceSha256 !== sha256(canonicalJson({
+            policyRevision: driver.review.policyRevision,
+            driverRevisionId: driver.review.driverRevisionId,
+            sourceSha256: driver.review.sourceSha256,
+            reviewedDigest: driver.review.reviewedDigest,
+            confirmed: driver.review.confirmed,
+            reviewer: driver.review.reviewer,
+          })) ||
+          trusted.moduleName !== driver.binding.moduleName || trusted.className !== driver.binding.className ||
+          canonicalJson(trusted.dependencies) !== canonicalJson(driver.binding.dependencies) ||
+          sha256(driver.source) !== trusted.sourceSha256;
+      })
+    ) throw new Error("Driver execution authorization does not match the exact committed Station revision.");
   }
 
   private assertRuntimeMatchesRevision(
@@ -277,5 +348,8 @@ export function promotedStationSummary(station: DesktopStationRecord): DesktopSt
     runtimeFingerprintHash: station.runtimeFingerprintHash,
     drivers: station.drivers ? structuredClone(station.drivers) : undefined,
     promotion: station.promotion ? structuredClone(station.promotion) : undefined,
+    executionTrustStatus: station.executionTrustStatus,
+    driverExecutionAuthorization: station.driverExecutionAuthorization
+      ? structuredClone(station.driverExecutionAuthorization) : undefined,
   };
 }

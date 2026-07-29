@@ -83,6 +83,50 @@ describe("DesktopLifecycleSupervisor", () => {
       experimentId: first.experimentId,
       sessionId: result.session.sessionId,
     });
+    expect(eventEnvelopes.find((event) => event.eventType === "experiment.control.frontend.required")).toMatchObject({
+      payload: {
+        experimentId: first.experimentId,
+        sessionId: result.session.sessionId,
+        controlKernelId: "control-kernel",
+        jupyterLabUrl: "http://127.0.0.1:8888/lab",
+        notebookPath: first.mainNotebook,
+      },
+    });
+    expect(result.runtime.controlFrontend).toEqual({
+      phase: "attested",
+      experimentId: first.experimentId,
+      sessionId: result.session.sessionId,
+      controlKernelId: "control-kernel",
+      jupyterLabUrl: "http://127.0.0.1:8888/lab",
+      notebookPath: first.mainNotebook,
+    });
+  });
+
+  it("projects the pending frontend handshake durably while start is blocked", async () => {
+    const { first, driver, supervisor } = setup();
+    let attest!: () => void;
+    vi.mocked(driver.waitForControlFrontend!).mockImplementationOnce(
+      () => new Promise<void>((resolve) => { attest = resolve; }),
+    );
+    await supervisor.openProject();
+
+    const starting = supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+    await vi.waitFor(() => expect(supervisor.getStatus().controlFrontend).toMatchObject({
+      phase: "required",
+      experimentId: first.experimentId,
+      controlKernelId: "control-kernel",
+      notebookPath: first.mainNotebook,
+    }));
+    expect(supervisor.getStatus()).toMatchObject({ instrMcp: "connecting" });
+
+    attest();
+    const started = await starting;
+    expect(started.runtime.controlFrontend?.phase).toBe("attested");
   });
 
   it("fails closed before Station reads when the consent frontend does not attest", async () => {
@@ -102,7 +146,17 @@ describe("DesktopLifecycleSupervisor", () => {
     expect(events).toContain("experiment.control.frontend.required");
     expect(events).not.toContain("experiment.control.frontend.attested");
     expect(events).not.toContain("station.health");
-    expect(supervisor.getStatus()).toMatchObject({ kernel: "stopped", instrMcp: "failed", agent: "stopped" });
+    expect(supervisor.getStatus()).toMatchObject({
+      kernel: "stopped",
+      instrMcp: "failed",
+      agent: "stopped",
+      controlFrontend: {
+        phase: "failed",
+        experimentId: first.experimentId,
+        notebookPath: first.mainNotebook,
+        failure: "attestation-failed",
+      },
+    });
   });
 
   it("rejects a second control experiment until the active one is stopped", async () => {

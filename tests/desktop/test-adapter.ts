@@ -26,6 +26,7 @@ import { DesktopStationResourceService } from "../../src/desktop/station-resourc
 import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "../../src/desktop/station-promotion-service.js";
+import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
 
 const roots: string[] = [];
 
@@ -125,6 +126,7 @@ function setup(options: {
   credentialStore?: DesktopCredentialStore;
   stationProfileRevisionService?: DesktopStationProfileRevisionService;
   stationPromotionService?: DesktopStationPromotionService;
+  stationDriverProbeService?: DesktopStationDriverProbeService;
 } = {}) {
   const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-adapter-")));
   roots.push(projectPath);
@@ -185,6 +187,7 @@ function setup(options: {
     credentialStore: options.credentialStore,
     stationProfileRevisionService: options.stationProfileRevisionService,
     stationPromotionService: options.stationPromotionService,
+    stationDriverProbeService: options.stationDriverProbeService,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
     createRuntimeDriver: () => runtimeDriver,
@@ -213,6 +216,8 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.list");
     expect((response.payload as any).capabilities).toContain("station.assistant.profile.preview");
     expect((response.payload as any).capabilities).toContain("station.assistant.revision.commit");
+    expect((response.payload as any).capabilities).toContain("station.revision.executionTrust.review");
+    expect((response.payload as any).capabilities).toContain("station.revision.executionTrust.confirm");
     expect(createAgentBridge).toHaveBeenCalledWith(expect.objectContaining({
       cwd: projectPath,
       model: "openai/gpt-5.6-terra",
@@ -1408,7 +1413,9 @@ describe("DesktopAdapter", () => {
         satisfied: true,
       })),
     });
-    const { adapter, experiment, projectPath } = setup({ runtimeEnvironmentService: environmentService });
+    const { adapter, events, experiment, projectPath, stationRegistry } = setup({ runtimeEnvironmentService: environmentService });
+    const revalidate = vi.spyOn(stationRegistry, "revalidateDriverProbeEvidence")
+      .mockReturnValue([`qdst_${"9".repeat(64)}`]);
 
     const listed = await adapter.handle(request("runtime.environment.list", {}));
     expect(listed).toMatchObject({
@@ -1417,6 +1424,14 @@ describe("DesktopAdapter", () => {
     });
     expect(await adapter.handle(request("runtime.environment.select", { kind: "conda", path: conda })))
       .toMatchObject({ ok: true, payload: { environment: { selected: true, status: "ready" } } });
+    expect(revalidate).toHaveBeenCalledOnce();
+    expect(events).toContainEqual(expect.objectContaining({
+      eventType: "notification",
+      payload: expect.objectContaining({
+        severity: "warning",
+        title: "Some Station records need repair",
+      }),
+    }));
     expect(await adapter.handle(request("runtime.environment.fingerprint", { dependencies: ["qcodes==0.56.0"] })))
       .toMatchObject({
         ok: true,
@@ -1881,6 +1896,158 @@ describe("DesktopAdapter", () => {
     expect(listVerifiedCommittedRevisions).toHaveBeenCalledOnce();
     expect(getVerifiedCommittedRevisionBundle).toHaveBeenCalledWith(stationRevisionId);
     expect(promote).toHaveBeenCalledWith({ stationRevisionId });
+  });
+
+  it("routes exact revision execution-trust review and confirmation without converting it into probe evidence", async () => {
+    const stationRevisionId = "a".repeat(64);
+    const review = {
+      confirmationToken: `qdxat1_${Buffer.alloc(32, 7).toString("base64url")}`,
+      expiresAt: "2026-07-29T12:15:00.000Z",
+      authority: {
+        stationRevisionId,
+        manifestSha256: "b".repeat(64),
+        runtimeFingerprintHash: "c".repeat(64),
+        drivers: [],
+      },
+      authoritySha256: "d".repeat(64),
+      drivers: [],
+    };
+    const authorization = {
+      schemaVersion: "qdevbot.driver-execution-authorization/1",
+      authorizationId: "11111111-1111-4111-8111-111111111111",
+      authority: review.authority,
+      authoritySha256: review.authoritySha256,
+      scope: "exact-station-revision",
+      confirmed: true,
+      authorizer: "local-user",
+      confirmedAt: "2026-07-29T12:01:00.000Z",
+      userDriverCodeExecuted: false,
+      trustedImportCompletionClaimed: false,
+    };
+    const reviewDriverExecutionTrust = vi.fn(() => review);
+    const confirmDriverExecutionTrust = vi.fn(() => authorization);
+    const stationProfileRevisionService = {
+      reviewDriverExecutionTrust,
+      confirmDriverExecutionTrust,
+    } as unknown as DesktopStationProfileRevisionService;
+    const { adapter } = setup({ stationProfileRevisionService });
+
+    expect(await adapter.handle(request("station.revision.executionTrust.review", { stationRevisionId }))).toMatchObject({
+      ok: true,
+      payload: { review: { authority: { stationRevisionId } } },
+    });
+    expect(await adapter.handle(request("station.revision.executionTrust.confirm", {
+      stationRevisionId,
+      confirmationToken: review.confirmationToken,
+      confirmed: true,
+    }))).toMatchObject({
+      ok: true,
+      payload: { authorization: { trustedImportCompletionClaimed: false, userDriverCodeExecuted: false } },
+    });
+    expect(reviewDriverExecutionTrust).toHaveBeenCalledWith({ stationRevisionId });
+    expect(confirmDriverExecutionTrust).toHaveBeenCalledWith({
+      stationRevisionId,
+      confirmationToken: review.confirmationToken,
+      confirmed: true,
+    });
+  });
+
+  it("routes exact driver-probe RPC payloads and audits only redacted evidence", async () => {
+    const stationRevisionId = "a".repeat(64);
+    const stationId = `qdst_${stationRevisionId}`;
+    const manifestSha256 = "b".repeat(64);
+    const runtimeFingerprintHash = "c".repeat(64);
+    const driverRevisionId = "d".repeat(64);
+    const sourceSha256 = "e".repeat(64);
+    const probeEvidence = {
+      schemaVersion: "qdevbot.station-driver-probe/2" as const,
+      probeId: "11111111-1111-4111-8111-111111111111",
+      stationId,
+      stationRevisionId,
+      manifestSha256,
+      runtimeFingerprintHash,
+      stationAuthoritySha256: "9".repeat(64),
+      status: "failed" as const,
+      failureCode: "driver-import-failed" as const,
+      drivers: [{
+        driverRevisionId,
+        sourceSha256,
+        moduleName: "reviewed_driver",
+        className: "ReviewedInstrument",
+        staticInspection: "verified" as const,
+        sandboxObservation: "nonzero-exit" as const,
+        status: "failed" as const,
+        failureCode: "driver-import-failed" as const,
+        durationMs: 12,
+        userDriverCodeExecuted: true,
+        trustedImportCompletion: false as const,
+      }],
+      startedAt: "2026-07-29T12:00:00.000Z",
+      completedAt: "2026-07-29T12:00:01.000Z",
+      userDriverCodeExecuted: true,
+      trustedImportCompletion: false as const,
+      instrumentInstantiated: false as const,
+      connectivityChecked: false as const,
+      networkAccessAllowed: false as const,
+      deviceAccessAllowed: false as const,
+      subprocessAllowed: false as const,
+    };
+    const station = {
+      stationId,
+      name: "Probe Station",
+      profilePath: "/private/stations/probe/station.yaml",
+      profileHash: "f".repeat(64),
+      stationType: "local" as const,
+      health: "unknown" as const,
+      safetyLock: false,
+      controlReadiness: "driver-unverified" as const,
+      stationRevisionId,
+      stationRevisionManifestSha256: manifestSha256,
+      runtimeFingerprintHash,
+      drivers: [],
+      driverProbe: probeEvidence,
+      importedAt: probeEvidence.completedAt,
+    };
+    const probe = vi.fn(async () => ({ station, probe: probeEvidence }));
+    const stationDriverProbeService = { probe } as unknown as DesktopStationDriverProbeService;
+    const { adapter, events, experiment, projectPath } = setup({ stationDriverProbeService });
+    await adapter.handle(request("initialize", { projectPath, experimentId: experiment.experimentId }));
+
+    expect(await adapter.handle(request("station.driver.probe", { stationId, stationRevisionId }))).toMatchObject({
+      ok: true,
+      payload: {
+        station: { stationId, controlReadiness: "driver-unverified" },
+        probe: { probeId: probeEvidence.probeId, status: "failed", connectivityChecked: false },
+      },
+    });
+    expect(probe).toHaveBeenCalledWith({ stationId, stationRevisionId });
+
+    const audit = events.find((event) => event.eventType === "audit.appended" && event.payload.entry.summary === "Station driver probe failed closed");
+    expect(audit).toMatchObject({
+      requestId: "request-station.driver.probe",
+      payload: { entry: { details: {
+        probeId: probeEvidence.probeId,
+        stationId,
+        stationRevisionId,
+        manifestSha256,
+        runtimeFingerprintHash,
+        status: "failed",
+        failureCode: "driver-import-failed",
+        driverRevisionIds: [driverRevisionId],
+        driverSourceSha256: [sourceSha256],
+        userDriverCodeExecuted: true,
+        trustedImportCompletion: false,
+        connectivityChecked: false,
+      } } },
+    });
+    expect(JSON.stringify(audit)).not.toMatch(/driver source|traceback|stderr|stdout|api[_-]?key/i);
+
+    expect(await adapter.handle(request("station.driver.probe", {
+      stationId,
+      stationRevisionId,
+      rawOutput: "must-not-be-accepted",
+    } as never))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/invalid|unknown/i) } });
+    expect(probe).toHaveBeenCalledTimes(1);
   });
 
   it("routes Station resource discovery and a separately confirmed fixed identity query", async () => {

@@ -1,26 +1,113 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   classifyReadingsAgainstBounds,
+  captureFrozenStationExecutionPayload,
   declaredStationHealthQueries,
   LocalDesktopRuntimeDriver,
   normalizeQcodesParameterBounds,
 } from "../../src/desktop/local-runtime-driver.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
-import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
+import type { DesktopStationSnapshot } from "../../src/desktop/station-registry.js";
+import {
+  SIMULATED_STATION_DRIVER_FILENAME,
+  SIMULATED_STATION_DRIVER_SOURCE,
+  SIMULATED_STATION_PROFILE_YAML,
+  SIMULATED_STATION_PROVIDER_ID,
+  SIMULATED_STATION_PROVIDER_REVISION,
+  simulatedStationControlDescriptor,
+} from "../../src/desktop/simulated-station-provider.js";
 
 const roots: string[] = [];
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function frozenSimulatorSnapshot(root: string): DesktopStationSnapshot {
+  const profilePath = join(root, "station.yaml");
+  const driverPath = join(root, SIMULATED_STATION_DRIVER_FILENAME);
+  const descriptorPath = join(root, "control.json");
+  const manifestPath = join(root, "snapshot.json");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(profilePath, SIMULATED_STATION_PROFILE_YAML);
+  writeFileSync(driverPath, SIMULATED_STATION_DRIVER_SOURCE);
+  writeFileSync(descriptorPath, JSON.stringify(simulatedStationControlDescriptor()));
+  return {
+    snapshotId: "qdsnap_test",
+    stationId: "qdst_test",
+    profilePath,
+    manifestPath,
+    profileHash: sha256(SIMULATED_STATION_PROFILE_YAML),
+    controlDescriptorPath: descriptorPath,
+    controlDescriptorHash: sha256(JSON.stringify(simulatedStationControlDescriptor())),
+    safetyProvider: {
+      providerId: SIMULATED_STATION_PROVIDER_ID,
+      providerRevision: SIMULATED_STATION_PROVIDER_REVISION,
+    },
+    driverSources: [{
+      relativePath: SIMULATED_STATION_DRIVER_FILENAME,
+      path: driverPath,
+      sha256: sha256(SIMULATED_STATION_DRIVER_SOURCE),
+    }],
+    interpreter: "/managed/python",
+    dependencies: ["qcodes==0.56.0"],
+    endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+    createdAt: "2026-07-29T00:00:00.000Z",
+    executionTrustStatus: "bundled-pinned",
+  };
+}
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 describe("LocalDesktopRuntimeDriver validator projection", () => {
+  it("captures exact authenticated Station YAML and driver bytes for path-free kernel execution", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-execution-payload-"));
+    roots.push(root);
+    const snapshot = frozenSimulatorSnapshot(root);
+
+    expect(captureFrozenStationExecutionPayload(snapshot)).toEqual({
+      stationYaml: SIMULATED_STATION_PROFILE_YAML,
+      drivers: [{
+        moduleName: "qdevbot_desktop_simulator",
+        sourceSha256: sha256(SIMULATED_STATION_DRIVER_SOURCE),
+        source: SIMULATED_STATION_DRIVER_SOURCE,
+      }],
+    });
+  });
+
+  it("fails closed when executable Station bytes change after snapshot validation", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-execution-drift-"));
+    roots.push(root);
+    const snapshot = frozenSimulatorSnapshot(root);
+
+    writeFileSync(snapshot.profilePath, `${SIMULATED_STATION_PROFILE_YAML}# replaced\n`);
+    expect(() => captureFrozenStationExecutionPayload(snapshot)).toThrow(/no longer matches the frozen Station authority/);
+
+    writeFileSync(snapshot.profilePath, SIMULATED_STATION_PROFILE_YAML);
+    writeFileSync(snapshot.driverSources[0].path, `${SIMULATED_STATION_DRIVER_SOURCE}\n# replaced\n`);
+    expect(() => captureFrozenStationExecutionPayload(snapshot)).toThrow(/no longer matches the frozen Station authority/);
+  });
+
+  it("refuses symlinked executable inputs even when their bytes match", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-execution-symlink-"));
+    roots.push(root);
+    const snapshot = frozenSimulatorSnapshot(root);
+    const target = join(root, "driver-target.py");
+    writeFileSync(target, SIMULATED_STATION_DRIVER_SOURCE);
+    rmSync(snapshot.driverSources[0].path);
+    symlinkSync(target, snapshot.driverSources[0].path);
+
+    expect(() => captureFrozenStationExecutionPayload(snapshot)).toThrow();
+  });
+
   it("accepts only finite QCoDeS validator bounds and classifies fresh readbacks", () => {
     expect(normalizeQcodesParameterBounds({ vals: { type: "Numbers", min_value: -1, max_value: 1 } })).toEqual({ min: -1, max: 1 });
     expect(normalizeQcodesParameterBounds({ vals: { type: "Anything" } })).toBeNull();

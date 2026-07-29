@@ -6,6 +6,7 @@ import {
   constants,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -18,6 +19,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { InstrMCPAdapter, unwrapMCPResult } from "../mcp/instrmcp-adapter.js";
 import type {
   DesktopMcpEndpoint,
+  DesktopStationDriverExecutionAuthorization,
+  DesktopStationDriverExecutionAuthorizationReceipt,
   DesktopStationControlDescriptorV1,
   DesktopStationHealth,
 } from "./contract.js";
@@ -131,6 +134,11 @@ interface LocalRuntimeDriverOptions {
   parentOrigin?: string;
   mcpPort?: number;
   startTimeoutMs?: number;
+  stationSnapshotExecutionAuthorizationVerifier?: (
+    authorization: DesktopStationDriverExecutionAuthorization,
+    receipt: DesktopStationDriverExecutionAuthorizationReceipt,
+    snapshot: DesktopStationSnapshot,
+  ) => boolean;
 }
 
 function sleep(milliseconds: number): Promise<void> {
@@ -197,7 +205,111 @@ function normalizeParentOrigin(value: string | undefined): string | undefined {
   return parsed.origin;
 }
 
-function parseSnapshot(projectPath: string, snapshotId: string): DesktopStationSnapshot {
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) throw new Error("Frozen Station authority contains an unsupported value.");
+  return encoded;
+}
+
+export interface FrozenStationExecutionPayload {
+  stationYaml: string;
+  drivers: Array<{
+    moduleName: string;
+    sourceSha256: string;
+    source: string;
+  }>;
+}
+
+function readPinnedRegularFile(path: string, expectedSha256: string, label: string): string {
+  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fstatSync(descriptor, { bigint: true });
+    const namedBefore = lstatSync(path, { bigint: true });
+    if (
+      !opened.isFile()
+      || namedBefore.isSymbolicLink()
+      || opened.dev !== namedBefore.dev
+      || opened.ino !== namedBefore.ino
+    ) {
+      throw new Error(`${label} is not the expected regular non-symbolic-link file.`);
+    }
+    const bytes = readFileSync(descriptor);
+    const finished = fstatSync(descriptor, { bigint: true });
+    const namedAfter = lstatSync(path, { bigint: true });
+    if (
+      !finished.isFile()
+      || namedAfter.isSymbolicLink()
+      || opened.dev !== finished.dev
+      || opened.ino !== finished.ino
+      || opened.size !== finished.size
+      || opened.mtimeNs !== finished.mtimeNs
+      || opened.ctimeNs !== finished.ctimeNs
+      || finished.dev !== namedAfter.dev
+      || finished.ino !== namedAfter.ino
+    ) {
+      throw new Error(`${label} changed while its authorized bytes were captured.`);
+    }
+    const actualSha256 = createHash("sha256").update(bytes).digest("hex");
+    if (actualSha256 !== expectedSha256) {
+      throw new Error(`${label} no longer matches the frozen Station authority.`);
+    }
+    const text = bytes.toString("utf8");
+    if (!Buffer.from(text, "utf8").equals(bytes)) {
+      throw new Error(`${label} is not valid UTF-8.`);
+    }
+    return text;
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/** Capture the exact Station bytes that the kernel is authorized to execute. */
+export function captureFrozenStationExecutionPayload(
+  snapshot: DesktopStationSnapshot,
+): FrozenStationExecutionPayload {
+  const stationYaml = readPinnedRegularFile(
+    snapshot.profilePath,
+    snapshot.profileHash,
+    "Frozen Station YAML",
+  );
+  const authorizedModules = snapshot.executionTrustStatus === "authorized"
+    ? new Map(snapshot.driverExecutionAuthorization?.authority.drivers.map((driver) => [driver.moduleName, driver.sourceSha256]) ?? [])
+    : new Map([[SIMULATED_STATION_DRIVER_FILENAME.replace(/\.py$/, ""),
+      createHash("sha256").update(SIMULATED_STATION_DRIVER_SOURCE).digest("hex")]]);
+  const drivers = snapshot.driverSources.map((driver) => {
+    const moduleName = driver.relativePath.replace(/\.py$/, "");
+    const authorizedSha256 = authorizedModules.get(moduleName);
+    if (
+      !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(moduleName)
+      || driver.relativePath !== `${moduleName}.py`
+      || authorizedSha256 !== driver.sha256
+    ) {
+      throw new Error(`Frozen Station driver ${driver.relativePath} is not bound to the exact execution authority.`);
+    }
+    return {
+      moduleName,
+      sourceSha256: driver.sha256,
+      source: readPinnedRegularFile(driver.path, driver.sha256, `Frozen Station driver ${driver.relativePath}`),
+    };
+  });
+  if (drivers.length !== authorizedModules.size) {
+    throw new Error("Frozen Station driver set does not match the exact execution authority.");
+  }
+  return { stationYaml, drivers };
+}
+
+function parseSnapshot(
+  projectPath: string,
+  snapshotId: string,
+  executionAuthorizationVerifier?: LocalRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"],
+): DesktopStationSnapshot {
   const path = join(projectPath, ".qdevbot", "station-snapshots", snapshotId, "snapshot.json");
   if (!existsSync(path)) throw new Error(`Frozen Station snapshot is missing: ${snapshotId}`);
   const snapshot = JSON.parse(readFileSync(path, "utf8")) as DesktopStationSnapshot;
@@ -224,6 +336,28 @@ function parseSnapshot(projectPath: string, snapshotId: string): DesktopStationS
     ))
   ) {
     throw new Error(`Frozen Station snapshot is invalid: ${snapshotId}`);
+  }
+  if (snapshot.executionTrustStatus === "authorized") {
+    const authorization = snapshot.driverExecutionAuthorization;
+    const receipt = snapshot.driverExecutionAuthorizationReceipt;
+    const trustedDrivers = new Map(authorization?.authority.drivers.map((driver) => [driver.driverRevisionId, driver]) ?? []);
+    const snapshotSources = new Map(snapshot.driverSources.map((source) => [source.relativePath, source]));
+    if (
+      !authorization || !receipt || !executionAuthorizationVerifier?.(authorization, receipt, snapshot) ||
+      snapshot.stationRevisionId !== authorization.authority.stationRevisionId ||
+      snapshot.stationRevisionManifestSha256 !== authorization.authority.manifestSha256 ||
+      snapshot.runtimeFingerprintHash !== authorization.authority.runtimeFingerprintHash ||
+      snapshot.profileHash !== authorization.authority.stationYamlSha256 ||
+      createHash("sha256").update(canonicalJson(JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")))).digest("hex") !==
+        authorization.authority.controlDescriptorSha256 ||
+      trustedDrivers.size !== authorization.authority.drivers.length || trustedDrivers.size !== snapshot.driverSources.length ||
+      [...trustedDrivers.values()].some((driver) => {
+        const source = snapshotSources.get(`${driver.moduleName}.py`);
+        return !source || source.sha256 !== driver.sourceSha256 || fileHash(source.path) !== driver.sourceSha256;
+      })
+    ) throw new Error(`Frozen Station execution authorization is invalid: ${snapshotId}`);
+  } else if (snapshot.executionTrustStatus !== "bundled-pinned") {
+    throw new Error(`Frozen Station execution trust is unavailable: ${snapshotId}`);
   }
   const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as unknown;
   const expectedDriverHash = createHash("sha256").update(SIMULATED_STATION_DRIVER_SOURCE).digest("hex");
@@ -449,12 +583,13 @@ function writeKernelSpec(
   pythonPath: string,
   mode: "control" | "analysis",
   snapshot?: DesktopStationSnapshot,
+  executionPayload?: FrozenStationExecutionPayload,
   bindingNonce?: string,
   startupStatusPath?: string,
   databasePath?: string,
   observabilityPath?: string,
   environment?: Record<string, string>,
-): void {
+): string | undefined {
   const directory = join(kernelsRoot, "kernels", kernelName);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const argv = [pythonPath, "-m", "ipykernel_launcher", "-f", "{connection_file}"];
@@ -466,9 +601,9 @@ function writeKernelSpec(
     ...(environment ? { env: environment } : {}),
   }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 
-  if (mode === "analysis") return;
-  if (!snapshot || !bindingNonce || !startupStatusPath || !databasePath || !observabilityPath) {
-    throw new Error("A control kernelspec requires a frozen Station snapshot, binding nonce, startup status path, Experiment database path, and observability path.");
+  if (mode === "analysis") return undefined;
+  if (!snapshot || !executionPayload || !bindingNonce || !startupStatusPath || !databasePath || !observabilityPath) {
+    throw new Error("A control kernelspec requires captured Station execution bytes, a frozen snapshot, binding nonce, startup status path, Experiment database path, and observability path.");
   }
   const binding = `${snapshot.snapshotId}:${bindingNonce}`;
   const startup = [
@@ -483,10 +618,13 @@ function writeKernelSpec(
     "import secrets",
     "import stat",
     "import sys",
+    "import types",
     `__qdb_status_path = ${JSON.stringify(startupStatusPath)}`,
     `__qdb_snapshot_id = ${JSON.stringify(snapshot.snapshotId)}`,
     `__qdb_binding = ${JSON.stringify(binding)}`,
     `__qdb_observability_path = ${JSON.stringify(observabilityPath)}`,
+    `__qdb_station_yaml = ${JSON.stringify(executionPayload.stationYaml)}`,
+    `__qdb_driver_payloads = ${JSON.stringify(executionPayload.drivers)}`,
     `__qdb_project_path = os.path.realpath(${JSON.stringify(resolve(databasePath, "..", "..", ".."))})`,
     `__qdb_output_roots = tuple(os.path.realpath(path) for path in (${JSON.stringify(dirname(databasePath))}, ${JSON.stringify(join(resolve(databasePath, "..", "..", ".."), "artifacts", basename(dirname(databasePath))))}))`,
     "__qdb_station = None",
@@ -641,8 +779,19 @@ function writeKernelSpec(
     "    __qdb_ip.user_ns['qdevbot_observability_schema'] = " + JSON.stringify(RUNTIME_OBSERVABILITY_SCHEMA),
     "    __qdb_phase = 'station-load'",
     "    __qdb_write_status('starting', __qdb_phase)",
-    `    sys.path.insert(0, ${JSON.stringify(snapshot.driverSources.length > 0 ? dirname(snapshot.driverSources[0].path) : dirname(snapshot.profilePath))})`,
-    `    __qdb_station = Station(config_file=${JSON.stringify(snapshot.profilePath)})`,
+    "    for __qdb_driver in __qdb_driver_payloads:",
+    "        __qdb_source = __qdb_driver['source']",
+    "        if hashlib.sha256(__qdb_source.encode('utf-8')).hexdigest() != __qdb_driver['sourceSha256']:",
+    "            raise RuntimeError(f\"Captured driver bytes do not match authority: {__qdb_driver['moduleName']}\")",
+    "        __qdb_module = types.ModuleType(__qdb_driver['moduleName'])",
+    "        __qdb_module.__file__ = f\"<qdevbot-authorized:{__qdb_driver['moduleName']}:{__qdb_driver['sourceSha256']}>\"",
+    "        __qdb_module.__package__ = ''",
+    "        sys.modules[__qdb_driver['moduleName']] = __qdb_module",
+    "        exec(compile(__qdb_source, __qdb_module.__file__, 'exec'), __qdb_module.__dict__, __qdb_module.__dict__)",
+    "    if __qdb_driver_payloads:",
+    "        del __qdb_driver, __qdb_source, __qdb_module",
+    "    __qdb_station = Station()",
+    "    __qdb_station.load_config(__qdb_station_yaml)",
     "    __qdb_station.load_all_instruments()",
     "    __qdb_ip.user_ns['station'] = __qdb_station",
     "    for __qdb_name, __qdb_instrument in __qdb_station.components.items():",
@@ -690,6 +839,7 @@ function writeKernelSpec(
     "",
   ].join("\n");
   writeFileSync(join(directory, "qdevbot_startup.py"), startup, { encoding: "utf8", mode: 0o600 });
+  return createHash("sha256").update(startup).digest("hex");
 }
 
 /** Real project-scoped JupyterLab, kernel, and InstrMCP runtime. */
@@ -699,6 +849,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly parentOrigin?: string;
   private readonly mcpPort: number;
   private readonly startTimeoutMs: number;
+  private readonly stationSnapshotExecutionAuthorizationVerifier?: LocalRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"];
   private projectPath: string | null = null;
   private runtimePath: string | null = null;
   private child: ChildProcess | null = null;
@@ -729,6 +880,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       throw new Error(`This InstrMCP runtime is pinned to loopback port ${LOCAL_MCP_PORT}; configurable ports are not supported upstream.`);
     }
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
+    this.stationSnapshotExecutionAuthorizationVerifier = options.stationSnapshotExecutionAuthorizationVerifier;
     this.projectPath = options.projectPath ? resolve(options.projectPath) : null;
   }
 
@@ -742,6 +894,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         local: true,
       },
     };
+  }
+
+  private parseStationSnapshot(projectPath: string, snapshotId: string): DesktopStationSnapshot {
+    return parseSnapshot(projectPath, snapshotId, this.stationSnapshotExecutionAuthorizationVerifier);
   }
 
   private getExactRuntimeDependencies(): string[] {
@@ -874,14 +1030,19 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
     let kernelName = "qdevbot-analysis";
     let controlProvider: SimulatedStationProviderService | null = null;
+    let controlStartup: { path: string; sha256: string } | null = null;
     if (mode === "control") {
       if (!stationSnapshotId) throw new Error("A control kernel requires a frozen Station snapshot.");
       if (!await portIsAvailable(this.mcpPort)) {
         throw new Error(`InstrMCP loopback port ${this.mcpPort} is already occupied; no foreign process was stopped.`);
       }
-      const snapshot = parseSnapshot(projectPath, stationSnapshotId);
+      const snapshot = this.parseStationSnapshot(projectPath, stationSnapshotId);
       controlProvider = await this.requireSimulatedProvider(snapshot);
       const providerEndpoint = await controlProvider.start();
+      // Re-open and authenticate every executable input after the asynchronous
+      // provider start. The kernel receives these captured bytes, never paths
+      // that could be replaced after the authorization check.
+      const executionPayload = captureFrozenStationExecutionPayload(snapshot);
       const bindingNonce = randomBytes(16).toString("hex");
       const frontendAttestationNonce = randomBytes(16).toString("hex");
       const startupStatusPath = join(
@@ -895,12 +1056,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       rmSync(startupStatusPath, { force: true });
       rmSync(observabilityPath, { force: true });
       kernelName = `qdevbot-control-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}`;
-      writeKernelSpec(
+      const startupSha256 = writeKernelSpec(
         join(this.runtimePath, "jupyter-path"),
         kernelName,
         this.pythonPath,
         "control",
         snapshot,
+        executionPayload,
         bindingNonce,
         startupStatusPath,
         join(projectPath, "data", experimentId, "qcodes.db"),
@@ -911,6 +1073,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           QDEVBOT_FRONTEND_ATTESTATION_NONCE: frontendAttestationNonce,
         },
       );
+      if (!startupSha256) throw new Error("Control bootstrap source was not generated.");
+      controlStartup = {
+        path: join(this.runtimePath, "jupyter-path", "kernels", kernelName, "qdevbot_startup.py"),
+        sha256: startupSha256,
+      };
       this.controlBinding = {
         kernelId: "pending",
         snapshotId: stationSnapshotId,
@@ -929,10 +1096,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       });
       this.sessions.set(response.kernel.id, response.id);
       if (mode === "control" && this.controlBinding) {
+        if (!controlStartup) throw new Error("Control bootstrap source is unavailable.");
         this.controlBinding.kernelId = response.kernel.id;
         await this.executeControlBootstrap(
           response.kernel.id,
-          join(this.runtimePath, "jupyter-path", "kernels", kernelName, "qdevbot_startup.py"),
+          controlStartup.path,
+          controlStartup.sha256,
         );
         await this.waitForControlStartup(response.kernel.id, this.controlBinding);
       }
@@ -1088,7 +1257,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         readinessFailures.push("InstrMCP consent frontend is not attested for the active control kernel.");
       }
       if (!this.projectPath) throw new Error("Project runtime is not bound.");
-      const snapshot = parseSnapshot(this.projectPath, _stationSnapshotId);
+      const snapshot = this.parseStationSnapshot(this.projectPath, _stationSnapshotId);
       const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
       const result = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_instrument_info", {
         name: "*", with_values: true, detailed: false,
@@ -1184,7 +1353,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   async readLiveObservability(stationSnapshotId: string): Promise<DesktopLiveObservabilitySnapshot> {
     if (!this.mcp) throw new Error("InstrMCP is not bound to the control kernel.");
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
-    const snapshot = parseSnapshot(this.projectPath, stationSnapshotId);
+    const snapshot = this.parseStationSnapshot(this.projectPath, stationSnapshotId);
     const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
     const declaredQueries = declaredStationHealthQueries(descriptor);
     const { result: readbackResult, failures: freshnessFailures } = await this.readFreshReadbacks(declaredQueries);
@@ -1292,7 +1461,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
 
   private async providerForSnapshotId(stationSnapshotId: string): Promise<SimulatedStationProviderService> {
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
-    return this.requireSimulatedProvider(parseSnapshot(this.projectPath, stationSnapshotId));
+    return this.requireSimulatedProvider(this.parseStationSnapshot(this.projectPath, stationSnapshotId));
   }
 
   private async requireSimulatedProvider(snapshot: DesktopStationSnapshot): Promise<SimulatedStationProviderService> {
@@ -1392,28 +1561,33 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     throw new Error(`Control runtime bootstrap timed out during ${lastPhase}.`);
   }
 
-  private async executeControlBootstrap(kernelId: string, startupPath: string): Promise<void> {
+  private async executeControlBootstrap(kernelId: string, startupPath: string, startupSha256: string): Promise<void> {
     if (!this.runtimePath) throw new Error("Control runtime path is unavailable.");
     const connectionPath = join(this.runtimePath, "jupyter-runtime", `kernel-${kernelId}.json`);
     const timeoutSeconds = Math.max(15, Math.ceil(this.startTimeoutMs / 1_000));
+    const startupSource = readPinnedRegularFile(
+      startupPath,
+      startupSha256,
+      "Generated control bootstrap",
+    );
     const runner = [
       "import pathlib, queue, sys, time",
       "from jupyter_client import BlockingKernelClient",
       "connection_path = pathlib.Path(sys.argv[1])",
-      "startup_path = pathlib.Path(sys.argv[2])",
+      "startup_name = sys.argv[2]",
       "timeout = float(sys.argv[3])",
       "deadline = time.monotonic() + timeout",
       "while not connection_path.is_file() and time.monotonic() < deadline:",
       "    time.sleep(0.05)",
       "if not connection_path.is_file():",
       "    raise RuntimeError('control kernel connection file did not appear')",
-      "source = startup_path.read_text(encoding='utf-8')",
+      "source = sys.stdin.read()",
       "client = BlockingKernelClient(connection_file=str(connection_path))",
       "client.load_connection_file()",
       "client.start_channels()",
       "try:",
       "    client.wait_for_ready(timeout=max(1.0, deadline - time.monotonic()))",
-      "    code = f\"exec(compile({source!r}, {str(startup_path)!r}, 'exec'), globals(), globals())\"",
+      "    code = f\"exec(compile({source!r}, {startup_name!r}, 'exec'), globals(), globals())\"",
       "    message_id = client.execute(code, store_history=False, allow_stdin=False)",
       "    while time.monotonic() < deadline:",
       "        try:",
@@ -1441,7 +1615,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
           PYTHONNOUSERSITE: "1",
         },
-        stdio: ["ignore", "ignore", "pipe"],
+        stdio: ["pipe", "ignore", "pipe"],
       });
       let stderr = "";
       let timedOut = false;
@@ -1455,6 +1629,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       child.stderr?.on("data", (chunk: string) => {
         stderr = `${stderr}${chunk}`.slice(-16_000);
       });
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(startupSource, "utf8");
       child.once("error", (error) => {
         clearTimeout(timer);
         rejectPromise(new Error(`Could not launch the control-kernel bootstrap client: ${error.message}`));

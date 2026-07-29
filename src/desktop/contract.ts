@@ -58,6 +58,9 @@ export interface DesktopStationSummary {
   runtimeFingerprintHash?: string;
   drivers?: DesktopStationLibraryDriver[];
   promotion?: DesktopStationPromotionEvidence;
+  driverProbe?: DesktopStationDriverProbeEvidence;
+  executionTrustStatus?: "missing" | "authorized" | "stale" | "bundled-pinned";
+  driverExecutionAuthorization?: DesktopStationDriverExecutionAuthorization;
 }
 
 export interface DesktopStationLibraryDriver {
@@ -67,20 +70,176 @@ export interface DesktopStationLibraryDriver {
   moduleName: string;
   className: string;
   dependencies: string[];
-  probeStatus: "not-run" | "passed" | "failed" | "stale";
+  probeStatus: "not-run" | "observed" | "failed" | "stale";
 }
 
-export interface DesktopStationPromotionEvidence {
-  schemaVersion: "qdevbot.station-promotion/1";
+interface DesktopStationPromotionEvidenceBase {
   stationId: string;
   stationRevisionId: string;
   manifestSha256: string;
   runtimeFingerprintHash: string;
   qcodesValidatedHash: string;
-  controlReadiness: Exclude<DesktopStationSummary["controlReadiness"], "invalid" | "ready">;
   providerResolved: boolean;
   promotedAt: string;
   userDriverCodeExecuted: false;
+}
+
+export type DesktopStationPromotionEvidence = DesktopStationPromotionEvidenceBase & (
+  | {
+      schemaVersion: "qdevbot.station-promotion/1";
+      controlReadiness: Exclude<DesktopStationSummary["controlReadiness"], "invalid" | "ready">;
+    }
+  | {
+      schemaVersion: "qdevbot.station-promotion/2";
+      controlReadiness: Exclude<DesktopStationSummary["controlReadiness"], "invalid">;
+      executionTrustStatus: "authorized";
+      executionAuthorizationId: string;
+      executionAuthoritySha256: string;
+    }
+);
+
+export interface DesktopStationDriverExecutionTrustAuthority {
+  schemaVersion: "qdevbot.driver-execution-trust-authority/1";
+  policyRevision: "qdevbot.driver-execution-trust/1";
+  stationRevisionId: string;
+  manifestSha256: string;
+  runtimeFingerprintHash: string;
+  qcodesValidatedHash: string;
+  stationYamlSha256: string;
+  controlDescriptorSha256: string | null;
+  drivers: Array<{
+    attachmentId: string;
+    reviewId: string;
+    driverRevisionId: string;
+    sourceSha256: string;
+    reviewedDigest: string;
+    capabilityRevisionId: string;
+    driverManifestSha256: string;
+    reviewEvidenceSha256: string;
+    moduleName: string;
+    className: string;
+    dependencies: string[];
+  }>;
+}
+
+export interface DesktopStationDriverExecutionTrustReview {
+  confirmationToken: string;
+  expiresAt: string;
+  authority: DesktopStationDriverExecutionTrustAuthority;
+  authoritySha256: string;
+  runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">;
+  drivers: Array<{
+    attachmentId: string;
+    driverRevisionId: string;
+    sourceSha256: string;
+    source: string;
+  }>;
+}
+
+export interface DesktopStationDriverExecutionAuthorization {
+  schemaVersion: "qdevbot.driver-execution-authorization/1";
+  authorizationId: string;
+  authority: DesktopStationDriverExecutionTrustAuthority;
+  authoritySha256: string;
+  scope: "exact-station-revision";
+  confirmed: true;
+  authorizer: "local-user";
+  confirmedAt: string;
+  userDriverCodeExecuted: false;
+  trustedImportCompletionClaimed: false;
+}
+
+/** Host-authenticated persistence envelope; never exposed through Station summaries. */
+export interface DesktopStationDriverExecutionAuthorizationReceipt {
+  schemaVersion: "qdevbot.driver-execution-authorization-receipt/1";
+  authorizationId: string;
+  stationRevisionId: string;
+  manifestSha256: string;
+  runtimeFingerprintHash: string;
+  authoritySha256: string;
+  authorizationSha256: string;
+  issuedAt: string;
+  recordMac: string;
+}
+
+export type DesktopStationDriverProbeFailureCode =
+  | "sandbox-unavailable"
+  | "sandbox-attestation-failed"
+  | "sandbox-self-test-failed"
+  | "runtime-mismatch"
+  | "revision-mismatch"
+  | "driver-integrity-failed"
+  | "driver-import-failed"
+  | "driver-probe-timeout"
+  | "driver-probe-protocol";
+
+export interface DesktopDriverProbeSandboxAttestation {
+  schemaVersion: "qdevbot.driver-probe-sandbox-attestation/1";
+  providerId: "qdevbot.macos-seatbelt";
+  policyRevision: string;
+  sandboxExecutablePath: "/usr/bin/sandbox-exec";
+  sandboxExecutableSha256: string;
+  profileSha256: string;
+  workerSha256: string;
+  runtimeFingerprintHash: string;
+  selfTestHash: string;
+  verifiedAt: string;
+}
+
+export interface DesktopStationDriverProbeResult {
+  driverRevisionId: string;
+  sourceSha256: string;
+  moduleName: string;
+  className: string;
+  /** Static source/hash/class inspection completed before candidate execution. */
+  staticInspection: "verified" | "failed";
+  /** Host-observable process outcome; a clean exit is not authenticated import completion. */
+  sandboxObservation: "not-run" | "clean-exit" | "nonzero-exit" | "timeout" | "protocol-violation";
+  status: "observed" | "failed";
+  failureCode?: Exclude<DesktopStationDriverProbeFailureCode, "runtime-mismatch" | "revision-mismatch">;
+  durationMs: number;
+  userDriverCodeExecuted: boolean;
+  trustedImportCompletion: false;
+}
+
+export interface DesktopStationDriverProbeEvidence {
+  schemaVersion: "qdevbot.station-driver-probe/2";
+  probeId: string;
+  stationId: string;
+  stationRevisionId: string;
+  manifestSha256: string;
+  runtimeFingerprintHash: string;
+  /** Hash of the immutable Library authority projection authenticated with this evidence. */
+  stationAuthoritySha256: string;
+  sandbox?: DesktopDriverProbeSandboxAttestation;
+  status: "observed" | "failed";
+  failureCode?: DesktopStationDriverProbeFailureCode;
+  drivers: DesktopStationDriverProbeResult[];
+  startedAt: string;
+  completedAt: string;
+  userDriverCodeExecuted: boolean;
+  trustedImportCompletion: false;
+  instrumentInstantiated: false;
+  connectivityChecked: false;
+  networkAccessAllowed: false;
+  deviceAccessAllowed: false;
+  subprocessAllowed: false;
+}
+
+/**
+ * Host-authenticated receipt for persisted probe evidence. This is an internal
+ * Library trust record and is intentionally omitted from DesktopStationSummary.
+ */
+export interface DesktopStationDriverProbeReceipt {
+  schemaVersion: "qdevbot.station-driver-probe-receipt/1";
+  probeId: string;
+  stationId: string;
+  stationRevisionId: string;
+  manifestSha256: string;
+  runtimeFingerprintHash: string;
+  evidenceSha256: string;
+  issuedAt: string;
+  recordMac: string;
 }
 
 export interface DesktopStationDraftIssue {
@@ -455,6 +614,21 @@ export interface DesktopRuntimeStatus {
   controlExperimentId?: string;
   /** Exact running control Session; fences delayed same-Experiment events after restart. */
   controlSessionId?: string;
+  /**
+   * Durable projection of the consent frontend handshake. This remains in
+   * runtime.status/state.get so a reloaded Desktop window can reopen the
+   * exact control notebook while experiment.start is still awaiting
+   * JupyterLab attestation. It is never itself proof that control is ready.
+   */
+  controlFrontend?: {
+    phase: "required" | "attested" | "failed";
+    experimentId: string;
+    sessionId: string;
+    controlKernelId: string;
+    jupyterLabUrl: string;
+    notebookPath: string;
+    failure?: "attestation-failed";
+  };
   safetyLock: boolean;
 }
 
@@ -768,6 +942,13 @@ export interface DesktopRequestPayloads {
   "station.revision.list": Record<string, never>;
   "station.revision.get": { stationRevisionId: string };
   "station.revision.promote": { stationRevisionId: string };
+  "station.revision.executionTrust.review": { stationRevisionId: string };
+  "station.revision.executionTrust.confirm": {
+    stationRevisionId: string;
+    confirmationToken: string;
+    confirmed: boolean;
+  };
+  "station.driver.probe": { stationId: string; stationRevisionId: string };
   "station.assistant.driver.review.confirm": {
     draftId: string;
     expectedRevision: number;
@@ -952,6 +1133,9 @@ export interface DesktopResponsePayloads {
   "station.revision.list": { revisions: DesktopStationRevision[] };
   "station.revision.get": { revision: DesktopStationRevision };
   "station.revision.promote": { station: DesktopStationSummary; promotion: DesktopStationPromotionEvidence };
+  "station.revision.executionTrust.review": { review: DesktopStationDriverExecutionTrustReview };
+  "station.revision.executionTrust.confirm": { authorization: DesktopStationDriverExecutionAuthorization };
+  "station.driver.probe": { station: DesktopStationSummary; probe: DesktopStationDriverProbeEvidence };
   "station.assistant.driver.review.confirm": { draft: DesktopStationAssistantDraft };
   "station.resource.discover": { discovery: DesktopStationResourceDiscovery };
   "station.resource.identityQuery": {
@@ -1113,6 +1297,7 @@ export interface DesktopEventPayloads {
     sessionId: string;
     controlKernelId: string;
     jupyterLabUrl: string;
+    notebookPath: string;
   };
   "experiment.control.frontend.attested": {
     experimentId: string;
@@ -1270,6 +1455,9 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.revision.list": true,
   "station.revision.get": true,
   "station.revision.promote": true,
+  "station.revision.executionTrust.review": true,
+  "station.revision.executionTrust.confirm": true,
+  "station.driver.probe": true,
   "station.assistant.driver.review.confirm": true,
   "station.resource.discover": true,
   "station.resource.identityQuery": true,

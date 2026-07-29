@@ -41,6 +41,10 @@ export {
   type DesktopStationSummary,
   type DesktopStationDraftValidation,
   type DesktopStationControlDescriptorV1,
+  type DesktopStationDriverExecutionTrustAuthority,
+  type DesktopStationDriverExecutionTrustReview,
+  type DesktopStationDriverExecutionAuthorization,
+  type DesktopStationDriverExecutionAuthorizationReceipt,
   type DesktopStationAssistantCatalog,
   type DesktopHarnessState,
   type DesktopNotebookSummary,
@@ -65,6 +69,11 @@ export {
 } from "./desktop/operation-ledger.js";
 export {
   DesktopStationRegistry,
+  stationDriverProbeAuthorityHash,
+  type DesktopStationDriverProbeReceiptVerifier,
+  type DesktopStationDriverProbeRuntimeVerifier,
+  type DesktopStationDriverExecutionAuthorizationReceiptVerifier,
+  type DesktopStationDriverExecutionAuthorizationRuntimeVerifier,
   type DesktopStationRegistryOptions,
   type DesktopStationRecord,
   type DesktopStationSnapshot,
@@ -82,6 +91,22 @@ export {
   STATION_PROMOTION_POLICY,
   type DesktopStationPromotionServiceOptions,
 } from "./desktop/station-promotion-service.js";
+export {
+  DesktopStationDriverProbeService,
+  type DesktopStationDriverProbeServiceOptions,
+} from "./desktop/station-driver-probe-service.js";
+export {
+  DesktopMacOSDriverProbeSandbox,
+  DesktopDriverProbeSandboxError,
+  MACOS_DRIVER_PROBE_POLICY,
+  MACOS_DRIVER_PROBE_PROFILE,
+  MACOS_DRIVER_PROBE_PROFILE_SHA256,
+  MACOS_DRIVER_PROBE_WORKER,
+  MACOS_DRIVER_PROBE_WORKER_SHA256,
+  type DesktopDriverProbeInput,
+  type DesktopDriverProbeSandbox,
+  type DesktopMacOSDriverProbeSandboxOptions,
+} from "./desktop/macos-driver-probe-sandbox.js";
 export {
   DesktopStationYamlBuilderService,
   type DesktopStationYamlBuilderPreview,

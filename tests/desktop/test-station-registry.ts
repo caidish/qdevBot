@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
-import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
+import {
+  SIMULATED_STATION_DRIVER_FILENAME,
+  SIMULATED_STATION_DRIVER_SOURCE,
+  SIMULATED_STATION_PROFILE_YAML,
+  simulatedStationControlDescriptor,
+} from "../../src/desktop/simulated-station-provider.js";
 
 const roots: string[] = [];
 function tempRoot(prefix: string): string {
@@ -72,6 +77,7 @@ describe("DesktopStationRegistry", () => {
   it("freezes the bundled simulator driver source and hash with a tutorial snapshot", () => {
     const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
     const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
+    expect(station.executionTrustStatus).toBe("bundled-pinned");
     const snapshot = registry.snapshot(tempRoot("qdevbot-project-"), station.stationId, {
       interpreter: "/managed/python",
       dependencies: ["qcodes==0.56.0"],
@@ -88,6 +94,22 @@ describe("DesktopStationRegistry", () => {
         sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
       }),
     ]);
+  });
+
+  it("requires the bundled simulator managed endpoint as part of its fixed trust path", () => {
+    const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
+    expect(() => registry.persistValidatedProfile({
+      name: "Lookalike simulator",
+      stationType: "simulated",
+      stationYaml: SIMULATED_STATION_PROFILE_YAML,
+      controlReadiness: "ready",
+      controlDescriptor: simulatedStationControlDescriptor(),
+      driverSources: [{
+        relativePath: SIMULATED_STATION_DRIVER_FILENAME,
+        source: SIMULATED_STATION_DRIVER_SOURCE,
+      }],
+      endpoint: { url: "https://example.invalid/mcp", transport: "http", local: false },
+    })).toThrow(/exact bundled Station/i);
   });
 
   it("rejects endpoint credentials instead of persisting them in Station metadata", () => {

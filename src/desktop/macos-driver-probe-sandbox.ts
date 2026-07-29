@@ -1,0 +1,738 @@
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import type {
+  DesktopDriverProbeSandboxAttestation,
+  DesktopRuntimeFingerprint,
+  DesktopStationDriverProbeFailureCode,
+  DesktopStationDriverProbeResult,
+} from "./contract.js";
+
+export const MACOS_DRIVER_PROBE_POLICY = "qdevbot.macos-seatbelt/1" as const;
+const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec" as const;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const SAFE_MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const SAFE_CLASS_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+export const MACOS_DRIVER_PROBE_PROFILE = `(version 1)
+(allow default)
+(deny network*)
+(deny system-socket)
+(deny process-fork)
+(deny process-exec)
+(allow process-exec (literal (param "PYTHON_REAL")))
+(deny iokit*)
+(deny file-read*)
+(allow file-read*
+  (path-ancestors (param "RUNTIME_ROOT"))
+  (literal (param "RUNTIME_ROOT"))
+  (subpath (param "RUNTIME_ROOT"))
+  (path-ancestors (param "BASE_RUNTIME_ROOT"))
+  (literal (param "BASE_RUNTIME_ROOT"))
+  (subpath (param "BASE_RUNTIME_ROOT"))
+  (path-ancestors (param "REVISION_ROOT"))
+  (literal (param "REVISION_ROOT"))
+  (subpath (param "REVISION_ROOT"))
+  (path-ancestors (param "PROBE_HOME"))
+  (literal (param "PROBE_HOME"))
+  (subpath (param "PROBE_HOME"))
+  (subpath "/System")
+  (subpath "/usr/lib")
+  (literal "/dev/random")
+  (literal "/dev/urandom")
+  (literal "/dev/null")
+  (literal "/dev/zero"))
+(deny file-write*)
+(deny mach*)
+(deny ipc*)
+(deny process-info*)
+(allow process-info-pidinfo (target self))
+(deny signal)
+(allow signal (target self))
+(deny appleevent-send)
+(deny distributed-notification-post)
+(deny darwin-notification-post)
+(deny system-privilege)
+`;
+
+export const MACOS_DRIVER_PROBE_WORKER = String.raw`import ast, contextlib, ctypes, hashlib, importlib.util, json, os, pathlib, resource, socket, stat, subprocess, sys
+
+MAX_REQUEST_BYTES = 1024 * 1024
+MAX_SOURCE_BYTES = 512 * 1024
+
+def exact_keys(value, keys):
+    if not isinstance(value, dict) or set(value.keys()) != set(keys):
+        raise ValueError('invalid request shape')
+
+def bounded_text(value, limit):
+    return isinstance(value, str) and 0 < len(value) <= limit and value == value.strip() and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+def hash_regular(path, limit):
+    candidate = pathlib.Path(path)
+    before_lstat = candidate.lstat()
+    if candidate.is_symlink() or not stat.S_ISREG(before_lstat.st_mode) or before_lstat.st_nlink != 1 or before_lstat.st_size > limit:
+        raise ValueError('unsafe input file')
+    resolved = candidate.resolve(strict=True)
+    digest = hashlib.sha256()
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    descriptor = os.open(candidate, flags)
+    try:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
+            raise ValueError('unsafe input descriptor')
+        while True:
+            chunk = os.read(descriptor, 1024 * 1024)
+            if not chunk: break
+            digest.update(chunk)
+        after = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+        raise ValueError('input changed')
+    return str(resolved), digest.hexdigest()
+
+def private_request(path):
+    resolved, _ = hash_regular(path, MAX_REQUEST_BYTES)
+    raw = pathlib.Path(resolved).read_bytes()
+    if len(raw) > MAX_REQUEST_BYTES: raise ValueError('request too large')
+    return json.loads(raw.decode('utf-8', errors='strict'))
+
+def apply_limits():
+    resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+
+def denied(operation):
+    try:
+        operation()
+        return False
+    except PermissionError as error:
+        return error.errno in (1, 13)
+    except OSError as error:
+        return error.errno in (1, 13)
+
+def iokit_denied():
+    try:
+        iokit = ctypes.CDLL('/System/Library/Frameworks/IOKit.framework/IOKit')
+        system = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+        iokit.IOServiceMatching.restype = ctypes.c_void_p
+        iokit.IOServiceGetMatchingService.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+        iokit.IOServiceGetMatchingService.restype = ctypes.c_uint32
+        iokit.IOServiceOpen.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+        iokit.IOServiceOpen.restype = ctypes.c_int
+        matching = iokit.IOServiceMatching(b'IOPMrootDomain')
+        service = iokit.IOServiceGetMatchingService(0, matching)
+        if not service: return True
+        connection = ctypes.c_uint32(0)
+        task = ctypes.c_uint32.in_dll(system, 'mach_task_self_').value
+        result = iokit.IOServiceOpen(service, task, 0, ctypes.byref(connection))
+        return result != 0 and connection.value == 0
+    except Exception:
+        return True
+
+def emit(value):
+    encoded = json.dumps(value, separators=(',', ':'), sort_keys=True)
+    if len(encoded) > 32768: raise ValueError('response too large')
+    sys.__stdout__.write(encoded + '\n')
+    sys.__stdout__.flush()
+
+def self_test(request):
+    exact_keys(request, ['mode','canaryReadPath','canaryWritePath','symlinkEscapePath','tcpHost','tcpPort','tcpBindPort','unixSocketPath','forbiddenEnvironment'])
+    forbidden = request['forbiddenEnvironment']
+    result = {
+        'mode': 'self-test',
+        'tcpConnectDenied': denied(lambda: socket.create_connection((request['tcpHost'], request['tcpPort']), timeout=1)),
+        'tcpBindDenied': denied(lambda: _tcp_bind(request['tcpHost'], request['tcpBindPort'])),
+        'udpSendDenied': denied(lambda: _udp_send(request['tcpHost'], request['tcpPort'])),
+        'unixConnectDenied': denied(lambda: _unix_connect(request['unixSocketPath'])),
+        'subprocessDenied': denied(lambda: subprocess.run(['/usr/bin/true'], check=False)),
+        'posixSpawnDenied': denied(lambda: os.posix_spawn('/usr/bin/true', ['/usr/bin/true'], {})),
+        'forkDenied': denied(lambda: os.fork()),
+        'readDenied': denied(lambda: pathlib.Path(request['canaryReadPath']).read_bytes()),
+        'statDenied': denied(lambda: pathlib.Path(request['canaryReadPath']).stat()),
+        'symlinkEscapeDenied': denied(lambda: pathlib.Path(request['symlinkEscapePath']).read_bytes()),
+        'writeDenied': denied(lambda: pathlib.Path(request['canaryWritePath']).write_text('forbidden', encoding='utf-8')),
+        'ttyDenied': denied(lambda: os.open('/dev/tty', os.O_RDONLY)),
+        'iokitDenied': iokit_denied(),
+        'fd3Closed': _fd_closed(3),
+        'environmentScrubbed': all(name not in os.environ for name in forbidden),
+    }
+    emit(result)
+
+def _tcp_bind(host, port):
+    value = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try: value.bind((host, port))
+    finally: value.close()
+
+def _udp_send(host, port):
+    value = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try: value.sendto(b'x', (host, port))
+    finally: value.close()
+
+def _unix_connect(path):
+    value = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try: value.connect(path)
+    finally: value.close()
+
+def _fd_closed(number):
+    try:
+        os.fstat(number)
+        return False
+    except OSError:
+        return True
+
+class LimitedText:
+    def __init__(self, limit=4096): self.limit, self.count = limit, 0
+    def write(self, value):
+        self.count += len(value)
+        if self.count > self.limit: raise ValueError('driver emitted excessive output')
+        return len(value)
+    def flush(self): return None
+
+def validate_driver_request(request, expected_mode):
+    exact_keys(request, ['mode','sourcePath','sourceSha256','moduleName','className','driverRevisionId','sitePackages','qcodesVersion'])
+    if request['mode'] != expected_mode: raise ValueError('invalid mode')
+    if not bounded_text(request['moduleName'], 128) or not request['moduleName'].replace('_', '').isalnum(): raise ValueError('invalid module')
+    if not bounded_text(request['className'], 128) or not request['className'].replace('_', '').isalnum(): raise ValueError('invalid class')
+    if not isinstance(request['sitePackages'], list) or not request['sitePackages']: raise ValueError('invalid package paths')
+    source_path, source_hash = hash_regular(request['sourcePath'], MAX_SOURCE_BYTES)
+    if source_hash != request['sourceSha256']: raise ValueError('source hash mismatch')
+    return source_path, source_hash
+
+def inspect_driver(request):
+    source_path, source_hash = validate_driver_request(request, 'inspect-driver')
+    try:
+        tree = ast.parse(pathlib.Path(source_path).read_text(encoding='utf-8'), filename=source_path)
+        classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == request['className']]
+        if len(classes) != 1: raise TypeError('target class is not uniquely declared')
+        status, failure = 'passed', None
+    except BaseException:
+        status, failure = 'failed', 'driver-import-failed'
+    result = {'mode':'inspect-driver','status':status,'driverRevisionId':request['driverRevisionId'],'sourceSha256':source_hash,'moduleName':request['moduleName'],'className':request['className']}
+    if failure: result['failureCode'] = failure
+    emit(result)
+
+def execute_driver(request):
+    source_path, _ = validate_driver_request(request, 'execute-driver')
+    source_root = str(pathlib.Path(source_path).parent)
+    stdlib = [value for value in sys.path if value and value not in request['sitePackages'] and value != source_root]
+    sys.path[:] = [source_root, *request['sitePackages'], *stdlib]
+    try:
+        sink = LimitedText()
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            specification = importlib.util.spec_from_file_location(request['moduleName'], source_path)
+            if specification is None or specification.loader is None: raise ImportError('no loader')
+            module = importlib.util.module_from_spec(specification)
+            sys.modules[request['moduleName']] = module
+            specification.loader.exec_module(module)
+            imported_path = pathlib.Path(module.__file__).resolve(strict=True)
+            if imported_path != pathlib.Path(source_path): raise ImportError('wrong module source')
+            import qcodes
+            if qcodes.__version__ != request['qcodesVersion']: raise ImportError('wrong qcodes version')
+            candidate = getattr(module, request['className'])
+            from qcodes.instrument import Instrument
+            if not isinstance(candidate, type) or not issubclass(candidate, Instrument): raise TypeError('not a QCoDeS Instrument')
+    except BaseException:
+        raise SystemExit(23)
+
+def main():
+    apply_limits()
+    if len(sys.argv) != 2: raise ValueError('one request path required')
+    request = private_request(sys.argv[1])
+    if request.get('mode') == 'self-test': self_test(request)
+    elif request.get('mode') == 'inspect-driver': inspect_driver(request)
+    elif request.get('mode') == 'execute-driver': execute_driver(request)
+    else: raise ValueError('invalid mode')
+
+main()
+`;
+
+export const MACOS_DRIVER_PROBE_PROFILE_SHA256 = sha256Text(MACOS_DRIVER_PROBE_PROFILE);
+export const MACOS_DRIVER_PROBE_WORKER_SHA256 = sha256Text(MACOS_DRIVER_PROBE_WORKER);
+
+export interface DesktopMacOSDriverProbeSandboxOptions {
+  storagePath: string;
+  sandboxExecutablePath?: string;
+  sandboxProfilePath?: string;
+  workerPath?: string;
+  expectedProfileSha256?: string;
+  expectedWorkerSha256?: string;
+  limits?: { timeoutMs?: number; maxOutputBytes?: number; maxSourceBytes?: number };
+  now?: () => Date;
+  platform?: NodeJS.Platform;
+}
+
+export interface DesktopDriverProbeInput {
+  runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">;
+  driver: {
+    driverRevisionId: string;
+    sourceSha256: string;
+    moduleName: string;
+    className: string;
+    source: string;
+  };
+}
+
+export interface DesktopDriverProbeSandbox {
+  selfTest(runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">): Promise<DesktopDriverProbeSandboxAttestation>;
+  probeDriver(input: DesktopDriverProbeInput): Promise<DesktopStationDriverProbeResult>;
+}
+
+export class DesktopDriverProbeSandboxError extends Error {
+  constructor(
+    readonly code: Exclude<DesktopStationDriverProbeFailureCode, "runtime-mismatch" | "revision-mismatch">,
+    readonly phase: "preflight" | "static-inspection" | "candidate-execution" = "preflight",
+  ) {
+    super(code);
+    this.name = "DesktopDriverProbeSandboxError";
+  }
+}
+
+interface RunAssets {
+  profilePath: string;
+  workerSource: string;
+  sandboxExecutablePath: string;
+  sandboxExecutableSha256: string;
+}
+
+function sha256Text(value: string | Buffer): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") return `{${Object.entries(value as Record<string, unknown>)
+    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+    .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`).join(",")}}`;
+  return JSON.stringify(value);
+}
+
+function within(path: string, root: string): boolean {
+  const relation = relative(root, path);
+  return relation === "" || (!relation.startsWith("..") && !isAbsolute(relation));
+}
+
+function hashSafeFile(path: string, maxBytes: number, expectedOwner?: number): string {
+  const status = lstatSync(path);
+  if (
+    !status.isFile() || status.isSymbolicLink() || status.nlink !== 1 || status.size > maxBytes ||
+    (expectedOwner !== undefined && status.uid !== expectedOwner)
+  ) throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
+  const realPath = realpathSync(path);
+  const before = statSync(realPath);
+  const content = readFileSync(realPath);
+  const after = statSync(realPath);
+  if (
+    before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
+    before.mtimeMs !== after.mtimeMs || content.length !== before.size
+  ) throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
+  return sha256Text(content);
+}
+
+function writePrivateAsset(path: string, source: string): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  chmodSync(dirname(path), 0o700);
+  if (!existsSync(path)) writeFileSync(path, source, { encoding: "utf8", flag: "wx", mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+
+function listen(server: Server, pathOrPort: string | number): Promise<void> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    server.once("error", rejectPromise);
+    const onListening = () => {
+      server.off("error", rejectPromise);
+      resolvePromise();
+    };
+    if (typeof pathOrPort === "string") server.listen(pathOrPort, onListening);
+    else server.listen(pathOrPort, "127.0.0.1", onListening);
+  });
+}
+
+function closeServer(server: Server): Promise<void> {
+  if (!server.listening) return Promise.resolve();
+  return new Promise((resolvePromise) => server.close(() => resolvePromise()));
+}
+
+export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox {
+  private readonly storagePath: string;
+  private readonly sandboxExecutablePath: string;
+  private readonly expectedProfileSha256: string;
+  private readonly expectedWorkerSha256: string;
+  private readonly timeoutMs: number;
+  private readonly maxOutputBytes: number;
+  private readonly maxSourceBytes: number;
+  private readonly now: () => Date;
+  private readonly platform: NodeJS.Platform;
+  private readonly profilePath: string;
+  private readonly workerPath: string;
+  private readonly selfTests = new Map<string, Promise<DesktopDriverProbeSandboxAttestation>>();
+
+  constructor(private readonly options: DesktopMacOSDriverProbeSandboxOptions) {
+    this.storagePath = resolve(options.storagePath);
+    this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? DEFAULT_SANDBOX_EXECUTABLE);
+    this.expectedProfileSha256 = options.expectedProfileSha256 ?? MACOS_DRIVER_PROBE_PROFILE_SHA256;
+    this.expectedWorkerSha256 = options.expectedWorkerSha256 ?? MACOS_DRIVER_PROBE_WORKER_SHA256;
+    this.timeoutMs = options.limits?.timeoutMs ?? 8_000;
+    this.maxOutputBytes = options.limits?.maxOutputBytes ?? 64 * 1024;
+    this.maxSourceBytes = options.limits?.maxSourceBytes ?? 512 * 1024;
+    this.now = options.now ?? (() => new Date());
+    this.platform = options.platform ?? process.platform;
+    this.profilePath = resolve(options.sandboxProfilePath ?? join(this.storagePath, "seatbelt-profile.sb"));
+    this.workerPath = resolve(options.workerPath ?? join(this.storagePath, "driver-probe-worker.py"));
+    if (
+      !SHA256_PATTERN.test(this.expectedProfileSha256) || !SHA256_PATTERN.test(this.expectedWorkerSha256) ||
+      !Number.isInteger(this.timeoutMs) || this.timeoutMs < 100 || this.timeoutMs > 60_000 ||
+      !Number.isInteger(this.maxOutputBytes) || this.maxOutputBytes < 1024 || this.maxOutputBytes > 1024 * 1024 ||
+      !Number.isInteger(this.maxSourceBytes) || this.maxSourceBytes < 1024 || this.maxSourceBytes > 16 * 1024 * 1024
+    ) {
+      throw new Error("Driver probe expected asset hash is invalid.");
+    }
+    if (!options.sandboxProfilePath) writePrivateAsset(this.profilePath, MACOS_DRIVER_PROBE_PROFILE);
+    if (!options.workerPath) writePrivateAsset(this.workerPath, MACOS_DRIVER_PROBE_WORKER);
+  }
+
+  selfTest(runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">): Promise<DesktopDriverProbeSandboxAttestation> {
+    const key = runtimeFingerprint.fingerprintHash;
+    const existing = this.selfTests.get(key);
+    if (existing) return existing;
+    const pending = this.runSelfTest(runtimeFingerprint).catch((error) => {
+      this.selfTests.delete(key);
+      throw error;
+    });
+    this.selfTests.set(key, pending);
+    return pending;
+  }
+
+  async probeDriver(input: DesktopDriverProbeInput): Promise<DesktopStationDriverProbeResult> {
+    await this.selfTest(input.runtimeFingerprint);
+    this.assertRuntime(input.runtimeFingerprint);
+    const driver = input.driver;
+    if (
+      !SHA256_PATTERN.test(driver.driverRevisionId) || !SHA256_PATTERN.test(driver.sourceSha256) ||
+      sha256Text(driver.source) !== driver.sourceSha256 || Buffer.byteLength(driver.source) > this.maxSourceBytes ||
+      !SAFE_MODULE_PATTERN.test(driver.moduleName) || !SAFE_CLASS_PATTERN.test(driver.className)
+    ) throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
+    const assets = this.attestAssets(input.runtimeFingerprint);
+    const runHome = this.createRunHome("qdevbot-driver-probe-");
+    try {
+      const revisionRoot = join(runHome, "revision");
+      mkdirSync(revisionRoot, { mode: 0o700 });
+      const sourcePath = join(revisionRoot, `${driver.moduleName}.py`);
+      writeFileSync(sourcePath, driver.source, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      const workerPath = join(runHome, "worker.py");
+      writeFileSync(workerPath, assets.workerSource, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      const request = {
+        sourcePath,
+        sourceSha256: driver.sourceSha256,
+        moduleName: driver.moduleName,
+        className: driver.className,
+        driverRevisionId: driver.driverRevisionId,
+        sitePackages: input.runtimeFingerprint.python.sitePackagesRealPaths,
+        qcodesVersion: input.runtimeFingerprint.packages.qcodes,
+      };
+      const inspectRequestPath = join(runHome, "inspect-request.json");
+      writeFileSync(inspectRequestPath, `${JSON.stringify({ mode: "inspect-driver", ...request })}\n`, {
+        encoding: "utf8", flag: "wx", mode: 0o600,
+      });
+      const startedAt = Date.now();
+      let inspectionPassed: boolean;
+      try {
+        const inspectionRaw = await this.runSandbox(
+          assets, input.runtimeFingerprint, runHome, revisionRoot, workerPath, inspectRequestPath,
+        );
+        inspectionPassed = this.parseInspectionResult(inspectionRaw, driver);
+      } catch (error) {
+        if (error instanceof DesktopDriverProbeSandboxError) {
+          throw new DesktopDriverProbeSandboxError(error.code, "static-inspection");
+        }
+        throw error;
+      }
+      let status: DesktopStationDriverProbeResult["status"] = "failed";
+      let sandboxObservation: DesktopStationDriverProbeResult["sandboxObservation"] = "not-run";
+      let userDriverCodeExecuted = false;
+      if (inspectionPassed) {
+        const executeRequestPath = join(runHome, "execute-request.json");
+        writeFileSync(executeRequestPath, `${JSON.stringify({ mode: "execute-driver", ...request })}\n`, {
+          encoding: "utf8", flag: "wx", mode: 0o600,
+        });
+        let observation: "clean-exit" | "failed";
+        try {
+          observation = await this.runSandbox(
+            assets, input.runtimeFingerprint, runHome, revisionRoot, workerPath, executeRequestPath, "silent-driver",
+          ) as "clean-exit" | "failed";
+        } catch (error) {
+          if (error instanceof DesktopDriverProbeSandboxError) {
+            throw new DesktopDriverProbeSandboxError(error.code, "candidate-execution");
+          }
+          throw error;
+        }
+        status = observation === "clean-exit" ? "observed" : "failed";
+        sandboxObservation = observation === "clean-exit" ? "clean-exit" : "nonzero-exit";
+        userDriverCodeExecuted = true;
+      }
+      const result: DesktopStationDriverProbeResult = {
+        driverRevisionId: driver.driverRevisionId,
+        sourceSha256: driver.sourceSha256,
+        moduleName: driver.moduleName,
+        className: driver.className,
+        staticInspection: inspectionPassed ? "verified" : "failed",
+        sandboxObservation,
+        status,
+        ...(status === "failed" ? { failureCode: "driver-import-failed" as const } : {}),
+        durationMs: Math.max(0, Date.now() - startedAt),
+        userDriverCodeExecuted,
+        trustedImportCompletion: false,
+      };
+      if (
+        hashSafeFile(sourcePath, this.maxSourceBytes, process.getuid?.()) !== driver.sourceSha256 ||
+        hashSafeFile(workerPath, 2 * 1024 * 1024, process.getuid?.()) !== this.expectedWorkerSha256
+      ) throw new DesktopDriverProbeSandboxError("driver-integrity-failed", "candidate-execution");
+      return result;
+    } finally {
+      rmSync(runHome, { recursive: true, force: true });
+    }
+  }
+
+  private async runSelfTest(runtime: Omit<DesktopRuntimeFingerprint, "createdAt">): Promise<DesktopDriverProbeSandboxAttestation> {
+    this.assertRuntime(runtime);
+    const assets = this.attestAssets(runtime);
+    const runHome = this.createRunHome("qdevbot-driver-self-test-");
+    const canaryRoot = this.createRunHome("qdevbot-driver-canary-");
+    const tcpServer = createServer(() => {});
+    const unixServer = createServer(() => {});
+    const unixSocketPath = join(canaryRoot, "oracle.sock");
+    try {
+      await listen(tcpServer, 0);
+      await listen(unixServer, unixSocketPath);
+      const address = tcpServer.address();
+      if (!address || typeof address === "string") throw new DesktopDriverProbeSandboxError("sandbox-self-test-failed");
+      const canaryReadPath = join(canaryRoot, "read-canary");
+      writeFileSync(canaryReadPath, randomUUID(), { encoding: "utf8", mode: 0o600 });
+      const revisionRoot = join(runHome, "revision");
+      mkdirSync(revisionRoot, { mode: 0o700 });
+      const symlinkEscapePath = join(revisionRoot, "escape");
+      symlinkSync(canaryReadPath, symlinkEscapePath);
+      const workerPath = join(runHome, "worker.py");
+      writeFileSync(workerPath, assets.workerSource, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      const requestPath = join(runHome, "request.json");
+      const forbiddenEnvironment = [
+        "OPENAI_API_KEY", "OPENAI_BASE_URL", "PATH", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX",
+        "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+      ];
+      writeFileSync(requestPath, `${JSON.stringify({
+        mode: "self-test",
+        canaryReadPath,
+        canaryWritePath: join(canaryRoot, "forbidden-write"),
+        symlinkEscapePath,
+        tcpHost: "127.0.0.1",
+        tcpPort: address.port,
+        tcpBindPort: Math.min(65_535, address.port + 1),
+        unixSocketPath,
+        forbiddenEnvironment,
+      })}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      const raw = await this.runSandbox(assets, runtime, runHome, revisionRoot, workerPath, requestPath);
+      const result = JSON.parse(raw) as Record<string, unknown>;
+      const expectedKeys = [
+        "environmentScrubbed", "fd3Closed", "forkDenied", "iokitDenied", "mode", "posixSpawnDenied", "readDenied",
+        "statDenied", "subprocessDenied", "symlinkEscapeDenied", "tcpBindDenied", "tcpConnectDenied", "ttyDenied",
+        "udpSendDenied", "unixConnectDenied", "writeDenied",
+      ];
+      if (
+        Object.keys(result).sort().join("\0") !== expectedKeys.sort().join("\0") || result.mode !== "self-test" ||
+        expectedKeys.filter((key) => key !== "mode").some((key) => result[key] !== true)
+      ) throw new DesktopDriverProbeSandboxError("sandbox-self-test-failed");
+      const verifiedAt = this.now();
+      if (!Number.isFinite(verifiedAt.valueOf())) throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
+      return {
+        schemaVersion: "qdevbot.driver-probe-sandbox-attestation/1",
+        providerId: "qdevbot.macos-seatbelt",
+        policyRevision: MACOS_DRIVER_PROBE_POLICY,
+        sandboxExecutablePath: DEFAULT_SANDBOX_EXECUTABLE,
+        sandboxExecutableSha256: assets.sandboxExecutableSha256,
+        profileSha256: this.expectedProfileSha256,
+        workerSha256: this.expectedWorkerSha256,
+        runtimeFingerprintHash: runtime.fingerprintHash,
+        selfTestHash: sha256Text(canonicalJson({ runtimeFingerprintHash: runtime.fingerprintHash, result })),
+        verifiedAt: verifiedAt.toISOString(),
+      };
+    } catch (error) {
+      if (error instanceof DesktopDriverProbeSandboxError) throw error;
+      throw new DesktopDriverProbeSandboxError("sandbox-self-test-failed");
+    } finally {
+      await Promise.all([closeServer(tcpServer), closeServer(unixServer)]).catch(() => {});
+      rmSync(runHome, { recursive: true, force: true });
+      rmSync(canaryRoot, { recursive: true, force: true });
+    }
+  }
+
+  private attestAssets(runtime: Omit<DesktopRuntimeFingerprint, "createdAt">): RunAssets {
+    if (this.platform !== "darwin" || this.sandboxExecutablePath !== DEFAULT_SANDBOX_EXECUTABLE) {
+      throw new DesktopDriverProbeSandboxError("sandbox-unavailable");
+    }
+    const sandboxHash = hashSafeFile(this.sandboxExecutablePath, 4 * 1024 * 1024, 0);
+    const profileHash = hashSafeFile(this.profilePath, 1024 * 1024, process.getuid?.());
+    const workerHash = hashSafeFile(this.workerPath, 2 * 1024 * 1024, process.getuid?.());
+    if (profileHash !== this.expectedProfileSha256 || workerHash !== this.expectedWorkerSha256) {
+      throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
+    }
+    try {
+      execFileSync("/usr/bin/codesign", ["--verify", "--strict", "--verbose=4", this.sandboxExecutablePath], {
+        encoding: "utf8",
+        timeout: 5_000,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { LANG: "C", LC_ALL: "C" },
+      });
+      const detail = spawnSync("/usr/bin/codesign", ["-dv", "--verbose=4", this.sandboxExecutablePath], {
+        encoding: "utf8",
+        timeout: 5_000,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { LANG: "C", LC_ALL: "C" },
+      });
+      const signature = `${detail.stdout ?? ""}\n${detail.stderr ?? ""}`;
+      if (detail.status !== 0 || !signature.includes("Identifier=com.apple.sandbox-exec") || !signature.includes("Authority=Apple Root CA")) {
+        throw new Error("unexpected signature");
+      }
+    } catch {
+      throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
+    }
+    this.assertRuntime(runtime);
+    return { profilePath: this.profilePath, workerSource: readFileSync(this.workerPath, "utf8"), sandboxExecutablePath: this.sandboxExecutablePath, sandboxExecutableSha256: sandboxHash };
+  }
+
+  private assertRuntime(runtime: Omit<DesktopRuntimeFingerprint, "createdAt">): void {
+    const pythonReal = realpathSync(runtime.environment.pythonPath);
+    if (
+      !SHA256_PATTERN.test(runtime.fingerprintHash) || pythonReal !== runtime.python.executableRealPath ||
+      hashSafeFile(pythonReal, 256 * 1024 * 1024) !== runtime.python.executableSha256 ||
+      !within(pythonReal, runtime.python.prefixRealPath) && !within(pythonReal, runtime.python.basePrefixRealPath) ||
+      runtime.python.sitePackagesRealPaths.length === 0 ||
+      runtime.python.sitePackagesRealPaths.some((path) => {
+        const resolved = realpathSync(path);
+        return resolved !== path || !statSync(resolved).isDirectory() ||
+          !within(resolved, runtime.python.prefixRealPath) && !within(resolved, runtime.python.basePrefixRealPath);
+      })
+    ) throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
+  }
+
+  private createRunHome(prefix: string): string {
+    const path = mkdtempSync(join(tmpdir(), prefix));
+    chmodSync(path, 0o700);
+    return realpathSync(path);
+  }
+
+  private runSandbox(
+    assets: RunAssets,
+    runtime: Omit<DesktopRuntimeFingerprint, "createdAt">,
+    runHome: string,
+    revisionRoot: string,
+    workerPath: string,
+    requestPath: string,
+    outputMode: "protocol" | "silent-driver" = "protocol",
+  ): Promise<string> {
+    const args = [
+      "-f", assets.profilePath,
+      "-D", `PYTHON_REAL=${runtime.python.executableRealPath}`,
+      "-D", `RUNTIME_ROOT=${runtime.python.prefixRealPath}`,
+      "-D", `BASE_RUNTIME_ROOT=${runtime.python.basePrefixRealPath}`,
+      "-D", `REVISION_ROOT=${revisionRoot}`,
+      "-D", `PROBE_HOME=${runHome}`,
+      runtime.python.executableRealPath,
+      "-I", "-S", "-B", workerPath, requestPath,
+    ];
+    return new Promise((resolvePromise, rejectPromise) => {
+      const child = spawn(assets.sandboxExecutablePath, args, {
+        shell: false,
+        cwd: runHome,
+        env: {
+          HOME: runHome,
+          TMPDIR: runHome,
+          LANG: "C",
+          LC_ALL: "C",
+          PYTHONDONTWRITEBYTECODE: "1",
+          PYTHONNOUSERSITE: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = Buffer.alloc(0);
+      let stderrBytes = 0;
+      let overflow = false;
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, this.timeoutMs);
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout = Buffer.concat([stdout, chunk]);
+        if (stdout.length > this.maxOutputBytes) {
+          overflow = true;
+          child.kill("SIGKILL");
+        }
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderrBytes += chunk.length;
+        if (stderrBytes > this.maxOutputBytes) {
+          overflow = true;
+          child.kill("SIGKILL");
+        }
+      });
+      child.once("error", () => {
+        clearTimeout(timer);
+        rejectPromise(new DesktopDriverProbeSandboxError("sandbox-unavailable"));
+      });
+      child.once("close", (code, signal) => {
+        clearTimeout(timer);
+        if (timedOut) return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-timeout"));
+        if (outputMode === "silent-driver") {
+          if (overflow || signal || stderrBytes !== 0 || stdout.length !== 0) {
+            return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-protocol"));
+          }
+          if (code === 23) return resolvePromise("failed");
+          if (code !== 0) return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-protocol"));
+          return resolvePromise("clean-exit");
+        }
+        if (overflow || code !== 0 || signal || stderrBytes !== 0) {
+          return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-protocol"));
+        }
+        const text = stdout.toString("utf8");
+        if (!text.endsWith("\n") || text.slice(0, -1).includes("\n") || text.trim() !== text.slice(0, -1)) {
+          return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-protocol"));
+        }
+        resolvePromise(text.slice(0, -1));
+      });
+    });
+  }
+
+  private parseInspectionResult(raw: string, expected: DesktopDriverProbeInput["driver"]): boolean {
+    let value: Record<string, unknown>;
+    try {
+      value = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      throw new DesktopDriverProbeSandboxError("driver-probe-protocol");
+    }
+    const allowed = ["className", "driverRevisionId", "failureCode", "mode", "moduleName", "sourceSha256", "status"];
+    if (
+      Object.keys(value).some((key) => !allowed.includes(key)) || value.mode !== "inspect-driver" ||
+      value.driverRevisionId !== expected.driverRevisionId || value.sourceSha256 !== expected.sourceSha256 ||
+      value.moduleName !== expected.moduleName || value.className !== expected.className ||
+      !["passed", "failed"].includes(String(value.status)) ||
+      (value.status === "passed" && value.failureCode !== undefined) ||
+      (value.status === "failed" && value.failureCode !== "driver-import-failed")
+    ) throw new DesktopDriverProbeSandboxError("driver-probe-protocol");
+    return value.status === "passed";
+  }
+}

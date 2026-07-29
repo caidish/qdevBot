@@ -17,6 +17,8 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   DesktopRuntimeFingerprint,
+  DesktopStationDriverExecutionAuthorization,
+  DesktopStationDriverExecutionAuthorizationReceipt,
   DesktopStationControlDescriptorV1,
   DesktopStationDraftValidation,
 } from "../../src/desktop/contract.js";
@@ -318,6 +320,10 @@ interface FixtureOptions {
   verifiedBundleError?: Error;
   providerAvailable?: boolean;
   root?: string;
+  executionAuthorizationRecord?: {
+    authorization: DesktopStationDriverExecutionAuthorization;
+    receipt: DesktopStationDriverExecutionAuthorizationReceipt;
+  };
 }
 
 function setup(options: FixtureOptions = {}) {
@@ -326,7 +332,10 @@ function setup(options: FixtureOptions = {}) {
     readiness: options.readiness as never,
     driverExecutionMarkerPath: join(root, "promotion-driver-executed.txt"),
   });
-  const registry = new DesktopStationRegistry(join(root, "library"));
+  const registry = new DesktopStationRegistry(join(root, "library"), {
+    driverExecutionAuthorizationReceiptVerifier: (_authorization, receipt) => receipt.recordMac === "a".repeat(64),
+    driverExecutionAuthorizationRuntimeVerifier: (station) => station.runtimeFingerprintHash === sourceBundle.runtimeFingerprint.fingerprintHash,
+  } as never);
   const validationCalls: Array<{
     input: { name: string; stationYaml: string; controlDescriptorJson?: string };
     runtime: unknown;
@@ -343,6 +352,9 @@ function setup(options: FixtureOptions = {}) {
     },
     listVerifiedCommittedRevisions() {
       return [structuredClone(sourceBundle.revision)];
+    },
+    findVerifiedDriverExecutionAuthorizationRecord() {
+      return options.executionAuthorizationRecord ? structuredClone(options.executionAuthorizationRecord) : null;
     },
   };
   const runtimeEnvironmentService = {
@@ -431,6 +443,132 @@ function setup(options: FixtureOptions = {}) {
 }
 
 describe("DesktopStationPromotionService", () => {
+  it("promotes a resolved provider to ready only with an exact revision execution authorization", async () => {
+    const sourceBundle = bundle({ readiness: "driver-unverified", controlDescriptor: descriptor });
+    const authority = {
+      schemaVersion: "qdevbot.driver-execution-trust-authority/1" as const,
+      policyRevision: "qdevbot.driver-execution-trust/1" as const,
+      stationRevisionId: sourceBundle.revision.stationRevisionId,
+      manifestSha256: sourceBundle.manifestSha256,
+      runtimeFingerprintHash: sourceBundle.runtimeFingerprint.fingerprintHash,
+      qcodesValidatedHash: sourceBundle.qcodesValidatedHash,
+      stationYamlSha256: sourceBundle.revision.stationYamlSha256,
+      controlDescriptorSha256: sourceBundle.revision.controlDescriptorSha256,
+      drivers: sourceBundle.drivers.map((driver) => ({
+        attachmentId: driver.binding.attachmentId,
+        reviewId: driver.binding.reviewId,
+        driverRevisionId: driver.binding.driverRevisionId,
+        sourceSha256: driver.binding.sourceSha256,
+        reviewedDigest: driver.binding.reviewedDigest,
+        capabilityRevisionId: driver.binding.capabilityRevisionId,
+        driverManifestSha256: hash(canonicalJson(driver.driverManifest)),
+        reviewEvidenceSha256: hash(canonicalJson({
+          policyRevision: driver.review.policyRevision,
+          driverRevisionId: driver.review.driverRevisionId,
+          sourceSha256: driver.review.sourceSha256,
+          reviewedDigest: driver.review.reviewedDigest,
+          confirmed: driver.review.confirmed,
+          reviewer: driver.review.reviewer,
+        })),
+        moduleName: driver.binding.moduleName,
+        className: driver.binding.className,
+        dependencies: [...driver.binding.dependencies],
+      })),
+    };
+    const authorization: DesktopStationDriverExecutionAuthorization = {
+      schemaVersion: "qdevbot.driver-execution-authorization/1",
+      authorizationId: "11111111-1111-4111-8111-111111111111",
+      authority,
+      authoritySha256: hash(canonicalJson(authority)),
+      scope: "exact-station-revision",
+      confirmed: true,
+      authorizer: "local-user",
+      confirmedAt: "2026-07-29T12:01:00.000Z",
+      userDriverCodeExecuted: false,
+      trustedImportCompletionClaimed: false,
+    };
+    const receipt: DesktopStationDriverExecutionAuthorizationReceipt = {
+      schemaVersion: "qdevbot.driver-execution-authorization-receipt/1",
+      authorizationId: authorization.authorizationId,
+      stationRevisionId: authority.stationRevisionId,
+      manifestSha256: authority.manifestSha256,
+      runtimeFingerprintHash: authority.runtimeFingerprintHash,
+      authoritySha256: authorization.authoritySha256,
+      authorizationSha256: hash(canonicalJson(authorization)),
+      issuedAt: authorization.confirmedAt,
+      recordMac: "a".repeat(64),
+    };
+    const fixture = setup({
+      bundle: sourceBundle,
+      readiness: "driver-unverified",
+      providerAvailable: true,
+      executionAuthorizationRecord: { authorization, receipt },
+    });
+
+    const { station, promotion } = await fixture.service.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId });
+
+    expect(station.controlReadiness).toBe("ready");
+    expect(station.executionTrustStatus).toBe("authorized");
+    expect(station.driverExecutionAuthorization?.authorizationId).toBe(authorization.authorizationId);
+    expect(promotion.controlReadiness).toBe("ready");
+    expect(promotion.userDriverCodeExecuted).toBe(false);
+    expect(station.drivers?.every((driver) => driver.probeStatus === "not-run")).toBe(true);
+    const snapshot = fixture.registry.snapshot(join(fixture.root, "project"), station.stationId, {
+      interpreter: sourceBundle.runtimeFingerprint.python.executableRealPath,
+      dependencies: sourceBundle.runtimeFingerprint.dependencies.map((dependency) => dependency.requirement),
+      endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+    });
+    expect(snapshot).toMatchObject({
+      executionTrustStatus: "authorized",
+      stationRevisionId: sourceBundle.revision.stationRevisionId,
+      stationRevisionManifestSha256: sourceBundle.manifestSha256,
+      runtimeFingerprintHash: sourceBundle.runtimeFingerprint.fingerprintHash,
+      driverExecutionAuthorization: { authorizationId: authorization.authorizationId },
+      driverExecutionAuthorizationReceipt: { recordMac: receipt.recordMac },
+    });
+    const stationRecordPath = join(fixture.root, "library", station.stationId, "station.json");
+    const tamperedRecord = JSON.parse(readFileSync(stationRecordPath, "utf8"));
+    tamperedRecord.driverExecutionAuthorizationReceipt.recordMac = "f".repeat(64);
+    writeFileSync(stationRecordPath, `${JSON.stringify(tamperedRecord, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    expect(fixture.registry.get(station.stationId)).toMatchObject({
+      controlReadiness: "driver-unverified",
+      executionTrustStatus: "stale",
+    });
+    const reauthorized = await fixture.service.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId });
+    expect(reauthorized.station).toMatchObject({
+      controlReadiness: "ready",
+      executionTrustStatus: "authorized",
+      driverExecutionAuthorization: { authorizationId: authorization.authorizationId },
+    });
+    const reauthorizedRecordPath = join(fixture.root, "library", station.stationId, "station.json");
+    const promotionTampered = JSON.parse(readFileSync(reauthorizedRecordPath, "utf8"));
+    promotionTampered.promotion.providerResolved = false;
+    writeFileSync(reauthorizedRecordPath, `${JSON.stringify(promotionTampered, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    expect(fixture.registry.get(station.stationId)).toMatchObject({
+      controlReadiness: "driver-unverified",
+      executionTrustStatus: "stale",
+    });
+
+    const upgradeRegistry = new DesktopStationRegistry(join(fixture.root, "upgrade-library"), {
+      driverExecutionAuthorizationReceiptVerifier: (_candidate, candidateReceipt) => candidateReceipt.recordMac === receipt.recordMac,
+      driverExecutionAuthorizationRuntimeVerifier: (candidate) => candidate.runtimeFingerprintHash === sourceBundle.runtimeFingerprint.fingerprintHash,
+    });
+    let currentAuthorization: { authorization: DesktopStationDriverExecutionAuthorization; receipt: DesktopStationDriverExecutionAuthorizationReceipt } | null = null;
+    const upgradeService = new DesktopStationPromotionService({
+      ...fixture.serviceOptions,
+      stationRegistry: upgradeRegistry,
+      revisionService: {
+        ...fixture.revisionService,
+        findVerifiedDriverExecutionAuthorizationRecord: () => currentAuthorization,
+      },
+    });
+    const firstPromotion = await upgradeService.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId });
+    expect(firstPromotion.station.controlReadiness).toBe("driver-unverified");
+    currentAuthorization = { authorization, receipt };
+    const upgraded = await upgradeService.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId });
+    expect(upgraded.station.controlReadiness).toBe("ready");
+    expect(upgradeRegistry.list()).toHaveLength(1);
+  });
   it("wires a real committed receipt through real QCoDeS static revalidation into the Library without importing the driver", async () => {
     const root = tempRoot("qdevbot-station-promotion-real-");
     const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
@@ -616,10 +754,10 @@ describe("DesktopStationPromotionService", () => {
   });
 
   it.each([
-    [SIMULATED_STATION_PROVIDER_ID, SIMULATED_STATION_PROVIDER_REVISION, "driver-unverified"],
+    [SIMULATED_STATION_PROVIDER_ID, SIMULATED_STATION_PROVIDER_REVISION, "provider-unavailable"],
     [SIMULATED_STATION_PROVIDER_ID, hash("wrong-provider-revision"), "provider-unavailable"],
     ["unknown.provider", SIMULATED_STATION_PROVIDER_REVISION, "provider-unavailable"],
-  ] as const)("the default resolver matches the exact provider tuple %s@%s", async (providerId, providerRevision, readiness) => {
+  ] as const)("the default resolver never lends the bundled provider tuple to a promoted user Station %s@%s", async (providerId, providerRevision, readiness) => {
     const controlDescriptor = {
       ...descriptor,
       safetyProvider: { ...descriptor.safetyProvider, providerId, providerRevision },

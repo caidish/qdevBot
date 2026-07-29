@@ -947,4 +947,173 @@ describe("DesktopStationProfileRevisionService", () => {
     unlinkSync(join(fixture.storagePath, ".station-revision-auth-key"));
     expect(() => fixture.createService()).toThrow(/authentication key is missing/i);
   });
+
+  it("authorizes execution only after an exact post-commit HMAC challenge without executing driver code", async () => {
+    const fixture = await setup();
+    const preview = await fixture.service.preview({
+      draftId: fixture.draft.draftId,
+      expectedRevision: fixture.draft.revision,
+      model: fixture.model,
+    });
+    const revision = await fixture.service.commit({
+      draftId: fixture.draft.draftId,
+      expectedRevision: fixture.draft.revision,
+      validationToken: preview.validationToken!,
+    });
+
+    const review = fixture.service.reviewDriverExecutionTrust({ stationRevisionId: revision.stationRevisionId });
+    expect(review).toMatchObject({
+      confirmationToken: expect.stringMatching(/^qdxat1_[A-Za-z0-9_-]+$/),
+      expiresAt: "2026-07-29T12:15:00.000Z",
+      authority: {
+        schemaVersion: "qdevbot.driver-execution-trust-authority/1",
+        policyRevision: "qdevbot.driver-execution-trust/1",
+        stationRevisionId: revision.stationRevisionId,
+        runtimeFingerprintHash: revision.runtimeFingerprintHash,
+        drivers: [{
+          attachmentId: fixture.staged.attachment.attachmentId,
+          driverRevisionId: fixture.staged.driver.driverRevisionId,
+          sourceSha256: fixture.staged.driver.sourceSha256,
+          reviewedDigest: fixture.staged.driver.reviewedDigest,
+        }],
+      },
+      drivers: [{ source: fixture.source }],
+    });
+    expect(existsSync(join(fixture.root, "candidate-executed.txt"))).toBe(false);
+
+    const authorization = fixture.service.confirmDriverExecutionTrust({
+      stationRevisionId: revision.stationRevisionId,
+      confirmationToken: review.confirmationToken,
+      confirmed: true,
+    });
+    expect(authorization).toMatchObject({
+      schemaVersion: "qdevbot.driver-execution-authorization/1",
+      authority: review.authority,
+      authoritySha256: review.authoritySha256,
+      scope: "exact-station-revision",
+      confirmed: true,
+      authorizer: "local-user",
+      userDriverCodeExecuted: false,
+      trustedImportCompletionClaimed: false,
+    });
+    expect(existsSync(join(fixture.root, "candidate-executed.txt"))).toBe(false);
+    expect(fixture.createService().getVerifiedDriverExecutionAuthorization(revision.stationRevisionId)).toEqual(authorization);
+    const receiptPath = join(
+      fixture.storagePath,
+      ".station-driver-execution-trust-receipts",
+      `${revision.stationRevisionId}.${review.authority.manifestSha256}.json`,
+    );
+    expect(statSync(receiptPath).mode & 0o777).toBe(0o600);
+    expect(readFileSync(receiptPath, "utf8")).toContain("recordMac");
+  });
+
+  it("rejects forged, expired, cross-revision, runtime-drifted, and non-explicit execution confirmations", async () => {
+    let runtimeSuffix = "";
+    const fixture = await setup({ runtimeSuffix: () => runtimeSuffix });
+    const preview = await fixture.service.preview({
+      draftId: fixture.draft.draftId,
+      expectedRevision: fixture.draft.revision,
+      model: fixture.model,
+    });
+    const revision = await fixture.service.commit({
+      draftId: fixture.draft.draftId,
+      expectedRevision: fixture.draft.revision,
+      validationToken: preview.validationToken!,
+    });
+    const review = fixture.service.reviewDriverExecutionTrust({ stationRevisionId: revision.stationRevisionId });
+
+    expect(() => fixture.service.confirmDriverExecutionTrust({
+      stationRevisionId: revision.stationRevisionId,
+      confirmationToken: review.confirmationToken,
+      confirmed: false,
+    })).toThrow(/explicit execution authorization/i);
+    expect(() => fixture.service.confirmDriverExecutionTrust({
+      stationRevisionId: "f".repeat(64),
+      confirmationToken: review.confirmationToken,
+      confirmed: true,
+    })).toThrow(/unavailable|invalid|revision/i);
+    expect(() => fixture.service.confirmDriverExecutionTrust({
+      stationRevisionId: revision.stationRevisionId,
+      confirmationToken: `${review.confirmationToken.slice(0, -1)}A`,
+      confirmed: true,
+    })).toThrow(/unavailable or invalid/i);
+    expect(() => fixture.service.confirmDriverExecutionTrust({
+      stationRevisionId: revision.stationRevisionId,
+      confirmationToken: review.confirmationToken,
+      confirmed: true,
+      sourceSha256: "0".repeat(64),
+    } as never)).toThrow(/unknown fields/i);
+
+    runtimeSuffix = "-changed";
+    expect(() => fixture.service.confirmDriverExecutionTrust({
+      stationRevisionId: revision.stationRevisionId,
+      confirmationToken: review.confirmationToken,
+      confirmed: true,
+    })).toThrow(/runtime.*changed|fingerprint/i);
+
+    runtimeSuffix = "";
+    const expiring = fixture.service.reviewDriverExecutionTrust({ stationRevisionId: revision.stationRevisionId });
+    fixture.setNow("2026-07-29T12:15:00.000Z");
+    expect(() => fixture.service.confirmDriverExecutionTrust({
+      stationRevisionId: revision.stationRevisionId,
+      confirmationToken: expiring.confirmationToken,
+      confirmed: true,
+    })).toThrow(/unavailable or invalid/i);
+  });
+
+  it("fails closed on authorization receipt tampering and on runtime drift at the final confirmation commit point", async () => {
+    const fixture = await setup();
+    const preview = await fixture.service.preview({
+      draftId: fixture.draft.draftId,
+      expectedRevision: fixture.draft.revision,
+      model: fixture.model,
+    });
+    const revision = await fixture.service.commit({
+      draftId: fixture.draft.draftId,
+      expectedRevision: fixture.draft.revision,
+      validationToken: preview.validationToken!,
+    });
+    const review = fixture.service.reviewDriverExecutionTrust({ stationRevisionId: revision.stationRevisionId });
+    fixture.service.confirmDriverExecutionTrust({
+      stationRevisionId: revision.stationRevisionId,
+      confirmationToken: review.confirmationToken,
+      confirmed: true,
+    });
+    const receiptPath = join(
+      fixture.storagePath,
+      ".station-driver-execution-trust-receipts",
+      `${revision.stationRevisionId}.${review.authority.manifestSha256}.json`,
+    );
+    const envelope = JSON.parse(readFileSync(receiptPath, "utf8"));
+    envelope.authorization.authority.drivers[0].sourceSha256 = "f".repeat(64);
+    writeFileSync(receiptPath, `${JSON.stringify(envelope, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    expect(() => fixture.createService().getVerifiedDriverExecutionAuthorization(revision.stationRevisionId))
+      .toThrow(/authorization receipt is unavailable or invalid/i);
+
+    let finalGate = false;
+    let trustFingerprintCalls = 0;
+    const raced = await setup({ runtimeSuffix: () => {
+      if (!finalGate) return "";
+      trustFingerprintCalls += 1;
+      return trustFingerprintCalls >= 2 ? "-changed-at-commit" : "";
+    } });
+    const racedPreview = await raced.service.preview({
+      draftId: raced.draft.draftId,
+      expectedRevision: raced.draft.revision,
+      model: raced.model,
+    });
+    const racedRevision = await raced.service.commit({
+      draftId: raced.draft.draftId,
+      expectedRevision: raced.draft.revision,
+      validationToken: racedPreview.validationToken!,
+    });
+    const racedReview = raced.service.reviewDriverExecutionTrust({ stationRevisionId: racedRevision.stationRevisionId });
+    finalGate = true;
+    expect(() => raced.service.confirmDriverExecutionTrust({
+      stationRevisionId: racedRevision.stationRevisionId,
+      confirmationToken: racedReview.confirmationToken,
+      confirmed: true,
+    })).toThrow(/runtime fingerprint changed/i);
+    expect(readdirSync(join(raced.storagePath, ".station-driver-execution-trust-receipts"))).toEqual([]);
+  });
 });

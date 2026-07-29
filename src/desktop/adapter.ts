@@ -34,11 +34,23 @@ import {
 import { DesktopProjectStore } from "./project-store.js";
 import { DesktopProjectDataService } from "./project-data-service.js";
 import { DesktopConfigService } from "./config-service.js";
-import { DesktopStationRegistry, type DesktopStationRecord } from "./station-registry.js";
+import {
+  DesktopStationRegistry,
+  type DesktopStationDriverProbeReceiptVerifier,
+  type DesktopStationDriverProbeRuntimeVerifier,
+  type DesktopStationDriverExecutionAuthorizationReceiptVerifier,
+  type DesktopStationDriverExecutionAuthorizationRuntimeVerifier,
+  type DesktopStationRecord,
+} from "./station-registry.js";
 import { DesktopStationDraftService } from "./station-draft-service.js";
 import { DesktopStationDriverAssistantService } from "./station-driver-assistant-service.js";
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "./station-promotion-service.js";
+import { DesktopStationDriverProbeService } from "./station-driver-probe-service.js";
+import {
+  DesktopMacOSDriverProbeSandbox,
+  type DesktopDriverProbeSandbox,
+} from "./macos-driver-probe-sandbox.js";
 import { DesktopAuditStore } from "./audit-store.js";
 import { DesktopRecentProjects } from "./recent-projects.js";
 import {
@@ -289,6 +301,8 @@ export interface DesktopAdapterOptions {
   stationDriverAssistantService?: DesktopStationDriverAssistantService;
   stationProfileRevisionService?: DesktopStationProfileRevisionService;
   stationPromotionService?: DesktopStationPromotionService;
+  stationDriverProbeService?: DesktopStationDriverProbeService;
+  driverProbeSandbox?: DesktopDriverProbeSandbox;
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
   recentProjects?: DesktopRecentProjects;
   createRuntimeDriver?: (project: DesktopProjectStore) => DesktopRuntimeDriver;
@@ -506,7 +520,13 @@ export class DesktopAdapter {
   private readonly stationDraftService: DesktopStationDraftService;
   private readonly stationDriverAssistantService: DesktopStationDriverAssistantService;
   private readonly stationProfileRevisionService: DesktopStationProfileRevisionService;
+  private readonly stationDriverProbeReceiptVerifier: DesktopStationDriverProbeReceiptVerifier;
+  private readonly stationDriverProbeRuntimeVerifier: DesktopStationDriverProbeRuntimeVerifier;
+  private readonly stationDriverExecutionAuthorizationReceiptVerifier: DesktopStationDriverExecutionAuthorizationReceiptVerifier;
+  private readonly stationDriverExecutionAuthorizationRuntimeVerifier: DesktopStationDriverExecutionAuthorizationRuntimeVerifier;
   private stationPromotionService: DesktopStationPromotionService | null;
+  private stationDriverProbeService: DesktopStationDriverProbeService | null;
+  private driverProbeSandbox: DesktopDriverProbeSandbox | null;
   private readonly stationHealthService: DesktopStationHealthService;
   private stationRegistry: DesktopStationRegistry | null;
   private readonly checkStation: NonNullable<DesktopAdapterOptions["checkStation"]>;
@@ -559,8 +579,38 @@ export class DesktopAdapter {
       stationDraftService: this.stationDraftService,
       runtimeEnvironmentService: this.runtimeEnvironmentService,
     });
+    this.stationDriverProbeReceiptVerifier = (evidence, receipt) =>
+      this.stationProfileRevisionService.verifyDriverProbeReceipt(evidence, receipt);
+    this.stationDriverProbeRuntimeVerifier = (station) => {
+      try {
+        const dependencies = [...new Set((station.drivers ?? []).flatMap((driver) => driver.dependencies))].sort();
+        return this.runtimeEnvironmentService.fingerprint(dependencies).fingerprintHash === station.runtimeFingerprintHash;
+      } catch {
+        return false;
+      }
+    };
+    this.stationDriverExecutionAuthorizationReceiptVerifier = (authorization, receipt) =>
+      this.stationProfileRevisionService.verifyDriverExecutionAuthorizationReceipt(authorization, receipt);
+    this.stationDriverExecutionAuthorizationRuntimeVerifier = (station) => {
+      try {
+        const dependencies = [...new Set((station.drivers ?? []).flatMap((driver) => driver.dependencies))].sort();
+        return this.runtimeEnvironmentService.fingerprint(dependencies).fingerprintHash === station.runtimeFingerprintHash;
+      } catch {
+        return false;
+      }
+    };
     this.stationPromotionService = options.stationPromotionService ?? null;
+    this.stationDriverProbeService = options.stationDriverProbeService ?? null;
+    this.driverProbeSandbox = options.driverProbeSandbox ?? null;
     this.stationRegistry = options.stationRegistry ?? null;
+    this.stationRegistry?.configureDriverProbeReceiptVerifier(this.stationDriverProbeReceiptVerifier);
+    this.stationRegistry?.configureDriverProbeRuntimeVerifier(this.stationDriverProbeRuntimeVerifier);
+    this.stationRegistry?.configureDriverExecutionAuthorizationReceiptVerifier(
+      this.stationDriverExecutionAuthorizationReceiptVerifier,
+    );
+    this.stationRegistry?.configureDriverExecutionAuthorizationRuntimeVerifier(
+      this.stationDriverExecutionAuthorizationRuntimeVerifier,
+    );
     this.checkStation = options.checkStation ?? ((station, allowIdentityQueries) => this.stationHealthService.check(
       station,
       this.requireProject().projectPath,
@@ -571,6 +621,23 @@ export class DesktopAdapter {
       ?? ((project) => new LocalDesktopRuntimeDriver({
         projectPath: project.projectPath,
         pythonPath: this.runtimeEnvironmentService.getSelectedPythonPath(),
+        stationSnapshotExecutionAuthorizationVerifier: (authorization, receipt, snapshot) => {
+          if (!this.stationDriverExecutionAuthorizationReceiptVerifier(authorization, receipt)) return false;
+          try {
+            const dependencies = [...new Set(authorization.authority.drivers.flatMap((driver) => driver.dependencies))].sort();
+            const runtime = this.runtimeEnvironmentService.fingerprint(dependencies);
+            const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(
+              authorization.authority.stationRevisionId,
+            );
+            return runtime.fingerprintHash === authorization.authority.runtimeFingerprintHash &&
+              snapshot.runtimeFingerprintHash === runtime.fingerprintHash &&
+              bundle.manifestSha256 === authorization.authority.manifestSha256 &&
+              bundle.revision.stationYamlSha256 === authorization.authority.stationYamlSha256 &&
+              bundle.revision.controlDescriptorSha256 === authorization.authority.controlDescriptorSha256;
+          } catch {
+            return false;
+          }
+        },
       }));
     this.adapterVersion = options.adapterVersion ?? QDEVBOT_DESKTOP_ADAPTER_VERSION;
     this.codeOssRevision = options.codeOssRevision ?? QDEVBOT_CODE_OSS_REVISION;
@@ -1023,8 +1090,10 @@ export class DesktopAdapter {
         case "runtime.environment.select": {
           const payload = request.payload as DesktopRequest<"runtime.environment.select">["payload"];
           this.assertRuntimeInactive("changing its Python environment");
+          const environment = this.runtimeEnvironmentService.select(payload.kind, payload.path);
+          this.revalidateStationProbeRuntime();
           return this.success(request, {
-            environment: this.runtimeEnvironmentService.select(payload.kind, payload.path),
+            environment,
           }) as DesktopResponse<M>;
         }
         case "runtime.environment.fingerprint": {
@@ -1040,6 +1109,7 @@ export class DesktopAdapter {
           const payload = request.payload as DesktopRequest<"runtime.managed.install">["payload"];
           const runtime = this.managedRuntimeService.install(payload);
           const environment = this.runtimeEnvironmentService.select("managed", runtime.managedPath);
+          this.revalidateStationProbeRuntime();
           return this.success(request, { runtime, environment }) as DesktopResponse<M>;
         }
         case "station.import": {
@@ -1217,6 +1287,27 @@ export class DesktopAdapter {
             .getVerifiedCommittedRevisionBundle(payload.stationRevisionId).revision;
           return this.success(request, { revision }) as DesktopResponse<M>;
         }
+        case "station.revision.executionTrust.review": {
+          const payload = request.payload as DesktopRequest<"station.revision.executionTrust.review">["payload"];
+          const review = this.stationProfileRevisionService.reviewDriverExecutionTrust(payload);
+          return this.success(request, { review }) as DesktopResponse<M>;
+        }
+        case "station.revision.executionTrust.confirm": {
+          const payload = request.payload as DesktopRequest<"station.revision.executionTrust.confirm">["payload"];
+          const authorization = this.stationProfileRevisionService.confirmDriverExecutionTrust(payload);
+          this.appendAudit("station", "Exact Station driver execution authorized by the local user", {
+            authorizationId: authorization.authorizationId,
+            stationRevisionId: authorization.authority.stationRevisionId,
+            manifestSha256: authorization.authority.manifestSha256,
+            runtimeFingerprintHash: authorization.authority.runtimeFingerprintHash,
+            authoritySha256: authorization.authoritySha256,
+            driverRevisionIds: authorization.authority.drivers.map((driver) => driver.driverRevisionId),
+            driverSourceSha256: authorization.authority.drivers.map((driver) => driver.sourceSha256),
+            userDriverCodeExecuted: false,
+            trustedImportCompletionClaimed: false,
+          });
+          return this.success(request, { authorization }) as DesktopResponse<M>;
+        }
         case "station.revision.promote": {
           const result = await this.requireStationPromotionService().promote(
             request.payload as DesktopRequest<"station.revision.promote">["payload"],
@@ -1233,6 +1324,38 @@ export class DesktopAdapter {
           return this.success(request, {
             station: this.stationSummary(result.station),
             promotion: result.promotion,
+          }) as DesktopResponse<M>;
+        }
+        case "station.driver.probe": {
+          const payload = request.payload as DesktopRequest<"station.driver.probe">["payload"];
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload) ||
+            Object.keys(payload).some((key) => !["stationId", "stationRevisionId"].includes(key)) ||
+            !/^qdst_[a-f0-9]{64}$/.test(payload.stationId) || !/^[a-f0-9]{64}$/.test(payload.stationRevisionId) ||
+            payload.stationId !== `qdst_${payload.stationRevisionId}`
+          ) throw new Error("Station driver probe request is invalid or contains unknown fields.");
+          const result = await this.requireStationDriverProbeService().probe(
+            payload,
+          );
+          this.appendAudit("station", result.probe.status === "observed"
+            ? "Station driver sandbox run exited cleanly; import completion remains unauthenticated"
+            : "Station driver probe failed closed", {
+            probeId: result.probe.probeId,
+            stationId: result.probe.stationId,
+            stationRevisionId: result.probe.stationRevisionId,
+            manifestSha256: result.probe.manifestSha256,
+            runtimeFingerprintHash: result.probe.runtimeFingerprintHash,
+            status: result.probe.status,
+            trustedImportCompletion: result.probe.trustedImportCompletion,
+            failureCode: result.probe.failureCode,
+            driverRevisionIds: result.probe.drivers.map((driver) => driver.driverRevisionId),
+            driverSourceSha256: result.probe.drivers.map((driver) => driver.sourceSha256),
+            userDriverCodeExecuted: result.probe.userDriverCodeExecuted,
+            connectivityChecked: false,
+          });
+          return this.success(request, {
+            station: this.stationSummary(result.station),
+            probe: result.probe,
           }) as DesktopResponse<M>;
         }
         case "station.assistant.driver.review.confirm": {
@@ -1808,9 +1931,25 @@ export class DesktopAdapter {
 
   private requireStationRegistry(): DesktopStationRegistry {
     if (!this.stationRegistry) {
-      this.stationRegistry = new DesktopStationRegistry(join(homedir(), ".qdevbot", "stations"));
+      this.stationRegistry = new DesktopStationRegistry(join(homedir(), ".qdevbot", "stations"), {
+        driverProbeReceiptVerifier: this.stationDriverProbeReceiptVerifier,
+        driverProbeRuntimeVerifier: this.stationDriverProbeRuntimeVerifier,
+        driverExecutionAuthorizationReceiptVerifier: this.stationDriverExecutionAuthorizationReceiptVerifier,
+        driverExecutionAuthorizationRuntimeVerifier: this.stationDriverExecutionAuthorizationRuntimeVerifier,
+      });
     }
     return this.stationRegistry;
+  }
+
+  private revalidateStationProbeRuntime(): void {
+    const unreadableStationIds = this.requireStationRegistry().revalidateDriverProbeEvidence();
+    if (unreadableStationIds.length > 0) {
+      this.emit("notification", {
+        severity: "warning",
+        title: "Some Station records need repair",
+        body: `${unreadableStationIds.length} Station record(s) could not be revalidated after the runtime changed.`,
+      });
+    }
   }
 
   private requireStationPromotionService(): DesktopStationPromotionService {
@@ -1823,6 +1962,25 @@ export class DesktopAdapter {
       });
     }
     return this.stationPromotionService;
+  }
+
+  private requireStationDriverProbeService(): DesktopStationDriverProbeService {
+    if (!this.stationDriverProbeService) {
+      if (!this.driverProbeSandbox) {
+        this.driverProbeSandbox = new DesktopMacOSDriverProbeSandbox({
+          storagePath: join(this.configService.configDirectory, "driver-probe-assets"),
+        });
+      }
+      this.stationDriverProbeService = new DesktopStationDriverProbeService({
+        revisionService: this.stationProfileRevisionService,
+        runtimeEnvironmentService: this.runtimeEnvironmentService,
+        stationRegistry: this.requireStationRegistry(),
+        sandbox: this.driverProbeSandbox,
+        receiptVerifier: this.stationDriverProbeReceiptVerifier,
+        runtimeVerifier: this.stationDriverProbeRuntimeVerifier,
+      });
+    }
+    return this.stationDriverProbeService;
   }
 
   private setProject(project: DesktopProjectStore): void {
@@ -2103,6 +2261,10 @@ export class DesktopAdapter {
       runtimeFingerprintHash: station.runtimeFingerprintHash,
       drivers: station.drivers ? structuredClone(station.drivers) : undefined,
       promotion: station.promotion ? structuredClone(station.promotion) : undefined,
+      driverProbe: station.driverProbe ? structuredClone(station.driverProbe) : undefined,
+      executionTrustStatus: station.executionTrustStatus,
+      driverExecutionAuthorization: station.driverExecutionAuthorization
+        ? structuredClone(station.driverExecutionAuthorization) : undefined,
     };
   }
 

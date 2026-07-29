@@ -24,6 +24,12 @@ import type {
   DesktopStationControlDescriptorV1,
   DesktopStationDraftIssue,
   DesktopStationDraftValidation,
+  DesktopStationDriverProbeEvidence,
+  DesktopStationDriverProbeReceipt,
+  DesktopStationDriverExecutionAuthorization,
+  DesktopStationDriverExecutionAuthorizationReceipt,
+  DesktopStationDriverExecutionTrustAuthority,
+  DesktopStationDriverExecutionTrustReview,
   DesktopStationFunctionalDriverBinding,
   DesktopStationProfileDriverBinding,
   DesktopStationProfilePreview,
@@ -50,6 +56,14 @@ const TOKEN_RECORD_MAX_BYTES = 2 * 1024 * 1024;
 const REVISION_MANIFEST_MAX_BYTES = 4 * 1024 * 1024;
 const HOST_KEY_SCHEMA = "qdevbot.station-revision-auth/1" as const;
 const RECEIPT_SCHEMA = "qdevbot.station-revision-receipt/1" as const;
+const DRIVER_PROBE_RECEIPT_SCHEMA = "qdevbot.station-driver-probe-receipt/1" as const;
+const EXECUTION_TRUST_AUTHORITY_SCHEMA = "qdevbot.driver-execution-trust-authority/1" as const;
+const EXECUTION_TRUST_POLICY = "qdevbot.driver-execution-trust/1" as const;
+const EXECUTION_AUTHORIZATION_SCHEMA = "qdevbot.driver-execution-authorization/1" as const;
+const EXECUTION_AUTHORIZATION_RECEIPT_SCHEMA = "qdevbot.driver-execution-authorization-receipt/1" as const;
+const EXECUTION_TRUST_CHALLENGE_SCHEMA = "qdevbot.driver-execution-trust-challenge/1" as const;
+const EXECUTION_TRUST_TOKEN_PREFIX = "qdxat1_";
+const EXECUTION_TRUST_TTL_MS = 15 * 60 * 1_000;
 const REVISION_REF_SCHEMA = "qdevbot.station-revision-ref/1" as const;
 const TOKEN_LOCK_ATTEMPTS = 4_800;
 const TOKEN_LOCK_WAIT_MS = 25;
@@ -129,6 +143,27 @@ interface StoredPreviewTokenPayload {
 interface StoredTokenEnvelope {
   payload: StoredPreviewTokenPayload;
   recordMac: string;
+}
+
+interface StoredExecutionTrustChallenge {
+  schemaVersion: typeof EXECUTION_TRUST_CHALLENGE_SCHEMA;
+  tokenHash: string;
+  issuedAt: string;
+  expiresAt: string;
+  stationRevisionId: string;
+  manifestSha256: string;
+  runtimeFingerprintHash: string;
+  authoritySha256: string;
+}
+
+interface StoredExecutionTrustChallengeEnvelope {
+  payload: StoredExecutionTrustChallenge;
+  recordMac: string;
+}
+
+interface StoredExecutionAuthorizationEnvelope {
+  authorization: DesktopStationDriverExecutionAuthorization;
+  receipt: DesktopStationDriverExecutionAuthorizationReceipt;
 }
 
 interface StoredRevisionManifest {
@@ -553,6 +588,8 @@ export class DesktopStationProfileRevisionService {
   private readonly revisionsPath: string;
   private readonly revisionRefsPath: string;
   private readonly receiptsPath: string;
+  private readonly executionTrustChallengesPath: string;
+  private readonly executionTrustReceiptsPath: string;
   private readonly hostKey: Buffer;
   private readonly now: () => Date;
   private readonly randomTokenBytes: () => Buffer;
@@ -563,6 +600,8 @@ export class DesktopStationProfileRevisionService {
     this.revisionsPath = join(options.storagePath, ".objects", "station-revision-bundles");
     this.revisionRefsPath = join(options.storagePath, ".station-revision-refs");
     this.receiptsPath = join(options.storagePath, ".station-revision-receipts");
+    this.executionTrustChallengesPath = join(options.storagePath, ".station-driver-execution-trust-challenges");
+    this.executionTrustReceiptsPath = join(options.storagePath, ".station-driver-execution-trust-receipts");
     this.now = options.now ?? (() => new Date());
     this.randomTokenBytes = options.randomTokenBytes ?? (() => randomBytes(32));
     ensurePrivateDirectory(options.storagePath);
@@ -572,6 +611,8 @@ export class DesktopStationProfileRevisionService {
     ensurePrivateDirectory(this.revisionsPath);
     ensurePrivateDirectory(this.revisionRefsPath);
     ensurePrivateDirectory(this.receiptsPath);
+    ensurePrivateDirectory(this.executionTrustChallengesPath);
+    ensurePrivateDirectory(this.executionTrustReceiptsPath);
     this.hostKey = this.loadOrCreateHostKey();
     this.collectStaleOrphanedRevisionBundles();
   }
@@ -838,6 +879,234 @@ export class DesktopStationProfileRevisionService {
         return [this.getVerifiedCommittedRevisionBundle(match[1]!).revision];
       })
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.stationRevisionId.localeCompare(right.stationRevisionId));
+  }
+
+  reviewDriverExecutionTrust(input: { stationRevisionId: string }): DesktopStationDriverExecutionTrustReview {
+    exactKeys(input as unknown as Record<string, unknown>, ["stationRevisionId"], "Driver execution trust review request");
+    if (!SHA256_PATTERN.test(input.stationRevisionId)) throw new Error("Station revision ID is invalid.");
+    const bundle = this.getVerifiedCommittedRevisionBundle(input.stationRevisionId);
+    const authority = this.executionTrustAuthority(bundle);
+    this.assertExecutionTrustRuntimeCurrent(bundle);
+    const now = this.now();
+    if (!Number.isFinite(now.valueOf())) throw new Error("Driver execution trust clock is invalid.");
+    const expiresAt = new Date(now.valueOf() + EXECUTION_TRUST_TTL_MS);
+    const random = this.randomTokenBytes();
+    if (!Buffer.isBuffer(random) || random.length !== 32) throw new Error("Driver execution trust token generator returned invalid entropy.");
+    const confirmationToken = `${EXECUTION_TRUST_TOKEN_PREFIX}${random.toString("base64url")}`;
+    const authoritySha256 = sha256(canonicalJson(authority));
+    const payload: StoredExecutionTrustChallenge = {
+      schemaVersion: EXECUTION_TRUST_CHALLENGE_SCHEMA,
+      tokenHash: this.executionTrustTokenHash(confirmationToken),
+      issuedAt: now.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      stationRevisionId: input.stationRevisionId,
+      manifestSha256: bundle.manifestSha256,
+      runtimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+      authoritySha256,
+    };
+    const envelope: StoredExecutionTrustChallengeEnvelope = {
+      payload,
+      recordMac: this.hostMac(EXECUTION_TRUST_CHALLENGE_SCHEMA, payload),
+    };
+    const path = this.executionTrustChallengePath(confirmationToken);
+    try {
+      writePrivateNoReplaceAtomic(path, `${JSON.stringify(envelope, null, 2)}\n`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Driver execution trust token collision detected.");
+      throw error;
+    }
+    return {
+      confirmationToken,
+      expiresAt: expiresAt.toISOString(),
+      authority,
+      authoritySha256,
+      runtimeFingerprint: structuredClone(bundle.runtimeFingerprint),
+      drivers: bundle.drivers.map((driver) => ({
+        attachmentId: driver.binding.attachmentId,
+        driverRevisionId: driver.binding.driverRevisionId,
+        sourceSha256: driver.binding.sourceSha256,
+        source: driver.source,
+      })),
+    };
+  }
+
+  confirmDriverExecutionTrust(input: {
+    stationRevisionId: string;
+    confirmationToken: string;
+    confirmed: boolean;
+  }): DesktopStationDriverExecutionAuthorization {
+    exactKeys(input as unknown as Record<string, unknown>, [
+      "stationRevisionId", "confirmationToken", "confirmed",
+    ], "Driver execution trust confirmation request");
+    if (input.confirmed !== true) throw new Error("Explicit execution authorization is required.");
+    if (!SHA256_PATTERN.test(input.stationRevisionId)) throw new Error("Station revision ID is invalid.");
+    const challenge = this.readExecutionTrustChallenge(input.confirmationToken);
+    if (challenge.stationRevisionId !== input.stationRevisionId || this.now().valueOf() >= Date.parse(challenge.expiresAt)) {
+      throw new Error("Driver execution trust confirmation token is unavailable or invalid.");
+    }
+    const bundle = this.getVerifiedCommittedRevisionBundle(input.stationRevisionId);
+    const authority = this.executionTrustAuthority(bundle);
+    const authoritySha256 = sha256(canonicalJson(authority));
+    if (
+      challenge.manifestSha256 !== bundle.manifestSha256 ||
+      challenge.runtimeFingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
+      challenge.authoritySha256 !== authoritySha256
+    ) throw new Error("Driver execution trust confirmation token is unavailable or invalid.");
+    this.assertExecutionTrustRuntimeCurrent(bundle);
+    const existing = this.tryGetVerifiedDriverExecutionAuthorization(input.stationRevisionId, bundle);
+    if (existing) return existing;
+    const confirmedAt = this.now();
+    if (!Number.isFinite(confirmedAt.valueOf()) || confirmedAt.valueOf() >= Date.parse(challenge.expiresAt)) {
+      throw new Error("Driver execution trust confirmation token is unavailable or invalid.");
+    }
+    const authorization: DesktopStationDriverExecutionAuthorization = {
+      schemaVersion: EXECUTION_AUTHORIZATION_SCHEMA,
+      authorizationId: randomUUID(),
+      authority,
+      authoritySha256,
+      scope: "exact-station-revision",
+      confirmed: true,
+      authorizer: "local-user",
+      confirmedAt: confirmedAt.toISOString(),
+      userDriverCodeExecuted: false,
+      trustedImportCompletionClaimed: false,
+    };
+    const authorizationSha256 = sha256(canonicalJson(authorization));
+    const receiptPayload: Omit<DesktopStationDriverExecutionAuthorizationReceipt, "recordMac"> = {
+      schemaVersion: EXECUTION_AUTHORIZATION_RECEIPT_SCHEMA,
+      authorizationId: authorization.authorizationId,
+      stationRevisionId: authority.stationRevisionId,
+      manifestSha256: authority.manifestSha256,
+      runtimeFingerprintHash: authority.runtimeFingerprintHash,
+      authoritySha256,
+      authorizationSha256,
+      issuedAt: confirmedAt.toISOString(),
+    };
+    const receipt: DesktopStationDriverExecutionAuthorizationReceipt = {
+      ...receiptPayload,
+      recordMac: this.hostMac(EXECUTION_AUTHORIZATION_RECEIPT_SCHEMA, receiptPayload),
+    };
+    const envelope: StoredExecutionAuthorizationEnvelope = { authorization, receipt };
+    this.assertExecutionTrustRuntimeCurrent(bundle);
+    const path = this.executionTrustReceiptPath(input.stationRevisionId, bundle.manifestSha256);
+    try {
+      writePrivateNoReplaceAtomic(path, `${JSON.stringify(envelope, null, 2)}\n`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const winner = this.tryGetVerifiedDriverExecutionAuthorization(input.stationRevisionId, bundle);
+      if (winner) return winner;
+      throw new Error("Driver execution authorization receipt is unavailable or invalid.");
+    }
+    return this.getVerifiedDriverExecutionAuthorization(input.stationRevisionId);
+  }
+
+  getVerifiedDriverExecutionAuthorization(stationRevisionId: string): DesktopStationDriverExecutionAuthorization {
+    if (!SHA256_PATTERN.test(stationRevisionId)) throw new Error("Station revision ID is invalid.");
+    const bundle = this.getVerifiedCommittedRevisionBundle(stationRevisionId);
+    const authorization = this.tryGetVerifiedDriverExecutionAuthorization(stationRevisionId, bundle);
+    if (!authorization) throw new Error("Driver execution authorization receipt is unavailable or invalid.");
+    return authorization;
+  }
+
+  issueDriverProbeReceipt(evidence: DesktopStationDriverProbeEvidence): DesktopStationDriverProbeReceipt {
+    const issuedAt = this.now();
+    if (!Number.isFinite(issuedAt.valueOf()) || issuedAt.valueOf() < Date.parse(evidence.completedAt)) {
+      throw new Error("Station driver probe receipt clock is invalid.");
+    }
+    const payload: Omit<DesktopStationDriverProbeReceipt, "recordMac"> = {
+      schemaVersion: DRIVER_PROBE_RECEIPT_SCHEMA,
+      probeId: evidence.probeId,
+      stationId: evidence.stationId,
+      stationRevisionId: evidence.stationRevisionId,
+      manifestSha256: evidence.manifestSha256,
+      runtimeFingerprintHash: evidence.runtimeFingerprintHash,
+      evidenceSha256: this.driverProbeEvidenceHash(evidence),
+      issuedAt: issuedAt.toISOString(),
+    };
+    return {
+      ...payload,
+      recordMac: this.hostMac(DRIVER_PROBE_RECEIPT_SCHEMA, payload),
+    };
+  }
+
+  verifyDriverProbeReceipt(
+    evidence: DesktopStationDriverProbeEvidence,
+    receipt: DesktopStationDriverProbeReceipt,
+  ): boolean {
+    try {
+      if (!isRecord(receipt)) return false;
+      exactKeys(receipt, [
+        "schemaVersion", "probeId", "stationId", "stationRevisionId", "manifestSha256",
+        "runtimeFingerprintHash", "evidenceSha256", "issuedAt", "recordMac",
+      ], "Station driver probe receipt");
+      if (
+        receipt.schemaVersion !== DRIVER_PROBE_RECEIPT_SCHEMA || receipt.probeId !== evidence.probeId ||
+        receipt.stationId !== evidence.stationId || receipt.stationRevisionId !== evidence.stationRevisionId ||
+        receipt.manifestSha256 !== evidence.manifestSha256 ||
+        receipt.runtimeFingerprintHash !== evidence.runtimeFingerprintHash ||
+        receipt.evidenceSha256 !== this.driverProbeEvidenceHash(evidence) ||
+        !SHA256_PATTERN.test(receipt.evidenceSha256) || !SHA256_PATTERN.test(receipt.recordMac) ||
+        !Number.isFinite(Date.parse(receipt.issuedAt)) || Date.parse(receipt.issuedAt) < Date.parse(evidence.completedAt)
+      ) return false;
+      const { recordMac: _recordMac, ...payload } = receipt;
+      const expected = this.hostMac(DRIVER_PROBE_RECEIPT_SCHEMA, payload);
+      return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(receipt.recordMac, "hex"));
+    } catch {
+      return false;
+    }
+  }
+
+  getVerifiedDriverExecutionAuthorizationRecord(stationRevisionId: string): StoredExecutionAuthorizationEnvelope {
+    if (!SHA256_PATTERN.test(stationRevisionId)) throw new Error("Station revision ID is invalid.");
+    const bundle = this.getVerifiedCommittedRevisionBundle(stationRevisionId);
+    return this.readVerifiedExecutionAuthorizationEnvelope(stationRevisionId, bundle);
+  }
+
+  findVerifiedDriverExecutionAuthorizationRecord(stationRevisionId: string): StoredExecutionAuthorizationEnvelope | null {
+    if (!SHA256_PATTERN.test(stationRevisionId)) throw new Error("Station revision ID is invalid.");
+    const bundle = this.getVerifiedCommittedRevisionBundle(stationRevisionId);
+    const path = this.executionTrustReceiptPath(stationRevisionId, bundle.manifestSha256);
+    return pathEntryExists(path) ? this.readVerifiedExecutionAuthorizationEnvelope(stationRevisionId, bundle) : null;
+  }
+
+  verifyDriverExecutionAuthorizationReceipt(
+    authorization: DesktopStationDriverExecutionAuthorization,
+    receipt: DesktopStationDriverExecutionAuthorizationReceipt,
+  ): boolean {
+    try {
+      if (!isRecord(authorization) || !isRecord(receipt)) return false;
+      const receiptPayload = { ...receipt } as Record<string, unknown>;
+      delete receiptPayload.recordMac;
+      if (
+        authorization.schemaVersion !== EXECUTION_AUTHORIZATION_SCHEMA ||
+        !UUID_PATTERN.test(authorization.authorizationId) ||
+        authorization.confirmed !== true || authorization.authorizer !== "local-user" ||
+        authorization.scope !== "exact-station-revision" || authorization.userDriverCodeExecuted !== false ||
+        authorization.trustedImportCompletionClaimed !== false ||
+        authorization.authority.schemaVersion !== EXECUTION_TRUST_AUTHORITY_SCHEMA ||
+        authorization.authority.policyRevision !== EXECUTION_TRUST_POLICY ||
+        !Number.isFinite(Date.parse(authorization.confirmedAt)) ||
+        sha256(canonicalJson(authorization.authority)) !== authorization.authoritySha256 ||
+        receipt.schemaVersion !== EXECUTION_AUTHORIZATION_RECEIPT_SCHEMA ||
+        receipt.authorizationId !== authorization.authorizationId ||
+        receipt.stationRevisionId !== authorization.authority.stationRevisionId ||
+        receipt.manifestSha256 !== authorization.authority.manifestSha256 ||
+        receipt.runtimeFingerprintHash !== authorization.authority.runtimeFingerprintHash ||
+        receipt.authoritySha256 !== authorization.authoritySha256 ||
+        receipt.authorizationSha256 !== sha256(canonicalJson(authorization)) ||
+        receipt.issuedAt !== authorization.confirmedAt || !Number.isFinite(Date.parse(receipt.issuedAt)) ||
+        !SHA256_PATTERN.test(receipt.recordMac)
+      ) return false;
+      const expected = this.hostMac(EXECUTION_AUTHORIZATION_RECEIPT_SCHEMA, receiptPayload);
+      return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(receipt.recordMac, "hex"));
+    } catch {
+      return false;
+    }
+  }
+
+  private driverProbeEvidenceHash(evidence: DesktopStationDriverProbeEvidence): string {
+    const normalized = JSON.parse(JSON.stringify(evidence)) as DesktopStationDriverProbeEvidence;
+    return sha256(canonicalJson(normalized));
   }
 
   private assertRevisionMatchesPreviewAuthority(
@@ -1332,6 +1601,138 @@ export class DesktopStationProfileRevisionService {
       removed = true;
     }
     if (removed) fsyncDirectory(this.revisionsPath);
+  }
+
+  private executionTrustAuthority(bundle: DesktopStationVerifiedRevisionBundle): DesktopStationDriverExecutionTrustAuthority {
+    return {
+      schemaVersion: EXECUTION_TRUST_AUTHORITY_SCHEMA,
+      policyRevision: EXECUTION_TRUST_POLICY,
+      stationRevisionId: bundle.revision.stationRevisionId,
+      manifestSha256: bundle.manifestSha256,
+      runtimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+      qcodesValidatedHash: bundle.qcodesValidatedHash,
+      stationYamlSha256: bundle.revision.stationYamlSha256,
+      controlDescriptorSha256: bundle.revision.controlDescriptorSha256,
+      drivers: bundle.drivers.map((driver) => ({
+        attachmentId: driver.binding.attachmentId,
+        reviewId: driver.binding.reviewId,
+        driverRevisionId: driver.binding.driverRevisionId,
+        sourceSha256: driver.binding.sourceSha256,
+        reviewedDigest: driver.binding.reviewedDigest,
+        capabilityRevisionId: driver.binding.capabilityRevisionId,
+        driverManifestSha256: sha256(canonicalJson(driver.driverManifest)),
+        reviewEvidenceSha256: sha256(canonicalJson(deterministicReviewEvidence(driver.review))),
+        moduleName: driver.binding.moduleName,
+        className: driver.binding.className,
+        dependencies: [...driver.binding.dependencies],
+      })).sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId)),
+    };
+  }
+
+  private assertExecutionTrustRuntimeCurrent(bundle: DesktopStationVerifiedRevisionBundle): void {
+    const dependencies = [...new Set(bundle.drivers.flatMap((driver) => driver.binding.dependencies))].sort();
+    const current = this.options.runtimeEnvironmentService.fingerprint(dependencies);
+    if (
+      current.fingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
+      canonicalJson(withoutRuntimeTimestamp(current)) !== canonicalJson(bundle.runtimeFingerprint)
+    ) throw new Error("Driver execution trust runtime fingerprint changed after revision commit.");
+  }
+
+  private decodeExecutionTrustToken(token: string): Buffer {
+    if (typeof token !== "string" || !new RegExp(`^${EXECUTION_TRUST_TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`).test(token)) {
+      throw new Error("Driver execution trust confirmation token is unavailable or invalid.");
+    }
+    const encoded = token.slice(EXECUTION_TRUST_TOKEN_PREFIX.length);
+    const raw = Buffer.from(encoded, "base64url");
+    if (raw.length !== 32 || raw.toString("base64url") !== encoded) {
+      throw new Error("Driver execution trust confirmation token is unavailable or invalid.");
+    }
+    return raw;
+  }
+
+  private executionTrustTokenHash(token: string): string {
+    this.decodeExecutionTrustToken(token);
+    return sha256(`${EXECUTION_TRUST_CHALLENGE_SCHEMA}\0${token}`);
+  }
+
+  private executionTrustChallengePath(token: string): string {
+    return join(this.executionTrustChallengesPath, `${this.executionTrustTokenHash(token)}.json`);
+  }
+
+  private readExecutionTrustChallenge(token: string): StoredExecutionTrustChallenge {
+    const path = this.executionTrustChallengePath(token);
+    let envelope: StoredExecutionTrustChallengeEnvelope;
+    try {
+      envelope = JSON.parse(readPrivateFile(path, 16_384, "Driver execution trust challenge")) as StoredExecutionTrustChallengeEnvelope;
+    } catch {
+      throw new Error("Driver execution trust confirmation token is unavailable or invalid.");
+    }
+    if (!isRecord(envelope) || !isRecord(envelope.payload)) {
+      throw new Error("Driver execution trust confirmation token is unavailable or invalid.");
+    }
+    exactKeys(envelope, ["payload", "recordMac"], "Driver execution trust challenge");
+    exactKeys(envelope.payload, [
+      "schemaVersion", "tokenHash", "issuedAt", "expiresAt", "stationRevisionId",
+      "manifestSha256", "runtimeFingerprintHash", "authoritySha256",
+    ], "Driver execution trust challenge payload");
+    const payload = envelope.payload as unknown as StoredExecutionTrustChallenge;
+    if (
+      payload.schemaVersion !== EXECUTION_TRUST_CHALLENGE_SCHEMA ||
+      payload.tokenHash !== this.executionTrustTokenHash(token) ||
+      !Number.isFinite(Date.parse(payload.issuedAt)) || !Number.isFinite(Date.parse(payload.expiresAt)) ||
+      Date.parse(payload.expiresAt) - Date.parse(payload.issuedAt) !== EXECUTION_TRUST_TTL_MS ||
+      !SHA256_PATTERN.test(payload.stationRevisionId) || !SHA256_PATTERN.test(payload.manifestSha256) ||
+      !SHA256_PATTERN.test(payload.runtimeFingerprintHash) || !SHA256_PATTERN.test(payload.authoritySha256) ||
+      typeof envelope.recordMac !== "string" || !SHA256_PATTERN.test(envelope.recordMac)
+    ) throw new Error("Driver execution trust confirmation token is unavailable or invalid.");
+    const expected = this.hostMac(EXECUTION_TRUST_CHALLENGE_SCHEMA, payload);
+    if (!timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(envelope.recordMac, "hex"))) {
+      throw new Error("Driver execution trust confirmation token is unavailable or invalid.");
+    }
+    return payload;
+  }
+
+  private executionTrustReceiptPath(stationRevisionId: string, manifestSha256: string): string {
+    if (!SHA256_PATTERN.test(stationRevisionId) || !SHA256_PATTERN.test(manifestSha256)) {
+      throw new Error("Driver execution authorization identity is invalid.");
+    }
+    return join(this.executionTrustReceiptsPath, `${stationRevisionId}.${manifestSha256}.json`);
+  }
+
+  private tryGetVerifiedDriverExecutionAuthorization(
+    stationRevisionId: string,
+    bundle: DesktopStationVerifiedRevisionBundle,
+  ): DesktopStationDriverExecutionAuthorization | null {
+    const path = this.executionTrustReceiptPath(stationRevisionId, bundle.manifestSha256);
+    if (!pathEntryExists(path)) return null;
+    return this.readVerifiedExecutionAuthorizationEnvelope(stationRevisionId, bundle).authorization;
+  }
+
+  private readVerifiedExecutionAuthorizationEnvelope(
+    stationRevisionId: string,
+    bundle: DesktopStationVerifiedRevisionBundle,
+  ): StoredExecutionAuthorizationEnvelope {
+    const path = this.executionTrustReceiptPath(stationRevisionId, bundle.manifestSha256);
+    recoverPublicationAliases(path);
+    let envelope: StoredExecutionAuthorizationEnvelope;
+    try {
+      envelope = JSON.parse(readPrivateFile(path, 2 * 1024 * 1024, "Driver execution authorization receipt")) as StoredExecutionAuthorizationEnvelope;
+    } catch {
+      throw new Error("Driver execution authorization receipt is unavailable or invalid.");
+    }
+    if (!isRecord(envelope) || !isRecord(envelope.authorization) || !isRecord(envelope.receipt)) {
+      throw new Error("Driver execution authorization receipt is unavailable or invalid.");
+    }
+    exactKeys(envelope, ["authorization", "receipt"], "Driver execution authorization receipt envelope");
+    const authorization = envelope.authorization as unknown as DesktopStationDriverExecutionAuthorization;
+    const receipt = envelope.receipt as unknown as DesktopStationDriverExecutionAuthorizationReceipt;
+    const expectedAuthority = this.executionTrustAuthority(bundle);
+    if (
+      canonicalJson(authorization.authority) !== canonicalJson(expectedAuthority) ||
+      authorization.authoritySha256 !== sha256(canonicalJson(expectedAuthority)) ||
+      !this.verifyDriverExecutionAuthorizationReceipt(authorization, receipt)
+    ) throw new Error("Driver execution authorization receipt is unavailable or invalid.");
+    return { authorization: structuredClone(authorization), receipt: structuredClone(receipt) };
   }
 
   private receiptPath(stationRevisionId: string): string {
