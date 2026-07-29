@@ -48,7 +48,7 @@ function writePin(hash: string | null): void {
   );
 }
 
-function runPrepare(): { code: number; output: string } {
+function runPrepare(extraEnvironment: NodeJS.ProcessEnv = {}): { code: number; output: string } {
   try {
     const output = execFileSync("node", [PREPARE], {
       env: {
@@ -56,6 +56,7 @@ function runPrepare(): { code: number; output: string } {
         QDEVBOT_SHELL_SOURCE: tarballPath,
         QDEVBOT_SHELL_PIN: pinPath,
         QDEVBOT_SHELL_CACHE: cacheDir,
+        ...extraEnvironment,
       },
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -103,6 +104,7 @@ describe("SHELL: Code - OSS reproducible prepare", () => {
     expect(stamp.tarballSha256).toBe(sha256(tarballPath));
     expect(stamp.patches).toEqual(["0001-qdevbot-build-info.patch"]);
     expect(stamp.productOverlayKeys).toContain("applicationName");
+    expect(stamp.productOverlayHash).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it("SHELL-2 aborts on tarball hash mismatch and removes the cache payload", () => {
@@ -132,6 +134,25 @@ describe("SHELL: Code - OSS reproducible prepare", () => {
     expect(second.output).toContain("up to date");
     const stamp = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
     expect(stamp.stampId).toBe(first.stampId); // not re-prepared
+  });
+
+  it("SHELL-7 invalidates the prepared tree when the product overlay changes", () => {
+    writePin(sha256(tarballPath));
+    const overlayPath = join(root, "product-overlay.json");
+    writeFileSync(overlayPath, JSON.stringify({ nameShort: "QDevBot Desktop A", applicationName: "qdevbot-desktop" }));
+    const environment = { QDEVBOT_SHELL_PRODUCT_OVERLAY: overlayPath };
+    expect(runPrepare(environment).code).toBe(0);
+    const first = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
+
+    writeFileSync(overlayPath, JSON.stringify({ nameShort: "QDevBot Desktop B", applicationName: "qdevbot-desktop" }));
+    const secondRun = runPrepare(environment);
+    expect(secondRun.code).toBe(0);
+    expect(secondRun.output).not.toContain("up to date");
+    const second = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
+    expect(second.productOverlayHash).not.toBe(first.productOverlayHash);
+    expect(second.stampId).not.toBe(first.stampId);
+    expect(JSON.parse(readFileSync(join(cacheDir, "vscode-fixturecommit0001", "product.json"), "utf8")).nameShort)
+      .toBe("QDevBot Desktop B");
   });
 
   it("SHELL-5 upstream tree stays out of the repository (cache is git-ignored)", () => {

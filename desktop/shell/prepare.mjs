@@ -36,7 +36,7 @@ const REPO_ROOT = resolve(HERE, "../..");
 const PIN_PATH = process.env.QDEVBOT_SHELL_PIN ?? join(HERE, "UPSTREAM.json");
 const SERIES_PATH = process.env.QDEVBOT_SHELL_SERIES ?? join(HERE, "patches", "series");
 const PATCHES_DIR = dirname(SERIES_PATH);
-const PRODUCT_OVERLAY_PATH = join(HERE, "product.qdevbot.json");
+const PRODUCT_OVERLAY_PATH = process.env.QDEVBOT_SHELL_PRODUCT_OVERLAY ?? join(HERE, "product.qdevbot.json");
 const CACHE_DIR = process.env.QDEVBOT_SHELL_CACHE ?? join(REPO_ROOT, ".cache", "qdevbot-desktop-shell");
 const STAMP_PATH = join(CACHE_DIR, "PREPARED.json");
 
@@ -118,10 +118,16 @@ export async function prepare() {
   if (!pin.commit || !pin.tarballUrl) throw new Error("UPSTREAM.json must record repository, commit and tarballUrl.");
   const patchEntries = readSeries();
   const patchesHash = patchQueueFingerprint(patchEntries);
+  const productOverlayHash = existsSync(PRODUCT_OVERLAY_PATH) ? sha256FileSync(PRODUCT_OVERLAY_PATH) : null;
 
   if (!FORCE && existsSync(STAMP_PATH)) {
     const stamp = JSON.parse(readFileSync(STAMP_PATH, "utf8"));
-    if (stamp.commit === pin.commit && stamp.tarballSha256 === pin.tarballSha256 && stamp.patchesHash === patchesHash) {
+    if (
+      stamp.commit === pin.commit
+      && stamp.tarballSha256 === pin.tarballSha256
+      && stamp.patchesHash === patchesHash
+      && stamp.productOverlayHash === productOverlayHash
+    ) {
       console.log(`[prepare] up to date: ${pin.commit} (${patchEntries.length} patches)`);
       return { skipped: true, stamp };
     }
@@ -162,6 +168,7 @@ export async function prepare() {
     tarballSha256: pin.tarballSha256 ?? computedHash,
     patches: patchEntries,
     patchesHash,
+    productOverlayHash,
     productOverlayKeys: overlayKeys ?? [],
     preparedAt: new Date().toISOString(),
     stampId: randomUUID(),
