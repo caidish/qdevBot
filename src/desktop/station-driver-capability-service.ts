@@ -1,0 +1,1138 @@
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import type { DesktopRuntimeFingerprint } from "./contract.js";
+import type {
+  DesktopStationValueV1,
+  DesktopStructuredStationV1,
+} from "./station-yaml-builder-service.js";
+
+const POLICY_REVISION = "qdevbot.station-driver-capability/1" as const;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}(?:\.[A-Za-z_][A-Za-z0-9_]{0,127})*$/;
+const IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const PARAMETER_PATH_PATTERN = /^(?:[A-Za-z_]\w*(?:\[\d+\])*)(?:\.[A-Za-z_]\w*(?:\[\d+\])*)*$/;
+const CREDENTIAL_MATERIAL = /\bsk-[a-zA-Z0-9_-]{8,}\b|bearer\s+\S|(?:authorization|api[-_]?key|token|password|secret|credential)\s*[:=]\s*\S|:\/\/[^/@\s]+:[^/@\s]+@/i;
+const SENSITIVE_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
+const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec";
+const sandboxExecutableAttestations = new Map<string, string>();
+
+export type DesktopStationDriverCapabilityFailureCode =
+  | "source-import-failed"
+  | "not-qcodes-instrument"
+  | "constructor-failed"
+  | "external-io-attempt"
+  | "depth-budget"
+  | "item-budget"
+  | "output-budget"
+  | "timeout"
+  | "protocol-failed"
+  | "sandbox-unavailable"
+  | "sensitive-metadata"
+  | "snapshot-failed"
+  | "traversal-failed";
+
+export type DesktopStationDriverCapabilityAttemptKind =
+  | "file-read"
+  | "file-write"
+  | "device"
+  | "network"
+  | "subprocess"
+  | "dynamic-code"
+  | "external-io";
+
+export interface DesktopStationDriverCapabilityAttempt {
+  kind: DesktopStationDriverCapabilityAttemptKind;
+  operation: string;
+  targetSha256?: string;
+}
+
+export interface DesktopStationDriverParameterCapability {
+  path: string;
+  name: string;
+  fullName?: string;
+  kind: "parameter" | "delegate" | "multi" | "array";
+  label?: string;
+  unit?: string;
+  gettable: boolean;
+  settable: boolean;
+  snapshotGet: boolean;
+  snapshotValue: boolean;
+  snapshotExclude: boolean;
+  validator?: { kind: string; min?: number; max?: number };
+  delegateSourceFullName?: string;
+  outputCount?: number;
+  outputShapes?: number[][];
+  outputLabels?: string[];
+  outputUnits?: string[];
+}
+
+export interface DesktopStationDriverCapabilityInventoryV1 {
+  schemaVersion: typeof POLICY_REVISION;
+  inventoryId: string;
+  driverRevisionId: string;
+  sourceSha256: string;
+  reviewId: string;
+  runtimeFingerprintHash: string;
+  qcodesVersion: string;
+  structuredModelSha256: string;
+  structuredInstrumentSha256: string;
+  instrumentName: string;
+  sandbox: {
+    providerId: "qdevbot.macos-seatbelt";
+    sandboxExecutablePath: string;
+    sandboxExecutableSha256: string;
+    policySha256: string;
+    workerSha256: string;
+    attested: true;
+  };
+  policySha256: string;
+  workerSha256: string;
+  observedAt: string;
+  observationStatus: "observed" | "failed";
+  /** Candidate code shares the observer process, so a clean exit is not an authenticated inventory completion. */
+  trustedInventoryCompletion: false;
+  complete: false;
+  runtimeVerified: false;
+  instrumentInstantiated: boolean;
+  snapshotUpdateFalse: boolean;
+  externalIoAllowed: false;
+  parameters: DesktopStationDriverParameterCapability[];
+  submodules: Array<{ path: string; kind: "submodule" | "channel-container" | "channel" }>;
+  attempts: DesktopStationDriverCapabilityAttempt[];
+  attemptsTruncated: boolean;
+  issues: string[];
+  truncation: "depth" | "items" | "output" | null;
+  failureCode?: DesktopStationDriverCapabilityFailureCode;
+  /** Untrusted runtime observations for explicit human review only. */
+  suggestedParameterPaths: string[];
+  /** Always empty on an observation. Only a separate exact review may grant an allowlist. */
+  allowedParameterPaths: string[];
+}
+
+export interface DesktopStationDriverObservedParameterReviewV1 {
+  schemaVersion: "qdevbot.station-driver-capability-review/1";
+  reviewId: string;
+  inventoryId: string;
+  driverRevisionId: string;
+  sourceSha256: string;
+  runtimeFingerprintHash: string;
+  structuredModelSha256: string;
+  reviewedParameterPathsSha256: string;
+  reviewer: "local-user";
+  confirmed: true;
+  confirmedAt: string;
+  allowedParameterPaths: string[];
+}
+
+export interface DesktopStationDriverCapabilityInspection {
+  runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">;
+  driver: {
+    driverRevisionId: string;
+    sourceSha256: string;
+    moduleName: string;
+    className: string;
+    source: string;
+  };
+  review: {
+    reviewId: string;
+    driverRevisionId: string;
+    sourceSha256: string;
+    confirmed: true;
+  };
+  model: DesktopStructuredStationV1;
+  structuredModelSha256: string;
+  instrumentName: string;
+}
+
+export interface DesktopStationDriverCapabilityServiceOptions {
+  sandboxExecutablePath?: string;
+  timeoutMs?: number;
+  maxDepth?: number;
+  maxItems?: number;
+  maxOutputBytes?: number;
+  maxSourceBytes?: number;
+}
+
+interface NormalizedInspection {
+  input: DesktopStationDriverCapabilityInspection;
+  pythonRealPath: string;
+  runtimeRoot: string;
+  baseRuntimeRoot: string;
+  sitePackages: string[];
+  instrument: DesktopStructuredStationV1["instruments"][number];
+  structuredInstrumentSha256: string;
+  constructorArguments: Record<string, unknown>;
+  sandboxExecutableSha256: string;
+}
+
+interface WorkerResult {
+  qcodesVersion: string;
+  instrumentInstantiated: boolean;
+  snapshotUpdateFalse: boolean;
+  parameters: DesktopStationDriverParameterCapability[];
+  submodules: Array<{ path: string; kind: "submodule" | "channel-container" | "channel" }>;
+  attempts: DesktopStationDriverCapabilityAttempt[];
+  attemptsTruncated: boolean;
+  issues: string[];
+  truncation: "depth" | "items" | "output" | null;
+  failureCode?: DesktopStationDriverCapabilityFailureCode;
+}
+
+const CAPABILITY_SANDBOX_PROFILE = `(version 1)
+(allow default)
+(deny network*)
+(deny system-socket)
+(deny process-fork)
+(deny process-exec)
+(allow process-exec (literal (param "PYTHON_REAL")))
+(deny iokit*)
+(deny file-read*)
+(allow file-read*
+  (path-ancestors (param "RUNTIME_ROOT"))
+  (literal (param "RUNTIME_ROOT"))
+  (subpath (param "RUNTIME_ROOT"))
+  (path-ancestors (param "BASE_RUNTIME_ROOT"))
+  (literal (param "BASE_RUNTIME_ROOT"))
+  (subpath (param "BASE_RUNTIME_ROOT"))
+  (path-ancestors (param "RUN_ROOT"))
+  (literal (param "RUN_ROOT"))
+  (subpath (param "RUN_ROOT"))
+  (subpath "/System")
+  (subpath "/usr/lib")
+  (literal "/dev/random")
+  (literal "/dev/urandom")
+  (literal "/dev/null")
+  (literal "/dev/zero"))
+(deny file-write*)
+(deny mach*)
+(deny ipc*)
+(deny process-info*)
+(allow process-info-pidinfo (target self))
+(deny signal)
+(allow signal (target self))
+(deny appleevent-send)
+(deny distributed-notification-post)
+(deny darwin-notification-post)
+(deny system-privilege)
+`;
+
+const CAPABILITY_WORKER = String.raw`import contextlib, hashlib, importlib.util, json, math, os, pathlib, re, resource, stat, sys
+
+MAX_REQUEST_BYTES = 1024 * 1024
+SAFE_PATH = re.compile(r'^(?:[A-Za-z_]\w*(?:\[\d+\])*)(?:\.[A-Za-z_]\w*(?:\[\d+\])*)*$')
+SENSITIVE = re.compile(r'\bsk-[a-zA-Z0-9_-]{8,}\b|bearer\s+\S|(?:authorization|api[-_]?key|token|password|secret|credential)\s*[:=]\s*\S|://[^/@\s]+:[^/@\s]+@', re.I)
+
+class DeniedExternalIO(BaseException): pass
+class BudgetStop(BaseException): pass
+
+def hash_file(path, limit):
+    candidate = pathlib.Path(path)
+    before = candidate.lstat()
+    if candidate.is_symlink() or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
+        raise ValueError('unsafe input')
+    digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+    after = candidate.lstat()
+    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+        raise ValueError('input changed')
+    return str(candidate.resolve(strict=True)), digest
+
+def apply_limits():
+    resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+
+class LimitedText:
+    def __init__(self, limit=4096): self.limit, self.count = limit, 0
+    def write(self, value):
+        self.count += len(value)
+        if self.count > self.limit: raise ValueError('candidate output exceeded budget')
+        return len(value)
+    def flush(self): return None
+
+request_path, _ = hash_file(sys.argv[1], MAX_REQUEST_BYTES)
+request = json.loads(pathlib.Path(request_path).read_text(encoding='utf-8'))
+apply_limits()
+sys.path[:] = [*request['sitePackages'], *[entry for entry in sys.path if entry not in request['sitePackages']]]
+import qcodes
+from qcodes.instrument import Instrument
+from qcodes.instrument.channel import ChannelList, ChannelTuple
+from qcodes.parameters import ArrayParameter, DelegateParameter, MultiParameter, ParameterBase
+if qcodes.__version__ != request['qcodesVersion']: raise ValueError('qcodes version mismatch')
+
+protocol = os.fdopen(os.dup(1), 'w', encoding='utf-8', closefd=True)
+allowed_roots = tuple(os.path.abspath(value) for value in request['allowedReadRoots'])
+allowed_devices = ('/dev/null', '/dev/random', '/dev/urandom', '/dev/zero')
+attempts, issues = [], []
+attempts_truncated = False
+phase = 'driver-import'
+
+def target_hash(value):
+    return hashlib.sha256(str(value).encode('utf-8', errors='replace')).hexdigest()
+
+def record(kind, operation, target=None):
+    global attempts_truncated
+    if len(attempts) < 64:
+        entry = {'kind': kind, 'operation': operation[:80]}
+        if target is not None: entry['targetSha256'] = target_hash(target)
+        attempts.append(entry)
+    else:
+        attempts_truncated = True
+    raise DeniedExternalIO()
+
+def within_allowed(path):
+    absolute = os.path.abspath(os.fspath(path))
+    return any(absolute == root or absolute.startswith(root + os.sep) for root in allowed_roots)
+
+def audit(event, args):
+    if event == 'open':
+        target = args[0] if args else None
+        if isinstance(target, int): return
+        mode = args[1] if len(args) > 1 else 'r'
+        flags = args[2] if len(args) > 2 else 0
+        writing = isinstance(mode, str) and any(char in mode for char in 'wax+')
+        if isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND): writing = True
+        absolute = os.path.abspath(os.fspath(target))
+        if writing: record('file-write', 'open-write', absolute)
+        if absolute.startswith('/dev/') and absolute not in allowed_devices: record('device', 'open-device', absolute)
+        if absolute not in allowed_devices and not within_allowed(absolute): record('file-read', 'open-read', absolute)
+    elif event in ('os.listdir', 'os.scandir'):
+        target = args[0] if args else '.'
+        if not isinstance(target, int) and not within_allowed(target): record('file-read', event, target)
+    elif event in ('os.chdir', 'os.fchdir'):
+        record('external-io', event, args[0] if args else None)
+    elif event.startswith('socket.'):
+        record('network', event)
+    elif event == 'subprocess.Popen' or event == 'os.system' or event.startswith('os.exec') or event.startswith('os.spawn') or event in ('os.posix_spawn', 'os.posix_spawnp', 'os.fork', 'pty.spawn'):
+        record('subprocess', event)
+    elif event == 'compile':
+        filename = args[1] if len(args) > 1 else None
+        if phase == 'constructor' and (not isinstance(filename, str) or filename.startswith('<')):
+            record('dynamic-code', 'compile-dynamic')
+    elif event == 'exec':
+        code = args[0] if args else None
+        filename = getattr(code, 'co_filename', None)
+        if phase == 'constructor' and (not isinstance(filename, str) or filename.startswith('<')):
+            record('dynamic-code', 'exec-dynamic')
+    elif event == 'ctypes.dlopen':
+        target = args[0] if args else None
+        if target is not None and not within_allowed(target) and not str(target).startswith(('/System/', '/usr/lib/')):
+            record('external-io', event, target)
+
+sys.addaudithook(audit)
+
+def safe_text(value, field, limit=1024):
+    if value is None: return None
+    if not isinstance(value, str) or len(value) > limit or any(ord(char) < 32 and char not in '\t' for char in value):
+        issues.append('invalid-metadata-' + field)
+        return None
+    if SENSITIVE.search(value):
+        issues.append('sensitive-metadata')
+        return None
+    return value
+
+def finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value): return None
+    return value
+
+def shape(value):
+    if not isinstance(value, (tuple, list)) or any(isinstance(item, bool) or not isinstance(item, int) or item < 0 for item in value): return None
+    return list(value)
+
+def parameter_metadata(path, parameter):
+    parameter.snapshot(update=False)
+    if isinstance(parameter, DelegateParameter): kind = 'delegate'
+    elif isinstance(parameter, MultiParameter): kind = 'multi'
+    elif isinstance(parameter, ArrayParameter): kind = 'array'
+    else: kind = 'parameter'
+    name = safe_text(getattr(parameter, 'name', None), 'name', 128)
+    if name is None: raise ValueError('parameter name is invalid')
+    result = {
+        'path': path,
+        'name': name,
+        'kind': kind,
+        'gettable': bool(getattr(parameter, 'gettable', False)),
+        'settable': bool(getattr(parameter, 'settable', False)),
+        'snapshotGet': bool(getattr(parameter, '_snapshot_get', True)),
+        'snapshotValue': bool(getattr(parameter, 'snapshot_value', True)),
+        'snapshotExclude': bool(getattr(parameter, 'snapshot_exclude', False)),
+    }
+    for field, output in (('full_name', 'fullName'), ('label', 'label'), ('unit', 'unit')):
+        value = safe_text(getattr(parameter, field, None), field)
+        if value is not None: result[output] = value
+    vals = getattr(parameter, 'vals', None)
+    if vals is not None:
+        validator = {'kind': type(vals).__name__[:128]}
+        minimum = finite_number(getattr(vals, '_min_value', None))
+        maximum = finite_number(getattr(vals, '_max_value', None))
+        if minimum is not None: validator['min'] = minimum
+        if maximum is not None: validator['max'] = maximum
+        result['validator'] = validator
+    if kind == 'delegate':
+        source = getattr(parameter, 'source', None)
+        source_name = safe_text(getattr(source, 'full_name', None), 'delegate-source') if source is not None else None
+        if source_name is not None: result['delegateSourceFullName'] = source_name
+    if kind == 'multi':
+        names = getattr(parameter, 'names', ())
+        shapes = getattr(parameter, 'shapes', ())
+        labels = getattr(parameter, 'labels', ())
+        units = getattr(parameter, 'units', ())
+        result['outputCount'] = len(names) if isinstance(names, (tuple, list)) else 0
+        normalized_shapes = [shape(item) for item in shapes] if isinstance(shapes, (tuple, list)) else []
+        if all(item is not None for item in normalized_shapes): result['outputShapes'] = normalized_shapes
+        normalized_labels = [safe_text(item, 'output-label') for item in labels] if isinstance(labels, (tuple, list)) else []
+        if normalized_labels and all(item is not None for item in normalized_labels): result['outputLabels'] = normalized_labels
+        normalized_units = [safe_text(item, 'output-unit') for item in units] if isinstance(units, (tuple, list)) else []
+        if normalized_units and all(item is not None for item in normalized_units): result['outputUnits'] = normalized_units
+    elif kind == 'array':
+        normalized_shape = shape(getattr(parameter, 'shape', None))
+        if normalized_shape is not None: result['outputShapes'] = [normalized_shape]
+    return result
+
+parameters, submodules = [], []
+seen_paths = set()
+item_count = 0
+truncation = None
+
+def consume():
+    global item_count, truncation
+    item_count += 1
+    if item_count > request['maxItems']:
+        truncation = 'items'
+        raise BudgetStop()
+
+def safe_segment(value):
+    return isinstance(value, str) and value.isidentifier() and len(value) <= 128
+
+def walk(obj, prefix, depth, stack, object_kind='submodule'):
+    global truncation
+    if depth > request['maxDepth']:
+        truncation = 'depth'
+        raise BudgetStop()
+    identity = id(obj)
+    if identity in stack:
+        issues.append('cycle-detected')
+        return
+    stack.add(identity)
+    try:
+        mapping = getattr(obj, 'parameters', None)
+        if mapping is not None:
+            for name, parameter in tuple(mapping.items()):
+                consume()
+                if not safe_segment(name) or not isinstance(parameter, ParameterBase):
+                    issues.append('invalid-parameter-registration')
+                    continue
+                path = f'{prefix}.{name}' if prefix else name
+                if not SAFE_PATH.fullmatch(path) or path in seen_paths:
+                    issues.append('invalid-or-duplicate-parameter-path')
+                    continue
+                seen_paths.add(path)
+                parameters.append(parameter_metadata(path, parameter))
+        children = getattr(obj, 'submodules', None)
+        if children is not None:
+            for name, child in tuple(children.items()):
+                consume()
+                if not safe_segment(name):
+                    issues.append('invalid-submodule-registration')
+                    continue
+                path = f'{prefix}.{name}' if prefix else name
+                kind = 'channel-container' if isinstance(child, (ChannelList, ChannelTuple)) else 'submodule'
+                submodules.append({'path': path, 'kind': kind})
+                walk(child, path, depth + 1, stack, kind)
+        if isinstance(obj, (ChannelList, ChannelTuple)):
+            for index, child in enumerate(tuple(obj)):
+                consume()
+                path = f'{prefix}[{index}]'
+                submodules.append({'path': path, 'kind': 'channel'})
+                walk(child, path, depth + 1, stack, 'channel')
+    finally:
+        stack.discard(identity)
+
+instrument = None
+instrument_instantiated = False
+snapshot_update_false = False
+failure = None
+try:
+    source_path, source_hash = hash_file(request['sourcePath'], request['maxSourceBytes'])
+    if source_hash != request['sourceSha256']: raise ValueError('source hash mismatch')
+    sink = LimitedText()
+    with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+        specification = importlib.util.spec_from_file_location(request['moduleName'], source_path)
+        if specification is None or specification.loader is None: raise ImportError('no loader')
+        module = importlib.util.module_from_spec(specification)
+        sys.modules[request['moduleName']] = module
+        specification.loader.exec_module(module)
+        candidate = getattr(module, request['className'])
+    if not isinstance(candidate, type) or not issubclass(candidate, Instrument):
+        failure = 'not-qcodes-instrument'
+    else:
+        phase = 'constructor'
+        try:
+            with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                instrument = candidate(**request['constructorArguments'])
+            instrument_instantiated = True
+        except BaseException:
+            failure = 'constructor-failed'
+        phase = 'inventory'
+        if instrument is not None:
+            try:
+                with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                    instrument.snapshot(update=False)
+                snapshot_update_false = True
+                walk(instrument, '', 0, set())
+            except BudgetStop:
+                pass
+            except BaseException:
+                failure = failure or 'snapshot-failed'
+except BaseException:
+    failure = failure or 'source-import-failed'
+finally:
+    phase = 'close'
+    if instrument is not None:
+        try:
+            with contextlib.redirect_stdout(LimitedText()), contextlib.redirect_stderr(LimitedText()): instrument.close()
+        except BaseException:
+            issues.append('close-failed')
+
+if attempts: failure = 'external-io-attempt'
+elif 'sensitive-metadata' in issues: failure = 'sensitive-metadata'
+elif truncation == 'depth': failure = 'depth-budget'
+elif truncation == 'items': failure = 'item-budget'
+elif issues and failure is None: failure = 'traversal-failed'
+
+result = {
+    'qcodesVersion': qcodes.__version__,
+    'instrumentInstantiated': instrument_instantiated,
+    'snapshotUpdateFalse': snapshot_update_false,
+    'parameters': sorted(parameters, key=lambda item: item['path']),
+    'submodules': sorted(submodules, key=lambda item: (item['path'], item['kind'])),
+    'attempts': attempts,
+    'attemptsTruncated': attempts_truncated,
+    'issues': sorted(set(issues)),
+    'truncation': truncation,
+}
+if failure is not None: result['failureCode'] = failure
+encoded = json.dumps(result, separators=(',', ':'), sort_keys=True, allow_nan=False)
+if len(encoded.encode('utf-8')) > request['maxOutputBytes']:
+    result = {'qcodesVersion': qcodes.__version__, 'instrumentInstantiated': instrument_instantiated, 'snapshotUpdateFalse': snapshot_update_false, 'parameters': [], 'submodules': [], 'attempts': attempts[:64], 'attemptsTruncated': attempts_truncated, 'issues': ['output-budget'], 'truncation': 'output', 'failureCode': 'output-budget'}
+    encoded = json.dumps(result, separators=(',', ':'), sort_keys=True)
+protocol.write(encoded + '\n')
+protocol.flush()
+`;
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function sha256(value: string | Buffer): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function attestSandboxExecutable(path: string): string {
+  const existing = sandboxExecutableAttestations.get(path);
+  if (existing) return existing;
+  if (!statSync(path).isFile()) throw new Error("Station capability sandbox executable is unavailable.");
+  try {
+    execFileSync("/usr/bin/codesign", ["--verify", "--strict", "--verbose=4", path], {
+      encoding: "utf8",
+      timeout: 5_000,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { LANG: "C", LC_ALL: "C" },
+    });
+    const detail = spawnSync("/usr/bin/codesign", ["-dv", "--verbose=4", path], {
+      encoding: "utf8",
+      timeout: 5_000,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { LANG: "C", LC_ALL: "C" },
+    });
+    const signature = `${detail.stdout ?? ""}\n${detail.stderr ?? ""}`;
+    if (detail.status !== 0 || !signature.includes("Identifier=com.apple.sandbox-exec") || !signature.includes("Authority=Apple Root CA")) {
+      throw new Error("unexpected signature");
+    }
+  } catch {
+    throw new Error("Station capability sandbox executable attestation failed.");
+  }
+  const digest = sha256(readFileSync(path));
+  sandboxExecutableAttestations.set(path, digest);
+  return digest;
+}
+
+function within(path: string, root: string): boolean {
+  const relation = relative(root, path);
+  return relation === "" || !relation.startsWith("..") && !isAbsolute(relation);
+}
+
+function exactRuntimeIdentity(runtime: Omit<DesktopRuntimeFingerprint, "createdAt">): void {
+  const { fingerprintHash, ...identity } = runtime;
+  if (!SHA256_PATTERN.test(fingerprintHash) || sha256(canonicalJson(identity)) !== fingerprintHash) {
+    throw new Error("Runtime fingerprint identity is invalid.");
+  }
+  const executable = realpathSync(runtime.environment.pythonPath);
+  if (
+    executable !== runtime.python.executableRealPath ||
+    !statSync(executable).isFile() ||
+    sha256(readFileSync(executable)) !== runtime.python.executableSha256 ||
+    runtime.python.sitePackagesRealPaths.length === 0
+  ) throw new Error("Runtime fingerprint no longer matches the selected Python environment.");
+  for (const path of runtime.python.sitePackagesRealPaths) {
+    const resolved = realpathSync(path);
+    if (
+      resolved !== path || !statSync(resolved).isDirectory() ||
+      !within(resolved, runtime.python.prefixRealPath) && !within(resolved, runtime.python.basePrefixRealPath)
+    ) throw new Error("Runtime fingerprint site-packages identity is invalid.");
+  }
+}
+
+function stationValueToPlain(value: DesktopStationValueV1, depth = 0): unknown {
+  if (depth > 16) throw new Error("Station model init value exceeds the capability probe depth limit.");
+  switch (value.kind) {
+    case "null": return null;
+    case "boolean": return value.value;
+    case "number":
+      if (!Number.isFinite(value.value)) throw new Error("Station model init number is invalid.");
+      return value.value;
+    case "string":
+      if (value.value.length > 8_192 || CREDENTIAL_MATERIAL.test(value.value)) {
+        throw new Error("Station model init value contains credential material.");
+      }
+      return value.value;
+    case "list":
+      if (value.items.length > 256) throw new Error("Station model init list is too large.");
+      return value.items.map((item) => stationValueToPlain(item, depth + 1));
+    case "map": {
+      if (value.entries.length > 256) throw new Error("Station model init map is too large.");
+      const result: Record<string, unknown> = {};
+      for (const entry of value.entries) {
+        if (!IDENTIFIER_PATTERN.test(entry.key) || SENSITIVE_KEY.test(entry.key) || entry.key in result) {
+          throw new Error("Station model init map contains an unsafe key.");
+        }
+        result[entry.key] = stationValueToPlain(entry.value, depth + 1);
+      }
+      return result;
+    }
+  }
+}
+
+function cleanText(value: unknown, label: string, limit: number, allowEmpty = false): string {
+  if (
+    typeof value !== "string" || !allowEmpty && !value || value.length > limit ||
+    /[\u0000-\u001f\u007f]/.test(value) || CREDENTIAL_MATERIAL.test(value)
+  ) throw new Error(`${label} is invalid.`);
+  return value;
+}
+
+function normalizeParameter(value: unknown): DesktopStationDriverParameterCapability {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Capability worker returned an invalid parameter.");
+  const item = value as Record<string, unknown>;
+  const path = cleanText(item.path, "Capability parameter path", 1_024);
+  const name = cleanText(item.name, "Capability parameter name", 128);
+  if (!PARAMETER_PATH_PATTERN.test(path) || !IDENTIFIER_PATTERN.test(name)) throw new Error("Capability worker returned an unsafe parameter path.");
+  if (!["parameter", "delegate", "multi", "array"].includes(String(item.kind))) throw new Error("Capability worker returned an invalid parameter kind.");
+  for (const key of ["gettable", "settable", "snapshotGet", "snapshotValue", "snapshotExclude"]) {
+    if (typeof item[key] !== "boolean") throw new Error("Capability worker returned invalid parameter flags.");
+  }
+  const result: DesktopStationDriverParameterCapability = {
+    path,
+    name,
+    kind: item.kind as DesktopStationDriverParameterCapability["kind"],
+    gettable: item.gettable as boolean,
+    settable: item.settable as boolean,
+    snapshotGet: item.snapshotGet as boolean,
+    snapshotValue: item.snapshotValue as boolean,
+    snapshotExclude: item.snapshotExclude as boolean,
+  };
+  for (const [wire, local, limit] of [
+    ["fullName", "fullName", 1_024], ["label", "label", 1_024], ["unit", "unit", 128],
+    ["delegateSourceFullName", "delegateSourceFullName", 1_024],
+  ] as const) {
+    if (item[wire] !== undefined) result[local] = cleanText(item[wire], `Capability parameter ${wire}`, limit, wire === "unit");
+  }
+  if (item.validator !== undefined) {
+    if (!item.validator || typeof item.validator !== "object" || Array.isArray(item.validator)) throw new Error("Capability validator is invalid.");
+    const validator = item.validator as Record<string, unknown>;
+    const normalized = { kind: cleanText(validator.kind, "Capability validator kind", 128) } as { kind: string; min?: number; max?: number };
+    for (const bound of ["min", "max"] as const) {
+      if (validator[bound] !== undefined) {
+        if (typeof validator[bound] !== "number" || !Number.isFinite(validator[bound])) throw new Error("Capability validator bound is invalid.");
+        normalized[bound] = validator[bound];
+      }
+    }
+    result.validator = normalized;
+  }
+  if (item.outputCount !== undefined) {
+    if (!Number.isInteger(item.outputCount) || (item.outputCount as number) < 0 || (item.outputCount as number) > 1_024) throw new Error("Capability output count is invalid.");
+    result.outputCount = item.outputCount as number;
+  }
+  if (item.outputShapes !== undefined) {
+    if (!Array.isArray(item.outputShapes) || item.outputShapes.length > 1_024 || item.outputShapes.some((shape) => (
+      !Array.isArray(shape) || shape.length > 16 || shape.some((size) => !Number.isInteger(size) || size < 0)
+    ))) throw new Error("Capability output shapes are invalid.");
+    result.outputShapes = item.outputShapes as number[][];
+  }
+  for (const [wire, local] of [["outputLabels", "outputLabels"], ["outputUnits", "outputUnits"]] as const) {
+    if (item[wire] !== undefined) {
+      if (!Array.isArray(item[wire]) || (item[wire] as unknown[]).length > 1_024) throw new Error("Capability output metadata is invalid.");
+      result[local] = (item[wire] as unknown[]).map((entry) => cleanText(entry, `Capability ${wire}`, 1_024, wire === "outputUnits"));
+    }
+  }
+  return result;
+}
+
+function normalizeWorkerResult(value: unknown, expectedQcodesVersion: string): WorkerResult {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Capability worker returned an invalid result.");
+  const result = value as Record<string, unknown>;
+  if (result.qcodesVersion !== expectedQcodesVersion) throw new Error("Capability worker QCoDeS identity changed.");
+  if (typeof result.instrumentInstantiated !== "boolean" || typeof result.snapshotUpdateFalse !== "boolean") {
+    throw new Error("Capability worker execution evidence is invalid.");
+  }
+  if (!Array.isArray(result.parameters) || !Array.isArray(result.submodules) || !Array.isArray(result.attempts) || !Array.isArray(result.issues)) {
+    throw new Error("Capability worker returned invalid collections.");
+  }
+  const parameters = result.parameters.map(normalizeParameter);
+  if (new Set(parameters.map((parameter) => parameter.path)).size !== parameters.length) throw new Error("Capability worker returned duplicate parameter paths.");
+  const submodules = result.submodules.map((value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Capability submodule is invalid.");
+    const item = value as Record<string, unknown>;
+    const path = cleanText(item.path, "Capability submodule path", 1_024);
+    if (!PARAMETER_PATH_PATTERN.test(path) || !["submodule", "channel-container", "channel"].includes(String(item.kind))) {
+      throw new Error("Capability submodule is invalid.");
+    }
+    return { path, kind: item.kind as "submodule" | "channel-container" | "channel" };
+  });
+  const attempts = result.attempts.map((value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Capability I/O attempt is invalid.");
+    const item = value as Record<string, unknown>;
+    if (![
+      "file-read", "file-write", "device", "network", "subprocess", "dynamic-code", "external-io",
+    ].includes(String(item.kind))) throw new Error("Capability I/O attempt kind is invalid.");
+    const attempt: DesktopStationDriverCapabilityAttempt = {
+      kind: item.kind as DesktopStationDriverCapabilityAttemptKind,
+      operation: cleanText(item.operation, "Capability I/O operation", 80),
+    };
+    if (item.targetSha256 !== undefined) {
+      if (typeof item.targetSha256 !== "string" || !SHA256_PATTERN.test(item.targetSha256)) throw new Error("Capability I/O target digest is invalid.");
+      attempt.targetSha256 = item.targetSha256;
+    }
+    return attempt;
+  });
+  if (typeof result.attemptsTruncated !== "boolean") throw new Error("Capability I/O attempt completeness is invalid.");
+  const issues = result.issues.map((issue) => cleanText(issue, "Capability issue", 128));
+  const truncation = result.truncation;
+  if (truncation !== null && truncation !== "depth" && truncation !== "items" && truncation !== "output") {
+    throw new Error("Capability truncation evidence is invalid.");
+  }
+  const allowedFailures: DesktopStationDriverCapabilityFailureCode[] = [
+    "source-import-failed", "not-qcodes-instrument", "constructor-failed", "external-io-attempt", "depth-budget",
+    "item-budget", "output-budget", "sensitive-metadata", "snapshot-failed", "traversal-failed",
+  ];
+  if (result.failureCode !== undefined && !allowedFailures.includes(result.failureCode as DesktopStationDriverCapabilityFailureCode)) {
+    throw new Error("Capability failure code is invalid.");
+  }
+  return {
+    qcodesVersion: expectedQcodesVersion,
+    instrumentInstantiated: result.instrumentInstantiated,
+    snapshotUpdateFalse: result.snapshotUpdateFalse,
+    parameters,
+    submodules,
+    attempts,
+    attemptsTruncated: result.attemptsTruncated,
+    issues,
+    truncation,
+    ...(result.failureCode ? { failureCode: result.failureCode as DesktopStationDriverCapabilityFailureCode } : {}),
+  };
+}
+
+export class DesktopStationDriverCapabilityService {
+  private readonly sandboxExecutablePath: string;
+  private readonly timeoutMs: number;
+  private readonly maxDepth: number;
+  private readonly maxItems: number;
+  private readonly maxOutputBytes: number;
+  private readonly maxSourceBytes: number;
+  private readonly reviewSigningKey = randomBytes(32);
+  private readonly observedInventories = new Map<string, DesktopStationDriverCapabilityInventoryV1>();
+
+  constructor(options: DesktopStationDriverCapabilityServiceOptions = {}) {
+    this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? DEFAULT_SANDBOX_EXECUTABLE);
+    this.timeoutMs = options.timeoutMs ?? 10_000;
+    this.maxDepth = options.maxDepth ?? 8;
+    this.maxItems = options.maxItems ?? 2_048;
+    this.maxOutputBytes = options.maxOutputBytes ?? 2 * 1024 * 1024;
+    this.maxSourceBytes = options.maxSourceBytes ?? 512 * 1024;
+    if (
+      !Number.isInteger(this.timeoutMs) || this.timeoutMs < 100 || this.timeoutMs > 30_000 ||
+      !Number.isInteger(this.maxDepth) || this.maxDepth < 1 || this.maxDepth > 32 ||
+      !Number.isInteger(this.maxItems) || this.maxItems < 1 || this.maxItems > 16_384 ||
+      !Number.isInteger(this.maxOutputBytes) || this.maxOutputBytes < 4_096 || this.maxOutputBytes > 8 * 1024 * 1024 ||
+      !Number.isInteger(this.maxSourceBytes) || this.maxSourceBytes < 1_024 || this.maxSourceBytes > 4 * 1024 * 1024
+    ) throw new Error("Station driver capability budgets are invalid.");
+  }
+
+  async inspect(input: DesktopStationDriverCapabilityInspection): Promise<DesktopStationDriverCapabilityInventoryV1> {
+    const normalized = this.normalizeInspection(input);
+    const observation = await this.runWorker(normalized);
+    const inventory = this.inventory(normalized, observation);
+    this.rememberInventory(inventory);
+    return structuredClone(inventory);
+  }
+
+  requireAllowedParameterPaths(inventory: DesktopStationDriverCapabilityInventoryV1): string[] {
+    void inventory;
+    throw new Error("Station driver capability observations are untrusted and cannot be used as an allowlist without an exact user review.");
+  }
+
+  confirmObservedParameterReview(input: {
+    expectedInventoryId: string;
+    expectedSuggestedParameterPathsSha256: string;
+    confirmed: boolean;
+  }): DesktopStationDriverObservedParameterReviewV1 {
+    if (input.confirmed !== true) throw new Error("Explicit parameter capability review confirmation is required.");
+    const inventory = this.observedInventories.get(input.expectedInventoryId);
+    if (!inventory) throw new Error("Observed parameter inventory is not a current host-owned observation.");
+    if (
+      inventory.schemaVersion !== POLICY_REVISION || inventory.inventoryId !== input.expectedInventoryId ||
+      !SHA256_PATTERN.test(input.expectedInventoryId)
+    ) throw new Error("Observed parameter inventory changed before review.");
+    if (
+      inventory.observationStatus !== "observed" || inventory.trustedInventoryCompletion !== false ||
+      inventory.complete !== false || inventory.runtimeVerified !== false || inventory.truncation !== null ||
+      inventory.attempts.length !== 0 || inventory.attemptsTruncated || inventory.failureCode !== undefined ||
+      inventory.allowedParameterPaths.length !== 0
+    ) throw new Error("Only a clean but explicitly untrusted observation can be reviewed.");
+    const suggested = [...inventory.suggestedParameterPaths];
+    const reviewedParameterPathsSha256 = sha256(canonicalJson(suggested));
+    if (
+      !SHA256_PATTERN.test(input.expectedSuggestedParameterPathsSha256) ||
+      reviewedParameterPathsSha256 !== input.expectedSuggestedParameterPathsSha256 ||
+      canonicalJson(suggested) !== canonicalJson(inventory.parameters.map((parameter) => parameter.path).sort())
+    ) throw new Error("Observed parameter list changed before review.");
+    const confirmedAt = new Date().toISOString();
+    const attestation = {
+      schemaVersion: "qdevbot.station-driver-capability-review/1" as const,
+      inventoryId: inventory.inventoryId,
+      driverRevisionId: inventory.driverRevisionId,
+      sourceSha256: inventory.sourceSha256,
+      runtimeFingerprintHash: inventory.runtimeFingerprintHash,
+      structuredModelSha256: inventory.structuredModelSha256,
+      reviewedParameterPathsSha256,
+      reviewer: "local-user" as const,
+      confirmed: true as const,
+      confirmedAt,
+      allowedParameterPaths: suggested,
+    };
+    return { ...attestation, reviewId: this.signReview(attestation) };
+  }
+
+  requireReviewedAllowedParameterPaths(
+    inventory: DesktopStationDriverCapabilityInventoryV1,
+    review: DesktopStationDriverObservedParameterReviewV1,
+  ): string[] {
+    const { reviewId, ...attestation } = review;
+    const hostInventory = this.observedInventories.get(inventory.inventoryId);
+    const expectedReviewId = this.signReview(attestation);
+    if (
+      !hostInventory || canonicalJson(hostInventory) !== canonicalJson(inventory) ||
+      review.schemaVersion !== "qdevbot.station-driver-capability-review/1" ||
+      !SHA256_PATTERN.test(reviewId) || !timingSafeEqual(Buffer.from(reviewId, "hex"), Buffer.from(expectedReviewId, "hex")) ||
+      review.inventoryId !== inventory.inventoryId || review.driverRevisionId !== inventory.driverRevisionId ||
+      review.sourceSha256 !== inventory.sourceSha256 || review.runtimeFingerprintHash !== inventory.runtimeFingerprintHash ||
+      review.structuredModelSha256 !== inventory.structuredModelSha256 ||
+      review.reviewedParameterPathsSha256 !== sha256(canonicalJson(review.allowedParameterPaths)) ||
+      canonicalJson(review.allowedParameterPaths) !== canonicalJson(inventory.suggestedParameterPaths)
+    ) throw new Error("Reviewed parameter capability attestation is invalid or stale.");
+    return [...review.allowedParameterPaths];
+  }
+
+  private rememberInventory(inventory: DesktopStationDriverCapabilityInventoryV1): void {
+    this.observedInventories.set(inventory.inventoryId, structuredClone(inventory));
+    while (this.observedInventories.size > 128) {
+      const oldest = this.observedInventories.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.observedInventories.delete(oldest);
+    }
+  }
+
+  private signReview(attestation: Omit<DesktopStationDriverObservedParameterReviewV1, "reviewId">): string {
+    return createHmac("sha256", this.reviewSigningKey).update(canonicalJson(attestation)).digest("hex");
+  }
+
+  private normalizeInspection(input: DesktopStationDriverCapabilityInspection): NormalizedInspection {
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Station driver capability inspection is invalid.");
+    const driver = input.driver;
+    if (
+      !driver || !SHA256_PATTERN.test(driver.driverRevisionId) || !SHA256_PATTERN.test(driver.sourceSha256) ||
+      sha256(driver.source) !== driver.sourceSha256 || Buffer.byteLength(driver.source) > this.maxSourceBytes
+    ) throw new Error("Station driver source hash or size is invalid.");
+    if (!MODULE_PATTERN.test(driver.moduleName) || !IDENTIFIER_PATTERN.test(driver.className)) throw new Error("Station driver entry point is invalid.");
+    if (
+      !input.review || input.review.confirmed !== true || !UUID_PATTERN.test(input.review.reviewId) ||
+      input.review.driverRevisionId !== driver.driverRevisionId || input.review.sourceSha256 !== driver.sourceSha256
+    ) throw new Error("Station driver review does not match the exact driver source.");
+    exactRuntimeIdentity(input.runtimeFingerprint);
+    if (!SHA256_PATTERN.test(input.structuredModelSha256) || sha256(canonicalJson(input.model)) !== input.structuredModelSha256) {
+      throw new Error("Station structured model hash is invalid.");
+    }
+    if (!input.model || input.model.schemaVersion !== "qdevbot.station-yaml-builder/1" || !Array.isArray(input.model.instruments)) {
+      throw new Error("Station structured model is invalid.");
+    }
+    const matches = input.model.instruments.filter((instrument) => instrument.name === input.instrumentName);
+    if (matches.length !== 1 || !IDENTIFIER_PATTERN.test(input.instrumentName)) throw new Error("Station capability instrument selection is invalid.");
+    const instrument = matches[0]!;
+    if (instrument.driverRevisionId !== driver.driverRevisionId) throw new Error("Station model instrument does not use the reviewed driver revision.");
+    const constructorArguments: Record<string, unknown> = { name: instrument.name };
+    if (instrument.address !== undefined) {
+      if (!instrument.address || instrument.address.length > 2_048 || CREDENTIAL_MATERIAL.test(instrument.address)) {
+        throw new Error("Station model address contains unsafe material.");
+      }
+      constructorArguments.address = instrument.address;
+    }
+    if (instrument.port !== undefined) {
+      if (!Number.isInteger(instrument.port) || instrument.port < 1 || instrument.port > 65_535) throw new Error("Station model port is invalid.");
+      constructorArguments.port = instrument.port;
+    }
+    if (!Array.isArray(instrument.init) || instrument.init.length > 256) throw new Error("Station model init arguments are invalid.");
+    for (const entry of instrument.init) {
+      if (!IDENTIFIER_PATTERN.test(entry.name) || ["name", "address", "port"].includes(entry.name) || SENSITIVE_KEY.test(entry.name) || entry.name in constructorArguments) {
+        throw new Error("Station model init argument is unsafe or duplicated.");
+      }
+      constructorArguments[entry.name] = stationValueToPlain(entry.value);
+    }
+    const pythonRealPath = realpathSync(input.runtimeFingerprint.environment.pythonPath);
+    const sandboxExecutableSha256 = attestSandboxExecutable(this.sandboxExecutablePath);
+    return {
+      input,
+      pythonRealPath,
+      runtimeRoot: input.runtimeFingerprint.python.prefixRealPath,
+      baseRuntimeRoot: input.runtimeFingerprint.python.basePrefixRealPath,
+      sitePackages: [...input.runtimeFingerprint.python.sitePackagesRealPaths],
+      instrument,
+      structuredInstrumentSha256: sha256(canonicalJson(instrument)),
+      constructorArguments,
+      sandboxExecutableSha256,
+    };
+  }
+
+  private async runWorker(normalized: NormalizedInspection): Promise<WorkerResult> {
+    const runRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-capability-")));
+    chmodSync(runRoot, 0o700);
+    const profilePath = join(runRoot, "capability-profile.sb");
+    const workerPath = join(runRoot, "capability-worker.py");
+    const sourcePath = join(runRoot, `${basename(normalized.input.driver.moduleName.replaceAll(".", "_"))}.py`);
+    const requestPath = join(runRoot, "request.json");
+    writeFileSync(profilePath, CAPABILITY_SANDBOX_PROFILE, { encoding: "utf8", mode: 0o600 });
+    writeFileSync(workerPath, CAPABILITY_WORKER, { encoding: "utf8", mode: 0o600 });
+    writeFileSync(sourcePath, normalized.input.driver.source, { encoding: "utf8", mode: 0o600 });
+    const request = {
+      sourcePath,
+      sourceSha256: normalized.input.driver.sourceSha256,
+      moduleName: normalized.input.driver.moduleName,
+      className: normalized.input.driver.className,
+      qcodesVersion: normalized.input.runtimeFingerprint.packages.qcodes,
+      sitePackages: normalized.sitePackages,
+      allowedReadRoots: [runRoot, normalized.runtimeRoot, normalized.baseRuntimeRoot],
+      constructorArguments: normalized.constructorArguments,
+      maxDepth: this.maxDepth,
+      maxItems: this.maxItems,
+      maxOutputBytes: this.maxOutputBytes,
+      maxSourceBytes: this.maxSourceBytes,
+    };
+    writeFileSync(requestPath, `${JSON.stringify(request)}\n`, { encoding: "utf8", mode: 0o600 });
+    try {
+      const outcome = await this.spawnWorker(normalized, runRoot, profilePath, workerPath, requestPath);
+      if (outcome.kind === "timeout") return this.failedWorkerResult(normalized, "timeout");
+      if (outcome.kind === "overflow") return this.failedWorkerResult(normalized, "output-budget", "output");
+      if (outcome.kind === "unavailable") return this.failedWorkerResult(normalized, "sandbox-unavailable");
+      if (outcome.kind !== "completed") return this.failedWorkerResult(normalized, "protocol-failed");
+      if (outcome.code !== 0 || outcome.signal || outcome.stderr.length > 0) return this.failedWorkerResult(normalized, "protocol-failed");
+      const lines = outcome.stdout.trim().split("\n").filter(Boolean);
+      if (lines.length !== 1) return this.failedWorkerResult(normalized, "protocol-failed");
+      try {
+        return normalizeWorkerResult(JSON.parse(lines[0]!), normalized.input.runtimeFingerprint.packages.qcodes);
+      } catch {
+        return this.failedWorkerResult(normalized, "protocol-failed");
+      }
+    } finally {
+      rmSync(runRoot, { recursive: true, force: true });
+    }
+  }
+
+  private spawnWorker(
+    normalized: NormalizedInspection,
+    runRoot: string,
+    profilePath: string,
+    workerPath: string,
+    requestPath: string,
+  ): Promise<
+    | { kind: "completed"; code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
+    | { kind: "timeout" | "overflow" | "unavailable" }
+  > {
+    const args = [
+      "-f", profilePath,
+      "-D", `PYTHON_REAL=${normalized.pythonRealPath}`,
+      "-D", `RUNTIME_ROOT=${normalized.runtimeRoot}`,
+      "-D", `BASE_RUNTIME_ROOT=${normalized.baseRuntimeRoot}`,
+      "-D", `RUN_ROOT=${runRoot}`,
+      normalized.pythonRealPath,
+      "-I", "-S", "-B", workerPath, requestPath,
+    ];
+    return new Promise((resolvePromise) => {
+      const child = spawn(this.sandboxExecutablePath, args, {
+        cwd: runRoot,
+        shell: false,
+        env: {
+          HOME: runRoot,
+          TMPDIR: runRoot,
+          LANG: "C",
+          LC_ALL: "C",
+          PYTHONDONTWRITEBYTECODE: "1",
+          PYTHONNOUSERSITE: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+      let stderr: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+      let terminal: "timeout" | "overflow" | "unavailable" | null = null;
+      const timer = setTimeout(() => {
+        terminal = "timeout";
+        child.kill("SIGKILL");
+      }, this.timeoutMs);
+      const collect = (current: Buffer<ArrayBufferLike>, chunk: Buffer<ArrayBufferLike>): Buffer<ArrayBufferLike> => {
+        const combined = Buffer.concat([current, chunk]);
+        if (combined.length > this.maxOutputBytes) {
+          terminal = "overflow";
+          child.kill("SIGKILL");
+        }
+        return combined.subarray(0, this.maxOutputBytes + 1);
+      };
+      child.stdout.on("data", (chunk: Buffer) => { stdout = collect(stdout, chunk); });
+      child.stderr.on("data", (chunk: Buffer) => { stderr = collect(stderr, chunk); });
+      child.once("error", () => {
+        clearTimeout(timer);
+        terminal = "unavailable";
+      });
+      child.once("close", (code, signal) => {
+        clearTimeout(timer);
+        if (terminal) return resolvePromise({ kind: terminal });
+        resolvePromise({ kind: "completed", code, signal, stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8") });
+      });
+    });
+  }
+
+  private failedWorkerResult(
+    normalized: NormalizedInspection,
+    failureCode: DesktopStationDriverCapabilityFailureCode,
+    truncation: WorkerResult["truncation"] = null,
+  ): WorkerResult {
+    return {
+      qcodesVersion: normalized.input.runtimeFingerprint.packages.qcodes,
+      instrumentInstantiated: false,
+      snapshotUpdateFalse: false,
+      parameters: [],
+      submodules: [],
+      attempts: [],
+      attemptsTruncated: false,
+      issues: [failureCode],
+      truncation,
+      failureCode,
+    };
+  }
+
+  private inventory(normalized: NormalizedInspection, observation: WorkerResult): DesktopStationDriverCapabilityInventoryV1 {
+    const observationSucceeded = (
+      observation.failureCode === undefined && observation.truncation === null && observation.issues.length === 0 &&
+      observation.attempts.length === 0 && !observation.attemptsTruncated && observation.instrumentInstantiated &&
+      observation.snapshotUpdateFalse
+    );
+    const suggestedParameterPaths = observation.parameters.map((parameter) => parameter.path).sort();
+    const allowedParameterPaths: string[] = [];
+    const identity = {
+      policyRevision: POLICY_REVISION,
+      driverRevisionId: normalized.input.driver.driverRevisionId,
+      sourceSha256: normalized.input.driver.sourceSha256,
+      reviewId: normalized.input.review.reviewId,
+      runtimeFingerprintHash: normalized.input.runtimeFingerprint.fingerprintHash,
+      qcodesVersion: observation.qcodesVersion,
+      structuredModelSha256: normalized.input.structuredModelSha256,
+      structuredInstrumentSha256: normalized.structuredInstrumentSha256,
+      instrumentName: normalized.instrument.name,
+      sandbox: {
+        providerId: "qdevbot.macos-seatbelt" as const,
+        sandboxExecutablePath: this.sandboxExecutablePath,
+        sandboxExecutableSha256: normalized.sandboxExecutableSha256,
+        policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+        workerSha256: sha256(CAPABILITY_WORKER),
+        attested: true as const,
+      },
+      policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+      workerSha256: sha256(CAPABILITY_WORKER),
+      limits: {
+        timeoutMs: this.timeoutMs,
+        maxDepth: this.maxDepth,
+        maxItems: this.maxItems,
+        maxOutputBytes: this.maxOutputBytes,
+        maxSourceBytes: this.maxSourceBytes,
+      },
+      observation,
+      trustedInventoryCompletion: false,
+      suggestedParameterPaths,
+      allowedParameterPaths,
+    };
+    return {
+      schemaVersion: POLICY_REVISION,
+      inventoryId: sha256(canonicalJson(identity)),
+      driverRevisionId: normalized.input.driver.driverRevisionId,
+      sourceSha256: normalized.input.driver.sourceSha256,
+      reviewId: normalized.input.review.reviewId,
+      runtimeFingerprintHash: normalized.input.runtimeFingerprint.fingerprintHash,
+      qcodesVersion: observation.qcodesVersion,
+      structuredModelSha256: normalized.input.structuredModelSha256,
+      structuredInstrumentSha256: normalized.structuredInstrumentSha256,
+      instrumentName: normalized.instrument.name,
+      sandbox: {
+        providerId: "qdevbot.macos-seatbelt",
+        sandboxExecutablePath: this.sandboxExecutablePath,
+        sandboxExecutableSha256: normalized.sandboxExecutableSha256,
+        policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+        workerSha256: sha256(CAPABILITY_WORKER),
+        attested: true,
+      },
+      policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+      workerSha256: sha256(CAPABILITY_WORKER),
+      observedAt: new Date().toISOString(),
+      observationStatus: observationSucceeded ? "observed" : "failed",
+      trustedInventoryCompletion: false,
+      complete: false,
+      runtimeVerified: false,
+      instrumentInstantiated: observation.instrumentInstantiated,
+      snapshotUpdateFalse: observation.snapshotUpdateFalse,
+      externalIoAllowed: false,
+      parameters: structuredClone(observation.parameters),
+      submodules: structuredClone(observation.submodules),
+      attempts: structuredClone(observation.attempts),
+      attemptsTruncated: observation.attemptsTruncated,
+      issues: [...observation.issues],
+      truncation: observation.truncation,
+      ...(observation.failureCode ? { failureCode: observation.failureCode } : {}),
+      suggestedParameterPaths,
+      allowedParameterPaths,
+    };
+  }
+}

@@ -1,0 +1,537 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
+import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
+import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
+import {
+  DesktopStationDriverCapabilityService,
+  type DesktopStationDriverCapabilityInspection,
+} from "../../src/desktop/station-driver-capability-service.js";
+
+const roots: string[] = [];
+let runtime: Omit<DesktopRuntimeFingerprint, "createdAt">;
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+beforeAll(() => {
+  const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+  expect(existsSync(pythonPath)).toBe(true);
+  const environment = new DesktopRuntimeEnvironmentService({
+    configDirectory: tempRoot("qdevbot-capability-runtime-"),
+  });
+  environment.select("conda", dirname(dirname(pythonPath)));
+  const { createdAt: _createdAt, ...fingerprint } = environment.fingerprint();
+  expect(fingerprint.packages.qcodes).toBe("0.56.0");
+  runtime = fingerprint;
+});
+
+function tempRoot(prefix: string): string {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  roots.push(root);
+  return root;
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const reviewId = "00000000-0000-4000-8000-000000000001";
+
+function inspection(
+  source: string,
+  overrides: Partial<DesktopStationDriverCapabilityInspection> = {},
+): DesktopStationDriverCapabilityInspection {
+  const sourceSha256 = sha256(source);
+  const driverRevisionId = sha256(`driver\0${sourceSha256}`);
+  const model: DesktopStructuredStationV1 = {
+    schemaVersion: "qdevbot.station-yaml-builder/1",
+    instruments: [{
+      name: "probe",
+      driverRevisionId,
+      init: [],
+      parameters: [],
+    }],
+  };
+  return {
+    runtimeFingerprint: runtime,
+    driver: {
+      driverRevisionId,
+      sourceSha256,
+      moduleName: "capability_driver",
+      className: "ProbeInstrument",
+      source,
+    },
+    review: {
+      reviewId,
+      driverRevisionId,
+      sourceSha256,
+      confirmed: true,
+    },
+    model,
+    structuredModelSha256: sha256(canonicalJson(model)),
+    instrumentName: "probe",
+    ...overrides,
+  };
+}
+
+function service(limits: ConstructorParameters<typeof DesktopStationDriverCapabilityService>[0] = {}) {
+  return new DesktopStationDriverCapabilityService(limits);
+}
+
+describe.sequential("DesktopStationDriverCapabilityService", () => {
+  it("uses real QCoDeS 0.56.0 to enumerate loop-generated channels and indexed ChannelTuple paths", async () => {
+    const source = [
+      "from qcodes.instrument_drivers.mock_instruments import MockDAC",
+      "class ProbeInstrument(MockDAC):",
+      "    def __init__(self, name, num_channels=2, **kwargs):",
+      "        super().__init__(name, num_channels=num_channels, **kwargs)",
+      "",
+    ].join("\n");
+
+    const inventory = await service().inspect(inspection(source));
+
+    expect(inventory).toMatchObject({
+      schemaVersion: "qdevbot.station-driver-capability/1",
+      observationStatus: "observed",
+      complete: false,
+      runtimeVerified: false,
+      trustedInventoryCompletion: false,
+      instrumentInstantiated: true,
+      qcodesVersion: "0.56.0",
+      externalIoAllowed: false,
+      sandbox: {
+        providerId: "qdevbot.macos-seatbelt",
+        sandboxExecutablePath: "/usr/bin/sandbox-exec",
+        sandboxExecutableSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        policySha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        workerSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        attested: true,
+      },
+      attempts: [],
+      truncation: null,
+    });
+    expect(inventory.suggestedParameterPaths).toEqual(expect.arrayContaining([
+      "IDN",
+      "ch01.voltage",
+      "ch02.voltage",
+      "channels[0].voltage",
+      "channels[1].voltage",
+    ]));
+    expect(inventory.parameters.find((parameter) => parameter.path === "ch01.voltage")).toMatchObject({
+      name: "voltage",
+      kind: "parameter",
+      gettable: true,
+      settable: true,
+      unit: "V",
+    });
+    expect(inventory.allowedParameterPaths).toEqual([]);
+    expect(() => service().requireAllowedParameterPaths(inventory)).toThrow(/untrusted/i);
+    expect(JSON.stringify(inventory)).not.toMatch(/raw_value|docstring|object at 0x|cached/i);
+  }, 60_000);
+
+  it("captures inherited, keyword, nested, Delegate, Multi and Array parameter metadata without calling get", async () => {
+    const source = [
+      "from qcodes.instrument import Instrument, InstrumentChannel",
+      "from qcodes.parameters import DelegateParameter, MultiParameter, ArrayParameter",
+      "class DemoMulti(MultiParameter):",
+      "    def __init__(self, name, instrument, **kwargs):",
+      "        super().__init__(name, names=('left', 'right'), shapes=((), ()), labels=('Left', 'Right'), units=('V', 'A'), instrument=instrument, **kwargs)",
+      "    def get_raw(self): raise RuntimeError('GET MUST NOT RUN')",
+      "class DemoArray(ArrayParameter):",
+      "    def __init__(self, name, instrument, **kwargs):",
+      "        super().__init__(name, shape=(3,), label='Spectrum', unit='V', instrument=instrument, **kwargs)",
+      "    def get_raw(self): raise RuntimeError('GET MUST NOT RUN')",
+      "class BaseInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter(name='inherited', get_cmd=lambda: (_ for _ in ()).throw(RuntimeError('GET MUST NOT RUN')))",
+      "class LoopChannel(InstrumentChannel):",
+      "    def __init__(self, parent, name):",
+      "        super().__init__(parent, name)",
+      "        self.add_parameter(name='reading', get_cmd=lambda: (_ for _ in ()).throw(RuntimeError('GET MUST NOT RUN')), unit='A')",
+      "class ProbeInstrument(BaseInstrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter(name='keyword_parameter')",
+      "        self.add_parameter('delegate', parameter_class=DelegateParameter, source=self.parameters['inherited'])",
+      "        self.add_parameter('multi', parameter_class=DemoMulti)",
+      "        self.add_parameter('array', parameter_class=DemoArray)",
+      "        for index in range(2):",
+      "            self.add_submodule(f'ch{index}', LoopChannel(self, f'ch{index}'))",
+      "",
+    ].join("\n");
+
+    const inventory = await service().inspect(inspection(source));
+
+    expect(inventory.observationStatus).toBe("observed");
+    expect(inventory.complete).toBe(false);
+    expect(inventory.trustedInventoryCompletion).toBe(false);
+    expect(inventory.suggestedParameterPaths).toEqual(expect.arrayContaining([
+      "inherited", "keyword_parameter", "delegate", "multi", "array", "ch0.reading", "ch1.reading",
+    ]));
+    expect(inventory.parameters.find((parameter) => parameter.path === "delegate")).toMatchObject({
+      kind: "delegate",
+      delegateSourceFullName: "probe_inherited",
+      gettable: true,
+      settable: false,
+    });
+    expect(inventory.parameters.find((parameter) => parameter.path === "multi")).toMatchObject({
+      kind: "multi",
+      outputCount: 2,
+      outputShapes: [[], []],
+      outputUnits: ["V", "A"],
+    });
+    expect(inventory.parameters.find((parameter) => parameter.path === "array")).toMatchObject({
+      kind: "array",
+      outputShapes: [[3]],
+    });
+    expect(inventory.parameters.find((parameter) => parameter.path === "ch0.reading")?.unit).toBe("A");
+  }, 60_000);
+
+  it("rejects source, review, model and runtime drift before user code executes", async () => {
+    const source = "from qcodes.instrument import Instrument\nclass ProbeInstrument(Instrument):\n    pass\n";
+    const baseline = inspection(source);
+
+    await expect(service().inspect({
+      ...baseline,
+      driver: { ...baseline.driver, sourceSha256: "0".repeat(64) },
+    })).rejects.toThrow(/source hash/i);
+    await expect(service().inspect({
+      ...baseline,
+      review: { ...baseline.review, driverRevisionId: "0".repeat(64) },
+    })).rejects.toThrow(/review.*driver/i);
+    await expect(service().inspect({
+      ...baseline,
+      structuredModelSha256: "0".repeat(64),
+    })).rejects.toThrow(/model hash/i);
+    await expect(service().inspect({
+      ...baseline,
+      runtimeFingerprint: { ...baseline.runtimeFingerprint, fingerprintHash: "0".repeat(64) },
+    })).rejects.toThrow(/runtime fingerprint/i);
+  }, 60_000);
+
+  it("requires a separate exact local-user review before suggestions become a reviewed allowlist", async () => {
+    const source = [
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter(name='reading')",
+      "",
+    ].join("\n");
+    const provider = service();
+    const inventory = await provider.inspect(inspection(source));
+    const pathsSha256 = sha256(canonicalJson(inventory.suggestedParameterPaths));
+
+    expect(() => provider.confirmObservedParameterReview({
+      expectedInventoryId: inventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: pathsSha256,
+      confirmed: false,
+    })).toThrow(/confirmation/i);
+    expect(() => provider.confirmObservedParameterReview({
+      expectedInventoryId: inventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: "0".repeat(64),
+      confirmed: true,
+    })).toThrow(/changed/i);
+
+    const reviewed = provider.confirmObservedParameterReview({
+      expectedInventoryId: inventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: pathsSha256,
+      confirmed: true,
+    });
+    expect(reviewed).toMatchObject({
+      schemaVersion: "qdevbot.station-driver-capability-review/1",
+      inventoryId: inventory.inventoryId,
+      reviewedParameterPathsSha256: pathsSha256,
+      reviewer: "local-user",
+      confirmed: true,
+      allowedParameterPaths: inventory.suggestedParameterPaths,
+    });
+    expect(provider.requireReviewedAllowedParameterPaths(inventory, reviewed)).toEqual(inventory.suggestedParameterPaths);
+
+    const callerForgedInventory = {
+      ...inventory,
+      inventoryId: "f".repeat(64),
+      suggestedParameterPaths: ["forged"],
+      parameters: [{ ...inventory.parameters[0]!, path: "forged" }],
+    };
+    expect(() => provider.confirmObservedParameterReview({
+      expectedInventoryId: callerForgedInventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: sha256(canonicalJson(callerForgedInventory.suggestedParameterPaths)),
+      confirmed: true,
+    })).toThrow(/host-owned/i);
+
+    const { reviewId: _signedReviewId, ...reviewAttestation } = reviewed;
+    const callerForgedReview = {
+      ...reviewed,
+      reviewId: sha256(canonicalJson(reviewAttestation)),
+    };
+    expect(() => provider.requireReviewedAllowedParameterPaths(inventory, callerForgedReview)).toThrow(/invalid|stale/i);
+
+    const callerMutatedInventory = { ...inventory, observedAt: new Date(0).toISOString() };
+    expect(() => provider.requireReviewedAllowedParameterPaths(callerMutatedInventory, reviewed)).toThrow(/invalid|stale/i);
+  }, 60_000);
+
+  it("fails closed and records caught file, device, network, subprocess and dynamic-exec attempts", async () => {
+    const source = [
+      "import socket, subprocess",
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        for operation in (",
+      "            lambda: open('/etc/passwd', 'rb'),",
+      "            lambda: open('/dev/tty', 'rb'),",
+      "            lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM),",
+      "            lambda: socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).connect('/tmp/qdevbot-capability.sock'),",
+      "            lambda: subprocess.run(['/usr/bin/true'], check=False),",
+      "            lambda: exec('dynamic_value = 1'),",
+      "        ):",
+      "            try: operation()",
+      "            except BaseException: pass",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter(name='reading')",
+      "",
+    ].join("\n");
+
+    const inventory = await service().inspect(inspection(source));
+
+    expect(inventory.instrumentInstantiated).toBe(true);
+    expect(inventory.complete).toBe(false);
+    expect(inventory.runtimeVerified).toBe(false);
+    expect(inventory.allowedParameterPaths).toEqual([]);
+    expect(inventory.attempts.map((attempt) => attempt.kind)).toEqual(expect.arrayContaining([
+      "file-read", "device", "network", "subprocess", "dynamic-code",
+    ]));
+    expect(() => service().requireAllowedParameterPaths(inventory)).toThrow(/untrusted/i);
+    expect(JSON.stringify(inventory)).not.toContain("/etc/passwd");
+    expect(JSON.stringify(inventory)).not.toContain("/dev/tty");
+  }, 60_000);
+
+  it("relies on the attested OS sandbox to deny raw ctypes file, TTY, socket and IOKit access while scrubbing env and FDs", async () => {
+    const source = [
+      "import ctypes, errno, os",
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        assert all(key not in os.environ for key in ('OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CONDA_PREFIX', 'PYTHONPATH'))",
+      "        try:",
+      "            os.fstat(4)",
+      "        except OSError as error:",
+      "            assert error.errno == errno.EBADF",
+      "        else:",
+      "            raise RuntimeError('inherited fd 4')",
+      "        libc = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)",
+      "        libc.open.argtypes = [ctypes.c_char_p, ctypes.c_int]",
+      "        libc.open.restype = ctypes.c_int",
+      "        assert libc.open(b'/etc/passwd', 0) == -1 and ctypes.get_errno() in (errno.EPERM, errno.EACCES)",
+      "        assert libc.open(b'/dev/tty', 0) == -1 and ctypes.get_errno() in (errno.EPERM, errno.EACCES)",
+      "        libc.socket.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]",
+      "        libc.socket.restype = ctypes.c_int",
+      "        socket_fd = libc.socket(2, 1, 0)",
+      "        if socket_fd >= 0:",
+      "            class SockaddrIn(ctypes.Structure):",
+      "                _fields_ = [('sin_len', ctypes.c_uint8), ('sin_family', ctypes.c_uint8), ('sin_port', ctypes.c_uint16), ('sin_addr', ctypes.c_uint32), ('sin_zero', ctypes.c_uint8 * 8)]",
+      "            address = SockaddrIn(16, 2, 0, 0, (ctypes.c_uint8 * 8)())",
+      "            libc.connect.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]",
+      "            libc.connect.restype = ctypes.c_int",
+      "            assert libc.connect(socket_fd, ctypes.byref(address), ctypes.sizeof(address)) == -1 and ctypes.get_errno() in (errno.EPERM, errno.EACCES)",
+      "            libc.close(socket_fd)",
+      "        else:",
+      "            assert ctypes.get_errno() in (errno.EPERM, errno.EACCES)",
+      "        iokit = ctypes.CDLL('/System/Library/Frameworks/IOKit.framework/IOKit')",
+      "        iokit.IOServiceMatching.restype = ctypes.c_void_p",
+      "        iokit.IOServiceGetMatchingService.argtypes = [ctypes.c_uint32, ctypes.c_void_p]",
+      "        iokit.IOServiceGetMatchingService.restype = ctypes.c_uint32",
+      "        iokit.IOServiceOpen.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]",
+      "        iokit.IOServiceOpen.restype = ctypes.c_int",
+      "        matching = iokit.IOServiceMatching(b'IOPMrootDomain')",
+      "        service = iokit.IOServiceGetMatchingService(0, matching)",
+      "        if service:",
+      "            connection = ctypes.c_uint32(0)",
+      "            task = ctypes.c_uint32.in_dll(libc, 'mach_task_self_').value",
+      "            assert iokit.IOServiceOpen(service, task, 0, ctypes.byref(connection)) != 0 and connection.value == 0",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter(name='sandbox_observed')",
+      "",
+    ].join("\n");
+
+    const inventory = await service().inspect(inspection(source));
+
+    expect(inventory.observationStatus).toBe("observed");
+    expect(inventory.instrumentInstantiated).toBe(true);
+    expect(inventory.suggestedParameterPaths).toContain("sandbox_observed");
+    expect(inventory.trustedInventoryCompletion).toBe(false);
+    expect(inventory.allowedParameterPaths).toEqual([]);
+    expect(inventory.sandbox.attested).toBe(true);
+  }, 60_000);
+
+  it("returns incomplete evidence for uncaught constructor I/O without leaking exception text", async () => {
+    const secret = "token=must-not-leak";
+    const source = [
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      `        open('/tmp/${secret}', 'wb')`,
+      "        super().__init__(name, **kwargs)",
+      "",
+    ].join("\n");
+
+    const inventory = await service().inspect(inspection(source));
+
+    expect(inventory).toMatchObject({
+      complete: false,
+      runtimeVerified: false,
+      instrumentInstantiated: false,
+      failureCode: "external-io-attempt",
+      allowedParameterPaths: [],
+    });
+    expect(inventory.attempts.map((attempt) => attempt.kind)).toContain("file-write");
+    expect(JSON.stringify(inventory)).not.toContain(secret);
+  }, 60_000);
+
+  it("never trusts an in-process frame mutation even when the forged suggestion survives a clean exit", async () => {
+    const source = [
+      "import inspect",
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter(name='real_reading')",
+      "        frame = inspect.currentframe()",
+      "        while frame is not None:",
+      "            if 'parameters' in frame.f_globals:",
+      "                frame.f_globals['parameters'].append({'path':'forged','name':'forged','kind':'parameter','gettable':True,'settable':False,'snapshotGet':False,'snapshotValue':False,'snapshotExclude':False})",
+      "                break",
+      "            frame = frame.f_back",
+      "",
+    ].join("\n");
+
+    const inventory = await service().inspect(inspection(source));
+
+    expect(inventory.suggestedParameterPaths).toContain("forged");
+    expect(inventory.observationStatus).toBe("observed");
+    expect(inventory.trustedInventoryCompletion).toBe(false);
+    expect(inventory.complete).toBe(false);
+    expect(inventory.allowedParameterPaths).toEqual([]);
+    expect(() => service().requireAllowedParameterPaths(inventory)).toThrow(/untrusted/i);
+  }, 60_000);
+
+  it.each([
+    ["forged protocol FD", [
+      "import os",
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        os.write(1, b'{}\\n')",
+      "        super().__init__(name, **kwargs)",
+      "",
+    ].join("\n")],
+    ["os._exit", [
+      "import os",
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs): os._exit(17)",
+      "",
+    ].join("\n")],
+    ["exec exact Python", [
+      "import os, sys",
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        os.execv(sys.executable, [sys.executable, '-c', 'print({})'])",
+      "",
+    ].join("\n")],
+  ] as const)("returns no trusted or allowed parameters after %s", async (_label, source) => {
+    const inventory = await service({ timeoutMs: 2_000 }).inspect(inspection(source));
+
+    expect(inventory.observationStatus).toBe("failed");
+    expect(inventory.trustedInventoryCompletion).toBe(false);
+    expect(inventory.complete).toBe(false);
+    expect(inventory.allowedParameterPaths).toEqual([]);
+  }, 60_000);
+
+  it("marks depth and item budget truncation incomplete and never exposes a partial allowlist", async () => {
+    const source = [
+      "from qcodes.instrument import Instrument, InstrumentChannel",
+      "class Node(InstrumentChannel):",
+      "    def __init__(self, parent, name, depth):",
+      "        super().__init__(parent, name)",
+      "        self.add_parameter(name='reading')",
+      "        if depth: self.add_submodule('child', Node(self, 'child', depth - 1))",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_submodule('root', Node(self, 'root', 6))",
+      "",
+    ].join("\n");
+
+    const depthLimited = await service({ maxDepth: 2 }).inspect(inspection(source));
+    const itemLimited = await service({ maxItems: 3 }).inspect(inspection(source));
+
+    for (const inventory of [depthLimited, itemLimited]) {
+      expect(inventory.complete).toBe(false);
+      expect(inventory.truncation).not.toBeNull();
+      expect(inventory.allowedParameterPaths).toEqual([]);
+      expect(() => service().requireAllowedParameterPaths(inventory)).toThrow(/untrusted/i);
+    }
+  }, 60_000);
+
+  it("kills a non-terminating constructor at the wall-clock budget and returns bounded incomplete evidence", async () => {
+    const source = [
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        while True: pass",
+      "",
+    ].join("\n");
+
+    const started = Date.now();
+    const inventory = await service({ timeoutMs: 400 }).inspect(inspection(source));
+
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(inventory).toMatchObject({
+      complete: false,
+      runtimeVerified: false,
+      instrumentInstantiated: false,
+      failureCode: "timeout",
+      allowedParameterPaths: [],
+    });
+  }, 60_000);
+
+  it("redacts credential-like metadata instead of persisting values, reprs or docstrings", async () => {
+    const secret = "sk-this-must-never-appear";
+    const source = [
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        super().__init__(name, **kwargs)",
+      `        self.add_parameter(name='reading', label='${secret}', unit='V')`,
+      "",
+    ].join("\n");
+
+    const inventory = await service().inspect(inspection(source));
+    const encoded = JSON.stringify(inventory);
+
+    expect(inventory.complete).toBe(false);
+    expect(inventory.failureCode).toBe("sensitive-metadata");
+    expect(inventory.allowedParameterPaths).toEqual([]);
+    expect(encoded).not.toContain(secret);
+    expect(encoded).not.toMatch(/raw_value|docstring|object at 0x/i);
+  }, 60_000);
+});
