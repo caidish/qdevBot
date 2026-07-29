@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
@@ -19,7 +19,6 @@ import {
   type DesktopRequestMethod,
   type DesktopResponse,
   type DesktopStationHealth,
-  type DesktopStationControlDescriptorV1,
   type DesktopStationSummary,
 } from "./contract.js";
 import { DesktopProjectStore } from "./project-store.js";
@@ -34,6 +33,7 @@ import {
   type DesktopRuntimeDriver,
 } from "./lifecycle-supervisor.js";
 import { LocalDesktopRuntimeDriver } from "./local-runtime-driver.js";
+import { simulatedStationControlDescriptor } from "./simulated-station-provider.js";
 import type { MCPServerConfig } from "../config.js";
 
 export type DesktopAgentBridgeEvent = {
@@ -71,28 +71,6 @@ export interface DesktopAdapterOptions {
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
   recentProjects?: DesktopRecentProjects;
   createRuntimeDriver?: (project: DesktopProjectStore) => DesktopRuntimeDriver;
-}
-
-const UNAVAILABLE_SIMULATOR_PROVIDER_REVISION = createHash("sha256")
-  .update("qdevbot.simulated-station/provider-not-yet-registered")
-  .digest("hex");
-
-function simulatedControlDescriptor(): DesktopStationControlDescriptorV1 {
-  return {
-    schemaVersion: "qdevbot.station-control/1",
-    health: {
-      readbacks: [{ instrument: "demo_gate", parameter: "dac1" }],
-      identityQueries: [],
-    },
-    safetyProvider: {
-      providerId: "qdevbot.simulated-station",
-      providerRevision: UNAVAILABLE_SIMULATOR_PROVIDER_REVISION,
-      abortSummary: "Return the simulated gate to zero",
-      finalizationSummary: "Return and verify the simulated gate at zero",
-      finalReadbacks: [{ instrument: "demo_gate", parameter: "dac1" }],
-      preserveStateSupported: false,
-    },
-  };
 }
 
 function controlDescriptorCandidates(profilePath: string): string[] {
@@ -370,8 +348,8 @@ export class DesktopAdapter {
           const projectPath = payload.path ?? join(homedir(), "QDevBot Projects", "QDevBot Tutorial");
           const project = DesktopProjectStore.create(projectPath, "QDevBot Tutorial", { confirmExisting: true });
           const station = this.requireStationRegistry().createSimulated(
-            simulatedControlDescriptor(),
-            "provider-unavailable",
+            simulatedStationControlDescriptor(),
+            "ready",
           );
           const experiment = project.createExperiment({
             name: "Simulated gate scan",

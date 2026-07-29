@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalDesktopRuntimeDriver } from "../../src/desktop/local-runtime-driver.js";
-import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
+import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
 
 const roots: string[] = [];
 
@@ -20,19 +20,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
     const projectPath = join(root, "project");
     const store = DesktopProjectStore.create(projectPath, "Runtime Integration");
     const registry = new DesktopStationRegistry(join(root, "stations"));
-    const descriptor: DesktopStationControlDescriptorV1 = {
-      schemaVersion: "qdevbot.station-control/1",
-      health: { readbacks: [{ instrument: "demo_gate", parameter: "dac1" }], identityQueries: [] },
-      safetyProvider: {
-        providerId: "test.runtime-smoke-provider",
-        providerRevision: "d".repeat(64),
-        abortSummary: "Abort simulator",
-        finalizationSummary: "Finalize simulator",
-        finalReadbacks: [{ instrument: "demo_gate", parameter: "dac1" }],
-        preserveStateSupported: false,
-      },
-    };
-    const station = registry.createSimulated(descriptor, "ready");
+    const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
     const experiment = store.createExperiment({ name: "Simulator", stationId: station.stationId });
     const driver = new LocalDesktopRuntimeDriver({
       pythonPath: "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python",
@@ -71,6 +59,10 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
         instruments: [expect.objectContaining({ id: "demo_gate", status: "healthy" })],
       });
       await driver.stopKernel(control.kernelId);
+      await expect(driver.requestEmergencyStop(snapshot.snapshotId, {
+        operationId: "runtime-smoke-emergency",
+        reason: "prove the provider does not depend on the kernel",
+      })).resolves.toEqual({ finalReadbacks: { "demo_gate.dac1": 0 } });
     } finally {
       await driver.stopProjectServer();
     }

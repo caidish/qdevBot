@@ -1,0 +1,299 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { DesktopStationControlDescriptorV1 } from "./contract.js";
+
+export const SIMULATED_STATION_PROVIDER_ID = "qdevbot.simulated-station";
+export const SIMULATED_STATION_DRIVER_FILENAME = "qdevbot_desktop_simulator.py";
+export const SIMULATED_STATION_PROFILE_YAML = [
+  "# General-purpose public tutorial Station",
+  "instruments:",
+  "  demo_gate:",
+  "    type: qdevbot_desktop_simulator.QDevBotSimulatedInstrument",
+  "    parameters:",
+  "      dac1:",
+  "        label: Demo gate voltage",
+  "        unit: V",
+  "        limits: [-1.0, 1.0]",
+  "        monitor: true",
+  "",
+].join("\n");
+
+export const SIMULATED_STATION_DRIVER_SOURCE = `"""QDevBot Desktop's loopback-only QCoDeS tutorial driver."""
+import json
+import os
+import urllib.request
+
+from qcodes.instrument import Instrument
+from qcodes.validators import Numbers
+
+
+def _request(method, path, payload=None):
+    base_url = os.environ["QDEVBOT_SIMULATOR_URL"]
+    token = os.environ["QDEVBOT_SIMULATOR_TOKEN"]
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        base_url + path,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+class QDevBotSimulatedInstrument(Instrument):
+    def __init__(self, name, **kwargs):
+        super().__init__(name, **kwargs)
+        self.add_parameter(
+            "dac1",
+            label="Demo gate voltage",
+            unit="V",
+            vals=Numbers(-1.0, 1.0),
+            get_cmd=lambda: _request("GET", "/v1/parameter/demo_gate/dac1")["value"],
+            set_cmd=lambda value: _request(
+                "POST",
+                "/v1/parameter/demo_gate/dac1",
+                {"value": float(value)},
+            ),
+        )
+`;
+
+const PROVIDER_PROTOCOL_SOURCE = JSON.stringify({
+  schemaVersion: "qdevbot.simulated-station-provider/1",
+  parameter: "demo_gate.dac1",
+  bounds: [-1, 1],
+  abort: "set-zero-and-read-back",
+  finalize: "set-zero-and-read-back",
+  preserveStateSupported: false,
+  operationIdempotency: "persisted-result-by-kind-and-operation-id",
+});
+
+export const SIMULATED_STATION_PROVIDER_REVISION = createHash("sha256")
+  .update(PROVIDER_PROTOCOL_SOURCE)
+  .update("\0")
+  .update(SIMULATED_STATION_DRIVER_SOURCE)
+  .digest("hex");
+
+export function simulatedStationControlDescriptor(): DesktopStationControlDescriptorV1 {
+  return {
+    schemaVersion: "qdevbot.station-control/1",
+    health: {
+      readbacks: [{ instrument: "demo_gate", parameter: "dac1" }],
+      identityQueries: [],
+    },
+    safetyProvider: {
+      providerId: SIMULATED_STATION_PROVIDER_ID,
+      providerRevision: SIMULATED_STATION_PROVIDER_REVISION,
+      abortSummary: "Return the simulated gate to zero",
+      finalizationSummary: "Return and verify the simulated gate at zero",
+      finalReadbacks: [{ instrument: "demo_gate", parameter: "dac1" }],
+      preserveStateSupported: false,
+    },
+  };
+}
+
+interface PersistedSimulatorOperation {
+  operationId: string;
+  kind: "abort" | "finalize";
+  completedAt: string;
+  executionCount: 1;
+  finalReadbacks: Record<string, number>;
+}
+
+interface PersistedSimulatorState {
+  schemaVersion: 1;
+  parameters: { "demo_gate.dac1": number };
+  operations: Record<string, PersistedSimulatorOperation>;
+}
+
+export interface SimulatedSafetyResult {
+  operationId: string;
+  finalReadbacks: Record<string, number>;
+  idempotentReplay: boolean;
+  executionCount: 1;
+}
+
+function defaultState(): PersistedSimulatorState {
+  return {
+    schemaVersion: 1,
+    parameters: { "demo_gate.dac1": 0 },
+    operations: {},
+  };
+}
+
+function writeJsonAtomic(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  renameSync(temporary, path);
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > 16_384) throw new Error("Request body exceeds 16 KiB.");
+    chunks.push(bytes);
+  }
+  if (size === 0) return {};
+  const value = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("JSON body must be an object.");
+  return value as Record<string, unknown>;
+}
+
+/**
+ * A loopback-only state and safety service owned by the Desktop adapter process.
+ * It deliberately remains independent from the Agent, Jupyter, kernels, and InstrMCP.
+ */
+export class SimulatedStationProviderService {
+  private readonly token = randomBytes(32).toString("hex");
+  private server: Server | null = null;
+  private baseUrl: string | null = null;
+  private state: PersistedSimulatorState;
+
+  constructor(readonly statePath: string) {
+    this.state = existsSync(statePath)
+      ? JSON.parse(readFileSync(statePath, "utf8")) as PersistedSimulatorState
+      : defaultState();
+    const value = this.state.parameters?.["demo_gate.dac1"];
+    if (
+      this.state.schemaVersion !== 1
+      || typeof value !== "number"
+      || !Number.isFinite(value)
+      || value < -1
+      || value > 1
+      || !this.state.operations
+      || typeof this.state.operations !== "object"
+      || Array.isArray(this.state.operations)
+    ) {
+      throw new Error("Persisted simulated Station state is invalid.");
+    }
+  }
+
+  async start(): Promise<{ url: string; token: string }> {
+    if (this.server && this.baseUrl) return { url: this.baseUrl, token: this.token };
+    const server = createServer(async (request, response) => {
+      response.setHeader("Content-Type", "application/json");
+      response.setHeader("Cache-Control", "no-store");
+      try {
+        if (request.headers.authorization !== `Bearer ${this.token}`) {
+          response.statusCode = 401;
+          response.end(JSON.stringify({ error: "Unauthorized" }));
+          return;
+        }
+        const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+        if (request.method === "GET" && path === "/v1/parameter/demo_gate/dac1") {
+          response.end(JSON.stringify({ value: this.state.parameters["demo_gate.dac1"] }));
+          return;
+        }
+        if (request.method === "POST" && path === "/v1/parameter/demo_gate/dac1") {
+          const body = await readJsonBody(request);
+          if (typeof body.value !== "number" || !Number.isFinite(body.value) || body.value < -1 || body.value > 1) {
+            response.statusCode = 422;
+            response.end(JSON.stringify({ error: "dac1 must be a finite number between -1 and 1." }));
+            return;
+          }
+          this.state.parameters["demo_gate.dac1"] = body.value;
+          this.persist();
+          response.end(JSON.stringify({ value: body.value }));
+          return;
+        }
+        if (request.method === "POST" && (path === "/v1/safety/abort" || path === "/v1/safety/finalize")) {
+          const body = await readJsonBody(request);
+          const kind = path.endsWith("abort") ? "abort" : "finalize";
+          if (typeof body.operationId !== "string" || !body.operationId.trim()) {
+            response.statusCode = 422;
+            response.end(JSON.stringify({ error: "operationId is required." }));
+            return;
+          }
+          if (kind === "finalize" && typeof body.preserveDeclaredState !== "boolean") {
+            response.statusCode = 422;
+            response.end(JSON.stringify({ error: "preserveDeclaredState must be boolean." }));
+            return;
+          }
+          if (kind === "finalize" && body.preserveDeclaredState === true) {
+            response.statusCode = 409;
+            response.end(JSON.stringify({ error: "The simulated provider does not support preserveDeclaredState." }));
+            return;
+          }
+          const result = this.executeSafety(kind, body.operationId);
+          response.end(JSON.stringify(result));
+          return;
+        }
+        response.statusCode = 404;
+        response.end(JSON.stringify({ error: "Not found" }));
+      } catch (error) {
+        response.statusCode = 400;
+        response.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+      }
+    });
+    await new Promise<void>((resolvePromise, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolvePromise());
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      server.close();
+      throw new Error("Could not bind the simulated Station provider to loopback.");
+    }
+    this.server = server;
+    this.baseUrl = `http://127.0.0.1:${address.port}`;
+    return { url: this.baseUrl, token: this.token };
+  }
+
+  async stop(): Promise<void> {
+    const server = this.server;
+    this.server = null;
+    this.baseUrl = null;
+    if (!server) return;
+    await new Promise<void>((resolvePromise, reject) => server.close((error) => error ? reject(error) : resolvePromise()));
+  }
+
+  async requestSafety(
+    kind: "abort" | "finalize",
+    operationId: string,
+    preserveDeclaredState = false,
+  ): Promise<SimulatedSafetyResult> {
+    const endpoint = await this.start();
+    const response = await fetch(`${endpoint.url}/v1/safety/${kind}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${endpoint.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ operationId, preserveDeclaredState }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    const body = await response.json() as SimulatedSafetyResult | { error?: string };
+    if (!response.ok) throw new Error("error" in body && body.error ? body.error : `Simulated safety provider failed with HTTP ${response.status}.`);
+    return body as SimulatedSafetyResult;
+  }
+
+  private executeSafety(kind: "abort" | "finalize", operationId: string): SimulatedSafetyResult {
+    const key = `${kind}:${operationId}`;
+    const existing = this.state.operations[key];
+    if (existing) return { ...existing, idempotentReplay: true };
+    if (Object.values(this.state.operations).some((operation) => operation.operationId === operationId)) {
+      throw new Error(`operationId ${operationId} was already used for a different safety operation.`);
+    }
+    this.state.parameters["demo_gate.dac1"] = 0;
+    const operation: PersistedSimulatorOperation = {
+      operationId,
+      kind,
+      completedAt: new Date().toISOString(),
+      executionCount: 1,
+      finalReadbacks: { "demo_gate.dac1": 0 },
+    };
+    this.state.operations[key] = operation;
+    this.persist();
+    return { ...operation, idempotentReplay: false };
+  }
+
+  private persist(): void {
+    writeJsonAtomic(this.statePath, this.state);
+  }
+}

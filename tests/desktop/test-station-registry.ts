@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
+import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
 
 const roots: string[] = [];
 function tempRoot(prefix: string): string {
@@ -57,26 +58,36 @@ describe("DesktopStationRegistry", () => {
     })).toThrow(/not control-ready: missing-safety/i);
   });
 
-  it("freezes a ready profile and exact control descriptor into an immutable Project snapshot", () => {
+  it("rejects an unregistered provider at the control-ready persistence boundary", () => {
     const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
-    const station = registry.persistValidatedProfile({
+    expect(() => registry.persistValidatedProfile({
       name: "Reviewed Station",
       stationYaml,
       stationType: "local",
       controlReadiness: "ready",
       controlDescriptor: descriptor,
-    });
+    })).toThrow(/exact bundled Station safety provider/i);
+  });
+
+  it("freezes the bundled simulator driver source and hash with a tutorial snapshot", () => {
+    const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
+    const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
     const snapshot = registry.snapshot(tempRoot("qdevbot-project-"), station.stationId, {
-      interpreter: "/opt/qdevbot/python",
-      dependencies: ["qcodes==0.56.0", "instrmcp==2.4.3"],
+      interpreter: "/managed/python",
+      dependencies: ["qcodes==0.56.0"],
       endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
     });
 
-    expect(readFileSync(snapshot.profilePath, "utf8")).toContain("DummyInstrument");
-    expect(JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8"))).toEqual(descriptor);
+    expect(readFileSync(snapshot.profilePath, "utf8")).toContain("QDevBotSimulatedInstrument");
+    expect(JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8"))).toEqual(simulatedStationControlDescriptor());
     expect(snapshot.controlDescriptorHash).toBe(station.controlDescriptorHash);
-    expect(snapshot.safetyProvider).toEqual({ providerId: "test.reviewed-provider", providerRevision: "a".repeat(64) });
-    expect(snapshot.dependencies).toEqual(["instrmcp==2.4.3", "qcodes==0.56.0"]);
+    expect(snapshot.dependencies).toEqual(["qcodes==0.56.0"]);
+    expect(snapshot.driverSources).toEqual([
+      expect.objectContaining({
+        relativePath: "qdevbot_desktop_simulator.py",
+        sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      }),
+    ]);
   });
 
   it("rejects endpoint credentials instead of persisting them in Station metadata", () => {
@@ -98,13 +109,7 @@ describe("DesktopStationRegistry", () => {
 
   it("reuses one reviewed revision while keeping Project snapshots independent", () => {
     const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
-    const station = registry.persistValidatedProfile({
-      name: "Shared reviewed Station",
-      stationYaml,
-      stationType: "local",
-      controlReadiness: "ready",
-      controlDescriptor: descriptor,
-    });
+    const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready", "Shared reviewed Station");
     const runtime = {
       interpreter: "/managed/python",
       dependencies: ["qcodes==0.56.0"],
@@ -113,11 +118,12 @@ describe("DesktopStationRegistry", () => {
 
     const projectA = registry.snapshot(tempRoot("qdevbot-project-a-"), station.stationId, runtime);
     const projectB = registry.snapshot(tempRoot("qdevbot-project-b-"), station.stationId, runtime);
-    writeFileSync(station.profilePath, `${stationYaml}# changed after snapshots\n`, "utf8");
+    const frozenProfile = readFileSync(station.profilePath, "utf8");
+    writeFileSync(station.profilePath, `${frozenProfile}# changed after snapshots\n`, "utf8");
 
     expect(projectA.snapshotId).not.toBe(projectB.snapshotId);
-    expect(readFileSync(projectA.profilePath, "utf8")).toBe(stationYaml);
-    expect(readFileSync(projectB.profilePath, "utf8")).toBe(stationYaml);
+    expect(readFileSync(projectA.profilePath, "utf8")).toBe(frozenProfile);
+    expect(readFileSync(projectB.profilePath, "utf8")).toBe(frozenProfile);
     expect(() => registry.snapshot(tempRoot("qdevbot-project-c-"), station.stationId, runtime)).toThrow(/changed after validation/i);
   });
 });

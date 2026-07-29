@@ -6,7 +6,9 @@ export type DesktopOperationKind =
   | "cell-execution"
   | "tool-enqueue"
   | "measurement-run"
-  | "hardware-operation";
+  | "hardware-operation"
+  | "safety-finalization"
+  | "emergency-stop";
 
 export type DesktopOperationPhase =
   | "before-send"

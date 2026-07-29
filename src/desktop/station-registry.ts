@@ -16,9 +16,24 @@ import type {
   DesktopStationControlDescriptorV1,
   DesktopStationSummary,
 } from "./contract.js";
+import {
+  SIMULATED_STATION_DRIVER_FILENAME,
+  SIMULATED_STATION_DRIVER_SOURCE,
+  SIMULATED_STATION_PROFILE_YAML,
+  SIMULATED_STATION_PROVIDER_ID,
+  SIMULATED_STATION_PROVIDER_REVISION,
+  simulatedStationControlDescriptor,
+} from "./simulated-station-provider.js";
+
+export interface DesktopFrozenDriverSource {
+  relativePath: string;
+  path: string;
+  sha256: string;
+}
 
 export interface DesktopStationRecord extends DesktopStationSummary {
   controlDescriptorPath?: string;
+  driverSources?: DesktopFrozenDriverSource[];
   importedAt: string;
   endpoint?: Omit<DesktopMcpEndpoint, "headers">;
 }
@@ -32,6 +47,7 @@ export interface DesktopStationSnapshot {
   controlDescriptorPath: string;
   controlDescriptorHash: string;
   safetyProvider: { providerId: string; providerRevision: string };
+  driverSources: DesktopFrozenDriverSource[];
   interpreter: string;
   dependencies: string[];
   endpoint: Omit<DesktopMcpEndpoint, "headers">;
@@ -44,6 +60,7 @@ export interface PersistValidatedStationInput {
   stationType: DesktopStationSummary["stationType"];
   controlReadiness: DesktopStationSummary["controlReadiness"];
   controlDescriptor?: DesktopStationControlDescriptorV1;
+  driverSources?: Array<{ relativePath: string; source: string }>;
   endpoint?: Omit<DesktopMcpEndpoint, "headers">;
 }
 
@@ -62,6 +79,24 @@ function descriptorIdentity(descriptor: DesktopStationControlDescriptorV1) {
   };
 }
 
+function safeDriverRelativePath(relativePath: string): string {
+  if (!/^[a-zA-Z0-9_.-]+$/.test(relativePath) || relativePath === "." || relativePath === "..") {
+    throw new Error(`Unsafe Station driver source path: ${relativePath}`);
+  }
+  return relativePath;
+}
+
+function isExactBundledSimulator(input: PersistValidatedStationInput): boolean {
+  return input.stationType === "simulated"
+    && input.stationYaml === SIMULATED_STATION_PROFILE_YAML
+    && input.controlDescriptor?.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
+    && input.controlDescriptor.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION
+    && JSON.stringify(input.controlDescriptor) === JSON.stringify(simulatedStationControlDescriptor())
+    && input.driverSources?.length === 1
+    && input.driverSources[0].relativePath === SIMULATED_STATION_DRIVER_FILENAME
+    && input.driverSources[0].source === SIMULATED_STATION_DRIVER_SOURCE;
+}
+
 export class DesktopStationRegistry {
   constructor(readonly registryPath: string) {
     mkdirSync(registryPath, { recursive: true, mode: 0o700 });
@@ -70,6 +105,9 @@ export class DesktopStationRegistry {
 
   /** Persist content that the Station draft service has already validated. */
   persistValidatedProfile(input: PersistValidatedStationInput): DesktopStationRecord {
+    if (input.controlReadiness === "ready" && !isExactBundledSimulator(input)) {
+      throw new Error("Only an exact bundled Station safety provider and reviewed driver may be persisted as control-ready.");
+    }
     const stationId = randomUUID();
     const temporaryPath = join(this.registryPath, `.${stationId}.tmp`);
     const stationPath = join(this.registryPath, stationId);
@@ -87,6 +125,17 @@ export class DesktopStationRegistry {
         controlDescriptorHash = hashText(descriptorText);
         safetyProvider = descriptorIdentity(input.controlDescriptor);
       }
+      const driverSources = (input.driverSources ?? []).map((driver) => {
+        const relativePath = safeDriverRelativePath(driver.relativePath);
+        const path = join(temporaryPath, "drivers", relativePath);
+        mkdirSync(join(temporaryPath, "drivers"), { recursive: true, mode: 0o700 });
+        writeFileSync(path, driver.source, { encoding: "utf8", mode: 0o600 });
+        return {
+          relativePath,
+          path: join(stationPath, "drivers", relativePath),
+          sha256: hashText(driver.source),
+        };
+      });
       const record: DesktopStationRecord = {
         stationId,
         name: input.name,
@@ -97,6 +146,7 @@ export class DesktopStationRegistry {
         controlDescriptorPath: controlDescriptorPath ? join(stationPath, "station.control.json") : undefined,
         controlDescriptorHash,
         safetyProvider,
+        driverSources,
         importedAt: new Date().toISOString(),
         health: "unknown",
         safetyLock: false,
@@ -131,27 +181,16 @@ export class DesktopStationRegistry {
     controlReadiness: DesktopStationSummary["controlReadiness"],
     name = "QDevBot Simulated Station",
   ): DesktopStationRecord {
-    const profile = [
-      "# General-purpose public tutorial Station",
-      "instruments:",
-      "  demo_gate:",
-      "    type: qcodes.instrument_drivers.mock_instruments.DummyInstrument",
-      "    init:",
-      "      gates: [dac1]",
-      "    parameters:",
-      "      dac1:",
-      "        label: Demo gate voltage",
-      "        unit: V",
-      "        limits: [-1.0, 1.0]",
-      "        monitor: true",
-      "",
-    ].join("\n");
     return this.persistValidatedProfile({
       name,
       stationType: "simulated",
-      stationYaml: profile,
+      stationYaml: SIMULATED_STATION_PROFILE_YAML,
       controlReadiness,
       controlDescriptor: descriptor,
+      driverSources: [{
+        relativePath: SIMULATED_STATION_DRIVER_FILENAME,
+        source: SIMULATED_STATION_DRIVER_SOURCE,
+      }],
       endpoint: { url: "managed://instrmcp", transport: "stdio", local: true },
     });
   }
@@ -188,6 +227,7 @@ export class DesktopStationRegistry {
       health: raw.health ?? "unknown",
       safetyLock: raw.safetyLock ?? false,
       controlReadiness: raw.controlReadiness ?? "invalid",
+      driverSources: raw.driverSources ?? [],
       importedAt: raw.importedAt ?? new Date(0).toISOString(),
     };
   }
@@ -208,11 +248,25 @@ export class DesktopStationRegistry {
     if (!station.controlDescriptorPath || !station.controlDescriptorHash || !station.safetyProvider) {
       throw new Error("Control-ready Station metadata is incomplete.");
     }
+    if (
+      station.stationType !== "simulated"
+      || station.profileHash !== hashText(SIMULATED_STATION_PROFILE_YAML)
+      || station.safetyProvider.providerId !== SIMULATED_STATION_PROVIDER_ID
+      || station.safetyProvider.providerRevision !== SIMULATED_STATION_PROVIDER_REVISION
+    ) {
+      throw new Error("No exact audited Desktop safety provider is registered for this control-ready Station.");
+    }
     if (hashFile(station.profilePath) !== station.profileHash) {
       throw new Error("Station Profile changed after validation; validate it again before creating a snapshot.");
     }
     if (!existsSync(station.controlDescriptorPath) || hashFile(station.controlDescriptorPath) !== station.controlDescriptorHash) {
       throw new Error("Station control descriptor changed after validation; validate it again before creating a snapshot.");
+    }
+    for (const driver of station.driverSources ?? []) {
+      safeDriverRelativePath(driver.relativePath);
+      if (!existsSync(driver.path) || hashFile(driver.path) !== driver.sha256) {
+        throw new Error(`Station driver source changed after validation: ${driver.relativePath}.`);
+      }
     }
     const snapshotId = randomUUID();
     const snapshotPath = join(projectPath, ".qdevbot", "station-snapshots", snapshotId);
@@ -222,6 +276,13 @@ export class DesktopStationRegistry {
     const manifestPath = join(snapshotPath, "snapshot.json");
     copyFileSync(station.profilePath, profilePath);
     copyFileSync(station.controlDescriptorPath, controlDescriptorPath);
+    const driverSources = (station.driverSources ?? []).map((driver) => {
+      const relativePath = safeDriverRelativePath(driver.relativePath);
+      const path = join(snapshotPath, "drivers", relativePath);
+      mkdirSync(join(snapshotPath, "drivers"), { recursive: true, mode: 0o700 });
+      copyFileSync(driver.path, path);
+      return { relativePath, path, sha256: driver.sha256 };
+    });
     const endpoint = { url: runtime.endpoint.url, transport: runtime.endpoint.transport, local: runtime.endpoint.local };
     const snapshot: DesktopStationSnapshot = {
       snapshotId,
@@ -232,6 +293,7 @@ export class DesktopStationRegistry {
       controlDescriptorPath,
       controlDescriptorHash: station.controlDescriptorHash,
       safetyProvider: structuredClone(station.safetyProvider),
+      driverSources,
       interpreter: runtime.interpreter,
       dependencies: [...runtime.dependencies].sort(),
       endpoint,

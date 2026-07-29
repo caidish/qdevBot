@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
@@ -137,7 +137,7 @@ describe("DesktopLifecycleSupervisor", () => {
   });
 
   it("enters safety-state-unknown when finalization fails", async () => {
-    const { first, driver, events, supervisor } = setup();
+    const { store, first, driver, events, supervisor } = setup();
     vi.mocked(driver.runSafetyFinalization).mockRejectedValueOnce(new Error("source did not reach zero"));
     await supervisor.openProject();
     await supervisor.startExperiment({
@@ -151,5 +151,63 @@ describe("DesktopLifecycleSupervisor", () => {
     expect(result.runtime.safetyLock).toBe(true);
     expect(events).toContain("runtime.failed");
     expect(events).toContain("experiment.stopped");
+    const restarted = new DesktopLifecycleSupervisor(store, driver);
+    expect(restarted.getStatus().safetyLock).toBe(true);
+  });
+
+  it("persists operationId before dispatch and records a completed finalization", async () => {
+    const { store, first, driver, supervisor } = setup();
+    await supervisor.openProject();
+    await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+
+    await supervisor.stopExperiment(first.experimentId);
+    const call = vi.mocked(driver.runSafetyFinalization).mock.calls[0];
+    expect(call[0]).toBe("snapshot-a");
+    expect(call[1]).toMatchObject({ preserveDeclaredState: false, operationId: expect.any(String) });
+    const entries = readFileSync(join(store.projectPath, ".qdevbot", "operations.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { operationId: string; phase: string });
+    expect(entries.map((entry) => entry.phase)).toEqual(["before-send", "sent", "result-received", "committed"]);
+    expect(new Set(entries.map((entry) => entry.operationId))).toEqual(new Set([call[1].operationId]));
+  });
+
+  it("still runs safety finalization when the Agent graceful-stop request fails", async () => {
+    const { first, driver, supervisor } = setup();
+    vi.mocked(driver.requestGracefulStop).mockRejectedValueOnce(new Error("Agent is hung"));
+    await supervisor.openProject();
+    await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+
+    const result = await supervisor.stopExperiment(first.experimentId);
+    expect(driver.runSafetyFinalization).toHaveBeenCalledOnce();
+    expect(result.runtime.safetyLock).toBe(false);
+    expect(result.session.status).toBe("stopped");
+  });
+
+  it("fails closed after a restart with an unacknowledged safety operation", () => {
+    const { store, driver } = setup();
+    writeFileSync(join(store.projectPath, ".qdevbot", "safety-state.json"), JSON.stringify({
+      schemaVersion: 1,
+      safetyLock: false,
+      pendingOperation: {
+        operationId: "pending-operation",
+        kind: "emergency-stop",
+        stationSnapshotId: "snapshot-a",
+        startedAt: new Date().toISOString(),
+      },
+    }), "utf8");
+
+    const restarted = new DesktopLifecycleSupervisor(store, driver);
+    expect(restarted.getStatus().safetyLock).toBe(true);
   });
 });

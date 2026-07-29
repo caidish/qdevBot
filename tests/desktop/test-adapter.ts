@@ -10,7 +10,6 @@ import {
 import {
   DESKTOP_SCHEMA_VERSION,
   type DesktopRequest,
-  type DesktopStationControlDescriptorV1,
   type DesktopStationHealth,
 } from "../../src/desktop/contract.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
@@ -18,6 +17,7 @@ import { DesktopConfigService } from "../../src/desktop/config-service.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
 import type { DesktopRuntimeDriver } from "../../src/desktop/lifecycle-supervisor.js";
+import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
 
 const roots: string[] = [];
 
@@ -82,19 +82,7 @@ function setup() {
   roots.push(projectPath);
   const projectStore = DesktopProjectStore.create(projectPath, "Adapter Project");
   const stationRegistry = new DesktopStationRegistry(join(projectPath, "test-stations"));
-  const simulatedDescriptor: DesktopStationControlDescriptorV1 = {
-    schemaVersion: "qdevbot.station-control/1",
-    health: { readbacks: [{ instrument: "demo_gate", parameter: "dac1" }], identityQueries: [] },
-    safetyProvider: {
-      providerId: "test.fake-runtime-provider",
-      providerRevision: "c".repeat(64),
-      abortSummary: "Abort fake runtime",
-      finalizationSummary: "Finalize fake runtime",
-      finalReadbacks: [{ instrument: "demo_gate", parameter: "dac1" }],
-      preserveStateSupported: false,
-    },
-  };
-  const station = stationRegistry.createSimulated(simulatedDescriptor, "ready");
+  const station = stationRegistry.createSimulated(simulatedStationControlDescriptor(), "ready");
   const experiment = projectStore.createExperiment({ name: "Adapter Experiment", stationId: station.stationId });
   projectStore.createSession({
     experimentId: experiment.experimentId,

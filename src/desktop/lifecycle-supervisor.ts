@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type {
   DesktopEvent,
   DesktopEventPayloads,
@@ -11,6 +13,7 @@ import type {
 } from "./contract.js";
 import { DESKTOP_SCHEMA_VERSION } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
+import { DesktopOperationLedger, type DesktopOperationKind } from "./operation-ledger.js";
 
 export interface DesktopRuntimeDriver {
   getRuntimeIdentity?(): {
@@ -32,9 +35,12 @@ export interface DesktopRuntimeDriver {
   requestGracefulStop(experimentId: string): Promise<{ taskStatus: string }>;
   runSafetyFinalization(
     stationSnapshotId: string,
-    options: { preserveDeclaredState: boolean },
+    options: { preserveDeclaredState: boolean; operationId: string },
   ): Promise<{ finalReadbacks: Record<string, unknown> }>;
-  requestEmergencyStop(stationSnapshotId: string): Promise<{ finalReadbacks: Record<string, unknown> }>;
+  requestEmergencyStop(
+    stationSnapshotId: string,
+    options: { operationId: string; reason?: string },
+  ): Promise<{ finalReadbacks: Record<string, unknown> }>;
 }
 
 export type DesktopLifecycleEventSink = (event: DesktopEvent) => void;
@@ -55,24 +61,58 @@ export interface StartExperimentInput {
   confirmConcurrentAnalysis?: boolean;
 }
 
-const initialRuntime = (): DesktopRuntimeStatus => ({
+const initialRuntime = (safetyLock = false): DesktopRuntimeStatus => ({
   projectServer: "stopped",
   agent: "stopped",
   kernel: "stopped",
   instrMcp: "disconnected",
-  safetyLock: false,
+  safetyLock,
 });
 
+interface PersistedDesktopSafetyState {
+  schemaVersion: 1;
+  safetyLock: boolean;
+  pendingOperation?: {
+    operationId: string;
+    kind: "safety-finalization" | "emergency-stop";
+    stationSnapshotId: string;
+    startedAt: string;
+  };
+  lastFailure?: { occurredAt: string; summary: string };
+}
+
+function writeJsonAtomic(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  renameSync(temporary, path);
+}
+
 export class DesktopLifecycleSupervisor {
-  private runtime = initialRuntime();
+  private runtime: DesktopRuntimeStatus;
   private readonly kernels = new Map<string, ActiveKernel>();
   private control: ActiveKernel | null = null;
+  private readonly safetyStatePath: string;
+  private readonly operationLedger: DesktopOperationLedger;
 
   constructor(
     private readonly store: DesktopProjectStore,
     private readonly driver: DesktopRuntimeDriver,
     private readonly emitEvent: DesktopLifecycleEventSink = () => {},
-  ) {}
+  ) {
+    this.safetyStatePath = join(store.projectPath, ".qdevbot", "safety-state.json");
+    this.operationLedger = new DesktopOperationLedger(join(store.projectPath, ".qdevbot", "operations.jsonl"));
+    const persisted = this.readSafetyState();
+    if (persisted.pendingOperation) {
+      persisted.safetyLock = true;
+      persisted.lastFailure = {
+        occurredAt: new Date().toISOString(),
+        summary: `Desktop restarted before ${persisted.pendingOperation.kind} ${persisted.pendingOperation.operationId} was acknowledged.`,
+      };
+      writeJsonAtomic(this.safetyStatePath, persisted);
+    }
+    this.runtime = initialRuntime(persisted.safetyLock);
+  }
 
   getStatus(): DesktopRuntimeStatus {
     return structuredClone(this.runtime);
@@ -208,15 +248,28 @@ export class DesktopLifecycleSupervisor {
     let safetyFinalization: "completed" | "failed" = "completed";
     try {
       taskStatus = (await this.driver.requestGracefulStop(experimentId)).taskStatus;
+    } catch (error) {
+      taskStatus = `graceful stop failed: ${error instanceof Error ? error.message : String(error)}`;
+      this.emitRuntimeFailure("agent-stop", error, true, active.sessionId);
+    }
+    const operationId = this.beginSafetyOperation("safety-finalization", active.stationSnapshotId!);
+    try {
+      this.markSafetyOperationSent(operationId, "safety-finalization");
       finalReadbacks = (await this.driver.runSafetyFinalization(active.stationSnapshotId!, {
         preserveDeclaredState,
+        operationId,
       })).finalReadbacks;
+      this.completeSafetyOperation(operationId, "safety-finalization", finalReadbacks);
     } catch (error) {
       safetyFinalization = "failed";
-      this.runtime.safetyLock = true;
+      this.failSafetyOperation(operationId, "safety-finalization", error);
       this.emitRuntimeFailure("safety-finalization", error, false, active.sessionId);
     } finally {
-      await this.driver.stopKernel(active.kernelId);
+      try {
+        await this.driver.stopKernel(active.kernelId);
+      } catch (error) {
+        this.emitRuntimeFailure("control-kernel-stop", error, true, active.sessionId);
+      }
       this.kernels.delete(active.sessionId);
       this.control = null;
       delete this.runtime.controlExperimentId;
@@ -246,31 +299,39 @@ export class DesktopLifecycleSupervisor {
       throw new Error(`Experiment ${experimentId} is not the active control Experiment.`);
     }
     const active = this.control;
+    const operationId = this.beginSafetyOperation("emergency-stop", active.stationSnapshotId!);
+    let result: { finalReadbacks: Record<string, unknown> };
     try {
-      const result = await this.driver.requestEmergencyStop(active.stationSnapshotId!);
-      await this.driver.stopKernel(active.kernelId);
-      this.control = null;
-      this.kernels.delete(active.sessionId);
-      delete this.runtime.controlExperimentId;
-      this.runtime.kernel = this.kernels.size > 0 ? "ready" : "stopped";
-      this.runtime.instrMcp = "disconnected";
-      this.runtime.agent = "stopped";
-      const session = this.store.updateSession(active.sessionId, {
-        status: "stopped",
-        endedAt: new Date().toISOString(),
-      });
-      this.emit("experiment.stopped", {
-        source: "emergency",
-        taskStatus: reason || "emergency stop",
-        safetyFinalization: "completed",
-        finalReadbacks: result.finalReadbacks,
-      }, experimentId, active.sessionId);
-      return { session, runtime: this.getStatus(), finalReadbacks: result.finalReadbacks };
+      this.markSafetyOperationSent(operationId, "emergency-stop");
+      result = await this.driver.requestEmergencyStop(active.stationSnapshotId!, { operationId, reason });
+      this.completeSafetyOperation(operationId, "emergency-stop", result.finalReadbacks);
     } catch (error) {
-      this.runtime.safetyLock = true;
+      this.failSafetyOperation(operationId, "emergency-stop", error);
       this.emitRuntimeFailure("emergency-stop", error, false, active.sessionId);
       throw error;
     }
+    try {
+      await this.driver.stopKernel(active.kernelId);
+    } catch (error) {
+      this.emitRuntimeFailure("control-kernel-stop", error, true, active.sessionId);
+    }
+    this.control = null;
+    this.kernels.delete(active.sessionId);
+    delete this.runtime.controlExperimentId;
+    this.runtime.kernel = this.kernels.size > 0 ? "ready" : "stopped";
+    this.runtime.instrMcp = "disconnected";
+    this.runtime.agent = "stopped";
+    const session = this.store.updateSession(active.sessionId, {
+      status: "stopped",
+      endedAt: new Date().toISOString(),
+    });
+    this.emit("experiment.stopped", {
+      source: "emergency",
+      taskStatus: reason || "emergency stop",
+      safetyFinalization: "completed",
+      finalReadbacks: result.finalReadbacks,
+    }, experimentId, active.sessionId);
+    return { session, runtime: this.getStatus(), finalReadbacks: result.finalReadbacks };
   }
 
   async recoverExperiment(experimentId: string, component: string): Promise<{
@@ -278,6 +339,9 @@ export class DesktopLifecycleSupervisor {
     stationHealth: DesktopStationHealth;
     mcpEndpoint?: DesktopMcpEndpoint;
   }> {
+    if (this.runtime.safetyLock) {
+      throw new Error("Recovery is blocked by the safety-state-unknown lock; resolve and verify Station state first.");
+    }
     if (!this.control || this.control.experimentId !== experimentId) {
       throw new Error(`Experiment ${experimentId} is not the active control Experiment.`);
     }
@@ -330,7 +394,7 @@ export class DesktopLifecycleSupervisor {
     }
     this.kernels.clear();
     await this.driver.stopProjectServer();
-    this.runtime = initialRuntime();
+    this.runtime = initialRuntime(this.readSafetyState().safetyLock);
   }
 
   private emit<E extends DesktopEventType>(
@@ -351,6 +415,70 @@ export class DesktopLifecycleSupervisor {
       occurredAt: new Date().toISOString(),
       payload,
     } as DesktopEvent);
+  }
+
+  private readSafetyState(): PersistedDesktopSafetyState {
+    if (!existsSync(this.safetyStatePath)) return { schemaVersion: 1, safetyLock: false };
+    try {
+      const state = JSON.parse(readFileSync(this.safetyStatePath, "utf8")) as PersistedDesktopSafetyState;
+      if (state.schemaVersion !== 1 || typeof state.safetyLock !== "boolean") throw new Error("invalid schema");
+      return state;
+    } catch (error) {
+      return {
+        schemaVersion: 1,
+        safetyLock: true,
+        lastFailure: {
+          occurredAt: new Date().toISOString(),
+          summary: `Safety state could not be read: ${error instanceof Error ? error.message : String(error)}`,
+        },
+      };
+    }
+  }
+
+  private beginSafetyOperation(
+    kind: "safety-finalization" | "emergency-stop",
+    stationSnapshotId: string,
+  ): string {
+    const operationId = randomUUID();
+    const state: PersistedDesktopSafetyState = {
+      schemaVersion: 1,
+      safetyLock: this.runtime.safetyLock,
+      pendingOperation: { operationId, kind, stationSnapshotId, startedAt: new Date().toISOString() },
+    };
+    writeJsonAtomic(this.safetyStatePath, state);
+    this.operationLedger.append({
+      operationId,
+      kind,
+      phase: "before-send",
+      details: { stationSnapshotId },
+    });
+    return operationId;
+  }
+
+  private markSafetyOperationSent(operationId: string, kind: DesktopOperationKind): void {
+    this.operationLedger.append({ operationId, kind, phase: "sent" });
+  }
+
+  private completeSafetyOperation(
+    operationId: string,
+    kind: DesktopOperationKind,
+    finalReadbacks: Record<string, unknown>,
+  ): void {
+    this.operationLedger.append({ operationId, kind, phase: "result-received", details: { finalReadbacks } });
+    this.operationLedger.append({ operationId, kind, phase: "committed" });
+    this.runtime.safetyLock = false;
+    writeJsonAtomic(this.safetyStatePath, { schemaVersion: 1, safetyLock: false } satisfies PersistedDesktopSafetyState);
+  }
+
+  private failSafetyOperation(operationId: string, kind: DesktopOperationKind, error: unknown): void {
+    const summary = error instanceof Error ? error.message : String(error);
+    this.operationLedger.append({ operationId, kind, phase: "failed", details: { summary } });
+    this.runtime.safetyLock = true;
+    writeJsonAtomic(this.safetyStatePath, {
+      schemaVersion: 1,
+      safetyLock: true,
+      lastFailure: { occurredAt: new Date().toISOString(), summary },
+    } satisfies PersistedDesktopSafetyState);
   }
 
   private emitRuntimeFailure(

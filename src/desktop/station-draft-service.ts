@@ -11,6 +11,10 @@ import type {
   DesktopStationDraftIssue,
   DesktopStationDraftValidation,
 } from "./contract.js";
+import {
+  SIMULATED_STATION_PROVIDER_ID,
+  SIMULATED_STATION_PROVIDER_REVISION,
+} from "./simulated-station-provider.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -23,6 +27,11 @@ interface PythonValidationResult {
 }
 
 type ProviderResolver = (providerId: string, providerRevision: string) => boolean;
+
+function hasBundledProvider(providerId: string, providerRevision: string): boolean {
+  return providerId === SIMULATED_STATION_PROVIDER_ID
+    && providerRevision === SIMULATED_STATION_PROVIDER_REVISION;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -162,7 +171,7 @@ export class DesktopStationDraftService {
       ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python"),
     private readonly instrMcpRepository = process.env.QDEVBOT_INSTRMCP_PATH
       ?? join(homedir(), "instrMCP"),
-    private readonly hasProvider: ProviderResolver = () => false,
+    private readonly hasProvider: ProviderResolver = hasBundledProvider,
   ) {}
 
   async catalog(): Promise<DesktopStationAssistantCatalog> {
