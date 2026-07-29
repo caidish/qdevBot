@@ -573,11 +573,21 @@ export class DesktopStore {
       this.pushToast(payload.severity, payload.title, payload.body);
     });
     client.on("runtime.failed", (payload) => {
-      this.set({ recoveryNotice: { component: payload.component, summary: payload.summary, recoverable: payload.recoverable } });
+      this.set({
+        recoveryNotice: { component: payload.component, summary: payload.summary, recoverable: payload.recoverable },
+        ...(payload.component === "live-observability" && this.state.runtime
+          ? { runtime: { ...this.state.runtime, instrMcp: "failed" as const } }
+          : {}),
+      });
       this.pushToast("error", "Runtime failure", payload.summary);
     });
     client.on("runtime.recovered", (payload) => {
-      this.set({ recoveryNotice: null });
+      this.set({
+        recoveryNotice: null,
+        ...(payload.component === "live-observability" && this.state.runtime
+          ? { runtime: { ...this.state.runtime, instrMcp: "connected" as const } }
+          : {}),
+      });
       this.pushToast("success", "Runtime recovered", `${payload.component} is back.`);
     });
     client.on("safety.locked", (payload, event) => {
@@ -714,9 +724,9 @@ export class DesktopStore {
           name: instrument.name,
           health: instrument.status,
           values: { ...existing.values, ...(instrument.readings ?? {}) },
-          limits: instrument.limits,
-          driver: instrument.driver,
-          logs: instrument.logs,
+          limits: instrument.limits ?? existing.limits,
+          driver: instrument.driver ?? existing.driver,
+          logs: instrument.logs ?? existing.logs,
           error: instrument.error,
         };
       }

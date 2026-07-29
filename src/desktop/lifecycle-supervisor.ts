@@ -310,6 +310,7 @@ export class DesktopLifecycleSupervisor {
         }, input.experimentId, session.sessionId);
       } catch (error) {
         await this.driver.stopKernel(kernel.kernelId).catch(() => {});
+        this.lastControlHealth = null;
         this.kernels.delete(session.sessionId);
         this.store.updateSession(session.sessionId, {
           status: "failed",
@@ -533,6 +534,7 @@ export class DesktopLifecycleSupervisor {
       ) throw new Error("Station health check failed after runtime recovery; hardware execution remains blocked.");
     } catch (error) {
       await this.driver.stopKernel(kernel.kernelId).catch(() => {});
+      this.lastControlHealth = null;
       this.runtime.kernel = "failed";
       this.runtime.instrMcp = "failed";
       throw error;
@@ -559,6 +561,7 @@ export class DesktopLifecycleSupervisor {
     }
     if (this.control) await this.stopExperiment(this.control.experimentId, "project-close");
     this.stopObservability();
+    this.lastControlHealth = null;
     for (const kernel of [...this.kernels.values()]) {
       await this.driver.stopKernel(kernel.kernelId);
       this.store.updateSession(kernel.sessionId, { status: "stopped", endedAt: new Date().toISOString() });

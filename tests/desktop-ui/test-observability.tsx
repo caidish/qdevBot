@@ -113,6 +113,41 @@ describe("INST: Instrument List", () => {
     await screen.findByTestId("instrument-window");
   });
 
+  it("INST-2b projects a live observability disconnect without discarding last-known readings", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find((session) => session.sessionId === store.getState().runtime?.controlSessionId)!;
+    fireEvent.click(screen.getByTestId("toggle-instrument-window"));
+    const window = await screen.findByTestId("instrument-window");
+    await within(window).findByTestId("reading-vi-mapper-field_T");
+    const lastKnown = within(window).getByTestId("reading-vi-mapper-field_T").textContent;
+
+    act(() => {
+      transport.emitForSession("station.health", {
+        checkedAt: new Date().toISOString(),
+        endpointStatus: "unreachable",
+        instruments: [{
+          id: "vi-mapper",
+          name: "VI mapper",
+          status: "failed",
+          error: "Live observability disconnected: connection refused",
+        }],
+        failures: ["Live observability disconnected: connection refused"],
+        safetyLock: false,
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+      transport.emitForSession("runtime.failed", {
+        component: "live-observability",
+        summary: "connection refused",
+        recoverable: true,
+        affectedSessionId: controlSession.sessionId,
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+    });
+
+    expect(within(window).getByText("InstrMCP not connected")).toBeTruthy();
+    expect(within(window).getByTestId("instrument-health-vi-mapper").textContent).toContain("failed");
+    expect(within(window).getByTestId("reading-vi-mapper-field_T").textContent).toBe(lastKnown);
+  });
+
   it("INST-3 floats, drags, resizes, and minimizes via store geometry", async () => {
     const { store } = await renderWorkspace();
     fireEvent.click(screen.getByTestId("toggle-instrument-window"));
