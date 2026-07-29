@@ -1,0 +1,202 @@
+// @vitest-environment jsdom
+/**
+ * S3 workspace tests from the PRD matrix: Experiment create/start/analysis
+ * confirm/Stop preview/Emergency Stop, safety lock + reconcile, runtime
+ * recovery, compact cell flow + JupyterLab expand + file tabs, resource
+ * discovery with per-resource identity confirmation, and the native picker.
+ */
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { App } from "../../desktop/webview/src/app/App";
+import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
+import { DesktopClient } from "../../desktop/webview/src/transport/client";
+import { MockTransport } from "../../desktop/webview/src/transport/mock";
+
+afterEach(() => cleanup());
+
+async function renderWorkspace() {
+  const transport = new MockTransport({ latency: 0 });
+  const client = new DesktopClient(transport);
+  const store = new DesktopStore(client);
+  render(
+    <StoreProvider value={store}>
+      <App />
+    </StoreProvider>,
+  );
+  await screen.findByTestId("agent-pane");
+  return { store, transport, client };
+}
+
+describe("EXP: Experiment lifecycle", () => {
+  it("EXP-1 creates an Experiment with a Station selection and selects it", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.click(screen.getByTestId("exp-new"));
+    const dialog = await screen.findByTestId("experiment-create");
+    fireEvent.change(within(dialog).getByTestId("exp-create-name"), { target: { value: "Field sweep" } });
+    fireEvent.change(within(dialog).getByTestId("exp-create-station"), { target: { value: "station-sim-01" } });
+    fireEvent.click(within(dialog).getByTestId("exp-create-submit"));
+
+    await screen.findByTestId("toast-success");
+    expect(store.getState().selection.experimentId).toBe("field-sweep-mock01");
+    expect(store.getState().project?.experiments.some((e) => e.name === "Field sweep")).toBe(true);
+    expect(screen.getByTestId("experiment-current").textContent).toContain("Field sweep");
+  });
+
+  it("EXP-2 starts a control session and shows running state in the tree", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.click(screen.getByTestId("exp-start-control"));
+    await waitFor(() => {
+      const experiment = store.getState().project?.experiments.find((e) => e.experimentId === "squid-tip-vi-sweep-a1b2c3d4");
+      expect(experiment?.sessions.at(-1)?.status).toBe("running");
+    });
+    expect(store.getState().selection.sessionId).toBeTruthy();
+  });
+
+  it("EXP-3 analysis start warns when another Experiment controls instruments, with suppression", async () => {
+    const { store } = await renderWorkspace();
+    // Fixture runtime says the control Experiment is squid-tip; select the other one.
+    const other = store.getState().project!.experiments.find((e) => e.experimentId === "tip-conditioning-e5f6a7b8")!;
+    store.selectExperiment(other);
+    await waitFor(() => {
+      expect(screen.getByTestId("experiment-current").textContent).toContain("Tip conditioning");
+    });
+    fireEvent.click(screen.getByTestId("exp-start-analysis"));
+
+    const dialog = await screen.findByTestId("analysis-confirm");
+    expect(dialog.textContent).toContain("no Station, no QCoDeS instruments, and no InstrMCP");
+    fireEvent.click(within(dialog).getByTestId("analysis-suppress"));
+    fireEvent.click(within(dialog).getByTestId("analysis-confirm-yes"));
+    await waitFor(() => {
+      expect(store.getState().project?.experiments.find((e) => e.experimentId === other.experimentId)?.sessions.at(-1)?.kernelMode).toBe("analysis");
+    });
+  });
+
+  it("EXP-4 Stop preview lists affected tasks and preserve capability before stopping", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("exp-stop"));
+    const dialog = await screen.findByTestId("stop-preview");
+    expect(within(dialog).getByTestId("stop-preview-tasks").textContent).toContain("V-I sweep");
+    expect(dialog.textContent).toContain("safety finalization");
+
+    // Preserve-state path only because the preview allows it.
+    fireEvent.click(within(dialog).getByTestId("stop-preserve"));
+    await screen.findByTestId("toast-info");
+  });
+
+  it("EXP-5 Emergency Stop is always visible and enters safety lock with failed instruments", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.click(screen.getByTestId("exp-estop"));
+    const dialog = await screen.findByTestId("estop-confirm");
+    expect(dialog.textContent).toContain("bypasses the Agent and the notebook");
+    fireEvent.click(within(dialog).getByTestId("estop-confirm-yes"));
+
+    const banner = await screen.findByTestId("safety-lock-banner");
+    expect(banner.textContent).toContain("nanonis");
+    expect(store.getState().safety?.safetyLock).toBe(true);
+  });
+});
+
+describe("SAFE/REC: safety reconcile and runtime recovery", () => {
+  it("SAFE-1 reconcile requires an explicit verified-recovery confirmation", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.click(screen.getByTestId("exp-estop"));
+    fireEvent.click(await screen.findByTestId("estop-confirm-yes"));
+    await screen.findByTestId("safety-lock-banner");
+
+    fireEvent.click(screen.getByTestId("safety-reconcile"));
+    fireEvent.click(await screen.findByTestId("safety-reconcile-confirm"));
+    await screen.findByTestId("toast-success");
+    expect(store.getState().safety?.safetyLock).toBe(false);
+    expect(screen.queryByTestId("safety-lock-banner")).toBeNull();
+  });
+
+  it("REC-1 runtime failure shows a component banner and recover clears it", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+
+    const banner = await screen.findByTestId("recovery-banner");
+    expect(banner.textContent).toContain("instrMCP");
+    fireEvent.click(screen.getByTestId("recovery-retry"));
+    await waitFor(() => {
+      expect(store.getState().recoveryNotice).toBeNull();
+    });
+    await screen.findByText("Runtime recovered");
+  });
+});
+
+describe("NB: notebook cell flow, JupyterLab expand, and file tabs", () => {
+  it("NB-1 compact cell flow shows key cells with status and outputs", async () => {
+    await renderWorkspace();
+    const flow = await screen.findByTestId("cell-flow");
+    expect(within(flow).getByTestId("cell-c1").textContent).toContain("mcp_start");
+    expect(within(flow).getByTestId("cell-c2").textContent).toContain("201 points");
+    expect(within(flow).getByTestId("cell-c3").textContent).toContain("markdown");
+  });
+
+  it("NB-2 expanding embeds JupyterLab at the runtime URL", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("notebook-expand"));
+    const iframe = await screen.findByTestId("jupyter-iframe");
+    expect((iframe as HTMLIFrameElement).src).toContain("http://127.0.0.1:8888/lab");
+  });
+
+  it("NB-3 file tabs read real content previews via project.files.read and open in JupyterLab with the token preserved", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("tab-files"));
+    const list = await screen.findByTestId("file-list");
+    fireEvent.click(within(list).getByTestId("file-readme.md"));
+
+    // Preview comes from project.files.read — real content, size, sha256.
+    const preview = await screen.findByTestId("file-preview");
+    expect(within(preview).getByTestId("file-preview-content").textContent).toContain("Auto Tip Measurement");
+    expect(preview.textContent).toContain("sha256:");
+
+    // Opening embeds JupyterLab with the token query intact, not appended.
+    fireEvent.click(within(preview).getByTestId("file-open-lab"));
+    const iframe = await screen.findByTestId("jupyter-iframe");
+    expect((iframe as HTMLIFrameElement).src).toBe(
+      "http://127.0.0.1:8888/lab/tree/readme.md?token=test-token-123",
+    );
+  });
+});
+
+describe("DISC: resource discovery with per-resource identity confirmation", () => {
+  it("DISC-1 discovery lists resources, policy, and unavailable kinds", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("nav-home"));
+    fireEvent.click(await screen.findByTestId("action-stations"));
+    fireEvent.click(await screen.findByTestId("discover-resources"));
+
+    const list = await screen.findByTestId("discovery-resources");
+    expect(list.textContent).toContain("USB0::0x1AB1::0x0615");
+    expect(screen.getByTestId("discovery-policy").textContent).toContain("no network scan");
+    expect(screen.getByTestId("discovery-unavailable").textContent).toContain("serial");
+  });
+
+  it("DISC-2 identity query requires an explicit per-resource confirmation", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("nav-home"));
+    fireEvent.click(await screen.findByTestId("action-stations"));
+    fireEvent.click(await screen.findByTestId("discover-resources"));
+    await screen.findByTestId("discovery-resources");
+
+    fireEvent.click(screen.getByTestId("identity-query-visa-usb0-1"));
+    fireEvent.click(await screen.findByTestId("identity-confirm-visa-usb0-1"));
+    const identity = await screen.findByTestId("identity-visa-usb0-1");
+    expect(identity.textContent).toContain("Simulated Instruments");
+    expect(identity.textContent).toContain("op-");
+  });
+});
+
+describe("PICKER: native directory selection", () => {
+  it("PICKER-1 Browse fills the path through the host picker", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("nav-home"));
+    fireEvent.click(await screen.findByTestId("action-open"));
+    fireEvent.click(await screen.findByTestId("open-browse"));
+    const input = (await screen.findByLabelText("Project directory")) as HTMLInputElement;
+    expect(input.value).toBe("/Users/scientist/Projects/picked-from-picker");
+  });
+});

@@ -1,0 +1,78 @@
+# QDevBot Desktop — frontend
+
+Desktop 前端（本目录）与后端（`src/desktop/`，主代理所有）的分界：
+
+- **契约唯一来源**：`src/desktop/contract.ts`（后端所有，本目录只以 `import type` 引用，类型擦除，零运行时耦合）。
+- **本目录所有**：webview UI（React）、设计系统、transport/client、UI-only mock、扩展与打包（后续切片）。
+- **不得修改**：`src/`、`tests/desktop/`、`demo/`。
+
+## 结构
+
+```
+desktop/
+  webview/                 # React 应用（同构：Vite dev / jsdom 测试 / 扩展 webview）
+    index.html             # standalone dev 入口（mock 或 VS Code host 自动选择）
+    vite.config.ts
+    tsconfig.json          # 独立于根 tsconfig（DOM + bundler resolution）
+    src/
+      design/tokens.css    # 简约 Neo 设计令牌 — 唯一视觉来源
+      design/app.css       # 布局与组件样式（只允许引用 tokens 变量；运行时几何除外）
+      transport/
+        types.ts           # DesktopTransport 接口 + schema 版本镜像（有测试钉住）
+        client.ts          # 类型化 DesktopClient（包络、配对、事件路由、错误）
+        inprocess.ts       # 进程内 transport — 集成测试用（真实 DesktopAdapter + fake bridge）
+        mock.ts            # UI-only mock（dev server + 组件测试；不进产品包）
+        vscode.ts          # 扩展 webview transport（postMessage ↔ host ↔ stdio child）
+        fixtures.ts        # 契约类型夹具（capabilities 与后端常量集合相等断言）
+      state/desktop-store.ts   # 事件接线 + 全部 actions（组件只见的 API）
+      app/                 # App 壳、Workspace、入口
+      features/            # welcome(+StationBuilder) / settings / project-manager / agent / status / observability
+  extension/               # QDevBot 品牌内置扩展
+    package.json           # manifest（commands/views/activation）
+    tsconfig.json
+    src/
+      child-bridge.ts      # stdio child：spawn `qdevbot --mode desktop`、握手、路由、崩溃诊断、精确回收（vscode-free）
+      webview-router.ts    # webview↔child 消息路由 + 原生目录选择桥（vscode-free）
+      extension.ts         # activation 薄胶（唯一 import vscode 的文件）
+  shell/
+    UPSTREAM.json          # Code OSS pin：repository/tag/commit/tarballUrl/tarballSha256
+    prepare.mjs            # fetch→sha256 校验→解包→patch queue→product overlay→stamp（幂等）
+    install-extension.mjs  # 确定性装入扩展/webview/adapter（INSTALL-MANIFEST 含逐文件 sha256；缺 icon 即失败）
+    dev-launch.mjs         # VS Code-compatible extension-host dev smoke（握手后 marker 校验，非 pinned Code OSS 启动证据）
+    product.qdevbot.json   # QDevBot 品牌 overlay（marketplace 关闭）
+    patches/series         # patch 队列顺序
+  （上游源码与缓存全部进 .cache/qdevbot-desktop-shell/，已 gitignore，永不提交）
+
+## 宿主证据口径
+
+- `desktop:dev-launch` 证明的是"扩展在**真实 VS Code-compatible extension host**（本机 VS Code 1.130.x）中激活且 stdio adapter 完成 schema 握手（marker 含 handshake=ok + 非空 adapter child PID）"。
+- 它**不是** pinned Code OSS 1.96.2 的启动证据；pinned tree 自身构建出可启动二进制属于 packaging 切片，当前明确 **FAIL/未交付**。
+- 不得以本 smoke 声称 packaged/pinned Code OSS 已可用。
+```
+
+## 命令
+
+```bash
+npm run desktop:dev        # Vite dev server（mock transport）→ http://localhost:5273
+npm run desktop:build      # webview 产物（稳定资产名 assets/index.js/css，供扩展宿主）
+npm run desktop:typecheck  # webview 严格类型检查
+npm run desktop:ext:build  # 扩展编译（child-bridge/router/extension）
+npm run desktop:prepare    # Code OSS 基座可复现准备（sha256 校验 + patch + overlay）
+npx vitest run tests/desktop-ui/   # 前端全部测试
+```
+
+## 反 mock 约定
+
+1. mock 只存在于 transport 层；组件只依赖 `DesktopClient` / `DesktopStore`。
+2. `tests/desktop-ui/test-adapter-integration.ts` 用**真实 DesktopAdapter + fake AgentBridge** 跑同一 client——后端行为变化（含未实现方法）会立即反映在该测试上。
+3. mock 广播的能力集由测试与真实契约 `DESKTOP_REQUEST_METHODS` 做集合相等断言，禁止硬编码数量。
+4. mock 响应跨边界一律拷贝（structuredClone/展开），模拟序列化语义，防止共享引用污染客户端状态。
+
+## 架构边界（主代理锁定，后续 goal queue 必须遵守）
+
+1. **LATER = 迭代切片，不是产品边界。** 最终交付覆盖完整 PRD（Experiment 生命周期、JupyterLab/cell flow、safety/E-stop/recovery、audit/data、tutorial、offline、原生通知、accessibility、packaging）。任何切片不得丢失这些面的导航位置、状态模型或事件接线；汇报只说切片完成，不称产品完成。
+2. **Station Assistant 事实来源（2026-07-29 修订）。** 可靠来源只有三个：instrMCP@7f5d854 `config/station.yaml` 的真实字段结构、当前选定 Python 环境内 QCoDeS 0.56.0 的 station JSON schema、对候选 module/class 的实际只读 import 验证。`config/drivers.yaml` 未被 InstrMCP 代码引用且多条路径在 QCoDeS 0.56.0 无法 import：**不得**渲染为可靠 driver catalog，默认不展示、不生成；最多标为"未经验证的遗留参考"。canonical station.yaml 的 `initial_value` 会在 QCoDeS `load_instrument` 时写硬件：Desktop 将其迁移为显式 consented action，绝不原样生成。safety manifest / outOfBand 只是候选 Desktop-owned 协议（未批准未接线），UI 不得表现为上游或已可用能力。Builder 等后端**更新后**的 catalog contract，不按旧 contract 实现。
+
+## 视觉：简约 Neo
+
+浅色中性画布 + 单一克制蓝 accent + 语义色仅用于状态；扁平表面、1px 发丝边框、圆角 ≤6px、卡片无阴影（阴影只留给菜单/通知浮层）。`demo/qdevbot-desktop/index.html` 仅作功能参考，其色值/阴影/卡片/栅格一律不继承。

@@ -1,0 +1,114 @@
+import { useRef, type PointerEvent, type ReactNode } from "react";
+import { useDesktopState, useDesktopStore, type FloatingWindowId } from "../../state/desktop-store";
+
+/**
+ * Floating window chrome: draggable by its header, resizable from the corner,
+ * minimizable to its title bar, closable. Position/size live in the store so
+ * windows keep their geometry across re-renders and panel toggles.
+ */
+export function FloatingWindow({
+  id,
+  title,
+  subtitle,
+  children,
+  testId,
+}: {
+  id: FloatingWindowId;
+  title: string;
+  subtitle?: string;
+  children: ReactNode;
+  testId: string;
+}) {
+  const store = useDesktopStore();
+  const { windows } = useDesktopState();
+  const window = windows[id];
+  const dragRef = useRef<{ offsetX: number; offsetY: number } | null>(null);
+  const resizeRef = useRef<{ startX: number; startY: number; width: number; height: number } | null>(null);
+
+  if (!window.open) return null;
+
+  const onHeaderPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).closest("button")) return;
+    dragRef.current = { offsetX: event.clientX - window.x, offsetY: event.clientY - window.y };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  };
+  const onHeaderPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    store.moveWindow(id, Math.max(8, event.clientX - drag.offsetX), Math.max(48, event.clientY - drag.offsetY));
+  };
+  const onHeaderPointerUp = () => {
+    dragRef.current = null;
+  };
+
+  const onResizePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    resizeRef.current = { startX: event.clientX, startY: event.clientY, width: window.width, height: window.height };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    event.stopPropagation();
+  };
+  const onResizePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const resize = resizeRef.current;
+    if (!resize) return;
+    store.resizeWindow(
+      id,
+      resize.width + (event.clientX - resize.startX),
+      resize.height + (event.clientY - resize.startY),
+    );
+  };
+  const onResizePointerUp = () => {
+    resizeRef.current = null;
+  };
+
+  return (
+    <section
+      className={`qdb-float${window.minimized ? " qdb-float--minimized" : ""}`}
+      style={{ left: window.x, top: window.y, width: window.width, height: window.minimized ? undefined : window.height }}
+      role="dialog"
+      aria-label={title}
+      aria-hidden={!window.open}
+      data-testid={testId}
+    >
+      <div
+        className="qdb-float-head"
+        onPointerDown={onHeaderPointerDown}
+        onPointerMove={onHeaderPointerMove}
+        onPointerUp={onHeaderPointerUp}
+        data-testid={`${testId}-head`}
+      >
+        <div className="qdb-float-title">
+          <b>{title}</b>
+          {subtitle && <span className="qdb-float-sub">{subtitle}</span>}
+        </div>
+        <button
+          className="qdb-icon-button"
+          onClick={() => store.minimizeWindow(id)}
+          aria-label={window.minimized ? `Restore ${title}` : `Minimize ${title}`}
+          data-testid={`${testId}-minimize`}
+        >
+          {window.minimized ? "▢" : "–"}
+        </button>
+        <button
+          className="qdb-icon-button"
+          onClick={() => store.closeWindow(id)}
+          aria-label={`Close ${title}`}
+          data-testid={`${testId}-close`}
+        >
+          ×
+        </button>
+      </div>
+      {!window.minimized && (
+        <>
+          <div className="qdb-float-body">{children}</div>
+          <div
+            className="qdb-float-resize"
+            onPointerDown={onResizePointerDown}
+            onPointerMove={onResizePointerMove}
+            onPointerUp={onResizePointerUp}
+            aria-hidden="true"
+            data-testid={`${testId}-resize`}
+          />
+        </>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,527 @@
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
+import { StationBuilder } from "./StationBuilder";
+
+function formatLastOpened(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString();
+}
+
+type Section = "open" | "new" | "tutorial" | "stations" | null;
+
+/**
+ * Welcome / Home. Recent Projects is the primary fast path (keyboard
+ * navigable list); Open/New/Tutorial/Station are progressive-disclosure
+ * secondary flows. Existing-directory initialization explains what Desktop
+ * will create and asks for explicit confirmation (PRD).
+ */
+export function WelcomeScreen() {
+  const store = useDesktopStore();
+  const { busy, recents, recentsLoading, restoreNotice } = useDesktopState();
+  const [section, setSection] = useState<Section>(null);
+  const [activeRecent, setActiveRecent] = useState(0);
+  const activeRecentRef = useRef(0);
+  const recentRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    recentRefs.current[activeRecent]?.focus();
+  }, [activeRecent, section]);
+
+  const moveRecent = (next: number) => {
+    activeRecentRef.current = next;
+    setActiveRecent(next);
+  };
+
+  const onRecentsKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (recents.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveRecent(Math.min(activeRecentRef.current + 1, recents.length - 1));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveRecent(Math.max(activeRecentRef.current - 1, 0));
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const entry = recents[activeRecentRef.current];
+      if (entry) void store.openRecentProject(entry);
+    }
+  };
+
+  return (
+    <div className="qdb-center-page">
+      <div className="qdb-home">
+        <header className="qdb-home-hero">
+          <span className="qdb-brand-mark">Q</span>
+          <div>
+            <h1 className="qdb-home-title">QDevBot Desktop</h1>
+            <p className="qdb-home-sub">Quantum-device experiments with the Agent, JupyterLab, and InstrMCP — one managed workspace.</p>
+          </div>
+        </header>
+
+        {restoreNotice && (
+          <p className="qdb-home-notice" role="status" data-testid="restore-notice">
+            {restoreNotice}
+          </p>
+        )}
+
+        <section className="qdb-home-recents" aria-label="Recent Projects">
+          <h2 className="qdb-home-heading">Recent Projects</h2>
+          {recentsLoading ? (
+            <p className="qdb-home-hint">Loading recent Projects…</p>
+          ) : recents.length === 0 ? (
+            <p className="qdb-home-hint" data-testid="recents-empty">
+              No recent Projects yet — open or create one below.
+            </p>
+          ) : (
+            <div
+              className="qdb-recents"
+              role="listbox"
+              aria-label="Recent Projects"
+              aria-activedescendant={recents[activeRecent] ? `recent-${recents[activeRecent].projectId}` : undefined}
+              onKeyDown={onRecentsKeyDown}
+              data-testid="recent-projects"
+            >
+              {recents.map((entry, index) => (
+                <button
+                  key={entry.projectId}
+                  id={`recent-${entry.projectId}`}
+                  role="option"
+                  aria-selected={index === activeRecent}
+                  ref={(node) => {
+                    recentRefs.current[index] = node;
+                  }}
+                  tabIndex={index === activeRecent ? 0 : -1}
+                  className={`qdb-recent${index === activeRecent ? " qdb-recent--active" : ""}${entry.available ? "" : " qdb-recent--missing"}`}
+                  onClick={() => {
+                    moveRecent(index);
+                    void store.openRecentProject(entry);
+                  }}
+                  disabled={busy}
+                  data-testid={`recent-${entry.projectId}`}
+                >
+                  <span className="qdb-recent-main">
+                    <span className="qdb-recent-name">
+                      {entry.name}
+                      {!entry.available && <span className="qdb-tag qdb-tag--warn">missing</span>}
+                    </span>
+                    <span className="qdb-recent-path">{entry.path}</span>
+                  </span>
+                  <span className="qdb-recent-time">{formatLastOpened(entry.lastOpenedAt)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <nav className="qdb-home-actions" aria-label="Get started">
+          <ActionRow label="Open Project…" section="open" current={section} onToggle={setSection} testId="action-open" />
+          <ActionRow label="New Project…" section="new" current={section} onToggle={setSection} testId="action-new" />
+          <ActionRow label="Run Tutorial…" section="tutorial" current={section} onToggle={setSection} testId="action-tutorial" />
+          <ActionRow label="Stations…" section="stations" current={section} onToggle={setSection} testId="action-stations" />
+        </nav>
+
+        {section === "open" && <OpenProjectPanel onDone={() => setSection(null)} />}
+        {section === "new" && <NewProjectPanel onDone={() => setSection(null)} />}
+        {section === "tutorial" && <TutorialPanel onDone={() => setSection(null)} />}
+        {section === "stations" && <StationsPanel />}
+
+        <footer className="qdb-home-foot">
+          <span>Keys stay local in ~/.qdevbot/config/ · no telemetry</span>
+          <button className="qdb-button" onClick={store.showSettings} data-testid="open-settings">
+            Model provider settings
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function ActionRow({
+  label,
+  section,
+  current,
+  onToggle,
+  testId,
+}: {
+  label: string;
+  section: Exclude<Section, null>;
+  current: Section;
+  onToggle: (section: Section) => void;
+  testId: string;
+}) {
+  return (
+    <button
+      className={`qdb-action-row${current === section ? " qdb-action-row--open" : ""}`}
+      onClick={() => onToggle(current === section ? null : section)}
+      aria-expanded={current === section}
+      data-testid={testId}
+    >
+      <span>{label}</span>
+      <span className="qdb-action-caret">{current === section ? "▾" : "▸"}</span>
+    </button>
+  );
+}
+
+function OpenProjectPanel({ onDone }: { onDone: () => void }) {
+  const store = useDesktopStore();
+  const { busy } = useDesktopState();
+  const [path, setPath] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [initCandidate, setInitCandidate] = useState<string | null>(null);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!path.trim()) {
+      setError("Enter the path of an existing QDevBot Desktop Project.");
+      return;
+    }
+    setError(null);
+    try {
+      await store.openProject(path.trim());
+      onDone();
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (/not an initialized/i.test(message)) {
+        setInitCandidate(path.trim());
+      } else {
+        setError(message);
+      }
+    }
+  };
+
+  if (initCandidate) {
+    return (
+      <section className="qdb-panel" data-testid="init-confirm">
+        <h3 className="qdb-panel-title">Initialize this directory as a Project?</h3>
+        <p className="qdb-panel-text">
+          <code>{initCandidate}</code> is not a QDevBot Desktop Project yet. Desktop will create visible directories
+          (<code>experiments/</code>, <code>data/</code>, <code>artifacts/</code>) and a hidden <code>.qdevbot/</code>{" "}
+          metadata directory. Existing contents are preserved.
+        </p>
+        <div className="qdb-panel-actions">
+          <button
+            className="qdb-button qdb-button--primary"
+            disabled={busy}
+            onClick={async () => {
+              try {
+                await store.openProject(initCandidate, { initializeIfNeeded: true });
+                onDone();
+              } catch (cause) {
+                setError(cause instanceof Error ? cause.message : String(cause));
+                setInitCandidate(null);
+              }
+            }}
+            data-testid="init-confirm-yes"
+          >
+            Initialize and open
+          </button>
+          <button className="qdb-button" onClick={() => setInitCandidate(null)} data-testid="init-confirm-no">
+            Cancel
+          </button>
+        </div>
+        {error && <p className="qdb-error-text" role="alert">{error}</p>}
+      </section>
+    );
+  }
+
+  return (
+    <form className="qdb-panel" onSubmit={submit} data-testid="open-project-form">
+      <div className="qdb-form-row">
+        <label className="qdb-field qdb-field--grow">
+          <span>Project directory</span>
+          <input
+            className="qdb-input"
+            value={path}
+            onChange={(event) => setPath(event.target.value)}
+            placeholder="/Users/you/Projects/auto-tip"
+            aria-label="Project directory"
+            autoFocus
+          />
+        </label>
+        <button
+          className="qdb-button"
+          type="button"
+          onClick={async () => {
+            const picked = await store.pickDirectory("Choose a Project directory");
+            if (picked) setPath(picked);
+          }}
+          data-testid="open-browse"
+        >
+          Browse…
+        </button>
+        <button className="qdb-button qdb-button--primary" type="submit" disabled={busy}>
+          Open
+        </button>
+      </div>
+      {error && (
+        <p className="qdb-error-text" role="alert" data-testid="welcome-error">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function NewProjectPanel({ onDone }: { onDone: () => void }) {
+  const store = useDesktopStore();
+  const { busy } = useDesktopState();
+  const [path, setPath] = useState("");
+  const [name, setName] = useState("");
+  const [review, setReview] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reviewSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!path.trim() || !name.trim()) {
+      setError("Enter both a directory and a name for the new Project.");
+      return;
+    }
+    setError(null);
+    setReview(true);
+  };
+
+  if (review) {
+    return (
+      <section className="qdb-panel" data-testid="new-project-review">
+        <h3 className="qdb-panel-title">Create “{name}”?</h3>
+        <p className="qdb-panel-text">
+          At <code>{path.trim()}</code> Desktop creates <code>experiments/</code>, <code>data/</code>,{" "}
+          <code>artifacts/</code>, and hidden <code>.qdevbot/</code> metadata.
+        </p>
+        <div className="qdb-panel-actions">
+          <button
+            className="qdb-button qdb-button--primary"
+            disabled={busy}
+            onClick={async () => {
+              try {
+                await store.createProject(path.trim(), name.trim());
+                onDone();
+              } catch (cause) {
+                setError(cause instanceof Error ? cause.message : String(cause));
+                setReview(false);
+              }
+            }}
+            data-testid="new-project-confirm"
+          >
+            Create Project
+          </button>
+          <button className="qdb-button" onClick={() => setReview(false)} data-testid="new-project-back">
+            Back
+          </button>
+        </div>
+        {error && <p className="qdb-error-text" role="alert">{error}</p>}
+      </section>
+    );
+  }
+
+  return (
+    <form className="qdb-panel" onSubmit={reviewSubmit} data-testid="new-project-form">
+      <div className="qdb-form-row">
+        <label className="qdb-field qdb-field--grow">
+          <span>Directory</span>
+          <input
+            className="qdb-input"
+            value={path}
+            onChange={(event) => setPath(event.target.value)}
+            placeholder="/Users/you/Projects/field-calibration"
+            aria-label="New project directory"
+            autoFocus
+          />
+        </label>
+        <label className="qdb-field qdb-field--grow">
+          <span>Project name</span>
+          <input
+            className="qdb-input"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Field calibration"
+            aria-label="New project name"
+          />
+        </label>
+        <button className="qdb-button qdb-button--primary" type="submit" disabled={busy}>
+          Review
+        </button>
+      </div>
+      {error && (
+        <p className="qdb-error-text" role="alert" data-testid="welcome-error">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function TutorialPanel({ onDone }: { onDone: () => void }) {
+  const store = useDesktopStore();
+  const { tutorialBusy } = useDesktopState();
+  const [path, setPath] = useState("");
+  return (
+    <section className="qdb-panel" data-testid="run-tutorial">
+      <p className="qdb-panel-text">
+        Creates a sample Project with a simulated Station and guides you through a plan, an approval, a simulated
+        scan, and session recovery. No hardware involved.
+      </p>
+      <div className="qdb-form-row">
+        <label className="qdb-field qdb-field--grow">
+          <span>Tutorial directory (optional)</span>
+          <input
+            className="qdb-input"
+            value={path}
+            onChange={(event) => setPath(event.target.value)}
+            placeholder="Default: ~/QDevBot Projects/QDevBot Tutorial"
+            aria-label="Tutorial directory"
+          />
+        </label>
+        <button
+          className="qdb-button qdb-button--primary"
+          onClick={async () => {
+            await store.runTutorial(path.trim() || undefined);
+            onDone();
+          }}
+          disabled={tutorialBusy}
+          data-testid="run-tutorial-button"
+        >
+          {tutorialBusy ? "Creating…" : "Start tutorial"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function StationsPanel() {
+  const store = useDesktopStore();
+  const { stations, stationsLoading } = useDesktopState();
+  const [importPath, setImportPath] = useState("");
+  const [importName, setImportName] = useState("");
+  const [endpointName, setEndpointName] = useState("");
+  const [endpointUrl, setEndpointUrl] = useState("");
+
+  return (
+    <section className="qdb-panel" data-testid="welcome-stations">
+      {stationsLoading ? (
+        <p className="qdb-home-hint">Loading Stations…</p>
+      ) : stations.length === 0 ? (
+        <p className="qdb-home-hint">No Station registered yet. Import one, or add a remote endpoint.</p>
+      ) : (
+        <ul className="qdb-station-list" aria-label="Registered Stations">
+          {stations.map((station) => (
+            <li key={station.stationId} className="qdb-station-row" data-testid={`station-${station.stationId}`}>
+              <span className={`qdb-dot qdb-dot--${station.health === "healthy" ? "ok" : station.health === "degraded" ? "busy" : station.health === "failed" ? "danger" : "muted"}`} />
+              <span className="qdb-station-name">{station.name}</span>
+              <span className="qdb-station-path">{station.profilePath}</span>
+              <span className="qdb-tag" data-testid={`station-type-${station.stationId}`}>{station.stationType}</span>
+              <span
+                className={`qdb-tag ${station.controlReadiness === "ready" ? "qdb-tag--ok" : "qdb-tag--warn"}`}
+                title={station.controlReadiness === "ready" ? "Control-ready" : "Cannot start a control Session"}
+                data-testid={`station-readiness-${station.stationId}`}
+              >
+                {station.controlReadiness}
+              </span>
+              <span className="qdb-station-health">{station.health}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <form
+        className="qdb-panel-subform"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (!importPath.trim()) return;
+          const imported = await store.importStation({
+            sourcePath: importPath.trim(),
+            name: importName.trim() || undefined,
+          });
+          if (imported) {
+            setImportPath("");
+            setImportName("");
+          }
+        }}
+        data-testid="import-station-form"
+      >
+        <div className="qdb-form-row">
+          <label className="qdb-field qdb-field--grow">
+            <span>Import station.yaml</span>
+            <input
+              className="qdb-input"
+              value={importPath}
+              onChange={(event) => setImportPath(event.target.value)}
+              placeholder="/Users/you/stations/squid-lab/station.yaml"
+              aria-label="Station file path"
+            />
+          </label>
+          <button
+            className="qdb-button"
+            type="button"
+            onClick={async () => {
+              const picked = await store.pickFile("Choose a station.yaml or InstrMCP config", [
+                { name: "Station config", extensions: ["yaml", "yml", "json"] },
+              ]);
+              if (picked) setImportPath(picked);
+            }}
+            data-testid="import-browse"
+          >
+            Browse…
+          </button>
+          <label className="qdb-field qdb-field--grow">
+            <span>Name (optional)</span>
+            <input
+              className="qdb-input"
+              value={importName}
+              onChange={(event) => setImportName(event.target.value)}
+              placeholder="SQUID Lab Station"
+              aria-label="Import station name"
+            />
+          </label>
+          <button className="qdb-button" type="submit">
+            Import
+          </button>
+        </div>
+      </form>
+
+      <form
+        className="qdb-panel-subform"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (!endpointName.trim() || !endpointUrl.trim()) return;
+          const added = await store.addStationEndpoint({
+            name: endpointName.trim(),
+            endpoint: { url: endpointUrl.trim(), transport: "http", local: false },
+          });
+          if (added) {
+            setEndpointName("");
+            setEndpointUrl("");
+          }
+        }}
+        data-testid="endpoint-form"
+      >
+        <div className="qdb-form-row">
+          <label className="qdb-field qdb-field--grow">
+            <span>Remote endpoint name</span>
+            <input
+              className="qdb-input"
+              value={endpointName}
+              onChange={(event) => setEndpointName(event.target.value)}
+              placeholder="Bluefors rack PC"
+              aria-label="Endpoint name"
+            />
+          </label>
+          <label className="qdb-field qdb-field--grow">
+            <span>Endpoint URL</span>
+            <input
+              className="qdb-input"
+              value={endpointUrl}
+              onChange={(event) => setEndpointUrl(event.target.value)}
+              placeholder="http://192.168.1.20:3000"
+              aria-label="Endpoint URL"
+            />
+          </label>
+          <button className="qdb-button" type="submit">
+            Add endpoint
+          </button>
+        </div>
+      </form>
+      <StationBuilder />
+    </section>
+  );
+}

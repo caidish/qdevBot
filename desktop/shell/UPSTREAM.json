@@ -1,0 +1,10 @@
+{
+  "$comment": "Pinned Code - OSS upstream for the QDevBot Desktop shell. The fork does NOT track upstream; this commit is the reproducible base. The full upstream tree is fetched into .cache (git-ignored), never committed. Resolve flow: tag → commit sha recorded here; tarball sha256 verified on every prepare.",
+  "repository": "https://github.com/microsoft/vscode",
+  "tag": "1.96.2",
+  "commit": "fabdb6a30b49f79a7aba0f2ad9df9b399473380f",
+  "tarballUrl": "https://codeload.github.com/microsoft/vscode/tar.gz/fabdb6a30b49f79a7aba0f2ad9df9b399473380f",
+  "tarballSha256": "46790eff5703631c19a56f28b0d67bb93fdd562b520c8863f862e1d80ffabfac",
+  "tarballSha256Note": "Verified on every prepare; a mismatch aborts and the cache is removed.",
+  "jupyterLabNote": "JupyterLab 4.2+ runs as a managed sidecar server, embedded via webview iframe — not part of this fork's source."
+}

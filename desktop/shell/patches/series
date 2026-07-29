@@ -1,0 +1,4 @@
+# Patch queue for the pinned Code - OSS base, applied in order by prepare.mjs.
+# One patch per line, paths relative to desktop/shell/patches/. Keep patches
+# small, reviewable, and regenerable against UPSTREAM.json's commit.
+0001-qdevbot-build-info.patch

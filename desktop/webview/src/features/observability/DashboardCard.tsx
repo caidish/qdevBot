@@ -1,0 +1,165 @@
+import { useDesktopState, type DashboardCard, type MeasurementState } from "../../state/desktop-store";
+
+/** Parse a card source: measurement:<id> · measurement:<id>#<channel> · instrument:<id> · station:current */
+export function parseCardSource(source: string): { kind: "measurement" | "instrument" | "station"; id?: string; channel?: string } {
+  if (source.startsWith("measurement:")) {
+    const [id, channel] = source.slice("measurement:".length).split("#");
+    return { kind: "measurement", id, channel };
+  }
+  if (source.startsWith("instrument:")) return { kind: "instrument", id: source.slice("instrument:".length) };
+  return { kind: "station" };
+}
+
+function Sparkline({ points, testId }: { points: Array<{ x: number; y: number }>; testId: string }) {
+  if (points.length < 2) return <span className="qdb-empty-hint">Waiting for data…</span>;
+  const width = 220;
+  const height = 56;
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const [minX, maxX] = [Math.min(...xs), Math.max(...xs)];
+  const [minY, maxY] = [Math.min(...ys), Math.max(...ys)];
+  const spanX = maxX - minX || 1;
+  const spanY = maxY - minY || 1;
+  const path = points
+    .map((point, index) => {
+      const x = ((point.x - minX) / spanX) * (width - 4) + 2;
+      const y = height - 2 - ((point.y - minY) / spanY) * (height - 4);
+      return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const latest = points[points.length - 1]!;
+  return (
+    <div data-testid={testId}>
+      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="time series">
+        <path d={path} fill="none" stroke="var(--qdb-accent)" strokeWidth="1.5" />
+      </svg>
+      <div className="qdb-card-value">
+        {latest.y.toPrecision(4)} <span className="qdb-card-unit">latest · n={points.length}</span>
+      </div>
+    </div>
+  );
+}
+
+function HeatMap({ map, testId }: { map: NonNullable<MeasurementState[string]["map"]>; testId: string }) {
+  const min = Math.min(...map.values);
+  const max = Math.max(...map.values);
+  const span = max - min || 1;
+  return (
+    <div data-testid={testId}>
+      <div
+        className="qdb-heatmap"
+        style={{ gridTemplateColumns: `repeat(${map.width}, 1fr)` }}
+        role="img"
+        aria-label={`2D map ${map.xChannel} × ${map.yChannel}`}
+      >
+        {map.values.map((value, index) => {
+          const t = (value - min) / span;
+          return (
+            <span
+              key={index}
+              className="qdb-heatmap-cell"
+              style={{ background: `color-mix(in srgb, var(--qdb-accent) ${Math.round(12 + t * 76)}%, var(--qdb-bg))` }}
+              title={String(value)}
+            />
+          );
+        })}
+      </div>
+      <div className="qdb-card-unit">
+        {map.xChannel} × {map.yChannel} → {map.valueChannel}
+      </div>
+    </div>
+  );
+}
+
+function ProgressBar({ progress, testId }: { progress: NonNullable<MeasurementState[string]["progress"]>; testId: string }) {
+  const percent = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
+  return (
+    <div data-testid={testId}>
+      <div className="qdb-progress-track" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+        <div className={`qdb-progress-fill qdb-progress-fill--${progress.status}`} style={{ width: `${percent}%` }} />
+      </div>
+      <div className="qdb-card-value">
+        {percent}% <span className="qdb-card-unit">{progress.completed}/{progress.total} {progress.unit ?? ""}</span>
+      </div>
+      <div className={`qdb-card-status qdb-status--${progress.status}`}>{progress.status}</div>
+    </div>
+  );
+}
+
+/** Renders one dashboard card from live store state. */
+export function DashboardCardView({ card }: { card: DashboardCard }) {
+  const { measurements, instruments, runtime } = useDesktopState();
+  const source = parseCardSource(card.source);
+
+  let body: React.ReactNode = <span className="qdb-empty-hint">No data for this source yet.</span>;
+  let meta: string | null = null;
+
+  if (card.kind === "progress" && source.kind === "measurement" && source.id) {
+    const progress = measurements[source.id]?.progress;
+    if (progress) {
+      body = <ProgressBar progress={progress} testId={`card-body-${card.cardId}`} />;
+      meta = `updated ${new Date(progress.updatedAt).toLocaleTimeString()}`;
+    }
+  } else if (card.kind === "time-series" && source.kind === "measurement" && source.id) {
+    const channel = source.channel ?? Object.keys(measurements[source.id]?.series ?? {})[0];
+    const points = channel ? measurements[source.id]?.series[channel] : undefined;
+    if (points && points.length > 0) {
+      body = <Sparkline points={points} testId={`card-body-${card.cardId}`} />;
+      meta = `channel ${channel} · measurement:${source.id}`;
+    }
+  } else if (card.kind === "map-2d" && source.kind === "measurement" && source.id) {
+    const map = measurements[source.id]?.map;
+    if (map) {
+      body = <HeatMap map={map} testId={`card-body-${card.cardId}`} />;
+      meta = `measurement:${source.id}`;
+    }
+  } else if (card.kind === "reading" && source.kind === "instrument" && source.id) {
+    const instrument = instruments.byId[source.id];
+    if (instrument) {
+      body = (
+        <div data-testid={`card-body-${card.cardId}`}>
+          {Object.entries(instrument.values).map(([key, value]) => (
+            <div key={key} className="qdb-inst-reading">
+              <span className="qdb-inst-key">{key}</span>
+              <span className="qdb-card-value">{typeof value === "number" ? value.toPrecision(4) : String(value ?? "—")}</span>
+            </div>
+          ))}
+        </div>
+      );
+      meta = `${instrument.health ?? "unknown"} · ${instruments.checkedAt ? new Date(instruments.checkedAt).toLocaleTimeString() : "no timestamp"}`;
+    }
+  } else if (card.kind === "status") {
+    const measurement = source.kind === "measurement" && source.id ? measurements[source.id] : undefined;
+    body = (
+      <div data-testid={`card-body-${card.cardId}`}>
+        {measurement?.progress && (
+          <div className={`qdb-card-status qdb-status--${measurement.progress.status}`}>
+            measurement {measurement.progress.status}
+          </div>
+        )}
+        <div className="qdb-inst-reading">
+          <span className="qdb-inst-key">InstrMCP</span>
+          <span className="qdb-card-value">{runtime?.instrMcp ?? "unknown"}</span>
+        </div>
+        <div className="qdb-inst-reading">
+          <span className="qdb-inst-key">Safety</span>
+          <span className={`qdb-card-value ${runtime?.safetyLock ? "qdb-text-danger" : "qdb-text-ok"}`}>
+            {runtime?.safetyLock ? "LOCKED" : "clear"}
+          </span>
+        </div>
+      </div>
+    );
+    meta = "live runtime";
+  }
+
+  return (
+    <article className="qdb-card" data-testid={`card-${card.cardId}`}>
+      <header className="qdb-card-head">
+        <span className="qdb-card-kind">{card.kind}</span>
+        <b>{card.title}</b>
+      </header>
+      <div className="qdb-card-body">{body}</div>
+      {meta && <footer className="qdb-card-meta">{meta} · source {card.source}</footer>}
+    </article>
+  );
+}

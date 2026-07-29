@@ -1,0 +1,187 @@
+import { useState } from "react";
+import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
+import { buildLabFileUrl, labRootUrl } from "../../transport/laburl";
+
+const CELL_STATUS_DOT: Record<string, string> = {
+  completed: "ok",
+  running: "busy",
+  failed: "danger",
+  interrupted: "busy",
+  idle: "muted",
+};
+
+/**
+ * Right workspace: compact notebook cell flow, embedded JupyterLab on
+ * demand, and Project file tabs with real content previews
+ * (project.files.read). JupyterLab file URLs are built from the runtime
+ * labUrl shape — pathname replaced, token query preserved — and only
+ * loopback http URLs are ever framed.
+ */
+export function NotebookPane() {
+  const store = useDesktopStore();
+  const { notebook, notebookLoading, files, filesLoading, runtime, selection } = useDesktopState();
+  const [tab, setTab] = useState<"notebook" | "files">("notebook");
+  const [expanded, setExpanded] = useState(false);
+  const [labPath, setLabPath] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{
+    path: string;
+    content: string;
+    size: number;
+    sha256: string;
+  } | null>(null);
+
+  const labUrl = runtime?.jupyterLabUrl ?? null;
+  const rootSrc = labUrl ? labRootUrl(labUrl) : null;
+  const fileSrc = labUrl && labPath ? buildLabFileUrl(labUrl, labPath) : null;
+  const previewSrc = labUrl && preview ? buildLabFileUrl(labUrl, preview.path) : null;
+  const iframeSrc = expanded ? (labPath ? fileSrc : rootSrc) : null;
+  const labUrlInvalid = labUrl !== null && rootSrc === null;
+
+  if (!selection.experimentId) {
+    return (
+      <div className="qdb-right-region" data-testid="right-region">
+        Select an Experiment to inspect its notebook and files.
+      </div>
+    );
+  }
+
+  return (
+    <section className={`qdb-notebook${expanded ? " qdb-notebook--expanded" : ""}`} data-testid="notebook-pane">
+      <div className="qdb-notebook-head">
+        <div className="qdb-notebook-tabs" role="tablist">
+          <button
+            className={`qdb-tab${tab === "notebook" ? " qdb-tab--active" : ""}`}
+            onClick={() => setTab("notebook")}
+            role="tab"
+            aria-selected={tab === "notebook"}
+            data-testid="tab-notebook"
+          >
+            Notebook
+          </button>
+          <button
+            className={`qdb-tab${tab === "files" ? " qdb-tab--active" : ""}`}
+            onClick={() => {
+              setTab("files");
+              void store.loadFiles();
+            }}
+            role="tab"
+            aria-selected={tab === "files"}
+            data-testid="tab-files"
+          >
+            Files
+          </button>
+        </div>
+        <div className="qdb-topbar-spacer" />
+        {rootSrc && (
+          <button
+            className="qdb-button"
+            onClick={() => {
+              setLabPath(null);
+              setExpanded(!expanded);
+            }}
+            data-testid="notebook-expand"
+            aria-expanded={expanded}
+          >
+            {expanded ? "Compact cell flow ↙" : "Expand JupyterLab ↗"}
+          </button>
+        )}
+      </div>
+
+      {labUrlInvalid && (
+        <p className="qdb-error-text" role="alert" data-testid="laburl-invalid">
+          The Project server reported a non-loopback or malformed JupyterLab URL; embedding is disabled.
+        </p>
+      )}
+
+      {tab === "notebook" && !expanded && (
+        <div className="qdb-cellflow" data-testid="cell-flow">
+          {notebookLoading && <p className="qdb-empty-hint">Loading notebook…</p>}
+          {!notebookLoading && !notebook && <p className="qdb-empty-hint">No notebook summary available.</p>}
+          {notebook?.cells.map((cell, index) => (
+            <button
+              key={cell.cellId}
+              className="qdb-cellcard"
+              onClick={() => rootSrc && setExpanded(true)}
+              data-testid={`cell-${cell.cellId}`}
+            >
+              <div className="qdb-cellcard-head">
+                <span className={`qdb-dot qdb-dot--${CELL_STATUS_DOT[cell.status] ?? "muted"}`} />
+                <span className="qdb-cellcard-name">
+                  {index + 1} · {cell.cellType}
+                </span>
+                <span className="qdb-tree-meta">
+                  {cell.executionCount !== null ? `[${cell.executionCount}] ` : ""}
+                  {cell.status}
+                </span>
+              </div>
+              <div className="qdb-cellcard-src">{cell.sourcePreview}</div>
+              {cell.outputSummary && <div className="qdb-cellcard-out">{cell.outputSummary}</div>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab === "files" && !expanded && (
+        <div className="qdb-filelist" data-testid="file-list">
+          {filesLoading && <p className="qdb-empty-hint">Loading files…</p>}
+          {!filesLoading && files.length === 0 && <p className="qdb-empty-hint">No files at this level.</p>}
+          {files.map((entry) => (
+            <button
+              key={entry.path}
+              className="qdb-tree-item"
+              onClick={async () => {
+                if (entry.type === "directory") {
+                  void store.loadFiles(entry.path);
+                  return;
+                }
+                const file = await store.readProjectFile(entry.path);
+                if (file) {
+                  setPreview({ path: file.path, content: file.content, size: file.size, sha256: file.sha256 });
+                }
+              }}
+              data-testid={`file-${entry.name}`}
+            >
+              <span className="qdb-tree-caret">{entry.type === "directory" ? "▸" : "◫"}</span>
+              <span className="qdb-tree-name">{entry.name}</span>
+              <span className="qdb-tree-meta">{entry.type}</span>
+            </button>
+          ))}
+          {preview && (
+            <div className="qdb-filepreview" data-testid="file-preview">
+              <div className="qdb-filepreview-head">
+                <b>{preview.path}</b>
+                <span className="qdb-tree-meta">
+                  {preview.size} B · <code>{preview.sha256.slice(0, 16)}</code>
+                </span>
+                {previewSrc && (
+                  <button
+                    className="qdb-button"
+                    onClick={() => {
+                      setLabPath(preview.path);
+                      setExpanded(true);
+                    }}
+                    data-testid="file-open-lab"
+                  >
+                    Open in JupyterLab ↗
+                  </button>
+                )}
+              </div>
+              <pre className="qdb-filepreview-content" data-testid="file-preview-content">
+                {preview.content}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+
+      {expanded && iframeSrc && (
+        <iframe
+          className="qdb-jupyter"
+          src={iframeSrc}
+          title="Embedded JupyterLab"
+          data-testid="jupyter-iframe"
+        />
+      )}
+    </section>
+  );
+}

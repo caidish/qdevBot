@@ -1,0 +1,214 @@
+// @vitest-environment jsdom
+/**
+ * WEL/NAV tests from the PRD gap matrix: launch restore, Recent Projects as
+ * the primary path (keyboard included), progressive secondary flows,
+ * existing-directory initialization confirmation, Home/Close navigation.
+ */
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { App } from "../../desktop/webview/src/app/App";
+import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
+import { DesktopClient } from "../../desktop/webview/src/transport/client";
+import { MockTransport } from "../../desktop/webview/src/transport/mock";
+
+afterEach(() => cleanup());
+
+/** Boot the app. Launch restore reopens the last available Project → workspace. */
+async function renderBooted(latency = 0) {
+  const transport = new MockTransport({ latency });
+  const client = new DesktopClient(transport);
+  const store = new DesktopStore(client);
+  render(
+    <StoreProvider value={store}>
+      <App />
+    </StoreProvider>,
+  );
+  await screen.findByTestId("agent-pane");
+  return { store, transport, client };
+}
+
+/** Boot, then navigate Home to the Welcome screen. */
+async function renderWelcome(latency = 0) {
+  const ctx = await renderBooted(latency);
+  fireEvent.click(screen.getByTestId("nav-home"));
+  await screen.findByTestId("recent-projects");
+  return ctx;
+}
+
+describe("NAV: launch restore and navigation", () => {
+  it("NAV-1 reopens the last available Project at launch (PRD launch restore)", async () => {
+    await renderBooted();
+    expect(screen.getByTestId("project-name").textContent).toBe("Auto Tip Measurement");
+    expect(screen.getByTestId("topbar-crumb").textContent).toContain("auto-tip");
+  });
+
+  it("NAV-2 Home returns to Welcome and Close Project resets state via project.close", async () => {
+    const { store } = await renderBooted();
+    fireEvent.click(screen.getByTestId("nav-home"));
+    await screen.findByTestId("recent-projects");
+    expect(store.getState().screen).toBe("welcome");
+
+    fireEvent.click(await screen.findByTestId("recent-proj-fixture-0002"));
+    await screen.findByTestId("agent-pane");
+    fireEvent.click(screen.getByTestId("nav-close-project"));
+    await screen.findByTestId("recent-projects");
+    expect(store.getState().project).toBeNull();
+    expect(store.getState().runtime).toBeNull();
+  });
+
+  it("NAV-3 Back from Settings returns to the previous screen", async () => {
+    await renderBooted();
+    fireEvent.click(screen.getByTestId("topbar-settings"));
+    await screen.findByTestId("save-provider-form");
+    fireEvent.click(screen.getByTestId("settings-back"));
+    await screen.findByTestId("agent-pane");
+  });
+});
+
+describe("WEL: Welcome information architecture", () => {
+  it("WEL-1 offers Recent Projects as the primary path plus four secondary actions", async () => {
+    await renderWelcome();
+    expect(screen.getByTestId("recent-projects")).toBeTruthy();
+    expect(screen.getByTestId("action-open")).toBeTruthy();
+    expect(screen.getByTestId("action-new")).toBeTruthy();
+    expect(screen.getByTestId("action-tutorial")).toBeTruthy();
+    expect(screen.getByTestId("action-stations")).toBeTruthy();
+    expect(screen.getByTestId("open-settings")).toBeTruthy();
+    // Secondary flows are collapsed by default.
+    expect(screen.queryByTestId("open-project-form")).toBeNull();
+  });
+
+  it("WEL-2 marks unavailable recents and refuses them without faking success", async () => {
+    const { store } = await renderWelcome();
+    const missing = screen.getByTestId("recent-proj-fixture-0003");
+    expect(missing.textContent).toContain("missing");
+    fireEvent.click(missing);
+    await screen.findByTestId("toast-warning");
+    expect(store.getState().screen).toBe("welcome");
+  });
+
+  it("WEL-3 recents are keyboard navigable (arrows + Enter)", async () => {
+    await renderWelcome();
+    const listbox = screen.getByTestId("recent-projects");
+    fireEvent.keyDown(listbox, { key: "ArrowDown" });
+    fireEvent.keyDown(listbox, { key: "Enter" });
+    await screen.findByTestId("agent-pane");
+    expect(screen.getByTestId("project-name").textContent).toBe("Field calibration");
+  });
+
+  it("WEL-4 Open Project validates and surfaces backend errors inline", async () => {
+    await renderWelcome();
+    fireEvent.click(screen.getByTestId("action-open"));
+    const form = await screen.findByTestId("open-project-form");
+    fireEvent.click(within(form).getByText("Open"));
+    await screen.findByTestId("welcome-error");
+
+    fireEvent.change(screen.getByLabelText("Project directory"), {
+      target: { value: "/Users/scientist/Projects/auto-tip" },
+    });
+    fireEvent.click(within(form).getByText("Open"));
+    await screen.findByTestId("agent-pane");
+  });
+
+  it("WEL-5 uninitialized directory requires explicit initialization confirmation", async () => {
+    await renderWelcome();
+    fireEvent.click(screen.getByTestId("action-open"));
+    await screen.findByTestId("open-project-form");
+    fireEvent.change(screen.getByLabelText("Project directory"), {
+      target: { value: "/Users/scientist/Projects/uninitialized-lab" },
+    });
+    fireEvent.click(screen.getByText("Open"));
+
+    const confirm = await screen.findByTestId("init-confirm");
+    expect(confirm.textContent).toContain("experiments/");
+    expect(confirm.textContent).toContain(".qdevbot/");
+
+    fireEvent.click(screen.getByTestId("init-confirm-yes"));
+    await screen.findByTestId("agent-pane");
+    expect(screen.getByTestId("project-name").textContent).toBe("uninitialized-lab");
+  });
+
+  it("WEL-6 New Project reviews the resolved path before creating", async () => {
+    await renderWelcome();
+    fireEvent.click(screen.getByTestId("action-new"));
+    await screen.findByTestId("new-project-form");
+    fireEvent.click(screen.getByText("Review"));
+    await screen.findByTestId("welcome-error");
+
+    fireEvent.change(screen.getByLabelText("New project directory"), {
+      target: { value: "/Users/scientist/Projects/field-calibration" },
+    });
+    fireEvent.change(screen.getByLabelText("New project name"), { target: { value: "Field calibration" } });
+    fireEvent.click(screen.getByText("Review"));
+
+    const review = await screen.findByTestId("new-project-review");
+    expect(review.textContent).toContain("/Users/scientist/Projects/field-calibration");
+    fireEvent.click(screen.getByTestId("new-project-confirm"));
+    await screen.findByTestId("agent-pane");
+    expect(screen.getByTestId("project-name").textContent).toBe("Field calibration");
+  });
+
+  it("WEL-7 tutorial creates its sample Project through tutorial.create", async () => {
+    await renderWelcome();
+    fireEvent.click(screen.getByTestId("action-tutorial"));
+    await screen.findByTestId("run-tutorial");
+    fireEvent.click(screen.getByTestId("run-tutorial-button"));
+    await screen.findByTestId("agent-pane");
+    expect(screen.getByTestId("project-name").textContent).toContain("Tutorial");
+  });
+
+  it("WEL-8 station panel lists Stations and imports/adds endpoints via contract", async () => {
+    await renderWelcome();
+    fireEvent.click(screen.getByTestId("action-stations"));
+    const panel = await screen.findByTestId("welcome-stations");
+    await within(panel).findByTestId("station-station-sim-01");
+
+    fireEvent.change(within(panel).getByLabelText("Station file path"), {
+      target: { value: "/Users/scientist/stations/squid-lab/station.yaml" },
+    });
+    fireEvent.change(within(panel).getByLabelText("Import station name"), { target: { value: "SQUID Lab Station" } });
+    fireEvent.click(within(panel).getByText("Import"));
+    await within(panel).findByText("SQUID Lab Station");
+
+    fireEvent.change(within(panel).getByLabelText("Endpoint name"), { target: { value: "Bluefors rack PC" } });
+    fireEvent.change(within(panel).getByLabelText("Endpoint URL"), { target: { value: "http://192.168.1.20:3000" } });
+    fireEvent.click(within(panel).getByText("Add endpoint"));
+    await within(panel).findByText("Bluefors rack PC");
+  });
+
+  it("WEL-9 old-style stacked forms are gone: sections toggle progressively", async () => {
+    await renderWelcome();
+    fireEvent.click(screen.getByTestId("action-open"));
+    await screen.findByTestId("open-project-form");
+    fireEvent.click(screen.getByTestId("action-open"));
+    expect(screen.queryByTestId("open-project-form")).toBeNull();
+  });
+
+  it("WEL-10 Station import is discoverable and fills its path from the native picker", async () => {
+    await renderWelcome();
+    fireEvent.click(screen.getByTestId("action-stations"));
+    const panel = await screen.findByTestId("welcome-stations");
+    fireEvent.click(within(panel).getByTestId("import-browse"));
+    const input = (await within(panel).findByLabelText("Station file path")) as HTMLInputElement;
+    expect(input.value).toBe("/Users/scientist/stations/squid-lab/station.yaml");
+
+    fireEvent.change(within(panel).getByLabelText("Import station name"), { target: { value: "Picked Station" } });
+    fireEvent.click(within(panel).getByText("Import"));
+    await within(panel).findByText("Picked Station");
+  });
+
+  it("NAV-4 every workspace exposes an obvious back-to-home control and discoverable Station flows", async () => {
+    // Workspace topbar.
+    await renderBooted();
+    expect(screen.getByTestId("nav-home")).toBeTruthy();
+    expect(screen.getByTestId("nav-close-project")).toBeTruthy();
+    // Back home: Station create/import one action away, keyboard reachable.
+    fireEvent.click(screen.getByTestId("nav-home"));
+    await screen.findByTestId("recent-projects");
+    expect(screen.getByTestId("action-stations")).toBeTruthy();
+    // Settings carries a back control too.
+    fireEvent.click(screen.getByTestId("open-settings"));
+    await screen.findByTestId("settings-back");
+  });
+});

@@ -1,0 +1,17 @@
+{
+  "$comment": "QDevBot brand overlay for Code - OSS product.json. Applied deterministically by prepare.mjs (shallow merge over the pinned upstream product.json). Keep keys minimal and reviewed.",
+  "nameShort": "QDevBot Desktop",
+  "nameLong": "QDevBot Desktop",
+  "applicationName": "qdevbot-desktop",
+  "dataFolderName": ".qdevbot-desktop",
+  "darwinBundleIdentifier": "com.qdevbot.desktop",
+  "licenseUrl": "https://github.com/caidish/qdevBot/blob/main/LICENSE",
+  "reportIssueUrl": "https://github.com/caidish/qdevBot/issues",
+  "urlProtocol": "qdevbot-desktop",
+  "extensionsGallery": {
+    "serviceUrl": "",
+    "itemUrl": "",
+    "controlUrl": "",
+    " nlsComment": "Marketplace disabled per PRD: no third-party extensions."
+  }
+}

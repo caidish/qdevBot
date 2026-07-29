@@ -1,0 +1,223 @@
+// @vitest-environment jsdom
+/**
+ * Observability tests (INST / DASH / EXIT) from the PRD gap matrix:
+ * Instrument List live readings, floating window geometry, Dashboard five
+ * card kinds with real event updates, Experiment-isolated layouts with named
+ * templates, and the /exit guard banner.
+ */
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { App } from "../../desktop/webview/src/app/App";
+import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
+import { DesktopClient } from "../../desktop/webview/src/transport/client";
+import { MockTransport } from "../../desktop/webview/src/transport/mock";
+
+afterEach(() => cleanup());
+
+async function renderWorkspace(latency = 0) {
+  const transport = new MockTransport({ latency });
+  const client = new DesktopClient(transport);
+  const store = new DesktopStore(client);
+  render(
+    <StoreProvider value={store}>
+      <App />
+    </StoreProvider>,
+  );
+  // Launch restore reopens the last available Project automatically.
+  await screen.findByTestId("agent-pane");
+  return { store, transport, client };
+}
+
+async function addCard(kind: string, title: string, source: string) {
+  fireEvent.click(screen.getByTestId("dashboard-add-toggle"));
+  fireEvent.change(screen.getByTestId("dashboard-add-kind"), { target: { value: kind } });
+  fireEvent.change(screen.getByTestId("dashboard-add-title"), { target: { value: title } });
+  fireEvent.change(screen.getByTestId("dashboard-add-source"), { target: { value: source } });
+  fireEvent.click(screen.getByText("Add"));
+}
+
+describe("INST: Instrument List", () => {
+  it("INST-1 shows live readings with health, values, timestamps — strictly read-only", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("toggle-instrument-window"));
+    const window = await screen.findByTestId("instrument-window");
+
+    // station.health provided names/health; instrument.readings ticked values.
+    await within(window).findByTestId("instrument-vi-mapper");
+    expect(within(window).getByTestId("instrument-health-vi-mapper").textContent).toBe("healthy");
+    await waitFor(() => {
+      expect(within(window).getByTestId("reading-vi-mapper-field_T").textContent).toContain("T");
+    });
+    expect(within(window).getByTestId("instrument-updated").textContent).toContain("Updated");
+
+    // Read-only: no input or write control exists anywhere in the window.
+    expect(within(window).queryByRole("textbox")).toBeNull();
+    expect(within(window).queryByRole("spinbutton")).toBeNull();
+  });
+
+  it("INST-2 Project Manager shows a readings summary and opens the window", async () => {
+    await renderWorkspace();
+    const pm = screen.getByTestId("pm-instruments");
+    await within(pm).findByTestId("pm-instrument-vi-mapper");
+    expect(pm.textContent).toContain("field_T");
+    fireEvent.click(within(pm).getByTestId("pm-open-instruments"));
+    await screen.findByTestId("instrument-window");
+  });
+
+  it("INST-3 floats, drags, resizes, and minimizes via store geometry", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.click(screen.getByTestId("toggle-instrument-window"));
+    const window = await screen.findByTestId("instrument-window");
+
+    store.moveWindow("instrument", 222, 111);
+    await waitFor(() => {
+      expect((window as HTMLElement).style.left).toBe("222px");
+      expect((window as HTMLElement).style.top).toBe("111px");
+    });
+
+    store.resizeWindow("instrument", 500, 360);
+    await waitFor(() => {
+      expect((window as HTMLElement).style.width).toBe("500px");
+      expect((window as HTMLElement).style.height).toBe("360px");
+    });
+
+    fireEvent.click(screen.getByTestId("instrument-window-minimize"));
+    await waitFor(() => {
+      expect(window.className).toContain("qdb-float--minimized");
+    });
+    expect(within(window).queryByTestId("instrument-meta")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("instrument-window-close"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("instrument-window")).toBeNull();
+    });
+  });
+});
+
+describe("DASH: Measurement Dashboard", () => {
+  it("DASH-1 starts with an Experiment-scoped empty layout and offers all five card kinds", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    const window = await screen.findByTestId("dashboard-window");
+    await within(window).findByTestId("dashboard-empty");
+
+    fireEvent.click(within(window).getByTestId("dashboard-add-toggle"));
+    const kindSelect = within(window).getByTestId("dashboard-add-kind") as HTMLSelectElement;
+    expect([...kindSelect.options].map((option) => option.value)).toEqual([
+      "progress",
+      "time-series",
+      "map-2d",
+      "status",
+      "reading",
+    ]);
+  });
+
+  it("DASH-2 renders all five card kinds from real measurement/readings events", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+
+    await addCard("progress", "Sweep progress", "measurement:vi-sweep");
+    await addCard("time-series", "Lock-in X", "measurement:vi-sweep#lockin_x");
+    await addCard("map-2d", "Bias × field", "measurement:vi-sweep");
+    await addCard("status", "Run status", "measurement:vi-sweep");
+    await addCard("reading", "Field", "instrument:vi-mapper");
+
+    // Drive the live stream through the Agent (mock emits the same event
+    // families the adapter does).
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "run a V-I sweep" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+
+    const cards = await screen.findByTestId("dashboard-grid");
+    const firstCard = cards.querySelector("[data-testid^='card-card-']");
+    expect(firstCard).toBeTruthy();
+
+    // progress card reaches completed 201/201
+    await waitFor(() => {
+      expect(screen.getByText("201/201 points")).toBeTruthy();
+    });
+    // time-series card draws an svg path
+    await waitFor(() => {
+      expect(document.querySelector("svg path")?.getAttribute("d")).toContain("L");
+    });
+    // map card renders the 8×8 grid
+    await waitFor(() => {
+      expect(document.querySelectorAll(".qdb-heatmap-cell").length).toBe(64);
+    });
+    // status card shows measurement completed + safety clear
+    await waitFor(() => {
+      expect(screen.getByText("measurement completed")).toBeTruthy();
+    });
+    // reading card shows live field values
+    await waitFor(() => {
+      const grid = screen.getByTestId("dashboard-grid");
+      expect(grid.textContent).toContain("field_T");
+    });
+  });
+
+  it("DASH-3 saves, restores, and isolates layouts per Experiment via dashboard.layout.*", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+
+    await addCard("reading", "Field", "instrument:vi-mapper");
+    fireEvent.change(screen.getByTestId("dashboard-name"), { target: { value: "Sweep view" } });
+    fireEvent.click(screen.getByTestId("dashboard-save"));
+    await waitFor(() => {
+      expect(store.getState().dashboard.dirty).toBe(false);
+    });
+    expect(store.getState().dashboard.name).toBe("Sweep view");
+
+    // Restore on re-selection of the same Experiment.
+    await store.loadDashboardLayout("squid-tip-vi-sweep-a1b2c3d4");
+    expect(store.getState().dashboard.cards).toHaveLength(1);
+    expect(store.getState().dashboard.name).toBe("Sweep view");
+
+    // Isolation: another Experiment has its own (empty) layout.
+    await store.loadDashboardLayout("tip-conditioning-e5f6a7b8");
+    expect(store.getState().dashboard.cards).toHaveLength(0);
+    expect(store.getState().dashboard.name).toBe("Default layout");
+  });
+
+  it("DASH-4 saves a named template for reuse across Experiments", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+
+    await addCard("progress", "Sweep", "measurement:vi-sweep");
+    fireEvent.change(screen.getByTestId("dashboard-template-name"), { target: { value: "standard-sweep" } });
+    fireEvent.click(screen.getByTestId("dashboard-save-template"));
+    await waitFor(() => {
+      expect(store.getState().dashboard.templateName).toBe("standard-sweep");
+    });
+    expect(screen.getByText("template: standard-sweep")).toBeTruthy();
+  });
+});
+
+describe("EXIT: /exit guard", () => {
+  it("EXIT-1 consumes experiment.exit.requested and agent.view.clear; confirm stops, cancel keeps running", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "/exit" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+
+    const banner = await screen.findByTestId("exit-request-banner");
+    expect(banner.textContent).toContain("safety-finalization");
+
+    // view.clear emptied the transcript.
+    await waitFor(() => {
+      expect(store.getState().stream).toHaveLength(0);
+    });
+
+    fireEvent.click(screen.getByTestId("exit-cancel"));
+    expect(screen.queryByTestId("exit-request-banner")).toBeNull();
+
+    // Again — this time confirm, which runs experiment.stop.
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "/exit" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("exit-request-banner");
+    fireEvent.click(screen.getByTestId("exit-confirm"));
+    await screen.findByTestId("toast-info");
+    expect(screen.queryByTestId("exit-request-banner")).toBeNull();
+  });
+});

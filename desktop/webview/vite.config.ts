@@ -1,0 +1,28 @@
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+// The webview bundle must stay transport-agnostic: it mounts in the Vite dev
+// server (mock transport), in jsdom tests, and inside the Desktop extension
+// webview (real adapter bridge). No Node or VS Code APIs in src/.
+export default defineConfig({
+  plugins: [react()],
+  base: "./",
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    sourcemap: true,
+    rollupOptions: {
+      output: {
+        // Stable names: the extension host references assets/index.js and
+        // assets/index.css directly (no hash lookup).
+        entryFileNames: "assets/[name].js",
+        chunkFileNames: "assets/[name].js",
+        assetFileNames: "assets/[name].[ext]",
+      },
+    },
+  },
+  server: {
+    port: 5273,
+    strictPort: true,
+  },
+});

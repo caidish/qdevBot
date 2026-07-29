@@ -1,0 +1,40 @@
+{
+  "name": "qdevbot-desktop",
+  "displayName": "QDevBot Desktop",
+  "description": "QDevBot Desktop built-in extension: Agent-first quantum experiment workspace.",
+  "version": "0.1.0",
+  "publisher": "qdevbot",
+  "private": true,
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "qdevbot.openWorkspace",
+        "title": "QDevBot: Open Workspace"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "qdevbot",
+          "title": "QDevBot",
+          "icon": "resources/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "qdevbot": [
+        {
+          "id": "qdevbot.workspace",
+          "name": "QDevBot Workspace",
+          "type": "webview"
+        }
+      ]
+    }
+  }
+}

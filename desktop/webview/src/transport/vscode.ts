@@ -1,0 +1,120 @@
+/**
+ * VS Code webview transport: the webview UI's wire to the extension host,
+ * which owns the real stdio child (qdevbot --mode desktop). Requests and
+ * responses are paired by requestId; events fan out; host diagnostics are
+ * surfaced as contract notification events so the store toasts them.
+ */
+
+import type {
+  DesktopEvent,
+  DesktopRequest,
+  DesktopResponse,
+} from "../../../../src/desktop/contract";
+import { DESKTOP_SCHEMA_VERSION, type DesktopTransport } from "./types";
+
+interface VsCodeApi {
+  postMessage(message: unknown): void;
+}
+
+declare global {
+  interface Window {
+    acquireVsCodeApi?: () => VsCodeApi;
+  }
+}
+
+export interface VsCodeTransport extends DesktopTransport {
+  /** Native directory picker via the extension host (null when cancelled). */
+  pickDirectory(title: string): Promise<string | null>;
+  /** Native single-file picker via the extension host (null when cancelled). */
+  pickFile(title: string, filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
+}
+
+export function createVsCodeTransport(): VsCodeTransport {
+  const api = window.acquireVsCodeApi!();
+  const listeners = new Set<(event: DesktopEvent) => void>();
+  const pending = new Map<string, (response: DesktopResponse) => void>();
+  const pickPending = new Map<string, (path: string | null) => void>();
+  let pickSeq = 0;
+  let eventSeq = 0;
+
+  window.addEventListener("message", (messageEvent) => {
+    const message = messageEvent.data as
+      | { channel: "desktop-response"; response: DesktopResponse }
+      | { channel: "desktop-event"; event: DesktopEvent }
+      | { channel: "adapter-diagnostics"; diagnostics: { phase: string; detail?: string } }
+      | { channel: "pick-result"; nonce: string; path: string | null };
+    if (!message || typeof message !== "object" || !("channel" in message)) return;
+    if (message.channel === "desktop-response") {
+      const resolve = pending.get(message.response.requestId);
+      if (resolve) {
+        pending.delete(message.response.requestId);
+        resolve(message.response);
+      }
+      return;
+    }
+    if (message.channel === "desktop-event") {
+      for (const listener of listeners) listener(message.event);
+      return;
+    }
+    if (message.channel === "adapter-diagnostics") {
+      eventSeq += 1;
+      const synthetic: DesktopEvent<"notification"> = {
+        schemaVersion: DESKTOP_SCHEMA_VERSION,
+        eventId: `host-diagnostics-${eventSeq}`,
+        requestId: null,
+        sessionId: null,
+        projectId: null,
+        experimentId: null,
+        eventType: "notification",
+        occurredAt: new Date().toISOString(),
+        payload: {
+          severity: "error",
+          title: `Adapter ${message.diagnostics.phase} issue`,
+          body: message.diagnostics.detail ?? "The desktop adapter reported a problem.",
+        },
+      };
+      for (const listener of listeners) listener(synthetic);
+      return;
+    }
+    if (message.channel === "pick-result") {
+      const resolve = pickPending.get(message.nonce);
+      if (resolve) {
+        pickPending.delete(message.nonce);
+        resolve(message.path);
+      }
+    }
+  });
+
+  return {
+    request(request: DesktopRequest): Promise<DesktopResponse> {
+      return new Promise((resolvePromise) => {
+        pending.set(request.requestId, resolvePromise as (response: DesktopResponse) => void);
+        api.postMessage({ channel: "desktop-request", request });
+      });
+    },
+    onEvent(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    pickDirectory(title: string): Promise<string | null> {
+      pickSeq += 1;
+      const nonce = `pick-${pickSeq}`;
+      return new Promise((resolvePromise) => {
+        pickPending.set(nonce, resolvePromise);
+        api.postMessage({ channel: "pick-directory", title, nonce });
+      });
+    },
+    pickFile(title: string, filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null> {
+      pickSeq += 1;
+      const nonce = `pick-${pickSeq}`;
+      return new Promise((resolvePromise) => {
+        pickPending.set(nonce, resolvePromise);
+        api.postMessage({ channel: "pick-file", title, filters, nonce });
+      });
+    },
+  };
+}
+
+export function hasVsCodeApi(): boolean {
+  return typeof window !== "undefined" && typeof window.acquireVsCodeApi === "function";
+}
