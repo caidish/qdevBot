@@ -42,6 +42,11 @@ import {
   RUNTIME_OBSERVABILITY_MAX_BYTES,
   RUNTIME_OBSERVABILITY_SCHEMA,
 } from "./runtime-observability-bridge.js";
+import {
+  readRuntimeConsentEvents,
+  RUNTIME_CONSENT_MAX_BYTES,
+  RUNTIME_CONSENT_SCHEMA,
+} from "./runtime-consent-bridge.js";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
 
 const LOCAL_MCP_PORT = 8123;
@@ -579,6 +584,59 @@ function experimentNotebook(projectPath: string, experimentId: string): string {
   return experiment.mainNotebook;
 }
 
+function readNotebookEvidence(projectPath: string, relativePath: string): NonNullable<DesktopLiveObservabilitySnapshot["notebook"]> | null {
+  const projectRoot = resolve(projectPath);
+  const absolutePath = resolve(projectRoot, relativePath);
+  if (!absolutePath.startsWith(`${projectRoot}/`)) throw new Error("Experiment notebook escaped the Project boundary.");
+  const descriptor = openSync(absolutePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const before = fstatSync(descriptor);
+    if (!before.isFile() || before.size < 2 || before.size > 16 * 1024 * 1024) {
+      throw new Error("Experiment notebook is not a bounded regular file.");
+    }
+    const raw = readFileSync(descriptor);
+    const after = fstatSync(descriptor);
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+      throw new Error("Experiment notebook changed while evidence was read.");
+    }
+    const notebook = JSON.parse(raw.toString("utf8")) as { nbformat?: unknown; cells?: unknown };
+    if (notebook.nbformat !== 4 || !Array.isArray(notebook.cells) || notebook.cells.length > 10_000) {
+      throw new Error("Experiment notebook has invalid nbformat content.");
+    }
+    let codeCellCount = 0;
+    let executedCodeCells = 0;
+    let outputCount = 0;
+    const tutorialRunIds = new Set<string>();
+    const marker = /^# qdevbot-tutorial-run: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*$/gm;
+    for (const rawCell of notebook.cells) {
+      if (!rawCell || typeof rawCell !== "object" || Array.isArray(rawCell)) {
+        throw new Error("Experiment notebook contains a malformed cell.");
+      }
+      const cell = rawCell as { cell_type?: unknown; source?: unknown; execution_count?: unknown; outputs?: unknown };
+      if (cell.cell_type !== "code") continue;
+      codeCellCount += 1;
+      const source = Array.isArray(cell.source)
+        ? cell.source.every((line) => typeof line === "string") ? cell.source.join("") : ""
+        : typeof cell.source === "string" ? cell.source : "";
+      marker.lastIndex = 0;
+      for (let match = marker.exec(source); match; match = marker.exec(source)) tutorialRunIds.add(match[1]!);
+      if (Number.isInteger(cell.execution_count) && Number(cell.execution_count) > 0) executedCodeCells += 1;
+      if (Array.isArray(cell.outputs)) outputCount += cell.outputs.length;
+    }
+    if (executedCodeCells < 1 || outputCount < 1) return null;
+    return {
+      relativePath,
+      contentSha256: createHash("sha256").update(raw).digest("hex"),
+      codeCellCount,
+      executedCodeCells,
+      outputCount,
+      tutorialRunIds: [...tutorialRunIds].slice(0, 32),
+    };
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 function isolatedPythonModuleLauncher(moduleName: string, importPaths: readonly string[]): string {
   return [
     "import runpy, sys",
@@ -599,6 +657,7 @@ function writeKernelSpec(
   startupStatusPath?: string,
   databasePath?: string,
   observabilityPath?: string,
+  consentPath?: string,
   environment?: Record<string, string>,
 ): string | undefined {
   const directory = join(kernelsRoot, "kernels", kernelName);
@@ -621,8 +680,8 @@ function writeKernelSpec(
   }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 
   if (mode === "analysis") return undefined;
-  if (!snapshot || !executionPayload || !bindingNonce || !startupStatusPath || !databasePath || !observabilityPath) {
-    throw new Error("A control kernelspec requires captured Station execution bytes, a frozen snapshot, binding nonce, startup status path, Experiment database path, and observability path.");
+  if (!snapshot || !executionPayload || !bindingNonce || !startupStatusPath || !databasePath || !observabilityPath || !consentPath) {
+    throw new Error("A control kernelspec requires captured Station execution bytes, a frozen snapshot, binding nonce, startup status path, Experiment database path, observability path, and consent path.");
   }
   const binding = `${snapshot.snapshotId}:${bindingNonce}`;
   const startup = [
@@ -642,11 +701,13 @@ function writeKernelSpec(
     `__qdb_snapshot_id = ${JSON.stringify(snapshot.snapshotId)}`,
     `__qdb_binding = ${JSON.stringify(binding)}`,
     `__qdb_observability_path = ${JSON.stringify(observabilityPath)}`,
+    `__qdb_consent_path = ${JSON.stringify(consentPath)}`,
     `__qdb_station_yaml = ${JSON.stringify(executionPayload.stationYaml)}`,
     `__qdb_driver_payloads = ${JSON.stringify(executionPayload.drivers)}`,
     `__qdb_project_path = os.path.realpath(${JSON.stringify(resolve(databasePath, "..", "..", ".."))})`,
     `__qdb_output_roots = tuple(os.path.realpath(path) for path in (${JSON.stringify(dirname(databasePath))}, ${JSON.stringify(join(resolve(databasePath, "..", "..", ".."), "artifacts", basename(dirname(databasePath))))}))`,
     "__qdb_station = None",
+    "__qdb_consent_events = []",
     "__qdb_phase = 'database-load'",
     "def __qdb_write_status(state, phase, exc=None):",
     "    payload = {'schemaVersion': 1, 'state': state, 'phase': phase, 'snapshotId': __qdb_snapshot_id, 'binding': __qdb_binding}",
@@ -676,6 +737,31 @@ function writeKernelSpec(
     "def __qdb_number(value, label):",
     "    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):",
     "        raise ValueError(f'{label} must be finite')",
+    "def __qdb_write_consent_event(event):",
+    "    __qdb_consent_events.append(event)",
+    "    while len(__qdb_consent_events) > 512:",
+    "        oldest_approval_id = __qdb_consent_events[0]['approvalId']",
+    "        __qdb_consent_events[:] = [item for item in __qdb_consent_events if item['approvalId'] != oldest_approval_id]",
+    `    envelope = {'schemaVersion': ${JSON.stringify(RUNTIME_CONSENT_SCHEMA)}, 'binding': __qdb_binding, 'events': __qdb_consent_events}`,
+    "    encoded = (json.dumps(envelope, separators=(',', ':'), sort_keys=True) + '\\n').encode('utf-8')",
+    `    while len(encoded) > ${RUNTIME_CONSENT_MAX_BYTES} and __qdb_consent_events:`,
+    "        oldest_approval_id = __qdb_consent_events[0]['approvalId']",
+    "        __qdb_consent_events[:] = [item for item in __qdb_consent_events if item['approvalId'] != oldest_approval_id]",
+    "        envelope['events'] = __qdb_consent_events",
+    "        encoded = (json.dumps(envelope, separators=(',', ':'), sort_keys=True) + '\\n').encode('utf-8')",
+    `    if len(encoded) > ${RUNTIME_CONSENT_MAX_BYTES}:`,
+    "        raise ValueError('consent event payload exceeds 256 KiB after bounded retention')",
+    "    temporary = f'{__qdb_consent_path}.{os.getpid()}.{secrets.token_hex(8)}.tmp'",
+    "    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)",
+    "    try:",
+    "        with os.fdopen(descriptor, 'wb') as handle:",
+    "            handle.write(encoded)",
+    "            handle.flush()",
+    "            os.fsync(handle.fileno())",
+    "        os.replace(temporary, __qdb_consent_path)",
+    "    finally:",
+    "        if os.path.exists(temporary):",
+    "            os.unlink(temporary)",
     "def __qdb_hash_output(relative_path, output_id):",
     "    requested = os.path.join(__qdb_project_path, *relative_path.split('/'))",
     "    canonical = os.path.realpath(requested)",
@@ -822,6 +908,26 @@ function writeKernelSpec(
     "    __qdb_write_status('starting', __qdb_phase)",
     `    __qdb_ip.run_line_magic('load_ext', ${JSON.stringify(INSTRMCP_EXTENSION_MODULE)})`,
     `    __qdb_extension = importlib.import_module(${JSON.stringify(INSTRMCP_EXTENSION_MODULE)})`,
+    "    __qdb_consent_module = importlib.import_module('instrmcp.servers.jupyter_qcodes.security.consent')",
+    "    __qdb_consent_class = __qdb_consent_module.ConsentManager",
+    "    __qdb_original_request_consent = __qdb_consent_class.request_consent",
+    "    async def __qdb_request_consent(self, operation, tool_name, author, details):",
+    "        approval_id = secrets.token_hex(16)",
+    "        normalized_operation = str(operation)[:128]",
+    "        normalized_tool_name = str(tool_name)[:200]",
+    "        details_sha256 = hashlib.sha256(json.dumps(details, default=str, separators=(',', ':'), sort_keys=True).encode('utf-8')).hexdigest()",
+    "        action_id = hashlib.sha256((normalized_operation + '\\0' + normalized_tool_name + '\\0' + details_sha256).encode('utf-8')).hexdigest()",
+    "        occurred_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')",
+    "        __qdb_write_consent_event({'eventId': approval_id + ':pending', 'approvalId': approval_id, 'actionId': action_id, 'phase': 'pending', 'operation': normalized_operation, 'toolName': normalized_tool_name, 'detailsSha256': details_sha256, 'occurredAt': occurred_at})",
+    "        try:",
+    "            result = await __qdb_original_request_consent(self, operation, tool_name, author, details)",
+    "        except BaseException:",
+    "            __qdb_write_consent_event({'eventId': approval_id + ':resolved', 'approvalId': approval_id, 'actionId': action_id, 'phase': 'resolved', 'decision': 'denied', 'occurredAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')})",
+    "            raise",
+    "        decision = 'always-allowed-session' if result.get('approved') and result.get('always_allow') else ('allowed' if result.get('approved') else 'denied')",
+    "        __qdb_write_consent_event({'eventId': approval_id + ':resolved', 'approvalId': approval_id, 'actionId': action_id, 'phase': 'resolved', 'decision': decision, 'occurredAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')})",
+    "        return result",
+    "    __qdb_consent_class.request_consent = __qdb_request_consent",
     "    for __qdb_magic in ('mcp_unsafe', 'mcp_option', 'mcp_start'):",
     "        if __qdb_ip.find_line_magic(__qdb_magic) is None:",
     "            raise RuntimeError(f'InstrMCP extension did not register %{__qdb_magic}')",
@@ -883,6 +989,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     frontendAttestationNonce: string;
     startupStatusPath: string;
     observabilityPath: string;
+    consentPath: string;
+    notebookPath: string;
     stationHealth?: DesktopStationHealth;
   } | null = null;
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
@@ -1115,6 +1223,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     if (!this.runtimePath || !this.baseUrl || resolve(projectPath) !== this.projectPath) {
       throw new Error("The Project-scoped JupyterLab server is not ready.");
     }
+    const notebookPath = experimentNotebook(projectPath, experimentId);
     let kernelName = "qdevbot-analysis";
     let controlProvider: SimulatedStationProviderService | null = null;
     let controlStartup: { path: string; sha256: string } | null = null;
@@ -1140,8 +1249,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         this.runtimePath,
         `control-observability-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${bindingNonce}.json`,
       );
+      const consentPath = join(
+        this.runtimePath,
+        `control-consent-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${bindingNonce}.json`,
+      );
       rmSync(startupStatusPath, { force: true });
       rmSync(observabilityPath, { force: true });
+      rmSync(consentPath, { force: true });
       kernelName = `qdevbot-control-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}`;
       const startupSha256 = writeKernelSpec(
         join(this.runtimePath, "jupyter-path"),
@@ -1155,6 +1269,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         startupStatusPath,
         join(projectPath, "data", experimentId, "qcodes.db"),
         observabilityPath,
+        consentPath,
         {
           QDEVBOT_SIMULATOR_URL: providerEndpoint.url,
           QDEVBOT_SIMULATOR_TOKEN: providerEndpoint.token,
@@ -1173,10 +1288,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         frontendAttestationNonce,
         startupStatusPath,
         observabilityPath,
+        consentPath,
+        notebookPath,
       };
     }
     try {
-      const path = experimentNotebook(projectPath, experimentId);
+      const path = notebookPath;
       const response = await this.jupyterFetch<JupyterSessionResponse>("/api/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1506,11 +1623,19 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const published = binding
       ? readPublishedObservability(binding.observabilityPath, `${binding.snapshotId}:${binding.nonce}`)
       : null;
+    const consentEvents = binding
+      ? readRuntimeConsentEvents(binding.consentPath, `${binding.snapshotId}:${binding.nonce}`)
+      : [];
+    const notebook = binding
+      ? readNotebookEvidence(this.projectPath, binding.notebookPath)
+      : undefined;
     return {
       checkedAt,
       readings,
       measurements: mergePublishedMeasurements(normalizeMeasureItStatus(measureItResult), published?.measurements ?? []),
       outputs: published?.outputs ?? [],
+      consentEvents,
+      ...(notebook ? { notebook } : {}),
       ...(stationHealth ? { stationHealth } : {}),
     };
   }

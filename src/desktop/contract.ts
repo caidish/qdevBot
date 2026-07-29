@@ -590,6 +590,64 @@ export interface DesktopProjectSummary {
   updatedAt: string;
 }
 
+export type DesktopTutorialPhase =
+  | "created"
+  | "control-ready"
+  | "plan-observed"
+  | "approval-pending"
+  | "approval-resolved"
+  | "scan-running"
+  | "result-recorded"
+  | "recovery-required"
+  | "recovered"
+  | "completed"
+  | "failed";
+
+/** Durable, authority-derived progress for the public simulated Tutorial. */
+export interface DesktopTutorialJourneyState {
+  schemaVersion: "qdevbot.tutorial-journey/1";
+  tutorialId: string;
+  runId: string;
+  projectId: string;
+  experimentId: string;
+  stationId: string;
+  notebookPath: string;
+  expectedMeasurementId: string;
+  expectedOutputPath: string;
+  phase: DesktopTutorialPhase;
+  createdAt: string;
+  updatedAt: string;
+  sessionId?: string;
+  /** Ordered Desktop run segments that have owned this Tutorial journey. */
+  sessionLineage: string[];
+  promptSha256?: string;
+  promptIssuedAt?: string;
+  planSha256?: string;
+  approvalId?: string;
+  approvalActionId?: string;
+  approvalOperation?: string;
+  approvalToolName?: string;
+  approvalDetailsSha256?: string;
+  measurementId?: string;
+  measurementCompleted?: boolean;
+  output?: {
+    outputId: string;
+    measurementId: string;
+    relativePath: string;
+    contentSha256: string;
+    provenanceId: string;
+  };
+  notebook?: {
+    relativePath: string;
+    contentSha256: string;
+    executedCodeCells: number;
+    outputCount: number;
+  };
+  recoveryObserved?: boolean;
+  stopObserved?: boolean;
+  failure?: "measurement-failed" | "measurement-aborted";
+}
+
 export interface DesktopStationHealth {
   /** Adapter-assigned monotonic observability revision when emitted live. */
   revision?: number;
@@ -822,6 +880,14 @@ export interface DesktopObservabilitySnapshot {
       values: number[];
     };
   }>;
+  notebook?: {
+    relativePath: string;
+    contentSha256: string;
+    codeCellCount: number;
+    executedCodeCells: number;
+    outputCount: number;
+    tutorialRunIds: string[];
+  };
 }
 
 export interface DesktopInitializePayload {
@@ -863,6 +929,16 @@ export interface DesktopRequestPayloads {
   "project.close": { projectId: string; confirmStop?: boolean };
   "project.recent.list": Record<string, never>;
   "tutorial.create": { path?: string };
+  "tutorial.status": { projectId: string };
+  "tutorial.prompt": { projectId: string; tutorialId: string };
+  "tutorial.recovery.demonstrate": { projectId: string; tutorialId: string };
+  "tutorial.delete": {
+    projectId: string;
+    tutorialId: string;
+    confirmDelete: boolean;
+    /** Must exactly equal the canonical Project path displayed in the confirmation UI. */
+    confirmProjectPath: string;
+  };
   "experiment.create": {
     projectId: string;
     name: string;
@@ -1069,6 +1145,7 @@ export interface DesktopResponsePayloads {
     harness: DesktopHarnessState | null;
     safety: DesktopSafetyState | null;
     observability: DesktopObservabilitySnapshot | null;
+    tutorial: DesktopTutorialJourneyState | null;
   };
   "session.view.get": {
     sessionId: string;
@@ -1087,7 +1164,12 @@ export interface DesktopResponsePayloads {
     project: DesktopProjectSummary;
     experiment: DesktopExperimentSummary;
     station: DesktopStationSummary;
+    journey: DesktopTutorialJourneyState;
   };
+  "tutorial.status": { journey: DesktopTutorialJourneyState };
+  "tutorial.prompt": { accepted: true; runId: string; promptSha256: string };
+  "tutorial.recovery.demonstrate": { runtime: DesktopRuntimeStatus };
+  "tutorial.delete": { deleted: true; recoverable: true; recoveryPath: string };
   "experiment.create": { experiment: DesktopExperimentSummary };
   "experiment.start": {
     session: DesktopSessionSummary;
@@ -1305,9 +1387,25 @@ export interface DesktopEventPayloads {
   "experiment.exit.requested": { source: "slash-command" };
   "desktop.settings.requested": { section: "instrmcp" };
   "harness.state": DesktopHarnessState;
-  "approval.pending": { approvalId: string; summary: string; sessionScopedAlwaysAllow: boolean };
-  "approval.resolved": { approvalId: string; decision: "denied" | "allowed" | "always-allowed-session" };
+  "approval.pending": {
+    approvalId: string;
+    summary: string;
+    sessionScopedAlwaysAllow: boolean;
+    authority?: {
+      source: "jupyter-runtime";
+      actionId: string;
+      operation: string;
+      toolName: string;
+      detailsSha256: string;
+    };
+  };
+  "approval.resolved": {
+    approvalId: string;
+    decision: "denied" | "allowed" | "always-allowed-session";
+    authority?: { source: "jupyter-runtime"; actionId: string };
+  };
   "project.updated": { project: DesktopProjectSummary };
+  "tutorial.updated": { journey: DesktopTutorialJourneyState };
   "project.server.ready": { projectId: string; jupyterLabUrl: string; processState: string };
   "experiment.control.frontend.required": {
     experimentId: string;
@@ -1389,6 +1487,14 @@ export interface DesktopEventPayloads {
     sourceKind: "measureit" | "qdevbot" | "instrmcp";
     contentSha256: string;
   };
+  "notebook.evidence": {
+    relativePath: string;
+    contentSha256: string;
+    codeCellCount: number;
+    executedCodeCells: number;
+    outputCount: number;
+    tutorialRunIds: string[];
+  };
   "instrument.readings": {
     revision?: number;
     checkedAt: string;
@@ -1440,6 +1546,10 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "project.close": true,
   "project.recent.list": true,
   "tutorial.create": true,
+  "tutorial.status": true,
+  "tutorial.prompt": true,
+  "tutorial.recovery.demonstrate": true,
+  "tutorial.delete": true,
   "experiment.create": true,
   "experiment.start": true,
   "experiment.stop": true,

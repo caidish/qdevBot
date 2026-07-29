@@ -31,6 +31,10 @@ export class DesktopRecentProjects {
     return this.read().map((item) => ({ ...item, available: existsSync(item.path) }));
   }
 
+  remove(projectId: string, projectPath: string): void {
+    this.write(this.read().filter((item) => item.projectId !== projectId && item.path !== projectPath));
+  }
+
   private read(): DesktopRecentProject[] {
     if (!existsSync(this.path)) return [];
     const parsed = JSON.parse(readFileSync(this.path, "utf8"));

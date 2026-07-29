@@ -264,6 +264,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       expect(live).toMatchObject({
         checkedAt: expect.any(String),
         readings: [{ instrumentId: "demo_gate", values: { dac1: 0 } }],
+        consentEvents: [],
         measurements: [{
           measurementId: "real-map",
           completed: 4,

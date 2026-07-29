@@ -489,6 +489,79 @@ describe("DesktopLifecycleSupervisor", () => {
     expect(entries.at(-1)?.phase).toBe("reconciled");
   });
 
+  it("publishes each binding-validated Jupyter consent event exactly once across repeated polls", async () => {
+    vi.useFakeTimers();
+    try {
+      const { first, driver, eventEnvelopes, supervisor } = setup();
+      driver.readLiveObservability = vi.fn(async () => ({
+        checkedAt: "2026-07-29T01:02:03.000Z",
+        readings: [],
+        measurements: [],
+        outputs: [],
+        consentEvents: [
+          {
+            eventId: "approval-1:pending",
+            approvalId: "approval-1",
+            actionId: "a".repeat(64),
+            phase: "pending" as const,
+            operation: "execute_cell",
+            toolName: "notebook_execute_active_cell",
+            detailsSha256: "b".repeat(64),
+            occurredAt: "2026-07-29T01:02:01.000Z",
+          },
+          {
+            eventId: "approval-1:resolved",
+            approvalId: "approval-1",
+            actionId: "a".repeat(64),
+            phase: "resolved" as const,
+            decision: "allowed" as const,
+            occurredAt: "2026-07-29T01:02:02.000Z",
+          },
+        ],
+      }));
+      await supervisor.openProject();
+      const started = await supervisor.startExperiment({
+        experimentId: first.experimentId,
+        kernelMode: "control",
+        model: "gpt-5.6-terra",
+        thinkingLevel: "xhigh",
+      });
+
+      await vi.advanceTimersByTimeAsync(40);
+      expect(eventEnvelopes.filter((event) => event.eventType === "approval.pending")).toEqual([
+        expect.objectContaining({
+          experimentId: first.experimentId,
+          sessionId: started.session.sessionId,
+          payload: {
+            approvalId: "approval-1",
+            summary: "execute_cell: notebook_execute_active_cell",
+            sessionScopedAlwaysAllow: false,
+            authority: {
+              source: "jupyter-runtime",
+              actionId: "a".repeat(64),
+              operation: "execute_cell",
+              toolName: "notebook_execute_active_cell",
+              detailsSha256: "b".repeat(64),
+            },
+          },
+        }),
+      ]);
+      expect(eventEnvelopes.filter((event) => event.eventType === "approval.resolved")).toEqual([
+        expect.objectContaining({
+          experimentId: first.experimentId,
+          sessionId: started.session.sessionId,
+          payload: {
+            approvalId: "approval-1",
+            decision: "allowed",
+            authority: { source: "jupyter-runtime", actionId: "a".repeat(64) },
+          },
+        }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("streams correlated live readings and MeasureIt progress without overlapping or emitting after stop", async () => {
     vi.useFakeTimers();
     try {

@@ -83,6 +83,25 @@ export interface DesktopLiveObservabilitySnapshot {
     sourceKind: "measureit" | "qdevbot" | "instrmcp";
     contentSha256: string;
   }>;
+  consentEvents?: Array<{
+    eventId: string;
+    approvalId: string;
+    actionId: string;
+    phase: "pending" | "resolved";
+    operation?: string;
+    toolName?: string;
+    detailsSha256?: string;
+    decision?: "denied" | "allowed" | "always-allowed-session";
+    occurredAt: string;
+  }>;
+  notebook?: {
+    relativePath: string;
+    contentSha256: string;
+    codeCellCount: number;
+    executedCodeCells: number;
+    outputCount: number;
+    tutorialRunIds: string[];
+  };
 }
 
 export type DesktopLifecycleEventSink = (event: DesktopEvent) => void;
@@ -135,6 +154,8 @@ export class DesktopLifecycleSupervisor {
   private lastControlHealth: DesktopStationHealth | null = null;
   private observabilityOutputSessionId: string | null = null;
   private readonly observedOutputs = new Map<string, string>();
+  private readonly observedConsentEvents = new Set<string>();
+  private observedNotebookSha256: string | null = null;
 
   constructor(
     private readonly store: DesktopProjectStore,
@@ -610,6 +631,38 @@ export class DesktopLifecycleSupervisor {
     return { runtime: this.getStatus(), stationHealth, mcpEndpoint: endpoint || undefined };
   }
 
+  /**
+   * Stops the active control kernel to demonstrate the real recovery path in
+   * the bundled simulated Tutorial. The adapter owns the simulator-only
+   * authorization check; this supervisor only performs the recoverable
+   * lifecycle transition and preserves the Session identity for restart.
+   */
+  async demonstrateRecoverableControlFailure(experimentId: string): Promise<DesktopRuntimeStatus> {
+    if (this.runtime.safetyLock) {
+      throw new Error("Tutorial recovery cannot start while the Station safety state is unknown.");
+    }
+    if (!this.control || this.control.experimentId !== experimentId) {
+      throw new Error(`Experiment ${experimentId} is not the active control Experiment.`);
+    }
+    if (this.runtime.kernel !== "ready" || this.runtime.instrMcp !== "connected") {
+      throw new Error("Tutorial recovery requires a healthy active control runtime.");
+    }
+    const active = this.control;
+    this.stopObservability();
+    await this.driver.stopKernel(active.kernelId);
+    this.runtime.kernel = "failed";
+    this.runtime.instrMcp = "failed";
+    this.runtime.agent = "failed";
+    this.runtime.controlFrontend = undefined;
+    this.emitRuntimeFailure(
+      "tutorial-simulated-control-kernel",
+      new Error("The Tutorial intentionally stopped its simulated control kernel to demonstrate Session recovery."),
+      true,
+      active.sessionId,
+    );
+    return this.getStatus();
+  }
+
   async closeProject(confirmStop = false): Promise<void> {
     if (this.control && !confirmStop) {
       throw new Error("Closing this Project affects an active control Experiment; confirmation is required.");
@@ -640,6 +693,8 @@ export class DesktopLifecycleSupervisor {
     if (this.observabilityOutputSessionId !== active.sessionId) {
       this.observabilityOutputSessionId = active.sessionId;
       this.observedOutputs.clear();
+      this.observedConsentEvents.clear();
+      this.observedNotebookSha256 = null;
     }
     if (!this.driver.readLiveObservability || !active.stationSnapshotId) return;
     const generation = this.observabilityGeneration;
@@ -691,6 +746,38 @@ export class DesktopLifecycleSupervisor {
             const oldest = this.observedOutputs.keys().next().value as string | undefined;
             if (oldest) this.observedOutputs.delete(oldest);
           }
+        }
+        for (const consent of snapshot.consentEvents ?? []) {
+          if (this.observedConsentEvents.has(consent.eventId)) continue;
+          this.observedConsentEvents.add(consent.eventId);
+          if (this.observedConsentEvents.size > 1_024) {
+            const oldest = this.observedConsentEvents.values().next().value as string | undefined;
+            if (oldest) this.observedConsentEvents.delete(oldest);
+          }
+          if (consent.phase === "pending") {
+            this.emit("approval.pending", {
+              approvalId: consent.approvalId,
+              summary: `${consent.operation}: ${consent.toolName}`,
+              sessionScopedAlwaysAllow: false,
+              authority: {
+                source: "jupyter-runtime",
+                actionId: consent.actionId,
+                operation: consent.operation!,
+                toolName: consent.toolName!,
+                detailsSha256: consent.detailsSha256!,
+              },
+            }, active.experimentId, active.sessionId);
+          } else {
+            this.emit("approval.resolved", {
+              approvalId: consent.approvalId,
+              decision: consent.decision!,
+              authority: { source: "jupyter-runtime", actionId: consent.actionId },
+            }, active.experimentId, active.sessionId);
+          }
+        }
+        if (snapshot.notebook && snapshot.notebook.contentSha256 !== this.observedNotebookSha256) {
+          this.observedNotebookSha256 = snapshot.notebook.contentSha256;
+          this.emit("notebook.evidence", snapshot.notebook, active.experimentId, active.sessionId);
         }
         const seriesMeasurementId = snapshot.measurements.find((measurement) => measurement.status === "running")?.measurementId
           ?? snapshot.measurements[0]?.measurementId
@@ -827,6 +914,45 @@ export class DesktopLifecycleSupervisor {
       typeof output.contentSha256 !== "string" || !/^[a-f0-9]{64}$/.test(output.contentSha256) ||
       !measurementIds.has(output.measurementId)
     ))) throw new Error("Live observability returned an invalid output collection.");
+    const consentEventIds = new Set<string>();
+    const consentPhasesByApproval = new Map<string, Set<string>>();
+    const consentActionByApproval = new Map<string, string>();
+    if (!Array.isArray(snapshot.consentEvents ?? []) || (snapshot.consentEvents?.length ?? 0) > 512 || snapshot.consentEvents?.some((event) => {
+      if (
+        !event || typeof event.eventId !== "string" || !event.eventId || event.eventId.length > 128 ||
+        typeof event.approvalId !== "string" || !event.approvalId || event.approvalId.length > 128 ||
+        typeof event.actionId !== "string" || !/^[a-f0-9]{64}$/.test(event.actionId) ||
+        !["pending", "resolved"].includes(event.phase) ||
+        typeof event.occurredAt !== "string" || !Number.isFinite(Date.parse(event.occurredAt)) ||
+        consentEventIds.has(event.eventId)
+      ) return true;
+      consentEventIds.add(event.eventId);
+      const phases = consentPhasesByApproval.get(event.approvalId) ?? new Set<string>();
+      if (phases.has(event.phase) || (event.phase === "resolved" && !phases.has("pending"))) return true;
+      const actionId = consentActionByApproval.get(event.approvalId);
+      if (actionId && actionId !== event.actionId) return true;
+      consentActionByApproval.set(event.approvalId, event.actionId);
+      phases.add(event.phase);
+      consentPhasesByApproval.set(event.approvalId, phases);
+      return event.phase === "pending"
+        ? typeof event.operation !== "string" || !event.operation || event.operation.length > 128 ||
+          typeof event.toolName !== "string" || !event.toolName || event.toolName.length > 200 ||
+          typeof event.detailsSha256 !== "string" || !/^[a-f0-9]{64}$/.test(event.detailsSha256) ||
+          event.decision !== undefined
+        : !["denied", "allowed", "always-allowed-session"].includes(String(event.decision)) ||
+          event.operation !== undefined || event.toolName !== undefined || event.detailsSha256 !== undefined;
+    })) throw new Error("Live observability returned an invalid consent event collection.");
+    const notebook = snapshot.notebook;
+    if (notebook && (
+      typeof notebook.relativePath !== "string" || !notebook.relativePath || notebook.relativePath.length > 1_000 ||
+      notebook.relativePath.startsWith("/") || notebook.relativePath.split("/").includes("..") ||
+      typeof notebook.contentSha256 !== "string" || !/^[a-f0-9]{64}$/.test(notebook.contentSha256) ||
+      !Number.isInteger(notebook.codeCellCount) || notebook.codeCellCount < 0 || notebook.codeCellCount > 10_000 ||
+      !Number.isInteger(notebook.executedCodeCells) || notebook.executedCodeCells < 0 || notebook.executedCodeCells > notebook.codeCellCount ||
+      !Number.isInteger(notebook.outputCount) || notebook.outputCount < 0 || notebook.outputCount > 100_000 ||
+      !Array.isArray(notebook.tutorialRunIds) || notebook.tutorialRunIds.length > 32 ||
+      notebook.tutorialRunIds.some((runId) => typeof runId !== "string" || !/^[0-9a-f-]{36}$/.test(runId))
+    )) throw new Error("Live observability returned invalid notebook evidence.");
   }
 
   private emit<E extends DesktopEventType>(

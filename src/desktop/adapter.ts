@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-agent";
@@ -18,6 +18,7 @@ import {
   type DesktopEvent,
   type DesktopEventPayloads,
   type DesktopEventType,
+  type DesktopExperimentSummary,
   type DesktopHarnessState,
   type DesktopInstrMcpConfiguration,
   type DesktopInstrMcpParamFilter,
@@ -30,6 +31,7 @@ import {
   type DesktopSessionViewItem,
   type DesktopStationHealth,
   type DesktopStationSummary,
+  type DesktopTutorialJourneyState,
 } from "./contract.js";
 import { DesktopProjectStore } from "./project-store.js";
 import { DesktopProjectDataService } from "./project-data-service.js";
@@ -59,7 +61,11 @@ import {
   type DesktopRuntimeDriver,
 } from "./lifecycle-supervisor.js";
 import { LocalDesktopRuntimeDriver } from "./local-runtime-driver.js";
-import { simulatedStationControlDescriptor } from "./simulated-station-provider.js";
+import {
+  SIMULATED_STATION_PROVIDER_ID,
+  SIMULATED_STATION_PROVIDER_REVISION,
+  simulatedStationControlDescriptor,
+} from "./simulated-station-provider.js";
 import { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
 import { DesktopManagedRuntimeService } from "./managed-runtime-service.js";
 import { DesktopStationResourceService } from "./station-resource-service.js";
@@ -67,6 +73,10 @@ import { DesktopCredentialStore } from "./credential-store.js";
 import { DesktopStationHealthService } from "./station-health-service.js";
 import { DesktopDataProvenanceService } from "./data-provenance-service.js";
 import { DesktopDiagnosticsService } from "./diagnostics-service.js";
+import {
+  DesktopTutorialJourneyService,
+  type DesktopTutorialAuthorityEvent,
+} from "./tutorial-journey-service.js";
 import type { MCPServerConfig } from "../config.js";
 import { DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS } from "../mcp/instrmcp-adapter.js";
 
@@ -87,6 +97,18 @@ function canonicalJson(value: unknown): string {
       .join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+function publicTutorialPrompt(journey: DesktopTutorialJourneyState): string {
+  return [
+    `QDevBot Desktop guided Tutorial run: ${journey.runId}`,
+    "First publish a concise, non-empty plan. Do not claim success before every item below has authoritative evidence.",
+    `Work in the existing control notebook ${journey.notebookPath}. Add a code cell whose first line is exactly: # qdevbot-tutorial-run: ${journey.runId}`,
+    "Use the bundled demo_gate.dac1 QCoDeS parameter to perform a small simulated gate scan. Add the cell with notebook_add_cell, then execute that visible cell with notebook_execute_active_cell so the existing JupyterLab consent dialog remains the only approval authority.",
+    `Use measurementId ${journey.expectedMeasurementId}. Save the CSV result at the Project-relative path ${journey.expectedOutputPath}.`,
+    "The executed cell must retain a visible output summary and call qdevbot_publish_observability with running/completed measurement progress, numeric series, and the CSV output record. Never bypass consent and never use notebook_execute_code for this Tutorial because it does not create a visible notebook cell.",
+    "After the result is saved and visible, stop and wait for the guided recovery step. Do not replay an interrupted cell or measurement.",
+  ].join("\n");
 }
 
 function validateInstrMcpParamFilter(value: DesktopInstrMcpParamFilter): DesktopInstrMcpParamFilter {
@@ -550,9 +572,11 @@ export class DesktopAdapter {
   private readonly codeOssRevision: string;
   private projectAgent: DesktopAgentBinding | null = null;
   private readonly agentsBySession = new Map<string, DesktopAgentBinding>();
+  private readonly approvalsBySession = new Map<string, DesktopHarnessState["approval"]>();
   private project: DesktopProjectStore | null = null;
   private projectData: DesktopProjectDataService | null = null;
   private dataProvenance: DesktopDataProvenanceService | null = null;
+  private tutorialJourney: DesktopTutorialJourneyService | null = null;
   private experimentId: string | null = null;
   private sessionId: string | null = null;
   private readonly requestContext = new AsyncLocalStorage<string>();
@@ -727,9 +751,10 @@ export class DesktopAdapter {
             project: this.project?.getProject() ?? null,
             runtime: this.runtimeStatus(),
             selection: { experimentId: this.experimentId, sessionId: this.sessionId },
-            harness: binding?.agent.getHarnessState() ?? null,
+            harness: binding ? this.harnessStateForBinding(binding) : null,
             safety: this.lifecycle?.getSafetyState() ?? null,
             observability: this.observabilitySnapshot ? structuredClone(this.observabilitySnapshot) : null,
+            tutorial: this.tutorialJourney?.statusOrNull() ?? null,
           }, authoritativeSessionId) as DesktopResponse<M>;
         }
         case "session.view.get": {
@@ -834,27 +859,164 @@ export class DesktopAdapter {
         case "tutorial.create": {
           const payload = request.payload as { path?: string };
           const projectPath = payload.path ?? join(homedir(), "QDevBot Projects", "QDevBot Tutorial");
-          const project = DesktopProjectStore.create(projectPath, "QDevBot Tutorial", { confirmExisting: true });
-          const station = this.requireStationRegistry().createSimulated(
-            simulatedStationControlDescriptor(),
-            "ready",
-          );
-          const experiment = project.createExperiment({
-            name: "Simulated gate scan",
-            stationId: station.stationId,
-          });
-          this.setProject(project);
-          await this.requireLifecycle().openProject();
+          const requestedPath = resolve(projectPath);
+          if (existsSync(requestedPath)) {
+            const requestedStats = lstatSync(requestedPath);
+            if (requestedStats.isSymbolicLink() || !requestedStats.isDirectory()) {
+              throw new Error("The Tutorial requires a dedicated ordinary directory, not a file or symbolic link.");
+            }
+            const initialized = existsSync(join(requestedPath, ".qdevbot", "project.json"));
+            const unrelatedEntries = readdirSync(requestedPath).filter((entry) => entry !== ".DS_Store");
+            if (!initialized && unrelatedEntries.length > 0) {
+              throw new Error("The Tutorial requires a new or empty dedicated directory; existing files were not changed.");
+            }
+          }
+          if (this.project && resolve(this.project.projectPath) !== resolve(projectPath)) {
+            // Fail before creating or mutating the Tutorial target when the
+            // current control Project cannot be closed without confirmation.
+            await this.closeCurrentProject(false);
+          }
+          const project = DesktopProjectStore.create(projectPath, "QDevBot Tutorial");
+          const existingJourney = new DesktopTutorialJourneyService(project.projectPath).statusOrNull();
+          let station: DesktopStationRecord;
+          let experiment: DesktopExperimentSummary;
+          let journey: DesktopTutorialJourneyState;
+          if (existingJourney) {
+            if (existingJourney.projectId !== project.getProject().projectId) {
+              throw new Error("The persisted Tutorial does not belong to this Project.");
+            }
+            const persistedExperiment = project.getProject().experiments.find(
+              (candidate) => candidate.experimentId === existingJourney.experimentId,
+            );
+            if (!persistedExperiment || persistedExperiment.stationId !== existingJourney.stationId) {
+              throw new Error("The persisted Tutorial Project no longer matches its Experiment and Station.");
+            }
+            experiment = persistedExperiment;
+            station = this.requireStationRegistry().get(existingJourney.stationId);
+            this.assertBundledTutorialStation(station);
+            journey = existingJourney;
+          } else {
+            if (project.getProject().experiments.length > 0) {
+              throw new Error("An existing non-Tutorial Project cannot be converted into the public Tutorial.");
+            }
+            station = this.getOrCreateBundledTutorialStation();
+            experiment = project.createExperiment({
+              name: "Simulated gate scan",
+              stationId: station.stationId,
+            });
+            journey = new DesktopTutorialJourneyService(project.projectPath).create({
+              projectId: project.getProject().projectId,
+              experimentId: experiment.experimentId,
+              stationId: station.stationId,
+              notebookPath: experiment.mainNotebook,
+            });
+          }
+          const alreadyOpen = this.project?.getProject().projectId === project.getProject().projectId;
+          if (!alreadyOpen) {
+            await this.closeCurrentProject(false);
+            this.setProject(project);
+            await this.requireLifecycle().openProject();
+          }
           this.recentProjects.record(project.getProject());
-          this.appendAudit("lifecycle", "Tutorial Project created", {
-            stationId: station.stationId,
-            publicSimulator: true,
-          }, experiment.experimentId);
+          if (!existingJourney) {
+            this.appendAudit("lifecycle", "Tutorial Project created", {
+              tutorialId: journey.tutorialId,
+              stationId: station.stationId,
+              publicSimulator: true,
+            }, experiment.experimentId);
+            this.emit("tutorial.updated", { journey });
+          }
           return this.success(request, {
             project: project.getProject(),
             experiment,
             station: this.stationSummary(station),
+            journey,
           }) as DesktopResponse<M>;
+        }
+        case "tutorial.status": {
+          const payload = request.payload as DesktopRequest<"tutorial.status">["payload"];
+          const journey = this.requireTutorialJourney(payload.projectId);
+          return this.success(request, { journey }) as DesktopResponse<M>;
+        }
+        case "tutorial.prompt": {
+          const payload = request.payload as DesktopRequest<"tutorial.prompt">["payload"];
+          const journey = this.requireTutorialJourney(payload.projectId, payload.tutorialId);
+          const binding = journey.sessionId ? this.agentsBySession.get(journey.sessionId) : undefined;
+          if (!binding || binding.mode !== "control" || binding.experimentId !== journey.experimentId) {
+            throw new Error("Start or resume the Tutorial control Session before sending its guided Agent prompt.");
+          }
+          const prompt = publicTutorialPrompt(journey);
+          const promptSha256 = createHash("sha256").update(prompt).digest("hex");
+          const prompted = this.tutorialJourney!.recordPrompt(promptSha256);
+          this.emitWithContext(
+            "tutorial.updated",
+            { journey: prompted },
+            { experimentId: prompted.experimentId, sessionId: prompted.sessionId ?? null },
+          );
+          await binding.agent.prompt(prompt);
+          this.appendAudit("agent", "Guided Tutorial prompt submitted", {
+            tutorialId: prompted.tutorialId,
+            runId: prompted.runId,
+            promptSha256,
+          }, prompted.experimentId, prompted.sessionId);
+          return this.success(request, {
+            accepted: true,
+            runId: prompted.runId,
+            promptSha256,
+          }, prompted.sessionId) as DesktopResponse<M>;
+        }
+        case "tutorial.recovery.demonstrate": {
+          const payload = request.payload as DesktopRequest<"tutorial.recovery.demonstrate">["payload"];
+          const journey = this.requireTutorialJourney(payload.projectId, payload.tutorialId);
+          if (journey.phase !== "result-recorded") {
+            throw new Error("Tutorial recovery can begin only after the simulated scan result has recorded provenance.");
+          }
+          const control = this.requireLifecycle().getControlSession();
+          if (!control || control.experimentId !== journey.experimentId || control.sessionId !== journey.sessionId) {
+            throw new Error("Tutorial recovery does not own the active control Session.");
+          }
+          const runtime = await this.requireLifecycle().demonstrateRecoverableControlFailure(journey.experimentId);
+          if (this.requireTutorialJourney(payload.projectId, payload.tutorialId).phase !== "recovery-required") {
+            throw new Error("Tutorial recovery failure evidence was not recorded.");
+          }
+          return this.success(request, { runtime }, control.sessionId) as DesktopResponse<M>;
+        }
+        case "tutorial.delete": {
+          const payload = request.payload as DesktopRequest<"tutorial.delete">["payload"];
+          if (payload.confirmDelete !== true) throw new Error("Deleting the Tutorial sample requires explicit confirmation.");
+          const journey = this.requireTutorialJourney(payload.projectId, payload.tutorialId);
+          if (this.agentsBySession.size > 0 || this.requireLifecycle().getControlSession()) {
+            throw new Error("Stop every active Tutorial Session before deleting the sample Project.");
+          }
+          const project = this.requireProject(payload.projectId);
+          const projectPath = project.projectPath;
+          const projectSummary = project.getProject();
+          if (payload.confirmProjectPath !== projectPath) {
+            throw new Error("Tutorial deletion confirmation does not match the exact Project directory.");
+          }
+          const persistedActiveSessions = projectSummary.experiments.flatMap((experiment) => (
+            experiment.sessions.filter((session) => session.status === "starting" || session.status === "running")
+          ));
+          if (persistedActiveSessions.length > 0) {
+            throw new Error("Reconcile or stop every persisted active Tutorial Session before deleting the sample Project.");
+          }
+          if (lstatSync(projectPath).isSymbolicLink() || !lstatSync(projectPath).isDirectory()) {
+            throw new Error("The Tutorial Project directory is unsafe to move.");
+          }
+          const trashRoot = join(dirname(projectPath), ".qdevbot-trash");
+          if (existsSync(trashRoot) && (!lstatSync(trashRoot).isDirectory() || lstatSync(trashRoot).isSymbolicLink())) {
+            throw new Error("The recoverable Tutorial trash location is unsafe.");
+          }
+          mkdirSync(trashRoot, { recursive: true, mode: 0o700 });
+          const recoveryPath = join(
+            trashRoot,
+            `${basename(projectPath)}-${journey.tutorialId.slice(0, 8)}-${Date.now()}`,
+          );
+          if (existsSync(recoveryPath)) throw new Error("The recoverable Tutorial trash destination already exists.");
+          await this.closeCurrentProject(false);
+          renameSync(projectPath, recoveryPath);
+          this.recentProjects.remove(projectSummary.projectId, projectSummary.path);
+          return this.success(request, { deleted: true, recoverable: true, recoveryPath }) as DesktopResponse<M>;
         }
         case "experiment.create": {
           const payload = request.payload as {
@@ -876,6 +1038,16 @@ export class DesktopAdapter {
           const lifecycle = this.requireLifecycle();
           let experiment = project.getProject().experiments.find((item) => item.experimentId === payload.experimentId);
           if (!experiment) throw new Error(`Unknown Desktop Experiment: ${payload.experimentId}`);
+          const tutorial = this.tutorialJourney?.statusOrNull();
+          if (
+            payload.kernelMode === "control" &&
+            tutorial?.experimentId === payload.experimentId &&
+            tutorial.sessionId &&
+            tutorial.phase !== "completed" &&
+            tutorial.phase !== "failed"
+          ) {
+            throw new Error("Resume the current Tutorial Session; starting an unrelated control segment would break its evidence lineage.");
+          }
           if (payload.kernelMode === "control" && !experiment.stationSnapshotId) {
             if (!experiment.stationId) throw new Error("A control Experiment requires a Station Profile.");
             const identity = this.runtimeDriver?.getRuntimeIdentity?.();
@@ -922,7 +1094,7 @@ export class DesktopAdapter {
           if (payload.kernelMode === "control") {
             this.mcpEndpoint = result.mcpEndpoint ?? null;
           }
-          let binding: DesktopAgentBinding;
+          let binding: DesktopAgentBinding | null = null;
           try {
             binding = await this.createSessionAgent({
               cwd: project.projectPath,
@@ -932,7 +1104,24 @@ export class DesktopAdapter {
               instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
               instrumentAccess: payload.kernelMode === "control" ? "required" : "disabled",
             }, payload.experimentId, result.session.sessionId, payload.kernelMode);
+            if (binding.agent.sessionRef) {
+              result.session = project.updateSession(result.session.sessionId, {
+                qdevbotSessionRef: binding.agent.sessionRef,
+              });
+            }
+            if (result.stationHealth) {
+              await binding.agent.continueAfterResume(result.stationHealth);
+            }
+            if (payload.kernelMode === "control") {
+              this.observeTutorialAuthority({
+                type: "control-ready",
+                projectId: project.getProject().projectId,
+                experimentId: payload.experimentId,
+                sessionId: result.session.sessionId,
+              });
+            }
           } catch (error) {
+            if (binding) await this.disposeBinding(binding).catch(() => {});
             if (payload.kernelMode === "control") {
               await lifecycle.stopExperiment(payload.experimentId, "user").catch(() => {});
             } else {
@@ -940,14 +1129,6 @@ export class DesktopAdapter {
             }
             emitAuthoritativeProject(result.session.sessionId);
             throw error;
-          }
-          if (binding.agent.sessionRef) {
-            result.session = project.updateSession(result.session.sessionId, {
-              qdevbotSessionRef: binding.agent.sessionRef,
-            });
-          }
-          if (result.stationHealth) {
-            await binding.agent.continueAfterResume(result.stationHealth);
           }
           this.appendAudit("lifecycle", "Experiment Session started", {
             sessionId: result.session.sessionId,
@@ -1051,21 +1232,34 @@ export class DesktopAdapter {
           }
           failureContext = { experimentId: control.experimentId, sessionId: control.sessionId };
           const session = experiment?.sessions.find((item) => item.sessionId === control.sessionId);
+          if (!session?.qdevbotSessionRef) {
+            throw new Error("Runtime recovery requires the persistent Agent Session reference.");
+          }
           const binding = this.agentsBySession.get(control.sessionId);
           await binding?.agent.abort().catch(() => {});
           if (binding) await this.disposeBinding(binding);
           this.mcpEndpoint = null;
           const recovered = await this.requireLifecycle().recoverExperiment(payload.experimentId, payload.component);
           this.mcpEndpoint = recovered.mcpEndpoint ?? null;
-          if (session?.qdevbotSessionRef) {
-            const recoveredBinding = await this.createSessionAgent({
+          let recoveredBinding: DesktopAgentBinding | null = null;
+          try {
+            recoveredBinding = await this.createSessionAgent({
               cwd: project.projectPath,
               resumeSession: session.qdevbotSessionRef,
               instrMcpConfig: this.mcpEndpoint ? { url: this.mcpEndpoint.url } : undefined,
               instrumentAccess: "required",
             }, payload.experimentId, session.sessionId, "control");
             await recoveredBinding.agent.continueAfterResume(recovered.stationHealth);
+          } catch (error) {
+            if (recoveredBinding) await this.disposeBinding(recoveredBinding).catch(() => {});
+            throw error;
           }
+          this.observeTutorialAuthority({
+            type: "runtime-recovered",
+            projectId: project.getProject().projectId,
+            experimentId: payload.experimentId,
+            sessionId: control.sessionId,
+          });
           this.appendAudit("recovery", "Runtime recovered without replay", {
             component: payload.component,
             stationHealth: recovered.stationHealth,
@@ -1828,6 +2022,13 @@ export class DesktopAdapter {
     if (!sourceSession) {
       throw new Error("Persistent Agent Session is not linked to this Desktop Experiment.");
     }
+    const tutorial = this.tutorialJourney?.statusOrNull();
+    if (
+      tutorial?.experimentId === payload.experimentId &&
+      tutorial.sessionId !== sourceSession.sessionId
+    ) {
+      throw new Error("Only the current Tutorial Session can be resumed as a new run segment.");
+    }
     if (this.agentsBySession.has(sourceSession.sessionId)) {
       throw new Error("This Session is already active; reattach with desktop.state.get instead of resuming it again.");
     }
@@ -1855,6 +2056,19 @@ export class DesktopAdapter {
         instrumentAccess: sourceSession.kernelMode === "control" ? "required" : "disabled",
       }, payload.experimentId, result.session.sessionId, sourceSession.kernelMode);
       await binding.agent.continueAfterResume(result.stationHealth);
+      if (tutorial?.experimentId === payload.experimentId) {
+        const next = this.tutorialJourney!.resumeSession({
+          projectId: project.getProject().projectId,
+          experimentId: payload.experimentId,
+          sourceSessionId: sourceSession.sessionId,
+          resumedSessionId: result.session.sessionId,
+        });
+        this.emitWithContext(
+          "tutorial.updated",
+          { journey: next },
+          { experimentId: next.experimentId, sessionId: next.sessionId ?? null },
+        );
+      }
     } catch (error) {
       if (binding) await this.disposeBinding(binding).catch(() => {});
       if (sourceSession.kernelMode === "control") {
@@ -1922,7 +2136,39 @@ export class DesktopAdapter {
       unsubscribe: () => {},
     };
     binding.unsubscribe = agent.subscribe((event) => {
-      this.emitForBinding(binding, event.eventType, event.payload);
+      if (binding.sessionId && event.eventType === "approval.pending") {
+        const payload = event.payload as DesktopEventPayloads["approval.pending"];
+        this.approvalsBySession.set(binding.sessionId, { pending: true, ...payload });
+      } else if (binding.sessionId && event.eventType === "approval.resolved") {
+        const payload = event.payload as DesktopEventPayloads["approval.resolved"];
+        this.approvalsBySession.set(binding.sessionId, {
+          pending: false,
+          sessionScopedAlwaysAllow: payload.decision === "always-allowed-session",
+        });
+      }
+      if (event.eventType === "harness.state") {
+        this.emitForBinding(binding, "harness.state", this.harnessStateForBinding(binding));
+      } else {
+        this.emitForBinding(binding, event.eventType, event.payload);
+      }
+      if (binding.mode === "control" && binding.experimentId && binding.sessionId) {
+        const projectId = this.project?.getProject().projectId ?? "";
+        if (
+          event.eventType === "harness.state" &&
+          (event.payload as DesktopHarnessState).plan?.steps.some((step) => step.text.trim().length > 0)
+        ) {
+          const steps = (event.payload as DesktopHarnessState).plan!.steps
+            .filter((step) => step.text.trim().length > 0)
+            .map((step) => ({ text: step.text.trim(), status: step.status }));
+          this.observeTutorialAuthority({
+            type: "plan-observed",
+            projectId,
+            experimentId: binding.experimentId,
+            sessionId: binding.sessionId,
+            planSha256: createHash("sha256").update(canonicalJson({ steps })).digest("hex"),
+          });
+        }
+      }
       try {
         if (event.eventType === "approval.pending") {
           const payload = event.payload as DesktopEventPayloads["approval.pending"];
@@ -2099,9 +2345,20 @@ export class DesktopAdapter {
     this.project = project;
     this.projectData = new DesktopProjectDataService(project);
     this.dataProvenance = new DesktopDataProvenanceService(project);
+    this.tutorialJourney = new DesktopTutorialJourneyService(project.projectPath);
     this.runtimeDriver = this.createRuntimeDriver(project);
     this.lifecycle = new DesktopLifecycleSupervisor(project, this.runtimeDriver, (rawEvent) => {
       const event = this.captureObservability(rawEvent);
+      if (event.sessionId && event.eventType === "approval.pending") {
+        const payload = event.payload as DesktopEventPayloads["approval.pending"];
+        this.approvalsBySession.set(event.sessionId, { pending: true, ...payload });
+      } else if (event.sessionId && event.eventType === "approval.resolved") {
+        const payload = event.payload as DesktopEventPayloads["approval.resolved"];
+        this.approvalsBySession.set(event.sessionId, {
+          pending: false,
+          sessionScopedAlwaysAllow: payload.decision === "always-allowed-session",
+        });
+      }
       if (event.eventType === "experiment.control.ready") {
         this.mcpEndpoint = (event.payload as DesktopEventPayloads["experiment.control.ready"]).instrMcpEndpoint;
       }
@@ -2124,6 +2381,86 @@ export class DesktopAdapter {
           relativePath: provenance.sourcePath,
           sha256: provenance.sha256,
         }, event.experimentId, event.sessionId);
+        this.observeTutorialAuthority({
+          type: "output-recorded",
+          projectId: event.projectId ?? "",
+          experimentId: event.experimentId,
+          sessionId: event.sessionId,
+          measurementId: payload.measurementId,
+          outputId: payload.outputId,
+          relativePath: provenance.sourcePath,
+          contentSha256: provenance.sha256!,
+          provenanceId: provenance.provenanceId,
+        });
+      }
+      if (event.eventType === "notebook.evidence") {
+        const payload = event.payload as DesktopEventPayloads["notebook.evidence"];
+        this.observeTutorialAuthority({
+          type: "notebook-recorded",
+          projectId: event.projectId ?? "",
+          experimentId: event.experimentId ?? "",
+          sessionId: event.sessionId ?? "",
+          relativePath: payload.relativePath,
+          contentSha256: payload.contentSha256,
+          executedCodeCells: payload.executedCodeCells,
+          outputCount: payload.outputCount,
+          tutorialRunIds: payload.tutorialRunIds,
+        });
+      }
+      if (event.eventType === "measurement.progress") {
+        const payload = event.payload as DesktopEventPayloads["measurement.progress"];
+        if (["running", "completed", "failed", "aborted"].includes(payload.status)) {
+          this.observeTutorialAuthority({
+            type: "measurement",
+            projectId: event.projectId ?? "",
+            experimentId: event.experimentId ?? "",
+            sessionId: event.sessionId ?? "",
+            measurementId: payload.measurementId,
+            status: payload.status as "running" | "completed" | "failed" | "aborted",
+          });
+        }
+      } else if (event.eventType === "approval.pending") {
+        const payload = event.payload as DesktopEventPayloads["approval.pending"];
+        if (payload.authority?.source === "jupyter-runtime") {
+          this.observeTutorialAuthority({
+            type: "approval-pending",
+            projectId: event.projectId ?? "",
+            experimentId: event.experimentId ?? "",
+            sessionId: event.sessionId ?? "",
+            approvalId: payload.approvalId,
+            actionId: payload.authority.actionId,
+            operation: payload.authority.operation,
+            toolName: payload.authority.toolName,
+            detailsSha256: payload.authority.detailsSha256,
+          });
+        }
+      } else if (event.eventType === "approval.resolved") {
+        const payload = event.payload as DesktopEventPayloads["approval.resolved"];
+        if (payload.authority?.source === "jupyter-runtime") {
+          this.observeTutorialAuthority({
+            type: "approval-resolved",
+            projectId: event.projectId ?? "",
+            experimentId: event.experimentId ?? "",
+            sessionId: event.sessionId ?? "",
+            approvalId: payload.approvalId,
+            actionId: payload.authority.actionId,
+            decision: payload.decision,
+          });
+        }
+      } else if (event.eventType === "runtime.failed") {
+        this.observeTutorialAuthority({
+          type: "runtime-failed",
+          projectId: event.projectId ?? "",
+          experimentId: event.experimentId ?? "",
+          sessionId: event.sessionId ?? "",
+        });
+      } else if (event.eventType === "experiment.stopped") {
+        this.observeTutorialAuthority({
+          type: "experiment-stopped",
+          projectId: event.projectId ?? "",
+          experimentId: event.experimentId ?? "",
+          sessionId: event.sessionId ?? "",
+        });
       }
       this.eventSink(event);
       try {
@@ -2161,6 +2498,7 @@ export class DesktopAdapter {
       "measurement.progress",
       "measurement.series",
       "measurement.map",
+      "notebook.evidence",
     ].includes(event.eventType)) return event;
 
     if (
@@ -2184,7 +2522,9 @@ export class DesktopAdapter {
     snapshot.revision = revision;
     const payload = { ...(event.payload as Record<string, unknown>), revision };
 
-    if (event.eventType === "station.health") {
+    if (event.eventType === "notebook.evidence") {
+      snapshot.notebook = structuredClone(event.payload as DesktopEventPayloads["notebook.evidence"]);
+    } else if (event.eventType === "station.health") {
       const health = event.payload as DesktopEventPayloads["station.health"];
       snapshot.checkedAt = health.checkedAt;
       snapshot.stationHealth = structuredClone({ ...health, revision });
@@ -2250,6 +2590,34 @@ export class DesktopAdapter {
     }
     const context = [event.experimentId, event.sessionId] as const;
     switch (event.eventType) {
+      case "approval.pending": {
+        const payload = event.payload as DesktopEventPayloads["approval.pending"];
+        this.appendAudit("consent", "Instrument approval requested by the attached Jupyter frontend", {
+          approvalId: payload.approvalId,
+          summary: payload.summary,
+          sessionScopedAlwaysAllow: payload.sessionScopedAlwaysAllow,
+        }, ...context);
+        break;
+      }
+      case "approval.resolved": {
+        const payload = event.payload as DesktopEventPayloads["approval.resolved"];
+        this.appendAudit("consent", "Jupyter consent decision recorded", {
+          approvalId: payload.approvalId,
+          decision: payload.decision,
+        }, ...context);
+        break;
+      }
+      case "notebook.evidence": {
+        const payload = event.payload as DesktopEventPayloads["notebook.evidence"];
+        this.appendAudit("data", "Saved notebook execution evidence recorded", {
+          relativePath: payload.relativePath,
+          contentSha256: payload.contentSha256,
+          executedCodeCells: payload.executedCodeCells,
+          outputCount: payload.outputCount,
+          tutorialRunIds: payload.tutorialRunIds,
+        }, ...context);
+        break;
+      }
       case "station.health": {
         const payload = event.payload as DesktopEventPayloads["station.health"];
         this.appendAudit("station", "Station health and current state recorded", {
@@ -2343,13 +2711,84 @@ export class DesktopAdapter {
     this.project = null;
     this.projectData = null;
     this.dataProvenance = null;
+    this.tutorialJourney = null;
     this.lifecycle = null;
     this.runtimeDriver = null;
     this.mcpEndpoint = null;
     this.observabilitySnapshot = null;
     this.observabilityRevision = 0;
+    this.approvalsBySession.clear();
     this.experimentId = null;
     this.sessionId = null;
+  }
+
+  private getOrCreateBundledTutorialStation(): DesktopStationRecord {
+    const registry = this.requireStationRegistry();
+    const existing = registry.list().find((station) => {
+      try {
+        this.assertBundledTutorialStation(station);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    return existing ?? registry.createSimulated(simulatedStationControlDescriptor(), "ready");
+  }
+
+  private assertBundledTutorialStation(station: DesktopStationRecord): void {
+    if (
+      station.stationType !== "simulated" ||
+      station.controlReadiness !== "ready" ||
+      station.executionTrustStatus !== "bundled-pinned" ||
+      station.safetyProvider?.providerId !== SIMULATED_STATION_PROVIDER_ID ||
+      station.safetyProvider.providerRevision !== SIMULATED_STATION_PROVIDER_REVISION
+    ) {
+      throw new Error("The Tutorial Station is not the exact bundled, pinned simulator revision.");
+    }
+  }
+
+  private requireTutorialJourney(projectId: string, tutorialId?: string): DesktopTutorialJourneyState {
+    const project = this.requireProject(projectId);
+    const journey = this.tutorialJourney?.status();
+    if (!journey || journey.projectId !== projectId || (tutorialId !== undefined && journey.tutorialId !== tutorialId)) {
+      throw new Error("The Tutorial request does not match the active sample Project.");
+    }
+    const experiment = project.getProject().experiments.find(
+      (candidate) => candidate.experimentId === journey.experimentId,
+    );
+    if (!experiment || experiment.stationId !== journey.stationId) {
+      throw new Error("The Tutorial Project no longer matches its Experiment and Station.");
+    }
+    this.assertBundledTutorialStation(this.requireStationRegistry().get(journey.stationId));
+    return journey;
+  }
+
+  private observeTutorialAuthority(event: DesktopTutorialAuthorityEvent): void {
+    const journey = this.tutorialJourney?.statusOrNull();
+    if (
+      !journey ||
+      event.projectId !== journey.projectId ||
+      event.experimentId !== journey.experimentId ||
+      (journey.sessionId !== undefined && event.sessionId !== journey.sessionId)
+    ) return;
+    try {
+      const next = this.tutorialJourney!.observe(event);
+      this.emitWithContext(
+        "tutorial.updated",
+        { journey: next },
+        { experimentId: next.experimentId, sessionId: next.sessionId ?? null },
+      );
+    } catch (error) {
+      this.emitWithContext(
+        "notification",
+        {
+          severity: "warning",
+          title: "Tutorial evidence was not accepted",
+          body: error instanceof Error ? error.message : String(error),
+        },
+        { experimentId: journey.experimentId, sessionId: journey.sessionId ?? null },
+      );
+    }
   }
 
   private stationSummary(station: DesktopStationRecord): DesktopStationSummary {
@@ -2410,7 +2849,13 @@ export class DesktopAdapter {
     binding: DesktopAgentBinding,
     requestId = this.requestContext.getStore() ?? null,
   ): void {
-    this.emitForBinding(binding, "harness.state", binding.agent.getHarnessState(), requestId);
+    this.emitForBinding(binding, "harness.state", this.harnessStateForBinding(binding), requestId);
+  }
+
+  private harnessStateForBinding(binding: DesktopAgentBinding): DesktopHarnessState {
+    const harness = binding.agent.getHarnessState();
+    const approval = binding.sessionId ? this.approvalsBySession.get(binding.sessionId) : undefined;
+    return approval ? { ...harness, approval: structuredClone(approval) } : harness;
   }
 
   private emitForBinding<E extends DesktopEventType>(

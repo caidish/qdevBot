@@ -8,6 +8,25 @@ import {
 } from "../../src/desktop/tutorial-journey-service.js";
 
 const roots: string[] = [];
+const PLAN_SHA256 = "1".repeat(64);
+const ACTION_ID = "2".repeat(64);
+const DETAILS_SHA256 = "3".repeat(64);
+const approvalPending = (approvalId: string) => ({
+  type: "approval-pending" as const,
+  sessionId: "session-1",
+  approvalId,
+  actionId: ACTION_ID,
+  operation: "execute_cell",
+  toolName: "notebook_execute_active_cell",
+  detailsSha256: DETAILS_SHA256,
+});
+const approvalResolved = (approvalId: string, decision: "denied" | "allowed" | "always-allowed-session") => ({
+  type: "approval-resolved" as const,
+  sessionId: "session-1",
+  approvalId,
+  actionId: ACTION_ID,
+  decision,
+});
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -21,6 +40,7 @@ function setup() {
     projectId: "project-1",
     experimentId: "experiment-1",
     stationId: "station-1",
+    notebookPath: "experiments/experiment-1/experiment.ipynb",
   });
   const correlate = <T extends DesktopTutorialAuthorityEvent>(event: T): T => ({
     ...event,
@@ -37,36 +57,41 @@ describe("DesktopTutorialJourneyService", () => {
 
     expect(service.observe(correlate({ type: "control-ready", sessionId: "session-1" })).phase)
       .toBe("control-ready");
-    expect(service.observe(correlate({ type: "plan-observed", sessionId: "session-1" })).phase)
+    service.recordPrompt("0".repeat(64));
+    expect(service.observe(correlate({ type: "plan-observed", sessionId: "session-1", planSha256: PLAN_SHA256 })).phase)
       .toBe("plan-observed");
-    expect(service.observe(correlate({ type: "approval-pending", sessionId: "session-1", approvalId: "approval-1" })).phase)
+    expect(service.observe(correlate(approvalPending("approval-1"))).phase)
       .toBe("approval-pending");
-    expect(service.observe(correlate({
-      type: "approval-resolved",
-      sessionId: "session-1",
-      approvalId: "approval-1",
-      decision: "allowed",
-    })).phase).toBe("approval-resolved");
+    expect(service.observe(correlate(approvalResolved("approval-1", "allowed"))).phase).toBe("approval-resolved");
     expect(service.observe(correlate({
       type: "measurement",
       sessionId: "session-1",
-      measurementId: "scan-1",
+      measurementId: state.expectedMeasurementId,
       status: "running",
     })).phase).toBe("scan-running");
     expect(service.observe(correlate({
       type: "measurement",
       sessionId: "session-1",
-      measurementId: "scan-1",
+      measurementId: state.expectedMeasurementId,
       status: "completed",
     })).phase).toBe("scan-running");
     expect(service.observe(correlate({
       type: "output-recorded",
       sessionId: "session-1",
-      measurementId: "scan-1",
+      measurementId: state.expectedMeasurementId,
       outputId: "output-1",
-      relativePath: "data/experiment-1/scan.csv",
+      relativePath: state.expectedOutputPath,
       contentSha256: "a".repeat(64),
       provenanceId: "provenance-1",
+    })).phase).toBe("scan-running");
+    expect(service.observe(correlate({
+      type: "notebook-recorded",
+      sessionId: "session-1",
+      relativePath: state.notebookPath,
+      contentSha256: "c".repeat(64),
+      executedCodeCells: 1,
+      outputCount: 1,
+      tutorialRunIds: [state.runId],
     })).phase).toBe("result-recorded");
     expect(service.observe(correlate({ type: "runtime-failed", sessionId: "session-1" })).phase)
       .toBe("recovery-required");
@@ -79,7 +104,7 @@ describe("DesktopTutorialJourneyService", () => {
       phase: "completed",
       sessionId: "session-1",
       approvalId: "approval-1",
-      measurementId: "scan-1",
+      measurementId: state.expectedMeasurementId,
       output: {
         outputId: "output-1",
         provenanceId: "provenance-1",
@@ -97,6 +122,7 @@ describe("DesktopTutorialJourneyService", () => {
       projectId: "project-1",
       experimentId: "experiment-1",
       stationId: "station-1",
+      notebookPath: "experiments/experiment-1/experiment.ipynb",
     });
     expect(again.phase).toBe("control-ready");
 
@@ -112,7 +138,7 @@ describe("DesktopTutorialJourneyService", () => {
   });
 
   it("rejects mismatched authority, skipped stages, denial, and inconsistent result evidence", () => {
-    const { service, correlate } = setup();
+    const { service, correlate, state } = setup();
     expect(() => service.observe({
       type: "control-ready",
       projectId: "other-project",
@@ -127,32 +153,26 @@ describe("DesktopTutorialJourneyService", () => {
     }))).toThrow(/created.*approval-resolved/i);
 
     service.observe(correlate({ type: "control-ready", sessionId: "session-1" }));
-    service.observe(correlate({ type: "plan-observed", sessionId: "session-1" }));
-    service.observe(correlate({ type: "approval-pending", sessionId: "session-1", approvalId: "approval-1" }));
-    expect(() => service.observe(correlate({
-      type: "approval-resolved",
-      sessionId: "session-1",
-      approvalId: "approval-1",
-      decision: "denied",
-    }))).toThrow(/must be allowed/i);
-    expect(service.status().phase).toBe("approval-pending");
+    service.recordPrompt("0".repeat(64));
+    service.observe(correlate({ type: "plan-observed", sessionId: "session-1", planSha256: PLAN_SHA256 }));
+    service.observe(correlate(approvalPending("approval-1")));
+    expect(service.observe(correlate(approvalResolved("approval-1", "denied"))))
+      .toMatchObject({ phase: "plan-observed", approvalId: undefined });
+    expect(() => service.observe(correlate(approvalResolved("approval-1", "allowed"))))
+      .toThrow(/plan-observed.*approval-pending/i);
 
-    service.observe(correlate({
-      type: "approval-resolved",
-      sessionId: "session-1",
-      approvalId: "approval-1",
-      decision: "allowed",
-    }));
+    service.observe(correlate(approvalPending("approval-2")));
+    service.observe(correlate(approvalResolved("approval-2", "allowed")));
     service.observe(correlate({
       type: "measurement",
       sessionId: "session-1",
-      measurementId: "scan-1",
+      measurementId: state.expectedMeasurementId,
       status: "running",
     }));
     service.observe(correlate({
       type: "measurement",
       sessionId: "session-1",
-      measurementId: "scan-1",
+      measurementId: state.expectedMeasurementId,
       status: "completed",
     }));
     expect(() => service.observe(correlate({
@@ -167,7 +187,7 @@ describe("DesktopTutorialJourneyService", () => {
     expect(() => service.observe(correlate({
       type: "output-recorded",
       sessionId: "session-1",
-      measurementId: "scan-1",
+      measurementId: state.expectedMeasurementId,
       outputId: "output-1",
       relativePath: "../outside.csv",
       contentSha256: "a".repeat(64),
@@ -176,26 +196,31 @@ describe("DesktopTutorialJourneyService", () => {
   });
 
   it("requires a real failure and recovery before Stop can complete the journey", () => {
-    const { service, correlate } = setup();
+    const { service, correlate, state } = setup();
     service.observe(correlate({ type: "control-ready", sessionId: "session-1" }));
-    service.observe(correlate({ type: "plan-observed", sessionId: "session-1" }));
-    service.observe(correlate({ type: "approval-pending", sessionId: "session-1", approvalId: "approval-1" }));
-    service.observe(correlate({
-      type: "approval-resolved",
-      sessionId: "session-1",
-      approvalId: "approval-1",
-      decision: "allowed",
-    }));
-    service.observe(correlate({ type: "measurement", sessionId: "session-1", measurementId: "scan-1", status: "running" }));
-    service.observe(correlate({ type: "measurement", sessionId: "session-1", measurementId: "scan-1", status: "completed" }));
+    service.recordPrompt("0".repeat(64));
+    service.observe(correlate({ type: "plan-observed", sessionId: "session-1", planSha256: PLAN_SHA256 }));
+    service.observe(correlate(approvalPending("approval-1")));
+    service.observe(correlate(approvalResolved("approval-1", "allowed")));
+    service.observe(correlate({ type: "measurement", sessionId: "session-1", measurementId: state.expectedMeasurementId, status: "running" }));
+    service.observe(correlate({ type: "measurement", sessionId: "session-1", measurementId: state.expectedMeasurementId, status: "completed" }));
     service.observe(correlate({
       type: "output-recorded",
       sessionId: "session-1",
-      measurementId: "scan-1",
+      measurementId: state.expectedMeasurementId,
       outputId: "output-1",
-      relativePath: "data/out.csv",
+      relativePath: state.expectedOutputPath,
       contentSha256: "b".repeat(64),
       provenanceId: "provenance-1",
+    }));
+    service.observe(correlate({
+      type: "notebook-recorded",
+      sessionId: "session-1",
+      relativePath: state.notebookPath,
+      contentSha256: "c".repeat(64),
+      executedCodeCells: 1,
+      outputCount: 1,
+      tutorialRunIds: [state.runId],
     }));
 
     expect(() => service.observe(correlate({ type: "runtime-recovered", sessionId: "session-1" })))
