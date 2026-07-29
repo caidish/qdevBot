@@ -1,11 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
   fstatSync,
-  fchmodSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -53,6 +51,8 @@ const SOURCE_SET = new Set<string>(DESKTOP_RAW_LOG_SOURCES);
 const SECRET_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const EXPERIMENT_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/;
 const EVENT_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}$/;
+const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const RECORD_KEYS = new Set(["recordId", "occurredAt", "source", "event", "sessionId", "payload"]);
 const MAX_RECORD_BYTES = 1024 * 1024;
 const MAX_STREAM_BYTES = 128 * 1024 * 1024;
 
@@ -65,13 +65,16 @@ function redactString(value: string): string {
   return value
     .replace(/\bBearer\s+[^\s,;"']+/gi, "Bearer [REDACTED]")
     .replace(/\bsk-[a-zA-Z0-9_-]{8,}\b/g, "[REDACTED]")
-    .replace(/(https?:\/\/)[^/\s:@]+:[^@\s/]+@/gi, "$1[REDACTED]@")
-    .replace(/([?&](?:access_?token|api_?key|token|password|secret|credential)=)[^&#\s"']+/gi, "$1[REDACTED]")
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[REDACTED]@")
+    .replace(/([?&][^&#=]*(?:authorization|api[-_]?key|token|password|secret|credential)[^&#=]*=)[^&#\s"']*/gi, "$1[REDACTED]")
+    .replace(/(["']?(?:authorization|api[-_]?key|token|password|secret|credential)["']?\s*[:=]\s*)(["'])[^"']*\2/gi, "$1$2[REDACTED]$2")
     .replace(/\b(authorization|api[-_]?key|token|password|secret|credential)\s*[:=]\s*[^\s,;&"']+/gi, "$1=[REDACTED]");
 }
 
 function redact(value: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof value === "string") return redactString(value);
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "function" || typeof value === "symbol") return "[Unsupported]";
   if (!value || typeof value !== "object") return value;
   if (seen.has(value)) return "[Circular]";
   seen.add(value);
@@ -86,33 +89,30 @@ function requireSource(source: string): asserts source is DesktopRawLogSource {
   if (!SOURCE_SET.has(source)) throw new Error("Raw log source is not allowlisted.");
 }
 
+function currentUid(): number {
+  const getuid = process.getuid;
+  if (typeof getuid !== "function") throw new Error("Raw logs require an operating system user identity.");
+  return getuid();
+}
+
 export class DesktopRawLogStore {
   readonly directory: string;
+  private readonly metadataRoot: string;
+  private readonly rawRoot: string;
+  private readonly projectRoot: string;
 
   constructor(projectPath: string, experimentId: string) {
     if (!EXPERIMENT_ID.test(experimentId)) throw new Error("Raw log Experiment ID is invalid.");
-    const projectRoot = realpathSync(resolve(projectPath));
-    const metadataRoot = join(projectRoot, ".qdevbot");
-    if (!existsSync(metadataRoot) || lstatSync(metadataRoot).isSymbolicLink() || !lstatSync(metadataRoot).isDirectory()) {
-      throw new Error("Project metadata directory must be a non-symbolic-link directory.");
-    }
+    this.projectRoot = realpathSync(resolve(projectPath));
+    this.metadataRoot = join(this.projectRoot, ".qdevbot");
+    this.requirePrivateDirectory(this.metadataRoot, "Project metadata directory");
 
-    const rawRoot = join(metadataRoot, "raw-logs");
-    mkdirSync(rawRoot, { recursive: true, mode: 0o700 });
-    if (lstatSync(rawRoot).isSymbolicLink() || !lstatSync(rawRoot).isDirectory()) {
-      throw new Error("Raw log root must be a non-symbolic-link directory.");
-    }
-    this.directory = join(rawRoot, experimentId);
-    mkdirSync(this.directory, { mode: 0o700 });
-    if (
-      lstatSync(this.directory).isSymbolicLink()
-      || !lstatSync(this.directory).isDirectory()
-      || !within(projectRoot, realpathSync(this.directory))
-    ) {
-      throw new Error("Raw log directory must be a non-symbolic-link Project directory.");
-    }
-    chmodSync(rawRoot, 0o700);
-    chmodSync(this.directory, 0o700);
+    this.rawRoot = join(this.metadataRoot, "raw-logs");
+    if (!existsSync(this.rawRoot)) mkdirSync(this.rawRoot, { mode: 0o700 });
+    this.requirePrivateDirectory(this.rawRoot, "Raw log root");
+    this.directory = join(this.rawRoot, experimentId);
+    if (!existsSync(this.directory)) mkdirSync(this.directory, { mode: 0o700 });
+    this.requireSafeDirectoryTree();
   }
 
   append(input: {
@@ -121,11 +121,15 @@ export class DesktopRawLogStore {
     sessionId?: string;
     payload: unknown;
   }): DesktopRawLogRecord {
+    this.requireSafeDirectoryTree();
     requireSource(input.source);
     const event = input.event.trim();
     if (!EVENT_NAME.test(event)) throw new Error("Raw log event must be a safe name containing 1 to 200 characters.");
     if (input.sessionId !== undefined && (!input.sessionId.trim() || input.sessionId.length > 200)) {
       throw new Error("Raw log Session ID must contain 1 to 200 characters.");
+    }
+    if (!Object.prototype.hasOwnProperty.call(input, "payload") || input.payload === undefined) {
+      throw new Error("Raw log payload must be present.");
     }
     const record: DesktopRawLogRecord = {
       recordId: randomUUID(),
@@ -135,7 +139,17 @@ export class DesktopRawLogStore {
       sessionId: input.sessionId,
       payload: redact(input.payload),
     };
-    const serialized = `${JSON.stringify(record)}\n`;
+    let serialized: string;
+    try {
+      const body = JSON.stringify(record);
+      const persisted = JSON.parse(body) as Record<string, unknown>;
+      if (!Object.prototype.hasOwnProperty.call(persisted, "payload")) {
+        throw new Error("missing payload");
+      }
+      serialized = `${body}\n`;
+    } catch {
+      throw new Error("Raw log payload must be JSON serializable and present.");
+    }
     if (Buffer.byteLength(serialized, "utf8") > MAX_RECORD_BYTES) {
       throw new Error("Raw log record exceeds the 1 MiB limit.");
     }
@@ -151,8 +165,8 @@ export class DesktopRawLogStore {
       const before = fstatSync(descriptor);
       const current = lstatSync(path);
       if (
-        !before.isFile()
-        || before.nlink !== 1
+        !this.isPrivateFile(before)
+        || !this.isPrivateFile(current)
         || current.isSymbolicLink()
         || current.dev !== before.dev
         || current.ino !== before.ino
@@ -162,9 +176,23 @@ export class DesktopRawLogStore {
       if (before.size + Buffer.byteLength(serialized, "utf8") > MAX_STREAM_BYTES) {
         throw new Error("Raw log stream exceeds the 128 MiB limit.");
       }
-      fchmodSync(descriptor, 0o600);
       writeFileSync(descriptor, serialized, "utf8");
       fsyncSync(descriptor);
+      const finished = fstatSync(descriptor);
+      const after = lstatSync(path);
+      if (
+        !this.isPrivateFile(finished)
+        || !this.isPrivateFile(after)
+        || after.isSymbolicLink()
+        || finished.dev !== before.dev
+        || finished.ino !== before.ino
+        || after.dev !== before.dev
+        || after.ino !== before.ino
+        || finished.size !== before.size + Buffer.byteLength(serialized, "utf8")
+        || after.size !== finished.size
+      ) {
+        throw new Error("Raw log stream changed while it was being written; append result is not trusted.");
+      }
     } finally {
       closeSync(descriptor);
     }
@@ -172,6 +200,7 @@ export class DesktopRawLogStore {
   }
 
   list(): DesktopRawLogDescriptor[] {
+    this.requireSafeDirectoryTree();
     return DESKTOP_RAW_LOG_SOURCES.flatMap((source) => {
       const path = this.pathFor(source);
       if (!existsSync(path)) return [];
@@ -186,12 +215,16 @@ export class DesktopRawLogStore {
   }
 
   page(options: DesktopRawLogPageOptions): { records: DesktopRawLogRecord[]; next?: string } {
+    this.requireSafeDirectoryTree();
     requireSource(options.source);
     if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 1_000)) {
       throw new Error("Raw log page limit must be an integer from 1 to 1000.");
     }
     const path = this.pathFor(options.source);
-    if (!existsSync(path)) return { records: [] };
+    if (!existsSync(path)) {
+      if (options.after) throw new Error("Raw log pagination cursor is not present in this Experiment stream.");
+      return { records: [] };
+    }
     const { records } = this.readStream(options.source);
     const afterIndex = options.after
       ? records.findIndex((record) => record.recordId === options.after)
@@ -210,7 +243,38 @@ export class DesktopRawLogStore {
   private requireSafeStream(path: string): void {
     const info = lstatSync(path);
     if (info.isSymbolicLink()) throw new Error("Raw log stream cannot be a symbolic link.");
-    if (!info.isFile() || info.nlink !== 1) throw new Error("Raw log stream must be a private regular file.");
+    if (!this.isPrivateFile(info)) {
+      throw new Error("Raw log stream must be a current-user 0600 private regular file with one link.");
+    }
+  }
+
+  private isPrivateFile(info: Stats): boolean {
+    return info.isFile()
+      && info.nlink === 1
+      && info.uid === currentUid()
+      && (info.mode & 0o777) === 0o600;
+  }
+
+  private requirePrivateDirectory(path: string, label: string): void {
+    if (!existsSync(path)) throw new Error(`${label} must exist.`);
+    const info = lstatSync(path);
+    if (
+      info.isSymbolicLink()
+      || !info.isDirectory()
+      || info.uid !== currentUid()
+      || (info.mode & 0o777) !== 0o700
+    ) {
+      throw new Error(`${label} must be a current-user 0700 private directory, not a symbolic link.`);
+    }
+  }
+
+  private requireSafeDirectoryTree(): void {
+    this.requirePrivateDirectory(this.metadataRoot, "Project metadata directory");
+    this.requirePrivateDirectory(this.rawRoot, "Raw log root");
+    this.requirePrivateDirectory(this.directory, "Raw log Experiment directory");
+    if (!within(this.projectRoot, realpathSync(this.directory))) {
+      throw new Error("Raw log directory must remain inside the Project directory.");
+    }
   }
 
   private readStream(source: DesktopRawLogSource): {
@@ -224,8 +288,8 @@ export class DesktopRawLogStore {
       const opened = fstatSync(descriptor);
       const current = lstatSync(path);
       if (
-        !opened.isFile()
-        || opened.nlink !== 1
+        !this.isPrivateFile(opened)
+        || !this.isPrivateFile(current)
         || current.isSymbolicLink()
         || current.dev !== opened.dev
         || current.ino !== opened.ino
@@ -235,15 +299,38 @@ export class DesktopRawLogStore {
       if (opened.size > MAX_STREAM_BYTES) throw new Error("Raw log stream exceeds the 128 MiB read limit.");
       const raw = readFileSync(descriptor, "utf8");
       const finished = fstatSync(descriptor);
-      if (opened.size !== finished.size || opened.mtimeMs !== finished.mtimeMs) {
+      const after = lstatSync(path);
+      if (
+        !this.isPrivateFile(finished)
+        || !this.isPrivateFile(after)
+        || after.isSymbolicLink()
+        || opened.dev !== finished.dev
+        || opened.ino !== finished.ino
+        || opened.dev !== after.dev
+        || opened.ino !== after.ino
+        || opened.size !== finished.size
+        || opened.mtimeMs !== finished.mtimeMs
+        || finished.size !== after.size
+      ) {
         throw new Error("Raw log stream changed while it was being read; retry the request.");
       }
+      const recordIds = new Set<string>();
       const records = raw.split("\n").filter(Boolean).map((line, index) => {
         try {
           const value = JSON.parse(line) as DesktopRawLogRecord;
+          const keys = value && typeof value === "object" ? Object.keys(value) : [];
           if (
             !value
+            || typeof value !== "object"
+            || keys.some((key) => !RECORD_KEYS.has(key))
+            || !Object.prototype.hasOwnProperty.call(value, "recordId")
+            || !Object.prototype.hasOwnProperty.call(value, "occurredAt")
+            || !Object.prototype.hasOwnProperty.call(value, "source")
+            || !Object.prototype.hasOwnProperty.call(value, "event")
+            || !Object.prototype.hasOwnProperty.call(value, "payload")
             || typeof value.recordId !== "string"
+            || !RECORD_ID.test(value.recordId)
+            || recordIds.has(value.recordId)
             || typeof value.occurredAt !== "string"
             || !Number.isFinite(Date.parse(value.occurredAt))
             || value.source !== source
@@ -257,6 +344,7 @@ export class DesktopRawLogStore {
           ) {
             throw new Error("invalid record");
           }
+          recordIds.add(value.recordId);
           return { ...value, payload: redact(value.payload) };
         } catch {
           throw new Error(`Raw log stream is corrupted at record ${index + 1}.`);
