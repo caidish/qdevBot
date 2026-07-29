@@ -532,10 +532,13 @@ export class DesktopAdapter {
         case "runtime.recover": {
           const payload = request.payload as DesktopRequest<"runtime.recover">["payload"];
           const project = this.requireProject(payload.projectId);
-          const recovered = await this.requireLifecycle().recoverExperiment(payload.experimentId, payload.component);
-          this.mcpEndpoint = recovered.mcpEndpoint ?? this.mcpEndpoint;
           const experiment = project.getProject().experiments.find((item) => item.experimentId === payload.experimentId);
           const session = experiment?.sessions.find((item) => item.sessionId === this.sessionId);
+          await this.agent?.abort().catch(() => {});
+          await this.disposeAgent();
+          this.mcpEndpoint = null;
+          const recovered = await this.requireLifecycle().recoverExperiment(payload.experimentId, payload.component);
+          this.mcpEndpoint = recovered.mcpEndpoint ?? null;
           if (session?.qdevbotSessionRef) {
             await this.replaceAgent({
               cwd: project.projectPath,

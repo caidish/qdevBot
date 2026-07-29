@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { LocalDesktopRuntimeDriver, normalizeLiveReadbacks, normalizeMeasureItStatus } from "../../src/desktop/local-runtime-driver.js";
+import {
+  LocalDesktopRuntimeDriver,
+  matchesFrontendAttestation,
+  normalizeLiveReadbacks,
+  normalizeMeasureItStatus,
+  validateControlStartupStatus,
+  validateControlToolNames,
+  validateFreshReadbacks,
+} from "../../src/desktop/local-runtime-driver.js";
 
 describe("Local Desktop runtime observability normalization", () => {
   it("rejects parent-origin values that could broaden the Jupyter frame policy", () => {
     expect(() => new LocalDesktopRuntimeDriver({ parentOrigin: "https://desktop.example/path" })).toThrow(/without credentials, path, query, or fragment/i);
     expect(() => new LocalDesktopRuntimeDriver({ parentOrigin: "https://desktop.example'; frame-src *" })).toThrow();
     expect(() => new LocalDesktopRuntimeDriver({ parentOrigin: "https://desktop.example" })).not.toThrow();
+  });
+
+  it("rejects an InstrMCP port that upstream cannot actually honor", () => {
+    expect(() => new LocalDesktopRuntimeDriver({ mcpPort: 8124 })).toThrow(/pinned to loopback port 8123/i);
   });
 
   it("groups only finite primitive fresh readbacks using the real InstrMCP query envelope", () => {
@@ -36,5 +48,74 @@ describe("Local Desktop runtime observability normalization", () => {
     expect(normalizeMeasureItStatus(null)).toEqual([]);
     expect(normalizeMeasureItStatus({ sweeps: [] })).toEqual([]);
     expect(normalizeLiveReadbacks({ error: "kernel unavailable" })).toEqual([]);
+  });
+
+  it("requires every health readback to prove a non-stale live source", () => {
+    expect(validateFreshReadbacks([
+      { query: { instrument: "gate", parameter: "voltage" }, value: 0.2, source: "live", stale: false },
+    ])).toEqual([]);
+    expect(validateFreshReadbacks([
+      { query: { instrument: "gate", parameter: "voltage" }, value: 0.2, source: "cache", stale: true },
+      { query: { instrument: "meter", parameter: "current" }, error: "offline" },
+    ])).toEqual([
+      "gate.voltage: health requires a fresh live read; cached or stale data was returned.",
+      "meter.current: offline",
+    ]);
+  });
+
+  it("requires the exact live MCP capability set and rejects dynamic tools", () => {
+    const required = [
+      "notebook_server_status",
+      "notebook_kernel_status",
+      "notebook_read_variable",
+      "notebook_execute_code",
+      "qcodes_instrument_info",
+      "qcodes_get_parameter_values",
+      "measureit_get_status",
+    ];
+    expect(validateControlToolNames(required)).toEqual([]);
+    expect(validateControlToolNames([...required.filter((name) => name !== "measureit_get_status"), "dynamic_register_tool"]))
+      .toEqual([
+        "InstrMCP required tool is missing: measureit_get_status.",
+        "InstrMCP dynamic tools are forbidden in a QDevBot control runtime.",
+      ]);
+  });
+
+  it("accepts only startup evidence bound to the exact snapshot and completed phase", () => {
+    expect(validateControlStartupStatus({
+      schemaVersion: 1,
+      state: "ready",
+      phase: "complete",
+      snapshotId: "snapshot-1",
+      binding: "snapshot-1:nonce-1",
+    }, "snapshot-1", "snapshot-1:nonce-1")).toMatchObject({ state: "ready", phase: "complete" });
+
+    expect(() => validateControlStartupStatus({
+      schemaVersion: 1,
+      state: "ready",
+      phase: "mcp-start",
+      snapshotId: "snapshot-1",
+      binding: "snapshot-1:nonce-1",
+    }, "snapshot-1", "snapshot-1:nonce-1")).toThrow(/before completing every bootstrap phase/i);
+    expect(() => validateControlStartupStatus({
+      schemaVersion: 1,
+      state: "failed",
+      phase: "station-load",
+      snapshotId: "snapshot-2",
+      binding: "snapshot-2:nonce-2",
+      error: { type: "RuntimeError", message: "driver failed" },
+    }, "snapshot-1", "snapshot-1:nonce-1")).toThrow(/does not match/i);
+  });
+
+  it("accepts only a non-truncated live toolbar attestation with the exact nonce", () => {
+    const record = {
+      type: "dict",
+      repr_truncated: false,
+      repr: "{'schemaVersion': 1, 'connected': True, 'target': 'mcp:toolbar_control', 'connectedAt': '2026-07-29T00:00:00Z', 'connectionCount': 1, 'nonce': 'nonce-123'}",
+    };
+    expect(matchesFrontendAttestation(record, "nonce-123")).toBe(true);
+    expect(matchesFrontendAttestation({ ...record, repr_truncated: true }, "nonce-123")).toBe(false);
+    expect(matchesFrontendAttestation({ ...record, repr: record.repr.replace("True", "False") }, "nonce-123")).toBe(false);
+    expect(matchesFrontendAttestation(record, "nonce-other")).toBe(false);
   });
 });

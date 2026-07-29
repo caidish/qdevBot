@@ -1214,3 +1214,46 @@ describe("InstrMCPAdapter search() — merges resources", () => {
     expect(hits[0].uri).toBeUndefined();
   });
 });
+
+describe("InstrMCPAdapter policy-disabled tools", () => {
+  let tmpHome: string;
+  let originalHome: string | undefined;
+
+  beforeEach(() => {
+    originalHome = process.env.HOME;
+    tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-policy-"));
+    process.env.HOME = tmpHome;
+  });
+
+  afterEach(() => {
+    if (originalHome !== undefined) process.env.HOME = originalHome;
+    else delete process.env.HOME;
+    rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it("removes policy-disabled tools from every cached discovery surface", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const cachePath = join(tmpHome, ".qdevbot", "mcp-cache", "instrMCP.json");
+    new ToolMetadataCache(cachePath, "http://test/mcp").save([
+      { name: "measureit_get_status", description: "read status", annotations: { readOnlyHint: true } },
+      { name: "measureit_kill_sweep", description: "kill sweep", annotations: { readOnlyHint: false } },
+    ]);
+    const adapter = new InstrMCPAdapter(
+      { url: "http://test/mcp" },
+      { additionalDisabledTools: ["measureit_kill_sweep"] },
+    );
+
+    expect(adapter.getToolNames()).toEqual(["measureit_get_status"]);
+    expect(adapter.getTools().map((tool) => tool.name)).toEqual(["measureit_get_status"]);
+    expect(adapter.getToolCount()).toBe(1);
+    expect(adapter.status()).toMatchObject({ toolCount: 1, categories: { measureit: 1 } });
+    expect(adapter.search("kill")).toEqual([]);
+    await expect(adapter.describe("measureit_kill_sweep")).resolves.toBeNull();
+    expect(adapter.getAnnotations().has("measureit_kill_sweep")).toBe(false);
+    await expect(adapter.call("measureit_kill_sweep")).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify({
+        error: 'Tool "measureit_kill_sweep" is disabled by QDevBot policy.',
+      }) }],
+    });
+  });
+});

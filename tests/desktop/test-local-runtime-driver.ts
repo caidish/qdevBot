@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRuntimeDriver integration", () => {
-  it("starts real Jupyter sessions, binds InstrMCP, and reads a QCoDeS simulator", async () => {
+  it("starts the real stack but refuses control readiness without a JupyterLab consent frontend", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-real-runtime-"));
     roots.push(root);
     const projectPath = join(root, "project");
@@ -59,9 +59,10 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       });
       expect(health).toMatchObject({
         endpointStatus: "reachable",
-        failures: [],
+        failures: ["InstrMCP consent frontend is not attested for the active control kernel."],
         instruments: [expect.objectContaining({ id: "demo_gate", status: "healthy" })],
       });
+      expect(health.instruments.map((instrument) => instrument.id)).toEqual(["demo_gate"]);
       expect(live).toMatchObject({
         checkedAt: expect.any(String),
         readings: [{ instrumentId: "demo_gate", values: { dac1: 0 } }],

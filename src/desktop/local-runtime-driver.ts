@@ -3,10 +3,13 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -33,6 +36,79 @@ import {
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 45_000;
 const CODE_OSS_WEBVIEW_FRAME_ANCESTOR = "https://*.vscode-cdn.net";
+const CONTROL_STARTUP_STATUS_MAX_BYTES = 64 * 1024;
+const FRESH_READBACK_TIMEOUT_MS = 3_000;
+const FRESH_READBACK_RETRY_MS = 100;
+const INSTRMCP_EXTENSION_MODULE = "instrmcp.servers.jupyter_qcodes.jupyter_mcp_extension";
+const REQUIRED_CONTROL_TOOLS = [
+  "notebook_server_status",
+  "notebook_kernel_status",
+  "notebook_read_variable",
+  "notebook_execute_code",
+  "qcodes_instrument_info",
+  "qcodes_get_parameter_values",
+  "measureit_get_status",
+] as const;
+
+type ControlStartupPhase =
+  | "station-load"
+  | "extension-load"
+  | "mode-configure"
+  | "options-configure"
+  | "mcp-start"
+  | "complete";
+
+interface ControlStartupStatus {
+  schemaVersion: 1;
+  state: "starting" | "failed" | "ready";
+  phase: ControlStartupPhase;
+  snapshotId: string;
+  binding: string;
+  error?: { type: string; message: string };
+}
+
+const CONTROL_STARTUP_PHASES = new Set<ControlStartupPhase>([
+  "station-load",
+  "extension-load",
+  "mode-configure",
+  "options-configure",
+  "mcp-start",
+  "complete",
+]);
+
+export function validateControlStartupStatus(
+  value: unknown,
+  expectedSnapshotId: string,
+  expectedBinding: string,
+): ControlStartupStatus {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Control runtime startup status is malformed.");
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    record.schemaVersion !== 1
+    || !["starting", "failed", "ready"].includes(String(record.state))
+    || !CONTROL_STARTUP_PHASES.has(record.phase as ControlStartupPhase)
+    || record.snapshotId !== expectedSnapshotId
+    || record.binding !== expectedBinding
+  ) {
+    throw new Error("Control runtime startup status does not match the requested frozen Station binding.");
+  }
+  if (record.state === "ready" && record.phase !== "complete") {
+    throw new Error("Control runtime reported readiness before completing every bootstrap phase.");
+  }
+  if (record.state === "failed") {
+    const error = record.error;
+    if (!error || typeof error !== "object" || Array.isArray(error)) {
+      throw new Error("Control runtime failure status omitted its structured error.");
+    }
+    const errorRecord = error as Record<string, unknown>;
+    if (typeof errorRecord.type !== "string" || typeof errorRecord.message !== "string") {
+      throw new Error("Control runtime failure status contains an invalid structured error.");
+    }
+  }
+  return record as unknown as ControlStartupStatus;
+}
 
 interface JupyterSessionResponse {
   id: string;
@@ -186,6 +262,49 @@ export function normalizeLiveReadbacks(value: unknown): DesktopLiveObservability
     .map(([instrumentId, values]) => ({ instrumentId, values }));
 }
 
+export function validateFreshReadbacks(value: unknown): string[] {
+  const entries = Array.isArray(value) ? value : [value];
+  return entries.flatMap((entry, index) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return [`Readback ${index + 1} returned a malformed response.`];
+    }
+    const record = entry as Record<string, unknown>;
+    const query = record.query && typeof record.query === "object" && !Array.isArray(record.query)
+      ? record.query as Record<string, unknown> : {};
+    const instrument = String(query.instrument ?? record.instrument ?? `readback-${index + 1}`);
+    const parameter = String(query.parameter ?? record.parameter ?? "unknown");
+    if (typeof record.error === "string") return [`${instrument}.${parameter}: ${record.error}`];
+    if (record.source !== "live" || record.stale !== false) {
+      return [`${instrument}.${parameter}: health requires a fresh live read; cached or stale data was returned.`];
+    }
+    return [];
+  });
+}
+
+export function validateControlToolNames(toolNames: readonly string[]): string[] {
+  const names = new Set(toolNames);
+  const failures = REQUIRED_CONTROL_TOOLS
+    .filter((name) => !names.has(name))
+    .map((name) => `InstrMCP required tool is missing: ${name}.`);
+  if (toolNames.some((name) => name.startsWith("dynamic_"))) {
+    failures.push("InstrMCP dynamic tools are forbidden in a QDevBot control runtime.");
+  }
+  return failures;
+}
+
+export function matchesFrontendAttestation(value: unknown, expectedNonce: string): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (record.type !== "dict" || record.repr_truncated !== false || typeof record.repr !== "string") return false;
+  const repr = record.repr;
+  const escapedNonce = expectedNonce.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return /['\"]schemaVersion['\"]\s*:\s*1/.test(repr)
+    && /['\"]connected['\"]\s*:\s*True/.test(repr)
+    && /['\"]target['\"]\s*:\s*['\"]mcp:toolbar_control['\"]/.test(repr)
+    && /['\"]connectionCount['\"]\s*:\s*[1-9]\d*/.test(repr)
+    && new RegExp(`['\"]nonce['\"]\\s*:\\s*['\"]${escapedNonce}['\"]`).test(repr);
+}
+
 function measurementStatus(value: unknown): DesktopLiveObservabilitySnapshot["measurements"][number]["status"] {
   const state = typeof value === "string" ? value.toLowerCase() : "queued";
   if (["completed", "done", "idle"].includes(state)) return "completed";
@@ -237,6 +356,7 @@ function writeKernelSpec(
   mode: "control" | "analysis",
   snapshot?: DesktopStationSnapshot,
   bindingNonce?: string,
+  startupStatusPath?: string,
   environment?: Record<string, string>,
 ): void {
   const directory = join(kernelsRoot, "kernels", kernelName);
@@ -252,36 +372,93 @@ function writeKernelSpec(
   }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 
   if (mode === "analysis") return;
-  if (!snapshot || !bindingNonce) throw new Error("A control kernelspec requires a frozen Station snapshot and binding nonce.");
+  if (!snapshot || !bindingNonce || !startupStatusPath) {
+    throw new Error("A control kernelspec requires a frozen Station snapshot, binding nonce, and startup status path.");
+  }
+  const binding = `${snapshot.snapshotId}:${bindingNonce}`;
   const startup = [
     "# Generated by QDevBot Desktop for one frozen Station snapshot.",
-    "def _qdevbot_start_control_runtime():",
-    "    from IPython import get_ipython",
-    "    import sys",
-    "    from qcodes import Station",
-    "    ip = get_ipython()",
-    "    if ip is None:",
-    "        return",
+    "from IPython import get_ipython",
+    "import importlib",
+    "import json",
+    "import os",
+    "import secrets",
+    "import sys",
+    `__qdb_status_path = ${JSON.stringify(startupStatusPath)}`,
+    `__qdb_snapshot_id = ${JSON.stringify(snapshot.snapshotId)}`,
+    `__qdb_binding = ${JSON.stringify(binding)}`,
+    "__qdb_station = None",
+    "__qdb_phase = 'station-load'",
+    "def __qdb_write_status(state, phase, exc=None):",
+    "    payload = {'schemaVersion': 1, 'state': state, 'phase': phase, 'snapshotId': __qdb_snapshot_id, 'binding': __qdb_binding}",
+    "    if exc is not None:",
+    "        payload['error'] = {'type': type(exc).__name__[:200], 'message': str(exc)[:4000]}",
+    "    temporary = f'{__qdb_status_path}.{os.getpid()}.{secrets.token_hex(8)}.tmp'",
+    "    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)",
     "    try:",
-    `        sys.path.insert(0, ${JSON.stringify(snapshot.driverSources.length > 0 ? dirname(snapshot.driverSources[0].path) : dirname(snapshot.profilePath))})`,
-    `        station = Station(config_file=${JSON.stringify(snapshot.profilePath)})`,
-    "        station.load_all_instruments()",
-    "        ip.user_ns['station'] = station",
-    "        for _name, _instrument in station.components.items():",
-    "            ip.user_ns[_name] = _instrument",
-    `        ip.user_ns['qdevbot_binding'] = ${JSON.stringify(`${snapshot.snapshotId}:${bindingNonce}`)}`,
-    "        ip.run_line_magic('load_ext', 'instrmcp.extensions')",
-    "        ip.run_line_magic('mcp_unsafe', '')",
-    "        ip.run_line_magic('mcp_option', 'add measureit')",
-    "        ip.run_line_magic('mcp_option', 'add database')",
-    "        ip.run_line_magic('mcp_start', '')",
-    "    except Exception as exc:",
-    "        print(f'[qdevbot] control runtime failed: {exc}')",
+    "        with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:",
+    "            json.dump(payload, handle, sort_keys=True)",
+    "            handle.write('\\n')",
+    "            handle.flush()",
+    "            os.fsync(handle.fileno())",
+    "        os.replace(temporary, __qdb_status_path)",
+    "    finally:",
+    "        if os.path.exists(temporary):",
+    "            os.unlink(temporary)",
+    "__qdb_write_status('starting', __qdb_phase)",
     "try:",
-    "    import asyncio",
-    "    asyncio.get_event_loop().call_later(0.5, _qdevbot_start_control_runtime)",
-    "except Exception:",
-    "    _qdevbot_start_control_runtime()",
+    "    if os.environ.get('INSTRMCP_CONSENT_BYPASS') == '1':",
+    "        raise RuntimeError('InstrMCP consent bypass is forbidden in QDevBot Desktop')",
+    "    from qcodes import Station",
+    "    __qdb_ip = get_ipython()",
+    "    if __qdb_ip is None:",
+    "        raise RuntimeError('Control startup requires an IPython kernel')",
+    `    sys.path.insert(0, ${JSON.stringify(snapshot.driverSources.length > 0 ? dirname(snapshot.driverSources[0].path) : dirname(snapshot.profilePath))})`,
+    `    __qdb_station = Station(config_file=${JSON.stringify(snapshot.profilePath)})`,
+    "    __qdb_station.load_all_instruments()",
+    "    __qdb_ip.user_ns['station'] = __qdb_station",
+    "    for __qdb_name, __qdb_instrument in __qdb_station.components.items():",
+    "        __qdb_ip.user_ns[__qdb_name] = __qdb_instrument",
+    "    if __qdb_station.components:",
+    "        del __qdb_name, __qdb_instrument",
+    "    __qdb_ip.user_ns['qdevbot_binding'] = __qdb_binding",
+    "    __qdb_phase = 'extension-load'",
+    "    __qdb_write_status('starting', __qdb_phase)",
+    `    __qdb_ip.run_line_magic('load_ext', ${JSON.stringify(INSTRMCP_EXTENSION_MODULE)})`,
+    `    __qdb_extension = importlib.import_module(${JSON.stringify(INSTRMCP_EXTENSION_MODULE)})`,
+    "    for __qdb_magic in ('mcp_unsafe', 'mcp_option', 'mcp_start'):",
+    "        if __qdb_ip.find_line_magic(__qdb_magic) is None:",
+    "            raise RuntimeError(f'InstrMCP extension did not register %{__qdb_magic}')",
+    "    __qdb_phase = 'mode-configure'",
+    "    __qdb_write_status('starting', __qdb_phase)",
+    "    __qdb_extension._do_set_mode('unsafe', announce=False)",
+    "    __qdb_phase = 'options-configure'",
+    "    __qdb_write_status('starting', __qdb_phase)",
+    "    __qdb_extension._do_set_option('dynamictool', False, announce=False)",
+    "    __qdb_extension._do_set_option('measureit', True, announce=False)",
+    "    __qdb_extension._do_set_option('database', True, announce=False)",
+    "    __qdb_phase = 'mcp-start'",
+    "    __qdb_write_status('starting', __qdb_phase)",
+    "    __qdb_extension._do_start_server(announce=False)",
+    "    __qdb_config = __qdb_extension._get_current_config()",
+    "    if not __qdb_config.get('server_running') or __qdb_config.get('mode') != 'unsafe' or __qdb_config.get('dangerous'):",
+    "        raise RuntimeError(f'InstrMCP reported an unsafe startup configuration: {__qdb_config!r}')",
+    "    if 'measureit' not in __qdb_config.get('enabled_options', ()) or 'database' not in __qdb_config.get('enabled_options', ()):",
+    "        raise RuntimeError(f'InstrMCP required options are missing: {__qdb_config!r}')",
+    "    if 'dynamictool' in __qdb_config.get('enabled_options', ()):",
+    "        raise RuntimeError('InstrMCP dynamictool option is forbidden')",
+    "    __qdb_write_status('ready', 'complete')",
+    "except BaseException as __qdb_exc:",
+    "    try:",
+    "        if __qdb_station is not None:",
+    "            for __qdb_component in tuple(__qdb_station.components.values()):",
+    "                try:",
+    "                    __qdb_component.close()",
+    "                except Exception:",
+    "                    pass",
+    "    finally:",
+    "        __qdb_write_status('failed', __qdb_phase, __qdb_exc)",
+    "    raise",
     "",
   ].join("\n");
   writeFileSync(join(directory, "qdevbot_startup.py"), startup, { encoding: "utf8", mode: 0o600 });
@@ -301,7 +478,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private token: string | null = null;
   private readonly sessions = new Map<string, string>();
   private mcp: InstrMCPAdapter | null = null;
-  private controlBinding: { kernelId: string; snapshotId: string; nonce: string } | null = null;
+  private controlBinding: {
+    kernelId: string;
+    snapshotId: string;
+    nonce: string;
+    frontendAttestationNonce: string;
+    startupStatusPath: string;
+  } | null = null;
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
   private runtimeDependencies: string[] | null = null;
 
@@ -312,6 +495,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     this.runtimeRoot = options.runtimeRoot ?? join(homedir(), ".qdevbot", "runtime", "desktop");
     this.parentOrigin = normalizeParentOrigin(options.parentOrigin);
     this.mcpPort = options.mcpPort ?? LOCAL_MCP_PORT;
+    if (this.mcpPort !== LOCAL_MCP_PORT) {
+      throw new Error(`This InstrMCP runtime is pinned to loopback port ${LOCAL_MCP_PORT}; configurable ports are not supported upstream.`);
+    }
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
     this.projectPath = options.projectPath ? resolve(options.projectPath) : null;
   }
@@ -442,6 +628,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     this.baseUrl = null;
     this.token = null;
     this.sessions.clear();
+    this.controlBinding = null;
     await Promise.all([...this.simulatedProviders.values()].map((provider) => provider.stop()));
     this.simulatedProviders.clear();
   }
@@ -456,15 +643,22 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       throw new Error("The Project-scoped JupyterLab server is not ready.");
     }
     let kernelName = "qdevbot-analysis";
+    let controlProvider: SimulatedStationProviderService | null = null;
     if (mode === "control") {
       if (!stationSnapshotId) throw new Error("A control kernel requires a frozen Station snapshot.");
       if (!await portIsAvailable(this.mcpPort)) {
         throw new Error(`InstrMCP loopback port ${this.mcpPort} is already occupied; no foreign process was stopped.`);
       }
       const snapshot = parseSnapshot(projectPath, stationSnapshotId);
-      const provider = await this.requireSimulatedProvider(snapshot);
-      const providerEndpoint = await provider.start();
+      controlProvider = await this.requireSimulatedProvider(snapshot);
+      const providerEndpoint = await controlProvider.start();
       const bindingNonce = randomBytes(16).toString("hex");
+      const frontendAttestationNonce = randomBytes(16).toString("hex");
+      const startupStatusPath = join(
+        this.runtimePath,
+        `control-startup-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${bindingNonce}.json`,
+      );
+      rmSync(startupStatusPath, { force: true });
       kernelName = `qdevbot-control-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}`;
       writeKernelSpec(
         join(this.runtimePath, "jupyter-path"),
@@ -473,45 +667,92 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         "control",
         snapshot,
         bindingNonce,
+        startupStatusPath,
         {
           QDEVBOT_SIMULATOR_URL: providerEndpoint.url,
           QDEVBOT_SIMULATOR_TOKEN: providerEndpoint.token,
+          QDEVBOT_FRONTEND_ATTESTATION_NONCE: frontendAttestationNonce,
         },
       );
-      this.controlBinding = { kernelId: "pending", snapshotId: stationSnapshotId, nonce: bindingNonce };
+      this.controlBinding = {
+        kernelId: "pending",
+        snapshotId: stationSnapshotId,
+        nonce: bindingNonce,
+        frontendAttestationNonce,
+        startupStatusPath,
+      };
     }
-    const path = experimentNotebook(projectPath, experimentId);
-    const response = await this.jupyterFetch<JupyterSessionResponse>("/api/sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path, name: basename(path), type: "notebook", kernel: { name: kernelName } }),
-    });
-    this.sessions.set(response.kernel.id, response.id);
-    if (mode === "control" && this.controlBinding) this.controlBinding.kernelId = response.kernel.id;
-    return { kernelId: response.kernel.id };
+    try {
+      const path = experimentNotebook(projectPath, experimentId);
+      const response = await this.jupyterFetch<JupyterSessionResponse>("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, name: basename(path), type: "notebook", kernel: { name: kernelName } }),
+      });
+      this.sessions.set(response.kernel.id, response.id);
+      if (mode === "control" && this.controlBinding) {
+        this.controlBinding.kernelId = response.kernel.id;
+        await this.waitForControlStartup(response.kernel.id, this.controlBinding);
+      }
+      return { kernelId: response.kernel.id };
+    } catch (error) {
+      if (mode === "control") {
+        const binding = this.controlBinding;
+        if (binding && binding.kernelId !== "pending") await this.stopKernel(binding.kernelId).catch(() => {});
+        this.controlBinding = null;
+        if (controlProvider) await controlProvider.stop().catch(() => {});
+        if (stationSnapshotId) this.simulatedProviders.delete(stationSnapshotId);
+      }
+      throw error;
+    }
   }
 
   async stopKernel(kernelId: string): Promise<void> {
+    const isControl = this.controlBinding?.kernelId === kernelId;
+    if (isControl) {
+      await this.mcp?.disconnect().catch(() => {});
+      this.mcp = null;
+    }
     const sessionId = this.sessions.get(kernelId);
     if (sessionId) {
-      await this.jupyterFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
-      this.sessions.delete(kernelId);
-      if (this.controlBinding?.kernelId === kernelId) this.controlBinding = null;
+      try {
+        await this.jupyterFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+      } finally {
+        this.sessions.delete(kernelId);
+        if (isControl) this.controlBinding = null;
+      }
       return;
     }
-    await this.jupyterFetch(`/api/kernels/${encodeURIComponent(kernelId)}`, { method: "DELETE" });
+    try {
+      await this.jupyterFetch(`/api/kernels/${encodeURIComponent(kernelId)}`, { method: "DELETE" });
+    } finally {
+      if (isControl) this.controlBinding = null;
+    }
   }
 
-  async bindInstrMcp(_kernelId: string, _stationSnapshotId: string): Promise<DesktopMcpEndpoint> {
+  async bindInstrMcp(kernelId: string, stationSnapshotId: string): Promise<DesktopMcpEndpoint> {
+    if (
+      !this.controlBinding
+      || this.controlBinding.kernelId !== kernelId
+      || this.controlBinding.snapshotId !== stationSnapshotId
+    ) {
+      throw new Error("InstrMCP binding does not match the active control kernel and frozen Station snapshot.");
+    }
     const endpoint: DesktopMcpEndpoint = {
       url: `http://127.0.0.1:${this.mcpPort}/mcp`, transport: "http", local: true,
     };
     const deadline = Date.now() + this.startTimeoutMs;
     let lastError: unknown;
     while (Date.now() < deadline) {
-      const adapter = new InstrMCPAdapter({ url: endpoint.url });
+      const adapter = new InstrMCPAdapter(
+        { url: endpoint.url },
+        { ignoreConfiguredDisabledTools: true },
+      );
       try {
         await adapter.connect();
+        const toolFailures = validateControlToolNames(adapter.getToolNames());
+        if (toolFailures.length > 0) throw new Error(toolFailures.join(" "));
+        await this.mcp?.disconnect().catch(() => {});
         this.mcp = adapter;
         return endpoint;
       } catch (error) {
@@ -536,9 +777,14 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         name: "qdevbot_binding",
         detailed: true,
       }));
+      const frontend = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_read_variable", {
+        name: "qdevbot_instrmcp_frontend",
+        detailed: true,
+      }));
       const serverRecord = server && typeof server === "object" ? server as Record<string, unknown> : {};
       const kernelRecord = kernel && typeof kernel === "object" ? kernel as Record<string, unknown> : {};
       const bindingRecord = binding && typeof binding === "object" ? binding as Record<string, unknown> : {};
+      const frontendRecord = frontend && typeof frontend === "object" ? frontend as Record<string, unknown> : {};
       const expectedBinding = this.controlBinding
         ? `${this.controlBinding.snapshotId}:${this.controlBinding.nonce}`
         : null;
@@ -546,12 +792,25 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (serverRecord.status !== "running" || serverRecord.mode !== "unsafe") {
         readinessFailures.push("InstrMCP server is not running in consent-enforcing unsafe mode.");
       }
+      if (serverRecord.dangerous === true) {
+        readinessFailures.push("InstrMCP dangerous mode is forbidden.");
+      }
+      if (Array.isArray(serverRecord.enabled_options) && serverRecord.enabled_options.includes("dynamictool")) {
+        readinessFailures.push("InstrMCP dynamictool option is forbidden.");
+      }
+      readinessFailures.push(...validateControlToolNames(this.mcp.getToolNames()));
       if (!Array.isArray(serverRecord.enabled_options) || !serverRecord.enabled_options.includes("measureit")) {
         readinessFailures.push("InstrMCP MeasureIt option is not enabled.");
       }
       if (kernelRecord.state !== "idle") readinessFailures.push("Control kernel is not idle at the health gate.");
       if (!expectedBinding || typeof bindingRecord.repr !== "string" || !bindingRecord.repr.includes(expectedBinding)) {
         readinessFailures.push("Control kernel Station binding attestation does not match the frozen snapshot.");
+      }
+      if (
+        !this.controlBinding
+        || !matchesFrontendAttestation(frontendRecord, this.controlBinding.frontendAttestationNonce)
+      ) {
+        readinessFailures.push("InstrMCP consent frontend is not attested for the active control kernel.");
       }
       if (!this.projectPath) throw new Error("Project runtime is not bound.");
       const snapshot = parseSnapshot(this.projectPath, _stationSnapshotId);
@@ -563,17 +822,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         ? (result as { instruments: Array<Record<string, unknown>> }).instruments : [];
       const error = result && typeof result === "object" && typeof (result as { error?: unknown }).error === "string"
         ? (result as { error: string }).error : undefined;
-      const declaredReadbacks = descriptor.health.readbacks.map((readback) => ({ ...readback, fresh: true }));
-      const readbackResult = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_get_parameter_values", {
-        queries: JSON.stringify(declaredReadbacks),
-        detailed: true,
-      }));
+      const declaredReadbacks = descriptor.health.readbacks.map((readback) => ({ ...readback, fresh: true as const }));
+      const { result: readbackResult, failures: readbackFailures } = await this.readFreshReadbacks(declaredReadbacks);
       const readbacks = Array.isArray(readbackResult)
         ? readbackResult as Array<Record<string, unknown>>
         : [readbackResult as Record<string, unknown>];
-      const readbackFailures = readbacks.flatMap((readback) => typeof readback?.error === "string"
-        ? [`${String((readback.query as Record<string, unknown> | undefined)?.instrument ?? readback.instrument)}.${String((readback.query as Record<string, unknown> | undefined)?.parameter ?? readback.parameter)}: ${readback.error}`]
-        : []);
       const readingsByInstrument = new Map(normalizeLiveReadbacks(readbacks).map((entry) => [entry.instrumentId, entry.values]));
       return {
         checkedAt,
@@ -604,11 +857,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
     const snapshot = parseSnapshot(this.projectPath, stationSnapshotId);
     const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
-    const declaredReadbacks = descriptor.health.readbacks.map((readback) => ({ ...readback, fresh: true }));
-    const readbackResult = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_get_parameter_values", {
-      queries: JSON.stringify(declaredReadbacks),
-      detailed: true,
-    }));
+    const declaredReadbacks = descriptor.health.readbacks.map((readback) => ({ ...readback, fresh: true as const }));
+    const { result: readbackResult, failures: freshnessFailures } = await this.readFreshReadbacks(declaredReadbacks);
     if (readbackResult && typeof readbackResult === "object" && !Array.isArray(readbackResult)
       && typeof (readbackResult as { error?: unknown }).error === "string") {
       throw new Error(`Live Station readback failed: ${(readbackResult as { error: string }).error}`);
@@ -616,6 +866,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const readbackEntries = Array.isArray(readbackResult) ? readbackResult : [readbackResult];
     if (readbackEntries.some((entry) => entry && typeof entry === "object" && typeof (entry as { error?: unknown }).error === "string")) {
       throw new Error("One or more declared live Station readbacks failed.");
+    }
+    if (freshnessFailures.length > 0) {
+      throw new Error(`Live Station readback freshness check failed: ${freshnessFailures.join(" ")}`);
     }
     const readings = normalizeLiveReadbacks(readbackResult);
     if (declaredReadbacks.length > 0 && readings.length === 0) {
@@ -686,6 +939,85 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const provider = new SimulatedStationProviderService(statePath);
     this.simulatedProviders.set(snapshot.snapshotId, provider);
     return provider;
+  }
+
+  private async readFreshReadbacks(
+    queries: Array<{ instrument: string; parameter: string; fresh: true }>,
+  ): Promise<{ result: unknown; failures: string[] }> {
+    if (!this.mcp) throw new Error("InstrMCP is not bound to the control kernel.");
+    const deadline = Date.now() + FRESH_READBACK_TIMEOUT_MS;
+    let result: unknown;
+    let failures: string[] = [];
+    do {
+      result = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_get_parameter_values", {
+        queries: JSON.stringify(queries),
+        detailed: true,
+      }));
+      failures = validateFreshReadbacks(result);
+      if (failures.length === 0) return { result, failures };
+      const entries = Array.isArray(result) ? result : [result];
+      const retryable = entries.length > 0 && entries.every((entry) => (
+        entry
+        && typeof entry === "object"
+        && !Array.isArray(entry)
+        && (entry as Record<string, unknown>).source === "cache"
+        && (entry as Record<string, unknown>).stale === true
+        && (entry as Record<string, unknown>).rate_limited === true
+        && typeof (entry as Record<string, unknown>).error !== "string"
+      ));
+      if (!retryable || Date.now() + FRESH_READBACK_RETRY_MS >= deadline) break;
+      await sleep(FRESH_READBACK_RETRY_MS);
+    } while (Date.now() < deadline);
+    return { result, failures };
+  }
+
+  private async waitForControlStartup(
+    kernelId: string,
+    binding: NonNullable<LocalDesktopRuntimeDriver["controlBinding"]>,
+  ): Promise<void> {
+    const expectedBinding = `${binding.snapshotId}:${binding.nonce}`;
+    const deadline = Date.now() + this.startTimeoutMs;
+    let lastPhase: ControlStartupPhase = "station-load";
+    while (Date.now() < deadline) {
+      if (existsSync(binding.startupStatusPath)) {
+        let descriptor: number | null = null;
+        try {
+          descriptor = openSync(binding.startupStatusPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+          const stat = fstatSync(descriptor);
+          if (!stat.isFile() || stat.size <= 0 || stat.size > CONTROL_STARTUP_STATUS_MAX_BYTES) {
+            throw new Error("Control runtime startup status is not a bounded regular file.");
+          }
+          const status = validateControlStartupStatus(
+            JSON.parse(readFileSync(descriptor, "utf8")) as unknown,
+            binding.snapshotId,
+            expectedBinding,
+          );
+          lastPhase = status.phase;
+          if (status.state === "failed") {
+            throw new Error(
+              `Control runtime bootstrap failed during ${status.phase}: ${status.error!.type}: ${status.error!.message}`,
+            );
+          }
+          if (status.state === "ready") return;
+        } catch (error) {
+          if (error instanceof SyntaxError) {
+            throw new Error("Control runtime startup status contains invalid JSON.");
+          }
+          throw error;
+        } finally {
+          if (descriptor !== null) closeSync(descriptor);
+        }
+      }
+      try {
+        await this.jupyterFetch(`/api/kernels/${encodeURIComponent(kernelId)}`);
+      } catch (error) {
+        throw new Error(
+          `Control kernel exited during ${lastPhase}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      await sleep(100);
+    }
+    throw new Error(`Control runtime bootstrap timed out during ${lastPhase}.`);
   }
 
   private async waitForJupyter(): Promise<void> {

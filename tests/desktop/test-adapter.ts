@@ -411,6 +411,8 @@ describe("DesktopAdapter", () => {
     }));
     expect(recovered).toMatchObject({ ok: true, payload: { runtime: { instrMcp: "connected" } } });
     expect(events.some((event) => event.eventType === "runtime.recovered")).toBe(true);
+    expect(bridges[1].abort).toHaveBeenCalledOnce();
+    expect(bridges[1].dispose).toHaveBeenCalledOnce();
     expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledOnce();
 
     const stopped = await adapter.handle(request("experiment.stop", {

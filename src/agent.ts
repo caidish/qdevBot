@@ -41,7 +41,10 @@ import { GoalController } from "./goal/controller.js";
 import { SnapshotMap } from "./tools/internal/snapshots.js";
 import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
 import { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
-import { InstrMCPAdapter } from "./mcp/instrmcp-adapter.js";
+import {
+  DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS,
+  InstrMCPAdapter,
+} from "./mcp/instrmcp-adapter.js";
 import { BackgroundTaskManager } from "./background/manager.js";
 import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
@@ -208,7 +211,11 @@ export async function createQdevBotSession(
     ? undefined
     : opts.instrMcpConfig ?? (instrumentAccess === "configured" ? config.mcp?.instrMCP : undefined);
   if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
-    instrMCPAdapter = new InstrMCPAdapter(mcpConfig);
+    instrMCPAdapter = new InstrMCPAdapter(mcpConfig, {
+      additionalDisabledTools: instrumentAccess === "required"
+        ? DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS
+        : undefined,
+    });
     try {
       await instrMCPAdapter.connect();
     } catch (err: any) {

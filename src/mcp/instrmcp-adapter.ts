@@ -48,6 +48,23 @@ export interface ToolDescription {
   inputSchema: Record<string, unknown>;
 }
 
+export interface InstrMCPAdapterOptions {
+  /** Tools hidden from every Agent-facing discovery and call surface. */
+  additionalDisabledTools?: Iterable<string>;
+  /** Lifecycle probes must inspect the real server, independent of user filters. */
+  ignoreConfiguredDisabledTools?: boolean;
+}
+
+/**
+ * MeasureIt currently exposes these hardware-mutating operations without the
+ * InstrMCP consent manager. Desktop Agents must not see them until upstream
+ * wraps them in the same consent flow as notebook execution/editing tools.
+ */
+export const DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS = [
+  "measureit_kill_sweep",
+  "measureit_wait_for_sweep",
+] as const;
+
 const cacheDir = (): string => join(homedir(), ".qdevbot", "mcp-cache");
 
 /**
@@ -64,13 +81,19 @@ export class InstrMCPAdapter {
   private instrumentInventory: InstrumentInventoryEntry[] = [];
   private discoveryPromise: Promise<void> | null = null;
 
-  constructor(config: MCPServerConfig) {
+  constructor(config: MCPServerConfig, options: InstrMCPAdapterOptions = {}) {
     this.config = config;
     this.manager = new InstrMCPManager(config);
     const cachePath = join(cacheDir(), "instrMCP.json");
     this.cache = new ToolMetadataCache(cachePath, config.url || "stdio");
     this.paramFilter = loadParamFilter();
-    this.disabledTools = new Set(loadInstrMCPConfig().disabledTools || []);
+    const configuredDisabledTools = options.ignoreConfiguredDisabledTools
+      ? []
+      : loadInstrMCPConfig().disabledTools || [];
+    this.disabledTools = new Set([
+      ...configuredDisabledTools,
+      ...(options.additionalDisabledTools ?? []),
+    ]);
   }
 
   /**
@@ -126,9 +149,9 @@ export class InstrMCPAdapter {
    * Get adapter status. Works without connection (uses cache).
    */
   status(): AdapterStatus {
-    const tools = this.manager.isConnected()
+    const tools = (this.manager.isConnected()
       ? [...this.manager.getTools()]
-      : this.cache.getTools();
+      : this.cache.getTools()).filter((tool) => !this.disabledTools.has(tool.name));
     const resources = this.manager.isConnected()
       ? [...this.manager.getResources()]
       : this.cache.getResources();
@@ -204,6 +227,7 @@ export class InstrMCPAdapter {
    * Works from cache if available, connects if not.
    */
   async describe(toolName: string): Promise<ToolDescription | null> {
+    if (this.disabledTools.has(toolName)) return null;
     // Try cache first
     const cachedTools = this.cache.getTools();
     let tool = cachedTools.find((t) => t.name === toolName);
@@ -231,7 +255,7 @@ export class InstrMCPAdapter {
   async call(toolName: string, args: Record<string, unknown> = {}): Promise<unknown> {
     if (this.disabledTools.has(toolName)) {
       return { content: [{ type: "text", text: JSON.stringify({
-        error: `Tool "${toolName}" is disabled. Enable it via the TUI (Ctrl+I → Tools tab).`,
+        error: `Tool "${toolName}" is disabled by QDevBot policy.`,
       }) }] };
     }
     await this.ensureConnected();
@@ -304,10 +328,7 @@ export class InstrMCPAdapter {
    * Get tool count (from cache or live).
    */
   getToolCount(): number {
-    if (this.manager.isConnected()) {
-      return this.manager.getTools().length;
-    }
-    return this.cache.getTools().length;
+    return this.getTools().length;
   }
 
   /**
@@ -323,12 +344,14 @@ export class InstrMCPAdapter {
    */
   getAnnotations(): Map<string, ToolAnnotations> {
     if (this.manager.isConnected()) {
-      return this.manager.getAnnotations();
+      return new Map(
+        [...this.manager.getAnnotations()].filter(([name]) => !this.disabledTools.has(name)),
+      );
     }
     // Build from cache
     const map = new Map<string, ToolAnnotations>();
     for (const tool of this.cache.getTools()) {
-      if (tool.annotations) {
+      if (tool.annotations && !this.disabledTools.has(tool.name)) {
         map.set(tool.name, tool.annotations);
       }
     }
