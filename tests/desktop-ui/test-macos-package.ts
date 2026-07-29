@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -85,6 +85,9 @@ function fixture() {
   write(join(webviewDist, "assets", "index.js"), "export {};\n");
   write(join(adapterDist, "cli.js"), "console.log('adapter');\n");
   write(join(adapterNodeModulesPath, "dependency", "index.js"), "module.exports = {};\n");
+  write(join(adapterNodeModulesPath, "dependency", "index.js.map"), "{}\n");
+  mkdirSync(join(adapterNodeModulesPath, ".bin"), { recursive: true });
+  symlinkSync("../dependency/index.js", join(adapterNodeModulesPath, ".bin", "dependency"));
 
   return {
     root,
@@ -103,6 +106,9 @@ function fixture() {
 describe("SHELL: controlled macOS package pipeline", () => {
   it("injects the exact Code-OSS commit, enforces staged freshness/allowlist, and emits honest phase-one evidence", () => {
     const item = fixture();
+    // Code-OSS postinstall installs dependencies in extension and test
+    // subprojects. They are lockfile outputs, not prepared-source drift.
+    write(join(item.tree, "extensions", "theme-defaults", "node_modules", "nested-dependency", "index.js"), "module.exports = {};\n");
     let observedEnvironment: NodeJS.ProcessEnv | undefined;
     const result = packageMacOS({
       ...item,

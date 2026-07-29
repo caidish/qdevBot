@@ -154,7 +154,7 @@ export function packageMacOS(options = {}) {
   const packagedExtensions = join(appRoot, "extensions");
   const packagedQdevbot = join(packagedExtensions, "qdevbot-desktop");
   rmSync(packagedQdevbot, { recursive: true, force: true });
-  cpSync(staged.target, packagedQdevbot, { recursive: true });
+  cpSync(staged.target, packagedQdevbot, { recursive: true, verbatimSymlinks: true });
   const inventory = enforceBuiltInAllowlist(packagedExtensions, prepared.policy);
   const packagedExtensionManifest = verifyInstalledExtension(packagedQdevbot, sourceInputs);
 

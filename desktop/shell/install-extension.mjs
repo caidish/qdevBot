@@ -66,7 +66,7 @@ export function computeInstallSourceInputs(options = {}) {
     extensionResourcesSha256: sha256Tree(join(resolved.extensionSrc, "resources"), { rejectSymlinks: true }),
     webviewDistSha256: sha256Tree(resolved.webviewDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
     adapterDistSha256: sha256Tree(resolved.adapterDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
-    adapterDependenciesSha256: sha256Tree(nodeModules),
+    adapterDependenciesSha256: sha256Tree(nodeModules, { exclude: excludeSourceMap }),
     packageLockSha256: existsSync(resolved.packageLockPath) ? sha256File(resolved.packageLockPath) : null,
   };
 }
@@ -101,7 +101,14 @@ function copyPayload(staging, resolved, nodeModules) {
   cpSync(resolved.webviewDist, join(staging, "webview-ui"), { recursive: true, filter });
   cpSync(resolved.adapterDist, join(staging, "adapter"), { recursive: true, filter });
   rmSync(join(staging, "adapter", "node_modules"), { recursive: true, force: true });
-  cpSync(nodeModules, join(staging, "adapter", "node_modules"), { recursive: true });
+  // npm's .bin entries are relative symlinks into the same node_modules tree.
+  // Preserve their literal targets; cpSync's default rebases them to the
+  // source stage, which both leaks a machine-local path and fails containment.
+  cpSync(nodeModules, join(staging, "adapter", "node_modules"), {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter,
+  });
   for (const entry of treeEntries(staging)) {
     if (entry.path.endsWith(".map")) throw new Error(`source map leaked into the packaged extension: ${entry.path}`);
   }

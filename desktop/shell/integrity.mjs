@@ -68,8 +68,7 @@ export function sha256Entries(entries) {
 export function preparedSourceSha256(root) {
   return sha256Tree(root, {
     exclude: (path) =>
-      path === "node_modules"
-      || path.startsWith("node_modules/")
+      /(?:^|\/)node_modules(?:\/|$)/.test(path)
       || path === ".build"
       || path.startsWith(".build/")
       || /^out(?:\/|$)/.test(path)
