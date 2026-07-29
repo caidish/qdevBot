@@ -115,7 +115,13 @@ describe("DASH: Measurement Dashboard", () => {
   });
 
   it("DASH-2 renders all five card kinds from real measurement/readings events", async () => {
-    await renderWorkspace();
+    const { store } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.kernelMode === "control" && session.status === "running",
+    )!;
+    store.selectSession(experiment, controlSession);
+    await waitFor(() => expect(store.getState().viewBySession[controlSession.sessionId]?.hydrated).toBe(true));
     fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
     await screen.findByTestId("dashboard-empty");
 
@@ -176,7 +182,11 @@ describe("DASH: Measurement Dashboard", () => {
     expect(store.getState().dashboard.name).toBe("Sweep view");
 
     // Isolation: another Experiment has its own (empty) layout.
-    await store.loadDashboardLayout("tip-conditioning-e5f6a7b8");
+    const otherExperiment = store.getState().project!.experiments.find(
+      (experiment) => experiment.experimentId === "tip-conditioning-e5f6a7b8",
+    )!;
+    store.selectExperiment(otherExperiment);
+    await waitFor(() => expect(store.getState().dashboard.loading).toBe(false));
     expect(store.getState().dashboard.cards).toHaveLength(0);
     expect(store.getState().dashboard.name).toBe("Default layout");
   });

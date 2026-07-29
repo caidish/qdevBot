@@ -439,16 +439,37 @@ function StationsPanel() {
   const [importName, setImportName] = useState("");
   const [endpointName, setEndpointName] = useState("");
   const [endpointUrl, setEndpointUrl] = useState("");
+  const [endpointTransport, setEndpointTransport] = useState<"http" | "sse" | "stdio">("http");
+  const [endpointAuth, setEndpointAuth] = useState<"none" | "bearer" | "header">("none");
+  const [endpointHeaderName, setEndpointHeaderName] = useState("X-API-Key");
+  const [endpointSecret, setEndpointSecret] = useState("");
+  const [stationQuery, setStationQuery] = useState("");
+  const visibleStations = stations.filter((station) =>
+    `${station.name} ${station.profilePath} ${station.stationType} ${station.controlReadiness}`
+      .toLowerCase()
+      .includes(stationQuery.trim().toLowerCase()),
+  );
 
   return (
     <section className="qdb-panel" data-testid="welcome-stations">
+      <label className="qdb-field qdb-station-search">
+        <span>Find a Station</span>
+        <input
+          className="qdb-input"
+          type="search"
+          value={stationQuery}
+          onChange={(event) => setStationQuery(event.target.value)}
+          placeholder="Name, path, type, or readiness"
+          data-testid="station-search"
+        />
+      </label>
       {stationsLoading ? (
         <p className="qdb-home-hint">Loading Stations…</p>
       ) : stations.length === 0 ? (
         <p className="qdb-home-hint">No Station registered yet. Import one, or add a remote endpoint.</p>
       ) : (
         <ul className="qdb-station-list" aria-label="Registered Stations">
-          {stations.map((station) => (
+          {visibleStations.map((station) => (
             <li key={station.stationId} className="qdb-station-row" data-testid={`station-${station.stationId}`}>
               <span className={`qdb-dot qdb-dot--${station.health === "healthy" ? "ok" : station.health === "degraded" ? "busy" : station.health === "failed" ? "danger" : "muted"}`} />
               <span className="qdb-station-name">{station.name}</span>
@@ -462,6 +483,14 @@ function StationsPanel() {
                 {station.controlReadiness}
               </span>
               <span className="qdb-station-health">{station.health}</span>
+              <code title="Station profile SHA-256" data-testid={`station-hash-${station.stationId}`}>
+                {station.profileHash.slice(0, 12)}
+              </code>
+              {station.safetyProvider && (
+                <code title="Audited safety provider revision">
+                  {station.safetyProvider.providerId}@{station.safetyProvider.providerRevision.slice(0, 10)}
+                </code>
+              )}
             </li>
           ))}
         </ul>
@@ -528,13 +557,19 @@ function StationsPanel() {
         onSubmit={async (event) => {
           event.preventDefault();
           if (!endpointName.trim() || !endpointUrl.trim()) return;
+          const headers = endpointAuth === "none" || !endpointSecret
+            ? undefined
+            : endpointAuth === "bearer"
+              ? { Authorization: `Bearer ${endpointSecret}` }
+              : { [endpointHeaderName.trim() || "X-API-Key"]: endpointSecret };
           const added = await store.addStationEndpoint({
             name: endpointName.trim(),
-            endpoint: { url: endpointUrl.trim(), transport: "http", local: false },
+            endpoint: { url: endpointUrl.trim(), transport: endpointTransport, local: false, headers },
           });
           if (added) {
             setEndpointName("");
             setEndpointUrl("");
+            setEndpointSecret("");
           }
         }}
         data-testid="endpoint-form"
@@ -560,10 +595,59 @@ function StationsPanel() {
               aria-label="Endpoint URL"
             />
           </label>
+          <label className="qdb-field">
+            <span>Transport</span>
+            <select
+              className="qdb-input"
+              value={endpointTransport}
+              onChange={(event) => setEndpointTransport(event.target.value as "http" | "sse" | "stdio")}
+              data-testid="endpoint-transport"
+            >
+              <option value="http">HTTP</option>
+              <option value="sse">SSE</option>
+              <option value="stdio">stdio</option>
+            </select>
+          </label>
+          <label className="qdb-field">
+            <span>Authentication</span>
+            <select
+              className="qdb-input"
+              value={endpointAuth}
+              onChange={(event) => setEndpointAuth(event.target.value as "none" | "bearer" | "header")}
+              data-testid="endpoint-auth"
+            >
+              <option value="none">None</option>
+              <option value="bearer">Bearer token</option>
+              <option value="header">Custom header</option>
+            </select>
+          </label>
+          {endpointAuth === "header" && (
+            <label className="qdb-field">
+              <span>Header name</span>
+              <input className="qdb-input" value={endpointHeaderName} onChange={(event) => setEndpointHeaderName(event.target.value)} data-testid="endpoint-header-name" />
+            </label>
+          )}
+          {endpointAuth !== "none" && (
+            <label className="qdb-field">
+              <span>{endpointAuth === "bearer" ? "Bearer token" : "Header value"}</span>
+              <input
+                className="qdb-input"
+                type="password"
+                value={endpointSecret}
+                onChange={(event) => setEndpointSecret(event.target.value)}
+                autoComplete="off"
+                data-testid="endpoint-secret"
+              />
+            </label>
+          )}
           <button className="qdb-button" type="submit">
             Add endpoint
           </button>
         </div>
+        <p className="qdb-panel-note">
+          Authenticated remote endpoints require TLS. Secrets are moved to the private QDevBot credential store and
+          are never written into Station metadata, Projects, logs, or audit entries.
+        </p>
       </form>
       <StationBuilder />
     </section>

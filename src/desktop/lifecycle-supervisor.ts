@@ -293,6 +293,7 @@ export class DesktopLifecycleSupervisor {
         }
         this.runtime.instrMcp = "connected";
         this.runtime.controlExperimentId = input.experimentId;
+        this.runtime.controlSessionId = session.sessionId;
         this.control = active;
         this.emitHealthReadings(stationHealth, active);
         this.startObservability(active);
@@ -369,6 +370,7 @@ export class DesktopLifecycleSupervisor {
       this.kernels.delete(active.sessionId);
       this.control = null;
       delete this.runtime.controlExperimentId;
+      delete this.runtime.controlSessionId;
       this.runtime.kernel = this.kernels.size > 0 ? "ready" : "stopped";
       this.runtime.instrMcp = "disconnected";
       this.runtime.agent = this.kernels.size > 0 ? "ready" : "stopped";
@@ -422,6 +424,7 @@ export class DesktopLifecycleSupervisor {
     this.control = null;
     this.kernels.delete(active.sessionId);
     delete this.runtime.controlExperimentId;
+    delete this.runtime.controlSessionId;
     this.runtime.kernel = this.kernels.size > 0 ? "ready" : "stopped";
     this.runtime.instrMcp = "disconnected";
     this.runtime.agent = this.kernels.size > 0 ? "ready" : "stopped";

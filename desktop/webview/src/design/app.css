@@ -1096,6 +1096,56 @@ button:disabled {
   color: var(--qdb-text-tertiary);
 }
 
+.qdb-harness {
+  border-bottom: 1px solid var(--qdb-border);
+  background: color-mix(in srgb, var(--qdb-panel) 92%, var(--qdb-accent) 8%);
+  font-size: 12px;
+}
+
+.qdb-harness > summary {
+  cursor: pointer;
+  padding: 7px 12px;
+  color: var(--qdb-text-muted);
+  user-select: none;
+}
+
+.qdb-harness-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  max-height: 280px;
+  overflow: auto;
+  padding: 0 10px 10px;
+}
+
+.qdb-harness-item {
+  min-width: 0;
+  border: 1px solid var(--qdb-border);
+  border-radius: 7px;
+  padding: 7px;
+  background: var(--qdb-bg);
+}
+
+.qdb-harness-item pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  color: var(--qdb-text);
+}
+
+.qdb-check-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.qdb-station-search {
+  max-width: 420px;
+  margin-bottom: 10px;
+}
+
 .qdb-composer {
   position: relative;
   padding: var(--qdb-space-3) var(--qdb-space-6) var(--qdb-space-4);

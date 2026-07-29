@@ -7,7 +7,7 @@
  */
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
@@ -47,11 +47,36 @@ describe("EXP: Experiment lifecycle", () => {
   it("EXP-2 starts a control session and shows running state in the tree", async () => {
     const { store } = await renderWorkspace();
     fireEvent.click(screen.getByTestId("exp-start-control"));
+    const switchDialog = await screen.findByTestId("switch-control-confirm");
+    expect(switchDialog.textContent).toContain("Ramp field to 0 T");
+    fireEvent.click(within(switchDialog).getByTestId("switch-control-yes"));
     await waitFor(() => {
       const experiment = store.getState().project?.experiments.find((e) => e.experimentId === "squid-tip-vi-sweep-a1b2c3d4");
       expect(experiment?.sessions.at(-1)?.status).toBe("running");
     });
     expect(store.getState().selection.sessionId).toBeTruthy();
+  });
+
+  it("EXP-2b cancels a stale switch confirmation without stopping the new owner", async () => {
+    const { store, transport } = await renderWorkspace();
+    const target = store.getState().project!.experiments[1]!;
+    store.selectExperiment(target);
+    await waitFor(() => expect(screen.getByTestId("experiment-current").textContent).toContain(target.name));
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.click(screen.getByTestId("exp-start-control"));
+    const dialog = await screen.findByTestId("switch-control-confirm");
+
+    transport.setAuthoritativeState({
+      runtime: { ...store.getState().runtime!, controlExperimentId: target.experimentId },
+    });
+    await store.refreshRuntime();
+    fireEvent.click(within(dialog).getByTestId("switch-control-yes"));
+
+    await waitFor(() => expect(screen.getByTestId("toast-warning").textContent).toContain("stale confirmation"));
+    const mutationMethods = requestSpy.mock.calls
+      .map(([request]) => request.method)
+      .filter((method) => method === "experiment.stop" || method === "experiment.start");
+    expect(mutationMethods).toEqual([]);
   });
 
   it("EXP-3 analysis start warns when another Experiment controls instruments, with suppression", async () => {

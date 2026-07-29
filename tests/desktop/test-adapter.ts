@@ -312,6 +312,40 @@ describe("DesktopAdapter", () => {
     });
   });
 
+  it("publishes the authoritative failed Session when Agent creation fails after kernel start", async () => {
+    const { adapter, createAgentBridge, events, experiment, projectPath } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    createAgentBridge.mockRejectedValueOnce(new Error("agent process unavailable"));
+
+    const response = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+
+    expect(response).toMatchObject({ ok: false, error: { message: "agent process unavailable" } });
+    const update = events.filter((event) => event.eventType === "project.updated").at(-1);
+    expect(update).toMatchObject({
+      experimentId: experiment.experimentId,
+      sessionId: expect.any(String),
+      payload: {
+        project: {
+          experiments: expect.arrayContaining([
+            expect.objectContaining({
+              experimentId: experiment.experimentId,
+              sessions: expect.arrayContaining([
+                expect.objectContaining({ kernelMode: "analysis", status: "stopped" }),
+              ]),
+            }),
+          ]),
+        },
+      },
+    });
+  });
+
   it("forwards raw prompts and correlates streamed events", async () => {
     const { adapter, bridges, events, projectPath } = setup();
     await adapter.handle(request("initialize", { projectPath }));
@@ -1020,7 +1054,7 @@ describe("DesktopAdapter", () => {
   });
 
   it("freezes Station identity, binds runtime before health, and wires the Agent to the real endpoint", async () => {
-    const { adapter, createAgentBridge, experiment, projectPath, runtimeDriver } = setup();
+    const { adapter, createAgentBridge, events, experiment, projectPath, runtimeDriver } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
 
@@ -1038,6 +1072,12 @@ describe("DesktopAdapter", () => {
       payload: {
         session: { kernelMode: "control", status: "running", profile: "coding", qdevbotSessionRef: "/tmp/fake-session.jsonl" },
         runtime: { projectServer: "ready", kernel: "ready", instrMcp: "connected" },
+        experiment: {
+          stationSnapshotId: expect.any(String),
+          sessions: expect.arrayContaining([
+            expect.objectContaining({ qdevbotSessionRef: "/tmp/fake-session.jsonl" }),
+          ]),
+        },
       },
     });
     expect(runtimeDriver.startKernel).toHaveBeenCalledWith(
@@ -1052,7 +1092,19 @@ describe("DesktopAdapter", () => {
       profile: "coding",
       instrumentAccess: "required",
     }));
-    expect(DesktopProjectStore.open(projectPath).getProject().experiments[0].stationSnapshotId).toEqual(expect.any(String));
+    const startedPayload = started.payload as {
+      experiment: { stationSnapshotId: string; sessions: Array<{ sessionId: string }> };
+      session: { sessionId: string };
+    };
+    const ready = events.find((event) => event.eventType === "experiment.control.ready")!;
+    const reopened = DesktopProjectStore.open(projectPath).getProject().experiments[0]!;
+    expect(startedPayload.experiment.stationSnapshotId).toBe(
+      (ready.payload as { stationSnapshotId: string }).stationSnapshotId,
+    );
+    expect(reopened.stationSnapshotId).toBe(startedPayload.experiment.stationSnapshotId);
+    expect(startedPayload.experiment.sessions.map((session) => session.sessionId)).toContain(
+      startedPayload.session.sessionId,
+    );
   });
 
   it("routes Stop and runtime recovery through the lifecycle without replay", async () => {

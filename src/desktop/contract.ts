@@ -198,6 +198,8 @@ export interface DesktopRuntimeStatus {
   instrMcp: "disconnected" | "connecting" | "connected" | "failed";
   jupyterLabUrl?: string;
   controlExperimentId?: string;
+  /** Exact running control Session; fences delayed same-Experiment events after restart. */
+  controlSessionId?: string;
   safetyLock: boolean;
 }
 
@@ -463,8 +465,17 @@ export interface DesktopResponsePayloads {
     station: DesktopStationSummary;
   };
   "experiment.create": { experiment: DesktopExperimentSummary };
-  "experiment.start": { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus };
-  "experiment.stop": { session: DesktopSessionSummary; finalReadbacks: Record<string, unknown> };
+  "experiment.start": {
+    session: DesktopSessionSummary;
+    runtime: DesktopRuntimeStatus;
+    /** Authoritative Experiment after any first-control Station freeze. */
+    experiment: DesktopExperimentSummary;
+  };
+  "experiment.stop": {
+    session: DesktopSessionSummary;
+    runtime: DesktopRuntimeStatus;
+    finalReadbacks: Record<string, unknown>;
+  };
   "experiment.stop.preview": {
     affectedTasks: Array<{ id: string; label: string; status: string }>;
     preserveDeclaredStateAllowed: boolean;
@@ -472,6 +483,7 @@ export interface DesktopResponsePayloads {
   };
   "experiment.emergencyStop": {
     session: DesktopSessionSummary;
+    runtime: DesktopRuntimeStatus;
     safetyLock: boolean;
     finalReadbacks: Record<string, unknown>;
   };

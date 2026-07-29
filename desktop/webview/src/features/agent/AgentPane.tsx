@@ -16,6 +16,12 @@ function ToolItem({ item }: { item: Extract<StreamItem, { kind: "tool" }> }) {
         <div className="qdb-tool-detail">
           <div className="qdb-tool-detail-label">Input</div>
           <pre data-testid={`tool-input-${item.name}`}>{JSON.stringify(item.input, null, 2)}</pre>
+          {item.status === "running" && item.partialResult !== undefined && (
+            <>
+              <div className="qdb-tool-detail-label">Partial result</div>
+              <pre data-testid={`tool-partial-${item.name}`}>{JSON.stringify(item.partialResult, null, 2)}</pre>
+            </>
+          )}
           {item.status === "done" && (
             <>
               <div className="qdb-tool-detail-label">Output</div>
@@ -25,6 +31,40 @@ function ToolItem({ item }: { item: Extract<StreamItem, { kind: "tool" }> }) {
         </div>
       )}
     </div>
+  );
+}
+
+function HarnessPanel() {
+  const { harness } = useDesktopState();
+  if (!harness) return null;
+  const rows: Array<{ id: string; label: string; value: React.ReactNode }> = [
+    { id: "goal", label: "Goal", value: harness.goal ? `${harness.goal.objective} · ${harness.goal.status}` : "none" },
+    { id: "queue", label: "Queue", value: harness.queue.length ? harness.queue.map((item) => `${item.position}. ${item.objective} · ${item.id}`).join("\n") : "empty" },
+    { id: "loop", label: "Loop", value: harness.loop.active ? `iteration ${harness.loop.iteration}${harness.loop.maxIterations ? `/${harness.loop.maxIterations}` : ""}` : "inactive" },
+    { id: "todos", label: "Todos", value: harness.todos.length ? harness.todos.map((item) => `[${item.status}] ${item.content}`).join("\n") : "empty" },
+    { id: "subagents", label: "Subagents", value: harness.subagents.length ? harness.subagents.map((item) => `${item.role}: ${item.task} · ${item.status}`).join("\n") : "none" },
+    { id: "background", label: "Background", value: harness.backgroundTasks.length ? harness.backgroundTasks.map((item) => `${item.toolName} · ${item.status}`).join("\n") : "none" },
+    { id: "mcp", label: "MCP", value: `${harness.mcp.connected ? "connected" : "disconnected"}${harness.mcp.endpoint ? ` · ${harness.mcp.endpoint}` : ""}\n${harness.mcp.toolNames.join(", ") || "no tools"}` },
+    { id: "plan", label: "Plan", value: harness.plan?.steps.length ? harness.plan.steps.map((step) => `[${step.status}] ${step.text}`).join("\n") : "none" },
+    { id: "context", label: "Context", value: harness.context ? `${harness.context.tokens}/${harness.context.contextWindow} tokens · ${harness.context.percent}%` : "unavailable" },
+    { id: "memory", label: "Memory", value: `${harness.memory.categories.join(", ") || "none"}${harness.memory.updatedAt ? ` · ${harness.memory.updatedAt}` : ""}` },
+    { id: "workspace", label: "Workspace", value: `${harness.workspace.path}${harness.workspace.indexedFiles !== undefined ? ` · ${harness.workspace.indexedFiles} indexed files` : ""}` },
+    { id: "approval", label: "Approval", value: harness.approval.pending ? `${harness.approval.summary ?? "pending"}${harness.approval.sessionScopedAlwaysAllow ? " · session-scoped Always Allow" : ""}` : "none pending" },
+  ];
+  return (
+    <details className="qdb-harness" data-testid="harness-panel">
+      <summary>
+        Session state · {harness.goal ? "goal active" : "no goal"} · {harness.todos.filter((todo) => todo.status !== "completed").length} open tasks
+      </summary>
+      <div className="qdb-harness-grid">
+        {rows.map((row) => (
+          <div className="qdb-harness-item" key={row.id} data-testid={`harness-${row.id}`}>
+            <span className="qdb-inst-key">{row.label}</span>
+            <pre>{row.value}</pre>
+          </div>
+        ))}
+      </div>
+    </details>
   );
 }
 
@@ -93,6 +133,7 @@ function Composer() {
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const completionGenerationRef = useRef(0);
   const selectedSession = project?.experiments
     .find((experiment) => experiment.experimentId === selection.experimentId)
     ?.sessions.find((session) => session.sessionId === selection.sessionId);
@@ -104,7 +145,13 @@ function Composer() {
 
   const closeMenu = () => setCandidates([]);
 
+  useEffect(() => () => {
+    completionGenerationRef.current += 1;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+  }, []);
+
   const queryCompletion = (text: string, cursor: number) => {
+    const generation = (completionGenerationRef.current += 1);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     if (!text.startsWith("/")) {
       closeMenu();
@@ -112,6 +159,7 @@ function Composer() {
     }
     debounceRef.current = setTimeout(async () => {
       const result = await store.requestCompletion(text, cursor);
+      if (generation !== completionGenerationRef.current) return;
       setCandidates(result);
       setActiveIndex(0);
     }, 120);
@@ -261,6 +309,7 @@ export function AgentPane() {
           </span>
         )}
       </div>
+      <HarnessPanel />
       {view?.hydrating && <div className="qdb-agent-error" role="status" data-testid="session-view-loading">Loading Session history…</div>}
       {sessionViewUnavailable && session && (
         <div className="qdb-agent-error" role="status" data-testid="session-resume-cta">

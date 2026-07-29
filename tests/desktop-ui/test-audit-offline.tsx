@@ -90,6 +90,23 @@ describe("AUD: audit timeline and data browsing", () => {
     const redacted = redactDetails({ token: "abc", nested: { password: "pw", keep: 1 }, list: ["ok"] });
     expect(redacted).toEqual({ token: "•••", nested: { password: "•••", keep: 1 }, list: ["ok"] });
   });
+
+  it("AUD-6 discovers, reads, copies, and records data with visible provenance", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("tab-audit"));
+    await screen.findByTestId("external-data-controls");
+    fireEvent.change(screen.getByTestId("external-data-path"), { target: { value: "/Volumes/instrument/run-42.csv" } });
+    fireEvent.click(screen.getByTestId("external-discover"));
+    await waitFor(() => expect(screen.getByTestId("provenance-list").textContent).toContain("discover"));
+    fireEvent.click(screen.getByTestId("external-read"));
+    expect((await screen.findByTestId("external-preview")).textContent).toContain("gate_V");
+    fireEvent.click(screen.getByTestId("external-copy-data"));
+    await waitFor(() => expect(screen.getByTestId("provenance-list").textContent).toContain("external.csv"));
+
+    fireEvent.change(screen.getByTestId("output-path"), { target: { value: "data/squid-tip-vi-sweep-a1b2c3d4/run-42.db" } });
+    fireEvent.click(screen.getByTestId("output-record"));
+    await waitFor(() => expect(screen.getByTestId("provenance-list").textContent).toContain("run-42.db"));
+  });
 });
 
 describe("OFF: offline / degraded UX", () => {

@@ -6,7 +6,7 @@
  * UI and have it persisted.
  */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
@@ -107,5 +107,29 @@ describe("SET: Settings information architecture", () => {
     expect(screen.getByTestId("settings-station-station-sim-01").textContent).toContain("ready");
     expect(screen.getByTestId("settings-diagnostics").textContent).toContain("no telemetry");
     expect(screen.getByTestId("settings-schema-version").textContent).toContain("1.0.0");
+    expect((await screen.findByTestId("instrmcp-config")).textContent).toContain("connected");
+    expect((await screen.findByTestId("diagnostics-codeoss-revision")).textContent).toContain("fabdb6a");
+  });
+
+  it("SET-4 controls InstrMCP tool and parameter visibility through the real contract", async () => {
+    const { store } = await renderSettings();
+    const tool = await screen.findByTestId("instrmcp-tool-get_parameter") as HTMLInputElement;
+    expect(tool.checked).toBe(true);
+    fireEvent.click(tool);
+    await waitFor(() => expect(store.getState().instrMcpConfig.config?.tools.find((item) => item.name === "get_parameter")?.enabled).toBe(false));
+
+    const parameter = screen.getByTestId("instrmcp-param-vi-mapper-field_T") as HTMLInputElement;
+    expect(parameter.checked).toBe(true);
+    fireEvent.click(parameter);
+    await waitFor(() => expect(store.getState().instrMcpConfig.config?.paramFilter.drivers["qcodes.instrument_drivers.mock.MockParabola"]?.hidden).toContain("field_T"));
+  });
+
+  it("SET-5 exports a local-only diagnostics bundle with explicit destination", async () => {
+    await renderSettings();
+    fireEvent.change(await screen.findByTestId("diagnostics-export-path"), { target: { value: "/tmp/qdevbot-diagnostics.json.gz" } });
+    fireEvent.click(screen.getByTestId("diagnostics-export"));
+    const result = await screen.findByTestId("diagnostics-export-result");
+    expect(result.textContent).toContain("/tmp/qdevbot-diagnostics.json.gz");
+    expect(result.textContent).toContain("never uploaded");
   });
 });

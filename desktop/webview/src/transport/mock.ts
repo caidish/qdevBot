@@ -12,6 +12,7 @@ import type {
   DesktopEventPayloads,
   DesktopEventType,
   DesktopHarnessState,
+  DesktopInstrMcpConfiguration,
   DesktopManagedRuntimeSummary,
   DesktopProjectSummary,
   DesktopRequest,
@@ -51,6 +52,19 @@ export class MockTransport implements DesktopTransport {
   private timers: ReturnType<typeof setTimeout>[] = [];
   private project: DesktopProjectSummary = fixtureProject();
   private config = fixtureConfig();
+  private instrMcpConfig: DesktopInstrMcpConfiguration = {
+    available: true,
+    connected: true,
+    tools: [
+      { name: "get_parameter", description: "Read an instrument parameter", enabled: true, policyLocked: false },
+      { name: "set_parameter", description: "Set an approved instrument parameter", enabled: true, policyLocked: true },
+    ],
+    instruments: [
+      { name: "vi-mapper", type: "qcodes.instrument_drivers.mock.MockParabola", parameters: ["field_T", "vti_K"] },
+      { name: "lockin", type: "qcodes.instrument_drivers.mock.MockLockin", parameters: ["x_uV"] },
+    ],
+    paramFilter: { enabled: true, drivers: {} },
+  };
   private runtime = fixtureRuntime();
   private readonly stations = fixtureStations();
   private recents = fixtureRecentProjects();
@@ -59,6 +73,7 @@ export class MockTransport implements DesktopTransport {
   private lastValidatedHash: string | undefined;
   private safety: DesktopSafetyState = { safetyLock: false };
   private auditLog = fixtureAuditLog("squid-tip-vi-sweep-a1b2c3d4");
+  private provenance: DesktopResponsePayloads["data.provenance.list"]["entries"] = [];
   /** Authoritative daemon state served by desktop.state.get. */
   private authoritative: {
     project: DesktopProjectSummary | null;
@@ -123,6 +138,7 @@ export class MockTransport implements DesktopTransport {
     }
     this.authoritative = next;
     if (patch.project) this.project = patch.project;
+    if (patch.runtime) this.runtime = patch.runtime;
   }
 
   /** Deterministic test/dev hook for explicitly correlated background events. */
@@ -188,10 +204,18 @@ export class MockTransport implements DesktopTransport {
           harness: fixtureHarnessState(),
           safety: this.safety,
         };
+        const controlExperimentId = this.runtime.controlExperimentId ?? null;
+        const controlSessionId = controlExperimentId
+          ? this.project.experiments
+              .find((experiment) => experiment.experimentId === controlExperimentId)
+              ?.sessions.find((session) => session.kernelMode === "control" && session.status === "running")
+              ?.sessionId ?? null
+          : null;
+        const controlContext = { sessionId: controlSessionId, experimentId: controlExperimentId };
         this.schedule("harness.state", fixtureHarnessState());
-        this.schedule("station.health", fixtureStationHealth());
-        this.schedule("instrument.readings", this.nextReadings());
-        this.schedule("instrument.readings", this.nextReadings());
+        this.schedule("station.health", fixtureStationHealth(), undefined, controlContext);
+        this.schedule("instrument.readings", this.nextReadings(), undefined, controlContext);
+        this.schedule("instrument.readings", this.nextReadings(), undefined, controlContext);
         this.schedule("notification", {
           severity: "success",
           title: "Workspace ready",
@@ -298,7 +322,7 @@ export class MockTransport implements DesktopTransport {
           const experiment = this.project.experiments.find((e) => e.experimentId === this.runtime.controlExperimentId);
           const session = experiment?.sessions.at(-1);
           if (session) session.status = "stopped";
-          this.runtime = { ...this.runtime, controlExperimentId: undefined, kernel: "stopped", agent: "stopped" };
+          this.runtime = { ...this.runtime, controlExperimentId: undefined, controlSessionId: undefined, kernel: "stopped", agent: "stopped" };
           this.schedule("experiment.stopped", {
             source: "project-close" as const,
             taskStatus: "graceful-stop",
@@ -553,6 +577,21 @@ export class MockTransport implements DesktopTransport {
         }
         return this.success(request, { removed: true, provider: payload.provider, defaultModel: this.config.defaultModel });
       }
+      case "instrmcp.config.get":
+        return this.success(request, { config: structuredClone(this.instrMcpConfig) });
+      case "instrmcp.tool.setEnabled": {
+        const payload = request.payload as { toolName: string; enabled: boolean };
+        const tool = this.instrMcpConfig.tools.find((candidate) => candidate.name === payload.toolName);
+        if (!tool) return this.failure(request, "UNKNOWN_TOOL", `Unknown InstrMCP tool: ${payload.toolName}`, true);
+        if (tool.policyLocked) return this.failure(request, "POLICY_LOCKED", `${payload.toolName} is policy locked.`, false);
+        tool.enabled = payload.enabled;
+        return this.success(request, { config: structuredClone(this.instrMcpConfig) });
+      }
+      case "instrmcp.paramFilter.save": {
+        const payload = request.payload as { paramFilter: DesktopInstrMcpConfiguration["paramFilter"] };
+        this.instrMcpConfig.paramFilter = structuredClone(payload.paramFilter);
+        return this.success(request, { config: structuredClone(this.instrMcpConfig) });
+      }
       case "model.list": {
         const payload = request.payload as { provider?: string };
         const models = fixtureModels().models.filter((m) => !payload.provider || m.provider === payload.provider);
@@ -694,6 +733,106 @@ export class MockTransport implements DesktopTransport {
         const next = Math.max(0, start) + limit < all.length ? slice.at(-1)?.auditId : undefined;
         return this.success(request, { entries: structuredClone(slice), next });
       }
+      case "data.external.discover":
+      case "data.external.read":
+      case "data.external.copy": {
+        const payload = request.payload as {
+          experimentId: string;
+          sessionId?: string;
+          sourcePath: string;
+          destinationKind?: "data" | "artifacts";
+        };
+        const operation = request.method === "data.external.discover"
+          ? "discover" as const
+          : request.method === "data.external.read"
+            ? "read" as const
+            : "copy" as const;
+        const provenance = {
+          provenanceId: `provenance-${this.provenance.length + 1}`,
+          experimentId: payload.experimentId,
+          sessionId: payload.sessionId,
+          operation,
+          sourceKind: "external" as const,
+          sourcePath: payload.sourcePath,
+          observedAt: new Date().toISOString(),
+          sourceModifiedAt: "2026-07-29T00:00:00.000Z",
+          sourceSize: 42,
+          ...(operation === "copy"
+            ? {
+                destinationPath: `${payload.destinationKind ?? "data"}/${payload.experimentId}/external.csv`,
+                copiedAt: new Date().toISOString(),
+                sha256: "sha256:external-copy-fixture",
+              }
+            : {}),
+        };
+        this.provenance.push(provenance);
+        if (operation === "discover") return this.success(request, { provenance, sourceType: "file" as const });
+        if (operation === "read") {
+          const content = "gate_V,current_nA\n0.0,1.2\n";
+          return this.success(request, {
+            file: {
+              path: payload.sourcePath,
+              content,
+              encoding: "utf8" as const,
+              size: content.length,
+              modifiedAt: "2026-07-29T00:00:00.000Z",
+            },
+            provenance,
+          });
+        }
+        return this.success(request, { provenance });
+      }
+      case "data.output.record": {
+        const payload = request.payload as {
+          experimentId: string;
+          sessionId?: string;
+          sourceKind: "measureit" | "qdevbot" | "instrmcp";
+          relativePath: string;
+        };
+        const provenance = {
+          provenanceId: `provenance-${this.provenance.length + 1}`,
+          experimentId: payload.experimentId,
+          sessionId: payload.sessionId,
+          operation: "output" as const,
+          sourceKind: payload.sourceKind,
+          sourcePath: payload.relativePath,
+          observedAt: new Date().toISOString(),
+          sourceModifiedAt: new Date().toISOString(),
+          sha256: "sha256:project-output-fixture",
+        };
+        this.provenance.push(provenance);
+        return this.success(request, { provenance });
+      }
+      case "data.provenance.list": {
+        const payload = request.payload as { experimentId: string };
+        return this.success(request, {
+          entries: structuredClone(this.provenance.filter((entry) => entry.experimentId === payload.experimentId)),
+        });
+      }
+      case "diagnostics.summary":
+        return this.success(request, {
+          diagnostics: {
+            privacy: {
+              telemetryEnabled: false as const,
+              supportBackendConfigured: false as const,
+              automaticUpdatesEnabled: false as const,
+              exportIsLocalOnly: true as const,
+            },
+            adapter: { version: "0.1.0", schemaVersion: DESKTOP_SCHEMA_VERSION },
+            codeOss: { revision: "fabdb6a30b49f79a7aba0f2ad9df9b399473380f" },
+            runtime: this.environments.find((environment) => environment.selected),
+          },
+        });
+      case "diagnostics.export": {
+        const payload = request.payload as { destinationPath: string };
+        return this.success(request, {
+          path: payload.destinationPath,
+          sha256: "sha256:diagnostics-fixture",
+          size: 2048,
+          logCount: 3,
+          uploaded: false as const,
+        });
+      }
       case "experiment.start": {
         const payload = request.payload as { experimentId: string; kernelMode: "control" | "analysis"; model: string; confirmConcurrentAnalysis?: boolean };
         const experiment = this.project.experiments.find((e) => e.experimentId === payload.experimentId);
@@ -709,7 +848,7 @@ export class MockTransport implements DesktopTransport {
         experiment.sessions.push(session);
         this.activeSessionId = session.sessionId;
         if (payload.kernelMode === "control") {
-          this.runtime = { ...this.runtime, controlExperimentId: payload.experimentId, instrMcp: "connected", kernel: "ready", agent: "ready" };
+          this.runtime = { ...this.runtime, controlExperimentId: payload.experimentId, controlSessionId: session.sessionId, instrMcp: "connected", kernel: "ready", agent: "ready" };
           experiment.stationSnapshotId = "snap-station-01";
           this.schedule("experiment.control.ready", {
             experimentId: payload.experimentId,
@@ -734,7 +873,7 @@ export class MockTransport implements DesktopTransport {
           selection: { experimentId: payload.experimentId, sessionId: session.sessionId },
           harness: fixtureHarnessState(),
         };
-        return this.success(request, { session, runtime: this.runtime });
+        return this.success(request, { session, runtime: this.runtime, experiment: structuredClone(experiment) });
       }
       case "experiment.stop.preview": {
         return this.success(request, {
@@ -749,7 +888,9 @@ export class MockTransport implements DesktopTransport {
       case "experiment.emergencyStop": {
         const payload = request.payload as { experimentId: string };
         const experiment = this.project.experiments.find((e) => e.experimentId === payload.experimentId);
-        const session = experiment?.sessions[experiment.sessions.length - 1];
+        const session = experiment?.sessions.slice().reverse().find(
+          (candidate) => candidate.kernelMode === "control" && candidate.status === "running",
+        );
         if (!experiment || !session) {
           return this.failure(request, "NO_SESSION", "No Session exists for this Experiment.", true);
         }
@@ -763,6 +904,21 @@ export class MockTransport implements DesktopTransport {
             lastReadings: { field_T: 0.0004, vti_K: 4.21 },
           },
         };
+        session.status = "stopped";
+        session.endedAt = new Date().toISOString();
+        this.runtime = {
+          ...this.runtime,
+          controlExperimentId: undefined,
+          controlSessionId: undefined,
+          instrMcp: "disconnected",
+          safetyLock: true,
+        };
+        this.authoritative = {
+          ...this.authoritative,
+          project: structuredClone(this.project),
+          runtime: this.runtime,
+          safety: this.safety,
+        };
         this.schedule("experiment.stopped", {
           source: "emergency" as const,
           taskStatus: "aborted",
@@ -775,7 +931,8 @@ export class MockTransport implements DesktopTransport {
           body: "nanonis failed finalization. Hardware writes are blocked until reconciliation.",
         });
         return this.success(request, {
-          session: { ...session, status: "stopped" as const, endedAt: new Date().toISOString() },
+          session: { ...session },
+          runtime: { ...this.runtime },
           safetyLock: true,
           finalReadbacks: { field_T: 0.0004, vti_K: 4.21 },
         });
@@ -929,13 +1086,15 @@ export class MockTransport implements DesktopTransport {
       case "experiment.stop": {
         const payload = request.payload as { experimentId: string };
         const experiment = this.project.experiments.find((e) => e.experimentId === payload.experimentId);
-        const session = experiment?.sessions[experiment.sessions.length - 1];
+        const session = experiment?.sessions.slice().reverse().find(
+          (candidate) => candidate.kernelMode === "control" && candidate.status === "running",
+        );
         if (!experiment || !session) {
           return this.failure(request, "NO_SESSION", "No Session exists for this Experiment.", true);
         }
         session.status = "stopped";
         session.endedAt = new Date().toISOString();
-        this.runtime = { ...this.runtime, controlExperimentId: undefined, instrMcp: "disconnected" };
+        this.runtime = { ...this.runtime, controlExperimentId: undefined, controlSessionId: undefined, instrMcp: "disconnected" };
         this.authoritative = { ...this.authoritative, project: structuredClone(this.project), runtime: this.runtime };
         this.schedule("experiment.stopped", {
           source: "user",
@@ -945,6 +1104,7 @@ export class MockTransport implements DesktopTransport {
         });
         return this.success(request, {
           session: { ...session },
+          runtime: { ...this.runtime },
           finalReadbacks: { field_T: 0, vti_K: 4.21 },
         });
       }
@@ -1076,13 +1236,16 @@ export class MockTransport implements DesktopTransport {
     eventType: E,
     payload: DesktopEventPayloads[E],
     after?: () => void,
+    explicitContext?: { sessionId: string | null; experimentId: string | null },
   ): void {
-    const sessionId = this.activeSessionId;
-    const experimentId = sessionId
-      ? this.project.experiments.find((experiment) =>
-          experiment.sessions.some((session) => session.sessionId === sessionId),
-        )?.experimentId ?? null
-      : null;
+    const sessionId = explicitContext?.sessionId ?? this.activeSessionId;
+    const experimentId = explicitContext
+      ? explicitContext.experimentId
+      : sessionId
+        ? this.project.experiments.find((experiment) =>
+            experiment.sessions.some((session) => session.sessionId === sessionId),
+          )?.experimentId ?? null
+        : null;
     const timer = setTimeout(() => {
       this.timers = this.timers.filter((candidate) => candidate !== timer);
       this.emit(eventType, payload, { sessionId, experimentId });

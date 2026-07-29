@@ -168,6 +168,23 @@ export function StationBuilder() {
             data-testid="builder-yaml"
           />
         </label>
+        <label className="qdb-field">
+          <span>station.control.json (optional Desktop-owned safety descriptor)</span>
+          <textarea
+            className="qdb-input qdb-builder-yaml"
+            rows={10}
+            value={draft.controlDescriptorJson}
+            onChange={(event) => store.setAssistantDraft({ controlDescriptorJson: event.target.value })}
+            placeholder={'{\n  "schemaVersion": "qdevbot.station-control/1",\n  "health": { "readbacks": [], "identityQueries": [] },\n  "safetyProvider": { ... }\n}'}
+            aria-label="Station control descriptor"
+            data-testid="builder-control-descriptor"
+          />
+          <span className="qdb-panel-note" data-testid="builder-control-policy">
+            This file is a separate QDevBot Desktop contract, not part of QCoDeS station.yaml or InstrMCP. Leave it
+            blank for an analysis-only Station. Hardware control remains blocked unless the exact provider revision
+            and driver have been independently reviewed and installed.
+          </span>
+        </label>
         {catalog && (
           <button
             type="button"

@@ -88,8 +88,11 @@ function ProgressBar({ progress, testId }: { progress: NonNullable<MeasurementSt
 
 /** Renders one dashboard card from live store state. */
 export function DashboardCardView({ card }: { card: DashboardCard }) {
-  const { measurements, instruments, runtime } = useDesktopState();
+  const { dashboard, measurements, instruments, runtime } = useDesktopState();
   const source = parseCardSource(card.source);
+  const ownsControl = Boolean(
+    dashboard.experimentId && dashboard.experimentId === runtime?.controlExperimentId,
+  );
 
   let body: React.ReactNode = <span className="qdb-empty-hint">No data for this source yet.</span>;
   let meta: string | null = null;
@@ -114,7 +117,7 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
       meta = `measurement:${source.id}`;
     }
   } else if (card.kind === "reading" && source.kind === "instrument" && source.id) {
-    const instrument = instruments.byId[source.id];
+    const instrument = ownsControl ? instruments.byId[source.id] : undefined;
     if (instrument) {
       body = (
         <div data-testid={`card-body-${card.cardId}`}>
@@ -127,6 +130,8 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
         </div>
       );
       meta = `${instrument.health ?? "unknown"} · ${instruments.checkedAt ? new Date(instruments.checkedAt).toLocaleTimeString() : "no timestamp"}`;
+    } else if (!ownsControl) {
+      body = <span className="qdb-empty-hint" data-testid={`card-no-control-${card.cardId}`}>No live control source for this Experiment.</span>;
     }
   } else if (card.kind === "status") {
     const measurement = source.kind === "measurement" && source.id ? measurements[source.id] : undefined;
@@ -137,19 +142,25 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
             measurement {measurement.progress.status}
           </div>
         )}
-        <div className="qdb-inst-reading">
-          <span className="qdb-inst-key">InstrMCP</span>
-          <span className="qdb-card-value">{runtime?.instrMcp ?? "unknown"}</span>
-        </div>
-        <div className="qdb-inst-reading">
-          <span className="qdb-inst-key">Safety</span>
-          <span className={`qdb-card-value ${runtime?.safetyLock ? "qdb-text-danger" : "qdb-text-ok"}`}>
-            {runtime?.safetyLock ? "LOCKED" : "clear"}
-          </span>
-        </div>
+        {ownsControl ? (
+          <>
+            <div className="qdb-inst-reading">
+              <span className="qdb-inst-key">InstrMCP</span>
+              <span className="qdb-card-value">{runtime?.instrMcp ?? "unknown"}</span>
+            </div>
+            <div className="qdb-inst-reading">
+              <span className="qdb-inst-key">Safety</span>
+              <span className={`qdb-card-value ${runtime?.safetyLock ? "qdb-text-danger" : "qdb-text-ok"}`}>
+                {runtime?.safetyLock ? "LOCKED" : "clear"}
+              </span>
+            </div>
+          </>
+        ) : (
+          <span className="qdb-empty-hint" data-testid={`card-no-control-${card.cardId}`}>No live control source for this Experiment.</span>
+        )}
       </div>
     );
-    meta = "live runtime";
+    meta = ownsControl ? "live runtime" : "Experiment-local status";
   }
 
   return (

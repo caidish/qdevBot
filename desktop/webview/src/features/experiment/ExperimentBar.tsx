@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { DesktopResponsePayloads } from "../../../../../src/desktop/contract";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 
 /**
@@ -15,6 +16,13 @@ export function ExperimentBar() {
   const [confirmAnalysis, setConfirmAnalysis] = useState(false);
   const [suppressAnalysisWarning, setSuppressAnalysisWarning] = useState(false);
   const [suppressionScope, setSuppressionScope] = useState<"project" | "session">("project");
+  const [switchPlan, setSwitchPlan] = useState<{
+    ownerExperimentId: string;
+    targetExperimentId: string;
+    preview: DesktopResponsePayloads["experiment.stop.preview"];
+  } | null>(null);
+  const [switchLoading, setSwitchLoading] = useState(false);
+  const [preserveState, setPreserveState] = useState(false);
 
   const experiment = project?.experiments.find((candidate) => candidate.experimentId === selection.experimentId) ?? null;
   if (!project) return null;
@@ -30,6 +38,25 @@ export function ExperimentBar() {
       return;
     }
     if (experiment) await store.startExperiment(experiment, "analysis");
+  };
+
+  const startControl = async () => {
+    if (!experiment) return;
+    const owner = runtime?.controlExperimentId;
+    if (!owner) {
+      await store.startExperiment(experiment, "control");
+      return;
+    }
+    setSwitchLoading(true);
+    const preview = await store.previewStop(owner);
+    setSwitchLoading(false);
+    if (preview) {
+      setSwitchPlan({
+        ownerExperimentId: owner,
+        targetExperimentId: experiment.experimentId,
+        preview,
+      });
+    }
   };
 
   return (
@@ -59,10 +86,11 @@ export function ExperimentBar() {
           <>
             <button
               className="qdb-button"
-              onClick={() => store.startExperiment(experiment, "control")}
+              onClick={() => void startControl()}
+              disabled={switchLoading}
               data-testid="exp-start-control"
             >
-              Start control
+              {controlRunning ? (runtime?.controlExperimentId === experiment.experimentId ? "Restart control…" : "Switch control…") : "Start control"}
             </button>
             <button className="qdb-button" onClick={startAnalysis} data-testid="exp-start-analysis">
               Start analysis
@@ -117,6 +145,43 @@ export function ExperimentBar() {
               <button className="qdb-button" onClick={() => setConfirmAnalysis(false)} data-testid="analysis-confirm-no">
                 Cancel
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {switchPlan && (
+        <div className="qdb-dialog-backdrop" role="presentation">
+          <div className="qdb-dialog" role="alertdialog" aria-label="Switch control Experiment" data-testid="switch-control-confirm">
+            <h3>{switchPlan.ownerExperimentId === switchPlan.targetExperimentId ? "Restart control Session?" : "Switch instrument control?"}</h3>
+            <p>{switchPlan.preview.safetyFinalizationSummary}</p>
+            {switchPlan.preview.affectedTasks.length > 0 ? (
+              <ul>
+                {switchPlan.preview.affectedTasks.map((task) => <li key={task.id}>{task.label} · {task.status}</li>)}
+              </ul>
+            ) : <p>No background tasks reported.</p>}
+            {switchPlan.preview.preserveDeclaredStateAllowed && (
+              <label className="qdb-dialog-check">
+                <input type="checkbox" checked={preserveState} onChange={(event) => setPreserveState(event.target.checked)} data-testid="switch-preserve-state" />
+                Preserve the Station-declared state instead of its default finalization
+              </label>
+            )}
+            <div className="qdb-panel-actions">
+              <button className="qdb-button qdb-button--danger" onClick={async () => {
+                const plan = switchPlan;
+                const target = store.getState().project?.experiments.find(
+                  (candidate) => candidate.experimentId === plan.targetExperimentId,
+                );
+                setSwitchPlan(null);
+                if (target && await store.stopExperiment(plan.ownerExperimentId, preserveState)) {
+                  await store.startExperiment(target, "control");
+                }
+                setPreserveState(false);
+              }} data-testid="switch-control-yes">Stop safely and {switchPlan.ownerExperimentId === switchPlan.targetExperimentId ? "restart" : "switch"}</button>
+              <button className="qdb-button" onClick={() => {
+                setSwitchPlan(null);
+                setPreserveState(false);
+              }} data-testid="switch-control-no">Cancel</button>
             </div>
           </div>
         </div>

@@ -29,10 +29,12 @@ function formatTime(iso: string): string {
  */
 export function AuditDataPane() {
   const store = useDesktopStore();
-  const { audit, selection, runtime } = useDesktopState();
+  const { audit, selection, runtime, provenance, externalData } = useDesktopState();
   const [openDetails, setOpenDetails] = useState<Set<string>>(new Set());
   const [dataFiles, setDataFiles] = useState<Array<{ name: string; path: string }>>([]);
   const [preview, setPreview] = useState<{ path: string; content: string; note?: string } | null>(null);
+  const [outputKind, setOutputKind] = useState<"measureit" | "qdevbot" | "instrmcp">("measureit");
+  const [outputPath, setOutputPath] = useState("");
 
   useEffect(() => {
     const experimentId = selection.experimentId;
@@ -42,6 +44,7 @@ export function AuditDataPane() {
     setOpenDetails(new Set());
     if (!experimentId) return () => { current = false; };
     void store.loadAudit(experimentId);
+    void store.loadProvenance(experimentId);
     void (async () => {
       const files: Array<{ name: string; path: string }> = [];
       for (const root of ["data/", "artifacts/"]) {
@@ -168,6 +171,77 @@ export function AuditDataPane() {
           )}
         </div>
       )}
+
+      <h3 className="qdb-settings-subhead">External data</h3>
+      <p className="qdb-panel-note">
+        Discover or read data in its original location, or copy it into this Experiment. Every operation records its
+        source path, timestamp, and destination provenance.
+      </p>
+      <div className="qdb-panel-subform" data-testid="external-data-controls">
+        <div className="qdb-form-row">
+          <label className="qdb-field qdb-field--grow">
+            <span>External file or directory</span>
+            <input
+              className="qdb-input"
+              value={externalData.sourcePath}
+              onChange={(event) => store.setExternalDataSource(event.target.value)}
+              placeholder="/Volumes/instrument-output/run-42.csv"
+              data-testid="external-data-path"
+            />
+          </label>
+          <button className="qdb-button" type="button" onClick={async () => {
+            const path = await store.pickFile("Choose external measurement data");
+            if (path) store.setExternalDataSource(path);
+          }}>Browse…</button>
+        </div>
+        <div className="qdb-panel-actions">
+          <button className="qdb-button" disabled={externalData.loading || !externalData.sourcePath.trim()} onClick={() => void store.discoverExternalData()} data-testid="external-discover">Discover</button>
+          <button className="qdb-button" disabled={externalData.loading || !externalData.sourcePath.trim()} onClick={() => void store.readExternalData()} data-testid="external-read">Read in place</button>
+          <button className="qdb-button" disabled={externalData.loading || !externalData.sourcePath.trim()} onClick={() => void store.copyExternalData("data")} data-testid="external-copy-data">Copy to data/</button>
+          <button className="qdb-button" disabled={externalData.loading || !externalData.sourcePath.trim()} onClick={() => void store.copyExternalData("artifacts")} data-testid="external-copy-artifacts">Copy to artifacts/</button>
+        </div>
+        {externalData.sourceType && <span className="qdb-tag">{externalData.sourceType}</span>}
+        {externalData.error && <p className="qdb-error-text" role="alert">{externalData.error}</p>}
+        {externalData.preview && (
+          <div className="qdb-filepreview" data-testid="external-preview">
+            <div className="qdb-filepreview-head"><b>{externalData.preview.path}</b><span>{externalData.preview.size} B</span></div>
+            <pre className="qdb-filepreview-content">{externalData.preview.content}</pre>
+          </div>
+        )}
+      </div>
+
+      <h3 className="qdb-settings-subhead">Record a Project-owned output</h3>
+      <form className="qdb-panel-subform" onSubmit={async (event) => {
+        event.preventDefault();
+        if (await store.recordProjectOutput(outputKind, outputPath)) setOutputPath("");
+      }} data-testid="record-output-form">
+        <div className="qdb-form-row">
+          <select className="qdb-input" value={outputKind} onChange={(event) => setOutputKind(event.target.value as typeof outputKind)} data-testid="output-kind">
+            <option value="measureit">MeasureIt</option>
+            <option value="qdevbot">QDevBot</option>
+            <option value="instrmcp">InstrMCP</option>
+          </select>
+          <input className="qdb-input qdb-field--grow" value={outputPath} onChange={(event) => setOutputPath(event.target.value)} placeholder="data/<experiment>/run-42.db" data-testid="output-path" />
+          <button className="qdb-button" type="submit" disabled={!outputPath.trim()} data-testid="output-record">Record output</button>
+        </div>
+      </form>
+
+      <h3 className="qdb-settings-subhead">Provenance</h3>
+      {provenance.loading && <p className="qdb-empty-hint">Loading provenance…</p>}
+      {provenance.error && <p className="qdb-error-text" role="alert">{provenance.error}</p>}
+      {!provenance.loading && provenance.entries.length === 0 && <p className="qdb-empty-hint">No provenance entries yet.</p>}
+      <ul className="qdb-audit-list" data-testid="provenance-list">
+        {provenance.entries.map((entry) => (
+          <li className="qdb-audit-row" key={entry.provenanceId} data-testid={`provenance-${entry.provenanceId}`}>
+            <div className="qdb-audit-main">
+              <span className="qdb-tag">{entry.operation}</span>
+              <span className="qdb-audit-summary">{entry.sourcePath}</span>
+              {entry.destinationPath && <span className="qdb-tree-meta">→ {entry.destinationPath}</span>}
+              {entry.sha256 && <code>{entry.sha256.slice(0, 16)}</code>}
+            </div>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

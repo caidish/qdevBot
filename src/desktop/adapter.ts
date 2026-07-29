@@ -781,6 +781,14 @@ export class DesktopAdapter {
               endpoint: snapshot.endpoint,
             }, experiment.experimentId);
           }
+          const existingSessionIds = new Set(experiment.sessions.map((session) => session.sessionId));
+          const emitAuthoritativeProject = (sessionId: string | null): void => {
+            this.emitWithContext(
+              "project.updated",
+              { project: project.getProject() },
+              { experimentId: payload.experimentId, sessionId },
+            );
+          };
           const result = await lifecycle.startExperiment({
             experimentId: payload.experimentId,
             kernelMode: payload.kernelMode,
@@ -788,6 +796,12 @@ export class DesktopAdapter {
             thinkingLevel: payload.thinkingLevel,
             profile: payload.profile ?? "measurement",
             confirmConcurrentAnalysis: payload.confirmConcurrentAnalysis,
+          }).catch((error) => {
+            const failedSession = project.getProject().experiments
+              .find((item) => item.experimentId === payload.experimentId)
+              ?.sessions.find((session) => !existingSessionIds.has(session.sessionId));
+            emitAuthoritativeProject(failedSession?.sessionId ?? null);
+            throw error;
           });
           this.experimentId = payload.experimentId;
           this.sessionId = result.session.sessionId;
@@ -810,6 +824,7 @@ export class DesktopAdapter {
             } else {
               await lifecycle.stopAnalysisSession(result.session.sessionId, "user").catch(() => {});
             }
+            emitAuthoritativeProject(result.session.sessionId);
             throw error;
           }
           if (binding.agent.sessionRef) {
@@ -827,9 +842,15 @@ export class DesktopAdapter {
             stationHealth: result.stationHealth,
             profile: result.session.profile ?? "measurement",
           }, payload.experimentId, result.session.sessionId);
+          const authoritativeProject = project.getProject();
+          const authoritativeExperiment = authoritativeProject.experiments.find(
+            (item) => item.experimentId === payload.experimentId,
+          )!;
+          emitAuthoritativeProject(result.session.sessionId);
           return this.success(request, {
             session: result.session,
             runtime: this.runtimeStatus(),
+            experiment: authoritativeExperiment,
           }, result.session.sessionId) as DesktopResponse<M>;
         }
         case "experiment.stop.preview": {
@@ -870,6 +891,7 @@ export class DesktopAdapter {
           }, payload.experimentId, result.session.sessionId);
           return this.success(request, {
             session: result.session,
+            runtime: result.runtime,
             finalReadbacks: result.finalReadbacks,
           }, result.session.sessionId) as DesktopResponse<M>;
         }
@@ -897,6 +919,7 @@ export class DesktopAdapter {
           }, payload.experimentId, result.session.sessionId);
           return this.success(request, {
             session: result.session,
+            runtime: result.runtime,
             safetyLock: result.runtime.safetyLock,
             finalReadbacks: result.finalReadbacks,
           }, result.session.sessionId) as DesktopResponse<M>;

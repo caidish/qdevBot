@@ -15,7 +15,7 @@ const EFFORT_LEVELS: DesktopThinkingLevel[] = ["off", "minimal", "low", "medium"
  */
 export function SettingsScreen() {
   const store = useDesktopStore();
-  const { settings, runtime, stations, settingsSection } = useDesktopState();
+  const { settings, runtime, stations, settingsSection, project, instrMcpConfig, diagnostics } = useDesktopState();
   const [provider, setProvider] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -24,6 +24,7 @@ export function SettingsScreen() {
   const [formError, setFormError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [diagnosticsPath, setDiagnosticsPath] = useState("");
 
   useEffect(() => {
     setEffort(settings.thinkingLevel);
@@ -31,6 +32,10 @@ export function SettingsScreen() {
 
   useEffect(() => {
     void store.loadStations();
+    if (project) {
+      void store.loadInstrMcpConfig();
+      void store.loadDiagnostics();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -251,6 +256,53 @@ export function SettingsScreen() {
         {/* 3 — InstrMCP & endpoints (read-only diagnostics) */}
         <section className="qdb-settings-section" data-testid="settings-instrmcp" data-settings-section="instrmcp" tabIndex={-1}>
           <h2>InstrMCP &amp; Stations</h2>
+          {instrMcpConfig.loading && <p className="qdb-settings-hint">Loading InstrMCP configuration…</p>}
+          {instrMcpConfig.error && <p className="qdb-error-text" role="alert">{instrMcpConfig.error}</p>}
+          {instrMcpConfig.config && (
+            <div data-testid="instrmcp-config">
+              <p className="qdb-settings-hint">
+                Status: <b>{instrMcpConfig.config.available ? "available" : "unavailable"}</b> · {instrMcpConfig.config.connected ? "connected" : "disconnected"}
+              </p>
+              <h3 className="qdb-settings-subhead">Tool visibility</h3>
+              <div className="qdb-settings-grid" data-testid="instrmcp-tools">
+                {instrMcpConfig.config.tools.map((tool) => (
+                  <label className="qdb-field qdb-check-row" key={tool.name} title={tool.description}>
+                    <input
+                      type="checkbox"
+                      checked={tool.enabled}
+                      disabled={tool.policyLocked}
+                      onChange={(event) => void store.setInstrMcpToolEnabled(tool.name, event.target.checked)}
+                      data-testid={`instrmcp-tool-${tool.name}`}
+                    />
+                    <span><code>{tool.name}</code>{tool.policyLocked ? " · policy locked" : ""}</span>
+                  </label>
+                ))}
+              </div>
+              <h3 className="qdb-settings-subhead">Instrument parameters exposed to the Agent</h3>
+              {instrMcpConfig.config.instruments.map((instrument) => {
+                const driverType = instrument.type ?? instrument.name;
+                const hidden = instrMcpConfig.config!.paramFilter.drivers[driverType]?.hidden ?? [];
+                return (
+                  <div className="qdb-panel-subform" key={instrument.name} data-testid={`instrmcp-instrument-${instrument.name}`}>
+                    <b>{instrument.name}</b> <code>{instrument.type ?? "unknown driver"}</code>
+                    <div className="qdb-settings-grid">
+                      {(instrument.parameters ?? []).map((parameter) => (
+                        <label className="qdb-field qdb-check-row" key={parameter}>
+                          <input
+                            type="checkbox"
+                            checked={!hidden.includes(parameter)}
+                            onChange={(event) => void store.setInstrMcpParameterVisible(driverType, parameter, event.target.checked)}
+                            data-testid={`instrmcp-param-${instrument.name}-${parameter}`}
+                          />
+                          <span>{parameter}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {stations.length === 0 ? (
             <p className="qdb-settings-hint">No Station or endpoint registered.</p>
           ) : (
@@ -294,7 +346,43 @@ export function SettingsScreen() {
               <span className="qdb-inst-key">Protocol</span>
               <code>desktop schema {DESKTOP_SCHEMA_VERSION}</code>
             </div>
+            {diagnostics.summary && (
+              <>
+                <div className="qdb-inst-reading" data-testid="diagnostics-adapter-version">
+                  <span className="qdb-inst-key">Adapter</span>
+                  <code>{diagnostics.summary.adapter.version} · schema {diagnostics.summary.adapter.schemaVersion}</code>
+                </div>
+                <div className="qdb-inst-reading" data-testid="diagnostics-codeoss-revision">
+                  <span className="qdb-inst-key">Code OSS</span>
+                  <code>{diagnostics.summary.codeOss.revision}</code>
+                </div>
+                {diagnostics.summary.runtime && (
+                  <div className="qdb-inst-reading">
+                    <span className="qdb-inst-key">Runtime</span>
+                    <code>{diagnostics.summary.runtime.pythonPath}</code>
+                  </div>
+                )}
+              </>
+            )}
           </div>
+          {diagnostics.error && <p className="qdb-error-text" role="alert">{diagnostics.error}</p>}
+          <form className="qdb-panel-subform" onSubmit={(event) => {
+            event.preventDefault();
+            void store.exportDiagnostics(diagnosticsPath);
+          }} data-testid="diagnostics-export-form">
+            <label className="qdb-field">
+              <span>Local export path</span>
+              <input className="qdb-input" value={diagnosticsPath} onChange={(event) => setDiagnosticsPath(event.target.value)} placeholder="/Users/you/Desktop/qdevbot-diagnostics.json.gz" data-testid="diagnostics-export-path" />
+            </label>
+            <button className="qdb-button" type="submit" disabled={!diagnosticsPath.trim() || diagnostics.exporting} data-testid="diagnostics-export">
+              {diagnostics.exporting ? "Exporting…" : "Export local diagnostics"}
+            </button>
+            {diagnostics.lastExport && (
+              <p className="qdb-panel-note" data-testid="diagnostics-export-result">
+                {diagnostics.lastExport.path} · {diagnostics.lastExport.size} B · <code>{diagnostics.lastExport.sha256.slice(0, 16)}</code> · never uploaded
+              </p>
+            )}
+          </form>
         </section>
       </div>
     </div>

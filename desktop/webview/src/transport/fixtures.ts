@@ -173,6 +173,7 @@ export function fixtureRuntime(): DesktopRuntimeStatus {
     instrMcp: "connected",
     jupyterLabUrl: "http://127.0.0.1:8888/lab?token=test-token-123",
     controlExperimentId: "squid-tip-vi-sweep-a1b2c3d4",
+    controlSessionId: "desk-session-08",
     safetyLock: false,
   };
 }
@@ -299,8 +300,18 @@ export const ADAPTER_CAPABILITIES: DesktopRequestMethod[] = [
   "config.saveProvider",
   "config.verifyProvider",
   "config.removeProvider",
+  "instrmcp.config.get",
+  "instrmcp.tool.setEnabled",
+  "instrmcp.paramFilter.save",
   "model.list",
   "audit.list",
+  "data.external.discover",
+  "data.external.read",
+  "data.external.copy",
+  "data.output.record",
+  "data.provenance.list",
+  "diagnostics.summary",
+  "diagnostics.export",
 ];
 
 export type RecentProjectEntry =

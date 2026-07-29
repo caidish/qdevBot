@@ -181,6 +181,18 @@ export interface DesktopState {
   approval: DesktopHarnessState["approval"];
   toasts: Toast[];
   settings: SettingsState;
+  instrMcpConfig: {
+    loading: boolean;
+    error: string | null;
+    config: DesktopResponsePayloads["instrmcp.config.get"]["config"] | null;
+  };
+  diagnostics: {
+    loading: boolean;
+    exporting: boolean;
+    error: string | null;
+    summary: DesktopResponsePayloads["diagnostics.summary"]["diagnostics"] | null;
+    lastExport: DesktopResponsePayloads["diagnostics.export"] | null;
+  };
   settingsSection: "instrmcp" | "diagnostics" | null;
   analysisWarningSuppression: { projectIds: string[]; sessionIds: string[] };
   recents: RecentProject[];
@@ -189,7 +201,9 @@ export interface DesktopState {
   stations: DesktopStationSummary[];
   stationsLoading: boolean;
   instruments: InstrumentReadingState;
+  instrumentsByExperiment: Record<string, InstrumentReadingState>;
   measurements: MeasurementState;
+  measurementsByExperiment: Record<string, MeasurementState>;
   windows: Record<FloatingWindowId, FloatingWindowState>;
   dashboard: DashboardState;
   exitRequested: { source: "slash-command"; experimentId: string | null; sessionId: string | null } | null;
@@ -220,6 +234,19 @@ export interface DesktopState {
     loading: boolean;
     error: string | null;
     next?: string;
+  };
+  provenance: {
+    experimentId: string | null;
+    entries: DesktopResponsePayloads["data.provenance.list"]["entries"];
+    loading: boolean;
+    error: string | null;
+  };
+  externalData: {
+    loading: boolean;
+    sourcePath: string;
+    sourceType: "file" | "directory" | null;
+    preview: DesktopResponsePayloads["data.external.read"]["file"] | null;
+    error: string | null;
   };
   agentUnavailable: boolean;
   splitRatio: number;
@@ -263,6 +290,8 @@ const initialState: DesktopState = {
   approval: { pending: false },
   toasts: [],
   settings: initialSettings,
+  instrMcpConfig: { loading: false, error: null, config: null },
+  diagnostics: { loading: false, exporting: false, error: null, summary: null, lastExport: null },
   settingsSection: null,
   analysisWarningSuppression: { projectIds: [], sessionIds: [] },
   recents: [],
@@ -271,7 +300,9 @@ const initialState: DesktopState = {
   stations: [],
   stationsLoading: false,
   instruments: { checkedAt: null, byId: {} },
+  instrumentsByExperiment: {},
   measurements: {},
+  measurementsByExperiment: {},
   windows: {
     instrument: { open: false, minimized: false, x: 80, y: 90, width: 380, height: 420 },
     dashboard: { open: false, minimized: false, x: 140, y: 120, width: 560, height: 440 },
@@ -310,6 +341,8 @@ const initialState: DesktopState = {
     error: null,
   },
   audit: { experimentId: null, entries: [], loading: false, error: null },
+  provenance: { experimentId: null, entries: [], loading: false, error: null },
+  externalData: { loading: false, sourcePath: "", sourceType: null, preview: null, error: null },
   agentUnavailable: false,
   splitRatio: 0.62,
   rightCollapsed: false,
@@ -358,7 +391,16 @@ export class DesktopStore {
   private state: DesktopState = initialState;
   private readonly listeners = new Set<() => void>();
   private auditLoadSequence = 0;
+  private dashboardLoadSequence = 0;
+  private dashboardSaveSequence = 0;
+  private dashboardEditGeneration = 0;
+  private notebookLoadSequence = 0;
+  private provenanceLoadSequence = 0;
+  private externalDataSequence = 0;
+  private runtimeStatusSequence = 0;
   private hydrateRequestSequence = 0;
+  private pendingControlExperimentId: string | null = null;
+  private pendingControlSessionId: string | null = null;
   private readonly latestHydrateBySession = new Map<string, number>();
   private readonly prefs: PrefsStore;
 
@@ -450,8 +492,22 @@ export class DesktopStore {
       this.set({ harness: { ...payload, approval }, approval });
       this.syncCurrentBucket();
     });
-    client.on("project.updated", (payload) => {
+    client.on("project.updated", (payload, event) => {
+      if (
+        !this.state.project ||
+        event.projectId !== this.state.project.projectId ||
+        payload.project.projectId !== this.state.project.projectId
+      ) return;
       this.set({ project: payload.project });
+    });
+    client.on("experiment.control.ready", (payload, event) => {
+      if (
+        this.pendingControlExperimentId === payload.experimentId &&
+        event.experimentId === payload.experimentId &&
+        event.sessionId === payload.sessionId
+      ) {
+        this.pendingControlSessionId = payload.sessionId;
+      }
     });
     client.on("notification", (payload) => {
       this.pushToast(payload.severity, payload.title, payload.body);
@@ -501,12 +557,23 @@ export class DesktopStore {
       });
       if (
         stoppedSession?.kernelMode === "control" &&
-        this.state.runtime?.controlExperimentId === event.experimentId
+        this.state.runtime?.controlExperimentId === event.experimentId &&
+        (this.state.runtime.controlSessionId
+          ? this.state.runtime.controlSessionId === event.sessionId
+          : !this.state.project?.experiments
+              .find((experiment) => experiment.experimentId === event.experimentId)
+              ?.sessions.some(
+                (session) =>
+                  session.sessionId !== event.sessionId &&
+                  session.kernelMode === "control" &&
+                  session.status === "running",
+              ))
       ) {
         this.set({
           runtime: {
             ...this.state.runtime,
             controlExperimentId: undefined,
+            controlSessionId: undefined,
             instrMcp: "disconnected",
           },
         });
@@ -560,15 +627,23 @@ export class DesktopStore {
       this.set({ audit: { ...this.state.audit, entries: [...this.state.audit.entries, payload.entry] } });
     });
     client.on("instrument.readings", (payload, event) => {
-      const byId = { ...this.state.instruments.byId };
+      if (!this.isControlOwnerEvent(event)) return;
+      const bucket = this.state.instrumentsByExperiment[event.experimentId] ?? { checkedAt: null, byId: {} };
+      const byId = { ...bucket.byId };
       for (const reading of payload.readings) {
         const existing = byId[reading.instrumentId] ?? { values: {} };
         byId[reading.instrumentId] = { ...existing, values: { ...existing.values, ...reading.values } };
       }
-      this.set({ instruments: { checkedAt: event.occurredAt, byId } });
+      const instruments = { checkedAt: event.occurredAt, byId };
+      this.set({
+        instruments,
+        instrumentsByExperiment: { ...this.state.instrumentsByExperiment, [event.experimentId]: instruments },
+      });
     });
-    client.on("station.health", (payload) => {
-      const byId = { ...this.state.instruments.byId };
+    client.on("station.health", (payload, event) => {
+      if (!this.isControlOwnerEvent(event)) return;
+      const bucket = this.state.instrumentsByExperiment[event.experimentId] ?? { checkedAt: null, byId: {} };
+      const byId = { ...bucket.byId };
       for (const instrument of payload.instruments) {
         const existing = byId[instrument.id] ?? { values: {} };
         byId[instrument.id] = {
@@ -581,59 +656,73 @@ export class DesktopStore {
         };
       }
       const runtime = this.state.runtime;
+      const instruments = { checkedAt: payload.checkedAt, byId };
       this.set({
-        instruments: { checkedAt: payload.checkedAt, byId },
+        instruments,
+        instrumentsByExperiment: { ...this.state.instrumentsByExperiment, [event.experimentId]: instruments },
         ...(runtime ? { runtime: { ...runtime, safetyLock: payload.safetyLock } } : {}),
       });
     });
     client.on("measurement.progress", (payload, event) => {
-      const current = this.state.measurements[payload.measurementId] ?? { series: {} };
-      this.set({
-        measurements: {
-          ...this.state.measurements,
-          [payload.measurementId]: {
-            ...current,
-            progress: {
-              completed: payload.completed,
-              total: payload.total,
-              unit: payload.unit,
-              status: payload.status,
-              updatedAt: event.occurredAt,
-            },
+      if (!this.isControlOwnerEvent(event)) return;
+      const bucket = this.state.measurementsByExperiment[event.experimentId] ?? {};
+      const current = bucket[payload.measurementId] ?? { series: {} };
+      const updated = {
+        ...bucket,
+        [payload.measurementId]: {
+          ...current,
+          progress: {
+            completed: payload.completed,
+            total: payload.total,
+            unit: payload.unit,
+            status: payload.status,
+            updatedAt: event.occurredAt,
           },
         },
+      };
+      this.set({
+        measurementsByExperiment: { ...this.state.measurementsByExperiment, [event.experimentId]: updated },
+        ...(this.state.selection.experimentId === event.experimentId ? { measurements: updated } : {}),
       });
     });
-    client.on("measurement.series", (payload) => {
-      const current = this.state.measurements[payload.measurementId] ?? { series: {} };
+    client.on("measurement.series", (payload, event) => {
+      if (!this.isControlOwnerEvent(event)) return;
+      const bucket = this.state.measurementsByExperiment[event.experimentId] ?? {};
+      const current = bucket[payload.measurementId] ?? { series: {} };
       const previous = payload.append ? (current.series[payload.channel] ?? []) : [];
-      this.set({
-        measurements: {
-          ...this.state.measurements,
-          [payload.measurementId]: {
-            ...current,
-            series: { ...current.series, [payload.channel]: [...previous, ...payload.points] },
-          },
+      const updated = {
+        ...bucket,
+        [payload.measurementId]: {
+          ...current,
+          series: { ...current.series, [payload.channel]: [...previous, ...payload.points] },
         },
+      };
+      this.set({
+        measurementsByExperiment: { ...this.state.measurementsByExperiment, [event.experimentId]: updated },
+        ...(this.state.selection.experimentId === event.experimentId ? { measurements: updated } : {}),
       });
     });
-    client.on("measurement.map", (payload) => {
-      const current = this.state.measurements[payload.measurementId] ?? { series: {} };
-      this.set({
-        measurements: {
-          ...this.state.measurements,
-          [payload.measurementId]: {
-            ...current,
-            map: {
-              xChannel: payload.xChannel,
-              yChannel: payload.yChannel,
-              valueChannel: payload.valueChannel,
-              width: payload.width,
-              height: payload.height,
-              values: payload.values,
-            },
+    client.on("measurement.map", (payload, event) => {
+      if (!this.isControlOwnerEvent(event)) return;
+      const bucket = this.state.measurementsByExperiment[event.experimentId] ?? {};
+      const current = bucket[payload.measurementId] ?? { series: {} };
+      const updated = {
+        ...bucket,
+        [payload.measurementId]: {
+          ...current,
+          map: {
+            xChannel: payload.xChannel,
+            yChannel: payload.yChannel,
+            valueChannel: payload.valueChannel,
+            width: payload.width,
+            height: payload.height,
+            values: payload.values,
           },
         },
+      };
+      this.set({
+        measurementsByExperiment: { ...this.state.measurementsByExperiment, [event.experimentId]: updated },
+        ...(this.state.selection.experimentId === event.experimentId ? { measurements: updated } : {}),
       });
     });
     client.on("runtime.setup.progress", (payload) => {
@@ -666,6 +755,25 @@ export class DesktopStore {
 
   private contextKey(): string {
     return this.eventKey(this.client.sessionId);
+  }
+
+  private isControlOwnerEvent(event: {
+    projectId: string | null;
+    experimentId: string | null;
+    sessionId: string | null;
+  }): event is { projectId: string; experimentId: string; sessionId: string } {
+    const project = this.state.project;
+    if (!project || event.projectId !== project.projectId || !event.experimentId || !event.sessionId) return false;
+    if (event.experimentId === this.pendingControlExperimentId) {
+      if (!this.pendingControlSessionId) this.pendingControlSessionId = event.sessionId;
+      return event.sessionId === this.pendingControlSessionId;
+    }
+    if (event.experimentId !== this.state.runtime?.controlExperimentId) return false;
+    if (this.state.runtime.controlSessionId && event.sessionId !== this.state.runtime.controlSessionId) return false;
+    const session = project.experiments
+      .find((candidate) => candidate.experimentId === event.experimentId)
+      ?.sessions.find((candidate) => candidate.sessionId === event.sessionId);
+    return session?.kernelMode === "control" && session.status === "running";
   }
 
   private forCurrent(event: { sessionId: string | null }, eventType: string, payload: unknown): boolean {
@@ -1007,7 +1115,9 @@ export class DesktopStore {
       stream: [],
       harness: null,
       measurements: {},
+      measurementsByExperiment: {},
       instruments: { checkedAt: null, byId: {} },
+      instrumentsByExperiment: {},
       viewBySession: {},
       screen: "welcome",
       history: [],
@@ -1167,12 +1277,34 @@ export class DesktopStore {
   loadDashboardLayout = async (experimentId: string): Promise<void> => {
     const project = this.state.project;
     if (!project) return;
-    this.set({ dashboard: { ...this.state.dashboard, loading: true } });
+    const projectId = project.projectId;
+    const sequence = (this.dashboardLoadSequence += 1);
+    const editGeneration = this.dashboardEditGeneration;
+    this.set({
+      dashboard: {
+        experimentId,
+        name: "Default layout",
+        cards: [],
+        updatedAt: null,
+        dirty: false,
+        loading: true,
+        saving: false,
+      },
+    });
     try {
       const { layout } = await this.client.call("dashboard.layout.get", {
-        projectId: project.projectId,
+        projectId,
         experimentId,
       });
+      if (
+        sequence !== this.dashboardLoadSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return;
+      if (editGeneration !== this.dashboardEditGeneration) {
+        this.set({ dashboard: { ...this.state.dashboard, loading: false } });
+        return;
+      }
       this.set({
         dashboard: {
           experimentId,
@@ -1186,6 +1318,11 @@ export class DesktopStore {
         },
       });
     } catch (error) {
+      if (
+        sequence !== this.dashboardLoadSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return;
       this.set({ dashboard: { ...this.state.dashboard, experimentId, loading: false } });
       this.pushToast("error", "Dashboard layout unavailable", describeError(error));
     }
@@ -1195,11 +1332,15 @@ export class DesktopStore {
     const project = this.state.project;
     const dashboard = this.state.dashboard;
     if (!project || !dashboard.experimentId) return;
+    const projectId = project.projectId;
+    const experimentId = dashboard.experimentId;
+    const sequence = (this.dashboardSaveSequence += 1);
+    const editGeneration = this.dashboardEditGeneration;
     this.set({ dashboard: { ...dashboard, saving: true } });
     try {
       const { layout } = await this.client.call("dashboard.layout.save", {
-        projectId: project.projectId,
-        experimentId: dashboard.experimentId,
+        projectId,
+        experimentId,
         layout: {
           experimentId: dashboard.experimentId,
           name: name ?? dashboard.name,
@@ -1208,6 +1349,22 @@ export class DesktopStore {
           updatedAt: new Date().toISOString(),
         },
       });
+      if (
+        sequence !== this.dashboardSaveSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.dashboard.experimentId !== experimentId
+      ) return;
+      if (editGeneration !== this.dashboardEditGeneration) {
+        this.set({
+          dashboard: {
+            ...this.state.dashboard,
+            updatedAt: layout.updatedAt,
+            dirty: true,
+            saving: false,
+          },
+        });
+        return;
+      }
       this.set({
         dashboard: {
           ...dashboard,
@@ -1222,16 +1379,23 @@ export class DesktopStore {
       });
       this.pushToast("success", "Dashboard layout saved", templateName ? `Template “${templateName}” stored.` : layout.name);
     } catch (error) {
+      if (
+        sequence !== this.dashboardSaveSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.dashboard.experimentId !== experimentId
+      ) return;
       this.set({ dashboard: { ...this.state.dashboard, saving: false } });
       this.pushToast("error", "Saving layout failed", describeError(error));
     }
   };
 
   renameDashboardLayout = (name: string): void => {
+    this.dashboardEditGeneration += 1;
     this.set({ dashboard: { ...this.state.dashboard, name, dirty: true } });
   };
 
   addDashboardCard = (kind: DashboardCard["kind"], title: string, source: string): void => {
+    this.dashboardEditGeneration += 1;
     const dashboard = this.state.dashboard;
     const card: DashboardCard = {
       cardId: `card-${Date.now().toString(36)}-${dashboard.cards.length}`,
@@ -1244,6 +1408,7 @@ export class DesktopStore {
   };
 
   removeDashboardCard = (cardId: string): void => {
+    this.dashboardEditGeneration += 1;
     const dashboard = this.state.dashboard;
     this.set({
       dashboard: { ...dashboard, cards: dashboard.cards.filter((card) => card.cardId !== cardId), dirty: true },
@@ -1307,6 +1472,14 @@ export class DesktopStore {
   ): Promise<boolean> => {
     const project = this.state.project;
     if (!project) return false;
+    if (kernelMode === "control" && this.state.runtime?.controlExperimentId) {
+      this.pushToast(
+        "warning",
+        "Control already active",
+        "Use Switch control to review affected tasks, stop safely, and then start the selected Experiment.",
+      );
+      return false;
+    }
     if (!model && !this.state.settings.defaultModel && !this.state.settings.loading) {
       await this.loadSettings();
     }
@@ -1316,8 +1489,20 @@ export class DesktopStore {
       this.showSettings();
       return false;
     }
+    if (kernelMode === "control") {
+      this.pendingControlExperimentId = experiment.experimentId;
+      this.pendingControlSessionId = null;
+      const instrumentsByExperiment = {
+        ...this.state.instrumentsByExperiment,
+        [experiment.experimentId]: { checkedAt: null, byId: {} },
+      };
+      this.set({
+        instruments: { checkedAt: null, byId: {} },
+        instrumentsByExperiment,
+      });
+    }
     try {
-      const { session, runtime } = await this.client.call("experiment.start", {
+      const { session, runtime, experiment: authoritativeExperiment } = await this.client.call("experiment.start", {
         projectId: project.projectId,
         experimentId: experiment.experimentId,
         kernelMode,
@@ -1325,19 +1510,26 @@ export class DesktopStore {
         thinkingLevel: this.state.settings.thinkingLevel,
         ...(confirmConcurrentAnalysis ? { confirmConcurrentAnalysis: true } : {}),
       });
+      const currentProject = this.state.project;
+      if (!currentProject || currentProject.projectId !== project.projectId) return false;
       const updated = {
-        ...project,
-        experiments: project.experiments.map((candidate) =>
+        ...currentProject,
+        experiments: currentProject.experiments.map((candidate) =>
           candidate.experimentId === experiment.experimentId
-            ? { ...candidate, sessions: [...candidate.sessions, session] }
+            ? authoritativeExperiment
             : candidate,
         ),
       };
+      this.runtimeStatusSequence += 1;
       this.set({
         project: updated,
         runtime,
         selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
         agentSessionId: session.sessionId,
+        measurements: this.state.measurementsByExperiment[experiment.experimentId] ?? {},
+        ...(kernelMode === "control"
+          ? { instruments: this.state.instrumentsByExperiment[experiment.experimentId] ?? { checkedAt: null, byId: {} } }
+          : {}),
       });
       this.client.setSessionContext(session.sessionId);
       const key = session.sessionId;
@@ -1359,6 +1551,11 @@ export class DesktopStore {
     } catch (error) {
       this.pushToast("error", `Start ${kernelMode} failed`, describeError(error));
       return false;
+    } finally {
+      if (kernelMode === "control" && this.pendingControlExperimentId === experiment.experimentId) {
+        this.pendingControlExperimentId = null;
+        this.pendingControlSessionId = null;
+      }
     }
   };
 
@@ -1381,28 +1578,28 @@ export class DesktopStore {
     }
   };
 
-  stopExperiment = async (experimentId: string, preserveDeclaredState?: boolean): Promise<void> => {
+  stopExperiment = async (experimentId: string, preserveDeclaredState?: boolean): Promise<boolean> => {
     const project = this.state.project;
-    if (!project || this.state.stopInFlight) return;
+    if (!project || this.state.stopInFlight) return false;
     if (this.state.runtime?.controlExperimentId !== experimentId) {
       this.pushToast("warning", "Control owner changed", "The stale confirmation was cancelled; no stop request was sent.");
-      return;
+      return false;
     }
     this.set({ stopInFlight: true });
     try {
-      const { session, finalReadbacks } = await this.client.call("experiment.stop", {
+      const { session, runtime, finalReadbacks } = await this.client.call("experiment.stop", {
         projectId: project.projectId,
         experimentId,
         ...(preserveDeclaredState !== undefined ? { preserveDeclaredState } : {}),
       });
       this.applySessionStatus(experimentId, session);
-      if (this.state.runtime?.controlExperimentId === experimentId) {
-        this.set({ runtime: { ...this.state.runtime, controlExperimentId: undefined, instrMcp: "disconnected" } });
-      }
-      void this.refreshRuntime();
+      this.runtimeStatusSequence += 1;
+      this.set({ runtime });
       this.pushToast("info", "Experiment stopped", `Final readbacks: ${JSON.stringify(finalReadbacks)}`);
+      return true;
     } catch (error) {
       this.pushToast("error", "Stop failed", describeError(error));
+      return false;
     } finally {
       this.set({ stopInFlight: false });
     }
@@ -1422,9 +1619,8 @@ export class DesktopStore {
         ...(reason ? { reason } : {}),
       });
       this.applySessionStatus(experimentId, result.session);
-      if (this.state.runtime?.controlExperimentId === experimentId) {
-        this.set({ runtime: { ...this.state.runtime, controlExperimentId: undefined, instrMcp: "disconnected", safetyLock: result.safetyLock } });
-      }
+      this.runtimeStatusSequence += 1;
+      this.set({ runtime: result.runtime });
       this.pushToast(
         result.safetyLock ? "error" : "warning",
         "Emergency Stop executed",
@@ -1433,7 +1629,6 @@ export class DesktopStore {
           : `Final readbacks: ${JSON.stringify(result.finalReadbacks)}`,
       );
       await this.loadSafety();
-      void this.refreshRuntime();
     } catch (error) {
       this.pushToast("error", "Emergency Stop failed", describeError(error));
     }
@@ -1454,7 +1649,9 @@ export class DesktopStore {
 
   resolveSafety = async (): Promise<void> => {
     const project = this.state.project;
-    const experimentId = this.state.runtime?.controlExperimentId;
+    const experimentId = this.state.runtime?.controlExperimentId ?? (
+      this.state.safety?.safetyLock ? this.state.selection.experimentId : null
+    );
     if (!project || !experimentId) {
       this.pushToast("warning", "Nothing to reconcile", "No active control Experiment owns the instruments.");
       return;
@@ -1529,19 +1726,231 @@ export class DesktopStore {
     }
   };
 
+  loadProvenance = async (experimentId: string): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    const projectId = project.projectId;
+    const sequence = (this.provenanceLoadSequence += 1);
+    this.set({ provenance: { experimentId, entries: [], loading: true, error: null } });
+    try {
+      const { entries } = await this.client.call("data.provenance.list", { projectId, experimentId });
+      if (
+        sequence !== this.provenanceLoadSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return;
+      this.set({ provenance: { experimentId, entries, loading: false, error: null } });
+    } catch (error) {
+      if (
+        sequence !== this.provenanceLoadSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return;
+      this.set({ provenance: { experimentId, entries: [], loading: false, error: describeError(error) } });
+    }
+  };
+
+  setExternalDataSource = (sourcePath: string): void => {
+    this.set({ externalData: { ...this.state.externalData, sourcePath, error: null } });
+  };
+
+  discoverExternalData = async (): Promise<boolean> => {
+    const project = this.state.project;
+    const experimentId = this.state.selection.experimentId;
+    const sourcePath = this.state.externalData.sourcePath.trim();
+    if (!project || !experimentId || !sourcePath) return false;
+    const projectId = project.projectId;
+    const sessionId = this.state.selection.sessionId;
+    const sequence = (this.externalDataSequence += 1);
+    this.provenanceLoadSequence += 1;
+    this.set({ externalData: { ...this.state.externalData, loading: true, error: null, preview: null } });
+    try {
+      const { provenance, sourceType } = await this.client.call("data.external.discover", {
+        projectId,
+        experimentId,
+        ...(sessionId ? { sessionId } : {}),
+        sourcePath,
+      });
+      if (
+        sequence !== this.externalDataSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return false;
+      this.set({
+        externalData: { ...this.state.externalData, loading: false, sourceType, error: null },
+        provenance: {
+          experimentId,
+          entries: [...this.state.provenance.entries, provenance],
+          loading: false,
+          error: null,
+        },
+      });
+      return true;
+    } catch (error) {
+      if (
+        sequence !== this.externalDataSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return false;
+      this.set({ externalData: { ...this.state.externalData, loading: false, error: describeError(error) } });
+      return false;
+    }
+  };
+
+  readExternalData = async (): Promise<boolean> => {
+    const project = this.state.project;
+    const experimentId = this.state.selection.experimentId;
+    const sourcePath = this.state.externalData.sourcePath.trim();
+    if (!project || !experimentId || !sourcePath) return false;
+    const projectId = project.projectId;
+    const sessionId = this.state.selection.sessionId;
+    const sequence = (this.externalDataSequence += 1);
+    this.provenanceLoadSequence += 1;
+    this.set({ externalData: { ...this.state.externalData, loading: true, error: null } });
+    try {
+      const { file, provenance } = await this.client.call("data.external.read", {
+        projectId,
+        experimentId,
+        ...(sessionId ? { sessionId } : {}),
+        sourcePath,
+      });
+      if (
+        sequence !== this.externalDataSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return false;
+      this.set({
+        externalData: { ...this.state.externalData, loading: false, preview: file, sourceType: "file", error: null },
+        provenance: {
+          experimentId,
+          entries: [...this.state.provenance.entries, provenance],
+          loading: false,
+          error: null,
+        },
+      });
+      return true;
+    } catch (error) {
+      if (
+        sequence !== this.externalDataSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return false;
+      this.set({ externalData: { ...this.state.externalData, loading: false, error: describeError(error) } });
+      return false;
+    }
+  };
+
+  copyExternalData = async (destinationKind: "data" | "artifacts"): Promise<boolean> => {
+    const project = this.state.project;
+    const experimentId = this.state.selection.experimentId;
+    const sourcePath = this.state.externalData.sourcePath.trim();
+    if (!project || !experimentId || !sourcePath) return false;
+    const projectId = project.projectId;
+    const sessionId = this.state.selection.sessionId;
+    const sequence = (this.externalDataSequence += 1);
+    this.provenanceLoadSequence += 1;
+    this.set({ externalData: { ...this.state.externalData, loading: true, error: null } });
+    try {
+      const { provenance } = await this.client.call("data.external.copy", {
+        projectId,
+        experimentId,
+        ...(sessionId ? { sessionId } : {}),
+        sourcePath,
+        destinationKind,
+      });
+      if (
+        sequence !== this.externalDataSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return false;
+      this.set({
+        externalData: { ...this.state.externalData, loading: false, error: null },
+        provenance: {
+          experimentId,
+          entries: [...this.state.provenance.entries, provenance],
+          loading: false,
+          error: null,
+        },
+      });
+      this.pushToast("success", "External data copied", provenance.destinationPath ?? sourcePath);
+      return true;
+    } catch (error) {
+      if (
+        sequence !== this.externalDataSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return false;
+      this.set({ externalData: { ...this.state.externalData, loading: false, error: describeError(error) } });
+      return false;
+    }
+  };
+
+  recordProjectOutput = async (
+    sourceKind: "measureit" | "qdevbot" | "instrmcp",
+    relativePath: string,
+  ): Promise<boolean> => {
+    const project = this.state.project;
+    const experimentId = this.state.selection.experimentId;
+    if (!project || !experimentId || !relativePath.trim()) return false;
+    const projectId = project.projectId;
+    const sessionId = this.state.selection.sessionId;
+    this.provenanceLoadSequence += 1;
+    try {
+      const { provenance } = await this.client.call("data.output.record", {
+        projectId,
+        experimentId,
+        ...(sessionId ? { sessionId } : {}),
+        sourceKind,
+        relativePath: relativePath.trim(),
+      });
+      if (
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return false;
+      this.set({
+        provenance: {
+          experimentId,
+          entries: [...this.state.provenance.entries, provenance],
+          loading: false,
+          error: null,
+        },
+      });
+      return true;
+    } catch (error) {
+      if (
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return false;
+      this.pushToast("error", "Recording output failed", describeError(error));
+      return false;
+    }
+  };
+
   // ---------- notebook & files ----------
 
   loadNotebook = async (experimentId: string): Promise<void> => {
     const project = this.state.project;
     if (!project) return;
-    this.set({ notebookLoading: true });
+    const projectId = project.projectId;
+    const sequence = (this.notebookLoadSequence += 1);
+    this.set({ notebookLoading: true, notebook: null });
     try {
       const { notebook } = await this.client.call("notebook.summary", {
-        projectId: project.projectId,
+        projectId,
         experimentId,
       });
+      if (
+        sequence !== this.notebookLoadSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return;
       this.set({ notebook, notebookLoading: false });
     } catch (error) {
+      if (
+        sequence !== this.notebookLoadSequence ||
+        this.state.project?.projectId !== projectId ||
+        this.state.selection.experimentId !== experimentId
+      ) return;
       this.set({ notebookLoading: false, notebook: null });
       this.pushToast("error", "Notebook summary unavailable", describeError(error));
     }
@@ -2009,7 +2418,10 @@ export class DesktopStore {
   refreshRuntime = async (): Promise<void> => {
     const project = this.state.project;
     if (!project) return;
+    const projectId = project.projectId;
+    const sequence = (this.runtimeStatusSequence += 1);
     const { runtime } = await this.client.call("runtime.status", { projectId: project.projectId });
+    if (sequence !== this.runtimeStatusSequence || this.state.project?.projectId !== projectId) return;
     this.set({ runtime });
   };
 
@@ -2023,9 +2435,17 @@ export class DesktopStore {
   };
 
   selectExperiment = (experiment: DesktopExperimentSummary): void => {
+    this.externalDataSequence += 1;
+    this.provenanceLoadSequence += 1;
     this.client.setSessionContext(null);
     this.restoreViewForCurrentContext();
-    this.set({ selection: { experimentId: experiment.experimentId, sessionId: null }, agentSessionId: null });
+    this.set({
+      selection: { experimentId: experiment.experimentId, sessionId: null },
+      agentSessionId: null,
+      measurements: this.state.measurementsByExperiment[experiment.experimentId] ?? {},
+      provenance: { experimentId: experiment.experimentId, entries: [], loading: false, error: null },
+      externalData: { loading: false, sourcePath: "", sourceType: null, preview: null, error: null },
+    });
     void this.loadDashboardLayout(experiment.experimentId);
     void this.loadNotebook(experiment.experimentId);
   };
@@ -2035,9 +2455,21 @@ export class DesktopStore {
     // hydrated from the backend (epoch-guarded against late responses).
     this.client.setSessionContext(session.sessionId);
     this.restoreViewForCurrentContext();
+    const experimentChanged = this.state.selection.experimentId !== experiment.experimentId;
+    if (experimentChanged) {
+      this.externalDataSequence += 1;
+      this.provenanceLoadSequence += 1;
+    }
     this.set({
       selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
       agentSessionId: session.sessionId,
+      measurements: this.state.measurementsByExperiment[experiment.experimentId] ?? {},
+      ...(experimentChanged
+        ? {
+            provenance: { experimentId: experiment.experimentId, entries: [], loading: false, error: null },
+            externalData: { loading: false, sourcePath: "", sourceType: null, preview: null, error: null },
+          }
+        : {}),
     });
     void this.hydrateSessionView(experiment, session);
     if (this.state.dashboard.experimentId !== experiment.experimentId) {
@@ -2384,6 +2816,85 @@ export class DesktopStore {
       this.set({ settings: { ...this.state.settings, models, modelFilter: provider } });
     } catch (error) {
       this.set({ settings: { ...this.state.settings, error: describeError(error) } });
+    }
+  };
+
+  loadInstrMcpConfig = async (): Promise<void> => {
+    if (!this.state.project) return;
+    this.set({ instrMcpConfig: { ...this.state.instrMcpConfig, loading: true, error: null } });
+    try {
+      const { config } = await this.client.call("instrmcp.config.get", {});
+      this.set({ instrMcpConfig: { loading: false, error: null, config } });
+    } catch (error) {
+      this.set({ instrMcpConfig: { ...this.state.instrMcpConfig, loading: false, error: describeError(error) } });
+    }
+  };
+
+  setInstrMcpToolEnabled = async (toolName: string, enabled: boolean): Promise<void> => {
+    try {
+      const { config } = await this.client.call("instrmcp.tool.setEnabled", { toolName, enabled });
+      this.set({ instrMcpConfig: { loading: false, error: null, config } });
+    } catch (error) {
+      this.set({ instrMcpConfig: { ...this.state.instrMcpConfig, error: describeError(error) } });
+    }
+  };
+
+  setInstrMcpParameterVisible = async (
+    driverType: string,
+    parameter: string,
+    visible: boolean,
+  ): Promise<void> => {
+    const config = this.state.instrMcpConfig.config;
+    if (!config) return;
+    const current = config.paramFilter.drivers[driverType]?.hidden ?? [];
+    const hidden = visible
+      ? current.filter((candidate) => candidate !== parameter)
+      : [...new Set([...current, parameter])];
+    const paramFilter = {
+      ...config.paramFilter,
+      enabled: true,
+      drivers: {
+        ...config.paramFilter.drivers,
+        [driverType]: { hidden },
+      },
+    };
+    try {
+      const { config: updated } = await this.client.call("instrmcp.paramFilter.save", { paramFilter });
+      this.set({ instrMcpConfig: { loading: false, error: null, config: updated } });
+    } catch (error) {
+      this.set({ instrMcpConfig: { ...this.state.instrMcpConfig, error: describeError(error) } });
+    }
+  };
+
+  loadDiagnostics = async (): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    this.set({ diagnostics: { ...this.state.diagnostics, loading: true, error: null } });
+    try {
+      const { diagnostics } = await this.client.call("diagnostics.summary", { projectId: project.projectId });
+      if (this.state.project?.projectId !== project.projectId) return;
+      this.set({ diagnostics: { ...this.state.diagnostics, loading: false, error: null, summary: diagnostics } });
+    } catch (error) {
+      this.set({ diagnostics: { ...this.state.diagnostics, loading: false, error: describeError(error) } });
+    }
+  };
+
+  exportDiagnostics = async (destinationPath: string, confirmOverwrite = false): Promise<boolean> => {
+    const project = this.state.project;
+    if (!project || !destinationPath.trim()) return false;
+    this.set({ diagnostics: { ...this.state.diagnostics, exporting: true, error: null } });
+    try {
+      const result = await this.client.call("diagnostics.export", {
+        projectId: project.projectId,
+        destinationPath: destinationPath.trim(),
+        ...(confirmOverwrite ? { confirmOverwrite: true } : {}),
+      });
+      this.set({ diagnostics: { ...this.state.diagnostics, exporting: false, error: null, lastExport: result } });
+      this.pushToast("success", "Diagnostics exported locally", result.path);
+      return true;
+    } catch (error) {
+      this.set({ diagnostics: { ...this.state.diagnostics, exporting: false, error: describeError(error) } });
+      return false;
     }
   };
 }
