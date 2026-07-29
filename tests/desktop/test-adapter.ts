@@ -202,6 +202,9 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).capabilities).toContain("session.view.get");
     expect((response.payload as any).capabilities).toContain("desktop.state.get");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.review.confirm");
+    expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.stage");
+    expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.detach");
+    expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.list");
     expect(createAgentBridge).toHaveBeenCalledWith(expect.objectContaining({
       cwd: projectPath,
       model: "openai/gpt-5.6-terra",
@@ -1629,6 +1632,68 @@ describe("DesktopAdapter", () => {
           { action: "driver.review.confirmed" },
         ],
       },
+    });
+  });
+
+  it("routes exact multi-driver attachment add, list, and detach payloads", async () => {
+    const { adapter } = setup();
+    const saved = await adapter.handle(request("station.assistant.draft.save", { name: "Attachment RPC Station" }));
+    const draft = (saved.payload as any).draft;
+    const evidence = { manufacturer: "Example", model: "D-2", transport: "other" as const };
+    const stage = async (expectedRevision: number, moduleName: string, className: string) => adapter.handle(request(
+      "station.assistant.driver.attachment.stage",
+      {
+        draftId: draft.draftId,
+        expectedRevision,
+        target: { kind: "add" },
+        sourceOrigin: "imported",
+        sourceFileName: `${moduleName}.py`,
+        source: `class ${className}:\n    def __init__(self, name):\n        pass\n`,
+        moduleName,
+        className,
+        dependencies: [],
+        evidence,
+      },
+    ));
+    const first = (await stage(draft.revision, "first_driver", "FirstDriver")).payload as any;
+    const second = (await stage(first.draft.revision, "second_driver", "SecondDriver")).payload as any;
+    expect(second).toMatchObject({
+      draft: { revision: 3, driverAttachments: [{}, {}] },
+      attachment: { attachmentId: expect.any(String), reviewStatus: "missing" },
+      driver: { moduleName: "second_driver" },
+    });
+    expect(await adapter.handle(request("station.assistant.driver.attachment.list", { draftId: draft.draftId }))).toMatchObject({
+      ok: true,
+      payload: { draft: { revision: 3 }, attachments: [{ driver: { moduleName: "first_driver" } }, { driver: { moduleName: "second_driver" } }] },
+    });
+    expect(await adapter.handle(request("station.assistant.driver.attachment.list", { draftId: draft.draftId, mutate: true } as never))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/unknown fields/i) },
+    });
+    expect(await adapter.handle(request("station.assistant.driver.attachment.stage", {
+      draftId: draft.draftId,
+      expectedRevision: second.draft.revision,
+      target: { kind: "add", attachmentId: first.attachment.attachmentId },
+      sourceOrigin: "imported",
+      sourceFileName: "third_driver.py",
+      source: "class ThirdDriver:\n    def __init__(self, name):\n        pass\n",
+      moduleName: "third_driver",
+      className: "ThirdDriver",
+      dependencies: [],
+      evidence,
+    } as never))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown fields/i) } });
+    expect(await adapter.handle(request("station.assistant.driver.attachment.detach", {
+      draftId: draft.draftId,
+      expectedRevision: second.draft.revision,
+      attachmentId: second.attachment.attachmentId,
+      expectedDriverRevisionId: second.driver.driverRevisionId,
+    }))).toMatchObject({
+      ok: true,
+      payload: { draft: { revision: 4, driverAttachments: [{ attachmentId: first.attachment.attachmentId }] } },
+    });
+    expect(await adapter.handle(request("station.assistant.driver.get", { draftId: draft.draftId }))).toMatchObject({
+      ok: true,
+      payload: { driver: { driverRevisionId: first.driver.driverRevisionId } },
     });
   });
 

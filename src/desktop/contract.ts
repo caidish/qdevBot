@@ -194,7 +194,7 @@ export type DesktopStationDriverRevision = DesktopStationDriverRevisionBase & (
     }
 );
 
-export interface DesktopStationDriverReview {
+interface DesktopStationDriverReviewBase {
   reviewId: string;
   driverRevisionId: string;
   sourceSha256: string;
@@ -205,11 +205,31 @@ export interface DesktopStationDriverReview {
   confirmedAt: string;
 }
 
+export type DesktopStationDriverReview = DesktopStationDriverReviewBase & (
+  | { schemaVersion?: undefined }
+  | {
+      schemaVersion: "qdevbot.driver-review/2";
+      draftId: string;
+      attachmentId: string;
+    }
+);
+
+export interface DesktopStationDriverAttachment {
+  attachmentId: string;
+  driverRevisionId: string;
+  driverReview?: DesktopStationDriverReview;
+  reviewStatus: "missing" | "legacy-reconfirmation-required" | "confirmed";
+}
+
 export interface DesktopStationAssistantDraft {
+  schemaVersion: "qdevbot.station-assistant-draft/2";
   draftId: string;
   revision: number;
   name: string;
+  driverAttachments: DesktopStationDriverAttachment[];
+  /** Compatibility view for the legacy singular RPCs; present only for exactly one attachment. */
   driverRevisionId?: string;
+  /** Compatibility view for the legacy singular RPCs; present only for exactly one reviewed attachment. */
   driverReview?: DesktopStationDriverReview;
   createdAt: string;
   updatedAt: string;
@@ -218,7 +238,7 @@ export interface DesktopStationAssistantDraft {
 export interface DesktopStationAssistantAuditEntry {
   eventId: string;
   draftId: string;
-  action: "draft.created" | "draft.saved" | "driver.staged" | "driver.stage.reused" | "driver.review.confirmed";
+  action: "draft.created" | "draft.saved" | "driver.staged" | "driver.stage.reused" | "driver.detached" | "driver.review.confirmed";
   occurredAt: string;
   details: Record<string, string | number | boolean>;
 }
@@ -601,9 +621,31 @@ export interface DesktopRequestPayloads {
     evidence: DesktopStationDriverEvidence;
   };
   "station.assistant.driver.get": { draftId: string };
+  "station.assistant.driver.attachment.stage": {
+    draftId: string;
+    expectedRevision: number;
+    target:
+      | { kind: "add" }
+      | { kind: "replace"; attachmentId: string; expectedDriverRevisionId: string };
+    sourceOrigin: DesktopStationDriverSourceOrigin;
+    sourceFileName: string;
+    source: string;
+    moduleName: string;
+    className: string;
+    dependencies: string[];
+    evidence: DesktopStationDriverEvidence;
+  };
+  "station.assistant.driver.attachment.detach": {
+    draftId: string;
+    expectedRevision: number;
+    attachmentId: string;
+    expectedDriverRevisionId: string;
+  };
+  "station.assistant.driver.attachment.list": { draftId: string };
   "station.assistant.driver.review.confirm": {
     draftId: string;
     expectedRevision: number;
+    attachmentId?: string;
     driverRevisionId: string;
     sourceSha256: string;
     reviewedDigest: string;
@@ -769,6 +811,16 @@ export interface DesktopResponsePayloads {
   "station.assistant.audit.list": { entries: DesktopStationAssistantAuditEntry[] };
   "station.assistant.driver.stage": { draft: DesktopStationAssistantDraft; driver: DesktopStationDriverRevisionWithSource };
   "station.assistant.driver.get": { draft: DesktopStationAssistantDraft; driver: DesktopStationDriverRevisionWithSource | null };
+  "station.assistant.driver.attachment.stage": {
+    draft: DesktopStationAssistantDraft;
+    attachment: DesktopStationDriverAttachment;
+    driver: DesktopStationDriverRevisionWithSource;
+  };
+  "station.assistant.driver.attachment.detach": { draft: DesktopStationAssistantDraft };
+  "station.assistant.driver.attachment.list": {
+    draft: DesktopStationAssistantDraft;
+    attachments: Array<{ attachment: DesktopStationDriverAttachment; driver: DesktopStationDriverRevisionWithSource }>;
+  };
   "station.assistant.driver.review.confirm": { draft: DesktopStationAssistantDraft };
   "station.resource.discover": { discovery: DesktopStationResourceDiscovery };
   "station.resource.identityQuery": {
@@ -1079,6 +1131,9 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.assistant.audit.list": true,
   "station.assistant.driver.stage": true,
   "station.assistant.driver.get": true,
+  "station.assistant.driver.attachment.stage": true,
+  "station.assistant.driver.attachment.detach": true,
+  "station.assistant.driver.attachment.list": true,
   "station.assistant.driver.review.confirm": true,
   "station.resource.discover": true,
   "station.resource.identityQuery": true,

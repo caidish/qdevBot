@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -65,6 +65,31 @@ const evidence = {
     documentReferences: ["https://docs.example.invalid/sdk"],
   },
 };
+
+function driverMaterial(
+  moduleName: string,
+  className: string,
+  signature = "self, name, address=None, **kwargs",
+  parameterName = "voltage",
+) {
+  return {
+    sourceOrigin: "imported" as const,
+    sourceFileName: `${moduleName}.py`,
+    source: [
+      `class ${className}:`,
+      `    def __init__(${signature}):`,
+      `        self.add_parameter(${JSON.stringify(parameterName)})`,
+      "",
+      "    def identify(self):",
+      "        return 'static only'",
+      "",
+    ].join("\n"),
+    moduleName,
+    className,
+    dependencies: [] as string[],
+    evidence,
+  };
+}
 
 describe("DesktopStationDriverAssistantService", () => {
   it("creates a private durable draft and rejects stale optimistic revisions", () => {
@@ -310,9 +335,27 @@ describe("DesktopStationDriverAssistantService", () => {
     const manifestPath = join(objectPath, "manifest.json");
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     const draftPath = join(root, "stations", ".drafts", draft.draftId, "draft.json");
-    const attachedDraft = { ...draft, revision: 2, driverRevisionId, updatedAt: new Date().toISOString() };
+    const attachedDraft = {
+      draftId: draft.draftId,
+      revision: 2,
+      name: draft.name,
+      driverRevisionId,
+      createdAt: draft.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
     writeFileSync(draftPath, `${JSON.stringify(attachedDraft, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 
+    const legacyWire = readFileSync(draftPath, "utf8");
+    const firstView = service.getDraft(draft.draftId);
+    const secondView = service.getDraft(draft.draftId);
+    expect(firstView).toMatchObject({
+      schemaVersion: "qdevbot.station-assistant-draft/2",
+      revision: 2,
+      driverRevisionId,
+      driverAttachments: [{ driverRevisionId, reviewStatus: "missing" }],
+    });
+    expect(secondView.driverAttachments[0]!.attachmentId).toBe(firstView.driverAttachments[0]!.attachmentId);
+    expect(readFileSync(draftPath, "utf8")).toBe(legacyWire);
     const loaded = service.getDriver(draft.draftId)!;
     expect(loaded).toMatchObject({
       driverRevisionId,
@@ -348,6 +391,13 @@ describe("DesktopStationDriverAssistantService", () => {
       requiresRestageForCapabilities: false,
     });
     expect(restaged.draft).toMatchObject({ revision: 3, driverRevisionId: restaged.driver.driverRevisionId });
+    const migratedWire = JSON.parse(readFileSync(draftPath, "utf8"));
+    expect(migratedWire).toMatchObject({
+      schemaVersion: "qdevbot.station-assistant-draft/2",
+      revision: 3,
+      driverAttachments: [{ attachmentId: firstView.driverAttachments[0]!.attachmentId }],
+    });
+    expect(migratedWire).not.toHaveProperty("driverRevisionId");
   });
 
   it("requires an exact hash and explicit confirmation before recording source review", async () => {
@@ -439,6 +489,339 @@ describe("DesktopStationDriverAssistantService", () => {
     expect(second.draft.driverReview).toBeUndefined();
   });
 
+  it("adds, reviews, replaces, lists, and detaches multiple driver attachments without cross-driver drift", async () => {
+    const { service } = setup();
+    let draft = service.saveDraft({ name: "Multi-driver Station" });
+    const first = await service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      target: { kind: "add" },
+      ...driverMaterial("source_driver", "SourceDriver"),
+    });
+    expect(first.draft).toMatchObject({
+      revision: 2,
+      driverRevisionId: first.driver.driverRevisionId,
+      driverAttachments: [{
+        attachmentId: first.attachment.attachmentId,
+        driverRevisionId: first.driver.driverRevisionId,
+        reviewStatus: "missing",
+      }],
+    });
+    draft = service.confirmDriverReview({
+      draftId: draft.draftId,
+      expectedRevision: first.draft.revision,
+      attachmentId: first.attachment.attachmentId,
+      driverRevisionId: first.driver.driverRevisionId,
+      sourceSha256: first.driver.sourceSha256,
+      reviewedDigest: first.driver.reviewedDigest,
+      policyRevision: first.driver.reviewPolicyRevision,
+      confirmed: true,
+    });
+    const firstReviewId = draft.driverAttachments[0]!.driverReview!.reviewId;
+    expect(draft.driverAttachments[0]).toMatchObject({
+      attachmentId: first.attachment.attachmentId,
+      reviewStatus: "confirmed",
+      driverReview: {
+        schemaVersion: "qdevbot.driver-review/2",
+        draftId: draft.draftId,
+        attachmentId: first.attachment.attachmentId,
+      },
+    });
+
+    const second = await service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      target: { kind: "add" },
+      ...driverMaterial("meter_driver", "MeterDriver", "self, name, port=5025", "reading"),
+    });
+    expect(second.draft.driverAttachments).toHaveLength(2);
+    expect(second.draft.driverRevisionId).toBeUndefined();
+    expect(second.draft.driverReview).toBeUndefined();
+    expect(second.draft.driverAttachments[0]!.driverReview!.reviewId).toBe(firstReviewId);
+    expect(() => service.getDriver(draft.draftId)).toThrow(/multiple drivers/i);
+    expect(() => service.confirmDriverReview({
+      draftId: draft.draftId,
+      expectedRevision: second.draft.revision,
+      driverRevisionId: second.driver.driverRevisionId,
+      sourceSha256: second.driver.sourceSha256,
+      reviewedDigest: second.driver.reviewedDigest,
+      policyRevision: second.driver.reviewPolicyRevision,
+      confirmed: true,
+    })).toThrow(/explicit attachmentId/i);
+    draft = service.confirmDriverReview({
+      draftId: draft.draftId,
+      expectedRevision: second.draft.revision,
+      attachmentId: second.attachment.attachmentId,
+      driverRevisionId: second.driver.driverRevisionId,
+      sourceSha256: second.driver.sourceSha256,
+      reviewedDigest: second.driver.reviewedDigest,
+      policyRevision: second.driver.reviewPolicyRevision,
+      confirmed: true,
+    });
+
+    const listed = service.listDriverAttachments(draft.draftId);
+    expect(listed.attachments.map((entry) => [entry.attachment.attachmentId, entry.driver.driverRevisionId])).toEqual(
+      draft.driverAttachments.map((attachment) => [attachment.attachmentId, attachment.driverRevisionId]),
+    );
+    listed.attachments[0]!.attachment.driverRevisionId = "f".repeat(64);
+    expect(service.getDraft(draft.draftId).driverAttachments[0]!.driverRevisionId).toBe(first.driver.driverRevisionId);
+
+    const replacement = await service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      target: {
+        kind: "replace",
+        attachmentId: second.attachment.attachmentId,
+        expectedDriverRevisionId: second.driver.driverRevisionId,
+      },
+      ...driverMaterial("meter_driver", "MeterDriver", "self, name, port=5025, timeout=1", "reading"),
+    });
+    expect(replacement.attachment).toMatchObject({
+      attachmentId: second.attachment.attachmentId,
+      reviewStatus: "missing",
+    });
+    expect(replacement.attachment.driverRevisionId).not.toBe(second.driver.driverRevisionId);
+    expect(replacement.draft.driverAttachments[0]!.driverReview!.reviewId).toBe(firstReviewId);
+
+    expect(() => service.detachDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: replacement.draft.revision - 1,
+      attachmentId: replacement.attachment.attachmentId,
+      expectedDriverRevisionId: replacement.driver.driverRevisionId,
+    })).toThrow(/changed/i);
+    const detached = service.detachDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: replacement.draft.revision,
+      attachmentId: replacement.attachment.attachmentId,
+      expectedDriverRevisionId: replacement.driver.driverRevisionId,
+    });
+    expect(detached.driverAttachments).toHaveLength(1);
+    expect(detached).toMatchObject({
+      driverRevisionId: first.driver.driverRevisionId,
+      driverReview: { reviewId: firstReviewId },
+    });
+    expect(service.listAudit(draft.draftId).map((entry) => entry.action)).toEqual([
+      "draft.created",
+      "driver.staged",
+      "driver.review.confirmed",
+      "driver.staged",
+      "driver.review.confirmed",
+      "driver.staged",
+      "driver.detached",
+    ]);
+  });
+
+  it("deduplicates explicit add and rejects replace duplication or module collisions without draft mutation", async () => {
+    const { service } = setup();
+    const draft = service.saveDraft({ name: "Attachment identity" });
+    const first = await service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      target: { kind: "add" },
+      ...driverMaterial("first_driver", "FirstDriver"),
+    });
+    const duplicate = await service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: first.draft.revision,
+      target: { kind: "add" },
+      ...driverMaterial("first_driver", "FirstDriver"),
+    });
+    expect(duplicate.draft.revision).toBe(first.draft.revision);
+    expect(duplicate.attachment.attachmentId).toBe(first.attachment.attachmentId);
+
+    await expect(service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: duplicate.draft.revision,
+      target: { kind: "add" },
+      ...driverMaterial("first_driver", "FirstDriver", "self, name, timeout=1"),
+    })).rejects.toThrow(/same Python module name/i);
+    expect(service.getDraft(draft.draftId).revision).toBe(first.draft.revision);
+
+    const second = await service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: first.draft.revision,
+      target: { kind: "add" },
+      ...driverMaterial("second_driver", "SecondDriver"),
+    });
+    await expect(service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: second.draft.revision,
+      target: {
+        kind: "replace",
+        attachmentId: second.attachment.attachmentId,
+        expectedDriverRevisionId: second.driver.driverRevisionId,
+      },
+      ...driverMaterial("first_driver", "FirstDriver"),
+    })).rejects.toThrow(/already attached/i);
+    expect(service.getDraft(draft.draftId).driverAttachments).toHaveLength(2);
+  });
+
+  it("enforces the durable attachment capacity without blocking immutable reuse", async () => {
+    const { service } = setup();
+    let draft = service.saveDraft({ name: "Attachment capacity" });
+    let first: Awaited<ReturnType<typeof service.stageDriverAttachment>> | undefined;
+    for (let index = 0; index < 64; index += 1) {
+      const staged = await service.stageDriverAttachment({
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        target: { kind: "add" },
+        ...driverMaterial(`capacity_driver_${index}`, `CapacityDriver${index}`),
+      });
+      first ??= staged;
+      draft = staged.draft;
+    }
+    expect(draft.driverAttachments).toHaveLength(64);
+
+    const reused = await service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      target: { kind: "add" },
+      ...driverMaterial("capacity_driver_0", "CapacityDriver0"),
+    });
+    expect(reused.draft.revision).toBe(draft.revision);
+    expect(reused.attachment.attachmentId).toBe(first!.attachment.attachmentId);
+
+    await expect(service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      target: { kind: "add" },
+      ...driverMaterial("capacity_driver_64", "CapacityDriver64"),
+    })).rejects.toThrow(/at most 64 driver attachments/i);
+    expect(service.getDraft(draft.draftId).driverAttachments).toHaveLength(64);
+  });
+
+  it("binds review evidence to one draft attachment and rejects cross-draft transplantation", async () => {
+    const { root, service } = setup();
+    const firstDraft = service.saveDraft({ name: "Review owner one" });
+    const secondDraft = service.saveDraft({ name: "Review owner two" });
+    const material = driverMaterial("shared_driver", "SharedDriver");
+    const first = await service.stageDriverAttachment({
+      draftId: firstDraft.draftId, expectedRevision: firstDraft.revision, target: { kind: "add" }, ...material,
+    });
+    const second = await service.stageDriverAttachment({
+      draftId: secondDraft.draftId, expectedRevision: secondDraft.revision, target: { kind: "add" }, ...material,
+    });
+    const reviewed = service.confirmDriverReview({
+      draftId: firstDraft.draftId,
+      expectedRevision: first.draft.revision,
+      attachmentId: first.attachment.attachmentId,
+      driverRevisionId: first.driver.driverRevisionId,
+      sourceSha256: first.driver.sourceSha256,
+      reviewedDigest: first.driver.reviewedDigest,
+      policyRevision: first.driver.reviewPolicyRevision,
+      confirmed: true,
+    });
+    const secondDraftPath = join(root, "stations", ".drafts", secondDraft.draftId, "draft.json");
+    const forged = JSON.parse(readFileSync(secondDraftPath, "utf8"));
+    forged.driverAttachments[0].reviewId = reviewed.driverAttachments[0]!.driverReview!.reviewId;
+    writeFileSync(secondDraftPath, `${JSON.stringify(forged, null, 2)}\n`, "utf8");
+
+    expect(() => service.getDraft(secondDraft.draftId)).toThrow(/no longer matches its attachment/i);
+    expect(second.driver.driverRevisionId).toBe(first.driver.driverRevisionId);
+  });
+
+  it("resolves only attachment-bound reviewed-static capabilities with exact constructor semantics", async () => {
+    const { service } = setup();
+    let draft = service.saveDraft({ name: "Capability Station" });
+    const staged = await service.stageDriverAttachment({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      target: { kind: "add" },
+      ...driverMaterial(
+        "capability_driver",
+        "CapabilityDriver",
+        "self, channel=0, /, name=None, address=None, port=5025, timeout=1, *, mode, label='source', **kwargs",
+        "voltage",
+      ),
+    });
+    expect(() => service.resolveReviewedStaticCapabilities({
+      draftId: draft.draftId,
+      expectedRevision: staged.draft.revision,
+      driverRevisionIds: [staged.driver.driverRevisionId],
+    })).toThrow(/review is required/i);
+    draft = service.confirmDriverReview({
+      draftId: draft.draftId,
+      expectedRevision: staged.draft.revision,
+      attachmentId: staged.attachment.attachmentId,
+      driverRevisionId: staged.driver.driverRevisionId,
+      sourceSha256: staged.driver.sourceSha256,
+      reviewedDigest: staged.driver.reviewedDigest,
+      policyRevision: staged.driver.reviewPolicyRevision,
+      confirmed: true,
+    });
+
+    const first = service.resolveReviewedStaticCapabilities({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      driverRevisionIds: [staged.driver.driverRevisionId],
+    });
+    const second = service.resolveReviewedStaticCapabilities({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      driverRevisionIds: [staged.driver.driverRevisionId],
+    });
+    expect(first[0]).toMatchObject({
+      attachment: { attachmentId: staged.attachment.attachmentId, reviewStatus: "confirmed" },
+      review: {
+        schemaVersion: "qdevbot.driver-review/2",
+        draftId: draft.draftId,
+        attachmentId: staged.attachment.attachmentId,
+      },
+      binding: {
+        driverRevisionId: staged.driver.driverRevisionId,
+        capabilityRevisionId: expect.stringMatching(/^[a-f0-9]{64}$/),
+        moduleName: "capability_driver",
+        className: "CapabilityDriver",
+        allowedInitKeys: ["label", "mode", "timeout"],
+        requiredInitKeys: ["mode"],
+        allowsAddress: true,
+        requiresAddress: false,
+        allowsPort: true,
+        requiresPort: false,
+        allowedParameterPaths: ["voltage"],
+        capabilityEvidence: "reviewed-static",
+        runtimeVerified: false,
+      },
+    });
+    expect(second[0]!.binding).toEqual(first[0]!.binding);
+    expect(first[0]!.binding.allowedInitKeys).not.toContain("kwargs");
+
+    const rejected = async (name: string, material: ReturnType<typeof driverMaterial>, pattern: RegExp) => {
+      let candidateDraft = service.saveDraft({ name });
+      const candidate = await service.stageDriverAttachment({
+        draftId: candidateDraft.draftId,
+        expectedRevision: candidateDraft.revision,
+        target: { kind: "add" },
+        ...material,
+      });
+      candidateDraft = service.confirmDriverReview({
+        draftId: candidateDraft.draftId,
+        expectedRevision: candidate.draft.revision,
+        attachmentId: candidate.attachment.attachmentId,
+        driverRevisionId: candidate.driver.driverRevisionId,
+        sourceSha256: candidate.driver.sourceSha256,
+        reviewedDigest: candidate.driver.reviewedDigest,
+        policyRevision: candidate.driver.reviewPolicyRevision,
+        confirmed: true,
+      });
+      expect(() => service.resolveReviewedStaticCapabilities({
+        draftId: candidateDraft.draftId,
+        expectedRevision: candidateDraft.revision,
+        driverRevisionIds: [candidate.driver.driverRevisionId],
+      })).toThrow(pattern);
+    };
+    await rejected("Inherited", {
+      ...driverMaterial("inherited_driver", "InheritedDriver"),
+      source: "class InheritedDriver:\n    pass\n",
+    }, /inherited/i);
+    await rejected("Required positional", driverMaterial(
+      "positional_driver", "PositionalDriver", "self, serial, /, name", "reading",
+    ), /required positional-only/i);
+    await rejected("Missing name", driverMaterial(
+      "kwargs_driver", "KwargsDriver", "self, **kwargs", "reading",
+    ), /explicitly accept.*name/i);
+  });
+
   it("binds revision identity to origin, entry point, dependencies, and normalized evidence", async () => {
     const { service } = setup();
     const twoClassSource = `${source}\nclass AlternateDriver(ReviewedDriver):\n    pass\n`;
@@ -513,25 +896,14 @@ describe("DesktopStationDriverAssistantService", () => {
     {
       const { root, service } = setup();
       const draft = service.saveDraft({ name: "Forged review" });
-      const staged = await service.stageDriver({
+      await service.stageDriver({
         draftId: draft.draftId, expectedRevision: draft.revision,
         sourceOrigin: "imported", sourceFileName: "reviewed_driver.py", source,
         moduleName: "reviewed_driver", className: "ReviewedDriver", dependencies: [], evidence,
       });
       const path = join(root, "stations", ".drafts", draft.draftId, "draft.json");
-      const forged = {
-        ...staged.draft,
-        driverReview: {
-          reviewId: "00000000-0000-4000-8000-000000000000",
-          driverRevisionId: staged.driver.driverRevisionId,
-          sourceSha256: staged.driver.sourceSha256,
-          reviewedDigest: staged.driver.reviewedDigest,
-          policyRevision: staged.driver.reviewPolicyRevision,
-          confirmed: true,
-          reviewer: "local-user",
-          confirmedAt: new Date().toISOString(),
-        },
-      };
+      const forged = JSON.parse(readFileSync(path, "utf8"));
+      forged.driverAttachments[0].reviewId = "00000000-0000-4000-8000-000000000000";
       writeFileSync(path, `${JSON.stringify(forged)}\n`, "utf8");
       expect(() => service.getDraft(draft.draftId)).toThrow(/immutable.*review/i);
     }
@@ -550,7 +922,7 @@ describe("DesktopStationDriverAssistantService", () => {
       });
       const reviewPath = join(root, "stations", ".objects", "reviews", `${reviewed.driverReview!.reviewId}.json`);
       writeFileSync(reviewPath, `${JSON.stringify({ ...reviewed.driverReview, reviewedDigest: "0".repeat(64) })}\n`, "utf8");
-      expect(() => service.getDraft(draft.draftId)).toThrow(/does not match/i);
+      expect(() => service.getDraft(draft.draftId)).toThrow(/no longer matches/i);
     }
     {
       const { root, service } = setup();
@@ -574,6 +946,45 @@ describe("DesktopStationDriverAssistantService", () => {
       })).digest("hex");
       writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`, "utf8");
       expect(() => service.getDriver(draft.draftId)).toThrow(/identity is corrupt/i);
+    }
+  });
+
+  it("rejects mixed or duplicate fields in the persisted v2 attachment graph", async () => {
+    {
+      const { root, service } = setup();
+      const draft = service.saveDraft({ name: "Unknown attachment field" });
+      await service.stageDriver({
+        draftId: draft.draftId, expectedRevision: draft.revision, ...driverMaterial("unknown_field_driver", "UnknownFieldDriver"),
+      });
+      const path = join(root, "stations", ".drafts", draft.draftId, "draft.json");
+      const raw = JSON.parse(readFileSync(path, "utf8"));
+      raw.driverAttachments[0].driverReview = { forged: true };
+      writeFileSync(path, `${JSON.stringify(raw)}\n`, "utf8");
+      expect(() => service.getDraft(draft.draftId)).toThrow(/attachment contains unknown fields/i);
+    }
+    {
+      const { root, service } = setup();
+      const draft = service.saveDraft({ name: "Duplicate attachment" });
+      await service.stageDriver({
+        draftId: draft.draftId, expectedRevision: draft.revision, ...driverMaterial("duplicate_driver", "DuplicateDriver"),
+      });
+      const path = join(root, "stations", ".drafts", draft.draftId, "draft.json");
+      const raw = JSON.parse(readFileSync(path, "utf8"));
+      raw.driverAttachments.push({ ...raw.driverAttachments[0], attachmentId: "66666666-6666-4666-8666-666666666666" });
+      writeFileSync(path, `${JSON.stringify(raw)}\n`, "utf8");
+      expect(() => service.getDraft(draft.draftId)).toThrow(/attachment is corrupt/i);
+    }
+    {
+      const { root, service } = setup();
+      const draft = service.saveDraft({ name: "Too many attachments" });
+      const path = join(root, "stations", ".drafts", draft.draftId, "draft.json");
+      const raw = JSON.parse(readFileSync(path, "utf8"));
+      raw.driverAttachments = Array.from({ length: 65 }, (_, index) => ({
+        attachmentId: randomUUID(),
+        driverRevisionId: index.toString(16).padStart(64, "0"),
+      }));
+      writeFileSync(path, `${JSON.stringify(raw)}\n`, "utf8");
+      expect(() => service.getDraft(draft.draftId)).toThrow(/attachments are corrupt/i);
     }
   });
 
@@ -616,6 +1027,29 @@ describe("DesktopStationDriverAssistantService", () => {
     expect(secondResult.driver.driverRevisionId).toBe(firstResult.driver.driverRevisionId);
     expect(secondResult.driver.createdAt).toBe(firstResult.driver.createdAt);
     expect(service.getDriver(first.draftId)).toEqual(service.getDriver(second.draftId));
+  });
+
+  it("serializes concurrent attachment mutations so only one expected revision can commit", async () => {
+    const { service } = setup();
+    const draft = service.saveDraft({ name: "Concurrent attachment CAS" });
+    const results = await Promise.allSettled([
+      service.stageDriverAttachment({
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        target: { kind: "add" },
+        ...driverMaterial("concurrent_one", "ConcurrentOne"),
+      }),
+      service.stageDriverAttachment({
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        target: { kind: "add" },
+        ...driverMaterial("concurrent_two", "ConcurrentTwo"),
+      }),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    expect(service.getDraft(draft.draftId)).toMatchObject({ revision: 2, driverAttachments: [{}] });
+    expect(service.listAudit(draft.draftId).map((entry) => entry.action)).toEqual(["draft.created", "driver.staged"]);
   });
 
   it("returns a committed revision and recovers its pending audit after an append failure", () => {
@@ -730,6 +1164,47 @@ describe("DesktopStationDriverAssistantService", () => {
       writeFileSync(auditPath, `${readFileSync(auditPath, "utf8")}{\"partial\":`, "utf8");
       expect(() => service.listAudit(draft.draftId)).toThrow(/audit ledger is corrupt/i);
     }
+  });
+
+  it("recovers a pending legacy-v1 transaction against its original wire digest before normalization", () => {
+    const { root, service } = setup();
+    const initial = service.saveDraft({ name: "Legacy transaction" });
+    const legacyNext = {
+      draftId: initial.draftId,
+      revision: 2,
+      name: "Legacy transaction committed",
+      createdAt: initial.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+    const eventId = "55555555-5555-4555-8555-555555555555";
+    const transaction = {
+      version: 1,
+      draftId: initial.draftId,
+      previousRevision: 1,
+      nextRevision: 2,
+      nextDraftDigest: createHash("sha256").update(canonicalJson(legacyNext)).digest("hex"),
+      auditEntry: {
+        eventId,
+        draftId: initial.draftId,
+        action: "draft.saved",
+        occurredAt: new Date().toISOString(),
+        details: { draftRevision: 2 },
+      },
+    };
+    const draftPath = join(root, "stations", ".drafts", initial.draftId, "draft.json");
+    const transactionPath = join(root, "stations", ".transactions", `${initial.draftId}.json`);
+    writeFileSync(draftPath, `${JSON.stringify(legacyNext, null, 2)}\n`, "utf8");
+    writeFileSync(transactionPath, `${JSON.stringify(transaction, null, 2)}\n`, "utf8");
+
+    expect(service.getDraft(initial.draftId)).toMatchObject({
+      schemaVersion: "qdevbot.station-assistant-draft/2",
+      revision: 2,
+      name: "Legacy transaction committed",
+      driverAttachments: [],
+    });
+    expect(existsSync(transactionPath)).toBe(false);
+    expect(service.listAudit(initial.draftId).filter((entry) => entry.eventId === eventId)).toHaveLength(1);
+    expect(JSON.parse(readFileSync(draftPath, "utf8"))).not.toHaveProperty("schemaVersion");
   });
 
   it("persists a source-free Station-owned audit ledger outside any Project", async () => {

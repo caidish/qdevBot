@@ -20,6 +20,7 @@ import { promisify } from "node:util";
 import type {
   DesktopStationAssistantDraft,
   DesktopStationAssistantAuditEntry,
+  DesktopStationDriverAttachment,
   DesktopStationDriverEvidence,
   DesktopStationDriverReview,
   DesktopStationDriverRevision,
@@ -29,6 +30,7 @@ import type {
   DesktopStationDriverStaticScanV1,
   DesktopStationDriverStaticScanV2,
 } from "./contract.js";
+import type { DesktopStationYamlResolvedDriver } from "./station-yaml-builder-service.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
@@ -77,6 +79,54 @@ interface DraftTransaction {
   nextDraftDigest: string;
   auditEntry: DesktopStationAssistantAuditEntry;
 }
+
+interface StoredStationDriverAttachmentV2 {
+  attachmentId: string;
+  driverRevisionId: string;
+  reviewId?: string;
+}
+
+interface StoredStationAssistantDraftV2 {
+  schemaVersion: "qdevbot.station-assistant-draft/2";
+  draftId: string;
+  revision: number;
+  name: string;
+  driverAttachments: StoredStationDriverAttachmentV2[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface StoredStationAssistantDraftV1 {
+  draftId: string;
+  revision: number;
+  name: string;
+  driverRevisionId?: string;
+  driverReview?: DesktopStationDriverReview;
+  createdAt: string;
+  updatedAt: string;
+}
+
+type StoredStationAssistantDraft = StoredStationAssistantDraftV1 | StoredStationAssistantDraftV2;
+
+export interface DesktopReviewedStaticDriverCapability {
+  attachment: DesktopStationDriverAttachment;
+  driver: DesktopStationDriverRevisionWithSource;
+  review: DesktopStationDriverReview;
+  binding: DesktopStationYamlResolvedDriver;
+}
+
+const STATIC_CAPABILITY_POLICY_REVISION = "qdevbot.driver-static-capability/1" as const;
+const RESERVED_QCODES_ALIAS_NAMES = [
+  "add_parameter",
+  "close",
+  "functions",
+  "metadata",
+  "name",
+  "parameters",
+  "root_instrument",
+  "snapshot",
+  "submodules",
+] as const;
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -308,12 +358,7 @@ function ensureSafeDirectory(path: string): void {
   chmodSync(path, 0o700);
 }
 
-function parseDraft(path: string, expectedDraftId: string): DesktopStationAssistantDraft {
-  const value = JSON.parse(readFileSync(path, "utf8")) as Partial<DesktopStationAssistantDraft>;
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Station Assistant draft is corrupt.");
-  exactKeys(value as Record<string, unknown>, [
-    "draftId", "revision", "name", "driverRevisionId", "driverReview", "createdAt", "updatedAt",
-  ], "Station Assistant draft");
+function validateStoredDraftBase(value: Record<string, unknown>, expectedDraftId: string): void {
   if (
     value.draftId !== expectedDraftId ||
     !Number.isInteger(value.revision) || Number(value.revision) < 1 ||
@@ -321,11 +366,45 @@ function parseDraft(path: string, expectedDraftId: string): DesktopStationAssist
     typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) ||
     typeof value.updatedAt !== "string" || !Number.isFinite(Date.parse(value.updatedAt))
   ) throw new Error("Station Assistant draft is corrupt.");
-  if (value.driverRevisionId !== undefined && !/^[a-f0-9]{64}$/.test(value.driverRevisionId)) {
+}
+
+function parseDraft(path: string, expectedDraftId: string): StoredStationAssistantDraft {
+  const value = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Station Assistant draft is corrupt.");
+  if (value.schemaVersion === "qdevbot.station-assistant-draft/2") {
+    exactKeys(value, ["schemaVersion", "draftId", "revision", "name", "driverAttachments", "createdAt", "updatedAt"], "Station Assistant draft");
+    validateStoredDraftBase(value, expectedDraftId);
+    if (!Array.isArray(value.driverAttachments) || value.driverAttachments.length > 64) {
+      throw new Error("Station Assistant draft attachments are corrupt.");
+    }
+    const attachmentIds = new Set<string>();
+    const driverRevisionIds = new Set<string>();
+    for (const attachment of value.driverAttachments) {
+      if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) {
+        throw new Error("Station Assistant draft attachment is corrupt.");
+      }
+      const record = attachment as Record<string, unknown>;
+      exactKeys(record, ["attachmentId", "driverRevisionId", "reviewId"], "Station Assistant draft attachment");
+      if (
+        typeof record.attachmentId !== "string" || !UUID_PATTERN.test(record.attachmentId) ||
+        typeof record.driverRevisionId !== "string" || !/^[a-f0-9]{64}$/.test(record.driverRevisionId) ||
+        (record.reviewId !== undefined && (typeof record.reviewId !== "string" || !UUID_PATTERN.test(record.reviewId))) ||
+        attachmentIds.has(record.attachmentId) || driverRevisionIds.has(record.driverRevisionId)
+      ) throw new Error("Station Assistant draft attachment is corrupt.");
+      attachmentIds.add(record.attachmentId);
+      driverRevisionIds.add(record.driverRevisionId);
+    }
+    return value as unknown as StoredStationAssistantDraftV2;
+  }
+  exactKeys(value, [
+    "draftId", "revision", "name", "driverRevisionId", "driverReview", "createdAt", "updatedAt",
+  ], "Station Assistant draft");
+  validateStoredDraftBase(value, expectedDraftId);
+  if (value.driverRevisionId !== undefined && (typeof value.driverRevisionId !== "string" || !/^[a-f0-9]{64}$/.test(value.driverRevisionId))) {
     throw new Error("Station Assistant draft driver reference is corrupt.");
   }
   if (value.driverReview !== undefined) {
-    const review = value.driverReview;
+    const review = value.driverReview as DesktopStationDriverReview;
     if (review && typeof review === "object" && !Array.isArray(review)) {
       exactKeys(review as unknown as Record<string, unknown>, [
         "reviewId", "driverRevisionId", "sourceSha256", "reviewedDigest", "policyRevision", "confirmed", "reviewer", "confirmedAt",
@@ -341,7 +420,33 @@ function parseDraft(path: string, expectedDraftId: string): DesktopStationAssist
       !Number.isFinite(Date.parse(review.confirmedAt))
     ) throw new Error("Station Assistant draft review reference is corrupt.");
   }
-  return value as DesktopStationAssistantDraft;
+  return value as unknown as StoredStationAssistantDraftV1;
+}
+
+function deterministicLegacyAttachmentId(draftId: string, driverRevisionId: string): string {
+  const hex = sha256(`legacy-attachment:${draftId}:${driverRevisionId}`).slice(0, 32).split("");
+  hex[12] = "4";
+  hex[16] = "8";
+  const value = hex.join("");
+  return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
+}
+
+function normalizeStoredDraft(value: StoredStationAssistantDraft): StoredStationAssistantDraftV2 {
+  if ("schemaVersion" in value) return value;
+  const driverAttachments = value.driverRevisionId ? [{
+    attachmentId: deterministicLegacyAttachmentId(value.draftId, value.driverRevisionId),
+    driverRevisionId: value.driverRevisionId,
+    ...(value.driverReview ? { reviewId: value.driverReview.reviewId } : {}),
+  }] : [];
+  return {
+    schemaVersion: "qdevbot.station-assistant-draft/2",
+    draftId: value.draftId,
+    revision: value.revision,
+    name: value.name,
+    driverAttachments,
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
+  };
 }
 
 export class DesktopStationDriverAssistantService {
@@ -379,11 +484,12 @@ export class DesktopStationDriverAssistantService {
     if (!input.draftId) {
       if (input.expectedRevision !== undefined) throw new Error("A new Station draft cannot declare an existing revision.");
       const now = new Date().toISOString();
-      const draft: DesktopStationAssistantDraft = {
-        draftId: randomUUID(), revision: 1, name, createdAt: now, updatedAt: now,
+      const draft: StoredStationAssistantDraftV2 = {
+        schemaVersion: "qdevbot.station-assistant-draft/2",
+        draftId: randomUUID(), revision: 1, name, driverAttachments: [], createdAt: now, updatedAt: now,
       };
       this.commitDraft(null, draft, "draft.created", { draftRevision: draft.revision });
-      return structuredClone(draft);
+      return this.presentDraft(draft);
     }
     const release = this.acquireDraftLock(input.draftId);
     try {
@@ -391,7 +497,7 @@ export class DesktopStationDriverAssistantService {
       if (input.expectedRevision !== current.revision) throw new Error("Station draft changed; reload it before saving.");
       const updated = { ...current, name, revision: current.revision + 1, updatedAt: new Date().toISOString() };
       this.commitDraft(current, updated, "draft.saved", { draftRevision: updated.revision });
-      return structuredClone(updated);
+      return this.presentDraft(updated);
     } finally {
       release();
     }
@@ -400,7 +506,7 @@ export class DesktopStationDriverAssistantService {
   getDraft(draftId: string): DesktopStationAssistantDraft {
     const release = this.acquireDraftLock(draftId);
     try {
-      return structuredClone(this.requireDraft(draftId));
+      return this.presentDraft(this.requireDraft(draftId));
     } finally {
       release();
     }
@@ -410,7 +516,12 @@ export class DesktopStationDriverAssistantService {
     const release = this.acquireDraftLock(draftId);
     try {
       const draft = this.requireDraft(draftId);
-      return draft.driverRevisionId ? structuredClone(this.readDriver(draft.driverRevisionId)) : null;
+      if (draft.driverAttachments.length > 1) {
+        throw new Error("This Station draft has multiple drivers; use the attachment list RPC.");
+      }
+      return draft.driverAttachments[0]
+        ? structuredClone(this.readDriver(draft.driverAttachments[0].driverRevisionId))
+        : null;
     } finally {
       release();
     }
@@ -423,8 +534,31 @@ export class DesktopStationDriverAssistantService {
     const release = this.acquireDraftLock(draftId);
     try {
       const draft = this.requireDraft(draftId);
-      const driver = draft.driverRevisionId ? this.readDriver(draft.driverRevisionId) : null;
-      return { draft: structuredClone(draft), driver: driver ? structuredClone(driver) : null };
+      if (draft.driverAttachments.length > 1) {
+        throw new Error("This Station draft has multiple drivers; use the attachment list RPC.");
+      }
+      const driver = draft.driverAttachments[0] ? this.readDriver(draft.driverAttachments[0].driverRevisionId) : null;
+      return { draft: this.presentDraft(draft), driver: driver ? structuredClone(driver) : null };
+    } finally {
+      release();
+    }
+  }
+
+  listDriverAttachments(draftId: string): {
+    draft: DesktopStationAssistantDraft;
+    attachments: Array<{ attachment: DesktopStationDriverAttachment; driver: DesktopStationDriverRevisionWithSource }>;
+  } {
+    const release = this.acquireDraftLock(draftId);
+    try {
+      const draft = this.requireDraft(draftId);
+      const presented = this.presentDraft(draft);
+      return {
+        draft: presented,
+        attachments: presented.driverAttachments.map((attachment) => ({
+          attachment: structuredClone(attachment),
+          driver: structuredClone(this.readDriver(attachment.driverRevisionId)),
+        })),
+      };
     } finally {
       release();
     }
@@ -451,10 +585,66 @@ export class DesktopStationDriverAssistantService {
     dependencies: string[];
     evidence: DesktopStationDriverEvidence;
   }): Promise<{ draft: DesktopStationAssistantDraft; driver: DesktopStationDriverRevisionWithSource }> {
+    const current = this.getDraft(input.draftId);
+    if (current.revision !== input.expectedRevision) throw new Error("Station draft changed; reload it before staging a driver.");
+    if (current.driverAttachments.length > 1) {
+      throw new Error("This Station draft has multiple drivers; use the attachment stage RPC with an explicit target.");
+    }
+    const result = await this.stageDriverAttachment({
+      ...input,
+      target: current.driverAttachments[0]
+        ? {
+            kind: "replace" as const,
+            attachmentId: current.driverAttachments[0].attachmentId,
+            expectedDriverRevisionId: current.driverAttachments[0].driverRevisionId,
+          }
+        : { kind: "add" as const },
+    });
+    return { draft: result.draft, driver: result.driver };
+  }
+
+  async stageDriverAttachment(input: {
+    draftId: string;
+    expectedRevision: number;
+    target:
+      | { kind: "add" }
+      | { kind: "replace"; attachmentId: string; expectedDriverRevisionId: string };
+    sourceOrigin: DesktopStationDriverSourceOrigin;
+    sourceFileName: string;
+    source: string;
+    moduleName: string;
+    className: string;
+    dependencies: string[];
+    evidence: DesktopStationDriverEvidence;
+  }): Promise<{
+    draft: DesktopStationAssistantDraft;
+    attachment: DesktopStationDriverAttachment;
+    driver: DesktopStationDriverRevisionWithSource;
+  }> {
+    exactKeys(input as unknown as Record<string, unknown>, [
+      "draftId", "expectedRevision", "target", "sourceOrigin", "sourceFileName", "source", "moduleName", "className",
+      "dependencies", "evidence",
+    ], "Driver attachment stage request");
     const release = this.acquireDraftLock(input.draftId);
     try {
       const initialDraft = this.requireDraft(input.draftId);
       if (input.expectedRevision !== initialDraft.revision) throw new Error("Station draft changed; reload it before staging a driver.");
+      if (!input.target || typeof input.target !== "object" || Array.isArray(input.target)) throw new Error("Driver attachment target is invalid.");
+      const target = input.target;
+      if (target.kind === "add") {
+        exactKeys(target as unknown as Record<string, unknown>, ["kind"], "Driver attachment add target");
+      } else if (target.kind === "replace") {
+        exactKeys(target as unknown as Record<string, unknown>, ["kind", "attachmentId", "expectedDriverRevisionId"], "Driver attachment replace target");
+        if (!UUID_PATTERN.test(target.attachmentId) || !/^[a-f0-9]{64}$/.test(target.expectedDriverRevisionId)) {
+          throw new Error("Driver attachment replacement identity is invalid.");
+        }
+        const existing = initialDraft.driverAttachments.find((attachment) => attachment.attachmentId === target.attachmentId);
+        if (!existing || existing.driverRevisionId !== target.expectedDriverRevisionId) {
+          throw new Error("The targeted Station driver attachment changed; reload the draft.");
+        }
+      } else {
+        throw new Error("Driver attachment target is invalid.");
+      }
       if (!(["imported", "generated", "labview-wrapper"] as unknown[]).includes(input.sourceOrigin)) {
         throw new Error("Driver source origin is invalid.");
       }
@@ -513,33 +703,125 @@ export class DesktopStationDriverAssistantService {
         source: input.source,
         requiresRestageForCapabilities: false,
       };
+      const replacedAttachmentId = target.kind === "replace" ? target.attachmentId : undefined;
+      const duplicate = initialDraft.driverAttachments.find((attachment) => (
+        attachment.driverRevisionId === driverRevisionId && attachment.attachmentId !== replacedAttachmentId
+      ));
+      if (duplicate && target.kind === "replace") {
+        throw new Error("This immutable driver revision is already attached to the Station draft.");
+      }
+      const moduleCollision = initialDraft.driverAttachments.find((attachment) => {
+        if (attachment.attachmentId === replacedAttachmentId) return false;
+        return attachment.driverRevisionId !== driverRevisionId && this.readDriver(attachment.driverRevisionId).moduleName === moduleName;
+      });
+      if (moduleCollision) {
+        throw new Error("A different immutable driver with the same Python module name is already attached to the Station draft.");
+      }
+      if (target.kind === "add" && !duplicate && initialDraft.driverAttachments.length >= 64) {
+        throw new Error("A Station draft supports at most 64 driver attachments.");
+      }
       const persistedDriver = this.persistDriver(driver);
-
-      const current = this.requireDraft(input.draftId);
-      if (current.revision !== input.expectedRevision) throw new Error("Station draft changed while the driver was scanned; reload it.");
-      if (current.driverRevisionId === driverRevisionId) {
-        this.appendAudit(current.draftId, "driver.stage.reused", {
-          draftRevision: current.revision,
+      if (duplicate) {
+        this.appendAudit(initialDraft.draftId, "driver.stage.reused", {
+          draftRevision: initialDraft.revision,
+          attachmentId: duplicate.attachmentId,
           driverRevisionId,
           sourceSha256,
           userDriverCodeExecuted: false,
         });
-        return { draft: structuredClone(current), driver: structuredClone(persistedDriver) };
+        const draft = this.presentDraft(initialDraft);
+        return {
+          draft,
+          attachment: structuredClone(draft.driverAttachments.find((attachment) => attachment.attachmentId === duplicate.attachmentId)!),
+          driver: structuredClone(persistedDriver),
+        };
       }
-      const updated: DesktopStationAssistantDraft = {
+
+      const current = this.requireDraft(input.draftId);
+      if (current.revision !== input.expectedRevision) throw new Error("Station draft changed while the driver was scanned; reload it.");
+      const currentTarget = target.kind === "replace"
+        ? current.driverAttachments.find((attachment) => attachment.attachmentId === target.attachmentId)
+        : undefined;
+      if (target.kind === "replace" && (!currentTarget || currentTarget.driverRevisionId !== target.expectedDriverRevisionId)) {
+        throw new Error("The targeted Station driver attachment changed while the driver was scanned; reload it.");
+      }
+      if (currentTarget?.driverRevisionId === driverRevisionId) {
+        this.appendAudit(current.draftId, "driver.stage.reused", {
+          draftRevision: current.revision,
+          attachmentId: currentTarget.attachmentId,
+          driverRevisionId,
+          sourceSha256,
+          userDriverCodeExecuted: false,
+        });
+        const draft = this.presentDraft(current);
+        return {
+          draft,
+          attachment: structuredClone(draft.driverAttachments.find((attachment) => attachment.attachmentId === currentTarget.attachmentId)!),
+          driver: structuredClone(persistedDriver),
+        };
+      }
+      const attachmentId = currentTarget?.attachmentId ?? randomUUID();
+      const nextAttachment: StoredStationDriverAttachmentV2 = { attachmentId, driverRevisionId };
+      const driverAttachments = target.kind === "add"
+        ? [...current.driverAttachments, nextAttachment]
+        : current.driverAttachments.map((attachment) => attachment.attachmentId === attachmentId ? nextAttachment : attachment);
+      const updated: StoredStationAssistantDraftV2 = {
         ...current,
-        driverRevisionId,
-        driverReview: undefined,
+        driverAttachments,
         revision: current.revision + 1,
         updatedAt: new Date().toISOString(),
       };
       this.commitDraft(current, updated, "driver.staged", {
         draftRevision: updated.revision,
+        attachmentId,
         driverRevisionId,
         sourceSha256,
+        targetKind: target.kind,
         userDriverCodeExecuted: false,
       });
-      return { draft: structuredClone(updated), driver: structuredClone(persistedDriver) };
+      const draft = this.presentDraft(updated);
+      return {
+        draft,
+        attachment: structuredClone(draft.driverAttachments.find((attachment) => attachment.attachmentId === attachmentId)!),
+        driver: structuredClone(persistedDriver),
+      };
+    } finally {
+      release();
+    }
+  }
+
+  detachDriverAttachment(input: {
+    draftId: string;
+    expectedRevision: number;
+    attachmentId: string;
+    expectedDriverRevisionId: string;
+  }): DesktopStationAssistantDraft {
+    exactKeys(input as unknown as Record<string, unknown>, [
+      "draftId", "expectedRevision", "attachmentId", "expectedDriverRevisionId",
+    ], "Driver attachment detach request");
+    if (!UUID_PATTERN.test(input.attachmentId) || !/^[a-f0-9]{64}$/.test(input.expectedDriverRevisionId)) {
+      throw new Error("Driver attachment identity is invalid.");
+    }
+    const release = this.acquireDraftLock(input.draftId);
+    try {
+      const draft = this.requireDraft(input.draftId);
+      if (draft.revision !== input.expectedRevision) throw new Error("Station draft changed; reload it before detaching a driver.");
+      const attachment = draft.driverAttachments.find((candidate) => candidate.attachmentId === input.attachmentId);
+      if (!attachment || attachment.driverRevisionId !== input.expectedDriverRevisionId) {
+        throw new Error("The targeted Station driver attachment changed; reload the draft.");
+      }
+      const updated: StoredStationAssistantDraftV2 = {
+        ...draft,
+        driverAttachments: draft.driverAttachments.filter((candidate) => candidate.attachmentId !== input.attachmentId),
+        revision: draft.revision + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      this.commitDraft(draft, updated, "driver.detached", {
+        draftRevision: updated.revision,
+        attachmentId: input.attachmentId,
+        driverRevisionId: input.expectedDriverRevisionId,
+      });
+      return this.presentDraft(updated);
     } finally {
       release();
     }
@@ -548,18 +830,31 @@ export class DesktopStationDriverAssistantService {
   confirmDriverReview(input: {
     draftId: string;
     expectedRevision: number;
+    attachmentId?: string;
     driverRevisionId: string;
     sourceSha256: string;
     reviewedDigest: string;
     policyRevision: typeof DRIVER_REVIEW_POLICY_REVISION;
     confirmed: boolean;
   }): DesktopStationAssistantDraft {
+    exactKeys(input as unknown as Record<string, unknown>, [
+      "draftId", "expectedRevision", "attachmentId", "driverRevisionId", "sourceSha256", "reviewedDigest", "policyRevision", "confirmed",
+    ], "Driver review confirmation request");
     if (input.confirmed !== true) throw new Error("Explicit source review confirmation is required.");
     const release = this.acquireDraftLock(input.draftId);
     try {
       const draft = this.requireDraft(input.draftId);
       if (draft.revision !== input.expectedRevision) throw new Error("Station draft changed; reload it before confirming review.");
-      if (draft.driverRevisionId !== input.driverRevisionId) throw new Error("The reviewed driver is no longer attached to this Station draft.");
+      if (input.attachmentId !== undefined && !UUID_PATTERN.test(input.attachmentId)) throw new Error("Station driver attachment ID is invalid.");
+      if (input.attachmentId === undefined && draft.driverAttachments.length !== 1) {
+        throw new Error("An explicit attachmentId is required unless the Station draft has exactly one driver.");
+      }
+      const attachment = input.attachmentId
+        ? draft.driverAttachments.find((candidate) => candidate.attachmentId === input.attachmentId)
+        : draft.driverAttachments[0];
+      if (!attachment || attachment.driverRevisionId !== input.driverRevisionId) {
+        throw new Error("The reviewed driver is no longer attached to this Station draft.");
+      }
       const driver = this.readDriver(input.driverRevisionId);
       if (driver.requiresRestageForCapabilities) {
         throw new Error("This legacy driver must be explicitly re-staged under the current static-scan policy before review.");
@@ -569,6 +864,9 @@ export class DesktopStationDriverAssistantService {
         throw new Error("Driver review digest or review policy changed; review the current evidence and source again.");
       }
       const review: DesktopStationDriverReview = {
+        schemaVersion: "qdevbot.driver-review/2",
+        draftId: draft.draftId,
+        attachmentId: attachment.attachmentId,
         reviewId: randomUUID(),
         driverRevisionId: driver.driverRevisionId,
         sourceSha256: driver.sourceSha256,
@@ -579,20 +877,125 @@ export class DesktopStationDriverAssistantService {
         confirmedAt: new Date().toISOString(),
       };
       writeAtomic(this.reviewPath(review.reviewId), `${JSON.stringify(review, null, 2)}\n`);
-      const updated = {
+      const updated: StoredStationAssistantDraftV2 = {
         ...draft,
-        driverReview: review,
+        driverAttachments: draft.driverAttachments.map((candidate) => candidate.attachmentId === attachment.attachmentId
+          ? { ...candidate, reviewId: review.reviewId }
+          : candidate),
         revision: draft.revision + 1,
         updatedAt: new Date().toISOString(),
       };
       this.commitDraft(draft, updated, "driver.review.confirmed", {
         draftRevision: updated.revision,
+        attachmentId: attachment.attachmentId,
         driverRevisionId: review.driverRevisionId,
         sourceSha256: review.sourceSha256,
         reviewedDigest: review.reviewedDigest,
         reviewId: review.reviewId,
       });
-      return structuredClone(updated);
+      return this.presentDraft(updated);
+    } finally {
+      release();
+    }
+  }
+
+  resolveReviewedStaticCapabilities(input: {
+    draftId: string;
+    expectedRevision: number;
+    driverRevisionIds: string[];
+  }): DesktopReviewedStaticDriverCapability[] {
+    exactKeys(input as unknown as Record<string, unknown>, ["draftId", "expectedRevision", "driverRevisionIds"], "Reviewed driver capability request");
+    if (
+      !Array.isArray(input.driverRevisionIds) || input.driverRevisionIds.length < 1 || input.driverRevisionIds.length > 64 ||
+      input.driverRevisionIds.some((revisionId) => !/^[a-f0-9]{64}$/.test(revisionId)) ||
+      new Set(input.driverRevisionIds).size !== input.driverRevisionIds.length
+    ) throw new Error("Reviewed driver capability request is invalid.");
+    const release = this.acquireDraftLock(input.draftId);
+    try {
+      const draft = this.requireDraft(input.draftId);
+      if (draft.revision !== input.expectedRevision) throw new Error("Station draft changed; reload it before resolving driver capabilities.");
+      const moduleBindings = new Map<string, string>();
+      const presentedAttachments = this.presentDraft(draft).driverAttachments;
+      return input.driverRevisionIds.map((driverRevisionId) => {
+        const storedAttachment = draft.driverAttachments.find((attachment) => attachment.driverRevisionId === driverRevisionId);
+        if (!storedAttachment) throw new Error("Station model references a driver revision that is not attached to the draft.");
+        if (!storedAttachment.reviewId) throw new Error("Station driver source review is required before capability resolution.");
+        const driver = this.readDriver(driverRevisionId);
+        const review = this.readReview(storedAttachment.reviewId);
+        if (review.schemaVersion !== "qdevbot.driver-review/2") {
+          throw new Error("Legacy driver review must be explicitly reconfirmed for this attachment before capability resolution.");
+        }
+        if (driver.requiresRestageForCapabilities || driver.staticScanPolicyRevision !== DRIVER_STATIC_SCAN_POLICY_REVISION) {
+          throw new Error("Legacy driver must be explicitly re-staged before capability resolution.");
+        }
+        const scan = driver.staticScan;
+        if (scan.constructorState !== "declared") {
+          throw new Error("Driver constructor is inherited and cannot be treated as a reviewed static capability.");
+        }
+        if (scan.requiredPositionalOnlyArguments.length > 0) {
+          throw new Error("Driver has required positional-only constructor arguments that QCoDeS Station cannot supply.");
+        }
+        if (!scan.keywordConstructorArguments.includes("name")) {
+          throw new Error("Driver must explicitly accept the QCoDeS Station instrument name as a keyword argument.");
+        }
+        if (scan.parameterHints.some((path) => !/^(?:\w+(?:\[\d+\])*)(?:\.\w+(?:\[\d+\])*)*$/.test(path))) {
+          throw new Error("Driver static parameter evidence contains an unsupported parameter path.");
+        }
+        const previousModuleRevision = moduleBindings.get(driver.moduleName);
+        if (previousModuleRevision && previousModuleRevision !== driverRevisionId) {
+          throw new Error("Station references different immutable drivers with the same Python module name.");
+        }
+        moduleBindings.set(driver.moduleName, driverRevisionId);
+        const excludedInitKeys = new Set(["name", "address", "port"]);
+        const allowedInitKeys = scan.keywordConstructorArguments.filter((name) => !excludedInitKeys.has(name)).sort();
+        const requiredInitKeys = scan.requiredKeywordConstructorArguments.filter((name) => !excludedInitKeys.has(name)).sort();
+        const allowsAddress = scan.keywordConstructorArguments.includes("address");
+        const requiresAddress = scan.requiredKeywordConstructorArguments.includes("address");
+        const allowsPort = scan.keywordConstructorArguments.includes("port");
+        const requiresPort = scan.requiredKeywordConstructorArguments.includes("port");
+        const reservedAliasNames = [...new Set([...RESERVED_QCODES_ALIAS_NAMES, ...scan.publicMethods])].sort();
+        const capabilityIdentity = {
+          policyRevision: STATIC_CAPABILITY_POLICY_REVISION,
+          driverRevisionId,
+          staticScanPolicyRevision: driver.staticScanPolicyRevision,
+          staticScanSha256: driver.staticScanSha256,
+          reviewPolicyRevision: review.policyRevision,
+          reviewedDigest: review.reviewedDigest,
+          moduleName: driver.moduleName,
+          className: driver.className,
+          allowedInitKeys,
+          requiredInitKeys,
+          allowsAddress,
+          requiresAddress,
+          allowsPort,
+          requiresPort,
+          allowedParameterPaths: [...scan.parameterHints].sort(),
+          reservedAliasNames,
+        };
+        const binding: DesktopStationYamlResolvedDriver = {
+          driverRevisionId,
+          capabilityRevisionId: sha256(canonicalJson(capabilityIdentity)),
+          moduleName: driver.moduleName,
+          className: driver.className,
+          allowedInitKeys,
+          requiredInitKeys,
+          allowsAddress,
+          requiresAddress,
+          allowsPort,
+          requiresPort,
+          allowedParameterPaths: [...scan.parameterHints].sort(),
+          reservedAliasNames,
+          capabilityEvidence: "reviewed-static",
+          runtimeVerified: false,
+        };
+        const attachment = presentedAttachments.find((candidate) => candidate.attachmentId === storedAttachment.attachmentId)!;
+        return {
+          attachment: structuredClone(attachment),
+          driver: structuredClone(driver),
+          review: structuredClone(review),
+          binding,
+        };
+      });
     } finally {
       release();
     }
@@ -605,7 +1008,7 @@ export class DesktopStationDriverAssistantService {
     return join(this.draftsPath, draftId, "draft.json");
   }
 
-  private requireDraft(draftId: string): DesktopStationAssistantDraft {
+  private requireDraft(draftId: string): StoredStationAssistantDraftV2 {
     const path = this.draftPath(draftId);
     this.recoverDraftTransaction(draftId);
     if (!existsSync(path)) throw new Error(`Unknown Station Assistant draft: ${draftId}`);
@@ -613,20 +1016,56 @@ export class DesktopStationDriverAssistantService {
     if (!status.isFile() || status.isSymbolicLink() || status.size > 128 * 1024) {
       throw new Error("Station Assistant draft storage is unsafe.");
     }
-    const draft = parseDraft(path, draftId);
-    const driver = draft.driverRevisionId ? this.readDriver(draft.driverRevisionId) : undefined;
-    if (draft.driverReview) {
-      const storedReview = this.readReview(draft.driverReview.reviewId);
-      if (canonicalJson(storedReview) !== canonicalJson(draft.driverReview)) {
+    const rawDraft = parseDraft(path, draftId);
+    if (!("schemaVersion" in rawDraft) && rawDraft.driverReview) {
+      const storedLegacyReview = this.readReview(rawDraft.driverReview.reviewId);
+      if (canonicalJson(storedLegacyReview) !== canonicalJson(rawDraft.driverReview)) {
         throw new Error("Station driver review reference does not match its immutable review object.");
       }
+    }
+    const draft = normalizeStoredDraft(rawDraft);
+    for (const attachment of draft.driverAttachments) {
+      const driver = this.readDriver(attachment.driverRevisionId);
+      if (!attachment.reviewId) continue;
+      const storedReview = this.readReview(attachment.reviewId);
       if (
-        !driver || storedReview.driverRevisionId !== driver.driverRevisionId ||
+        storedReview.driverRevisionId !== driver.driverRevisionId ||
         storedReview.sourceSha256 !== driver.sourceSha256 || storedReview.reviewedDigest !== driver.reviewedDigest ||
-        storedReview.policyRevision !== driver.reviewPolicyRevision
-      ) throw new Error("Station driver review no longer matches the staged driver.");
+        storedReview.policyRevision !== driver.reviewPolicyRevision ||
+        (storedReview.schemaVersion === "qdevbot.driver-review/2" && (
+          storedReview.draftId !== draft.draftId || storedReview.attachmentId !== attachment.attachmentId
+        ))
+      ) throw new Error("Station driver review no longer matches its attachment and staged driver.");
     }
     return draft;
+  }
+
+  private presentDraft(draft: StoredStationAssistantDraftV2): DesktopStationAssistantDraft {
+    const driverAttachments: DesktopStationDriverAttachment[] = draft.driverAttachments.map((attachment) => {
+      const driverReview = attachment.reviewId ? this.readReview(attachment.reviewId) : undefined;
+      return {
+        attachmentId: attachment.attachmentId,
+        driverRevisionId: attachment.driverRevisionId,
+        ...(driverReview ? { driverReview: structuredClone(driverReview) } : {}),
+        reviewStatus: !driverReview
+          ? "missing"
+          : driverReview.schemaVersion === "qdevbot.driver-review/2"
+            ? "confirmed"
+            : "legacy-reconfirmation-required",
+      };
+    });
+    const singular = driverAttachments.length === 1 ? driverAttachments[0] : undefined;
+    return {
+      schemaVersion: draft.schemaVersion,
+      draftId: draft.draftId,
+      revision: draft.revision,
+      name: draft.name,
+      driverAttachments,
+      ...(singular ? { driverRevisionId: singular.driverRevisionId } : {}),
+      ...(singular?.driverReview ? { driverReview: structuredClone(singular.driverReview) } : {}),
+      createdAt: draft.createdAt,
+      updatedAt: draft.updatedAt,
+    };
   }
 
   private reviewPath(reviewId: string): string {
@@ -643,13 +1082,17 @@ export class DesktopStationDriverAssistantService {
     }
     const review = JSON.parse(readFileSync(path, "utf8")) as DesktopStationDriverReview;
     if (!review || typeof review !== "object" || Array.isArray(review)) throw new Error("Station driver review object is corrupt.");
+    const currentReview = review.schemaVersion === "qdevbot.driver-review/2";
     exactKeys(review as unknown as Record<string, unknown>, [
+      ...(currentReview ? ["schemaVersion", "draftId", "attachmentId"] : []),
       "reviewId", "driverRevisionId", "sourceSha256", "reviewedDigest", "policyRevision", "confirmed", "reviewer", "confirmedAt",
     ], "Station driver review object");
     if (
       review.reviewId !== reviewId || !/^[a-f0-9]{64}$/.test(review.driverRevisionId) ||
       !/^[a-f0-9]{64}$/.test(review.sourceSha256) || !/^[a-f0-9]{64}$/.test(review.reviewedDigest) ||
       review.policyRevision !== DRIVER_REVIEW_POLICY_REVISION || review.confirmed !== true || review.reviewer !== "local-user" ||
+      (currentReview && (!UUID_PATTERN.test(review.draftId) || !UUID_PATTERN.test(review.attachmentId))) ||
+      (!currentReview && review.schemaVersion !== undefined) ||
       typeof review.confirmedAt !== "string" || !Number.isFinite(Date.parse(review.confirmedAt))
     ) throw new Error("Station driver review object is corrupt.");
     return review;
@@ -712,7 +1155,7 @@ export class DesktopStationDriverAssistantService {
     details: DesktopStationAssistantAuditEntry["details"],
   ): DesktopStationAssistantAuditEntry {
     if (!UUID_PATTERN.test(draftId)) throw new Error("Station draft ID is invalid.");
-    if (!["draft.created", "draft.saved", "driver.staged", "driver.stage.reused", "driver.review.confirmed"].includes(action)) {
+    if (!["draft.created", "draft.saved", "driver.staged", "driver.stage.reused", "driver.detached", "driver.review.confirmed"].includes(action)) {
       throw new Error("Station Assistant audit action is invalid.");
     }
     if (Object.values(details).some((value) => (
@@ -753,7 +1196,7 @@ export class DesktopStationDriverAssistantService {
     if (
       !UUID_PATTERN.test(entry.eventId) || entry.draftId !== draftId ||
       typeof entry.occurredAt !== "string" || !Number.isFinite(Date.parse(entry.occurredAt)) ||
-      !["draft.created", "draft.saved", "driver.staged", "driver.stage.reused", "driver.review.confirmed"].includes(entry.action) ||
+      !["draft.created", "draft.saved", "driver.staged", "driver.stage.reused", "driver.detached", "driver.review.confirmed"].includes(entry.action) ||
       !entry.details || typeof entry.details !== "object" || Array.isArray(entry.details) ||
       Object.values(entry.details).some((value) => (
         !["string", "number", "boolean"].includes(typeof value) || (typeof value === "number" && !Number.isFinite(value))
@@ -814,8 +1257,8 @@ export class DesktopStationDriverAssistantService {
   }
 
   private commitDraft(
-    previous: DesktopStationAssistantDraft | null,
-    next: DesktopStationAssistantDraft,
+    previous: StoredStationAssistantDraftV2 | null,
+    next: StoredStationAssistantDraftV2,
     action: DesktopStationAssistantAuditEntry["action"],
     details: DesktopStationAssistantAuditEntry["details"],
   ): void {

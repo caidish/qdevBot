@@ -98,6 +98,11 @@ export interface DesktopStationYamlResolvedDriver {
   moduleName: string;
   className: string;
   allowedInitKeys: string[];
+  requiredInitKeys: string[];
+  allowsAddress: boolean;
+  requiresAddress: boolean;
+  allowsPort: boolean;
+  requiresPort: boolean;
   allowedParameterPaths: string[];
   reservedAliasNames: string[];
   capabilityEvidence: "reviewed-static" | "probed-runtime";
@@ -240,6 +245,11 @@ function normalizeDriverBinding(value: unknown, expectedRevisionId: string): Des
     "moduleName",
     "className",
     "allowedInitKeys",
+    "requiredInitKeys",
+    "allowsAddress",
+    "requiresAddress",
+    "allowsPort",
+    "requiresPort",
     "allowedParameterPaths",
     "reservedAliasNames",
     "capabilityEvidence",
@@ -266,6 +276,18 @@ function normalizeDriverBinding(value: unknown, expectedRevisionId: string): Des
     throw new Error("Probed-runtime driver capabilities require runtime verification evidence.");
   }
   const allowedInitKeys = [...normalizedNameSet(value.allowedInitKeys, "Allowed init keys", IDENTIFIER_PATTERN)].sort(codeUnitCompare);
+  const requiredInitKeys = [...normalizedNameSet(value.requiredInitKeys, "Required init keys", IDENTIFIER_PATTERN)].sort(codeUnitCompare);
+  if ([...allowedInitKeys, ...requiredInitKeys].some((key) => ["name", "address", "port"].includes(key))) {
+    throw new Error("Resolved driver init capability must keep name, address, and port as Station-owned fields.");
+  }
+  if (requiredInitKeys.some((key) => !allowedInitKeys.includes(key))) {
+    throw new Error("Resolved driver required init keys must be present in the allowed init keys.");
+  }
+  if (
+    typeof value.allowsAddress !== "boolean" || typeof value.requiresAddress !== "boolean" ||
+    typeof value.allowsPort !== "boolean" || typeof value.requiresPort !== "boolean" ||
+    value.requiresAddress && !value.allowsAddress || value.requiresPort && !value.allowsPort
+  ) throw new Error("Resolved driver address or port capability is invalid.");
   const allowedParameterPaths = [...normalizedNameSet(value.allowedParameterPaths, "Allowed parameter paths", PARAMETER_PATH_PATTERN)].sort(codeUnitCompare);
   const reservedAliasNames = [...normalizedNameSet(value.reservedAliasNames, "Reserved alias names", IDENTIFIER_PATTERN)].sort(codeUnitCompare);
   if (allowedInitKeys.some(isSensitiveMaterialName) || allowedParameterPaths.some(isSensitiveMaterialName) || reservedAliasNames.some(isSensitiveMaterialName)) {
@@ -277,6 +299,11 @@ function normalizeDriverBinding(value: unknown, expectedRevisionId: string): Des
     moduleName,
     className,
     allowedInitKeys,
+    requiredInitKeys,
+    allowsAddress: value.allowsAddress,
+    requiresAddress: value.requiresAddress,
+    allowsPort: value.allowsPort,
+    requiresPort: value.requiresPort,
     allowedParameterPaths,
     reservedAliasNames,
     capabilityEvidence: value.capabilityEvidence,
@@ -430,12 +457,14 @@ function normalizeInstrument(
 
   let address: string | undefined;
   if (value.address !== undefined) {
+    if (!binding.allowsAddress) throw new Error(`Instrument ${name} driver does not explicitly support an address argument.`);
     address = materialText(value.address, `Instrument ${name} address`);
     if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/\s]*@/.test(address)) throw new Error(`Instrument ${name} address must not contain credentials.`);
     stationValue.address = address;
   }
   let port: number | undefined;
   if (value.port !== undefined) {
+    if (!binding.allowsPort) throw new Error(`Instrument ${name} driver does not explicitly support a port argument.`);
     if (!Number.isInteger(value.port) || (value.port as number) < 1 || (value.port as number) > 65_535) {
       throw new Error(`Instrument ${name} port must be an integer from 1 to 65535.`);
     }
@@ -451,11 +480,11 @@ function normalizeInstrument(
     rejectUnknownFields(entry, INIT_ENTRY_FIELDS, "init entry");
     const initName = normalizedText(entry.name, `Instrument ${name} init[${index}].name`);
     if (!IDENTIFIER_PATTERN.test(initName)) throw new Error("Instrument init key must be a Python identifier.");
-    if (initName === "name") throw new Error(`Instrument ${name} init.name is forbidden; Station owns the instrument name.`);
+    if (["name", "address", "port"].includes(initName)) {
+      throw new Error(`Instrument ${name} init.${initName} is forbidden; Station owns name, address, and port fields.`);
+    }
     if (FORBIDDEN_MAP_KEYS.has(initName)) throw new Error("Instrument init key is forbidden.");
     if (isSensitiveMaterialName(initName)) throw new Error("Instrument init contains a credential field.");
-    if (initName === "address" && address !== undefined) throw new Error(`Instrument ${name} address must not be duplicated in init.`);
-    if (initName === "port" && port !== undefined) throw new Error(`Instrument ${name} port must not be duplicated in init.`);
     if (!binding.allowedInitKeys.includes(initName)) throw new Error("Instrument init key is not present in the bound capability.");
     if (initNames.has(initName)) throw new Error("Instrument has a duplicate init key.");
     initNames.add(initName);
@@ -463,6 +492,10 @@ function normalizeInstrument(
     initEntries.push({ name: initName, value: normalized.model, plain: normalized.plain });
   });
   initEntries.sort((left, right) => codeUnitCompare(left.name, right.name));
+  const missingRequiredInit = binding.requiredInitKeys.find((required) => !initNames.has(required));
+  if (missingRequiredInit) throw new Error(`Instrument ${name} is missing a required init argument.`);
+  if (binding.requiresAddress && address === undefined) throw new Error(`Instrument ${name} is missing its required address.`);
+  if (binding.requiresPort && port === undefined) throw new Error(`Instrument ${name} is missing its required port.`);
   if (initEntries.length > 0) stationValue.init = Object.fromEntries(initEntries.map((entry) => [entry.name, entry.plain]));
 
   if (!Array.isArray(value.parameters) || value.parameters.length > MAX_VALUE_NODES) throw new Error(`Instrument ${name} parameters must be a bounded array.`);
@@ -544,6 +577,14 @@ export class DesktopStationYamlBuilderService {
 
     const driverBindings = [...bindingCache.values()]
       .sort((left, right) => codeUnitCompare(left.driverRevisionId, right.driverRevisionId));
+    const moduleBindings = new Map<string, string>();
+    for (const binding of driverBindings) {
+      const previous = moduleBindings.get(binding.moduleName);
+      if (previous && previous !== binding.driverRevisionId) {
+        throw new Error("Station references different immutable drivers with the same Python module name.");
+      }
+      moduleBindings.set(binding.moduleName, binding.driverRevisionId);
+    }
     return {
       stationYaml,
       stationYamlSha256: createHash("sha256").update(stationYaml).digest("hex"),

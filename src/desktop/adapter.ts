@@ -1128,15 +1128,52 @@ export class DesktopAdapter {
           const payload = request.payload as DesktopRequest<"station.assistant.driver.get">["payload"];
           return this.success(request, this.stationDriverAssistantService.getDraftWithDriver(payload.draftId)) as DesktopResponse<M>;
         }
+        case "station.assistant.driver.attachment.stage": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.attachment.stage">["payload"];
+          const result = await this.stationDriverAssistantService.stageDriverAttachment(payload);
+          this.appendAudit("station", "Station driver attachment staged without execution", {
+            draftId: result.draft.draftId,
+            draftRevision: result.draft.revision,
+            attachmentId: result.attachment.attachmentId,
+            driverRevisionId: result.driver.driverRevisionId,
+            sourceSha256: result.driver.sourceSha256,
+            sourceOrigin: result.driver.sourceOrigin,
+            userDriverCodeExecuted: false,
+          });
+          return this.success(request, result) as DesktopResponse<M>;
+        }
+        case "station.assistant.driver.attachment.detach": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.attachment.detach">["payload"];
+          const draft = this.stationDriverAssistantService.detachDriverAttachment(payload);
+          this.appendAudit("station", "Station driver attachment detached", {
+            draftId: draft.draftId,
+            draftRevision: draft.revision,
+            attachmentId: payload.attachmentId,
+            driverRevisionId: payload.expectedDriverRevisionId,
+          });
+          return this.success(request, { draft }) as DesktopResponse<M>;
+        }
+        case "station.assistant.driver.attachment.list": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.attachment.list">["payload"];
+          if (Object.keys(payload).some((key) => key !== "draftId")) {
+            throw new Error("Driver attachment list request contains unknown fields.");
+          }
+          return this.success(request, this.stationDriverAssistantService.listDriverAttachments(payload.draftId)) as DesktopResponse<M>;
+        }
         case "station.assistant.driver.review.confirm": {
           const payload = request.payload as DesktopRequest<"station.assistant.driver.review.confirm">["payload"];
           const draft = this.stationDriverAssistantService.confirmDriverReview(payload);
+          const reviewedAttachment = draft.driverAttachments.find((attachment) => (
+            attachment.driverRevisionId === payload.driverRevisionId &&
+            (payload.attachmentId === undefined || attachment.attachmentId === payload.attachmentId)
+          ));
           this.appendAudit("station", "Station driver source review confirmed", {
             draftId: draft.draftId,
             draftRevision: draft.revision,
-            driverRevisionId: draft.driverReview?.driverRevisionId,
-            sourceSha256: draft.driverReview?.sourceSha256,
-            reviewId: draft.driverReview?.reviewId,
+            attachmentId: reviewedAttachment?.attachmentId,
+            driverRevisionId: reviewedAttachment?.driverReview?.driverRevisionId,
+            sourceSha256: reviewedAttachment?.driverReview?.sourceSha256,
+            reviewId: reviewedAttachment?.driverReview?.reviewId,
           });
           return this.success(request, { draft }) as DesktopResponse<M>;
         }

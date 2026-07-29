@@ -27,7 +27,12 @@ function createService(): DesktopStationYamlBuilderService {
       capabilityRevisionId: "c".repeat(64),
       moduleName: "lab.drivers",
       className: "Source",
-      allowedInitKeys: ["channels", "mode", "label", "nested", "gain", "now", "name"],
+      allowedInitKeys: ["channels", "mode", "label", "nested", "gain", "now"],
+      requiredInitKeys: [],
+      allowsAddress: true,
+      requiresAddress: false,
+      allowsPort: true,
+      requiresPort: false,
       allowedParameterPaths: ["voltage", "current"],
       reservedAliasNames: ["close", "snapshot"],
       capabilityEvidence: "reviewed-static",
@@ -39,6 +44,11 @@ function createService(): DesktopStationYamlBuilderService {
       moduleName: "lab",
       className: "Meter",
       allowedInitKeys: [],
+      requiredInitKeys: [],
+      allowsAddress: false,
+      requiresAddress: false,
+      allowsPort: false,
+      requiresPort: false,
       allowedParameterPaths: ["reading"],
       reservedAliasNames: [],
       capabilityEvidence: "reviewed-static",
@@ -254,7 +264,100 @@ describe("DesktopStationYamlBuilderService", () => {
         address: "TCPIP::192.0.2.10::INSTR",
         init: [{ name: "address", value: stringValue("other") }],
       }],
-    })).toThrow(/address must not be duplicated/i);
+    })).toThrow(/init\.address is forbidden/i);
+  });
+
+  it("enforces required constructor inputs and Station-owned address and port capabilities", () => {
+    const constrained = new DesktopStationYamlBuilderService((driverRevisionId) => ({
+      driverRevisionId,
+      capabilityRevisionId: "e".repeat(64),
+      moduleName: "constrained_driver",
+      className: "ConstrainedDriver",
+      allowedInitKeys: ["mode"],
+      requiredInitKeys: ["mode"],
+      allowsAddress: true,
+      requiresAddress: true,
+      allowsPort: false,
+      requiresPort: false,
+      allowedParameterPaths: [],
+      reservedAliasNames: [],
+      capabilityEvidence: "reviewed-static",
+      runtimeVerified: false,
+    }));
+    const base = instrument("source", SOURCE_DRIVER_ID);
+    expect(() => constrained.preview({
+      schemaVersion: "qdevbot.station-yaml-builder/1",
+      instruments: [base],
+    })).toThrow(/missing a required init argument/i);
+    expect(() => constrained.preview({
+      schemaVersion: "qdevbot.station-yaml-builder/1",
+      instruments: [{ ...base, init: [{ name: "mode", value: stringValue("voltage") }] }],
+    })).toThrow(/missing its required address/i);
+    expect(() => constrained.preview({
+      schemaVersion: "qdevbot.station-yaml-builder/1",
+      instruments: [{
+        ...base,
+        address: "TCPIP::192.0.2.20::INSTR",
+        port: 5025,
+        init: [{ name: "mode", value: stringValue("voltage") }],
+      }],
+    })).toThrow(/does not explicitly support a port/i);
+    const preview = constrained.preview({
+      schemaVersion: "qdevbot.station-yaml-builder/1",
+      instruments: [{
+        ...base,
+        address: "TCPIP::192.0.2.20::INSTR",
+        init: [{ name: "mode", value: stringValue("voltage") }],
+      }],
+    });
+    expect(parse(preview.stationYaml).instruments.source).toMatchObject({
+      address: "TCPIP::192.0.2.20::INSTR",
+      init: { mode: "voltage" },
+    });
+  });
+
+  it("rejects malformed constructor bindings and different revisions sharing a Python module", () => {
+    const malformed = new DesktopStationYamlBuilderService((driverRevisionId) => ({
+      driverRevisionId,
+      capabilityRevisionId: "f".repeat(64),
+      moduleName: "unsafe_driver",
+      className: "UnsafeDriver",
+      allowedInitKeys: ["address"],
+      requiredInitKeys: [],
+      allowsAddress: false,
+      requiresAddress: false,
+      allowsPort: false,
+      requiresPort: false,
+      allowedParameterPaths: [],
+      reservedAliasNames: [],
+      capabilityEvidence: "reviewed-static",
+      runtimeVerified: false,
+    }));
+    expect(() => malformed.preview({
+      schemaVersion: "qdevbot.station-yaml-builder/1",
+      instruments: [instrument("unsafe", SOURCE_DRIVER_ID)],
+    })).toThrow(/Station-owned fields/i);
+
+    const colliding = new DesktopStationYamlBuilderService((driverRevisionId) => ({
+      driverRevisionId,
+      capabilityRevisionId: driverRevisionId === SOURCE_DRIVER_ID ? "1".repeat(64) : "2".repeat(64),
+      moduleName: "shared_module",
+      className: driverRevisionId === SOURCE_DRIVER_ID ? "Source" : "Meter",
+      allowedInitKeys: [],
+      requiredInitKeys: [],
+      allowsAddress: false,
+      requiresAddress: false,
+      allowsPort: false,
+      requiresPort: false,
+      allowedParameterPaths: [],
+      reservedAliasNames: [],
+      capabilityEvidence: "reviewed-static",
+      runtimeVerified: false,
+    }));
+    expect(() => colliding.preview({
+      schemaVersion: "qdevbot.station-yaml-builder/1",
+      instruments: [instrument("source", SOURCE_DRIVER_ID), instrument("meter", METER_DRIVER_ID)],
+    })).toThrow(/same Python module name/i);
   });
 
   it("resolves each immutable driver and capability revision once per preview", () => {
@@ -267,6 +370,11 @@ describe("DesktopStationYamlBuilderService", () => {
         moduleName: "lab",
         className: calls === 1 ? "Stable" : "Raced",
         allowedInitKeys: [],
+        requiredInitKeys: [],
+        allowsAddress: false,
+        requiresAddress: false,
+        allowsPort: false,
+        requiresPort: false,
         allowedParameterPaths: [],
         reservedAliasNames: [],
         capabilityEvidence: "reviewed-static",
