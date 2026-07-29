@@ -1,0 +1,285 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { sha256File } from "../shell/integrity.mjs";
+
+// Keep this distribution list aligned with src/desktop/runtime-packages.ts. This
+// module is plain ESM so the package builder can run before TypeScript is built.
+export const MANAGED_RUNTIME_DISTRIBUTIONS = [
+  "ipykernel",
+  "instrmcp",
+  "jupyterlab",
+  "qcodes",
+  "qmeasure",
+];
+
+const MODULE_BY_DISTRIBUTION = {
+  ipykernel: "ipykernel",
+  instrmcp: "instrmcp",
+  jupyterlab: "jupyterlab",
+  qcodes: "qcodes",
+  qmeasure: "measureit",
+};
+const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024;
+const MAX_FILES = 250_000;
+
+function within(root, candidate, allowRoot = true) {
+  const path = relative(resolve(root), resolve(candidate));
+  return (allowRoot && path === "")
+    || (path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !path.startsWith(sep));
+}
+
+export function validateRuntimeRelativePath(value, label) {
+  if (typeof value !== "string" || !value || isAbsolute(value) || value.includes("\0")) {
+    throw new Error(`${label} must be a safe relative path.`);
+  }
+  const normalized = value.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!normalized || normalized.split("/").some((part) => !part || part === "." || part === "..")) {
+    throw new Error(`${label} must be a safe relative path.`);
+  }
+  return normalized;
+}
+
+function readRuntimeManifest(manifestPath, expectedPlatform, expectedArch) {
+  if (!existsSync(manifestPath) || lstatSync(manifestPath).isSymbolicLink() || !statSync(manifestPath).isFile()) {
+    throw new Error(`Managed runtime manifest is missing or unsafe: ${manifestPath}`);
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  if (
+    manifest.schemaVersion !== 1
+    || typeof manifest.runtimeId !== "string"
+    || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(manifest.runtimeId)
+    || manifest.platform !== expectedPlatform
+    || manifest.arch !== expectedArch
+    || typeof manifest.archive !== "string"
+    || typeof manifest.archiveSha256 !== "string"
+    || !/^[a-f0-9]{64}$/.test(manifest.archiveSha256)
+    || typeof manifest.pythonRelativePath !== "string"
+    || !manifest.versions
+    || typeof manifest.versions !== "object"
+    || Array.isArray(manifest.versions)
+    || !manifest.files
+    || typeof manifest.files !== "object"
+    || Array.isArray(manifest.files)
+  ) {
+    throw new Error("Managed runtime manifest is invalid or incompatible with the package target.");
+  }
+  validateRuntimeRelativePath(manifest.archive, "Managed runtime archive");
+  validateRuntimeRelativePath(manifest.pythonRelativePath, "Managed runtime Python path");
+  const versionNames = ["python", ...MANAGED_RUNTIME_DISTRIBUTIONS];
+  if (Object.keys(manifest.versions).some((name) => !versionNames.includes(name))) {
+    throw new Error("Managed runtime manifest contains an unsupported version attestation.");
+  }
+  for (const name of versionNames) {
+    const version = manifest.versions[name];
+    if (typeof version !== "string" || !version || version.length > 200 || /\p{C}/u.test(version)) {
+      throw new Error(`Managed runtime manifest is missing exact ${name} version.`);
+    }
+  }
+  const entries = Object.entries(manifest.files);
+  if (entries.length < 1 || entries.length > MAX_FILES) {
+    throw new Error("Managed runtime manifest has an invalid file count.");
+  }
+  const folded = new Set();
+  for (const [path, attestation] of entries) {
+    const normalized = validateRuntimeRelativePath(path, "Managed runtime file");
+    const caseFolded = normalized.toLocaleLowerCase("en-US");
+    if (folded.has(caseFolded)) throw new Error("Managed runtime manifest contains case-colliding file paths.");
+    folded.add(caseFolded);
+    const hashIsValid = attestation
+      && typeof attestation === "object"
+      && !Array.isArray(attestation)
+      && typeof attestation.sha256 === "string"
+      && /^[a-f0-9]{64}$/.test(attestation.sha256)
+      && attestation.symlink === undefined;
+    const linkIsValid = attestation
+      && typeof attestation === "object"
+      && !Array.isArray(attestation)
+      && typeof attestation.symlink === "string"
+      && attestation.symlink.length > 0
+      && attestation.symlink.length <= 1_000
+      && !isAbsolute(attestation.symlink)
+      && !/\p{C}/u.test(attestation.symlink)
+      && attestation.sha256 === undefined;
+    if (!hashIsValid && !linkIsValid) {
+      throw new Error(`Managed runtime manifest contains invalid file attestation: ${path}.`);
+    }
+    if (linkIsValid) {
+      const lexicalTarget = resolve("/runtime", dirname(normalized), attestation.symlink);
+      if (!within("/runtime", lexicalTarget)) {
+        throw new Error(`Managed runtime symbolic link escapes its release: ${path}.`);
+      }
+    }
+  }
+  if (!manifest.files[manifest.pythonRelativePath] || !("sha256" in manifest.files[manifest.pythonRelativePath])) {
+    throw new Error("Managed runtime Python executable is not file-attested.");
+  }
+  return manifest;
+}
+
+function validateArchiveEntries(archivePath) {
+  const output = execFileSync("/usr/bin/tar", ["-tzf", archivePath], {
+    encoding: "utf8",
+    timeout: 60_000,
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  const entries = output.split("\n").filter(Boolean);
+  if (entries.length < 1 || entries.length > MAX_FILES) {
+    throw new Error("Managed runtime archive has an invalid entry count.");
+  }
+  for (const entry of entries) {
+    if (/\p{C}/u.test(entry)) throw new Error("Managed runtime archive contains a control character in a path.");
+    const normalized = entry.replace(/\/$/, "").replace(/^\.\//, "");
+    if (!normalized || normalized === ".") continue;
+    validateRuntimeRelativePath(normalized, "Managed runtime archive entry");
+  }
+}
+
+function verifyExtractedTree(root, expected) {
+  const canonicalRoot = realpathSync(root);
+  const actual = new Set();
+  const visit = (directory) => {
+    for (const name of readdirSync(directory)) {
+      const path = join(directory, name);
+      const itemPath = relative(root, path).split(sep).join("/");
+      const info = lstatSync(path);
+      if (info.isDirectory()) {
+        visit(path);
+        continue;
+      }
+      actual.add(itemPath);
+      const attestation = expected[itemPath];
+      if (!attestation) throw new Error(`Managed runtime contains an unattested file: ${itemPath}.`);
+      if (info.isSymbolicLink()) {
+        if (!("symlink" in attestation) || readlinkSync(path) !== attestation.symlink) {
+          throw new Error(`Managed runtime symbolic link does not match its manifest: ${itemPath}.`);
+        }
+        const lexicalTarget = resolve(dirname(path), attestation.symlink);
+        if (!within(root, lexicalTarget)) throw new Error(`Managed runtime symbolic link escapes its release: ${itemPath}.`);
+        let target;
+        try {
+          target = realpathSync(path);
+        } catch {
+          throw new Error(`Managed runtime contains a broken symbolic link: ${itemPath}.`);
+        }
+        if (!within(canonicalRoot, target)) throw new Error(`Managed runtime symbolic link resolves outside its release: ${itemPath}.`);
+      } else if (!info.isFile() || !("sha256" in attestation) || sha256File(path) !== attestation.sha256) {
+        throw new Error(`Managed runtime file does not match its manifest: ${itemPath}.`);
+      }
+    }
+  };
+  visit(root);
+  const missing = Object.keys(expected).find((path) => !actual.has(path));
+  if (missing) throw new Error(`Managed runtime manifest file is missing: ${missing}.`);
+}
+
+export function probeRuntimePython(pythonPath, runtimeRoot) {
+  const script = [
+    "import importlib.metadata as metadata, importlib.util, json, os, platform, sys",
+    `modules = ${JSON.stringify(MODULE_BY_DISTRIBUTION)}`,
+    "packages, modulePaths = {}, {}",
+    "for distribution, module in modules.items():",
+    "    packages[distribution] = metadata.version(distribution)",
+    "    spec = importlib.util.find_spec(module)",
+    "    if spec is None or not spec.origin: raise RuntimeError(f'module unavailable: {module}')",
+    "    modulePaths[distribution] = os.path.realpath(spec.origin)",
+    "print(json.dumps({'pythonVersion': platform.python_version(), 'packages': packages, 'executable': os.path.realpath(sys.executable), 'modulePaths': modulePaths}))",
+  ].join("\n");
+  const output = execFileSync(pythonPath, ["-I", "-c", script], {
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      HOME: runtimeRoot,
+      PATH: `${dirname(pythonPath)}:/usr/bin:/bin`,
+      PYTHONNOUSERSITE: "1",
+      PYTHONDONTWRITEBYTECODE: "1",
+    },
+  });
+  const result = JSON.parse(output.trim());
+  if (!within(runtimeRoot, result.executable)) {
+    throw new Error("Managed runtime Python resolves outside the packaged runtime.");
+  }
+  for (const name of MANAGED_RUNTIME_DISTRIBUTIONS) {
+    if (typeof result.packages?.[name] !== "string" || !result.packages[name]) {
+      throw new Error(`Managed runtime package is missing: ${name}.`);
+    }
+    if (typeof result.modulePaths?.[name] !== "string" || !within(runtimeRoot, result.modulePaths[name])) {
+      throw new Error(`Managed runtime module resolves outside the packaged runtime: ${name}.`);
+    }
+  }
+  return result;
+}
+
+export function verifyManagedRuntimeBundle(bundlePath, options = {}) {
+  const expectedPlatform = options.platform ?? process.platform;
+  const expectedArch = options.arch ?? process.arch;
+  const canonicalBundle = resolve(bundlePath);
+  if (!existsSync(canonicalBundle) || lstatSync(canonicalBundle).isSymbolicLink() || !statSync(canonicalBundle).isDirectory()) {
+    throw new Error(`Managed runtime bundle is missing or unsafe: ${canonicalBundle}`);
+  }
+  const manifestPath = join(canonicalBundle, "manifest.json");
+  const manifest = readRuntimeManifest(manifestPath, expectedPlatform, expectedArch);
+  const archivePath = resolve(canonicalBundle, validateRuntimeRelativePath(manifest.archive, "Managed runtime archive"));
+  if (
+    !within(canonicalBundle, archivePath)
+    || !existsSync(archivePath)
+    || lstatSync(archivePath).isSymbolicLink()
+    || !statSync(archivePath).isFile()
+  ) {
+    throw new Error("Managed runtime archive is missing or unsafe.");
+  }
+  if (statSync(archivePath).size > MAX_ARCHIVE_BYTES) throw new Error("Managed runtime archive exceeds 8 GiB.");
+  if (sha256File(archivePath) !== manifest.archiveSha256) {
+    throw new Error("Managed runtime archive hash does not match its manifest.");
+  }
+  validateArchiveEntries(archivePath);
+
+  const extractionRoot = mkdtempSync(join(tmpdir(), "qdevbot-runtime-verify-"));
+  try {
+    execFileSync("/usr/bin/tar", ["-xzf", archivePath, "-C", extractionRoot], {
+      stdio: "pipe",
+      timeout: 10 * 60_000,
+    });
+    verifyExtractedTree(extractionRoot, manifest.files);
+    const pythonPath = resolve(extractionRoot, manifest.pythonRelativePath);
+    if (!within(extractionRoot, pythonPath) || !existsSync(pythonPath) || !statSync(pythonPath).isFile()) {
+      throw new Error("Managed runtime Python executable is missing.");
+    }
+    accessSync(pythonPath, constants.X_OK);
+    const probe = (options.probeRunner ?? probeRuntimePython)(pythonPath, extractionRoot);
+    if (probe.pythonVersion !== manifest.versions.python) {
+      throw new Error(`Managed runtime python version mismatch: expected ${manifest.versions.python}, received ${probe.pythonVersion}.`);
+    }
+    for (const name of MANAGED_RUNTIME_DISTRIBUTIONS) {
+      if (probe.packages?.[name] !== manifest.versions[name]) {
+        throw new Error(`Managed runtime ${name} version mismatch: expected ${manifest.versions[name]}, received ${probe.packages?.[name] ?? "missing"}.`);
+      }
+    }
+  } finally {
+    rmSync(extractionRoot, { recursive: true, force: true });
+  }
+
+  return {
+    bundlePath: canonicalBundle,
+    manifestPath,
+    archivePath,
+    manifest,
+    manifestSha256: sha256File(manifestPath),
+    manifestHash: createHash("sha256").update(JSON.stringify(manifest)).digest("hex"),
+    archiveSha256: manifest.archiveSha256,
+  };
+}

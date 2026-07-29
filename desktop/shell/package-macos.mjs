@@ -22,6 +22,7 @@ import {
 } from "./extension-policy.mjs";
 import { computeInstallSourceInputs, install, verifyInstalledExtension } from "./install-extension.mjs";
 import { preparedSourceSha256, sha256File, sha256Text, sha256Tree } from "./integrity.mjs";
+import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -121,6 +122,20 @@ export function packageMacOS(options = {}) {
     throw new Error("Phase-one macOS packaging supports the current host architecture only; universal packaging is not attested.");
   }
 
+  const runtimeBundlePath = resolve(
+    options.managedRuntimeBundlePath
+      ?? process.env.QDEVBOT_MANAGED_RUNTIME_BUNDLE
+      ?? join(options.repoRoot ?? REPO_ROOT, ".cache", "qdevbot-managed-runtime", `macos-${requestedArch}`),
+  );
+  // Verify before the expensive Code - OSS build, then verify the copied bytes
+  // again in the final application. A fixture probe is an explicit test-only
+  // injection; production packaging always executes the bundled Python probe.
+  const runtimeBundle = verifyManagedRuntimeBundle(runtimeBundlePath, {
+    platform,
+    arch: requestedArch,
+    probeRunner: options.managedRuntimeProbeRunner,
+  });
+
   const prepared = validatePreparedInputs(options);
   const gulpPath = join(prepared.tree, "node_modules", ".bin", "gulp");
   if (!existsSync(gulpPath)) {
@@ -158,6 +173,23 @@ export function packageMacOS(options = {}) {
   const inventory = enforceBuiltInAllowlist(packagedExtensions, prepared.policy);
   const packagedExtensionManifest = verifyInstalledExtension(packagedQdevbot, sourceInputs);
 
+  const packagedRuntime = join(appPath, "Contents", "Resources", "qdevbot-runtime");
+  rmSync(packagedRuntime, { recursive: true, force: true });
+  mkdirSync(packagedRuntime, { recursive: true });
+  cpSync(runtimeBundle.manifestPath, join(packagedRuntime, "manifest.json"));
+  cpSync(runtimeBundle.archivePath, join(packagedRuntime, runtimeBundle.manifest.archive));
+  const verifiedPackagedRuntime = verifyManagedRuntimeBundle(packagedRuntime, {
+    platform,
+    arch: requestedArch,
+    probeRunner: options.managedRuntimeProbeRunner,
+  });
+  if (
+    verifiedPackagedRuntime.manifestHash !== runtimeBundle.manifestHash
+    || verifiedPackagedRuntime.archiveSha256 !== runtimeBundle.archiveSha256
+  ) {
+    throw new Error("Packaged managed runtime does not match the verified source bundle.");
+  }
+
   const manifest = {
     schemaVersion: 1,
     kind: "qdevbot-code-oss-macos-phase-one",
@@ -170,11 +202,14 @@ export function packageMacOS(options = {}) {
     policySha256: sha256File(prepared.policyPath),
     builtInExtensions: inventory.retained,
     universal: false,
-    managedRuntimeBundled: false,
+    managedRuntimeBundled: true,
+    managedRuntimeId: verifiedPackagedRuntime.manifest.runtimeId,
+    managedRuntimeManifestHash: verifiedPackagedRuntime.manifestHash,
+    managedRuntimeManifestSha256: verifiedPackagedRuntime.manifestSha256,
+    managedRuntimeArchiveSha256: verifiedPackagedRuntime.archiveSha256,
     cleanMachineAttested: false,
     limitations: [
       "Current-host architecture only; no universal binary attestation.",
-      "Managed Python/instrMCP runtime bundling is not part of phase one.",
       "Clean-machine launch has not been attested by this build step.",
     ],
   };

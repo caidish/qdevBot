@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,10 +13,53 @@ afterEach(() => {
 });
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+const sha256File = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 function write(path: string, value: string): void {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, value);
+}
+
+function runtimeFixture(root: string) {
+  const source = join(root, "runtime-source");
+  const bundle = join(root, "runtime-bundle");
+  const pythonPath = join(source, "bin", "python");
+  const markerPath = join(source, "share", "runtime.txt");
+  write(pythonPath, "#!/bin/sh\nexit 0\n");
+  chmodSync(pythonPath, 0o755);
+  write(markerPath, "managed runtime\n");
+  mkdirSync(bundle, { recursive: true });
+  const archivePath = join(bundle, "runtime.tar.gz");
+  execFileSync("/usr/bin/tar", ["-czf", archivePath, "-C", source, "."]);
+  const packages = {
+    ipykernel: "6.30.0",
+    instrmcp: "2.4.3",
+    jupyterlab: "4.5.6",
+    qcodes: "0.56.0",
+    qmeasure: "1.2.7",
+  };
+  const manifest = {
+    schemaVersion: 1,
+    runtimeId: "qdevbot-runtime-darwin-arm64-test",
+    platform: "darwin",
+    arch: "arm64",
+    archive: "runtime.tar.gz",
+    archiveSha256: sha256File(archivePath),
+    pythonRelativePath: "bin/python",
+    versions: { python: "3.12.12", ...packages },
+    files: {
+      "bin/python": { sha256: sha256File(pythonPath) },
+      "share/runtime.txt": { sha256: sha256File(markerPath) },
+    },
+  };
+  const manifestPath = join(bundle, "manifest.json");
+  write(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  return {
+    archivePath,
+    bundle,
+    manifest,
+    probe: () => ({ pythonVersion: "3.12.12", packages }),
+  };
 }
 
 function fixture() {
@@ -88,6 +132,7 @@ function fixture() {
   write(join(adapterNodeModulesPath, "dependency", "index.js.map"), "{}\n");
   mkdirSync(join(adapterNodeModulesPath, ".bin"), { recursive: true });
   symlinkSync("../dependency/index.js", join(adapterNodeModulesPath, ".bin", "dependency"));
+  const runtime = runtimeFixture(root);
 
   return {
     root,
@@ -99,6 +144,9 @@ function fixture() {
     policyPath,
     overlayPath,
     seriesPath,
+    runtime,
+    managedRuntimeBundlePath: runtime.bundle,
+    managedRuntimeProbeRunner: runtime.probe,
     installOptions: { cacheDir, extensionSrc, webviewDist, adapterDist, adapterNodeModulesPath },
   };
 }
@@ -141,12 +189,45 @@ describe("SHELL: controlled macOS package pipeline", () => {
     expect(observedEnvironment?.BUILD_SOURCEVERSION).toBe(item.commit);
     expect(result.manifest.codeOssCommit).toBe(item.commit);
     expect(result.manifest.universal).toBe(false);
-    expect(result.manifest.managedRuntimeBundled).toBe(false);
+    expect(result.manifest.managedRuntimeBundled).toBe(true);
+    expect(result.manifest.managedRuntimeId).toBe(item.runtime.manifest.runtimeId);
+    expect(result.manifest.managedRuntimeManifestHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.manifest.managedRuntimeArchiveSha256).toBe(item.runtime.manifest.archiveSha256);
     expect(result.manifest.cleanMachineAttested).toBe(false);
     expect(result.manifest.builtInExtensions).toEqual(["qdevbot-desktop", "theme-defaults", "theme-seti"]);
     expect(JSON.stringify(result.manifest)).not.toContain(item.root);
     expect(result.manifest).not.toHaveProperty("builtAt");
     expect(() => readFileSync(join(result.appPath, "Contents/Resources/app/extensions/github-authentication/package.json"))).toThrow();
+    const packagedRuntime = join(result.appPath, "Contents", "Resources", "qdevbot-runtime");
+    expect(JSON.parse(readFileSync(join(packagedRuntime, "manifest.json"), "utf8"))).toEqual(item.runtime.manifest);
+    expect(sha256File(join(packagedRuntime, "runtime.tar.gz"))).toBe(item.runtime.manifest.archiveSha256);
+  });
+
+  it("fails closed before the host build when the managed runtime is missing or tampered", () => {
+    const missing = fixture();
+    expect(() => packageMacOS({
+      ...missing,
+      managedRuntimeBundlePath: join(missing.root, "missing-runtime"),
+      platform: "darwin",
+      hostArch: "arm64",
+      runBuild: () => {},
+    })).toThrow(/managed runtime bundle.*missing/i);
+
+    const tampered = fixture();
+    writeFileSync(tampered.runtime.archivePath, "tampered runtime", "utf8");
+    expect(() => packageMacOS({ ...tampered, platform: "darwin", hostArch: "arm64", runBuild: () => {} }))
+      .toThrow(/archive hash/i);
+
+    const unsafe = fixture();
+    write(join(unsafe.runtime.bundle, "manifest.json"), `${JSON.stringify({
+      ...unsafe.runtime.manifest,
+      files: {
+        ...unsafe.runtime.manifest.files,
+        "share/outside": { symlink: "../../../etc/passwd" },
+      },
+    }, null, 2)}\n`);
+    expect(() => packageMacOS({ ...unsafe, platform: "darwin", hostArch: "arm64", runBuild: () => {} }))
+      .toThrow(/symbolic link escapes/i);
   });
 
   it("fails closed before build on pin drift, stale prepared inputs, or a missing upstream gulp", () => {
