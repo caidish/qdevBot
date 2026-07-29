@@ -1,9 +1,16 @@
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -16,6 +23,41 @@ const DEFAULT_MODEL_CONFIG: ModelConfig = {
   thinkingLevel: "high",
   providers: {},
 };
+
+const THINKING_LEVELS = new Set<ModelConfig["thinkingLevel"]>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
+
+function validateProviderName(value: string): string {
+  const provider = value.trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(provider)) {
+    throw new Error("Provider must use 1 to 64 letters, numbers, dots, underscores, or hyphens.");
+  }
+  return provider;
+}
+
+function validateModelId(value: string): string {
+  const modelId = value.trim();
+  if (!modelId || modelId.length > 200 || /\p{C}/u.test(modelId)) {
+    throw new Error("Default model must contain 1 to 200 printable characters.");
+  }
+  return modelId;
+}
+
+function validateBaseUrl(provider: string, value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const configured = value.trim();
+  if (!configured) return "";
+  const base = new URL(configured);
+  if (base.username || base.password || base.search || base.hash) {
+    throw new Error("Provider Base URL must not contain credentials, query parameters, or fragments.");
+  }
+  const loopback = base.hostname === "127.0.0.1" || base.hostname === "localhost" || base.hostname === "::1";
+  if (base.protocol !== "https:" && !(loopback && base.protocol === "http:")) {
+    throw new Error(`Provider ${provider} Base URL requires HTTPS except for an explicit loopback endpoint.`);
+  }
+  base.pathname = base.pathname.replace(/\/$/, "") || "/";
+  return base.toString().replace(/\/$/, "");
+}
 
 function modelIdFromReference(provider: string, reference: string): string {
   const prefix = `${provider}/`;
@@ -68,6 +110,7 @@ function verifiedModelsUrl(provider: string, configuredBaseUrl: string): URL {
 export class DesktopConfigService {
   readonly configDirectory: string;
   readonly modelConfigPath: string;
+  readonly lockPath: string;
 
   constructor(
     configDirectory = join(homedir(), ".qdevbot", "config"),
@@ -75,6 +118,7 @@ export class DesktopConfigService {
   ) {
     this.configDirectory = configDirectory;
     this.modelConfigPath = join(configDirectory, "model.json");
+    this.lockPath = join(configDirectory, "model.lock");
   }
 
   get() {
@@ -103,34 +147,37 @@ export class DesktopConfigService {
     defaultModel: string;
     thinkingLevel?: ModelConfig["thinkingLevel"];
   }) {
-    const provider = input.provider.trim();
-    const modelId = modelIdFromReference(provider, input.defaultModel.trim());
-    if (!provider) throw new Error("Provider is required.");
-    if (!modelId) throw new Error("Default model is required.");
-    const config = this.load();
-    const previous = config.providers[provider];
-    const apiKey = input.apiKey || previous?.apiKey || "";
-    if (!apiKey) throw new Error("API key is required for a new provider.");
-    const next = previous
-      ? {
-          ...previous,
-          baseUrl: input.baseUrl ?? previous.baseUrl,
-          apiKey,
-          models: previous.models.some((model) => model.id === modelId)
-            ? previous.models
-            : [...previous.models, defaultProvider(provider, input.baseUrl, apiKey, modelId).models[0]],
-        }
-      : defaultProvider(provider, input.baseUrl, apiKey, modelId);
-    config.providers[provider] = next;
-    config.defaultModel = `${provider}/${modelId}`;
-    if (input.thinkingLevel) config.thinkingLevel = input.thinkingLevel;
-    this.save(config);
-    return {
-      saved: true as const,
-      provider,
-      defaultModel: config.defaultModel,
-      thinkingLevel: config.thinkingLevel,
-    };
+    const provider = validateProviderName(input.provider);
+    const modelId = validateModelId(modelIdFromReference(provider, input.defaultModel));
+    const baseUrl = validateBaseUrl(provider, input.baseUrl);
+    if (input.thinkingLevel && !THINKING_LEVELS.has(input.thinkingLevel)) throw new Error("Thinking level is invalid.");
+    if (/\p{C}/u.test(input.apiKey) || input.apiKey.length > 16_384) throw new Error("API key is invalid.");
+    return this.withLock(() => {
+      const config = this.load();
+      const previous = config.providers[provider];
+      const apiKey = input.apiKey.trim() || previous?.apiKey || "";
+      if (!apiKey) throw new Error("API key is required for a new provider.");
+      const next = previous
+        ? {
+            ...previous,
+            baseUrl: baseUrl ?? previous.baseUrl,
+            apiKey,
+            models: previous.models.some((model) => model.id === modelId)
+              ? previous.models
+              : [...previous.models, defaultProvider(provider, baseUrl, apiKey, modelId).models[0]],
+          }
+        : defaultProvider(provider, baseUrl, apiKey, modelId);
+      config.providers[provider] = next;
+      config.defaultModel = `${provider}/${modelId}`;
+      if (input.thinkingLevel) config.thinkingLevel = input.thinkingLevel;
+      this.saveUnlocked(config);
+      return {
+        saved: true as const,
+        provider,
+        defaultModel: config.defaultModel,
+        thinkingLevel: config.thinkingLevel,
+      };
+    });
   }
 
   listModels(provider?: string) {
@@ -227,27 +274,58 @@ export class DesktopConfigService {
   }
 
   removeProvider(providerName: string, confirm: boolean) {
-    const provider = providerName.trim();
+    const provider = validateProviderName(providerName);
     if (!confirm) throw new Error("Explicit confirmation is required to remove a provider credential.");
-    const config = this.load();
-    if (!config.providers[provider]) throw new Error(`Provider is not configured: ${provider}.`);
-    delete config.providers[provider];
-    if (config.defaultModel.startsWith(`${provider}/`)) {
-      const replacement = Object.entries(config.providers)
-        .flatMap(([name, value]) => value.models.slice(0, 1).map((model) => `${name}/${model.id}`))[0];
-      config.defaultModel = replacement ?? "";
-    }
-    this.save(config);
-    return {
-      removed: true as const,
-      provider,
-      defaultModel: config.defaultModel || undefined,
-    };
+    return this.withLock(() => {
+      const config = this.load();
+      if (!config.providers[provider]) throw new Error(`Provider is not configured: ${provider}.`);
+      delete config.providers[provider];
+      if (config.defaultModel.startsWith(`${provider}/`)) {
+        const replacement = Object.entries(config.providers)
+          .flatMap(([name, value]) => value.models.slice(0, 1).map((model) => `${name}/${model.id}`))[0];
+        config.defaultModel = replacement ?? "";
+      }
+      this.saveUnlocked(config);
+      return {
+        removed: true as const,
+        provider,
+        defaultModel: config.defaultModel || undefined,
+      };
+    });
   }
 
   private load(): ModelConfig {
+    if (existsSync(this.configDirectory) && lstatSync(this.configDirectory).isSymbolicLink()) {
+      throw new Error("Desktop configuration directory cannot be a symbolic link.");
+    }
     if (!existsSync(this.modelConfigPath)) return structuredClone(DEFAULT_MODEL_CONFIG);
+    if (lstatSync(this.modelConfigPath).isSymbolicLink() || !statSync(this.modelConfigPath).isFile()) {
+      throw new Error("Desktop model configuration must be a regular non-symbolic-link file.");
+    }
+    if (statSync(this.modelConfigPath).size > MAX_CONFIG_BYTES) throw new Error("Desktop model configuration exceeds 2 MiB.");
     const parsed = JSON.parse(readFileSync(this.modelConfigPath, "utf8")) as Partial<ModelConfig>;
+    if (
+      typeof parsed.defaultModel !== "string"
+      || typeof parsed.thinkingLevel !== "string"
+      || !THINKING_LEVELS.has(parsed.thinkingLevel as ModelConfig["thinkingLevel"])
+      || !parsed.providers
+      || typeof parsed.providers !== "object"
+      || Array.isArray(parsed.providers)
+    ) throw new Error("Desktop model configuration is invalid.");
+    for (const [name, provider] of Object.entries(parsed.providers)) {
+      validateProviderName(name);
+      if (
+        !provider
+        || typeof provider !== "object"
+        || typeof provider.apiKey !== "string"
+        || typeof provider.baseUrl !== "string"
+        || typeof provider.api !== "string"
+        || !Array.isArray(provider.models)
+        || provider.models.some((model) => !model || typeof model.id !== "string" || typeof model.name !== "string")
+      ) throw new Error(`Desktop provider configuration is invalid: ${name}.`);
+      validateBaseUrl(name, provider.baseUrl);
+    }
+    chmodSync(this.modelConfigPath, 0o600);
     return {
       defaultModel: parsed.defaultModel ?? DEFAULT_MODEL_CONFIG.defaultModel,
       thinkingLevel: parsed.thinkingLevel ?? DEFAULT_MODEL_CONFIG.thinkingLevel,
@@ -255,12 +333,79 @@ export class DesktopConfigService {
     };
   }
 
-  private save(config: ModelConfig): void {
-    mkdirSync(this.configDirectory, { recursive: true, mode: 0o700 });
-    chmodSync(this.configDirectory, 0o700);
+  private saveUnlocked(config: ModelConfig): void {
     const temporary = `${this.modelConfigPath}.${process.pid}.${randomUUID()}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    const descriptor = openSync(temporary, "r");
+    try {
+      fsyncSync(descriptor);
+    } finally {
+      closeSync(descriptor);
+    }
     renameSync(temporary, this.modelConfigPath);
     chmodSync(this.modelConfigPath, 0o600);
+    const directoryDescriptor = openSync(this.configDirectory, "r");
+    try {
+      fsyncSync(directoryDescriptor);
+    } finally {
+      closeSync(directoryDescriptor);
+    }
+  }
+
+  private withLock<T>(operation: () => T): T {
+    if (existsSync(this.configDirectory) && lstatSync(this.configDirectory).isSymbolicLink()) {
+      throw new Error("Desktop configuration directory cannot be a symbolic link.");
+    }
+    mkdirSync(this.configDirectory, { recursive: true, mode: 0o700 });
+    chmodSync(this.configDirectory, 0o700);
+    let descriptor: number;
+    try {
+      descriptor = openSync(this.lockPath, "wx", 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !this.recoverStaleLock()) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          throw new Error("Desktop provider configuration is being changed by another process; retry after it finishes.");
+        }
+        throw error;
+      }
+      descriptor = openSync(this.lockPath, "wx", 0o600);
+    }
+    const inode = fstatSync(descriptor).ino;
+    try {
+      writeFileSync(descriptor, `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() })}\n`, "utf8");
+      fsyncSync(descriptor);
+      return operation();
+    } finally {
+      closeSync(descriptor);
+      if (existsSync(this.lockPath) && !lstatSync(this.lockPath).isSymbolicLink() && lstatSync(this.lockPath).ino === inode) {
+        unlinkSync(this.lockPath);
+      }
+    }
+  }
+
+  private recoverStaleLock(): boolean {
+    try {
+      if (lstatSync(this.lockPath).isSymbolicLink()) return false;
+      const value = JSON.parse(readFileSync(this.lockPath, "utf8")) as { pid?: unknown };
+      if (typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid < 1) return false;
+      try {
+        process.kill(value.pid, 0);
+        return false;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EPERM") return false;
+      }
+      unlinkSync(this.lockPath);
+      return true;
+    } catch {
+      if (
+        existsSync(this.lockPath)
+        && !lstatSync(this.lockPath).isSymbolicLink()
+        && statSync(this.lockPath).mtimeMs < Date.now() - 10 * 60_000
+      ) {
+        unlinkSync(this.lockPath);
+        return true;
+      }
+      return false;
+    }
   }
 }

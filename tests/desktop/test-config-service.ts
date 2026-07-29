@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -71,7 +71,7 @@ describe("DesktopConfigService", () => {
     );
   });
 
-  it("fails closed on rejected credentials, unsupported responses, and non-loopback HTTP", async () => {
+  it("fails closed on rejected credentials and refuses insecure credential endpoints before persistence", async () => {
     const rejected = vi.fn(async () => new Response("unauthorized secret detail", { status: 401 }));
     const directory = join(mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-")), "config");
     const service = new DesktopConfigService(directory, rejected as typeof fetch);
@@ -84,8 +84,19 @@ describe("DesktopConfigService", () => {
     });
     expect(JSON.stringify(await service.verifyProvider("custom"))).not.toContain("never-echo");
 
-    service.saveProvider({ provider: "plain-http", baseUrl: "http://models.example/v1", apiKey: "secret", defaultModel: "model" });
-    await expect(service.verifyProvider("plain-http")).rejects.toThrow(/requires HTTPS/i);
+    expect(() => service.saveProvider({
+      provider: "plain-http",
+      baseUrl: "http://models.example/v1",
+      apiKey: "secret",
+      defaultModel: "model",
+    })).toThrow(/requires HTTPS/i);
+    expect(() => service.saveProvider({
+      provider: "credential-url",
+      baseUrl: "https://user:secret@models.example/v1?api_key=secret",
+      apiKey: "secret",
+      defaultModel: "model",
+    })).toThrow(/must not contain credentials/i);
+    expect(readFileSync(service.modelConfigPath, "utf8")).not.toContain("plain-http");
   });
 
   it("requires confirmation to remove a credential and selects a remaining default model", () => {
@@ -101,5 +112,25 @@ describe("DesktopConfigService", () => {
     });
     expect(service.get().configuredProviders.map((provider) => provider.provider)).toEqual(["first"]);
     expect(readFileSync(service.modelConfigPath, "utf8")).not.toContain("second-secret");
+  });
+
+  it("rejects symlinked configuration and a concurrent live writer without mutating the existing key", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-"));
+    const configDirectory = join(root, "config");
+    const service = new DesktopConfigService(configDirectory);
+    service.saveProvider({ provider: "first", apiKey: "first-secret", defaultModel: "model-a" });
+    writeFileSync(service.lockPath, `${JSON.stringify({ pid: process.pid })}\n`, "utf8");
+
+    expect(() => service.saveProvider({ provider: "second", apiKey: "second-secret", defaultModel: "model-b" }))
+      .toThrow(/another process/i);
+    expect(readFileSync(service.modelConfigPath, "utf8")).not.toContain("second-secret");
+
+    const linkedDirectory = join(root, "linked-config");
+    mkdirSync(linkedDirectory);
+    const outside = join(root, "outside-model.json");
+    writeFileSync(outside, "{}\n", "utf8");
+    symlinkSync(outside, join(linkedDirectory, "model.json"));
+    const linked = new DesktopConfigService(linkedDirectory);
+    expect(() => linked.get()).toThrow(/non-symbolic-link/i);
   });
 });
