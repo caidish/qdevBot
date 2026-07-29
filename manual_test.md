@@ -61,6 +61,17 @@ This plan covers only clean-Mac and real-laboratory behavior that the simulated 
 - **Expected**: Emergency Stop bypasses Agent/notebook flow, aborts promptly, runs the declared safety sequence once, records final readbacks, and never waits for ordinary execution consent.
 - [ ] Pass / Fail
 
+## Test: Station-owned safety provider authorization and independent path
+- **Precondition**: A laboratory-owner-reviewed provider package with recorded provider ID/revision, executable hash, exact Station/driver/runtime/endpoint hashes, declared health/final-readback sets, preserve-state policy, a physical protocol evidence digest, and an independent transport/I/O log. This is not satisfied by a generic QCoDeS driver or `station.yaml` alone.
+- **Steps**:
+  1. Install the reviewed provider, inspect its immutable implementation attestation, and grant the exact Station authorization with the laboratory owner present.
+  2. Copy only the provider tuple/descriptor to a different Station revision and confirm it remains `provider-unavailable`; restore the authorized revision and confirm readiness.
+  3. Start a harmless control run, hang the Agent, Jupyter kernel, and InstrMCP path, then invoke Emergency Stop while measuring provider-dispatch latency from the independent log.
+  4. Repeat Stop with preserve-state disabled; if the provider is separately approved for preserve-state, repeat with it enabled. Attempt an unsupported preserve request as a negative case.
+  5. In a laboratory-approved fault run, terminate Desktop after provider dispatch but before acknowledgement, relaunch, and reconcile the same operation ID without issuing a second physical write.
+- **Expected**: Authorization is bound to the exact Station/snapshot/runtime/endpoint/driver/readback authority and cannot be replayed; provider abort dispatch does not wait for the hung kernel; final readbacks are fresh and complete; preserve behavior follows both descriptor and authorization; the provider executes each operation ID once; an unknown crash outcome stays locked for explicit read-only reconciliation. Record provider tuple, authorization ID, evidence digest, abort latency, physical I/O count, and final readings.
+- [ ] Pass / Fail
+
 ## Test: Real disconnect, recovery, and no replay
 - **Precondition**: A reversible measurement with unique operation IDs and independent hardware/cell/tool logs; approved methods to interrupt JupyterLab, kernel, InstrMCP, and Agent separately.
 - **Steps**:
