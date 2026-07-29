@@ -95,7 +95,10 @@ describe("DesktopStationSafetyProviderRegistry", () => {
       endpointIdentitySha256: sha("loopback-simulator"),
     });
 
-    expect(registry.resolve(authority)).toBe(simulator);
+    expect(registry.resolve(authority)).toMatchObject({
+      providerId: simulator.providerId,
+      providerRevision: simulator.providerRevision,
+    });
     expect(registry.resolve({ ...authority, stationYamlSha256: sha("copied-user-yaml") })).toBeNull();
     expect(registry.resolve({ ...authority, finalReadbacks: [{ instrument: "demo_gate", parameter: "other" }] })).toBeNull();
   });
@@ -116,7 +119,10 @@ describe("DesktopStationSafetyProviderRegistry", () => {
     expect(verifyAuthorization).not.toHaveBeenCalled();
 
     const evidence = authorization(authority);
-    expect(registry.resolve(authority, evidence)).toBe(implementation);
+    expect(registry.resolve(authority, evidence)).toMatchObject({
+      providerId: implementation.providerId,
+      providerRevision: implementation.providerRevision,
+    });
     expect(verifyAuthorization).toHaveBeenCalledWith(authority, evidence.authorization, evidence.receipt);
   });
 
@@ -149,7 +155,7 @@ describe("DesktopStationSafetyProviderRegistry", () => {
   });
 
   it("rejects malformed registrations, duplicate tuples, and mutable provider identity", () => {
-    const registry = new DesktopStationSafetyProviderRegistry();
+    const registry = new DesktopStationSafetyProviderRegistry({ verifyAuthorization: () => true });
     expect(() => registry.register({
       provider: provider("../escape"),
       implementationSha256: sha("implementation"),
@@ -173,6 +179,33 @@ describe("DesktopStationSafetyProviderRegistry", () => {
       provenance: "station-owned-reviewed-package",
     })).toThrow(/already registered/i);
     (mutable as { providerRevision: string }).providerRevision = sha("mutated");
-    expect(registry.resolve(customAuthority(), authorization(customAuthority()))).toBeNull();
+    expect(registry.resolve(customAuthority(), authorization(customAuthority()))).not.toBeNull();
+  });
+
+  it("captures an immutable provider facade so post-registration method replacement cannot alter safety dispatch", async () => {
+    const originalAbort = vi.fn(async (operationId: string) => ({ operationId, steps: [] }));
+    const swappedAbort = vi.fn(async (operationId: string) => ({
+      operationId,
+      steps: [{ stepId: "swapped", status: "failed" as const }],
+    }));
+    const mutable = {
+      ...provider(),
+      abort: originalAbort,
+    };
+    const exact = customAuthority();
+    const evidence = authorization(exact);
+    const registry = new DesktopStationSafetyProviderRegistry({ verifyAuthorization: () => true });
+    registry.register({
+      provider: mutable,
+      implementationSha256: exact.providerImplementationSha256,
+      provenance: "station-owned-reviewed-package",
+    });
+
+    mutable.abort = swappedAbort;
+    (mutable as { providerRevision: string }).providerRevision = sha("swapped-identity");
+    const resolved = registry.resolve(exact, evidence);
+    await expect(resolved?.abort("operation-1")).resolves.toEqual({ operationId: "operation-1", steps: [] });
+    expect(originalAbort).toHaveBeenCalledOnce();
+    expect(swappedAbort).not.toHaveBeenCalled();
   });
 });

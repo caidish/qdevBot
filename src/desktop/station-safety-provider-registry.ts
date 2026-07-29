@@ -286,6 +286,23 @@ function isExactBundledSimulatorAuthority(authority: DesktopStationSafetyProvide
     && authority.credentialRef === null;
 }
 
+function immutableProviderFacade(provider: DesktopStationSafetyProvider): DesktopStationSafetyProvider {
+  const providerId = provider.providerId;
+  const providerRevision = provider.providerRevision;
+  const checkHealth = provider.checkHealth.bind(provider);
+  const abort = provider.abort.bind(provider);
+  const finalize = provider.finalize.bind(provider);
+  const readFinal = provider.readFinal.bind(provider);
+  return Object.freeze({
+    providerId,
+    providerRevision,
+    checkHealth,
+    abort,
+    finalize,
+    readFinal,
+  });
+}
+
 export class DesktopStationSafetyProviderRegistry {
   private readonly providers = new Map<string, RegisteredProvider>();
   private readonly verifyAuthorization: DesktopStationSafetyAuthorizationVerifier;
@@ -354,7 +371,11 @@ export class DesktopStationSafetyProviderRegistry {
   private add(record: RegisteredProvider): void {
     const key = this.key(record.providerId, record.providerRevision);
     if (this.providers.has(key)) throw new Error("Station safety provider tuple is already registered.");
-    this.providers.set(key, Object.freeze({ ...record }));
+    const provider = immutableProviderFacade(record.provider);
+    if (provider.providerId !== record.providerId || provider.providerRevision !== record.providerRevision) {
+      throw new Error("Station safety provider identity changed during registration.");
+    }
+    this.providers.set(key, Object.freeze({ ...record, provider }));
   }
 
   private key(providerId: string, providerRevision: string): string {
