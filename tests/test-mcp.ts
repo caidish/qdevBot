@@ -1255,5 +1255,7 @@ describe("InstrMCPAdapter policy-disabled tools", () => {
         error: 'Tool "measureit_kill_sweep" is disabled by QDevBot policy.',
       }) }],
     });
+    expect(() => adapter.setToolEnabled("measureit_kill_sweep", true)).toThrow(/safety policy/i);
+    expect(() => adapter.setToolEnabled("invented_tool", false)).toThrow(/unknown instrmcp tool/i);
   });
 });

@@ -10,6 +10,19 @@ export const QDEVBOT_DESKTOP_ADAPTER_VERSION = "0.1.0" as const;
 export const QDEVBOT_CODE_OSS_REVISION = "fabdb6a30b49f79a7aba0f2ad9df9b399473380f" as const;
 
 export type DesktopKernelMode = "control" | "analysis";
+export type DesktopAgentProfile = "measurement" | "coding";
+export interface DesktopInstrMcpParamFilter {
+  enabled: boolean;
+  drivers: Record<string, { hidden: string[] }>;
+}
+
+export interface DesktopInstrMcpConfiguration {
+  available: boolean;
+  connected: boolean;
+  tools: Array<{ name: string; description: string; enabled: boolean; policyLocked: boolean }>;
+  instruments: Array<{ name: string; type?: string; parameters?: string[] }>;
+  paramFilter: DesktopInstrMcpParamFilter;
+}
 export type DesktopSessionStatus =
   | "starting"
   | "running"
@@ -122,6 +135,7 @@ export interface DesktopSessionSummary {
   status: DesktopSessionStatus;
   kernelMode: DesktopKernelMode;
   model: string;
+  profile?: DesktopAgentProfile;
   qdevbotSessionRef?: string;
   startedAt: string;
   endedAt?: string;
@@ -263,6 +277,7 @@ export interface DesktopInitializePayload {
   sessionId?: string;
   modelOverride?: string;
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  profile?: DesktopAgentProfile;
   mcpEndpoint?: DesktopMcpEndpoint;
   stationHealth?: DesktopStationHealth;
 }
@@ -279,6 +294,7 @@ export interface DesktopRequestPayloads {
     projectPath: string;
     experimentId: string;
     stationHealth: DesktopStationHealth;
+    profile?: DesktopAgentProfile;
   };
   "project.create": { path: string; name: string };
   "project.open": { path: string; initializeIfNeeded?: boolean };
@@ -297,6 +313,7 @@ export interface DesktopRequestPayloads {
     kernelMode: DesktopKernelMode;
     model: string;
     thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+    profile?: DesktopAgentProfile;
     confirmConcurrentAnalysis?: boolean;
   };
   "experiment.stop": { projectId: string; experimentId: string; preserveDeclaredState?: boolean };
@@ -340,6 +357,9 @@ export interface DesktopRequestPayloads {
   };
   "config.verifyProvider": { provider: string };
   "config.removeProvider": { provider: string; confirm: boolean };
+  "instrmcp.config.get": Record<string, never>;
+  "instrmcp.tool.setEnabled": { toolName: string; enabled: boolean };
+  "instrmcp.paramFilter.save": { paramFilter: DesktopInstrMcpParamFilter };
   "model.list": { provider?: string };
   "audit.list": {
     projectId: string;
@@ -480,6 +500,9 @@ export interface DesktopResponsePayloads {
     message: string;
   };
   "config.removeProvider": { removed: true; provider: string; defaultModel?: string };
+  "instrmcp.config.get": { config: DesktopInstrMcpConfiguration };
+  "instrmcp.tool.setEnabled": { config: DesktopInstrMcpConfiguration };
+  "instrmcp.paramFilter.save": { config: DesktopInstrMcpConfiguration };
   "model.list": {
     models: Array<{ provider: string; modelId: string; name: string; reasoning: boolean }>;
   };
@@ -724,6 +747,9 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "config.saveProvider": true,
   "config.verifyProvider": true,
   "config.removeProvider": true,
+  "instrmcp.config.get": true,
+  "instrmcp.tool.setEnabled": true,
+  "instrmcp.paramFilter.save": true,
   "model.list": true,
   "audit.list": true,
   "data.external.discover": true,

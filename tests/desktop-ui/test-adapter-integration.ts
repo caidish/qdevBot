@@ -68,6 +68,18 @@ class FakeBridge implements DesktopAgentBridge {
     return fixtureHarnessState();
   }
 
+  getInstrMcpConfiguration() {
+    return { available: false, connected: false, tools: [], instruments: [], paramFilter: { enabled: true, drivers: {} } };
+  }
+
+  setInstrMcpToolEnabled(): never {
+    throw new Error("InstrMCP is not available in this fixture.");
+  }
+
+  setInstrMcpParamFilter(): never {
+    throw new Error("InstrMCP is not available in this fixture.");
+  }
+
   private publish(event: DesktopAgentBridgeEvent): void {
     for (const listener of this.listeners) listener(event);
   }

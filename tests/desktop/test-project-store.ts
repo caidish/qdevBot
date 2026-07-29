@@ -60,6 +60,7 @@ describe("DesktopProjectStore", () => {
       experimentId: experiment.experimentId,
       kernelMode: "control",
       model: "gpt-5.6-terra",
+      profile: "coding",
       qdevbotSessionRef: "/tmp/session.jsonl",
     });
     const analysis = store.createSession({
@@ -73,7 +74,9 @@ describe("DesktopProjectStore", () => {
     const sessions = reopened.experiments[0].sessions;
     expect(sessions.map((session) => session.kernelMode)).toEqual(["control", "analysis"]);
     expect(sessions.find((session) => session.sessionId === control.sessionId)?.status).toBe("running");
+    expect(sessions.find((session) => session.sessionId === control.sessionId)?.profile).toBe("coding");
     expect(sessions.find((session) => session.sessionId === analysis.sessionId)?.status).toBe("starting");
+    expect(sessions.find((session) => session.sessionId === analysis.sessionId)?.profile).toBe("measurement");
   });
 
   it("freezes a Station snapshot once and rejects in-place replacement", () => {

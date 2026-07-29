@@ -127,6 +127,7 @@ export class DesktopDiagnosticsService {
             status: session.status,
             kernelMode: session.kernelMode,
             model: session.model,
+            profile: session.profile,
             startedAt: session.startedAt,
             endedAt: session.endedAt,
           })),

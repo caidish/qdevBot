@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
+  DesktopAgentProfile,
   DesktopEvent,
   DesktopEventPayloads,
   DesktopEventType,
@@ -80,6 +81,7 @@ export interface StartExperimentInput {
   kernelMode: DesktopKernelMode;
   model: string;
   thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  profile?: DesktopAgentProfile;
   confirmConcurrentAnalysis?: boolean;
 }
 
@@ -243,6 +245,7 @@ export class DesktopLifecycleSupervisor {
       experimentId: input.experimentId,
       kernelMode: input.kernelMode,
       model: input.model,
+      profile: input.profile,
     });
     const active: ActiveKernel = {
       kernelId: kernel.kernelId,

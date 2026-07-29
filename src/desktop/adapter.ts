@@ -13,10 +13,13 @@ import {
   DESKTOP_SCHEMA_VERSION,
   QDEVBOT_CODE_OSS_REVISION,
   QDEVBOT_DESKTOP_ADAPTER_VERSION,
+  type DesktopAgentProfile,
   type DesktopEvent,
   type DesktopEventPayloads,
   type DesktopEventType,
   type DesktopHarnessState,
+  type DesktopInstrMcpConfiguration,
+  type DesktopInstrMcpParamFilter,
   type DesktopMcpEndpoint,
   type DesktopRequest,
   type DesktopRequestMethod,
@@ -45,6 +48,45 @@ import { DesktopStationHealthService } from "./station-health-service.js";
 import { DesktopDataProvenanceService } from "./data-provenance-service.js";
 import { DesktopDiagnosticsService } from "./diagnostics-service.js";
 import type { MCPServerConfig } from "../config.js";
+import { DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS } from "../mcp/instrmcp-adapter.js";
+
+function validateInstrMcpToolName(value: string): string {
+  const name = value.trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(name)) {
+    throw new Error("InstrMCP tool name is invalid.");
+  }
+  return name;
+}
+
+function validateInstrMcpParamFilter(value: DesktopInstrMcpParamFilter): DesktopInstrMcpParamFilter {
+  if (!value || typeof value !== "object" || typeof value.enabled !== "boolean") {
+    throw new Error("InstrMCP parameter filter is invalid.");
+  }
+  if (!value.drivers || typeof value.drivers !== "object" || Array.isArray(value.drivers)) {
+    throw new Error("InstrMCP parameter-filter drivers must be an object.");
+  }
+  const entries = Object.entries(value.drivers);
+  if (entries.length > 100) throw new Error("InstrMCP parameter filter may contain at most 100 drivers.");
+  const drivers: DesktopInstrMcpParamFilter["drivers"] = {};
+  for (const [rawDriver, filter] of entries) {
+    const driver = rawDriver.trim();
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(driver)) {
+      throw new Error(`InstrMCP driver name is invalid: ${rawDriver}.`);
+    }
+    if (!filter || !Array.isArray(filter.hidden) || filter.hidden.length > 500) {
+      throw new Error(`InstrMCP hidden-parameter list is invalid for driver: ${driver}.`);
+    }
+    const hidden = filter.hidden.map((rawPattern) => {
+      const pattern = rawPattern.trim();
+      if (!pattern || pattern.length > 200 || !/^[a-zA-Z0-9_.*:-]+$/.test(pattern)) {
+        throw new Error(`InstrMCP parameter pattern is invalid for driver ${driver}: ${rawPattern}.`);
+      }
+      return pattern;
+    });
+    drivers[driver] = { hidden: [...new Set(hidden)] };
+  }
+  return { enabled: value.enabled, drivers };
+}
 
 export type DesktopAgentBridgeEvent = {
   [E in DesktopEventType]: { eventType: E; payload: DesktopEventPayloads[E] };
@@ -58,12 +100,16 @@ export interface DesktopAgentBridge {
   continueAfterResume(health: DesktopStationHealth): Promise<void>;
   subscribe(listener: (event: DesktopAgentBridgeEvent) => void): () => void;
   getHarnessState(): DesktopHarnessState;
+  getInstrMcpConfiguration(): DesktopInstrMcpConfiguration;
+  setInstrMcpToolEnabled(toolName: string, enabled: boolean): DesktopInstrMcpConfiguration;
+  setInstrMcpParamFilter(paramFilter: DesktopInstrMcpParamFilter): DesktopInstrMcpConfiguration;
 }
 
 export interface CreateDesktopAgentBridgeOptions {
   cwd: string;
   model?: string;
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  profile?: DesktopAgentProfile;
   resumeSession?: string;
   instrMcpConfig?: MCPServerConfig;
   instrumentAccess: "disabled" | "required";
@@ -227,6 +273,40 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
     };
   }
 
+  getInstrMcpConfiguration(): DesktopInstrMcpConfiguration {
+    const adapter = this.bot.instrMCPAdapter;
+    if (!adapter) {
+      return { available: false, connected: false, tools: [], instruments: [], paramFilter: { enabled: true, drivers: {} } };
+    }
+    const mandatory = new Set<string>(DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS);
+    return {
+      available: true,
+      connected: adapter.isConnected(),
+      tools: adapter.searchAll("").map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        enabled: !adapter.isToolDisabled(tool.name),
+        policyLocked: mandatory.has(tool.name),
+      })),
+      instruments: adapter.getInstrumentInventory(),
+      paramFilter: structuredClone(adapter.getParamFilter()),
+    };
+  }
+
+  setInstrMcpToolEnabled(toolName: string, enabled: boolean): DesktopInstrMcpConfiguration {
+    const adapter = this.bot.instrMCPAdapter;
+    if (!adapter) throw new Error("InstrMCP is not available in the current Agent Session.");
+    adapter.setToolEnabled(toolName, enabled);
+    return this.getInstrMcpConfiguration();
+  }
+
+  setInstrMcpParamFilter(paramFilter: DesktopInstrMcpParamFilter): DesktopInstrMcpConfiguration {
+    const adapter = this.bot.instrMCPAdapter;
+    if (!adapter) throw new Error("InstrMCP is not available in the current Agent Session.");
+    adapter.setParamFilter(structuredClone(paramFilter));
+    return this.getInstrMcpConfiguration();
+  }
+
   private publish(event: DesktopAgentBridgeEvent): void {
     for (const listener of this.listeners) listener(event);
   }
@@ -243,6 +323,7 @@ async function createDefaultAgentBridge(
     cwd: options.cwd,
     model: options.model,
     thinkingLevel: options.thinkingLevel,
+    profile: options.profile,
     resumeSession: options.resumeSession,
     instrMcpConfig: options.instrMcpConfig,
     instrumentAccess: options.instrumentAccess,
@@ -460,6 +541,7 @@ export class DesktopAdapter {
             kernelMode: payload.kernelMode,
             model: payload.model,
             thinkingLevel: payload.thinkingLevel,
+            profile: payload.profile ?? "measurement",
             confirmConcurrentAnalysis: payload.confirmConcurrentAnalysis,
           });
           this.experimentId = payload.experimentId;
@@ -470,6 +552,7 @@ export class DesktopAdapter {
               cwd: project.projectPath,
               model: payload.model,
               thinkingLevel: payload.thinkingLevel,
+              profile: payload.profile ?? "measurement",
               instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
               instrumentAccess: payload.kernelMode === "control" ? "required" : "disabled",
             });
@@ -487,6 +570,7 @@ export class DesktopAdapter {
             kernelMode: result.session.kernelMode,
             stationSnapshotId: experiment.stationSnapshotId,
             stationHealth: result.stationHealth,
+            profile: result.session.profile ?? "measurement",
           }, payload.experimentId);
           return this.success(request, {
             session: result.session,
@@ -799,6 +883,35 @@ export class DesktopAdapter {
             payload.confirm,
           )) as DesktopResponse<M>;
         }
+        case "instrmcp.config.get":
+          return this.success(request, {
+            config: this.requireAgent().getInstrMcpConfiguration(),
+          }) as DesktopResponse<M>;
+        case "instrmcp.tool.setEnabled": {
+          const payload = request.payload as DesktopRequest<"instrmcp.tool.setEnabled">["payload"];
+          const toolName = validateInstrMcpToolName(payload.toolName);
+          const current = this.requireAgent().getInstrMcpConfiguration();
+          const tool = current.tools.find((candidate) => candidate.name === toolName);
+          if (!tool) throw new Error(`Unknown InstrMCP tool: ${toolName}.`);
+          if (tool.policyLocked && payload.enabled) {
+            throw new Error(`Tool is disabled by Desktop safety policy and cannot be enabled: ${toolName}.`);
+          }
+          const config = this.requireAgent().setInstrMcpToolEnabled(toolName, payload.enabled);
+          this.appendAudit("tool", "InstrMCP tool visibility changed", { toolName, enabled: payload.enabled });
+          return this.success(request, { config }) as DesktopResponse<M>;
+        }
+        case "instrmcp.paramFilter.save": {
+          const payload = request.payload as DesktopRequest<"instrmcp.paramFilter.save">["payload"];
+          const paramFilter = validateInstrMcpParamFilter(payload.paramFilter);
+          const config = this.requireAgent().setInstrMcpParamFilter(paramFilter);
+          this.appendAudit("tool", "InstrMCP parameter visibility changed", {
+            enabled: paramFilter.enabled,
+            driverCount: Object.keys(paramFilter.drivers).length,
+            hiddenPatternCount: Object.values(paramFilter.drivers)
+              .reduce((count, driver) => count + driver.hidden.length, 0),
+          });
+          return this.success(request, { config }) as DesktopResponse<M>;
+        }
         case "model.list":
           return this.success(request, {
             models: this.configService.listModels((request.payload as { provider?: string }).provider),
@@ -917,6 +1030,7 @@ export class DesktopAdapter {
       cwd: payload.projectPath,
       model: payload.modelOverride,
       thinkingLevel: payload.thinkingLevel,
+      profile: payload.profile ?? "measurement",
       instrumentAccess: "disabled",
     });
     this.emitHarnessState(request.requestId);
@@ -932,17 +1046,18 @@ export class DesktopAdapter {
     await this.closeCurrentProject(false);
     this.setProject(DesktopProjectStore.open(payload.projectPath));
     this.experimentId = payload.experimentId;
-    await this.replaceAgent({
-      cwd: payload.projectPath,
-      resumeSession: payload.sessionRef,
-      instrumentAccess: "disabled",
-    });
-    await this.agent!.continueAfterResume(payload.stationHealth);
     const experiment = this.requireProject().getProject().experiments.find((item) => item.experimentId === payload.experimentId);
     const session = experiment?.sessions.find((item) => item.qdevbotSessionRef === payload.sessionRef)
       ?? experiment?.sessions[experiment.sessions.length - 1];
     if (!session) throw new Error("Persistent Agent Session is not linked to this Desktop Experiment.");
     this.sessionId = session.sessionId;
+    await this.replaceAgent({
+      cwd: payload.projectPath,
+      resumeSession: payload.sessionRef,
+      profile: payload.profile ?? session.profile ?? "measurement",
+      instrumentAccess: "disabled",
+    });
+    await this.agent!.continueAfterResume(payload.stationHealth);
     this.emitHarnessState(request.requestId);
     return this.success(request, { session, runtime: this.runtimeStatus() });
   }

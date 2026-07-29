@@ -40,6 +40,16 @@ class FakeBridge implements DesktopAgentBridge {
   readonly abort = vi.fn(async () => {});
   readonly dispose = vi.fn(async () => {});
   readonly continueAfterResume = vi.fn(async () => {});
+  private instrMcpConfig = {
+    available: true,
+    connected: true,
+    tools: [
+      { name: "qcodes_get_parameter", description: "Read a parameter", enabled: true, policyLocked: false },
+      { name: "measureit_kill_sweep", description: "Kill sweep", enabled: false, policyLocked: true },
+    ],
+    instruments: [{ name: "demo_gate", type: "MockDAC", parameters: ["dac1"] }],
+    paramFilter: { enabled: true, drivers: {} as Record<string, { hidden: string[] }> },
+  };
   private listeners = new Set<(event: DesktopAgentBridgeEvent) => void>();
 
   subscribe(listener: (event: DesktopAgentBridgeEvent) => void): () => void {
@@ -63,6 +73,22 @@ class FakeBridge implements DesktopAgentBridge {
       workspace: { path: "/tmp/project" },
       approval: { pending: false },
     };
+  }
+
+  getInstrMcpConfiguration() {
+    return structuredClone(this.instrMcpConfig);
+  }
+
+  setInstrMcpToolEnabled(toolName: string, enabled: boolean) {
+    const tool = this.instrMcpConfig.tools.find((candidate) => candidate.name === toolName);
+    if (!tool) throw new Error(`Unknown InstrMCP tool: ${toolName}.`);
+    tool.enabled = enabled;
+    return this.getInstrMcpConfiguration();
+  }
+
+  setInstrMcpParamFilter(paramFilter: { enabled: boolean; drivers: Record<string, { hidden: string[] }> }) {
+    this.instrMcpConfig.paramFilter = structuredClone(paramFilter);
+    return this.getInstrMcpConfiguration();
   }
 
   private publish(event: DesktopAgentBridgeEvent): void {
@@ -99,6 +125,7 @@ function setup(options: {
     experimentId: experiment.experimentId,
     kernelMode: "control",
     model: "gpt-5.6-terra",
+    profile: "coding",
     qdevbotSessionRef: "/tmp/persistent.jsonl",
   });
   const bridges: FakeBridge[] = [];
@@ -158,6 +185,7 @@ describe("DesktopAdapter", () => {
       projectPath,
       modelOverride: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
+      profile: "coding",
     }));
 
     expect(response.ok).toBe(true);
@@ -168,6 +196,7 @@ describe("DesktopAdapter", () => {
       cwd: projectPath,
       model: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
+      profile: "coding",
       instrumentAccess: "disabled",
     }));
     expect(await adapter.handle(request("desktop.state.get", {}))).toMatchObject({
@@ -250,6 +279,7 @@ describe("DesktopAdapter", () => {
     expect(response.ok).toBe(true);
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
       resumeSession: "/tmp/persistent.jsonl",
+      profile: "coding",
       instrumentAccess: "disabled",
     }));
     expect(bridges[1].continueAfterResume).toHaveBeenCalledOnce();
@@ -302,6 +332,57 @@ describe("DesktopAdapter", () => {
     });
     expect(JSON.stringify(config)).not.toContain("adapter-secret");
     expect(models).toMatchObject({ ok: true, payload: { models: [{ modelId: "gpt-5.6-terra" }] } });
+  });
+
+  it("exposes live InstrMCP configuration and applies only validated, policy-safe visibility changes", async () => {
+    const { adapter, bridges, experiment, projectPath } = setup();
+    await adapter.handle(request("initialize", { projectPath, experimentId: experiment.experimentId }));
+
+    expect(await adapter.handle(request("instrmcp.config.get", {}))).toMatchObject({
+      ok: true,
+      payload: {
+        config: {
+          available: true,
+          connected: true,
+          tools: [
+            { name: "qcodes_get_parameter", enabled: true, policyLocked: false },
+            { name: "measureit_kill_sweep", enabled: false, policyLocked: true },
+          ],
+          instruments: [{ name: "demo_gate", type: "MockDAC" }],
+        },
+      },
+    });
+
+    const disabled = await adapter.handle(request("instrmcp.tool.setEnabled", {
+      toolName: "qcodes_get_parameter",
+      enabled: false,
+    }));
+    expect(disabled.ok).toBe(true);
+    expect((disabled.payload as { config: { tools: Array<{ name: string; enabled: boolean }> } }).config.tools)
+      .toContainEqual(expect.objectContaining({ name: "qcodes_get_parameter", enabled: false }));
+    expect(bridges[0].getInstrMcpConfiguration().tools[0].enabled).toBe(false);
+
+    expect(await adapter.handle(request("instrmcp.paramFilter.save", {
+      paramFilter: {
+        enabled: true,
+        drivers: { MockDAC: { hidden: ["ch*.voltage", "ch*.voltage"] } },
+      },
+    }))).toMatchObject({
+      ok: true,
+      payload: { config: { paramFilter: { drivers: { MockDAC: { hidden: ["ch*.voltage"] } } } } },
+    });
+
+    expect(await adapter.handle(request("instrmcp.tool.setEnabled", {
+      toolName: "measureit_kill_sweep",
+      enabled: true,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/safety policy/i) } });
+    expect(await adapter.handle(request("instrmcp.tool.setEnabled", {
+      toolName: "invented_tool",
+      enabled: false,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown instrmcp tool/i) } });
+    expect(await adapter.handle(request("instrmcp.paramFilter.save", {
+      paramFilter: { enabled: true, drivers: { MockDAC: { hidden: ["../../secret"] } } },
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/pattern is invalid/i) } });
   });
 
   it("stores remote Station credentials privately and returns only non-secret Station metadata", async () => {
@@ -475,12 +556,13 @@ describe("DesktopAdapter", () => {
       kernelMode: "control",
       model: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
+      profile: "coding",
     }));
 
     expect(started).toMatchObject({
       ok: true,
       payload: {
-        session: { kernelMode: "control", status: "running", qdevbotSessionRef: "/tmp/fake-session.jsonl" },
+        session: { kernelMode: "control", status: "running", profile: "coding", qdevbotSessionRef: "/tmp/fake-session.jsonl" },
         runtime: { projectServer: "ready", kernel: "ready", instrMcp: "connected" },
       },
     });
@@ -493,6 +575,7 @@ describe("DesktopAdapter", () => {
     expect(runtimeDriver.bindInstrMcp).toHaveBeenCalledBefore(vi.mocked(runtimeDriver.checkStation));
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
       instrMcpConfig: { url: "http://127.0.0.1:8123/mcp" },
+      profile: "coding",
       instrumentAccess: "required",
     }));
     expect(DesktopProjectStore.open(projectPath).getProject().experiments[0].stationSnapshotId).toEqual(expect.any(String));

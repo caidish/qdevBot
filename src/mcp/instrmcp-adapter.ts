@@ -77,6 +77,7 @@ export class InstrMCPAdapter {
   private config: MCPServerConfig;
   private paramFilter: ParamFilterConfig;
   private disabledTools: Set<string>;
+  private readonly mandatoryDisabledTools: Set<string>;
   private instrumentDriverMap: Map<string, string> = new Map(); // "dac1" → "MockDAC"
   private instrumentInventory: InstrumentInventoryEntry[] = [];
   private discoveryPromise: Promise<void> | null = null;
@@ -90,9 +91,10 @@ export class InstrMCPAdapter {
     const configuredDisabledTools = options.ignoreConfiguredDisabledTools
       ? []
       : loadInstrMCPConfig().disabledTools || [];
+    this.mandatoryDisabledTools = new Set(options.additionalDisabledTools ?? []);
     this.disabledTools = new Set([
       ...configuredDisabledTools,
-      ...(options.additionalDisabledTools ?? []),
+      ...this.mandatoryDisabledTools,
     ]);
   }
 
@@ -453,15 +455,30 @@ export class InstrMCPAdapter {
    * Persists to config immediately.
    */
   toggleTool(toolName: string): boolean {
+    if (this.mandatoryDisabledTools.has(toolName)) {
+      throw new Error(`Tool is disabled by Desktop safety policy and cannot be enabled: ${toolName}.`);
+    }
     if (this.disabledTools.has(toolName)) {
       this.disabledTools.delete(toolName);
     } else {
       this.disabledTools.add(toolName);
     }
     const instrConfig = loadInstrMCPConfig();
-    instrConfig.disabledTools = [...this.disabledTools];
+    instrConfig.disabledTools = [...this.disabledTools]
+      .filter((name) => !this.mandatoryDisabledTools.has(name));
     saveInstrMCPConfig(instrConfig);
     return this.disabledTools.has(toolName);
+  }
+
+  /** Set a known tool to an explicit state without toggle races. */
+  setToolEnabled(toolName: string, enabled: boolean): boolean {
+    if (!this.searchAll("").some((tool) => tool.name === toolName)) {
+      throw new Error(`Unknown InstrMCP tool: ${toolName}.`);
+    }
+    const currentlyEnabled = !this.disabledTools.has(toolName);
+    if (currentlyEnabled === enabled) return enabled;
+    this.toggleTool(toolName);
+    return enabled;
   }
 
   /**

@@ -18,6 +18,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type {
+  DesktopAgentProfile,
   DesktopExperimentSummary,
   DesktopKernelMode,
   DesktopProjectSummary,
@@ -40,6 +41,7 @@ export interface CreateSessionInput {
   experimentId: string;
   kernelMode: DesktopKernelMode;
   model: string;
+  profile?: DesktopAgentProfile;
   qdevbotSessionRef?: string;
 }
 
@@ -120,6 +122,7 @@ function parseMetadata(path: string): ProjectMetadata {
         || !["control", "analysis"].includes(session.kernelMode)
         || !["starting", "running", "completed", "interrupted", "failed", "stopped"].includes(session.status)
         || typeof session.model !== "string"
+        || (session.profile !== undefined && !["measurement", "coding"].includes(session.profile))
         || typeof session.startedAt !== "string"
       ) {
         throw new Error("Unsupported or invalid QDevBot Desktop Session metadata.");
@@ -257,6 +260,7 @@ export class DesktopProjectStore {
         status: "starting",
         kernelMode: input.kernelMode,
         model,
+        profile: input.profile ?? "measurement",
         qdevbotSessionRef: input.qdevbotSessionRef,
         startedAt: now(),
       };
