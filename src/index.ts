@@ -70,6 +70,13 @@ export {
 } from "./desktop/station-registry.js";
 export { DesktopStationDraftService } from "./desktop/station-draft-service.js";
 export {
+  DesktopStationYamlBuilderService,
+  type DesktopStationYamlBuilderPreview,
+  type DesktopStationValueV1,
+  type DesktopStructuredStationV1,
+  type DesktopStationYamlResolvedDriver,
+} from "./desktop/station-yaml-builder-service.js";
+export {
   DesktopLifecycleSupervisor,
   type DesktopRuntimeDriver,
   type DesktopLifecycleEventSink,

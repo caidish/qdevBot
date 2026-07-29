@@ -392,8 +392,9 @@ export function fixtureStationCatalog(): StationCatalog {
     ],
     safetyPolicy: {
       implicitInitialValuesAllowed: false,
+      implicitMonitoringAllowed: false,
       explanation:
-        "initial_value in a QCoDeS station.yaml writes to hardware at load_instrument time. Desktop never generates implicit initial values; setting an initial state is an explicit consented action.",
+        "Desktop removes initial_value and monitor from safe starter profiles. Writes and background monitoring must be explicit lifecycle-controlled actions.",
     },
   };
 }

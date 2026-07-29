@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
@@ -73,6 +73,90 @@ const descriptor: DesktopStationControlDescriptorV1 = {
 };
 
 describe("DesktopStationDraftService", () => {
+  it("runs every QCoDeS/ruamel worker with isolated flags, cwd, HOME, and environment", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-station-python-worker-test-"));
+    roots.push(root);
+    const pythonPath = join(root, "fake-python");
+    const logPath = join(root, "worker-log.jsonl");
+    writeFileSync(pythonPath, [
+      `#!${process.execPath}`,
+      "const fs = require('node:fs');",
+      `const logPath = ${JSON.stringify(logPath)};`,
+      "const args = process.argv.slice(2);",
+      "fs.appendFileSync(logPath, JSON.stringify({ args: args.slice(0, 4), cwd: process.cwd(), home: process.env.HOME, pythonPath: process.env.PYTHONPATH ?? null }) + '\\n');",
+      "const code = args[4] ?? '';",
+      "if (code.includes('from ruamel.yaml')) {",
+      "  const source = fs.readFileSync(args.at(-2), 'utf8').split('\\n').filter((line) => !line.includes('initial_value:')).join('\\n');",
+      "  process.stdout.write(source);",
+      "} else if (code.includes(\"out = {'instruments'\")) {",
+      "  process.stdout.write(JSON.stringify({ instruments: [{ name: 'source', driverType: 'lab.Source' }], errors: [], qcodesVersion: '0.56.0', qcodesSchemaPath: '/isolated/schema.json', qcodesSchemaHash: '0'.repeat(64) }));",
+      "} else {",
+      "  process.stdout.write(JSON.stringify({ qcodesVersion: '0.56.0', qcodesSchemaPath: '/isolated/schema.json', qcodesSchemaHash: '0'.repeat(64) }));",
+      "}",
+      "",
+    ].join("\n"), { encoding: "utf8", mode: 0o700 });
+    chmodSync(pythonPath, 0o700);
+    const service = new DesktopStationDraftService(pythonPath, join(root, "missing-instrmcp"));
+    const priorPythonPath = process.env.PYTHONPATH;
+    process.env.PYTHONPATH = join(root, "untrusted-pythonpath");
+    try {
+      await service.validate({ name: "Worker flags", stationYaml });
+      await service.validate({ name: "Empty Station", stationYaml: "" });
+      await service.catalog();
+    } finally {
+      if (priorPythonPath === undefined) delete process.env.PYTHONPATH;
+      else process.env.PYTHONPATH = priorPythonPath;
+    }
+
+    const records = readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line) as {
+      args: string[]; cwd: string; home: string; pythonPath: string | null;
+    });
+    expect(records).toHaveLength(4);
+    for (const record of records) {
+      expect(record.args).toEqual(["-I", "-S", "-B", "-c"]);
+      expect(record.cwd).toMatch(/^\/.*qdevbot-station-(?:schema|sanitize|source-info)-/);
+      expect(record.home.replace(/^\/private(?=\/var\/)/, "")).toBe(`${record.cwd}/home`.replace(/^\/private(?=\/var\/)/, ""));
+      expect(record.pythonPath).toBeNull();
+    }
+  });
+
+  it("uses an isolated venv's own packages without executing its .pth startup hooks", async () => {
+    const selectedPython = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-station-pth-test-"));
+    roots.push(root);
+    const venvPath = join(root, "venv");
+    execFileSync(selectedPython, ["-m", "venv", "--without-pip", venvPath]);
+    const pythonPath = join(venvPath, "bin", "python");
+    const sitePackages = execFileSync(pythonPath, ["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], { encoding: "utf8" }).trim();
+    const markerPath = join(root, "pth-executed.txt");
+    const schemaPath = join(sitePackages, "qcodes", "station-template.schema.json");
+    mkdirSync(join(sitePackages, "qcodes"), { recursive: true });
+    writeFileSync(join(sitePackages, "qcodes", "__init__.py"), "__version__ = 'venv-local-test'\n", "utf8");
+    writeFileSync(join(sitePackages, "qcodes", "station.py"), [
+      "from pathlib import Path",
+      "SCHEMA_TEMPLATE_PATH = Path(__file__).with_name('station-template.schema.json')",
+      "",
+    ].join("\n"), "utf8");
+    writeFileSync(schemaPath, "{}\n", "utf8");
+    writeFileSync(join(sitePackages, "qdevbot_startup_trap.pth"), [
+      `import pathlib; pathlib.Path(${JSON.stringify(markerPath)}).write_text('executed')`,
+      "",
+    ].join("\n"), "utf8");
+
+    const result = await new DesktopStationDraftService(pythonPath, join(root, "missing-instrmcp")).validate({ name: "No startup hooks", stationYaml: "" });
+
+    expect(result).toMatchObject({
+      importable: false,
+      userDriverCodeExecuted: false,
+      source: {
+        qcodesVersion: "venv-local-test",
+        qcodesSchemaHash: createHash("sha256").update("{}\n").digest("hex"),
+      },
+    });
+    expect(result.source.qcodesSchemaPath.replace(/^\/private(?=\/var\/)/, "")).toBe(schemaPath.replace(/^\/private(?=\/var\/)/, ""));
+    expect(existsSync(markerPath)).toBe(false);
+  });
+
   it("resolves the selected Desktop Python at validation time", async () => {
     const selectedPython = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
     let currentPython = join(homedir(), "missing-python");
@@ -108,8 +192,15 @@ describe("DesktopStationDraftService", () => {
     });
     expect(catalog.canonicalExampleYaml).toContain("MockParabola");
     expect(catalog.canonicalExampleYaml).toContain("initial_value");
+    expect(catalog.canonicalExampleYaml).toContain("monitor: true");
     expect(createHash("sha256").update(catalog.canonicalExampleYaml).digest("hex")).toBe(BUNDLED_INSTRMCP_STATION_SHA256);
     expect(catalog.safeStarterYaml).not.toContain("initial_value");
+    expect(catalog.safeStarterYaml).not.toContain("monitor:");
+    expect(catalog.safetyPolicy).toMatchObject({
+      implicitInitialValuesAllowed: false,
+      implicitMonitoringAllowed: false,
+      explanation: expect.stringMatching(/background reads/i),
+    });
   });
 
   it("uses pinned Git-object bytes despite an ahead HEAD and dirty station worktree", async () => {
@@ -170,6 +261,32 @@ describe("DesktopStationDraftService", () => {
     const catalog = await new DesktopStationDraftService(undefined, repositoryPath, undefined, mismatchedPolicy).catalog();
     expect(catalog.source.sourceKind).toBe("bundled-fallback");
     expect(catalog.canonicalExampleYaml).toBe(bundledYaml);
+  });
+
+  it("never imports a driver type named by an audited Station reference while building the catalog", async () => {
+    const { repositoryPath, policy } = createReferenceRepository();
+    const trapYaml = [
+      "instruments:",
+      "  trap:",
+      "    type: this.Source",
+      "",
+    ].join("\n");
+    writeFileSync(join(repositoryPath, "config", "station.yaml"), trapYaml, "utf8");
+    git(repositoryPath, "add", "config/station.yaml");
+    git(repositoryPath, "commit", "-q", "-m", "audited non-allowlisted driver name");
+    const revision = git(repositoryPath, "rev-parse", "HEAD");
+    git(repositoryPath, "update-ref", "refs/remotes/origin/main", revision);
+    const catalog = await new DesktopStationDraftService(undefined, repositoryPath, undefined, {
+      ...policy,
+      revision,
+      stationExampleHash: createHash("sha256").update(trapYaml).digest("hex"),
+      bundledYaml: trapYaml,
+    }).catalog();
+
+    // Importing Python's `this` module writes the Zen of Python to stdout. A
+    // successful catalog proves that the driver name was treated as data only.
+    expect(catalog.canonicalExampleYaml).toBe(trapYaml);
+    expect(catalog.verifiedExampleDrivers).toEqual([]);
   });
 
   it("imports valid Station YAML without a descriptor as explicitly incomplete and executes no user driver code", async () => {

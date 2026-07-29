@@ -130,7 +130,7 @@ function hashRegularFile(path: string, maxBytes: number): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-function isolatedMetadataBootstrap(environmentArgumentIndex: number): string[] {
+export function isolatedPythonEnvironmentBootstrap(environmentArgumentIndex: number): string[] {
   return [
     "import hashlib, importlib.metadata as metadata, pathlib, platform, re, sys, sysconfig",
     `environment_root = pathlib.Path(sys.argv[${environmentArgumentIndex}]).resolve()`,
@@ -442,7 +442,7 @@ export class DesktopRuntimeEnvironmentService {
   private runProbe(pythonPath: string): RuntimeProbeResult {
     const script = [
       "import json, platform",
-      ...isolatedMetadataBootstrap(1),
+      ...isolatedPythonEnvironmentBootstrap(1),
       "names = ['ipykernel', 'instrmcp', 'jupyterlab', 'qcodes']",
       "packages = {}",
       "for name in names:",
@@ -461,7 +461,7 @@ export class DesktopRuntimeEnvironmentService {
   private runFingerprintProbe(pythonPath: string, dependencies: string[]): RuntimeFingerprintProbeResult {
     const script = [
       "import base64, binascii, csv, hashlib, io, json, os, platform, stat, urllib.parse",
-      ...isolatedMetadataBootstrap(1),
+      ...isolatedPythonEnvironmentBootstrap(1),
       "from packaging.requirements import Requirement",
       "MAX_FILE_BYTES = 128 * 1024 * 1024",
       "MAX_PACKAGE_BYTES = 512 * 1024 * 1024",
@@ -654,7 +654,7 @@ export class DesktopRuntimeEnvironmentService {
   private normalizeDependencies(pythonPath: string, dependencies: string[]): NormalizedRuntimeDependency[] {
     const script = [
       "import json",
-      ...isolatedMetadataBootstrap(1),
+      ...isolatedPythonEnvironmentBootstrap(1),
       "from packaging.requirements import Requirement",
       "from packaging.utils import canonicalize_name",
       "normalized = []",

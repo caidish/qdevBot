@@ -22,8 +22,15 @@ import {
   BUNDLED_INSTRMCP_STATION_SHA256,
   BUNDLED_INSTRMCP_STATION_YAML,
 } from "./instrmcp-station-reference.js";
+import { isolatedPythonEnvironmentBootstrap } from "./runtime-environment-service.js";
 
 const execFileAsync = promisify(execFile);
+const AUDITED_QCODES_VERSION = "0.56.0";
+const AUDITED_QCODES_SCHEMA_SHA256 = "0fc50cbed417a036c0759ec5c698b80257a18aec6a4aa3bebbc60e0505296364";
+const AUDITED_QCODES_EXAMPLE_DRIVER_TYPES = new Set([
+  "qcodes.instrument_drivers.mock_instruments.MockDAC",
+  "qcodes.instrument_drivers.mock_instruments.MockParabola",
+]);
 
 interface PythonValidationResult {
   instruments: Array<{ name: string; driverType: string }>;
@@ -217,12 +224,15 @@ export class DesktopStationDraftService {
   async catalog(): Promise<DesktopStationAssistantCatalog> {
     const reference = await this.stationReference();
     const canonicalExampleYaml = reference.yaml;
-    const safeStarterYaml = await this.removeInitialValues(canonicalExampleYaml);
+    const safeStarterYaml = await this.sanitizeSafeStarter(canonicalExampleYaml);
     const checked = await this.validateQcodesYaml(safeStarterYaml);
     if (checked.errors.length > 0) {
       throw new Error("The instrMCP Station example is not valid under the selected QCoDeS schema.");
     }
-    const verified = await this.probeTrustedExampleDrivers(checked.instruments.map((item) => item.driverType));
+    const verified = checked.qcodesVersion === AUDITED_QCODES_VERSION
+      && checked.qcodesSchemaHash === AUDITED_QCODES_SCHEMA_SHA256
+      ? AUDITED_QCODES_EXAMPLE_DRIVER_TYPES
+      : new Set<string>();
     return {
       source: await this.sourceInfo(checked, reference),
       canonicalExampleYaml,
@@ -232,7 +242,8 @@ export class DesktopStationDraftService {
         .map((instrument) => ({ instrumentName: instrument.name, type: instrument.driverType })),
       safetyPolicy: {
         implicitInitialValuesAllowed: false,
-        explanation: "The instrMCP example documents QCoDeS initial_value, but QCoDeS calls Parameter.set during load_instrument. Desktop removes it from generated control profiles; hardware state changes remain explicit and consented.",
+        implicitMonitoringAllowed: false,
+        explanation: "The audited instrMCP example documents QCoDeS initial_value and monitor. Desktop removes both from the safe starter: initial_value calls Parameter.set during load_instrument, while monitor can start implicit background reads. Hardware actions and monitoring remain explicit and lifecycle-controlled.",
       },
     };
   }
@@ -333,12 +344,14 @@ export class DesktopStationDraftService {
 
   private async validateQcodesYaml(stationYaml: string): Promise<PythonValidationResult> {
     const pythonPath = resolvePath(this.pythonPathResolver);
+    const environmentRoot = dirname(dirname(pythonPath));
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-schema-"));
     const stationPath = join(root, "station.yaml");
     const isolatedHome = join(root, "home");
     mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
     writeFileSync(stationPath, stationYaml, { encoding: "utf8", mode: 0o600 });
     const script = [
+      ...isolatedPythonEnvironmentBootstrap(2),
       "import hashlib, json, qcodes, sys, warnings",
       "from qcodes import Station",
       "from qcodes.station import SCHEMA_TEMPLATE_PATH, ValidationWarning",
@@ -366,9 +379,10 @@ export class DesktopStationDraftService {
       "print(json.dumps(out))",
     ].join("\n");
     try {
-      const { stdout } = await execFileAsync(pythonPath, ["-c", script, stationPath], {
+      const { stdout } = await execFileAsync(pythonPath, ["-I", "-S", "-B", "-c", script, stationPath, environmentRoot], {
         timeout: 15_000,
         maxBuffer: 1024 * 1024,
+        cwd: root,
         env: {
           HOME: isolatedHome,
           PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
@@ -389,12 +403,16 @@ export class DesktopStationDraftService {
     }
   }
 
-  private async removeInitialValues(stationYaml: string): Promise<string> {
+  private async sanitizeSafeStarter(stationYaml: string): Promise<string> {
     const pythonPath = resolvePath(this.pythonPathResolver);
+    const environmentRoot = dirname(dirname(pythonPath));
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-sanitize-"));
     const sourcePath = join(root, "station.yaml");
+    const isolatedHome = join(root, "home");
+    mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
     writeFileSync(sourcePath, stationYaml, { encoding: "utf8", mode: 0o600 });
     const script = [
+      ...isolatedPythonEnvironmentBootstrap(2),
       "import io, sys",
       "from ruamel.yaml import YAML",
       "yaml = YAML()",
@@ -402,6 +420,7 @@ export class DesktopStationDraftService {
       "def scrub(node):",
       "    if isinstance(node, dict):",
       "        node.pop('initial_value', None)",
+      "        node.pop('monitor', None)",
       "        for child in node.values(): scrub(child)",
       "    elif isinstance(node, list):",
       "        for child in node: scrub(child)",
@@ -411,37 +430,16 @@ export class DesktopStationDraftService {
       "print(output.getvalue(), end='')",
     ].join("\n");
     try {
-      const { stdout } = await execFileAsync(pythonPath, ["-c", script, sourcePath], {
+      const { stdout } = await execFileAsync(pythonPath, ["-I", "-S", "-B", "-c", script, sourcePath, environmentRoot], {
         timeout: 5_000,
         maxBuffer: 1024 * 1024,
-        env: { HOME: root, PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
+        cwd: root,
+        env: { HOME: isolatedHome, PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
       });
       return stdout;
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }
-
-  private async probeTrustedExampleDrivers(driverTypes: string[]): Promise<Set<string>> {
-    if (driverTypes.length === 0) return new Set();
-    const pythonPath = resolvePath(this.pythonPathResolver);
-    const script = [
-      "import importlib, json, sys",
-      "verified = []",
-      "for driver_type in json.loads(sys.argv[1]):",
-      "    try:",
-      "        module_name, class_name = driver_type.rsplit('.', 1)",
-      "        if hasattr(importlib.import_module(module_name), class_name): verified.append(driver_type)",
-      "    except Exception:",
-      "        pass",
-      "print(json.dumps(verified))",
-    ].join("\n");
-    const { stdout } = await execFileAsync(pythonPath, ["-c", script, JSON.stringify([...new Set(driverTypes)])], {
-      timeout: 15_000,
-      maxBuffer: 1024 * 1024,
-      env: { HOME: tmpdir(), PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
-    });
-    return new Set(JSON.parse(stdout.trim()) as string[]);
   }
 
   private async stationReference(): Promise<StationReference> {
@@ -496,18 +494,34 @@ export class DesktopStationDraftService {
     providedReference?: StationReference,
   ): Promise<DesktopStationAssistantSource> {
     const pythonPath = resolvePath(this.pythonPathResolver);
+    const environmentRoot = dirname(dirname(pythonPath));
     const reference = providedReference ?? await this.stationReference();
     if (!qcodesEvidence || qcodesEvidence.qcodesVersion === "unavailable") {
+      const root = mkdtempSync(join(tmpdir(), "qdevbot-station-source-info-"));
+      const isolatedHome = join(root, "home");
+      mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
       try {
-        const result = await execFileAsync(pythonPath, ["-c", [
+        const result = await execFileAsync(pythonPath, ["-I", "-S", "-B", "-c", [
+          ...isolatedPythonEnvironmentBootstrap(1),
           "import hashlib, json, qcodes",
           "from qcodes.station import SCHEMA_TEMPLATE_PATH",
           "with open(SCHEMA_TEMPLATE_PATH, 'rb') as f: digest = hashlib.sha256(f.read()).hexdigest()",
           "print(json.dumps({'qcodesVersion': qcodes.__version__, 'qcodesSchemaPath': str(SCHEMA_TEMPLATE_PATH), 'qcodesSchemaHash': digest}))",
-        ].join("\n")], { timeout: 5_000, maxBuffer: 64 * 1024 });
+        ].join("\n"), environmentRoot], {
+          timeout: 5_000,
+          maxBuffer: 64 * 1024,
+          cwd: root,
+          env: {
+            HOME: isolatedHome,
+            PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+            PYTHONNOUSERSITE: "1",
+          },
+        });
         qcodesEvidence = { instruments: [], errors: [], ...JSON.parse(result.stdout.trim()) as Omit<PythonValidationResult, "instruments" | "errors"> };
       } catch {
         qcodesEvidence = { instruments: [], errors: [], qcodesVersion: "unavailable", qcodesSchemaPath: "unavailable", qcodesSchemaHash: "unavailable" };
+      } finally {
+        rmSync(root, { recursive: true, force: true });
       }
     }
     return {

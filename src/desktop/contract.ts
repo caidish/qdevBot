@@ -106,9 +106,11 @@ export interface DesktopStationAssistantCatalog {
   source: DesktopStationAssistantSource;
   canonicalExampleYaml: string;
   safeStarterYaml: string;
+  /** Audited QCoDeS example type names only; this is not a driver probe or runtime-readiness claim. */
   verifiedExampleDrivers: Array<{ instrumentName: string; type: string }>;
   safetyPolicy: {
     implicitInitialValuesAllowed: false;
+    implicitMonitoringAllowed: false;
     explanation: string;
   };
 }
