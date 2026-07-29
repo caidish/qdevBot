@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "platform": "darwin",
+  "arch": "arm64",
+  "python": "3.12.12",
+  "constraints": "managed-runtime.constraints.txt",
+  "constraintsSha256": "9ad568a509a09f115fcd43496663e0a847588be566dcd356803b8602066a8c89",
+  "sources": {
+    "instrmcp": {
+      "version": "2.4.3",
+      "revision": "59c5959ea2ccd9411a7f77541e197118ecc675d0"
+    },
+    "qmeasure": {
+      "version": "1.2.7",
+      "revision": "4a7209369cab84a0b5b5b0b7722b03673e954810"
+    }
+  }
+}

@@ -1,0 +1,91 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { readManagedRuntimeBuildLock } from "../../desktop/runtime/build-managed-runtime.mjs";
+
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function fixture(constraints: string, overrides: Record<string, unknown> = {}): string {
+  const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-lock-"));
+  roots.push(root);
+  const constraintsPath = join(root, "constraints.txt");
+  writeFileSync(constraintsPath, constraints, "utf8");
+  const lock = {
+    schemaVersion: 1,
+    platform: process.platform,
+    arch: process.arch,
+    python: "3.12.12",
+    constraints: "constraints.txt",
+    constraintsSha256: sha256(constraints),
+    sources: {
+      instrmcp: { version: "2.4.3", revision: "1".repeat(40) },
+      qmeasure: { version: "1.2.7", revision: "2".repeat(40) },
+    },
+    ...overrides,
+  };
+  const lockPath = join(root, "lock.json");
+  writeFileSync(lockPath, `${JSON.stringify(lock)}\n`, "utf8");
+  return lockPath;
+}
+
+const minimumConstraints = [
+  "instrmcp==2.4.3",
+  "ipykernel==6.31.0",
+  "jupyterlab==4.6.2",
+  "qcodes==0.56.0",
+  "qmeasure==1.2.7",
+  "",
+].join("\n");
+
+describe("managed runtime build lock", () => {
+  it("pins the checked-in macOS runtime, audited QCoDeS, and immutable source revisions", () => {
+    const result = readManagedRuntimeBuildLock();
+
+    expect(result.lock).toMatchObject({
+      schemaVersion: 1,
+      platform: "darwin",
+      arch: "arm64",
+      python: "3.12.12",
+      sources: {
+        instrmcp: { version: "2.4.3", revision: expect.stringMatching(/^[a-f0-9]{40}$/) },
+        qmeasure: { version: "1.2.7", revision: expect.stringMatching(/^[a-f0-9]{40}$/) },
+      },
+    });
+    expect(result.constraints.size).toBeGreaterThan(100);
+    expect(result.constraints.get("qcodes")).toBe("0.56.0");
+    expect(result.constraints.get("instrmcp")).toBe("2.4.3");
+    expect(result.constraints.get("qmeasure")).toBe("1.2.7");
+    expect(result.lock.constraintsSha256).toBe(sha256(readFileSync(result.constraintsPath, "utf8")));
+  });
+
+  it("fails closed on a modified constraint set", () => {
+    const lockPath = fixture(minimumConstraints);
+    writeFileSync(join(lockPath, "..", "constraints.txt"), `${minimumConstraints}extra==1\n`, "utf8");
+
+    expect(() => readManagedRuntimeBuildLock(lockPath)).toThrow(/constraints do not match/i);
+  });
+
+  it.each([
+    ["version ranges", minimumConstraints.replace("qcodes==0.56.0", "qcodes>=0.56.0"), /exact distribution pin/i],
+    ["duplicate distributions", minimumConstraints.replace("qmeasure==1.2.7", "qcodes==0.56.0\nqmeasure==1.2.7"), /duplicated/i],
+    ["audited QCoDeS drift", minimumConstraints.replace("qcodes==0.56.0", "qcodes==0.58.0"), /does not pin qcodes/i],
+  ])("rejects %s", (_label, constraints, expected) => {
+    const lockPath = fixture(constraints);
+    expect(() => readManagedRuntimeBuildLock(lockPath)).toThrow(expected as RegExp);
+  });
+
+  it("rejects a build for a different architecture before installing anything", () => {
+    const lockPath = fixture(minimumConstraints, { arch: process.arch === "arm64" ? "x64" : "arm64" });
+    expect(() => readManagedRuntimeBuildLock(lockPath)).toThrow(/invalid or incompatible/i);
+  });
+});

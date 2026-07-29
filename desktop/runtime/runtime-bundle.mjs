@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { sha256File } from "../shell/integrity.mjs";
 
 // Keep this distribution list aligned with src/desktop/runtime-packages.ts. This
@@ -283,4 +284,19 @@ export function verifyManagedRuntimeBundle(bundlePath, options = {}) {
     manifestHash: createHash("sha256").update(JSON.stringify(manifest)).digest("hex"),
     archiveSha256: manifest.archiveSha256,
   };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  try {
+    const [command, bundlePath, ...extra] = process.argv.slice(2);
+    if (command !== "verify" || !bundlePath || extra.length > 0) {
+      throw new Error("Usage: node desktop/runtime/runtime-bundle.mjs verify <bundle-path>");
+    }
+    const result = verifyManagedRuntimeBundle(bundlePath);
+    console.log(`[managed-runtime] verified: ${result.manifest.runtimeId}`);
+    console.log(`[managed-runtime] archive: ${result.archiveSha256}`);
+  } catch (error) {
+    console.error(`[managed-runtime] FAILED: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
 }

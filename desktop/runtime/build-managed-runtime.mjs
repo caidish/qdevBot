@@ -10,6 +10,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   readdirSync,
@@ -32,6 +33,10 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
+const BUILD_LOCK_PATH = join(HERE, "managed-runtime.lock.json");
+const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const REVISION_PATTERN = /^[a-f0-9]{40}$/;
+const DISTRIBUTION_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 
 function within(root, candidate) {
   const path = relative(resolve(root), resolve(candidate));
@@ -63,11 +68,119 @@ function command(executable, args, options = {}) {
   });
 }
 
-function gitRevision(path) {
-  if (!existsSync(join(path, ".git"))) return "source";
-  const revision = command("/usr/bin/git", ["-C", path, "rev-parse", "HEAD"]).trim();
-  if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error(`Could not attest source revision: ${path}`);
-  return revision;
+function exactKeys(value, expected, label) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  const keys = Object.keys(value).sort();
+  const wanted = [...expected].sort();
+  if (keys.length !== wanted.length || keys.some((key, index) => key !== wanted[index])) {
+    throw new Error(`${label} must contain exactly: ${wanted.join(", ")}.`);
+  }
+}
+
+function normalizeDistribution(value) {
+  return value.toLowerCase().replace(/[._]+/g, "-");
+}
+
+export function readManagedRuntimeBuildLock(lockPath = BUILD_LOCK_PATH, expected = {}) {
+  const canonicalLock = resolve(lockPath);
+  const lock = JSON.parse(readFileSync(canonicalLock, "utf8"));
+  exactKeys(lock, ["schemaVersion", "platform", "arch", "python", "constraints", "constraintsSha256", "sources"], "Managed runtime build lock");
+  if (
+    lock.schemaVersion !== 1
+    || lock.platform !== (expected.platform ?? process.platform)
+    || lock.arch !== (expected.arch ?? process.arch)
+    || typeof lock.python !== "string"
+    || !/^3\.\d+\.\d+$/.test(lock.python)
+    || typeof lock.constraints !== "string"
+    || basename(lock.constraints) !== lock.constraints
+    || !SHA256_PATTERN.test(lock.constraintsSha256)
+  ) {
+    throw new Error("Managed runtime build lock is invalid or incompatible with this build host.");
+  }
+  exactKeys(lock.sources, ["instrmcp", "qmeasure"], "Managed runtime source lock");
+  for (const [name, source] of Object.entries(lock.sources)) {
+    exactKeys(source, ["version", "revision"], `Managed runtime ${name} source lock`);
+    if (
+      typeof source.version !== "string"
+      || !source.version
+      || source.version.length > 100
+      || !REVISION_PATTERN.test(source.revision)
+    ) {
+      throw new Error(`Managed runtime ${name} source lock is invalid.`);
+    }
+  }
+  const constraintsPath = resolve(dirname(canonicalLock), lock.constraints);
+  if (!within(dirname(canonicalLock), constraintsPath) || !existsSync(constraintsPath) || sha256File(constraintsPath) !== lock.constraintsSha256) {
+    throw new Error("Managed runtime constraints do not match the build lock.");
+  }
+  const constraints = new Map();
+  let previous = "";
+  for (const rawLine of readFileSync(constraintsPath, "utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = /^([a-z0-9][a-z0-9._-]*)==([^\s;]+)$/.exec(line);
+    if (!match || !DISTRIBUTION_PATTERN.test(match[1])) {
+      throw new Error(`Managed runtime constraint must be an exact distribution pin: ${line}`);
+    }
+    const name = normalizeDistribution(match[1]);
+    if (constraints.has(name)) throw new Error(`Managed runtime constraint is duplicated: ${name}.`);
+    if (previous && name.localeCompare(previous, "en-US") <= 0) {
+      throw new Error("Managed runtime constraints must be sorted by normalized distribution name.");
+    }
+    constraints.set(name, match[2]);
+    previous = name;
+  }
+  for (const [name, version] of [
+    ["instrmcp", lock.sources.instrmcp.version],
+    ["qmeasure", lock.sources.qmeasure.version],
+    ["ipykernel", "6.31.0"],
+    ["jupyterlab", "4.6.2"],
+    ["qcodes", "0.56.0"],
+  ]) {
+    if (constraints.get(name) !== version) throw new Error(`Managed runtime build lock does not pin ${name} to ${version}.`);
+  }
+  return { lock, lockPath: canonicalLock, lockSha256: sha256File(canonicalLock), constraintsPath, constraints };
+}
+
+function exportPinnedPythonSource(repositoryPath, revision, destination, label) {
+  const repository = assertPythonSource(repositoryPath, label);
+  let resolvedRevision;
+  try {
+    resolvedRevision = command("/usr/bin/git", ["-C", repository, "rev-parse", "--verify", `${revision}^{commit}`]).trim();
+  } catch {
+    throw new Error(`${label} does not contain locked revision ${revision}.`);
+  }
+  if (resolvedRevision !== revision) throw new Error(`${label} revision does not match the build lock.`);
+  const archivePath = `${destination}.tar`;
+  command("/usr/bin/git", ["-C", repository, "archive", "--format=tar", `--output=${archivePath}`, revision]);
+  mkdirSync(destination, { recursive: true });
+  command("/usr/bin/tar", ["-xf", archivePath, "-C", destination]);
+  unlinkSync(archivePath);
+  if (!existsSync(join(destination, "pyproject.toml"))) throw new Error(`${label} locked revision has no pyproject.toml.`);
+  return destination;
+}
+
+function assertLockedEnvironment(pythonPath, constraints) {
+  const script = [
+    "import importlib.metadata as metadata, json",
+    "items = {}",
+    "for distribution in metadata.distributions():",
+    "    name = distribution.metadata.get('Name')",
+    "    if name: items[name] = distribution.version",
+    "print(json.dumps(items, sort_keys=True))",
+  ].join("\n");
+  const output = command(pythonPath, ["-I", "-c", script], {
+    env: { HOME: dirname(dirname(pythonPath)), PATH: `${dirname(pythonPath)}:/usr/bin:/bin`, PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" },
+  });
+  const installed = new Map(Object.entries(JSON.parse(output)).map(([name, version]) => [normalizeDistribution(name), version]));
+  const unpinned = [...installed].filter(([name, version]) => constraints.get(name) !== version);
+  const missing = [...constraints].filter(([name, version]) => installed.get(name) !== version);
+  if (unpinned.length > 0 || missing.length > 0) {
+    const problem = unpinned[0] ?? missing[0];
+    throw new Error(`Managed runtime environment differs from its exact constraint lock: ${problem[0]}==${problem[1]}.`);
+  }
 }
 
 function assertPythonSource(path, label) {
@@ -139,22 +252,17 @@ function enumerateRuntime(root) {
 
 export function buildManagedRuntime(options = {}) {
   if (process.platform !== "darwin") throw new Error("Managed Desktop runtime builds currently require macOS.");
+  const buildLock = readManagedRuntimeBuildLock(options.lockPath ?? BUILD_LOCK_PATH);
   const uvPath = resolveUv(options.uvPath ?? process.env.UV);
   if (!existsSync(uvPath)) throw new Error(`uv is required to build the managed runtime: ${uvPath}`);
-  const pythonVersion = options.pythonVersion ?? process.env.QDEVBOT_RUNTIME_PYTHON ?? "3.12";
-  if (!/^3\.(?:10|11|12|13)(?:\.\d+)?$/.test(pythonVersion)) throw new Error(`Unsupported managed Python request: ${pythonVersion}`);
+  const pythonVersion = options.pythonVersion ?? process.env.QDEVBOT_RUNTIME_PYTHON ?? buildLock.lock.python;
+  if (pythonVersion !== buildLock.lock.python) throw new Error(`Managed Python must match the build lock: ${buildLock.lock.python}.`);
   const instrmcpSource = assertPythonSource(
     options.instrmcpSource ?? process.env.QDEVBOT_INSTRMCP_SOURCE ?? join(homedir(), "instrMCP"),
     "InstrMCP source",
   );
   const defaultQmeasure = join(homedir(), "Tencent_Delivery", "MeasureIt");
-  const qmeasureInput = options.qmeasureSource ?? process.env.QDEVBOT_QMEASURE_SOURCE ?? (existsSync(defaultQmeasure) ? defaultQmeasure : "qmeasure");
-  const qmeasureInstall = existsSync(resolve(qmeasureInput))
-    ? assertPythonSource(qmeasureInput, "qmeasure source")
-    : qmeasureInput;
-  if (typeof qmeasureInstall !== "string" || !qmeasureInstall || /[\0\r\n]/.test(qmeasureInstall)) {
-    throw new Error("qmeasure source or package requirement is invalid.");
-  }
+  const qmeasureSource = assertPythonSource(options.qmeasureSource ?? process.env.QDEVBOT_QMEASURE_SOURCE ?? defaultQmeasure, "qmeasure source");
 
   const outputPath = resolve(
     options.output ?? process.env.QDEVBOT_MANAGED_RUNTIME_BUNDLE
@@ -167,6 +275,10 @@ export function buildManagedRuntime(options = {}) {
   const bundleRoot = join(buildRoot, "bundle");
 
   try {
+    const lockedSourceRoot = join(buildRoot, "sources");
+    mkdirSync(lockedSourceRoot, { recursive: true });
+    const instrmcpInstall = exportPinnedPythonSource(instrmcpSource, buildLock.lock.sources.instrmcp.revision, join(lockedSourceRoot, "instrmcp"), "InstrMCP source");
+    const qmeasureInstall = exportPinnedPythonSource(qmeasureSource, buildLock.lock.sources.qmeasure.revision, join(lockedSourceRoot, "qmeasure"), "qmeasure source");
     command(uvPath, ["python", "install", pythonVersion], { stdio: "inherit" });
     const managedPython = command(uvPath, ["python", "find", "--managed-python", "--resolve-links", pythonVersion]).trim();
     if (!isAbsolute(managedPython) || !existsSync(managedPython)) throw new Error("uv did not resolve an exact managed Python executable.");
@@ -186,15 +298,31 @@ export function buildManagedRuntime(options = {}) {
       venvRoot,
     ], { stdio: "inherit" });
     replaceVenvPythonLinks(venvRoot, packagedPythonPath);
+    const dependencyLockPath = join(buildRoot, "managed-runtime.dependencies.txt");
+    writeFileSync(
+      dependencyLockPath,
+      `${[...buildLock.constraints]
+        .filter(([name]) => name !== "instrmcp" && name !== "qmeasure")
+        .map(([name, version]) => `${name}==${version}`)
+        .join("\n")}\n`,
+      "utf8",
+    );
     command(uvPath, [
       "pip", "install",
       "--python", join(venvRoot, "bin", "python"),
       "--link-mode", "copy",
-      "ipykernel",
-      instrmcpSource,
+      "--requirement", dependencyLockPath,
+    ], { stdio: "inherit", timeout: 60 * 60_000 });
+    command(uvPath, [
+      "pip", "install",
+      "--python", join(venvRoot, "bin", "python"),
+      "--link-mode", "copy",
+      "--no-deps",
+      instrmcpInstall,
       qmeasureInstall,
     ], { stdio: "inherit", timeout: 60 * 60_000 });
     command(uvPath, ["pip", "check", "--python", join(venvRoot, "bin", "python")], { stdio: "inherit" });
+    assertLockedEnvironment(join(venvRoot, "bin", "python"), buildLock.constraints);
 
     const launcherPath = join(runtimeRoot, "bin", "python");
     mkdirSync(dirname(launcherPath), { recursive: true });
@@ -207,11 +335,11 @@ export function buildManagedRuntime(options = {}) {
 
     const probe = probeRuntimePython(launcherPath, runtimeRoot);
     const sourceIdentity = {
-      instrmcp: gitRevision(instrmcpSource),
-      qmeasure: existsSync(resolve(qmeasureInstall)) ? gitRevision(resolve(qmeasureInstall)) : qmeasureInstall,
+      instrmcp: buildLock.lock.sources.instrmcp.revision,
+      qmeasure: buildLock.lock.sources.qmeasure.revision,
     };
     const identityHash = createHash("sha256")
-      .update(JSON.stringify({ versions: { python: probe.pythonVersion, ...probe.packages }, sourceIdentity }))
+      .update(JSON.stringify({ buildLockSha256: buildLock.lockSha256, versions: { python: probe.pythonVersion, ...probe.packages }, sourceIdentity }))
       .digest("hex")
       .slice(0, 16);
     const runtimeId = `qdevbot-runtime-${process.platform}-${process.arch}-py${probe.pythonVersion}-${identityHash}`;
@@ -229,6 +357,11 @@ export function buildManagedRuntime(options = {}) {
       archiveSha256: sha256File(archivePath),
       pythonRelativePath: "bin/python",
       versions: { python: probe.pythonVersion, ...probe.packages },
+      buildLock: {
+        sha256: buildLock.lockSha256,
+        constraintsSha256: buildLock.lock.constraintsSha256,
+        sourceRevisions: sourceIdentity,
+      },
       files,
     };
     writeFileSync(join(bundleRoot, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");

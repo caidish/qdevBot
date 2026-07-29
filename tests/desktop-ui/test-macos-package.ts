@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { packageMacOS } from "../../desktop/shell/package-macos.mjs";
 import { preparedSourceSha256 } from "../../desktop/shell/integrity.mjs";
+import { readManagedRuntimeBuildLock } from "../../desktop/runtime/build-managed-runtime.mjs";
 
 let temporaryRoots: string[] = [];
 afterEach(() => {
@@ -21,6 +22,7 @@ function write(path: string, value: string): void {
 }
 
 function runtimeFixture(root: string) {
+  const buildLock = readManagedRuntimeBuildLock(undefined, { platform: "darwin", arch: "arm64" });
   const source = join(root, "runtime-source");
   const bundle = join(root, "runtime-bundle");
   const pythonPath = join(source, "bin", "python");
@@ -32,9 +34,9 @@ function runtimeFixture(root: string) {
   const archivePath = join(bundle, "runtime.tar.gz");
   execFileSync("/usr/bin/tar", ["-czf", archivePath, "-C", source, "."]);
   const packages = {
-    ipykernel: "6.30.0",
+    ipykernel: "6.31.0",
     instrmcp: "2.4.3",
-    jupyterlab: "4.5.6",
+    jupyterlab: "4.6.2",
     qcodes: "0.56.0",
     qmeasure: "1.2.7",
   };
@@ -47,6 +49,14 @@ function runtimeFixture(root: string) {
     archiveSha256: sha256File(archivePath),
     pythonRelativePath: "bin/python",
     versions: { python: "3.12.12", ...packages },
+    buildLock: {
+      sha256: buildLock.lockSha256,
+      constraintsSha256: buildLock.lock.constraintsSha256,
+      sourceRevisions: {
+        instrmcp: buildLock.lock.sources.instrmcp.revision,
+        qmeasure: buildLock.lock.sources.qmeasure.revision,
+      },
+    },
     files: {
       "bin/python": { sha256: sha256File(pythonPath) },
       "share/runtime.txt": { sha256: sha256File(markerPath) },
@@ -193,6 +203,9 @@ describe("SHELL: controlled macOS package pipeline", () => {
     expect(result.manifest.managedRuntimeId).toBe(item.runtime.manifest.runtimeId);
     expect(result.manifest.managedRuntimeManifestHash).toMatch(/^[a-f0-9]{64}$/);
     expect(result.manifest.managedRuntimeArchiveSha256).toBe(item.runtime.manifest.archiveSha256);
+    expect(result.manifest.managedRuntimeBuildLockSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.manifest.managedRuntimeConstraintsSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.manifest.managedRuntimeSourceRevisions).toEqual(item.runtime.manifest.buildLock.sourceRevisions);
     expect(result.manifest.cleanMachineAttested).toBe(false);
     expect(result.manifest.builtInExtensions).toEqual(["qdevbot-desktop", "theme-defaults", "theme-seti"]);
     expect(JSON.stringify(result.manifest)).not.toContain(item.root);
@@ -228,6 +241,14 @@ describe("SHELL: controlled macOS package pipeline", () => {
     }, null, 2)}\n`);
     expect(() => packageMacOS({ ...unsafe, platform: "darwin", hostArch: "arm64", runBuild: () => {} }))
       .toThrow(/symbolic link escapes/i);
+
+    const unlocked = fixture();
+    write(join(unlocked.runtime.bundle, "manifest.json"), `${JSON.stringify({
+      ...unlocked.runtime.manifest,
+      buildLock: { ...unlocked.runtime.manifest.buildLock, sha256: "0".repeat(64) },
+    }, null, 2)}\n`);
+    expect(() => packageMacOS({ ...unlocked, platform: "darwin", hostArch: "arm64", runBuild: () => {} }))
+      .toThrow(/exact checked-in build lock/i);
   });
 
   it("fails closed before build on pin drift, stale prepared inputs, or a missing upstream gulp", () => {

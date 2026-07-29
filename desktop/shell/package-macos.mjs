@@ -23,6 +23,7 @@ import {
 import { computeInstallSourceInputs, install, verifyInstalledExtension } from "./install-extension.mjs";
 import { preparedSourceSha256, sha256File, sha256Text, sha256Tree } from "./integrity.mjs";
 import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
+import { readManagedRuntimeBuildLock } from "../runtime/build-managed-runtime.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -135,6 +136,28 @@ export function packageMacOS(options = {}) {
     arch: requestedArch,
     probeRunner: options.managedRuntimeProbeRunner,
   });
+  const runtimeBuildLock = readManagedRuntimeBuildLock(options.managedRuntimeBuildLockPath, {
+    platform,
+    arch: requestedArch,
+  });
+  const runtimeBuildEvidence = runtimeBundle.manifest.buildLock;
+  if (
+    !runtimeBuildEvidence
+    || runtimeBuildEvidence.sha256 !== runtimeBuildLock.lockSha256
+    || runtimeBuildEvidence.constraintsSha256 !== runtimeBuildLock.lock.constraintsSha256
+    || !equal(runtimeBuildEvidence.sourceRevisions, {
+      instrmcp: runtimeBuildLock.lock.sources.instrmcp.revision,
+      qmeasure: runtimeBuildLock.lock.sources.qmeasure.revision,
+    })
+    || runtimeBundle.manifest.versions.python !== runtimeBuildLock.lock.python
+    || runtimeBundle.manifest.versions.instrmcp !== runtimeBuildLock.lock.sources.instrmcp.version
+    || runtimeBundle.manifest.versions.qmeasure !== runtimeBuildLock.lock.sources.qmeasure.version
+    || runtimeBundle.manifest.versions.qcodes !== runtimeBuildLock.constraints.get("qcodes")
+    || runtimeBundle.manifest.versions.ipykernel !== runtimeBuildLock.constraints.get("ipykernel")
+    || runtimeBundle.manifest.versions.jupyterlab !== runtimeBuildLock.constraints.get("jupyterlab")
+  ) {
+    throw new Error("Managed runtime bundle was not built from the exact checked-in build lock.");
+  }
 
   const prepared = validatePreparedInputs(options);
   const gulpPath = join(prepared.tree, "node_modules", ".bin", "gulp");
@@ -207,6 +230,9 @@ export function packageMacOS(options = {}) {
     managedRuntimeManifestHash: verifiedPackagedRuntime.manifestHash,
     managedRuntimeManifestSha256: verifiedPackagedRuntime.manifestSha256,
     managedRuntimeArchiveSha256: verifiedPackagedRuntime.archiveSha256,
+    managedRuntimeBuildLockSha256: runtimeBuildLock.lockSha256,
+    managedRuntimeConstraintsSha256: runtimeBuildLock.lock.constraintsSha256,
+    managedRuntimeSourceRevisions: runtimeBuildEvidence.sourceRevisions,
     cleanMachineAttested: false,
     limitations: [
       "Current-host architecture only; no universal binary attestation.",
