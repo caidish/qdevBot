@@ -108,4 +108,5 @@ Thumbs.db
 undefined/
 .cache/qdevbot-desktop-shell/
 .cache/qdevbot-managed-runtime/
+.cache/toolchains/
 artifacts/desktop-release/
