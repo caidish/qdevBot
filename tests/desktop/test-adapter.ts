@@ -310,6 +310,10 @@ describe("DesktopAdapter", () => {
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
     const files = await adapter.handle(request("project.files.list", { projectId }));
+    const projectFile = await adapter.handle(request("project.files.read", {
+      projectId,
+      relativePath: experiment.mainNotebook,
+    }));
     const notebook = await adapter.handle(request("notebook.summary", {
       projectId,
       experimentId: experiment.experimentId,
@@ -325,6 +329,10 @@ describe("DesktopAdapter", () => {
 
     expect(files.ok).toBe(true);
     expect((files.payload as { entries: Array<{ name: string }> }).entries.map((entry) => entry.name)).toContain("experiments");
+    expect(projectFile).toMatchObject({
+      ok: true,
+      payload: { file: { path: experiment.mainNotebook, encoding: "utf8", sha256: expect.stringMatching(/^[a-f0-9]{64}$/) } },
+    });
     expect(notebook).toMatchObject({ ok: true, payload: { notebook: { path: experiment.mainNotebook } } });
     expect(restored).toMatchObject({ ok: true, payload: { layout: { name: "Live" } } });
   });

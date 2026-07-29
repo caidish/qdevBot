@@ -1,14 +1,19 @@
 import {
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { DesktopDashboardLayout, DesktopNotebookSummary } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
@@ -17,6 +22,13 @@ function within(root: string, candidate: string): boolean {
   const path = relative(root, candidate);
   return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !path.startsWith(sep));
 }
+
+function isPrivateMetadataPath(relativePath: string): boolean {
+  const first = relativePath.split(/[\\/]/).filter(Boolean)[0];
+  return first === ".qdevbot";
+}
+
+const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 
 function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -30,11 +42,14 @@ export class DesktopProjectDataService {
 
   listFiles(relativePath = "") {
     const root = resolve(this.store.projectPath);
+    if (isPrivateMetadataPath(relativePath)) throw new Error("Private Desktop metadata is not available through Project files.");
     const directory = resolve(root, relativePath);
     if (!within(root, directory)) throw new Error("Project file path escapes the Project directory.");
-    if (!existsSync(directory) || !statSync(directory).isDirectory()) {
+    if (isPrivateMetadataPath(relative(root, directory))) throw new Error("Private Desktop metadata is not available through Project files.");
+    if (!existsSync(directory) || lstatSync(directory).isSymbolicLink() || !statSync(directory).isDirectory()) {
       throw new Error(`Project directory does not exist: ${relativePath}`);
     }
+    if (!within(root, realpathSync(directory))) throw new Error("Project directory resolves outside the Project directory.");
     return readdirSync(directory)
       .filter((name) => !(relativePath === "" && name === ".qdevbot"))
       .flatMap((name) => {
@@ -51,6 +66,55 @@ export class DesktopProjectDataService {
       .sort((left, right) => left.type === right.type
         ? left.name.localeCompare(right.name)
         : left.type === "directory" ? -1 : 1);
+  }
+
+  readTextFile(relativePath: string) {
+    const requested = relativePath.trim();
+    if (!requested) throw new Error("Project file path is required.");
+    if (isPrivateMetadataPath(requested)) throw new Error("Private Desktop metadata is not available through Project files.");
+    const root = resolve(this.store.projectPath);
+    const path = resolve(root, requested);
+    if (!within(root, path)) throw new Error("Project file path escapes the Project directory.");
+    if (isPrivateMetadataPath(relative(root, path))) throw new Error("Private Desktop metadata is not available through Project files.");
+    if (!existsSync(path)) throw new Error(`Project file does not exist: ${requested}`);
+    const info = lstatSync(path);
+    if (info.isSymbolicLink() || !info.isFile()) throw new Error("Project file must be a regular non-symbolic-link file.");
+    const canonical = realpathSync(path);
+    if (!within(root, canonical)) throw new Error("Project file resolves outside the Project directory.");
+    const descriptor = openSync(canonical, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const opened = fstatSync(descriptor);
+      const current = lstatSync(path);
+      if (!opened.isFile() || current.isSymbolicLink() || opened.dev !== current.dev || opened.ino !== current.ino) {
+        throw new Error("Project file changed while it was being opened; retry the preview.");
+      }
+      if (!within(root, realpathSync(path))) throw new Error("Project file resolves outside the Project directory.");
+      if (opened.size > MAX_TEXT_FILE_BYTES) {
+        throw new Error("Project text preview is limited to 2 MiB; open this file in JupyterLab instead.");
+      }
+      const bytes = readFileSync(descriptor);
+      const finished = fstatSync(descriptor);
+      if (finished.size !== opened.size || finished.mtimeMs !== opened.mtimeMs) {
+        throw new Error("Project file changed while it was being read; retry the preview.");
+      }
+      if (bytes.includes(0)) throw new Error("Project file is binary; open it with an appropriate local viewer.");
+      let content: string;
+      try {
+        content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        throw new Error("Project file is not valid UTF-8 text; open it with an appropriate local viewer.");
+      }
+      return {
+        path: relative(root, canonical),
+        content,
+        encoding: "utf8" as const,
+        size: bytes.byteLength,
+        modifiedAt: opened.mtime.toISOString(),
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+    } finally {
+      closeSync(descriptor);
+    }
   }
 
   notebookSummary(experimentId: string): DesktopNotebookSummary {

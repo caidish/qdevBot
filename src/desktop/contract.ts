@@ -312,6 +312,7 @@ export interface DesktopRequestPayloads {
   "station.health": { projectId: string; stationId: string; allowIdentityQueries: boolean };
   "notebook.summary": { projectId: string; experimentId: string };
   "project.files.list": { projectId: string; relativePath?: string };
+  "project.files.read": { projectId: string; relativePath: string };
   "dashboard.layout.get": { projectId: string; experimentId: string };
   "dashboard.layout.save": { projectId: string; experimentId: string; layout: DesktopDashboardLayout };
   "config.get": Record<string, never>;
@@ -383,6 +384,9 @@ export interface DesktopResponsePayloads {
   "notebook.summary": { notebook: DesktopNotebookSummary };
   "project.files.list": {
     entries: Array<{ name: string; path: string; type: "file" | "directory"; modifiedAt: string }>;
+  };
+  "project.files.read": {
+    file: { path: string; content: string; encoding: "utf8"; size: number; modifiedAt: string; sha256: string };
   };
   "dashboard.layout.get": { layout: DesktopDashboardLayout | null };
   "dashboard.layout.save": { layout: DesktopDashboardLayout };
@@ -589,6 +593,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.health": true,
   "notebook.summary": true,
   "project.files.list": true,
+  "project.files.read": true,
   "dashboard.layout.get": true,
   "dashboard.layout.save": true,
   "config.get": true,

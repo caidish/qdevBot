@@ -714,6 +714,11 @@ export class DesktopAdapter {
           this.requireProject(payload.projectId);
           return this.success(request, { entries: this.requireProjectData().listFiles(payload.relativePath) }) as DesktopResponse<M>;
         }
+        case "project.files.read": {
+          const payload = request.payload as DesktopRequest<"project.files.read">["payload"];
+          this.requireProject(payload.projectId);
+          return this.success(request, { file: this.requireProjectData().readTextFile(payload.relativePath) }) as DesktopResponse<M>;
+        }
         case "notebook.summary": {
           const payload = request.payload as { projectId: string; experimentId: string };
           this.requireProject(payload.projectId);
