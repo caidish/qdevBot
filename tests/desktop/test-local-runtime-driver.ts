@@ -47,6 +47,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       );
       const endpoint = await driver.bindInstrMcp(control.kernelId, snapshot.snapshotId);
       const health = await driver.checkStation(snapshot.snapshotId);
+      const live = await driver.readLiveObservability(snapshot.snapshotId);
 
       expect(endpoint).toEqual({
         url: "http://127.0.0.1:8123/mcp",
@@ -57,6 +58,11 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
         endpointStatus: "reachable",
         failures: [],
         instruments: [expect.objectContaining({ id: "demo_gate", status: "healthy" })],
+      });
+      expect(live).toMatchObject({
+        checkedAt: expect.any(String),
+        readings: [{ instrumentId: "demo_gate", values: { dac1: 0 } }],
+        measurements: [],
       });
       await driver.stopKernel(control.kernelId);
       await expect(driver.requestEmergencyStop(snapshot.snapshotId, {

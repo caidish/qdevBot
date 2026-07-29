@@ -18,7 +18,7 @@ import type {
   DesktopStationControlDescriptorV1,
   DesktopStationHealth,
 } from "./contract.js";
-import type { DesktopRuntimeDriver } from "./lifecycle-supervisor.js";
+import type { DesktopLiveObservabilitySnapshot, DesktopRuntimeDriver } from "./lifecycle-supervisor.js";
 import type { DesktopStationSnapshot } from "./station-registry.js";
 import {
   SIMULATED_STATION_PROVIDER_ID,
@@ -139,6 +139,65 @@ function parseSnapshot(projectPath: string, snapshotId: string): DesktopStationS
     throw new Error(`Frozen simulated Station snapshot does not match the audited provider revision: ${snapshotId}`);
   }
   return snapshot;
+}
+
+function observableValue(value: unknown): string | number | boolean | null | undefined {
+  if (value === null || ["string", "boolean"].includes(typeof value)) return value as string | boolean | null;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+export function normalizeLiveReadbacks(value: unknown): DesktopLiveObservabilitySnapshot["readings"] {
+  const entries = Array.isArray(value) ? value : [value];
+  const grouped = new Map<string, Record<string, string | number | boolean | null>>();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    if (typeof record.error === "string") continue;
+    const query = record.query && typeof record.query === "object" && !Array.isArray(record.query)
+      ? record.query as Record<string, unknown> : {};
+    const instrument = typeof record.instrument === "string" ? record.instrument : query.instrument;
+    const parameter = typeof record.parameter === "string" ? record.parameter : query.parameter;
+    if (typeof instrument !== "string" || typeof parameter !== "string") continue;
+    const normalized = observableValue(record.value);
+    if (normalized === undefined) continue;
+    const values = grouped.get(instrument) ?? {};
+    values[parameter] = normalized;
+    grouped.set(instrument, values);
+  }
+  return [...grouped.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([instrumentId, values]) => ({ instrumentId, values }));
+}
+
+function measurementStatus(value: unknown): DesktopLiveObservabilitySnapshot["measurements"][number]["status"] {
+  const state = typeof value === "string" ? value.toLowerCase() : "queued";
+  if (["completed", "done", "idle"].includes(state)) return "completed";
+  if (["error", "failed"].includes(state)) return "failed";
+  if (["killed", "aborted", "cancelled", "canceled"].includes(state)) return "aborted";
+  if (["running", "ramping", "paused"].includes(state)) return "running";
+  return "queued";
+}
+
+export function normalizeMeasureItStatus(value: unknown): DesktopLiveObservabilitySnapshot["measurements"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+  const sweeps = (value as { sweeps?: unknown }).sweeps;
+  if (!sweeps || typeof sweeps !== "object" || Array.isArray(sweeps)) return [];
+  return Object.entries(sweeps as Record<string, unknown>).slice(0, 256).flatMap(([variableName, raw]) => {
+    if (!variableName.trim() || variableName.length > 200) return [];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+    const record = raw as Record<string, unknown>;
+    const status = measurementStatus(record.state);
+    const rawProgress = typeof record.progress === "number" && Number.isFinite(record.progress)
+      ? record.progress : status === "completed" ? 1 : 0;
+    const fraction = Math.min(1, Math.max(0, rawProgress > 1 ? rawProgress / 100 : rawProgress));
+    return [{
+      measurementId: variableName,
+      completed: Math.round(fraction * 100),
+      total: 100,
+      unit: "%",
+      status,
+    }];
+  }).sort((left, right) => left.measurementId.localeCompare(right.measurementId));
 }
 
 function experimentNotebook(projectPath: string, experimentId: string): string {
@@ -497,18 +556,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         ? readbackResult as Array<Record<string, unknown>>
         : [readbackResult as Record<string, unknown>];
       const readbackFailures = readbacks.flatMap((readback) => typeof readback?.error === "string"
-        ? [`${String(readback.instrument)}.${String(readback.parameter)}: ${readback.error}`]
+        ? [`${String((readback.query as Record<string, unknown> | undefined)?.instrument ?? readback.instrument)}.${String((readback.query as Record<string, unknown> | undefined)?.parameter ?? readback.parameter)}: ${readback.error}`]
         : []);
-      const readingsByInstrument = new Map<string, Record<string, string | number | boolean | null>>();
-      for (const readback of readbacks) {
-        if (typeof readback.instrument !== "string" || typeof readback.parameter !== "string" || !("value" in readback)) continue;
-        const values = readingsByInstrument.get(readback.instrument) ?? {};
-        const value = readback.value;
-        values[readback.parameter] = value === null || ["string", "number", "boolean"].includes(typeof value)
-          ? value as string | number | boolean | null
-          : JSON.stringify(value);
-        readingsByInstrument.set(readback.instrument, values);
-      }
+      const readingsByInstrument = new Map(normalizeLiveReadbacks(readbacks).map((entry) => [entry.instrumentId, entry.values]));
       return {
         checkedAt,
         endpointStatus: "reachable",
@@ -531,6 +581,40 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         failures: [error instanceof Error ? error.message : String(error)], safetyLock: false,
       };
     }
+  }
+
+  async readLiveObservability(stationSnapshotId: string): Promise<DesktopLiveObservabilitySnapshot> {
+    if (!this.mcp) throw new Error("InstrMCP is not bound to the control kernel.");
+    if (!this.projectPath) throw new Error("Project runtime is not bound.");
+    const snapshot = parseSnapshot(this.projectPath, stationSnapshotId);
+    const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
+    const declaredReadbacks = descriptor.health.readbacks.map((readback) => ({ ...readback, fresh: true }));
+    const readbackResult = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_get_parameter_values", {
+      queries: JSON.stringify(declaredReadbacks),
+      detailed: true,
+    }));
+    if (readbackResult && typeof readbackResult === "object" && !Array.isArray(readbackResult)
+      && typeof (readbackResult as { error?: unknown }).error === "string") {
+      throw new Error(`Live Station readback failed: ${(readbackResult as { error: string }).error}`);
+    }
+    const readbackEntries = Array.isArray(readbackResult) ? readbackResult : [readbackResult];
+    if (readbackEntries.some((entry) => entry && typeof entry === "object" && typeof (entry as { error?: unknown }).error === "string")) {
+      throw new Error("One or more declared live Station readbacks failed.");
+    }
+    const readings = normalizeLiveReadbacks(readbackResult);
+    if (declaredReadbacks.length > 0 && readings.length === 0) {
+      throw new Error("Live Station readback returned no usable declared values.");
+    }
+    const measureItResult = unwrapMCPResult(await this.mcp.callUnfiltered("measureit_get_status", { detailed: true }));
+    if (measureItResult && typeof measureItResult === "object" && !Array.isArray(measureItResult)
+      && typeof (measureItResult as { error?: unknown }).error === "string") {
+      throw new Error(`MeasureIt status failed: ${(measureItResult as { error: string }).error}`);
+    }
+    return {
+      checkedAt: new Date().toISOString(),
+      readings,
+      measurements: normalizeMeasureItStatus(measureItResult),
+    };
   }
 
   async requestGracefulStop(_experimentId: string): Promise<{ taskStatus: string }> {

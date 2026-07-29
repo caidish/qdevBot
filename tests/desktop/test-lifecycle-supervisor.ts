@@ -44,8 +44,12 @@ function setup(health = healthy()) {
     verifySafetyState: vi.fn(async () => ({ safe: true, failedInstruments: [], readbacks: { voltage: 0 } })),
   };
   const events: string[] = [];
-  const supervisor = new DesktopLifecycleSupervisor(store, driver, (event) => events.push(event.eventType));
-  return { store, first, second, driver, events, supervisor };
+  const eventEnvelopes: any[] = [];
+  const supervisor = new DesktopLifecycleSupervisor(store, driver, (event) => {
+    events.push(event.eventType);
+    eventEnvelopes.push(event);
+  }, 10);
+  return { store, first, second, driver, events, eventEnvelopes, supervisor };
 }
 
 describe("DesktopLifecycleSupervisor", () => {
@@ -250,5 +254,77 @@ describe("DesktopLifecycleSupervisor", () => {
       .split("\n")
       .map((line) => JSON.parse(line) as { phase: string });
     expect(entries.at(-1)?.phase).toBe("reconciled");
+  });
+
+  it("streams correlated live readings and MeasureIt progress without overlapping or emitting after stop", async () => {
+    vi.useFakeTimers();
+    try {
+      const { first, driver, eventEnvelopes, supervisor } = setup();
+      let resolveFirst!: (value: any) => void;
+      driver.readLiveObservability = vi.fn(() => new Promise((resolve) => { resolveFirst = resolve; }));
+      await supervisor.openProject();
+      const started = await supervisor.startExperiment({
+        experimentId: first.experimentId,
+        kernelMode: "control",
+        model: "gpt-5.6-terra",
+        thinkingLevel: "xhigh",
+      });
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(driver.readLiveObservability).toHaveBeenCalledOnce();
+      resolveFirst({
+        checkedAt: "2026-07-29T01:02:03.000Z",
+        readings: [{ instrumentId: "source", values: { voltage: 0.25 } }],
+        measurements: [{ measurementId: "sweep", completed: 25, total: 100, unit: "%", status: "running" }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const readings = eventEnvelopes.find((event) => event.eventType === "instrument.readings");
+      expect(readings).toMatchObject({
+        experimentId: first.experimentId,
+        sessionId: started.session.sessionId,
+        payload: { readings: [{ instrumentId: "source", values: { voltage: 0.25 } }] },
+      });
+      expect(eventEnvelopes.find((event) => event.eventType === "measurement.progress")).toMatchObject({
+        experimentId: first.experimentId,
+        sessionId: started.session.sessionId,
+        payload: { measurementId: "sweep", completed: 25, total: 100, status: "running" },
+      });
+
+      await supervisor.stopExperiment(first.experimentId);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(driver.readLiveObservability).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects malformed live snapshots once without breaking the control Session", async () => {
+    vi.useFakeTimers();
+    try {
+      const { first, driver, eventEnvelopes, supervisor } = setup();
+      driver.readLiveObservability = vi.fn(async () => ({
+        checkedAt: "not-a-timestamp",
+        readings: [{ instrumentId: "source", values: { voltage: Number.NaN } }],
+        measurements: [],
+      }));
+      await supervisor.startExperiment({
+        experimentId: first.experimentId,
+        kernelMode: "control",
+        model: "gpt-5.6-terra",
+        thinkingLevel: "xhigh",
+      });
+
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(eventEnvelopes.filter((event) => event.eventType === "runtime.failed")).toHaveLength(1);
+      expect(eventEnvelopes.find((event) => event.eventType === "runtime.failed")).toMatchObject({
+        payload: { component: "live-observability", recoverable: true },
+      });
+      expect(supervisor.getStatus()).toMatchObject({ agent: "ready", kernel: "ready", instrMcp: "connected" });
+      await supervisor.stopExperiment(first.experimentId);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

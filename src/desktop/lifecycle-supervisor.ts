@@ -47,6 +47,22 @@ export interface DesktopRuntimeDriver {
     failedInstruments: string[];
     readbacks: Record<string, unknown>;
   }>;
+  readLiveObservability?(stationSnapshotId: string): Promise<DesktopLiveObservabilitySnapshot>;
+}
+
+export interface DesktopLiveObservabilitySnapshot {
+  checkedAt: string;
+  readings: Array<{
+    instrumentId: string;
+    values: Record<string, string | number | boolean | null>;
+  }>;
+  measurements: Array<{
+    measurementId: string;
+    completed: number;
+    total: number;
+    unit?: string;
+    status: "queued" | "running" | "completed" | "failed" | "aborted";
+  }>;
 }
 
 export type DesktopLifecycleEventSink = (event: DesktopEvent) => void;
@@ -92,12 +108,19 @@ export class DesktopLifecycleSupervisor {
   private control: ActiveKernel | null = null;
   private readonly safetyStatePath: string;
   private readonly operationLedger: DesktopOperationLedger;
+  private observabilityTimer: ReturnType<typeof setTimeout> | null = null;
+  private observabilityGeneration = 0;
+  private observabilityFailureReported = false;
 
   constructor(
     private readonly store: DesktopProjectStore,
     private readonly driver: DesktopRuntimeDriver,
     private readonly emitEvent: DesktopLifecycleEventSink = () => {},
+    private readonly observabilityPollIntervalMs = 1_000,
   ) {
+    if (!Number.isFinite(observabilityPollIntervalMs) || observabilityPollIntervalMs < 1) {
+      throw new Error("Observability poll interval must be a positive number of milliseconds.");
+    }
     this.safetyStatePath = join(store.projectPath, ".qdevbot", "safety-state.json");
     this.operationLedger = new DesktopOperationLedger(join(store.projectPath, ".qdevbot", "operations.jsonl"));
     const persisted = this.readSafetyState();
@@ -247,6 +270,8 @@ export class DesktopLifecycleSupervisor {
         this.runtime.instrMcp = "connected";
         this.runtime.controlExperimentId = input.experimentId;
         this.control = active;
+        this.emitHealthReadings(stationHealth, active);
+        this.startObservability(active);
         this.emit("experiment.control.ready", {
           experimentId: input.experimentId,
           sessionId: session.sessionId,
@@ -289,6 +314,7 @@ export class DesktopLifecycleSupervisor {
       throw new Error(`Experiment ${experimentId} is not the active control Experiment.`);
     }
     const active = this.control;
+    this.stopObservability();
     let taskStatus = "unknown";
     let finalReadbacks: Record<string, unknown> = {};
     let safetyFinalization: "completed" | "failed" = "completed";
@@ -345,6 +371,7 @@ export class DesktopLifecycleSupervisor {
       throw new Error(`Experiment ${experimentId} is not the active control Experiment.`);
     }
     const active = this.control;
+    this.stopObservability();
     const operationId = this.beginSafetyOperation("emergency-stop", active.stationSnapshotId!);
     let result: { finalReadbacks: Record<string, unknown> };
     try {
@@ -392,6 +419,7 @@ export class DesktopLifecycleSupervisor {
       throw new Error(`Experiment ${experimentId} is not the active control Experiment.`);
     }
     const active = this.control;
+    this.stopObservability();
     if (!active.stationSnapshotId) throw new Error("The control Session has no frozen Station snapshot.");
     await this.driver.stopKernel(active.kernelId).catch(() => {});
     this.runtime.kernel = "starting";
@@ -426,6 +454,8 @@ export class DesktopLifecycleSupervisor {
       stationHealth,
       sessionId: active.sessionId,
     }, active.experimentId, active.sessionId);
+    this.emitHealthReadings(stationHealth, recovered);
+    this.startObservability(recovered);
     return { runtime: this.getStatus(), stationHealth, mcpEndpoint: endpoint || undefined };
   }
 
@@ -434,6 +464,7 @@ export class DesktopLifecycleSupervisor {
       throw new Error("Closing this Project affects an active control Experiment; confirmation is required.");
     }
     if (this.control) await this.stopExperiment(this.control.experimentId, "project-close");
+    this.stopObservability();
     for (const kernel of [...this.kernels.values()]) {
       await this.driver.stopKernel(kernel.kernelId);
       this.store.updateSession(kernel.sessionId, { status: "stopped", endedAt: new Date().toISOString() });
@@ -441,6 +472,95 @@ export class DesktopLifecycleSupervisor {
     this.kernels.clear();
     await this.driver.stopProjectServer();
     this.runtime = initialRuntime(this.readSafetyState().safetyLock);
+  }
+
+  private emitHealthReadings(health: DesktopStationHealth, active: ActiveKernel): void {
+    const readings = health.instruments.flatMap((instrument) => instrument.readings
+      ? [{ instrumentId: instrument.id, values: instrument.readings }]
+      : []);
+    if (readings.length > 0) {
+      this.emit("instrument.readings", { checkedAt: health.checkedAt, readings }, active.experimentId, active.sessionId);
+    }
+  }
+
+  private startObservability(active: ActiveKernel): void {
+    this.stopObservability();
+    if (!this.driver.readLiveObservability || !active.stationSnapshotId) return;
+    const generation = this.observabilityGeneration;
+    const poll = async () => {
+      if (generation !== this.observabilityGeneration || this.control?.sessionId !== active.sessionId) return;
+      try {
+        const snapshot = await this.driver.readLiveObservability!(active.stationSnapshotId!);
+        if (generation !== this.observabilityGeneration || this.control?.sessionId !== active.sessionId) return;
+        this.validateObservabilitySnapshot(snapshot);
+        this.observabilityFailureReported = false;
+        this.emit("instrument.readings", {
+          checkedAt: snapshot.checkedAt,
+          readings: snapshot.readings,
+        }, active.experimentId, active.sessionId);
+        for (const measurement of snapshot.measurements) {
+          this.emit("measurement.progress", measurement, active.experimentId, active.sessionId);
+        }
+      } catch (error) {
+        if (!this.observabilityFailureReported && generation === this.observabilityGeneration) {
+          this.observabilityFailureReported = true;
+          this.emitRuntimeFailure("live-observability", error, true, active.sessionId);
+        }
+      }
+      if (generation === this.observabilityGeneration && this.control?.sessionId === active.sessionId) {
+        this.observabilityTimer = setTimeout(() => void poll(), this.observabilityPollIntervalMs);
+        this.observabilityTimer.unref?.();
+      }
+    };
+    this.observabilityTimer = setTimeout(() => void poll(), 0);
+    this.observabilityTimer.unref?.();
+  }
+
+  private stopObservability(): void {
+    this.observabilityGeneration += 1;
+    this.observabilityFailureReported = false;
+    if (this.observabilityTimer) clearTimeout(this.observabilityTimer);
+    this.observabilityTimer = null;
+  }
+
+  private validateObservabilitySnapshot(snapshot: DesktopLiveObservabilitySnapshot): void {
+    if (!snapshot || !Number.isFinite(Date.parse(snapshot.checkedAt))) {
+      throw new Error("Live observability returned an invalid timestamp.");
+    }
+    if (!Array.isArray(snapshot.readings) || snapshot.readings.length > 512) {
+      throw new Error("Live observability returned an invalid instrument collection.");
+    }
+    for (const reading of snapshot.readings) {
+      if (!reading || typeof reading.instrumentId !== "string" || !reading.instrumentId.trim() || reading.instrumentId.length > 200) {
+        throw new Error("Live observability returned an invalid instrument identity.");
+      }
+      const entries = Object.entries(reading.values ?? {});
+      if (entries.length > 512 || entries.some(([name, value]) => (
+        !name || name.length > 200 || value !== null && !["string", "number", "boolean"].includes(typeof value)
+        || typeof value === "number" && !Number.isFinite(value)
+      ))) {
+        throw new Error("Live observability returned invalid instrument values.");
+      }
+    }
+    if (!Array.isArray(snapshot.measurements) || snapshot.measurements.length > 256) {
+      throw new Error("Live observability returned an invalid measurement collection.");
+    }
+    for (const measurement of snapshot.measurements) {
+      if (
+        !measurement
+        || typeof measurement.measurementId !== "string"
+        || !measurement.measurementId.trim()
+        || measurement.measurementId.length > 200
+        || !Number.isFinite(measurement.completed)
+        || !Number.isFinite(measurement.total)
+        || measurement.total <= 0
+        || measurement.completed < 0
+        || measurement.completed > measurement.total
+        || !["queued", "running", "completed", "failed", "aborted"].includes(measurement.status)
+      ) {
+        throw new Error("Live observability returned invalid measurement progress.");
+      }
+    }
   }
 
   private emit<E extends DesktopEventType>(
