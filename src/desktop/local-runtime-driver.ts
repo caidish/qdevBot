@@ -935,7 +935,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const existing = this.simulatedProviders.get(snapshot.snapshotId);
     if (existing) return existing;
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
-    const statePath = join(this.projectPath, ".qdevbot", "runtime", "simulators", `${snapshot.snapshotId}.json`);
+    const statePath = join(this.projectPath, ".qdevbot", "runtime", "simulators", `${snapshot.stationId}.json`);
     const provider = new SimulatedStationProviderService(statePath);
     this.simulatedProviders.set(snapshot.snapshotId, provider);
     return provider;

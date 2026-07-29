@@ -38,6 +38,7 @@ import { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.
 import { DesktopManagedRuntimeService } from "./managed-runtime-service.js";
 import { DesktopStationResourceService } from "./station-resource-service.js";
 import { DesktopCredentialStore } from "./credential-store.js";
+import { DesktopStationHealthService } from "./station-health-service.js";
 import type { MCPServerConfig } from "../config.js";
 
 export type DesktopAgentBridgeEvent = {
@@ -252,6 +253,7 @@ export class DesktopAdapter {
   private readonly stationResourceService: DesktopStationResourceService;
   private readonly credentialStore: DesktopCredentialStore;
   private readonly stationDraftService: DesktopStationDraftService;
+  private readonly stationHealthService: DesktopStationHealthService;
   private stationRegistry: DesktopStationRegistry | null;
   private readonly checkStation: NonNullable<DesktopAdapterOptions["checkStation"]>;
   private readonly recentProjects: DesktopRecentProjects;
@@ -283,17 +285,14 @@ export class DesktopAdapter {
       ledgerPath: join(this.configService.configDirectory, "station-assistant-operations.jsonl"),
     });
     this.credentialStore = options.credentialStore ?? new DesktopCredentialStore(this.configService.configDirectory);
+    this.stationHealthService = new DesktopStationHealthService({ credentialStore: this.credentialStore });
     this.stationDraftService = options.stationDraftService ?? new DesktopStationDraftService();
     this.stationRegistry = options.stationRegistry ?? null;
-    this.checkStation = options.checkStation ?? (async (station) => ({
-      checkedAt: new Date().toISOString(),
-      endpointStatus: station.endpoint ? "unreachable" : "not-configured",
-      instruments: [],
-      failures: [station.endpoint
-        ? "No Desktop lifecycle health driver is connected."
-        : "Station has no InstrMCP endpoint configured."],
-      safetyLock: station.safetyLock,
-    }));
+    this.checkStation = options.checkStation ?? ((station, allowIdentityQueries) => this.stationHealthService.check(
+      station,
+      this.requireProject().projectPath,
+      allowIdentityQueries,
+    ));
     this.recentProjects = options.recentProjects ?? new DesktopRecentProjects();
     this.createRuntimeDriver = options.createRuntimeDriver
       ?? ((project) => new LocalDesktopRuntimeDriver({
