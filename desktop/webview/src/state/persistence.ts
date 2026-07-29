@@ -42,6 +42,8 @@ export interface LayoutPrefs {
   sidebarCollapsed: boolean;
   windows: Record<string, FloatingWindowPrefs>;
   analysisWarningSuppression: { projectIds: string[]; sessionIds: string[] };
+  /** Last Station Assistant draft ID, for the wizard's resume-draft row. */
+  assistantLastDraftId?: string;
 }
 
 export interface PrefsStore {
@@ -118,6 +120,9 @@ export function sanitizeLayoutPrefs(raw: unknown, viewport: ViewportBounds = UNB
       projectIds: clean(value.projectIds),
       sessionIds: clean(value.sessionIds),
     };
+  }
+  if (typeof input.assistantLastDraftId === "string" && input.assistantLastDraftId.length > 0 && input.assistantLastDraftId.length <= 64) {
+    out.assistantLastDraftId = input.assistantLastDraftId;
   }
   return out;
 }

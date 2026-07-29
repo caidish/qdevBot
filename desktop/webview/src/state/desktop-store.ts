@@ -16,11 +16,24 @@ import type {
   DesktopRuntimeStatus,
   DesktopSafetyState,
   DesktopSessionSummary,
+  DesktopStationAssistantAuditEntry,
+  DesktopStationAssistantDraft,
+  DesktopStationControlDescriptorV1,
+  DesktopStationDriverAttachment,
+  DesktopStationDriverEvidence,
+  DesktopStationDriverRevisionWithSource,
+  DesktopStationDriverSourceOrigin,
+  DesktopStationHealth,
+  DesktopStationProfilePreview,
+  DesktopStationPromotionEvidence,
+  DesktopStationRevision,
   DesktopStationSummary,
 } from "../../../../src/desktop/contract";
+import type { DesktopStructuredStationV1 } from "../../../../src/desktop/station-yaml-builder-service";
 import { DesktopClient, DesktopRequestError } from "../transport/client";
+import { sha256HexUtf8 } from "./sha256";
 
-const LIVE_MEASUREMENT_LIMIT = 256;
+export const LIVE_MEASUREMENT_LIMIT = 256;
 const LIVE_SERIES_CHANNEL_LIMIT = 512;
 const LIVE_SERIES_POINT_LIMIT = 10_000;
 
@@ -202,6 +215,90 @@ export interface DashboardState {
 export type StationCatalog = DesktopResponsePayloads["station.assistant.catalog"]["catalog"];
 export type StationDraftValidation = DesktopResponsePayloads["station.draft.validate"]["validation"];
 
+export type StationAssistantWizardStep = "draft" | "drivers" | "model" | "capability" | "preview" | "done";
+
+export interface StationAssistantWizardAttachment {
+  attachment: DesktopStationDriverAttachment;
+  driver: DesktopStationDriverRevisionWithSource;
+}
+
+export type StationCapabilityInventory =
+  DesktopResponsePayloads["station.assistant.driver.capability.inspect"]["inventory"];
+export type StationCapabilityReview =
+  DesktopResponsePayloads["station.assistant.driver.capability.review.confirm"]["review"];
+
+/** Per-instrument capability inspect/review state. Cleared on any draft or
+ * model change — the backend would reject stale hashes anyway, so the UI
+ * fails closed locally and requires a fresh inspection. */
+export interface StationCapabilityState {
+  inventory: StationCapabilityInventory | null;
+  review: StationCapabilityReview | null;
+  inspecting: boolean;
+  confirming: boolean;
+  error: string | null;
+}
+
+export interface StationAssistantWizardState {
+  step: StationAssistantWizardStep;
+  draft: DesktopStationAssistantDraft | null;
+  /** Persisted resumable draft (prefs); survives wizardReset. */
+  lastDraftId: string | null;
+  loading: boolean;
+  saving: boolean;
+  mutating: boolean;
+  attachments: StationAssistantWizardAttachment[];
+  model: DesktopStructuredStationV1;
+  /** Capability inspect/review state per model instrument name. */
+  capabilities: Record<string, StationCapabilityState>;
+  preview: DesktopStationProfilePreview | null;
+  previewLoading: boolean;
+  committing: boolean;
+  revision: DesktopStationRevision | null;
+  audit: DesktopStationAssistantAuditEntry[];
+  /** Committed immutable revisions, adapter-scoped (station.revision.list). */
+  revisions: DesktopStationRevision[];
+  revisionsLoading: boolean;
+  promoting: boolean;
+  /** Result of station.revision.promote for the committed revision. */
+  promotion: { station: DesktopStationSummary; evidence: DesktopStationPromotionEvidence } | null;
+  error: string | null;
+}
+
+export interface StationAssistantWizardStageInput {
+  target?: { kind: "add" } | { kind: "replace"; attachmentId: string; expectedDriverRevisionId: string };
+  sourceOrigin: DesktopStationDriverSourceOrigin;
+  sourceFileName: string;
+  source: string;
+  moduleName: string;
+  className: string;
+  dependencies: string[];
+  evidence: DesktopStationDriverEvidence;
+}
+
+export function emptyStationAssistantWizard(lastDraftId: string | null = null): StationAssistantWizardState {
+  return {
+    step: "draft",
+    draft: null,
+    lastDraftId,
+    loading: false,
+    saving: false,
+    mutating: false,
+    attachments: [],
+    model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
+    capabilities: {},
+    preview: null,
+    previewLoading: false,
+    committing: false,
+    revision: null,
+    audit: [],
+    revisions: [],
+    revisionsLoading: false,
+    promoting: false,
+    promotion: null,
+    error: null,
+  };
+}
+
 export interface StationAssistantState {
   catalog: StationCatalog | null;
   catalogLoading: boolean;
@@ -209,6 +306,7 @@ export interface StationAssistantState {
   validation: StationDraftValidation | null;
   validating: boolean;
   creating: boolean;
+  wizard: StationAssistantWizardState;
 }
 
 export interface DesktopState {
@@ -249,6 +347,16 @@ export interface DesktopState {
   tutorialBusy: boolean;
   stations: DesktopStationSummary[];
   stationsLoading: boolean;
+  /** In-flight station.driver.probe, keyed by Station; evidence lands on the refreshed Station. */
+  driverProbe: { busy: boolean; stationId: string | null; error: string | null };
+  /** Driver execution-trust review/confirm flow (station.revision.executionTrust.*). */
+  executionTrust: {
+    busy: boolean;
+    stationRevisionId: string | null;
+    review: DesktopResponsePayloads["station.revision.executionTrust.review"]["review"] | null;
+    authorization: DesktopResponsePayloads["station.revision.executionTrust.confirm"]["authorization"] | null;
+    error: string | null;
+  };
   instruments: InstrumentReadingState;
   instrumentsByExperiment: Record<string, InstrumentReadingState>;
   measurements: MeasurementState;
@@ -263,8 +371,33 @@ export interface DesktopState {
   assistant: StationAssistantState;
   safety: DesktopSafetyState | null;
   recoveryNotice: { component: string; summary: string; recoverable: boolean } | null;
+  /**
+   * Consent-frontend handshake state of an in-flight control start. Fed by
+   * experiment.control.frontend.* events (authoritative while this window
+   * drives the start) and hydrated from the durable runtime projection on
+   * reload/reattach — the projection lets a reloaded window reopen the exact
+   * control notebook, but is NEVER itself proof of control readiness.
+   */
+  controlFrontend: {
+    experimentId: string;
+    sessionId: string;
+    controlKernelId: string;
+    jupyterLabUrl: string;
+    notebookPath: string;
+    phase: "required" | "attested" | "failed";
+    failure?: "attestation-failed";
+  } | null;
+  /** Latest analysis-kernel readiness (experiment.analysis.ready); cleared when that Session stops. */
+  analysisKernel: { experimentId: string; sessionId: string; analysisKernelId: string } | null;
   notebook: DesktopResponsePayloads["notebook.summary"]["notebook"] | null;
   notebookLoading: boolean;
+  /** On-demand project-context Station health check (station.health RPC). */
+  stationHealth: {
+    stationId: string | null;
+    loading: boolean;
+    health: DesktopStationHealth | null;
+    error: string | null;
+  };
   files: DesktopResponsePayloads["project.files.list"]["entries"];
   filesLoading: boolean;
   discovery: {
@@ -352,6 +485,8 @@ const initialState: DesktopState = {
   tutorialBusy: false,
   stations: [],
   stationsLoading: false,
+  driverProbe: { busy: false, stationId: null, error: null },
+  executionTrust: { busy: false, stationRevisionId: null, review: null, authorization: null, error: null },
   instruments: { checkedAt: null, byId: {} },
   instrumentsByExperiment: {},
   measurements: {},
@@ -380,12 +515,16 @@ const initialState: DesktopState = {
     validation: null,
     validating: false,
     creating: false,
+    wizard: emptyStationAssistantWizard(),
   },
   exitRequested: null,
   safety: null,
   recoveryNotice: null,
+  controlFrontend: null,
+  analysisKernel: null,
   notebook: null,
   notebookLoading: false,
+  stationHealth: { stationId: null, loading: false, health: null, error: null },
   files: [],
   filesLoading: false,
   discovery: { result: null, loading: false, identities: {}, confirming: null },
@@ -461,6 +600,7 @@ export class DesktopStore {
   private hydrateRequestSequence = 0;
   private pendingControlExperimentId: string | null = null;
   private pendingControlSessionId: string | null = null;
+  private pendingAnalysisExperimentId: string | null = null;
   private readonly latestHydrateBySession = new Map<string, number>();
   private readonly prefs: PrefsStore;
 
@@ -481,6 +621,12 @@ export class DesktopStore {
       sidebarCollapsed: saved.sidebarCollapsed ?? false,
       analysisWarningSuppression:
         saved.analysisWarningSuppression ?? this.state.analysisWarningSuppression,
+      assistant: saved.assistantLastDraftId
+        ? {
+            ...this.state.assistant,
+            wizard: { ...this.state.assistant.wizard, lastDraftId: saved.assistantLastDraftId },
+          }
+        : this.state.assistant,
       windows: saved.windows
         ? {
             instrument: { ...this.state.windows.instrument, ...saved.windows.instrument },
@@ -560,14 +706,88 @@ export class DesktopStore {
       ) return;
       this.set({ project: payload.project });
     });
-    client.on("experiment.control.ready", (payload, event) => {
+    client.on("experiment.control.frontend.required", (payload, event) => {
+      if (!this.forControlLifecycleEvent(payload.experimentId, payload.sessionId, event)) return;
+      this.set({
+        controlFrontend: {
+          experimentId: payload.experimentId,
+          sessionId: payload.sessionId,
+          controlKernelId: payload.controlKernelId,
+          jupyterLabUrl: payload.jupyterLabUrl,
+          notebookPath: payload.notebookPath,
+          phase: "required",
+        },
+      });
+    });
+    client.on("experiment.control.frontend.attested", (payload, event) => {
+      if (!this.forControlLifecycleEvent(payload.experimentId, payload.sessionId, event)) return;
+      // Attestation only ADVANCES a pending required projection for the exact
+      // Session — it never creates one (order-safe) and never lifts a failed
+      // or foreign one. An iframe load is never attestation; only this event
+      // moves required → attested.
+      const current = this.state.controlFrontend;
       if (
-        this.pendingControlExperimentId === payload.experimentId &&
-        event.experimentId === payload.experimentId &&
-        event.sessionId === payload.sessionId
+        !current ||
+        current.experimentId !== payload.experimentId ||
+        current.sessionId !== payload.sessionId ||
+        current.phase !== "required"
       ) {
+        return;
+      }
+      this.set({ controlFrontend: { ...current, phase: "attested" } });
+    });
+    client.on("experiment.control.ready", (payload, event) => {
+      if (!this.forControlLifecycleEvent(payload.experimentId, payload.sessionId, event)) return;
+      if (this.pendingControlExperimentId === payload.experimentId) {
         this.pendingControlSessionId = payload.sessionId;
       }
+      // The backend grants control readiness only after the consent frontend
+      // attested (fail-closed). A real start response already carries this
+      // final runtime; the event keeps transports honest where readiness can
+      // only be granted after the response.
+      this.set({
+        ...(this.state.controlFrontend?.experimentId === payload.experimentId &&
+        this.state.controlFrontend.sessionId === payload.sessionId
+          ? { controlFrontend: null }
+          : {}),
+        ...(this.state.runtime
+          ? {
+              runtime: {
+                ...this.state.runtime,
+                instrMcp: "connected" as const,
+                kernel: "ready" as const,
+                agent: "ready" as const,
+                controlExperimentId: payload.experimentId,
+                controlSessionId: payload.sessionId,
+              },
+            }
+          : {}),
+      });
+    });
+    client.on("experiment.analysis.ready", (payload, event) => {
+      if (!this.state.project || event.projectId !== this.state.project.projectId) return;
+      if (event.experimentId !== payload.experimentId || event.sessionId !== payload.sessionId) return;
+      if (this.pendingAnalysisExperimentId !== payload.experimentId) {
+        // Outside an in-flight start, accept only the exact running analysis
+        // Session the start just selected (fences stale events after restart).
+        const session = this.state.project.experiments
+          .find((candidate) => candidate.experimentId === payload.experimentId)
+          ?.sessions.find((candidate) => candidate.sessionId === payload.sessionId);
+        if (
+          session?.kernelMode !== "analysis" ||
+          session.status !== "running" ||
+          this.state.selection.sessionId !== payload.sessionId
+        ) {
+          return;
+        }
+      }
+      this.set({
+        analysisKernel: {
+          experimentId: payload.experimentId,
+          sessionId: payload.sessionId,
+          analysisKernelId: payload.analysisKernelId,
+        },
+      });
     });
     client.on("notification", (payload) => {
       this.pushToast(payload.severity, payload.title, payload.body);
@@ -961,6 +1181,67 @@ export class DesktopStore {
     return session?.kernelMode === "control" && session.status === "running";
   }
 
+  /**
+   * Fence for control-lifecycle events (consent-frontend attestation and
+   * control.ready). The real adapter emits them mid-request — before the start
+   * response installs the Session — so the pending-start fence accepts them; a
+   * transport that grants readiness after the response is fenced to the exact
+   * running control Session that start just selected.
+   */
+  private forControlLifecycleEvent(
+    experimentId: string,
+    sessionId: string,
+    event: { projectId: string | null; experimentId: string | null; sessionId: string | null },
+  ): boolean {
+    const project = this.state.project;
+    if (!project || event.projectId !== project.projectId) return false;
+    if (event.experimentId !== experimentId || event.sessionId !== sessionId) return false;
+    if (this.pendingControlExperimentId === experimentId) return true;
+    const session = project.experiments
+      .find((candidate) => candidate.experimentId === experimentId)
+      ?.sessions.find((candidate) => candidate.sessionId === sessionId);
+    return session?.kernelMode === "control" && session.status === "running" && this.state.selection.sessionId === sessionId;
+  }
+
+  /**
+   * Merge the durable consent-frontend projection (runtime.status /
+   * desktop.state.get) into the pending-start state. The projection is the
+   * RELOAD source for an in-flight attestation — it lets a reloaded window
+   * reopen the exact control notebook, but it is never itself proof of
+   * control readiness, so it is ignored while the runtime reports a control
+   * owner. Live events stay authoritative while this window drives the start:
+   * a projection only fills a gap or advances to a later phase.
+   */
+  private hydrateControlFrontend(runtime: DesktopRuntimeStatus): void {
+    const projection = runtime.controlFrontend;
+    if (!projection || runtime.controlExperimentId) {
+      if (!this.pendingControlExperimentId && this.state.controlFrontend) {
+        this.set({ controlFrontend: null });
+      }
+      return;
+    }
+    const rank = { required: 0, attested: 1, failed: 2 } as const;
+    const current = this.state.controlFrontend;
+    if (
+      current &&
+      current.sessionId === projection.sessionId &&
+      rank[current.phase] > rank[projection.phase]
+    ) {
+      return;
+    }
+    this.set({
+      controlFrontend: {
+        experimentId: projection.experimentId,
+        sessionId: projection.sessionId,
+        controlKernelId: projection.controlKernelId,
+        jupyterLabUrl: projection.jupyterLabUrl,
+        notebookPath: projection.notebookPath,
+        phase: projection.phase,
+        ...(projection.failure ? { failure: projection.failure } : {}),
+      },
+    });
+  }
+
   private forCurrent(event: { sessionId: string | null }, eventType: string, payload: unknown): boolean {
     const key = this.eventKey(event.sessionId);
     if (key !== this.contextKey()) {
@@ -1093,6 +1374,9 @@ export class DesktopStore {
   ): void {
     const project = this.state.project;
     if (!project) return;
+    // Every stop path flows through here: a terminal status also retires the
+    // attestation/analysis readiness held by that exact Session.
+    const terminal = patch.status !== undefined && patch.status !== "running";
     this.set({
       project: {
         ...project,
@@ -1107,6 +1391,12 @@ export class DesktopStore {
               },
         ),
       },
+      ...(terminal &&
+      this.state.controlFrontend?.experimentId === experimentId &&
+      this.state.controlFrontend.sessionId === patch.sessionId
+        ? { controlFrontend: null }
+        : {}),
+      ...(terminal && this.state.analysisKernel?.sessionId === patch.sessionId ? { analysisKernel: null } : {}),
     });
   }
 
@@ -1208,6 +1498,7 @@ export class DesktopStore {
         expandedExperiments: project.experiments.map((experiment) => experiment.experimentId),
       });
       if (observability) this.hydrateObservability(observability);
+      this.hydrateControlFrontend(runtime);
       void this.loadWelcome();
       if (selection.experimentId) {
         void this.loadDashboardLayout(selection.experimentId);
@@ -1300,6 +1591,8 @@ export class DesktopStore {
       selection: { experimentId: null, sessionId: null },
       stream: [],
       harness: null,
+      controlFrontend: null,
+      analysisKernel: null,
       measurements: {},
       measurementsByExperiment: {},
       measurementRetention: { measurementsTruncated: false },
@@ -1780,6 +2073,8 @@ export class DesktopStore {
         instruments: { checkedAt: null, byId: {} },
         instrumentsByExperiment,
       });
+    } else {
+      this.pendingAnalysisExperimentId = experiment.experimentId;
     }
     try {
       const { session, runtime, experiment: authoritativeExperiment } = await this.client.call("experiment.start", {
@@ -1831,11 +2126,20 @@ export class DesktopStore {
       return true;
     } catch (error) {
       this.pushToast("error", `Start ${kernelMode} failed`, describeError(error));
+      // A failed start never reaches control.ready, and the backend marks the
+      // Session failed WITHOUT an experiment.stopped event — do not leave a
+      // stale "waiting for attestation" notice behind.
+      if (kernelMode === "control" && this.state.controlFrontend?.experimentId === experiment.experimentId) {
+        this.set({ controlFrontend: null });
+      }
       return false;
     } finally {
       if (kernelMode === "control" && this.pendingControlExperimentId === experiment.experimentId) {
         this.pendingControlExperimentId = null;
         this.pendingControlSessionId = null;
+      }
+      if (kernelMode === "analysis" && this.pendingAnalysisExperimentId === experiment.experimentId) {
+        this.pendingAnalysisExperimentId = null;
       }
     }
   };
@@ -2462,6 +2766,7 @@ export class DesktopStore {
         },
         agentSessionId: null,
       });
+      this.hydrateControlFrontend(result.runtime);
       this.restoreViewForCurrentContext();
       void this.loadSettings();
       if (firstExperiment) {
@@ -2531,6 +2836,115 @@ export class DesktopStore {
     } catch (error) {
       this.set({ stationsLoading: false });
       this.pushToast("error", "Station list unavailable", describeError(error));
+    }
+  };
+
+  /**
+   * On-demand project-context Station health check (station.health RPC).
+   * Read-only: identity queries are never issued from this path.
+   */
+  checkStationHealth = async (stationId: string): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    this.set({ stationHealth: { stationId, loading: true, health: null, error: null } });
+    try {
+      const { health } = await this.client.call("station.health", {
+        projectId: project.projectId,
+        stationId,
+        allowIdentityQueries: false,
+      });
+      this.set({ stationHealth: { stationId, loading: false, health, error: null } });
+    } catch (error) {
+      this.set({ stationHealth: { stationId, loading: false, health: null, error: describeError(error) } });
+      this.pushToast("error", "Station health check failed", describeError(error));
+    }
+  };
+
+  /**
+   * Sandboxed driver probe for a promoted Station (station.driver.probe). An
+   * "observed" result is an observation only — static inspection verified and
+   * the sandbox exited cleanly; import completion is never authenticated, so
+   * the Library entry keeps its verbatim controlReadiness (never "ready").
+   * Evidence lands on the refreshed Station list, never in a local copy.
+   */
+  probeStationDrivers = async (stationId: string): Promise<boolean> => {
+    const station = this.state.stations.find((candidate) => candidate.stationId === stationId);
+    if (!station?.promotion || !station.stationRevisionId) {
+      this.pushToast("warning", "Driver probe unavailable", "Only a promoted Station revision can be probed.");
+      return false;
+    }
+    if (this.state.driverProbe.busy) return false;
+    this.set({ driverProbe: { busy: true, stationId, error: null } });
+    try {
+      await this.client.call("station.driver.probe", { stationId, stationRevisionId: station.stationRevisionId });
+      await this.loadStations();
+      this.set({ driverProbe: { busy: false, stationId, error: null } });
+      return true;
+    } catch (error) {
+      this.set({ driverProbe: { busy: false, stationId, error: describeError(error) } });
+      this.pushToast("error", "Driver probe failed", describeError(error));
+      return false;
+    }
+  };
+
+  /**
+   * Load the driver execution-trust review for a committed Station revision.
+   * The review carries the full driver sources and the complete authority
+   * hash chain plus a short-lived confirmation token — confirming is always
+   * a separate, explicit user action.
+   */
+  loadExecutionTrustReview = async (stationRevisionId: string): Promise<boolean> => {
+    if (this.state.executionTrust.busy) return false;
+    this.set({
+      executionTrust: { busy: true, stationRevisionId, review: null, authorization: null, error: null },
+    });
+    try {
+      const { review } = await this.client.call("station.revision.executionTrust.review", { stationRevisionId });
+      this.set({ executionTrust: { busy: false, stationRevisionId, review, authorization: null, error: null } });
+      return true;
+    } catch (error) {
+      this.set({
+        executionTrust: { busy: false, stationRevisionId, review: null, authorization: null, error: describeError(error) },
+      });
+      this.pushToast("error", "Execution trust review failed", describeError(error));
+      return false;
+    }
+  };
+
+  /**
+   * Confirm the exact-revision driver execution authorization with the
+   * review's confirmation token, then re-promote so promotion v2 evidence
+   * (only when the safety provider resolves) and the refreshed Library entry
+   * land from the adapter. Expired/stale tokens surface verbatim; the dialog
+   * offers a review reload.
+   */
+  confirmExecutionTrust = async (stationRevisionId: string): Promise<boolean> => {
+    const current = this.state.executionTrust;
+    if (current.busy) return false;
+    if (!current.review || current.stationRevisionId !== stationRevisionId) {
+      this.pushToast("warning", "Review required", "Load the execution trust review for this Station revision first.");
+      return false;
+    }
+    this.set({ executionTrust: { ...current, busy: true, error: null } });
+    try {
+      const { authorization } = await this.client.call("station.revision.executionTrust.confirm", {
+        stationRevisionId,
+        confirmationToken: current.review.confirmationToken,
+        confirmed: true,
+      });
+      await this.client.call("station.revision.promote", { stationRevisionId });
+      await this.loadStations();
+      this.set({ executionTrust: { ...this.state.executionTrust, busy: false, authorization } });
+      this.pushToast(
+        "success",
+        "Driver execution authorized",
+        `Scope: exact Station revision (${authorization.authorizationId.slice(0, 13)}…).`,
+      );
+      return true;
+    } catch (error) {
+      this.set({ executionTrust: { ...this.state.executionTrust, busy: false, error: describeError(error) } });
+      this.pushToast("error", "Execution authorization failed", describeError(error));
+      return false;
     }
   };
 
@@ -2682,9 +3096,471 @@ export class DesktopStore {
     }
   };
 
+  // ---------- station assistant wizard (multi-driver draft → review → preview → commit) ----------
+
+  private setWizard(patch: Partial<StationAssistantWizardState>): void {
+    this.set({ assistant: { ...this.state.assistant, wizard: { ...this.state.assistant.wizard, ...patch } } });
+  }
+
+  private wizardFail(title: string, error: unknown): void {
+    const message = describeError(error);
+    this.setWizard({
+      loading: false,
+      saving: false,
+      mutating: false,
+      previewLoading: false,
+      committing: false,
+      revisionsLoading: false,
+      promoting: false,
+      error: message,
+    });
+    this.pushToast("error", title, message);
+  }
+
+  /** Backend CAS refusal (expectedRevision / stale preview token): reload the
+   * authoritative draft, then tell the user their state was refreshed. */
+  private async recoverWizardCasConflict(error: unknown): Promise<boolean> {
+    if (!(error instanceof DesktopRequestError)) return false;
+    if (!/draft changed|create a new preview|expectedRevision|unavailable or invalid/i.test(error.message)) return false;
+    const message = describeError(error);
+    this.setWizard({
+      loading: false,
+      saving: false,
+      mutating: false,
+      previewLoading: false,
+      committing: false,
+      promoting: false,
+      error: message,
+    });
+    try {
+      await this.wizardRefresh();
+    } catch {
+      // The refresh surfaces its own error state; the conflict toast still stands.
+    }
+    this.pushToast("warning", "Draft changed — reloaded latest", message);
+    return true;
+  }
+
+  /** Staging/detaching/reviewing invalidates any issued preview token. */
+  private invalidateWizardPreview(): void {
+    if (!this.state.assistant.wizard.preview) return;
+    this.setWizard({ preview: null });
+    this.pushToast("info", "Preview invalidated", "The draft changed after the preview was generated; generate a fresh preview before committing.");
+  }
+
+  private async refreshWizardAttachments(): Promise<void> {
+    const draft = this.state.assistant.wizard.draft;
+    if (!draft) return;
+    const { draft: freshDraft, attachments } = await this.client.call("station.assistant.driver.attachment.list", {
+      draftId: draft.draftId,
+    });
+    // Every attachment mutation bumps the draft revision — capability hashes
+    // would mismatch server-side, so review state fails closed to unknown.
+    this.setWizard({ draft: freshDraft, attachments, capabilities: {} });
+  }
+
+  /** Create the draft (or rename the open one), then move to the Drivers step. */
+  wizardStart = async (name: string): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const trimmed = name.trim();
+    if (!trimmed) {
+      this.pushToast("warning", "Station name required", "Name the Station draft before continuing.");
+      return false;
+    }
+    this.setWizard({ saving: true, error: null });
+    try {
+      const { draft } = wizard.draft
+        ? await this.client.call("station.assistant.draft.save", {
+            draftId: wizard.draft.draftId,
+            expectedRevision: wizard.draft.revision,
+            name: trimmed,
+          })
+        : await this.client.call("station.assistant.draft.save", { name: trimmed });
+      this.prefs.save({ assistantLastDraftId: draft.draftId });
+      this.setWizard({ draft, lastDraftId: draft.draftId, saving: false, step: "drivers", capabilities: {} });
+      await Promise.all([this.wizardRefresh(), this.wizardLoadAudit()]);
+      return true;
+    } catch (error) {
+      this.wizardFail("Draft save failed", error);
+      return false;
+    }
+  };
+
+  /** Resume an existing draft by ID (persisted lastDraftId or manual entry). */
+  wizardLoadDraft = async (draftId: string): Promise<boolean> => {
+    const trimmed = draftId.trim();
+    if (!trimmed) return false;
+    this.setWizard({ loading: true, error: null });
+    try {
+      const [{ draft }, { attachments }, { entries }] = await Promise.all([
+        this.client.call("station.assistant.draft.get", { draftId: trimmed }),
+        this.client.call("station.assistant.driver.attachment.list", { draftId: trimmed }),
+        this.client.call("station.assistant.audit.list", { draftId: trimmed }),
+      ]);
+      this.prefs.save({ assistantLastDraftId: draft.draftId });
+      this.setWizard({
+        draft,
+        attachments,
+        audit: entries,
+        lastDraftId: draft.draftId,
+        loading: false,
+        step: "drivers",
+        preview: null,
+        revision: null,
+        // There is no capability list/get RPC: after a (re)load, review state
+        // is unknown and each instrument needs a fresh inspect + confirm.
+        capabilities: {},
+      });
+      return true;
+    } catch (error) {
+      this.wizardFail("Draft load failed", error);
+      return false;
+    }
+  };
+
+  wizardRefresh = async (): Promise<void> => {
+    const draft = this.state.assistant.wizard.draft;
+    if (!draft) return;
+    this.setWizard({ loading: true, error: null });
+    try {
+      const [{ draft: freshDraft }, { attachments }] = await Promise.all([
+        this.client.call("station.assistant.draft.get", { draftId: draft.draftId }),
+        this.client.call("station.assistant.driver.attachment.list", { draftId: draft.draftId }),
+      ]);
+      this.setWizard({ draft: freshDraft, attachments, loading: false });
+    } catch (error) {
+      this.wizardFail("Draft reload failed", error);
+    }
+  };
+
+  wizardLoadAudit = async (): Promise<void> => {
+    const draft = this.state.assistant.wizard.draft;
+    if (!draft) return;
+    try {
+      const { entries } = await this.client.call("station.assistant.audit.list", { draftId: draft.draftId });
+      this.setWizard({ audit: entries });
+    } catch (error) {
+      this.wizardFail("Audit load failed", error);
+    }
+  };
+
+  wizardStage = async (input: StationAssistantWizardStageInput): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    if (!draft || wizard.mutating) return false;
+    this.setWizard({ mutating: true, error: null });
+    try {
+      await this.client.call("station.assistant.driver.attachment.stage", {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        target: input.target ?? { kind: "add" },
+        sourceOrigin: input.sourceOrigin,
+        sourceFileName: input.sourceFileName,
+        source: input.source,
+        moduleName: input.moduleName,
+        className: input.className,
+        dependencies: input.dependencies,
+        evidence: input.evidence,
+      });
+      await this.refreshWizardAttachments();
+      this.setWizard({ mutating: false });
+      this.invalidateWizardPreview();
+      void this.wizardLoadAudit();
+      return true;
+    } catch (error) {
+      if (await this.recoverWizardCasConflict(error)) return false;
+      this.wizardFail("Driver staging failed", error);
+      return false;
+    }
+  };
+
+  wizardDetach = async (attachmentId: string): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    const entry = wizard.attachments.find((candidate) => candidate.attachment.attachmentId === attachmentId);
+    if (!draft || !entry || wizard.mutating) return false;
+    this.setWizard({ mutating: true, error: null });
+    try {
+      await this.client.call("station.assistant.driver.attachment.detach", {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        attachmentId,
+        expectedDriverRevisionId: entry.attachment.driverRevisionId,
+      });
+      await this.refreshWizardAttachments();
+      this.setWizard({ mutating: false });
+      this.invalidateWizardPreview();
+      void this.wizardLoadAudit();
+      return true;
+    } catch (error) {
+      if (await this.recoverWizardCasConflict(error)) return false;
+      this.wizardFail("Driver detach failed", error);
+      return false;
+    }
+  };
+
+  /** Attachment-owned review confirmation with the exact hashes held in state —
+   * the component must display the same digest before offering this action. */
+  wizardConfirmReview = async (attachmentId: string): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    const entry = wizard.attachments.find((candidate) => candidate.attachment.attachmentId === attachmentId);
+    if (!draft || !entry || wizard.mutating) return false;
+    this.setWizard({ mutating: true, error: null });
+    try {
+      await this.client.call("station.assistant.driver.review.confirm", {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        attachmentId,
+        driverRevisionId: entry.driver.driverRevisionId,
+        sourceSha256: entry.driver.sourceSha256,
+        reviewedDigest: entry.driver.reviewedDigest,
+        policyRevision: "qdevbot.driver-review/1",
+        confirmed: true,
+      });
+      await this.refreshWizardAttachments();
+      this.setWizard({ mutating: false });
+      this.invalidateWizardPreview();
+      void this.wizardLoadAudit();
+      return true;
+    } catch (error) {
+      if (await this.recoverWizardCasConflict(error)) return false;
+      this.wizardFail("Review confirmation failed", error);
+      return false;
+    }
+  };
+
+  /** Count of model instruments with a confirmed capability review (UI gate
+   * for Preview): every model instrument needs an exact review for the
+   * current draft revision + model before a preview may be generated. */
+  wizardCapabilityReviewProgress = (): { reviewed: number; total: number } => {
+    const wizard = this.state.assistant.wizard;
+    const total = wizard.model.instruments.length;
+    const reviewed = wizard.model.instruments.filter(
+      (instrument) => wizard.capabilities[instrument.name]?.review,
+    ).length;
+    return { reviewed, total };
+  };
+
+  /**
+   * Sandboxed capability observation for one model instrument
+   * (station.assistant.driver.capability.inspect). The inventory is an
+   * UNTRUSTED observation only — never a verified or complete capability set.
+   */
+  wizardInspectCapability = async (instrumentName: string): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    if (!draft) return false;
+    if (wizard.capabilities[instrumentName]?.inspecting) return false;
+    this.setWizard({
+      capabilities: {
+        ...wizard.capabilities,
+        [instrumentName]: { inventory: null, review: null, inspecting: true, confirming: false, error: null },
+      },
+    });
+    try {
+      const { inventory } = await this.client.call("station.assistant.driver.capability.inspect", {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        model: wizard.model,
+        instrumentName,
+      });
+      this.setWizard({
+        capabilities: {
+          ...this.state.assistant.wizard.capabilities,
+          [instrumentName]: { inventory, review: null, inspecting: false, confirming: false, error: null },
+        },
+      });
+      return true;
+    } catch (error) {
+      if (await this.recoverWizardCasConflict(error)) return false;
+      const message = describeError(error);
+      this.setWizard({
+        capabilities: {
+          ...this.state.assistant.wizard.capabilities,
+          [instrumentName]: { inventory: null, review: null, inspecting: false, confirming: false, error: message },
+        },
+      });
+      this.pushToast("error", "Capability inspection failed", message);
+      return false;
+    }
+  };
+
+  /**
+   * Explicit human review of an untrusted observation
+   * (station.assistant.driver.capability.review.confirm). Sends the exact
+   * payload: inventory id + sha256 of the canonical-JSON sorted suggested
+   * parameter list + confirmed. A refusal invalidates the inventory — a fresh
+   * inspection is required.
+   */
+  wizardConfirmCapabilityReview = async (instrumentName: string): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const entry = wizard.capabilities[instrumentName];
+    if (!entry?.inventory || entry.confirming) return false;
+    const inventory = entry.inventory;
+    // Fail closed locally exactly like the backend: only a clean observation
+    // may be reviewed.
+    if (
+      inventory.observationStatus !== "observed" ||
+      inventory.truncation !== null ||
+      inventory.attempts.length > 0 ||
+      inventory.attemptsTruncated ||
+      inventory.failureCode !== undefined
+    ) {
+      const message = "Only a clean but explicitly untrusted observation can be reviewed — re-inspect this instrument.";
+      this.setWizard({
+        capabilities: { ...wizard.capabilities, [instrumentName]: { ...entry, error: message } },
+      });
+      return false;
+    }
+    this.setWizard({
+      capabilities: { ...wizard.capabilities, [instrumentName]: { ...entry, confirming: true, error: null } },
+    });
+    try {
+      const { review } = await this.client.call("station.assistant.driver.capability.review.confirm", {
+        expectedInventoryId: inventory.inventoryId,
+        expectedSuggestedParameterPathsSha256: sha256HexUtf8(
+          JSON.stringify([...inventory.suggestedParameterPaths].sort()),
+        ),
+        confirmed: true,
+      });
+      this.setWizard({
+        capabilities: {
+          ...this.state.assistant.wizard.capabilities,
+          [instrumentName]: { inventory, review, inspecting: false, confirming: false, error: null },
+        },
+      });
+      return true;
+    } catch (error) {
+      if (await this.recoverWizardCasConflict(error)) return false;
+      const message = describeError(error);
+      this.setWizard({
+        capabilities: {
+          ...this.state.assistant.wizard.capabilities,
+          [instrumentName]: { inventory: null, review: null, inspecting: false, confirming: false, error: message },
+        },
+      });
+      this.pushToast("error", "Capability review refused", message);
+      return false;
+    }
+  };
+
+  /** Local-only model edit. Any edit invalidates an issued preview token, so
+   * the preview is dropped and the user is told to re-preview. Model changes
+   * also invalidate every capability review (model hash binds the review). */
+  wizardSetModel = (model: DesktopStructuredStationV1): void => {
+    const hadPreview = Boolean(this.state.assistant.wizard.preview);
+    this.setWizard({ model, preview: null, capabilities: {} });
+    if (hadPreview) {
+      this.pushToast("info", "Preview cleared", "The Station model changed after the preview was generated; generate a fresh preview before committing.");
+    }
+  };
+
+  wizardPreview = async (controlDescriptor?: DesktopStationControlDescriptorV1): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    if (!draft || wizard.previewLoading) return false;
+    // Product gate: a preview is only generated once EVERY model instrument
+    // has an explicit capability review for the current draft + model.
+    const progress = this.wizardCapabilityReviewProgress();
+    if (progress.reviewed < progress.total) {
+      this.pushToast(
+        "warning",
+        "Capability review required",
+        `${progress.reviewed} of ${progress.total} instruments reviewed — inspect and confirm every instrument's capabilities before previewing.`,
+      );
+      return false;
+    }
+    this.setWizard({ previewLoading: true, error: null });
+    try {
+      const { preview } = await this.client.call("station.assistant.profile.preview", {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        model: wizard.model,
+        ...(controlDescriptor ? { controlDescriptor } : {}),
+      });
+      this.setWizard({ preview, previewLoading: false, step: "preview" });
+      return true;
+    } catch (error) {
+      if (await this.recoverWizardCasConflict(error)) return false;
+      this.wizardFail("Preview failed", error);
+      return false;
+    }
+  };
+
+  wizardCommit = async (): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    const token = wizard.preview?.validationToken;
+    if (!draft || !token || wizard.committing) return false;
+    this.setWizard({ committing: true, error: null });
+    try {
+      const { revision } = await this.client.call("station.assistant.revision.commit", {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        validationToken: token,
+      });
+      this.setWizard({ revision, committing: false, step: "done", promotion: null });
+      this.pushToast("success", "Immutable Station revision committed", revision.stationRevisionId.slice(0, 12));
+      void this.wizardLoadAudit();
+      void this.wizardLoadRevisions();
+      return true;
+    } catch (error) {
+      if (await this.recoverWizardCasConflict(error)) return false;
+      this.wizardFail("Commit failed", error);
+      return false;
+    }
+  };
+
+  /** Adapter-scoped committed revisions (station.revision.list) — the
+   * discovery path that survives restart; prefs only hold the draftId. */
+  wizardLoadRevisions = async (): Promise<void> => {
+    this.setWizard({ revisionsLoading: true });
+    try {
+      const { revisions } = await this.client.call("station.revision.list", {});
+      this.setWizard({ revisions, revisionsLoading: false });
+    } catch (error) {
+      this.wizardFail("Revision list failed", error);
+    }
+  };
+
+  /** Promote a committed revision into the Station Library. The revision is
+   * NOT a usable Station until this succeeds; the Library list refreshes from
+   * the adapter afterwards. */
+  wizardPromoteRevision = async (stationRevisionId: string): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    if (wizard.promoting) return false;
+    this.setWizard({ promoting: true, error: null });
+    try {
+      const { station, promotion } = await this.client.call("station.revision.promote", { stationRevisionId });
+      this.setWizard({ promoting: false, promotion: { station, evidence: promotion } });
+      this.pushToast("success", "Station saved to Library", `${station.name} (${promotion.controlReadiness})`);
+      await Promise.all([this.loadStations(), this.wizardLoadRevisions()]);
+      return true;
+    } catch (error) {
+      if (await this.recoverWizardCasConflict(error)) return false;
+      this.wizardFail("Promotion failed", error);
+      return false;
+    }
+  };
+
+  /** Step navigation (components gate which transitions are offered). */
+  wizardGoToStep = (step: StationAssistantWizardStep): void => {
+    this.setWizard({ step });
+  };
+
+  /** Back to the Draft step; the persisted lastDraftId survives for resume. */
+  wizardReset = (): void => {
+    this.set({
+      assistant: {
+        ...this.state.assistant,
+        wizard: emptyStationAssistantWizard(this.state.assistant.wizard.lastDraftId),
+      },
+    });
+  };
+
   /** Register a remote InstrMCP endpoint as a Station. */
-  addStationEndpoint = async (input: { name: string; endpoint: DesktopMcpEndpoint }): Promise<boolean> => {
-    if (!this.allowRecoveredAction("Adding an InstrMCP endpoint")) return false;
+  addStationEndpoint = async (input: { name: string; endpoint: DesktopMcpEndpoint }): Promise<boolean> => {    if (!this.allowRecoveredAction("Adding an InstrMCP endpoint")) return false;
     try {
       const { station } = await this.client.call("station.endpoint.add", input);
       this.set({ stations: [...this.state.stations, station] });
@@ -2704,6 +3580,7 @@ export class DesktopStore {
     const { runtime } = await this.client.call("runtime.status", { projectId: project.projectId });
     if (sequence !== this.runtimeStatusSequence || this.state.project?.projectId !== projectId) return;
     this.set({ runtime });
+    this.hydrateControlFrontend(runtime);
   };
 
   // ---------- Project → Experiment → Session selection ----------

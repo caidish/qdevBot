@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { DesktopResponsePayloads } from "../../../../../src/desktop/contract";
+import type { DesktopResponsePayloads, DesktopStationHealth } from "../../../../../src/desktop/contract";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 
 /**
@@ -190,9 +190,8 @@ export function ExperimentBar() {
   );
 }
 
-function NewExperimentDialog({ onClose }: { onClose: () => void }) {
-  const store = useDesktopStore();
-  const { stations } = useDesktopState();
+function NewExperimentDialog({ onClose }: { onClose: () => void }) {  const store = useDesktopStore();
+  const { stations, stationHealth } = useDesktopState();
   const [name, setName] = useState("");
   const [notebook, setNotebook] = useState("experiment.ipynb");
   const [stationId, setStationId] = useState(stations[0]?.stationId ?? "");
@@ -259,6 +258,25 @@ function NewExperimentDialog({ onClose }: { onClose: () => void }) {
             ))}
           </select>
         </label>
+        <div className="qdb-panel-actions">
+          <button
+            className="qdb-button"
+            type="button"
+            onClick={() => void store.checkStationHealth(stationId)}
+            disabled={!stationId || (stationHealth.loading && stationHealth.stationId === stationId)}
+            data-testid="exp-create-health"
+          >
+            {stationHealth.loading && stationHealth.stationId === stationId ? "Checking…" : "Check Station health"}
+          </button>
+        </div>
+        {stationHealth.stationId === stationId && stationHealth.error && (
+          <p className="qdb-error-text" role="alert" data-testid="exp-create-health-error">
+            {stationHealth.error}
+          </p>
+        )}
+        {stationHealth.stationId === stationId && stationHealth.health && (
+          <StationHealthResult health={stationHealth.health} />
+        )}
         <p className="qdb-panel-note">
           The Station configuration, driver revision, and environment are frozen at the first control session. An
           active Experiment never applies Station edits in place — a changed configuration means a new Experiment.
@@ -273,6 +291,44 @@ function NewExperimentDialog({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+
+/**
+ * Read-only Station health result for the create dialog (station.health RPC).
+ * The gate copy mirrors the backend control-start rule exactly: unreachable
+ * endpoint, safety lock, any non-healthy instrument, or any failure blocks a
+ * control Session.
+ */
+function StationHealthResult({ health }: { health: DesktopStationHealth }) {
+  const unhealthy = health.instruments.filter((instrument) => instrument.status !== "healthy");
+  const blocked =
+    health.endpointStatus !== "reachable" || health.safetyLock || unhealthy.length > 0 || health.failures.length > 0;
+  return (
+    <div className="qdb-review" data-testid="exp-create-health-result">
+      <div className="qdb-inst-reading">
+        <span className="qdb-inst-key">endpoint</span>
+        <span data-testid="exp-create-health-endpoint">{health.endpointStatus}</span>
+        <span className="qdb-inst-key qdb-inst-key--gap">safety lock</span>
+        <span>{health.safetyLock ? "yes" : "no"}</span>
+      </div>
+      {health.instruments.map((instrument) => (
+        <div key={instrument.id} className="qdb-inst-reading" data-testid={`exp-create-health-${instrument.id}`}>
+          <span
+            className={`qdb-dot qdb-dot--${instrument.status === "healthy" ? "ok" : instrument.status === "degraded" ? "busy" : "danger"}`}
+          />
+          <span>{instrument.name}</span>
+          <span className="qdb-inst-key">{instrument.status}</span>
+        </div>
+      ))}
+      {health.failures.length > 0 && <p className="qdb-error-text">{health.failures.join("; ")}</p>}
+      <p className="qdb-panel-note" data-testid="exp-create-health-gate">
+        {blocked
+          ? "Health gate: this Station would block a control Session start (unhealthy, locked, or unreachable)."
+          : "Health gate: this Station passes — a control Session may start."}
+      </p>
     </div>
   );
 }

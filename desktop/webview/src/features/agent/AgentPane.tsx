@@ -278,7 +278,7 @@ function Composer() {
 /** Agent-first conversation pane: session strip, stream, error banner, composer. */
 export function AgentPane() {
   const store = useDesktopStore();
-  const { stream, agentError, harness, selection, project, agentUnavailable, sessionViewUnavailable, runtime, viewBySession } = useDesktopState();
+  const { stream, agentError, harness, selection, project, agentUnavailable, sessionViewUnavailable, runtime, viewBySession, analysisKernel } = useDesktopState();
   const [confirmResume, setConfirmResume] = useState(false);
   const experiment = project?.experiments.find((item) => item.experimentId === selection.experimentId);
   const session = experiment?.sessions.find((item) => item.sessionId === selection.sessionId);
@@ -301,6 +301,11 @@ export function AgentPane() {
         {selection.sessionId && (
           <span className="qdb-session-strip-item qdb-session-strip-id" data-testid="session-id">
             {selection.sessionId}
+          </span>
+        )}
+        {analysisKernel && selection.sessionId === analysisKernel.sessionId && (
+          <span className="qdb-tag" data-testid="session-analysis-kernel">
+            Analysis kernel ready · no instrument control
           </span>
         )}
         {agentUnavailable && (

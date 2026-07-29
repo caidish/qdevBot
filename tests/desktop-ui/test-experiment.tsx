@@ -44,6 +44,18 @@ describe("EXP: Experiment lifecycle", () => {
     expect(screen.getByTestId("experiment-current").textContent).toContain("Field sweep");
   });
 
+  it("STA-HEALTH-1 the create dialog runs a real station.health check and shows the honest gate", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("exp-new"));
+    const dialog = await screen.findByTestId("experiment-create");
+    fireEvent.click(within(dialog).getByTestId("exp-create-health"));
+
+    const result = await within(dialog).findByTestId("exp-create-health-result");
+    expect(within(result).getByTestId("exp-create-health-endpoint").textContent).toBe("reachable");
+    expect(within(result).getByTestId("exp-create-health-nanonis").textContent).toContain("degraded");
+    expect(within(result).getByTestId("exp-create-health-gate").textContent).toContain("would block a control Session start");
+  });
+
   it("EXP-2 starts a control session and shows running state in the tree", async () => {
     const { store } = await renderWorkspace();
     fireEvent.click(screen.getByTestId("exp-start-control"));

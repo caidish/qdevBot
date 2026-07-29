@@ -18,18 +18,44 @@ import type {
   DesktopDashboardTemplate,
   DesktopProjectSummary,
   DesktopRequest,
+  DesktopRequestPayloads,
   DesktopResponse,
   DesktopResponsePayloads,
   DesktopRuntimeEnvironmentSummary,
+  DesktopRuntimeFingerprint,
   DesktopRuntimeStatus,
   DesktopSafetyState,
+  DesktopStationAssistantAuditEntry,
   DesktopStationAssistantCatalog,
+  DesktopStationAssistantDraft,
+  DesktopStationControlDescriptorV1,
+  DesktopStationDriverAttachment,
+  DesktopStationDriverEvidence,
+  DesktopStationDriverExecutionAuthorization,
+  DesktopStationDriverExecutionTrustAuthority,
+  DesktopStationDriverExecutionTrustReview,
+  DesktopStationDriverProbeEvidence,
+  DesktopStationDriverReview,
+  DesktopStationDriverRevisionWithSource,
+  DesktopStationDriverSourceOrigin,
+  DesktopStationDriverStaticScanV2,
+  DesktopStationProfileDriverBinding,
+  DesktopStationProfilePreview,
+  DesktopStationPromotionEvidence,
+  DesktopStationRevision,
+  DesktopStationSummary,
 } from "../../../../src/desktop/contract";
+import type {
+  DesktopStationValueV1,
+  DesktopStructuredStationV1,
+} from "../../../../src/desktop/station-yaml-builder-service";
 import {
   ADAPTER_CAPABILITIES,
   FIXTURE_SLASH_CANDIDATES,
   fixtureAuditLog,
   fixtureConfig,
+  fixtureDriverSourceDmm,
+  fixtureDriverSourceLockin,
   fixtureHarnessState,
   fixtureManagedRuntime,
   fixtureModels,
@@ -41,11 +67,218 @@ import {
   fixtureStations,
 } from "./fixtures";
 import { DESKTOP_SCHEMA_VERSION, type DesktopTransport } from "./types";
+import { sha256HexUtf8 } from "../state/sha256";
+
+type CapabilityInventory = DesktopResponsePayloads["station.assistant.driver.capability.inspect"]["inventory"];
+type CapabilityReview = DesktopResponsePayloads["station.assistant.driver.capability.review.confirm"]["review"];
 
 export interface MockTransportOptions {
   /** Milliseconds between scripted events. Use 0 in tests, ~250 for humans. */
   latency?: number;
   stationCatalog?: DesktopStationAssistantCatalog;
+}
+
+// ---------- Station Assistant fixtures (drafts / drivers / reviews / previews) ----------
+
+const MOCK_SCAN_POLICY = "qdevbot.driver-static-scan/2" as const;
+const MOCK_REVIEW_POLICY = "qdevbot.driver-review/1" as const;
+const MOCK_REVISION_POLICY = "qdevbot.station-revision/1" as const;
+const MOCK_BUILDER_POLICY = "qdevbot.station-yaml-builder/1" as const;
+const MOCK_YAML_POLICY = "qdevbot.station-yaml/1+yaml@2.8.2" as const;
+const MOCK_STATIC_CAPABILITY_POLICY = "qdevbot.driver-static-capability/1" as const;
+const MOCK_TOKEN_TTL_MS = 15 * 60 * 1_000;
+
+/**
+ * Deterministic fixture-grade 64-hex digest. NOT a cryptographic hash — it
+ * only exists so mock identities look like the backend's SHA-256 strings.
+ */
+function fixtureHash(input: string): string {
+  let seed = 0x811c9dc5;
+  for (let index = 0; index < input.length; index += 1) {
+    seed ^= input.charCodeAt(index);
+    seed = Math.imul(seed, 0x01000193) >>> 0;
+  }
+  let state = seed || 0x9e3779b9;
+  let output = "";
+  while (output.length < 64) {
+    state ^= (state << 13) >>> 0;
+    state >>>= 0;
+    state ^= state >>> 17;
+    state ^= (state << 5) >>> 0;
+    state >>>= 0;
+    output += state.toString(16).padStart(8, "0");
+  }
+  return output.slice(0, 64);
+}
+
+let mockUuidCounter = 0;
+
+function mockUuid(): string {
+  const cryptoApi = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (cryptoApi?.randomUUID) return cryptoApi.randomUUID();
+  mockUuidCounter += 1;
+  const hex = fixtureHash(`mock-uuid-${mockUuidCounter}`).slice(0, 32);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+interface MockAssistantStoredAttachment {
+  attachmentId: string;
+  driverRevisionId: string;
+  reviewId?: string;
+}
+
+interface MockAssistantStoredDraft {
+  draftId: string;
+  revision: number;
+  name: string;
+  attachments: MockAssistantStoredAttachment[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface MockAssistantPreviewToken {
+  token: string;
+  draftId: string;
+  expectedRevision: number;
+  expiresAt: string;
+  state: "active" | "committed";
+  draftSnapshotHash: string;
+  proposedStationRevisionId: string;
+  controlDescriptorSha256: string | null;
+  preview: DesktopStationProfilePreview;
+  committedRevision?: DesktopStationRevision;
+}
+
+/** Failure with a wire code, caught by the assistant handler wrapper. */
+class MockAssistantError extends Error {
+  constructor(
+    message: string,
+    readonly code: string = "ASSISTANT_ERROR",
+    readonly recoverable: boolean = true,
+  ) {
+    super(message);
+  }
+}
+
+/** Regex-based, execution-free stand-in for the backend's Python AST scan. */
+function scanFixtureDriverSource(source: string, className: string): DesktopStationDriverStaticScanV2 & { entryPointFound: boolean } {
+  const classNames = [...source.matchAll(/^class\s+([A-Za-z_][A-Za-z0-9_]*)/gm)].map((match) => match[1]!);
+  const imports = [...source.matchAll(/^(?:from\s+([\w.]+)\s+import\s|import\s+([\w.]+))/gm)]
+    .map((match) => (match[1] ?? match[2])!)
+    .filter(Boolean);
+  const parameterHints = [...source.matchAll(/add_parameter\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]/g)].map((match) => match[1]!);
+  const classMatch = source.match(new RegExp(`^class\\s+${className}[^\\n]*\\n`, "m"));
+  const classBody = classMatch
+    ? source.slice(classMatch.index! + classMatch[0].length).split(/^class\s/m, 1)[0] ?? ""
+    : "";
+  const initMatch = classBody.match(/def\s+__init__\s*\(\s*self\s*((?:[^()]|\([^()]*\))*)\)\s*:/);
+  const keywordConstructorArguments: string[] = [];
+  const requiredKeywordConstructorArguments: string[] = [];
+  let variadicPositional = false;
+  let variadicKeyword = false;
+  if (initMatch) {
+    for (const rawArgument of (initMatch[1] ?? "").split(",")) {
+      const argument = rawArgument.trim();
+      if (!argument) continue;
+      if (argument.startsWith("**")) {
+        variadicKeyword = true;
+        continue;
+      }
+      if (argument.startsWith("*")) {
+        variadicPositional = true;
+        continue;
+      }
+      const name = argument.split("=")[0]!.trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+      keywordConstructorArguments.push(name);
+      if (!argument.includes("=")) requiredKeywordConstructorArguments.push(name);
+    }
+  }
+  const publicMethods = [...classBodyMatchAll(classBody)]
+    .filter((name) => !name.startsWith("_"));
+  return {
+    userDriverCodeExecuted: false,
+    entryPointFound: classNames.filter((candidate) => candidate === className).length === 1,
+    classNames: [...new Set(classNames)].sort(),
+    imports: [...new Set(imports)].sort(),
+    constructorState: initMatch ? "declared" : "inherited-unknown",
+    keywordConstructorArguments: [...new Set(keywordConstructorArguments)],
+    requiredKeywordConstructorArguments: [...new Set(requiredKeywordConstructorArguments)],
+    positionalOnlyConstructorArguments: [],
+    requiredPositionalOnlyArguments: [],
+    variadicPositional,
+    variadicKeyword,
+    parameterHints: [...new Set(parameterHints)].sort(),
+    publicMethods: [...new Set(publicMethods)].sort(),
+    requiresRuntimeInstantiationForCapabilities: true,
+  };
+}
+
+function classBodyMatchAll(classBody: string): string[] {
+  return [...classBody.matchAll(/^ {4}def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/gm)].map((match) => match[1]!);
+}
+
+function yamlScalar(value: DesktopStationValueV1): string {
+  switch (value.kind) {
+    case "null":
+      return "null";
+    case "boolean":
+      return value.value ? "true" : "false";
+    case "number":
+      return String(value.value);
+    case "string":
+      return JSON.stringify(value.value);
+    case "list":
+      return `[${value.items.map(yamlScalar).join(", ")}]`;
+    case "map":
+      return `{${value.entries.map((entry) => `${entry.key}: ${yamlScalar(entry.value)}`).join(", ")}}`;
+  }
+}
+
+/** Readable YAML rendering of the structured model (fixture-grade, not the backend emitter). */
+function renderFixtureStationYaml(
+  model: DesktopStructuredStationV1,
+  driversByRevision: Map<string, DesktopStationDriverRevisionWithSource>,
+): string {
+  const lines: string[] = ["instruments:"];
+  for (const instrument of model.instruments) {
+    const driver = driversByRevision.get(instrument.driverRevisionId)!;
+    lines.push(`  ${instrument.name}:`);
+    lines.push(`    type: ${driver.moduleName}.${driver.className}`);
+    if (instrument.address !== undefined) lines.push(`    address: ${JSON.stringify(instrument.address)}`);
+    if (instrument.port !== undefined) lines.push(`    port: ${instrument.port}`);
+    if (instrument.init.length > 0) {
+      lines.push("    init:");
+      for (const entry of instrument.init) lines.push(`      ${entry.name}: ${yamlScalar(entry.value)}`);
+    }
+    if (instrument.parameters.length > 0) {
+      lines.push("    parameters:");
+      for (const parameter of instrument.parameters) {
+        lines.push(`      ${parameter.path}:`);
+        if (parameter.alias !== undefined) lines.push(`        alias: ${JSON.stringify(parameter.alias)}`);
+        if (parameter.label !== undefined) lines.push(`        label: ${JSON.stringify(parameter.label)}`);
+        if (parameter.unit !== undefined) lines.push(`        unit: ${JSON.stringify(parameter.unit)}`);
+        if (parameter.limits !== undefined) lines.push(`        limits: [${parameter.limits[0]}, ${parameter.limits[1]}]`);
+        if (parameter.interDelay !== undefined) lines.push(`        inter_delay: ${parameter.interDelay}`);
+        if (parameter.postDelay !== undefined) lines.push(`        post_delay: ${parameter.postDelay}`);
+        if (parameter.offset !== undefined) lines.push(`        offset: ${parameter.offset}`);
+        if (parameter.scale !== undefined) lines.push(`        scale: ${parameter.scale}`);
+        if (parameter.step !== undefined) lines.push(`        step: ${parameter.step}`);
+      }
+    }
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 let eventSeq = 0;
@@ -122,6 +355,28 @@ export class MockTransport implements DesktopTransport {
   private activeSessionId: string | null = null;
   private streaming = false;
   private readonly stationCatalog: DesktopStationAssistantCatalog;
+  // Station Assistant: in-memory draft/driver/review/token store mirroring the
+  // backend's CAS (expectedRevision) and preview-token semantics.
+  private readonly assistantDrafts = new Map<string, MockAssistantStoredDraft>();
+  private readonly assistantDrivers = new Map<string, DesktopStationDriverRevisionWithSource>();
+  private readonly assistantReviews = new Map<string, DesktopStationDriverReview>();
+  private readonly assistantAudit = new Map<string, DesktopStationAssistantAuditEntry[]>();
+  private readonly assistantTokens = new Map<string, MockAssistantPreviewToken>();
+  /** Execution-trust challenges (token → pending confirmation) and recorded authorizations. */
+  private readonly executionTrustChallenges = new Map<
+    string,
+    { stationRevisionId: string; expiresAt: string; authoritySha256: string }
+  >();
+  private readonly executionAuthorizations = new Map<string, DesktopStationDriverExecutionAuthorization>();
+  /** Capability inventories (by inventoryId) and confirmed reviews (by inventoryId and by preview lookup key). */
+  private readonly capabilityInventories = new Map<string, CapabilityInventory>();
+  private readonly capabilityReviews = new Map<string, CapabilityReview>();
+  private readonly capabilityReviewByQuery = new Map<string, { inventory: CapabilityInventory; review: CapabilityReview }>();
+  private assistantTokenCounter = 0;
+  /** Committed immutable revisions, transport-scoped: two DesktopStore
+   * instances sharing this transport both discover them (restart semantics). */
+  private readonly assistantRevisions = new Map<string, DesktopStationRevision>();
+  private readonly assistantRevisionMeta = new Map<string, { qcodesValidatedHash: string; manifestSha256: string }>();
 
   constructor(options: MockTransportOptions = {}) {
     this.latency = options.latency ?? 250;
@@ -183,6 +438,16 @@ export class MockTransport implements DesktopTransport {
   /** Dev/test stand-in for the host's native picker; returns a staged path. */
   nextPickedPath = "/Users/scientist/Projects/picked-from-picker";
   nextPickedFile = "/Users/scientist/stations/squid-lab/station.yaml";
+  /** Test hook: station.driver.probe outcome ("observed" clean-exit, or "failed"). */
+  nextDriverProbeOutcome: "observed" | "failed" = "observed";
+  /** Test hook: hold a control start at frontend "required" (no attestation) so reload tests can hydrate the durable projection. */
+  holdControlAttestation = false;
+  /** Test hook: execution-trust confirmation token TTL in ms (negative → already expired). */
+  nextExecutionTrustTtlMs = 15 * 60 * 1_000;
+  /** Test hook: capability observation variant — clean, failed, or IO-attempt contaminated. */
+  nextCapabilityOutcome: "observed" | "failed" | "attempts" = "observed";
+  /** Test hook: force the capability review confirm to fail with this verbatim message. */
+  nextCapabilityConfirmFailure: string | null = null;
 
   pickDirectory(title: string): Promise<string | null> {
     void title;
@@ -332,7 +597,7 @@ export class MockTransport implements DesktopTransport {
           const experiment = this.project.experiments.find((e) => e.experimentId === this.runtime.controlExperimentId);
           const session = experiment?.sessions.at(-1);
           if (session) session.status = "stopped";
-          this.runtime = { ...this.runtime, controlExperimentId: undefined, controlSessionId: undefined, kernel: "stopped", agent: "stopped" };
+          this.runtime = { ...this.runtime, controlExperimentId: undefined, controlSessionId: undefined, controlFrontend: undefined, kernel: "stopped", agent: "stopped" };
           this.schedule("experiment.stopped", {
             source: "project-close" as const,
             taskStatus: "graceful-stop",
@@ -437,6 +702,84 @@ export class MockTransport implements DesktopTransport {
       }
       case "station.assistant.catalog":
         return this.success(request, { catalog: structuredClone(this.stationCatalog) });
+      case "station.assistant.draft.save":
+        return this.assistantResponse(request, () =>
+          ({ draft: this.assistantSaveDraft(request.payload as DesktopRequestPayloads["station.assistant.draft.save"]) }));
+      case "station.assistant.draft.get":
+        return this.assistantResponse(request, () => {
+          const payload = request.payload as DesktopRequestPayloads["station.assistant.draft.get"];
+          return { draft: this.presentAssistantDraft(this.requireAssistantDraft(payload.draftId)) };
+        });
+      case "station.assistant.audit.list":
+        return this.assistantResponse(request, () => {
+          const payload = request.payload as DesktopRequestPayloads["station.assistant.audit.list"];
+          this.requireAssistantDraft(payload.draftId);
+          return { entries: structuredClone(this.assistantAudit.get(payload.draftId) ?? []) };
+        });
+      case "station.assistant.driver.attachment.stage":
+        return this.assistantResponse(request, () =>
+          this.assistantStageAttachment(request.payload as DesktopRequestPayloads["station.assistant.driver.attachment.stage"]));
+      case "station.assistant.driver.attachment.detach":
+        return this.assistantResponse(request, () =>
+          ({ draft: this.assistantDetachAttachment(request.payload as DesktopRequestPayloads["station.assistant.driver.attachment.detach"]) }));
+      case "station.assistant.driver.attachment.list":
+        return this.assistantResponse(request, () =>
+          this.assistantListAttachments(request.payload as DesktopRequestPayloads["station.assistant.driver.attachment.list"]));
+      case "station.assistant.driver.review.confirm":
+        return this.assistantResponse(request, () =>
+          ({ draft: this.assistantReviewConfirm(request.payload as DesktopRequestPayloads["station.assistant.driver.review.confirm"]) }));
+      case "station.assistant.profile.preview":
+        return this.assistantResponse(request, () =>
+          ({ preview: this.assistantProfilePreview(request.payload as DesktopRequestPayloads["station.assistant.profile.preview"]) }));
+      case "station.assistant.revision.commit":
+        return this.assistantResponse(request, () =>
+          ({ revision: this.assistantRevisionCommit(request.payload as DesktopRequestPayloads["station.assistant.revision.commit"]) }));
+      case "station.revision.list":
+        return this.assistantResponse(request, () => ({
+          revisions: [...this.assistantRevisions.values()]
+            .map((revision) => structuredClone(revision))
+            .sort((left, right) =>
+              right.createdAt.localeCompare(left.createdAt) || left.stationRevisionId.localeCompare(right.stationRevisionId)),
+        }));
+      case "station.revision.get":
+        return this.assistantResponse(request, () => {
+          const payload = request.payload as DesktopRequestPayloads["station.revision.get"];
+          const revision = this.assistantRevisions.get(payload.stationRevisionId);
+          if (!revision) {
+            throw new MockAssistantError("Immutable Station revision is unavailable or invalid.", "UNKNOWN_REVISION");
+          }
+          return { revision: structuredClone(revision) };
+        });
+      case "station.revision.promote":
+        return this.assistantResponse(request, () =>
+          this.assistantRevisionPromote(request.payload as DesktopRequestPayloads["station.revision.promote"]));
+      case "station.driver.probe":
+        return this.assistantResponse(request, () =>
+          this.stationDriverProbe(request.payload as DesktopRequestPayloads["station.driver.probe"]));
+      case "station.revision.executionTrust.review":
+        return this.assistantResponse(request, () => ({
+          review: this.executionTrustReview(
+            request.payload as DesktopRequestPayloads["station.revision.executionTrust.review"],
+          ),
+        }));
+      case "station.revision.executionTrust.confirm":
+        return this.assistantResponse(request, () => ({
+          authorization: this.executionTrustConfirm(
+            request.payload as DesktopRequestPayloads["station.revision.executionTrust.confirm"],
+          ),
+        }));
+      case "station.assistant.driver.capability.inspect":
+        return this.assistantResponse(request, () => ({
+          inventory: this.capabilityInspect(
+            request.payload as DesktopRequestPayloads["station.assistant.driver.capability.inspect"],
+          ),
+        }));
+      case "station.assistant.driver.capability.review.confirm":
+        return this.assistantResponse(request, () => ({
+          review: this.capabilityReviewConfirm(
+            request.payload as DesktopRequestPayloads["station.assistant.driver.capability.review.confirm"],
+          ),
+        }));
       case "station.draft.validate": {
         const payload = request.payload as { name: string; stationYaml: string; controlDescriptorJson?: string };
         const issues: Array<{ severity: "error" | "warning"; code: string; path: string; message: string }> = [];
@@ -859,16 +1202,80 @@ export class MockTransport implements DesktopTransport {
         experiment.sessions.push(session);
         this.activeSessionId = session.sessionId;
         if (payload.kernelMode === "control") {
-          this.runtime = { ...this.runtime, controlExperimentId: payload.experimentId, controlSessionId: session.sessionId, instrMcp: "connected", kernel: "ready", agent: "ready" };
+          // Mirror the real lifecycle (lifecycle-supervisor.startExperiment):
+          // the start response reports the IN-FLIGHT runtime, and control
+          // readiness is granted only after the JupyterLab consent frontend
+          // attests (nonce-bound, fail-closed) — never in the response.
+          const jupyterLabUrl = this.runtime.jupyterLabUrl ?? "http://127.0.0.1:8888/lab?token=test-token-123";
+          this.runtime = {
+            ...this.runtime,
+            controlExperimentId: undefined,
+            controlSessionId: undefined,
+            instrMcp: "connecting",
+            kernel: "starting",
+            agent: "starting",
+            // Durable projection (contract): a reloaded window can reopen the
+            // exact control notebook while attestation pends — never proof
+            // of control readiness by itself.
+            controlFrontend: {
+              phase: "required",
+              experimentId: payload.experimentId,
+              sessionId: session.sessionId,
+              controlKernelId: "kernel-control-1",
+              jupyterLabUrl,
+              notebookPath: experiment.mainNotebook,
+            },
+          };
           experiment.stationSnapshotId = "snap-station-01";
-          this.schedule("experiment.control.ready", {
+          this.schedule("experiment.control.frontend.required", {
             experimentId: payload.experimentId,
             sessionId: session.sessionId,
             controlKernelId: "kernel-control-1",
-            instrMcpEndpoint: { url: "http://127.0.0.1:3000", transport: "http" as const, local: true },
-            stationSnapshotId: "snap-station-01",
+            jupyterLabUrl,
+            notebookPath: experiment.mainNotebook,
           });
-          this.schedule("station.health", fixtureStationHealth());
+          if (!this.holdControlAttestation) {
+            this.schedule(
+              "experiment.control.frontend.attested",
+              {
+                experimentId: payload.experimentId,
+                sessionId: session.sessionId,
+                controlKernelId: "kernel-control-1",
+              },
+              () => {
+                if (this.runtime.controlFrontend?.sessionId === session.sessionId) {
+                  this.runtime = {
+                    ...this.runtime,
+                    controlFrontend: { ...this.runtime.controlFrontend, phase: "attested" },
+                  };
+                  this.authoritative = { ...this.authoritative, runtime: this.runtime };
+                }
+              },
+            );
+            this.schedule(
+              "experiment.control.ready",
+              {
+                experimentId: payload.experimentId,
+                sessionId: session.sessionId,
+                controlKernelId: "kernel-control-1",
+                instrMcpEndpoint: { url: "http://127.0.0.1:3000", transport: "http" as const, local: true },
+                stationSnapshotId: "snap-station-01",
+              },
+              () => {
+                this.runtime = {
+                  ...this.runtime,
+                  instrMcp: "connected",
+                  kernel: "ready",
+                  agent: "ready",
+                  controlExperimentId: payload.experimentId,
+                  controlSessionId: session.sessionId,
+                  controlFrontend: undefined,
+                };
+                this.authoritative = { ...this.authoritative, runtime: this.runtime };
+              },
+            );
+            this.schedule("station.health", fixtureStationHealth());
+          }
         } else {
           this.schedule("experiment.analysis.ready", {
             experimentId: payload.experimentId,
@@ -921,6 +1328,7 @@ export class MockTransport implements DesktopTransport {
           ...this.runtime,
           controlExperimentId: undefined,
           controlSessionId: undefined,
+          controlFrontend: undefined,
           instrMcp: "disconnected",
           safetyLock: true,
         };
@@ -1140,7 +1548,7 @@ export class MockTransport implements DesktopTransport {
         }
         session.status = "stopped";
         session.endedAt = new Date().toISOString();
-        this.runtime = { ...this.runtime, controlExperimentId: undefined, controlSessionId: undefined, instrMcp: "disconnected" };
+        this.runtime = { ...this.runtime, controlExperimentId: undefined, controlSessionId: undefined, controlFrontend: undefined, instrMcp: "disconnected" };
         this.authoritative = { ...this.authoritative, project: structuredClone(this.project), runtime: this.runtime };
         this.schedule("experiment.stopped", {
           source: "user",
@@ -1162,6 +1570,1331 @@ export class MockTransport implements DesktopTransport {
           true,
         );
     }
+  }
+
+  // ---------- Station Assistant (mock draft/driver/review/preview/commit) ----------
+
+  /** Runs one assistant handler, mapping MockAssistantError to an error envelope. */
+  private assistantResponse(request: DesktopRequest, body: () => unknown): DesktopResponse {
+    try {
+      return this.success(request, body());
+    } catch (error) {
+      if (error instanceof MockAssistantError) {
+        return this.failure(request, error.code, error.message, error.recoverable);
+      }
+      throw error;
+    }
+  }
+
+  private requireAssistantDraft(draftId: string): MockAssistantStoredDraft {
+    const draft = this.assistantDrafts.get(draftId);
+    if (!draft) throw new MockAssistantError(`Unknown Station Assistant draft: ${draftId}`, "UNKNOWN_DRAFT");
+    return draft;
+  }
+
+  private presentAssistantDraft(stored: MockAssistantStoredDraft): DesktopStationAssistantDraft {
+    const driverAttachments: DesktopStationDriverAttachment[] = stored.attachments.map((attachment) => {
+      const review = attachment.reviewId ? this.assistantReviews.get(attachment.reviewId) : undefined;
+      return {
+        attachmentId: attachment.attachmentId,
+        driverRevisionId: attachment.driverRevisionId,
+        ...(review ? { driverReview: structuredClone(review) } : {}),
+        reviewStatus: !review ? "missing" : review.schemaVersion === "qdevbot.driver-review/2" ? "confirmed" : "legacy-reconfirmation-required",
+      };
+    });
+    const singular = driverAttachments.length === 1 ? driverAttachments[0] : undefined;
+    return {
+      schemaVersion: "qdevbot.station-assistant-draft/2",
+      draftId: stored.draftId,
+      revision: stored.revision,
+      name: stored.name,
+      driverAttachments,
+      ...(singular ? { driverRevisionId: singular.driverRevisionId } : {}),
+      ...(singular?.driverReview ? { driverReview: structuredClone(singular.driverReview) } : {}),
+      createdAt: stored.createdAt,
+      updatedAt: stored.updatedAt,
+    };
+  }
+
+  private appendAssistantAudit(
+    draftId: string,
+    action: DesktopStationAssistantAuditEntry["action"],
+    details: DesktopStationAssistantAuditEntry["details"],
+  ): void {
+    const entries = this.assistantAudit.get(draftId) ?? [];
+    entries.push({ eventId: mockUuid(), draftId, action, occurredAt: new Date().toISOString(), details });
+    this.assistantAudit.set(draftId, entries);
+  }
+
+  /** Hash of everything a preview token binds: draft + attachments + reviews. */
+  private assistantDraftSnapshotHash(draft: DesktopStationAssistantDraft): string {
+    return fixtureHash(canonicalJson({
+      draftId: draft.draftId,
+      revision: draft.revision,
+      name: draft.name,
+      driverAttachments: draft.driverAttachments.map((attachment) => ({
+        attachmentId: attachment.attachmentId,
+        driverRevisionId: attachment.driverRevisionId,
+        reviewStatus: attachment.reviewStatus,
+        reviewId: attachment.driverReview?.reviewId ?? null,
+        reviewedDigest: attachment.driverReview?.reviewedDigest ?? null,
+      })),
+    }));
+  }
+
+  private assistantSaveDraft(payload: DesktopRequestPayloads["station.assistant.draft.save"]): DesktopStationAssistantDraft {
+    const name = payload.name?.trim();
+    if (!name) throw new MockAssistantError("Station draft name must contain 1 to 200 printable characters.", "INVALID_DRAFT");
+    if (!payload.draftId) {
+      if (payload.expectedRevision !== undefined) {
+        throw new MockAssistantError("A new Station draft cannot declare an existing revision.", "INVALID_DRAFT");
+      }
+      const now = new Date().toISOString();
+      const stored: MockAssistantStoredDraft = {
+        draftId: mockUuid(),
+        revision: 1,
+        name,
+        attachments: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.assistantDrafts.set(stored.draftId, stored);
+      this.appendAssistantAudit(stored.draftId, "draft.created", { draftRevision: stored.revision });
+      return this.presentAssistantDraft(stored);
+    }
+    const stored = this.requireAssistantDraft(payload.draftId);
+    if (payload.expectedRevision !== stored.revision) {
+      throw new MockAssistantError("Station draft changed; reload it before saving.", "DRAFT_CHANGED");
+    }
+    stored.name = name;
+    stored.revision += 1;
+    stored.updatedAt = new Date().toISOString();
+    this.appendAssistantAudit(stored.draftId, "draft.saved", { draftRevision: stored.revision });
+    return this.presentAssistantDraft(stored);
+  }
+
+  private assistantStageAttachment(payload: DesktopRequestPayloads["station.assistant.driver.attachment.stage"]): {
+    draft: DesktopStationAssistantDraft;
+    attachment: DesktopStationDriverAttachment;
+    driver: DesktopStationDriverRevisionWithSource;
+  } {
+    const stored = this.requireAssistantDraft(payload.draftId);
+    if (payload.expectedRevision !== stored.revision) {
+      throw new MockAssistantError("Station draft changed; reload it before staging a driver.", "DRAFT_CHANGED");
+    }
+    const target = payload.target;
+    if (!target || (target.kind !== "add" && target.kind !== "replace")) {
+      throw new MockAssistantError("Driver attachment target is invalid.", "INVALID_STAGE");
+    }
+    let replaced: MockAssistantStoredAttachment | undefined;
+    if (target.kind === "replace") {
+      replaced = stored.attachments.find((attachment) => attachment.attachmentId === target.attachmentId);
+      if (!replaced || replaced.driverRevisionId !== target.expectedDriverRevisionId) {
+        throw new MockAssistantError("The targeted Station driver attachment changed; reload the draft.", "DRAFT_CHANGED");
+      }
+    }
+    if (!(["imported", "generated", "labview-wrapper"] as unknown[]).includes(payload.sourceOrigin)) {
+      throw new MockAssistantError("Driver source origin is invalid.", "INVALID_STAGE");
+    }
+    if (payload.sourceOrigin === "labview-wrapper" && payload.evidence?.transport !== "labview-wrapper") {
+      throw new MockAssistantError("A LabVIEW wrapper driver requires labview-wrapper transport evidence.", "INVALID_STAGE");
+    }
+    const moduleName = payload.moduleName?.trim() ?? "";
+    const className = payload.className?.trim() ?? "";
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(moduleName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(className)) {
+      throw new MockAssistantError("Driver module and class must be Python identifiers.", "INVALID_STAGE");
+    }
+    if (payload.sourceFileName !== `${moduleName}.py`) {
+      throw new MockAssistantError("Single-file driver source filename must match its module name.", "INVALID_STAGE");
+    }
+    if (typeof payload.source !== "string" || payload.source.length < 1) {
+      throw new MockAssistantError("Driver source must be UTF-8 text from 1 byte to 512 KiB.", "INVALID_STAGE");
+    }
+    if (/bearer\s+[A-Za-z0-9._~+/=-]{8,}|(?:token|api[_-]?key|password|secret)\s*[:=]\s*["'`][^"'`\r\n]+["'`]|:\/\/[^/@\s]+:[^/@\s]+@/i.test(payload.source)) {
+      throw new MockAssistantError(
+        "Driver review source must not contain credential literals; use an external credential reference at runtime.",
+        "INVALID_STAGE",
+      );
+    }
+    const evidence = this.normalizeAssistantEvidence(payload.evidence);
+    const dependencies = [...new Set((payload.dependencies ?? []).map((dependency) => dependency.trim()).filter(Boolean))].sort();
+    const staticScan = scanFixtureDriverSource(payload.source, className);
+    if (!staticScan.entryPointFound) {
+      throw new MockAssistantError(`Driver source does not define exactly one reviewed class ${className}.`, "INVALID_STAGE");
+    }
+    const sourceSha256 = fixtureHash(payload.source);
+    const staticScanSha256 = fixtureHash(canonicalJson(staticScan));
+    const identity = {
+      sourceOrigin: payload.sourceOrigin as DesktopStationDriverSourceOrigin,
+      sourceFileName: payload.sourceFileName,
+      sourceSha256,
+      moduleName,
+      className,
+      dependencies,
+      evidence,
+      staticScanPolicyRevision: MOCK_SCAN_POLICY,
+      staticScanSha256,
+    };
+    const driverRevisionId = fixtureHash(canonicalJson(identity));
+    const reviewedDigest = fixtureHash(canonicalJson({
+      driverRevisionId,
+      sourceSha256,
+      dependencies,
+      evidence,
+      staticScan,
+      reviewPolicyRevision: MOCK_REVIEW_POLICY,
+    }));
+    let driver = this.assistantDrivers.get(driverRevisionId);
+    if (!driver) {
+      driver = {
+        driverRevisionId,
+        ...identity,
+        sourceSize: payload.source.length,
+        staticScan,
+        staticScanSha256,
+        reviewedDigest,
+        reviewPolicyRevision: MOCK_REVIEW_POLICY,
+        createdAt: new Date().toISOString(),
+        source: payload.source,
+        requiresRestageForCapabilities: false,
+      };
+      this.assistantDrivers.set(driverRevisionId, driver);
+    }
+    const duplicate = stored.attachments.find(
+      (attachment) => attachment.driverRevisionId === driverRevisionId && attachment.attachmentId !== replaced?.attachmentId,
+    );
+    if (duplicate && target.kind === "replace") {
+      throw new MockAssistantError("This immutable driver revision is already attached to the Station draft.", "INVALID_STAGE");
+    }
+    const moduleCollision = stored.attachments.find((attachment) => {
+      if (attachment.attachmentId === replaced?.attachmentId || attachment.driverRevisionId === driverRevisionId) return false;
+      return this.assistantDrivers.get(attachment.driverRevisionId)?.moduleName === moduleName;
+    });
+    if (moduleCollision) {
+      throw new MockAssistantError(
+        "A different immutable driver with the same Python module name is already attached to the Station draft.",
+        "INVALID_STAGE",
+      );
+    }
+    if (duplicate) {
+      this.appendAssistantAudit(stored.draftId, "driver.stage.reused", {
+        draftRevision: stored.revision,
+        attachmentId: duplicate.attachmentId,
+        driverRevisionId,
+        sourceSha256,
+        userDriverCodeExecuted: false,
+      });
+      const presented = this.presentAssistantDraft(stored);
+      return {
+        draft: presented,
+        attachment: structuredClone(presented.driverAttachments.find((a) => a.attachmentId === duplicate.attachmentId)!),
+        driver: structuredClone(driver),
+      };
+    }
+    const attachmentId = replaced?.attachmentId ?? mockUuid();
+    if (target.kind === "replace") {
+      replaced!.driverRevisionId = driverRevisionId;
+      delete replaced!.reviewId;
+    } else {
+      stored.attachments.push({ attachmentId, driverRevisionId });
+    }
+    stored.revision += 1;
+    stored.updatedAt = new Date().toISOString();
+    this.appendAssistantAudit(stored.draftId, "driver.staged", {
+      draftRevision: stored.revision,
+      attachmentId,
+      driverRevisionId,
+      sourceSha256,
+      targetKind: target.kind,
+      userDriverCodeExecuted: false,
+    });
+    const presented = this.presentAssistantDraft(stored);
+    return {
+      draft: presented,
+      attachment: structuredClone(presented.driverAttachments.find((a) => a.attachmentId === attachmentId)!),
+      driver: structuredClone(driver),
+    };
+  }
+
+  private normalizeAssistantEvidence(evidence: DesktopStationDriverEvidence): DesktopStationDriverEvidence {
+    if (!evidence || typeof evidence !== "object") throw new MockAssistantError("Driver device evidence is required.", "INVALID_STAGE");
+    if (!evidence.manufacturer?.trim() || !evidence.model?.trim()) {
+      throw new MockAssistantError("Device manufacturer and model are required.", "INVALID_STAGE");
+    }
+    if (!(["visa", "serial", "usb", "tcp", "labview-wrapper", "other"] as unknown[]).includes(evidence.transport)) {
+      throw new MockAssistantError("Driver transport is invalid.", "INVALID_STAGE");
+    }
+    const normalized: DesktopStationDriverEvidence = {
+      manufacturer: evidence.manufacturer.trim(),
+      model: evidence.model.trim(),
+      transport: evidence.transport,
+      ...(evidence.firmware?.trim() ? { firmware: evidence.firmware.trim() } : {}),
+      ...(evidence.protocol?.trim() ? { protocol: evidence.protocol.trim() } : {}),
+      ...(evidence.manualReference?.trim() ? { manualReference: evidence.manualReference.trim() } : {}),
+    };
+    if (evidence.resource !== undefined) {
+      const resource = evidence.resource;
+      if (!(["visa", "serial", "usb", "tcp"] as unknown[]).includes(resource.kind)) {
+        throw new MockAssistantError("Driver resource kind is invalid.", "INVALID_STAGE");
+      }
+      if (!resource.resourceId?.trim() || !resource.address?.trim()) {
+        throw new MockAssistantError("Resource ID and address are required.", "INVALID_STAGE");
+      }
+      if (["visa", "serial", "usb", "tcp"].includes(evidence.transport) && evidence.transport !== resource.kind) {
+        throw new MockAssistantError("Driver transport and bound resource kind do not match.", "INVALID_STAGE");
+      }
+      normalized.resource = {
+        kind: resource.kind,
+        resourceId: resource.resourceId.trim(),
+        address: resource.address.trim(),
+        ...(resource.discoveryId?.trim() ? { discoveryId: resource.discoveryId.trim() } : {}),
+        ...(resource.identityOperationId?.trim() ? { identityOperationId: resource.identityOperationId.trim() } : {}),
+        ...(resource.sanitizedIdentity?.trim() ? { sanitizedIdentity: resource.sanitizedIdentity.trim() } : {}),
+      };
+    }
+    if (evidence.sdk !== undefined) {
+      if (!evidence.sdk.distribution?.trim() || !evidence.sdk.module?.trim()) {
+        throw new MockAssistantError("Driver SDK distribution and module are required.", "INVALID_STAGE");
+      }
+      normalized.sdk = {
+        distribution: evidence.sdk.distribution.trim(),
+        module: evidence.sdk.module.trim(),
+        ...(evidence.sdk.version?.trim() ? { version: evidence.sdk.version.trim() } : {}),
+        documentReferences: (evidence.sdk.documentReferences ?? []).map((reference) => reference.trim()).filter(Boolean),
+      };
+    }
+    return normalized;
+  }
+
+  private assistantDetachAttachment(payload: DesktopRequestPayloads["station.assistant.driver.attachment.detach"]): DesktopStationAssistantDraft {
+    const stored = this.requireAssistantDraft(payload.draftId);
+    if (payload.expectedRevision !== stored.revision) {
+      throw new MockAssistantError("Station draft changed; reload it before detaching a driver.", "DRAFT_CHANGED");
+    }
+    const attachment = stored.attachments.find((candidate) => candidate.attachmentId === payload.attachmentId);
+    if (!attachment || attachment.driverRevisionId !== payload.expectedDriverRevisionId) {
+      throw new MockAssistantError("The targeted Station driver attachment changed; reload the draft.", "DRAFT_CHANGED");
+    }
+    stored.attachments = stored.attachments.filter((candidate) => candidate.attachmentId !== payload.attachmentId);
+    stored.revision += 1;
+    stored.updatedAt = new Date().toISOString();
+    this.appendAssistantAudit(stored.draftId, "driver.detached", {
+      draftRevision: stored.revision,
+      attachmentId: payload.attachmentId,
+      driverRevisionId: payload.expectedDriverRevisionId,
+    });
+    return this.presentAssistantDraft(stored);
+  }
+
+  private assistantListAttachments(payload: DesktopRequestPayloads["station.assistant.driver.attachment.list"]): {
+    draft: DesktopStationAssistantDraft;
+    attachments: Array<{ attachment: DesktopStationDriverAttachment; driver: DesktopStationDriverRevisionWithSource }>;
+  } {
+    const stored = this.requireAssistantDraft(payload.draftId);
+    const presented = this.presentAssistantDraft(stored);
+    return {
+      draft: presented,
+      attachments: presented.driverAttachments.map((attachment) => ({
+        attachment: structuredClone(attachment),
+        driver: structuredClone(this.assistantDrivers.get(attachment.driverRevisionId)!),
+      })),
+    };
+  }
+
+  private assistantReviewConfirm(payload: DesktopRequestPayloads["station.assistant.driver.review.confirm"]): DesktopStationAssistantDraft {
+    if (payload.confirmed !== true) {
+      throw new MockAssistantError("Explicit source review confirmation is required.", "INVALID_REVIEW");
+    }
+    const stored = this.requireAssistantDraft(payload.draftId);
+    if (payload.expectedRevision !== stored.revision) {
+      throw new MockAssistantError("Station draft changed; reload it before confirming review.", "DRAFT_CHANGED");
+    }
+    if (payload.attachmentId === undefined && stored.attachments.length !== 1) {
+      throw new MockAssistantError("An explicit attachmentId is required unless the Station draft has exactly one driver.", "INVALID_REVIEW");
+    }
+    const attachment = payload.attachmentId
+      ? stored.attachments.find((candidate) => candidate.attachmentId === payload.attachmentId)
+      : stored.attachments[0];
+    if (!attachment || attachment.driverRevisionId !== payload.driverRevisionId) {
+      throw new MockAssistantError("The reviewed driver is no longer attached to this Station draft.", "INVALID_REVIEW");
+    }
+    const driver = this.assistantDrivers.get(payload.driverRevisionId);
+    if (!driver) throw new MockAssistantError(`Unknown Station driver revision: ${payload.driverRevisionId}`, "INVALID_REVIEW");
+    if (driver.sourceSha256 !== payload.sourceSha256) {
+      throw new MockAssistantError("Driver source changed after review; review the current hash again.", "INVALID_REVIEW");
+    }
+    if (driver.reviewedDigest !== payload.reviewedDigest || payload.policyRevision !== MOCK_REVIEW_POLICY) {
+      throw new MockAssistantError("Driver review digest or review policy changed; review the current evidence and source again.", "INVALID_REVIEW");
+    }
+    const review: DesktopStationDriverReview = {
+      schemaVersion: "qdevbot.driver-review/2",
+      draftId: stored.draftId,
+      attachmentId: attachment.attachmentId,
+      reviewId: mockUuid(),
+      driverRevisionId: driver.driverRevisionId,
+      sourceSha256: driver.sourceSha256,
+      reviewedDigest: driver.reviewedDigest,
+      policyRevision: MOCK_REVIEW_POLICY,
+      confirmed: true,
+      reviewer: "local-user",
+      confirmedAt: new Date().toISOString(),
+    };
+    this.assistantReviews.set(review.reviewId, review);
+    attachment.reviewId = review.reviewId;
+    stored.revision += 1;
+    stored.updatedAt = new Date().toISOString();
+    this.appendAssistantAudit(stored.draftId, "driver.review.confirmed", {
+      draftRevision: stored.revision,
+      attachmentId: attachment.attachmentId,
+      driverRevisionId: review.driverRevisionId,
+      sourceSha256: review.sourceSha256,
+      reviewedDigest: review.reviewedDigest,
+      reviewId: review.reviewId,
+    });
+    return this.presentAssistantDraft(stored);
+  }
+
+  private assistantProfilePreview(payload: DesktopRequestPayloads["station.assistant.profile.preview"]): DesktopStationProfilePreview {
+    const stored = this.requireAssistantDraft(payload.draftId);
+    if (payload.expectedRevision !== stored.revision) {
+      throw new MockAssistantError("Station draft changed; reload it before previewing.", "DRAFT_CHANGED");
+    }
+    const model = payload.model;
+    if (!model || model.schemaVersion !== "qdevbot.station-yaml-builder/1" || !Array.isArray(model.instruments) ||
+        model.instruments.length < 1 || model.instruments.length > 64) {
+      throw new MockAssistantError("Station structured model has an invalid schema or instrument count.", "INVALID_MODEL");
+    }
+    const presented = this.presentAssistantDraft(stored);
+    const capabilityByRevision = new Map<string, {
+      attachment: DesktopStationDriverAttachment;
+      driver: DesktopStationDriverRevisionWithSource;
+      review: DesktopStationDriverReview;
+      allowedInitKeys: string[];
+      requiredInitKeys: string[];
+      allowsAddress: boolean;
+      requiresAddress: boolean;
+      allowsPort: boolean;
+      requiresPort: boolean;
+      allowedParameterPaths: string[];
+      capabilityRevisionId: string;
+      capabilityEvidence: "reviewed-static" | "reviewed-runtime-observation";
+    }>();
+    const seenNames = new Set<string>();
+    for (const instrument of model.instruments) {
+      if (!instrument || typeof instrument.name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(instrument.name)) {
+        throw new MockAssistantError("Instrument name must be a non-sensitive ASCII Python identifier up to 64 characters.", "INVALID_MODEL");
+      }
+      if (seenNames.has(instrument.name)) throw new MockAssistantError("Duplicate instrument name.", "INVALID_MODEL");
+      seenNames.add(instrument.name);
+      if (!/^[a-f0-9]{64}$/.test(instrument.driverRevisionId ?? "")) {
+        throw new MockAssistantError(`Instrument ${instrument.name} driver revision must be a SHA-256 hash.`, "INVALID_MODEL");
+      }
+      let capability = capabilityByRevision.get(instrument.driverRevisionId);
+      if (!capability) {
+        const attachment = presented.driverAttachments.find((candidate) => candidate.driverRevisionId === instrument.driverRevisionId);
+        if (!attachment) {
+          throw new MockAssistantError("Station model references a driver revision that is not attached to the draft.", "INVALID_MODEL");
+        }
+        const review = attachment.driverReview;
+        if (!review || review.schemaVersion !== "qdevbot.driver-review/2") {
+          throw new MockAssistantError("Station revision requires an attachment-owned driver review.", "REVIEW_REQUIRED");
+        }
+        const driver = this.assistantDrivers.get(attachment.driverRevisionId)!;
+        const scan = driver.staticScan;
+        if (!("constructorState" in scan) || scan.constructorState !== "declared") {
+          throw new MockAssistantError("Driver constructor is inherited and cannot be treated as a reviewed static capability.", "INVALID_MODEL");
+        }
+        if (!scan.keywordConstructorArguments.includes("name")) {
+          throw new MockAssistantError("Driver must explicitly accept the QCoDeS Station instrument name as a keyword argument.", "INVALID_MODEL");
+        }
+        const excluded = new Set(["name", "address", "port"]);
+        capability = {
+          attachment,
+          driver,
+          review,
+          allowedInitKeys: scan.keywordConstructorArguments.filter((key) => !excluded.has(key)).sort(),
+          requiredInitKeys: scan.requiredKeywordConstructorArguments.filter((key) => !excluded.has(key)).sort(),
+          allowsAddress: scan.keywordConstructorArguments.includes("address"),
+          requiresAddress: scan.requiredKeywordConstructorArguments.includes("address"),
+          allowsPort: scan.keywordConstructorArguments.includes("port"),
+          requiresPort: scan.requiredKeywordConstructorArguments.includes("port"),
+          allowedParameterPaths: [...scan.parameterHints].sort(),
+          capabilityRevisionId: fixtureHash(`capability:${driver.driverRevisionId}`),
+          capabilityEvidence: "reviewed-static" as "reviewed-static" | "reviewed-runtime-observation",
+        };
+        capabilityByRevision.set(instrument.driverRevisionId, capability);
+      }
+      const initNames = new Set<string>();
+      for (const entry of instrument.init ?? []) {
+        if (["name", "address", "port"].includes(entry.name)) {
+          throw new MockAssistantError(`Instrument ${instrument.name} init.${entry.name} is forbidden; Station owns name, address, and port fields.`, "INVALID_MODEL");
+        }
+        if (!capability.allowedInitKeys.includes(entry.name)) {
+          throw new MockAssistantError("Instrument init key is not present in the bound capability.", "INVALID_MODEL");
+        }
+        if (initNames.has(entry.name)) throw new MockAssistantError("Instrument has a duplicate init key.", "INVALID_MODEL");
+        initNames.add(entry.name);
+      }
+      const missingInit = capability.requiredInitKeys.find((key) => !initNames.has(key));
+      if (missingInit) throw new MockAssistantError(`Instrument ${instrument.name} is missing a required init argument.`, "INVALID_MODEL");
+      if (instrument.address !== undefined && !capability.allowsAddress) {
+        throw new MockAssistantError(`Instrument ${instrument.name} driver does not explicitly support an address argument.`, "INVALID_MODEL");
+      }
+      if (capability.requiresAddress && instrument.address === undefined) {
+        throw new MockAssistantError(`Instrument ${instrument.name} is missing its required address.`, "INVALID_MODEL");
+      }
+      if (instrument.port !== undefined && !capability.allowsPort) {
+        throw new MockAssistantError(`Instrument ${instrument.name} driver does not explicitly support a port argument.`, "INVALID_MODEL");
+      }
+      if (capability.requiresPort && instrument.port === undefined) {
+        throw new MockAssistantError(`Instrument ${instrument.name} is missing its required port.`, "INVALID_MODEL");
+      }
+      for (const parameter of instrument.parameters ?? []) {
+        if (!capability.allowedParameterPaths.includes(parameter.path)) {
+          throw new MockAssistantError("Parameter is not present in the bound capability for the instrument.", "INVALID_MODEL");
+        }
+      }
+    }
+    // Capability-review upgrade: when EVERY instrument using a driver has an
+    // exact confirmed review for this model, its binding upgrades to the
+    // reviewed-runtime-observation capability (intersected allowlist).
+    const structuredModelSha256 = fixtureHash(canonicalJson(model));
+    let allCapabilitiesReviewed = capabilityByRevision.size > 0;
+    for (const capability of capabilityByRevision.values()) {
+      const instrumentModels = model.instruments.filter(
+        (instrument) => instrument.driverRevisionId === capability.driver.driverRevisionId,
+      );
+      const reviews = instrumentModels.map((instrument) =>
+        this.capabilityReviewByQuery.get(
+          `${capability.driver.driverRevisionId}:${instrument.name}:${structuredModelSha256}`,
+        ),
+      );
+      if (reviews.length !== instrumentModels.length || reviews.some((entry) => entry === undefined)) {
+        allCapabilitiesReviewed = false;
+        continue;
+      }
+      const exactReviews = reviews.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+      const allowedParameterPaths = exactReviews.slice(1).reduce(
+        (intersection, entry) => intersection.filter((path) => entry.review.allowedParameterPaths.includes(path)),
+        [...exactReviews[0]!.review.allowedParameterPaths],
+      ).sort();
+      capability.allowedParameterPaths = allowedParameterPaths;
+      capability.capabilityRevisionId = fixtureHash(
+        `capability-review-binding:${capability.driver.driverRevisionId}:${structuredModelSha256}:${allowedParameterPaths.join(",")}`,
+      );
+      capability.capabilityEvidence = "reviewed-runtime-observation";
+    }
+    const controlDescriptor = payload.controlDescriptor;
+    if (controlDescriptor !== undefined && controlDescriptor?.schemaVersion !== "qdevbot.station-control/1") {
+      throw new MockAssistantError("Unknown or missing control descriptor schemaVersion.", "INVALID_MODEL");
+    }
+    const issues: DesktopStationProfilePreview["issues"] = [];
+    if (!controlDescriptor) {
+      issues.push({
+        severity: "warning",
+        code: "CONTROL_DESCRIPTOR_MISSING",
+        path: "$.controlDescriptor",
+        message: "Station can be imported, but it cannot control hardware until an audited safety provider is configured.",
+      });
+    } else {
+      const allowedParameters = new Map<string, Set<string>>();
+      for (const instrument of model.instruments) {
+        allowedParameters.set(instrument.name, new Set(
+          (instrument.parameters ?? []).flatMap((parameter) => (parameter.alias ? [parameter.path, parameter.alias] : [parameter.path])),
+        ));
+      }
+      const groups = [
+        ["$.controlDescriptor.health.readbacks", controlDescriptor.health?.readbacks ?? []],
+        ["$.controlDescriptor.health.identityQueries", controlDescriptor.health?.identityQueries ?? []],
+        ["$.controlDescriptor.safetyProvider.finalReadbacks", controlDescriptor.safetyProvider?.finalReadbacks ?? []],
+      ] as const;
+      for (const [path, references] of groups) {
+        references.forEach((reference, index) => {
+          if (!allowedParameters.get(reference.instrument)?.has(reference.parameter)) {
+            issues.push({
+              severity: "error",
+              code: "CONTROL_UNKNOWN_PARAMETER",
+              path: `${path}[${index}].parameter`,
+              message: "Control descriptor parameter is not present in the reviewed driver capability.",
+            });
+          }
+        });
+      }
+    }
+    const importable = issues.every((issue) => issue.severity !== "error");
+    const controlReadiness: DesktopStationProfilePreview["readiness"]["controlReadiness"] = !importable
+      ? "invalid"
+      : controlDescriptor
+        ? "driver-unverified"
+        : "missing-safety";
+    const driversByRevision = new Map([...capabilityByRevision.values()].map((capability) => [capability.driver.driverRevisionId, capability.driver]));
+    const stationYaml = renderFixtureStationYaml(model, driversByRevision);
+    const stationYamlSha256 = fixtureHash(stationYaml);
+    const normalizedModelSha256 = fixtureHash(JSON.stringify(model));
+    const now = new Date().toISOString();
+    const allDependencies = [...new Set([...capabilityByRevision.values()].flatMap((capability) => capability.driver.dependencies))].sort();
+    const runtimeFingerprint: NonNullable<DesktopStationProfilePreview["runtimeFingerprint"]> = {
+      schemaVersion: "qdevbot.runtime-fingerprint/1",
+      fingerprintHash: fixtureHash("mock-runtime-fingerprint"),
+      environment: {
+        kind: "managed",
+        path: "/Users/scientist/.qdevbot/runtime/py311",
+        pythonPath: "/Users/scientist/.qdevbot/runtime/py311/bin/python",
+      },
+      python: {
+        executableRealPath: "/Users/scientist/.qdevbot/runtime/py311/bin/python",
+        executableSha256: fixtureHash("python-executable"),
+        prefixRealPath: "/Users/scientist/.qdevbot/runtime/py311",
+        basePrefixRealPath: "/Users/scientist/.qdevbot/runtime/py311",
+        basePackagesIncluded: false,
+        sitePackagesRealPaths: ["/Users/scientist/.qdevbot/runtime/py311/lib/python3.11/site-packages"],
+        siteStartup: {
+          policy: "hashed-not-executed-v1",
+          targetsAttested: false,
+          sha256: fixtureHash("site-startup"),
+          pthFileCount: 0,
+          executablePthFileCount: 0,
+        },
+        version: "3.11.9",
+        implementation: "CPython",
+        platform: "macOS-15",
+        machine: "arm64",
+      },
+      packages: { qcodes: "0.56.0" },
+      packageArtifacts: {},
+      qcodesSchema: {
+        path: "env/lib/python3.11/site-packages/qcodes/station/schema.json",
+        sha256: fixtureHash("qcodes-schema"),
+      },
+      dependencies: allDependencies.map((requirement) => ({
+        requirement,
+        distribution: requirement.split(/[<>=!~]/, 1)[0]!.toLowerCase(),
+        installedVersion: "1.0.0",
+        markerApplies: true,
+        satisfied: true,
+      })),
+      createdAt: now,
+    };
+    const driverBindings: DesktopStationProfileDriverBinding[] = [...capabilityByRevision.values()]
+      .map((capability) => ({
+        attachmentId: capability.attachment.attachmentId,
+        driverRevisionId: capability.driver.driverRevisionId,
+        reviewId: capability.review.reviewId,
+        sourceSha256: capability.driver.sourceSha256,
+        reviewedDigest: capability.review.reviewedDigest,
+        capabilityRevisionId: capability.capabilityRevisionId,
+        moduleName: capability.driver.moduleName,
+        className: capability.driver.className,
+        dependencies: [...capability.driver.dependencies],
+      }))
+      .sort((left, right) => (left.driverRevisionId < right.driverRevisionId ? -1 : left.driverRevisionId > right.driverRevisionId ? 1 : 0));
+    const qcodesValidation = importable
+      ? {
+          validatedHash: fixtureHash(`${stored.name}${stationYaml}${controlDescriptor ? canonicalJson(controlDescriptor) : "missing"}`),
+          version: "0.56.0",
+          schemaPath: "env/lib/python3.11/site-packages/qcodes/station/schema.json",
+          schemaSha256: fixtureHash("qcodes-schema"),
+        }
+      : undefined;
+    const preview: DesktopStationProfilePreview = {
+      draft: { draftId: stored.draftId, revision: stored.revision, name: stored.name },
+      stationYaml,
+      stationYamlSha256,
+      normalizedModel: structuredClone(model),
+      normalizedModelSha256,
+      runtimeFingerprint,
+      driverBindings,
+      ...(qcodesValidation ? { qcodesValidation } : {}),
+      policies: {
+        revisionPolicy: MOCK_REVISION_POLICY,
+        builderPolicy: MOCK_BUILDER_POLICY,
+        yamlPolicy: MOCK_YAML_POLICY,
+        staticCapabilityPolicy: MOCK_STATIC_CAPABILITY_POLICY,
+      },
+      readiness: {
+        importable,
+        driverVerification: allCapabilitiesReviewed ? "reviewed-runtime-observation" : "reviewed-static-only",
+        runtimeDriverVerified: false,
+        controlReady: false,
+        controlReadiness,
+      },
+      issues,
+      executionEvidence: {
+        userDriverCodeExecuted: false,
+        candidateSourceExecuted: false,
+        driverImported: false,
+        instrumentInstantiated: false,
+        deviceCommandSent: false,
+        networkScanPerformed: false,
+        connectivityChecked: false,
+      },
+    };
+    if (!importable || !qcodesValidation) return preview;
+    const proposedStationRevisionId = fixtureHash(canonicalJson({
+      name: stored.name,
+      stationYamlSha256,
+      normalizedModelSha256,
+      controlDescriptorSha256: controlDescriptor ? fixtureHash(canonicalJson(controlDescriptor)) : null,
+      driverBindings,
+      runtimeFingerprintHash: runtimeFingerprint.fingerprintHash,
+    }));
+    this.assistantTokenCounter += 1;
+    const token = `qdstp1_${fixtureHash(`preview-token:${stored.draftId}:${this.assistantTokenCounter}`).slice(0, 43)}`;
+    const record: MockAssistantPreviewToken = {
+      token,
+      draftId: stored.draftId,
+      expectedRevision: stored.revision,
+      expiresAt: new Date(Date.now() + MOCK_TOKEN_TTL_MS).toISOString(),
+      state: "active",
+      draftSnapshotHash: this.assistantDraftSnapshotHash(presented),
+      proposedStationRevisionId,
+      controlDescriptorSha256: controlDescriptor ? fixtureHash(canonicalJson(controlDescriptor)) : null,
+      preview,
+    };
+    this.assistantTokens.set(token, record);
+    return {
+      ...preview,
+      validationToken: token,
+      tokenExpiresAt: record.expiresAt,
+      proposedStationRevisionId,
+    };
+  }
+
+  private assistantRevisionCommit(payload: DesktopRequestPayloads["station.assistant.revision.commit"]): DesktopStationRevision {
+    const record = payload.validationToken ? this.assistantTokens.get(payload.validationToken) : undefined;
+    if (!record || record.draftId !== payload.draftId || record.expectedRevision !== payload.expectedRevision) {
+      throw new MockAssistantError("Station validation token is unavailable or invalid for this draft.", "TOKEN_INVALID");
+    }
+    if (record.state === "committed") return structuredClone(record.committedRevision!);
+    if (Date.now() >= Date.parse(record.expiresAt)) {
+      throw new MockAssistantError("Station validation token is unavailable or invalid for this draft.", "TOKEN_INVALID");
+    }
+    const stored = this.requireAssistantDraft(payload.draftId);
+    const presented = this.presentAssistantDraft(stored);
+    if (this.assistantDraftSnapshotHash(presented) !== record.draftSnapshotHash) {
+      throw new MockAssistantError("Station draft attachment or review authority changed after preview; create a new preview.", "PREVIEW_STALE");
+    }
+    const preview = record.preview;
+    const revision: DesktopStationRevision = {
+      schemaVersion: MOCK_REVISION_POLICY,
+      stationRevisionId: record.proposedStationRevisionId,
+      draftId: record.draftId,
+      draftRevision: record.expectedRevision,
+      name: preview.draft.name,
+      stationYamlSha256: preview.stationYamlSha256,
+      normalizedModelSha256: preview.normalizedModelSha256,
+      controlDescriptorSha256: record.controlDescriptorSha256,
+      builderPolicyRevision: preview.policies.builderPolicy,
+      yamlPolicyRevision: preview.policies.yamlPolicy,
+      runtimeFingerprintHash: preview.runtimeFingerprint!.fingerprintHash,
+      qcodesVersion: preview.qcodesValidation!.version,
+      qcodesSchemaSha256: preview.qcodesValidation!.schemaSha256,
+      driverBindings: preview.driverBindings.map((binding) => {
+        const { attachmentId: _attachmentId, reviewId: _reviewId, ...functional } = binding;
+        return functional;
+      }),
+      controlReadiness: preview.readiness.controlReadiness,
+      createdAt: new Date().toISOString(),
+      executionEvidence: structuredClone(preview.executionEvidence),
+    };
+    record.state = "committed";
+    record.committedRevision = revision;
+    this.assistantRevisions.set(revision.stationRevisionId, structuredClone(revision));
+    this.assistantRevisionMeta.set(revision.stationRevisionId, {
+      qcodesValidatedHash: preview.qcodesValidation!.validatedHash,
+      manifestSha256: fixtureHash(`revision-manifest:${revision.stationRevisionId}`),
+    });
+    return structuredClone(revision);
+  }
+
+  /** Promotion: registers the committed revision as a Library Station.
+   * Idempotent per revision (deterministic qdst_<revisionId> stationId). The
+   * mock never resolves external safety providers and never probes drivers:
+   * probeStatus stays "not-run" and readiness can never be "ready". */
+  private assistantRevisionPromote(payload: DesktopRequestPayloads["station.revision.promote"]): {
+    station: DesktopStationSummary;
+    promotion: DesktopStationPromotionEvidence;
+  } {
+    if (!/^[a-f0-9]{64}$/.test(payload.stationRevisionId ?? "")) {
+      throw new MockAssistantError("Station revision ID is invalid.", "INVALID_REVISION");
+    }
+    const authorization = this.executionAuthorizations.get(payload.stationRevisionId) ?? null;
+    const promoted = this.stations.find(
+      (station) => station.stationRevisionId === payload.stationRevisionId && station.promotion,
+    );
+    if (promoted) {
+      // Re-promote: a recorded execution authorization upgrades the Library
+      // entry (promotion v2 only when the provider resolved); otherwise the
+      // promote is idempotent and returns the same entry.
+      if (authorization) return this.upgradePromotedExecutionTrust(promoted, authorization);
+      return { station: structuredClone(promoted), promotion: structuredClone(promoted.promotion!) };
+    }
+    const revision = this.assistantRevisions.get(payload.stationRevisionId);
+    const meta = this.assistantRevisionMeta.get(payload.stationRevisionId);
+    if (!revision || !meta) {
+      throw new MockAssistantError("Immutable Station revision is unavailable or invalid.", "UNKNOWN_REVISION");
+    }
+    const stationId = `qdst_${revision.stationRevisionId}`;
+    const providerResolved = false;
+    const controlReadiness = revision.controlDescriptorSha256 !== null ? "provider-unavailable" : "missing-safety";
+    const promotion: DesktopStationPromotionEvidence = {
+      schemaVersion: "qdevbot.station-promotion/1",
+      stationId,
+      stationRevisionId: revision.stationRevisionId,
+      manifestSha256: meta.manifestSha256,
+      runtimeFingerprintHash: revision.runtimeFingerprintHash,
+      qcodesValidatedHash: meta.qcodesValidatedHash,
+      controlReadiness,
+      providerResolved,
+      promotedAt: new Date().toISOString(),
+      userDriverCodeExecuted: false,
+    };
+    const station: DesktopStationSummary = {
+      stationId,
+      name: revision.name,
+      profilePath: `/registry/${revision.name}/station.yaml`,
+      profileHash: revision.stationYamlSha256,
+      stationType: "local",
+      health: "unknown",
+      safetyLock: false,
+      controlReadiness,
+      stationRevisionId: revision.stationRevisionId,
+      stationRevisionManifestSha256: meta.manifestSha256,
+      runtimeFingerprintHash: revision.runtimeFingerprintHash,
+      drivers: revision.driverBindings
+        .map((binding) => ({
+          driverRevisionId: binding.driverRevisionId,
+          sourceSha256: binding.sourceSha256,
+          capabilityRevisionId: binding.capabilityRevisionId,
+          moduleName: binding.moduleName,
+          className: binding.className,
+          dependencies: [...binding.dependencies],
+          probeStatus: "not-run" as const,
+        }))
+        .sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId)),
+      promotion,
+      // An authorization recorded before the first promote lands verbatim —
+      // never as a readiness upgrade (provider resolution is still required).
+      ...(authorization
+        ? { executionTrustStatus: "authorized" as const, driverExecutionAuthorization: structuredClone(authorization) }
+        : {}),
+    };
+    this.stations.push(station);
+    return { station: structuredClone(station), promotion: structuredClone(promotion) };
+  }
+
+  /**
+   * Sandboxed driver probe (station.driver.probe, evidence schema
+   * qdevbot.station-driver-probe/2). Mirrors the real service/registry: only a
+   * promoted Station revision can be probed; an "observed" result means ONLY
+   * static inspection verified + sandbox clean-exit — trustedImportCompletion
+   * stays false and controlReadiness is never upgraded to "ready" (a "ready"
+   * entry would be downgraded to "driver-unverified", as in the registry).
+   * The failure variant (test hook nextDriverProbeOutcome) mirrors the
+   * service's not-executed result shape. Driver revisions are replaced, never
+   * mutated, so earlier station.list copies stay isolated.
+   */
+  private stationDriverProbe(payload: DesktopRequestPayloads["station.driver.probe"]): {
+    station: DesktopStationSummary;
+    probe: DesktopStationDriverProbeEvidence;
+  } {
+    const index = this.stations.findIndex((station) => station.stationId === payload.stationId);
+    const station = index >= 0 ? this.stations[index]! : undefined;
+    if (
+      !station?.promotion ||
+      !station.stationRevisionId ||
+      station.stationRevisionId !== payload.stationRevisionId ||
+      station.stationId !== `qdst_${payload.stationRevisionId}`
+    ) {
+      throw new MockAssistantError(
+        "Station driver probe authority is invalid: only the promoted Station revision can be probed.",
+        "UNKNOWN_STATION_REVISION",
+      );
+    }
+    const observed = this.nextDriverProbeOutcome === "observed";
+    const now = new Date().toISOString();
+    const drivers = (station.drivers ?? []).map((driver) =>
+      observed
+        ? {
+            driverRevisionId: driver.driverRevisionId,
+            sourceSha256: driver.sourceSha256,
+            moduleName: driver.moduleName,
+            className: driver.className,
+            staticInspection: "verified" as const,
+            sandboxObservation: "clean-exit" as const,
+            status: "observed" as const,
+            durationMs: 42,
+            userDriverCodeExecuted: true,
+            trustedImportCompletion: false as const,
+          }
+        : {
+            driverRevisionId: driver.driverRevisionId,
+            sourceSha256: driver.sourceSha256,
+            moduleName: driver.moduleName,
+            className: driver.className,
+            staticInspection: "failed" as const,
+            sandboxObservation: "not-run" as const,
+            status: "failed" as const,
+            failureCode: "driver-import-failed" as const,
+            durationMs: 0,
+            userDriverCodeExecuted: false,
+            trustedImportCompletion: false as const,
+          });
+    const evidence: DesktopStationDriverProbeEvidence = {
+      schemaVersion: "qdevbot.station-driver-probe/2",
+      probeId: mockUuid(),
+      stationId: station.stationId,
+      stationRevisionId: payload.stationRevisionId,
+      manifestSha256: station.stationRevisionManifestSha256 ?? fixtureHash(`manifest:${payload.stationRevisionId}`),
+      runtimeFingerprintHash: station.runtimeFingerprintHash ?? fixtureHash(`runtime:${payload.stationRevisionId}`),
+      stationAuthoritySha256: fixtureHash(`authority:${station.stationId}`),
+      sandbox: {
+        schemaVersion: "qdevbot.driver-probe-sandbox-attestation/1",
+        providerId: "qdevbot.macos-seatbelt",
+        policyRevision: "seatbelt-profile/1",
+        sandboxExecutablePath: "/usr/bin/sandbox-exec",
+        sandboxExecutableSha256: fixtureHash("sandbox-exec"),
+        profileSha256: fixtureHash("sandbox-profile"),
+        workerSha256: fixtureHash("sandbox-worker"),
+        runtimeFingerprintHash: station.runtimeFingerprintHash ?? fixtureHash(`runtime:${payload.stationRevisionId}`),
+        selfTestHash: fixtureHash("sandbox-self-test"),
+        verifiedAt: now,
+      },
+      status: observed ? "observed" : "failed",
+      ...(observed ? {} : { failureCode: "driver-import-failed" as const }),
+      drivers: structuredClone(drivers),
+      startedAt: now,
+      completedAt: now,
+      userDriverCodeExecuted: observed,
+      trustedImportCompletion: false,
+      instrumentInstantiated: false,
+      connectivityChecked: false,
+      networkAccessAllowed: false,
+      deviceAccessAllowed: false,
+      subprocessAllowed: false,
+    };
+    const updated: DesktopStationSummary = {
+      ...station,
+      drivers: (station.drivers ?? []).map((driver, driverIndex) => ({
+        ...driver,
+        probeStatus: drivers[driverIndex]!.status === "observed" ? ("observed" as const) : ("failed" as const),
+      })),
+      controlReadiness: station.controlReadiness === "ready" ? "driver-unverified" : station.controlReadiness,
+      driverProbe: structuredClone(evidence),
+    };
+    this.stations[index] = updated;
+    return { station: structuredClone(updated), probe: evidence };
+  }
+
+  /** Fixture runtime fingerprint (identity fields only, no timestamp). */
+  private mockRuntimeFingerprint(): Omit<DesktopRuntimeFingerprint, "createdAt"> {
+    return {
+      schemaVersion: "qdevbot.runtime-fingerprint/1",
+      fingerprintHash: fixtureHash("mock-runtime-fingerprint"),
+      environment: {
+        kind: "managed",
+        path: "/Users/scientist/.qdevbot/runtime/py311",
+        pythonPath: "/Users/scientist/.qdevbot/runtime/py311/bin/python",
+      },
+      python: {
+        executableRealPath: "/Users/scientist/.qdevbot/runtime/py311/bin/python",
+        executableSha256: fixtureHash("python-executable"),
+        prefixRealPath: "/Users/scientist/.qdevbot/runtime/py311",
+        basePrefixRealPath: "/Users/scientist/.qdevbot/runtime/py311",
+        basePackagesIncluded: false,
+        sitePackagesRealPaths: ["/Users/scientist/.qdevbot/runtime/py311/lib/python3.11/site-packages"],
+        siteStartup: {
+          policy: "hashed-not-executed-v1",
+          targetsAttested: false,
+          sha256: fixtureHash("site-startup"),
+          pthFileCount: 0,
+          executablePthFileCount: 0,
+        },
+        version: "3.11.9",
+        implementation: "CPython",
+        platform: "macOS-15",
+        machine: "arm64",
+      },
+      packages: { qcodes: "0.56.0" },
+      packageArtifacts: {},
+      qcodesSchema: {
+        path: "env/lib/python3.11/site-packages/qcodes/station/schema.json",
+        sha256: fixtureHash("qcodes-schema"),
+      },
+      dependencies: [],
+    };
+  }
+
+  /**
+   * Authority source for an execution-trust review: the exact hash chain of a
+   * committed revision (assistant-committed or an already-promoted Library
+   * Station) plus the full driver sources the user must review.
+   */
+  private executionTrustSource(stationRevisionId: string): {
+    authority: DesktopStationDriverExecutionTrustAuthority;
+    drivers: DesktopStationDriverExecutionTrustReview["drivers"];
+  } | null {
+    const revision = this.assistantRevisions.get(stationRevisionId);
+    const meta = this.assistantRevisionMeta.get(stationRevisionId);
+    if (revision && meta) {
+      // Functional bindings strip the attachment/review linkage at commit —
+      // recover it from the draft attachments that produced this revision.
+      const linkFor = (driverRevisionId: string) => {
+        for (const draft of this.assistantDrafts.values()) {
+          const attachment = draft.attachments.find((candidate) => candidate.driverRevisionId === driverRevisionId);
+          if (attachment) return attachment;
+        }
+        return null;
+      };
+      return {
+        authority: {
+          schemaVersion: "qdevbot.driver-execution-trust-authority/1",
+          policyRevision: "qdevbot.driver-execution-trust/1",
+          stationRevisionId,
+          manifestSha256: meta.manifestSha256,
+          runtimeFingerprintHash: revision.runtimeFingerprintHash,
+          qcodesValidatedHash: meta.qcodesValidatedHash,
+          stationYamlSha256: revision.stationYamlSha256,
+          controlDescriptorSha256: revision.controlDescriptorSha256,
+          drivers: revision.driverBindings.map((binding) => {
+            const link = linkFor(binding.driverRevisionId);
+            return {
+              attachmentId: link?.attachmentId ?? `attachment-${binding.driverRevisionId.slice(0, 12)}`,
+              reviewId: link?.reviewId ?? `review-${binding.driverRevisionId.slice(0, 12)}`,
+              driverRevisionId: binding.driverRevisionId,
+              sourceSha256: binding.sourceSha256,
+              reviewedDigest: binding.reviewedDigest,
+              capabilityRevisionId: binding.capabilityRevisionId,
+              driverManifestSha256: fixtureHash(`driver-manifest:${binding.driverRevisionId}`),
+              reviewEvidenceSha256: fixtureHash(`review-evidence:${link?.reviewId ?? binding.driverRevisionId}`),
+              moduleName: binding.moduleName,
+              className: binding.className,
+              dependencies: [...binding.dependencies],
+            };
+          }),
+        },
+        drivers: revision.driverBindings.map((binding) => ({
+          attachmentId: linkFor(binding.driverRevisionId)?.attachmentId ?? `attachment-${binding.driverRevisionId.slice(0, 12)}`,
+          driverRevisionId: binding.driverRevisionId,
+          sourceSha256: binding.sourceSha256,
+          source: this.assistantDrivers.get(binding.driverRevisionId)?.source ?? "",
+        })),
+      };
+    }
+    const station = this.stations.find(
+      (candidate) => candidate.stationRevisionId === stationRevisionId && candidate.promotion,
+    );
+    if (!station?.promotion) return null;
+    return {
+      authority: {
+        schemaVersion: "qdevbot.driver-execution-trust-authority/1",
+        policyRevision: "qdevbot.driver-execution-trust/1",
+        stationRevisionId,
+        manifestSha256: station.promotion.manifestSha256,
+        runtimeFingerprintHash: station.promotion.runtimeFingerprintHash,
+        qcodesValidatedHash: station.promotion.qcodesValidatedHash,
+        stationYamlSha256: station.profileHash,
+        controlDescriptorSha256: null,
+        drivers: (station.drivers ?? []).map((driver) => ({
+          attachmentId: `attachment-${driver.moduleName}`,
+          reviewId: `review-${driver.moduleName}`,
+          driverRevisionId: driver.driverRevisionId,
+          sourceSha256: driver.sourceSha256,
+          reviewedDigest: fixtureHash(`reviewed-digest:${driver.driverRevisionId}`),
+          capabilityRevisionId: driver.capabilityRevisionId,
+          driverManifestSha256: fixtureHash(`driver-manifest:${driver.driverRevisionId}`),
+          reviewEvidenceSha256: fixtureHash(`review-evidence:${driver.driverRevisionId}`),
+          moduleName: driver.moduleName,
+          className: driver.className,
+          dependencies: [...driver.dependencies],
+        })),
+      },
+      drivers: (station.drivers ?? []).map((driver) => ({
+        attachmentId: `attachment-${driver.moduleName}`,
+        driverRevisionId: driver.driverRevisionId,
+        sourceSha256: driver.sourceSha256,
+        source: driver.moduleName === "mock_lockin" ? fixtureDriverSourceLockin() : fixtureDriverSourceDmm(),
+      })),
+    };
+  }
+
+  /**
+   * Issue an execution-trust review (station.revision.executionTrust.review):
+   * the authority hash chain + full driver sources + a short-lived
+   * confirmation token bound to this exact revision.
+   */
+  private executionTrustReview(
+    payload: DesktopRequestPayloads["station.revision.executionTrust.review"],
+  ): DesktopStationDriverExecutionTrustReview {
+    if (!/^[a-f0-9]{64}$/.test(payload.stationRevisionId ?? "")) {
+      throw new MockAssistantError("Station revision ID is invalid.", "INVALID_REVISION");
+    }
+    const source = this.executionTrustSource(payload.stationRevisionId);
+    if (!source) {
+      throw new MockAssistantError("Immutable Station revision is unavailable or invalid.", "UNKNOWN_REVISION");
+    }
+    const authoritySha256 = fixtureHash(`execution-trust-authority:${canonicalJson(source.authority)}`);
+    const confirmationToken = `qdxat1_${fixtureHash(`execution-trust-token:${(this.sessionCounter += 1)}`).slice(0, 43)}`;
+    const expiresAt = new Date(Date.now() + this.nextExecutionTrustTtlMs).toISOString();
+    this.executionTrustChallenges.set(confirmationToken, {
+      stationRevisionId: payload.stationRevisionId,
+      expiresAt,
+      authoritySha256,
+    });
+    return {
+      confirmationToken,
+      expiresAt,
+      authority: structuredClone(source.authority),
+      authoritySha256,
+      runtimeFingerprint: this.mockRuntimeFingerprint(),
+      drivers: source.drivers,
+    };
+  }
+
+  /**
+   * Confirm an execution-trust authorization (station.revision.executionTrust.confirm).
+   * Mirrors the backend: an explicit confirmation is mandatory, the token must
+   * exist, match the exact revision, and be unexpired; confirmation is
+   * idempotent per revision.
+   */
+  private executionTrustConfirm(
+    payload: DesktopRequestPayloads["station.revision.executionTrust.confirm"],
+  ): DesktopStationDriverExecutionAuthorization {
+    if (payload.confirmed !== true) {
+      throw new MockAssistantError("Explicit execution authorization is required.", "EXECUTION_TRUST_NOT_CONFIRMED");
+    }
+    const challenge = this.executionTrustChallenges.get(payload.confirmationToken);
+    if (
+      !challenge ||
+      challenge.stationRevisionId !== payload.stationRevisionId ||
+      Date.now() >= Date.parse(challenge.expiresAt)
+    ) {
+      throw new MockAssistantError(
+        "Driver execution trust confirmation token is unavailable or invalid.",
+        "EXECUTION_TRUST_TOKEN_INVALID",
+      );
+    }
+    const existing = this.executionAuthorizations.get(payload.stationRevisionId);
+    if (existing) return structuredClone(existing);
+    const source = this.executionTrustSource(payload.stationRevisionId);
+    if (!source) {
+      throw new MockAssistantError("Immutable Station revision is unavailable or invalid.", "UNKNOWN_REVISION");
+    }
+    const authorization: DesktopStationDriverExecutionAuthorization = {
+      schemaVersion: "qdevbot.driver-execution-authorization/1",
+      authorizationId: mockUuid(),
+      authority: structuredClone(source.authority),
+      authoritySha256: challenge.authoritySha256,
+      scope: "exact-station-revision",
+      confirmed: true,
+      authorizer: "local-user",
+      confirmedAt: new Date().toISOString(),
+      userDriverCodeExecuted: false,
+      trustedImportCompletionClaimed: false,
+    };
+    this.executionAuthorizations.set(payload.stationRevisionId, authorization);
+    return structuredClone(authorization);
+  }
+
+  /**
+   * Re-promote with a recorded execution authorization: promotion v2 evidence
+   * and controlReadiness "ready" ONLY when the safety provider resolved at
+   * promotion; otherwise the authorization lands verbatim with the readiness
+   * unchanged — an authorization alone never makes a Station ready.
+   */
+  private upgradePromotedExecutionTrust(
+    station: DesktopStationSummary,
+    authorization: DesktopStationDriverExecutionAuthorization,
+  ): { station: DesktopStationSummary; promotion: DesktopStationPromotionEvidence } {
+    const index = this.stations.findIndex((candidate) => candidate.stationId === station.stationId);
+    const current = station.promotion!;
+    const providerResolved = current.providerResolved;
+    const promotion: DesktopStationPromotionEvidence = providerResolved
+      ? {
+          schemaVersion: "qdevbot.station-promotion/2",
+          stationId: station.stationId,
+          stationRevisionId: station.stationRevisionId!,
+          manifestSha256: current.manifestSha256,
+          runtimeFingerprintHash: current.runtimeFingerprintHash,
+          qcodesValidatedHash: current.qcodesValidatedHash,
+          controlReadiness: "ready",
+          providerResolved: true,
+          promotedAt: new Date().toISOString(),
+          userDriverCodeExecuted: false,
+          executionTrustStatus: "authorized",
+          executionAuthorizationId: authorization.authorizationId,
+          executionAuthoritySha256: authorization.authoritySha256,
+        }
+      : current;
+    const updated: DesktopStationSummary = {
+      ...station,
+      controlReadiness: providerResolved ? "ready" : station.controlReadiness,
+      promotion,
+      executionTrustStatus: "authorized",
+      driverExecutionAuthorization: structuredClone(authorization),
+    };
+    this.stations[index] = updated;
+    return { station: structuredClone(updated), promotion: structuredClone(promotion) };
+  }
+
+  /**
+   * Sandboxed capability observation (station.assistant.driver.capability.inspect).
+   * Mirrors the backend: CAS-checked draft, the instrument's driver must be a
+   * reviewed attachment, and the inventory is an UNTRUSTED observation —
+   * literal runtimeVerified/complete/trustedInventoryCompletion false and an
+   * always-empty allowedParameterPaths. The test hook stages a failed
+   * observation and an IO-attempt-contaminated one.
+   */
+  private capabilityInspect(
+    payload: DesktopRequestPayloads["station.assistant.driver.capability.inspect"],
+  ): CapabilityInventory {
+    const draft = this.assistantDrafts.get(payload.draftId);
+    if (!draft || draft.revision !== payload.expectedRevision) {
+      throw new MockAssistantError("Station draft changed; reload it before inspecting.", "DRAFT_CONFLICT");
+    }
+    const instrument = payload.model.instruments.find((candidate) => candidate.name === payload.instrumentName);
+    if (!instrument) {
+      throw new MockAssistantError("Station capability instrument selection is invalid.", "INVALID_MODEL");
+    }
+    const attachment = draft.attachments.find((candidate) => candidate.driverRevisionId === instrument.driverRevisionId);
+    const review = attachment?.reviewId ? this.assistantReviews.get(attachment.reviewId) : undefined;
+    if (!attachment || !review) {
+      throw new MockAssistantError(
+        "Station capability instrument does not use a reviewed attached driver.",
+        "REVIEW_REQUIRED",
+      );
+    }
+    const driver = this.assistantDrivers.get(instrument.driverRevisionId)!;
+    const structuredModelSha256 = fixtureHash(canonicalJson(payload.model));
+    const hints = [...driver.staticScan.parameterHints].sort();
+    const outcome = this.nextCapabilityOutcome;
+    const failed = outcome === "failed";
+    const contaminated = outcome === "attempts";
+    const parameters: CapabilityInventory["parameters"] = failed
+      ? []
+      : hints.map((hint) => ({
+          path: hint,
+          name: hint,
+          kind: "parameter" as const,
+          label: hint.replace(/_/g, " "),
+          gettable: true,
+          settable: true,
+          snapshotGet: true,
+          snapshotValue: true,
+          snapshotExclude: false,
+          ...(hint === "voltage" ? { validator: { kind: "Numbers", min: -10, max: 10 } } : {}),
+        }));
+    const suggestedParameterPaths = failed ? [] : hints;
+    const inventory: CapabilityInventory = {
+      schemaVersion: "qdevbot.station-driver-capability/1",
+      inventoryId: fixtureHash(`inventory:${driver.driverRevisionId}:${payload.instrumentName}:${structuredModelSha256}`),
+      driverRevisionId: driver.driverRevisionId,
+      sourceSha256: driver.sourceSha256,
+      reviewId: review.reviewId,
+      runtimeFingerprintHash: fixtureHash("mock-runtime-fingerprint"),
+      qcodesVersion: "0.56.0",
+      structuredModelSha256,
+      structuredInstrumentSha256: fixtureHash(`instrument:${payload.instrumentName}:${structuredModelSha256}`),
+      instrumentName: payload.instrumentName,
+      sandbox: {
+        providerId: "qdevbot.macos-seatbelt",
+        sandboxExecutablePath: "/usr/bin/sandbox-exec",
+        sandboxExecutableSha256: fixtureHash("sandbox-exec"),
+        policySha256: fixtureHash("capability-sandbox-policy"),
+        workerSha256: fixtureHash("capability-worker"),
+        attested: true,
+      },
+      policySha256: fixtureHash("capability-sandbox-policy"),
+      workerSha256: fixtureHash("capability-worker"),
+      observedAt: new Date().toISOString(),
+      observationStatus: failed ? "failed" : "observed",
+      trustedInventoryCompletion: false,
+      complete: false,
+      runtimeVerified: false,
+      instrumentInstantiated: !failed,
+      snapshotUpdateFalse: true,
+      externalIoAllowed: false,
+      parameters,
+      submodules: [],
+      attempts: contaminated ? [{ kind: "network" as const, operation: "socket.connect 192.0.2.10:5025" }] : [],
+      attemptsTruncated: false,
+      issues: failed
+        ? ["driver source import failed inside the sandbox"]
+        : contaminated
+          ? ["External IO attempt observed during capability inspection."]
+          : [],
+      truncation: null,
+      ...(failed ? { failureCode: "source-import-failed" as const } : {}),
+      suggestedParameterPaths,
+      allowedParameterPaths: [],
+    };
+    this.capabilityInventories.set(inventory.inventoryId, structuredClone(inventory));
+    return structuredClone(inventory);
+  }
+
+  /**
+   * Explicit parameter capability review (station.assistant.driver.capability.review.confirm).
+   * Fail-closed exactly like the backend: explicit confirmation, a current
+   * host-owned clean inventory, and the exact suggested-list hash.
+   */
+  private capabilityReviewConfirm(
+    payload: DesktopRequestPayloads["station.assistant.driver.capability.review.confirm"],
+  ): CapabilityReview {
+    if (payload.confirmed !== true) {
+      throw new MockAssistantError(
+        "Explicit parameter capability review confirmation is required.",
+        "CAPABILITY_REVIEW_NOT_CONFIRMED",
+      );
+    }
+    if (this.nextCapabilityConfirmFailure) {
+      throw new MockAssistantError(this.nextCapabilityConfirmFailure, "CAPABILITY_REVIEW_REFUSED");
+    }
+    const inventory = this.capabilityInventories.get(payload.expectedInventoryId);
+    if (!inventory) {
+      throw new MockAssistantError(
+        "Observed parameter inventory is not a current host-owned observation.",
+        "CAPABILITY_INVENTORY_UNKNOWN",
+      );
+    }
+    if (
+      inventory.observationStatus !== "observed" ||
+      inventory.truncation !== null ||
+      inventory.attempts.length > 0 ||
+      inventory.attemptsTruncated ||
+      inventory.failureCode !== undefined ||
+      inventory.allowedParameterPaths.length !== 0
+    ) {
+      throw new MockAssistantError(
+        "Only a clean but explicitly untrusted observation can be reviewed.",
+        "CAPABILITY_OBSERVATION_UNCLEAN",
+      );
+    }
+    const reviewedParameterPathsSha256 = sha256HexUtf8(JSON.stringify([...inventory.suggestedParameterPaths].sort()));
+    if (payload.expectedSuggestedParameterPathsSha256 !== reviewedParameterPathsSha256) {
+      throw new MockAssistantError("Observed parameter list changed before review.", "CAPABILITY_REVIEW_REFUSED");
+    }
+    const existing = this.capabilityReviews.get(inventory.inventoryId);
+    if (existing) return structuredClone(existing);
+    const review: CapabilityReview = {
+      schemaVersion: "qdevbot.station-driver-capability-review/1",
+      reviewId: mockUuid(),
+      inventoryId: inventory.inventoryId,
+      driverRevisionId: inventory.driverRevisionId,
+      sourceSha256: inventory.sourceSha256,
+      runtimeFingerprintHash: inventory.runtimeFingerprintHash,
+      structuredModelSha256: inventory.structuredModelSha256,
+      reviewedParameterPathsSha256,
+      reviewer: "local-user",
+      confirmed: true,
+      confirmedAt: new Date().toISOString(),
+      allowedParameterPaths: [...inventory.suggestedParameterPaths],
+    };
+    this.capabilityReviews.set(inventory.inventoryId, review);
+    this.capabilityReviewByQuery.set(
+      `${inventory.driverRevisionId}:${inventory.instrumentName}:${inventory.structuredModelSha256}`,
+      { inventory: structuredClone(inventory), review: structuredClone(review) },
+    );
+    return structuredClone(review);
   }
 
   /** Latest simulated instrument readings; values drift per tick. */

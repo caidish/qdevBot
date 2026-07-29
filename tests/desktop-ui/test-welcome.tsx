@@ -166,6 +166,7 @@ describe("WEL: Welcome information architecture", () => {
     const panel = await screen.findByTestId("welcome-stations");
     await within(panel).findByTestId("station-station-sim-01");
 
+    fireEvent.click(within(panel).getByTestId("station-peer-import"));
     fireEvent.change(within(panel).getByLabelText("Station file path"), {
       target: { value: "/Users/scientist/stations/squid-lab/station.yaml" },
     });
@@ -191,6 +192,7 @@ describe("WEL: Welcome information architecture", () => {
     await renderWelcome();
     fireEvent.click(screen.getByTestId("action-stations"));
     const panel = await screen.findByTestId("welcome-stations");
+    fireEvent.click(within(panel).getByTestId("station-peer-import"));
     fireEvent.click(within(panel).getByTestId("import-browse"));
     const input = (await within(panel).findByLabelText("Station file path")) as HTMLInputElement;
     expect(input.value).toBe("/Users/scientist/stations/squid-lab/station.yaml");

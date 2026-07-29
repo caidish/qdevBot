@@ -214,6 +214,9 @@ describe("authoritative Experiment observability projection", () => {
     expect(await store.startExperiment(second, "control", "openai/gpt-5.6-terra")).toBe(true);
     const startedSecond = store.getState().project!.experiments[1]!;
     const secondControl = startedSecond.sessions.at(-1)!;
+    // Control readiness arrives via the consent-frontend attestation events,
+    // never in the start response — wait for the new owner before emitting.
+    await vi.waitFor(() => expect(store.getState().runtime?.controlSessionId).toBe(secondControl.sessionId));
     expect(store.getState().instruments.byId.gate).toBeUndefined();
     transport.emitForSession("measurement.progress", {
       measurementId: "shared-sweep",
@@ -396,6 +399,9 @@ describe("authoritative Experiment observability projection", () => {
     await store.bootstrap();
     expect(await store.stopExperiment(experiment.experimentId)).toBe(true);
     expect(await store.startExperiment(experiment, "control", "openai/gpt-5.6-terra")).toBe(true);
+    const restarted = store.getState().project!.experiments[0]!.sessions.at(-1)!;
+    // Control readiness arrives via the attestation events, not the response.
+    await vi.waitFor(() => expect(store.getState().runtime?.controlSessionId).toBe(restarted.sessionId));
     const restartedSessionId = store.getState().runtime?.controlSessionId;
     expect(restartedSessionId).toBeTruthy();
     expect(restartedSessionId).not.toBe(first.sessionId);
@@ -428,6 +434,9 @@ describe("authoritative Experiment observability projection", () => {
     const refreshing = store.refreshRuntime();
     expect(await store.stopExperiment(first.experimentId)).toBe(true);
     expect(await store.startExperiment(second, "control", "openai/gpt-5.6-terra")).toBe(true);
+    const secondControl = store.getState().project!.experiments[1]!.sessions.at(-1)!;
+    // Control readiness arrives via the attestation events, not the response.
+    await vi.waitFor(() => expect(store.getState().runtime?.controlSessionId).toBe(secondControl.sessionId));
     const activeRuntime = store.getState().runtime!;
     oldStatus.resolve({
       schemaVersion: "1.0.0",

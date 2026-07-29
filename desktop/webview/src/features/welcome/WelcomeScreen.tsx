@@ -1,10 +1,31 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import type { DesktopStationSummary } from "../../../../../src/desktop/contract";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
+import { ExecutionTrustDialog } from "../station/ExecutionTrustDialog";
+import { StationAssistant } from "../station/StationAssistant";
 import { StationBuilder } from "./StationBuilder";
 
 function formatLastOpened(iso: string): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString();
+}
+
+/** Execution-trust copy per status — four distinct, honest treatments. */
+function executionTrustCopy(station: DesktopStationSummary): string {
+  switch (station.executionTrustStatus) {
+    case "authorized": {
+      const authorization = station.driverExecutionAuthorization;
+      return authorization
+        ? `Authorized ${authorization.authorizationId.slice(0, 13)}… · authority ${authorization.authoritySha256.slice(0, 12)}… · scope exact-station-revision.`
+        : "Authorized for the exact Station revision.";
+    }
+    case "stale":
+      return "Authorization is stale — review the current revision again.";
+    case "bundled-pinned":
+      return "Bundled simulated Station — pinned, audited driver provenance (not a user authorization).";
+    default:
+      return "Drivers were never authorized for execution on this Station revision.";
+  }
 }
 
 type Section = "open" | "new" | "tutorial" | "stations" | null;
@@ -434,7 +455,12 @@ function TutorialPanel({ onDone }: { onDone: () => void }) {
 
 function StationsPanel() {
   const store = useDesktopStore();
-  const { stations, stationsLoading } = useDesktopState();
+  const { stations, stationsLoading, tutorialBusy, driverProbe } = useDesktopState();
+  const [trustStationId, setTrustStationId] = useState<string | null>(null);
+  const trustStation = trustStationId
+    ? stations.find((station) => station.stationId === trustStationId) ?? null
+    : null;
+  const [peer, setPeer] = useState<"assistant" | "import" | "simulated" | null>(null);
   const [importPath, setImportPath] = useState("");
   const [importName, setImportName] = useState("");
   const [endpointName, setEndpointName] = useState("");
@@ -468,34 +494,161 @@ function StationsPanel() {
       ) : stations.length === 0 ? (
         <p className="qdb-home-hint">No Station registered yet. Import one, or add a remote endpoint.</p>
       ) : (
+        <>
         <ul className="qdb-station-list" aria-label="Registered Stations">
           {visibleStations.map((station) => (
-            <li key={station.stationId} className="qdb-station-row" data-testid={`station-${station.stationId}`}>
-              <span className={`qdb-dot qdb-dot--${station.health === "healthy" ? "ok" : station.health === "degraded" ? "busy" : station.health === "failed" ? "danger" : "muted"}`} />
-              <span className="qdb-station-name">{station.name}</span>
-              <span className="qdb-station-path">{station.profilePath}</span>
-              <span className="qdb-tag" data-testid={`station-type-${station.stationId}`}>{station.stationType}</span>
-              <span
-                className={`qdb-tag ${station.controlReadiness === "ready" ? "qdb-tag--ok" : "qdb-tag--warn"}`}
-                title={station.controlReadiness === "ready" ? "Control-ready" : "Cannot start a control Session"}
-                data-testid={`station-readiness-${station.stationId}`}
-              >
-                {station.controlReadiness}
-              </span>
-              <span className="qdb-station-health">{station.health}</span>
-              <code title="Station profile SHA-256" data-testid={`station-hash-${station.stationId}`}>
-                {station.profileHash.slice(0, 12)}
-              </code>
-              {station.safetyProvider && (
-                <code title="Audited safety provider revision">
-                  {station.safetyProvider.providerId}@{station.safetyProvider.providerRevision.slice(0, 10)}
+            <li key={station.stationId} className="qdb-station-row-wrap" data-testid={`station-${station.stationId}`}>
+              <span className="qdb-station-row">
+                <span className={`qdb-dot qdb-dot--${station.health === "healthy" ? "ok" : station.health === "degraded" ? "busy" : station.health === "failed" ? "danger" : "muted"}`} />
+                <span className="qdb-station-name">{station.name}</span>
+                <span className="qdb-station-path">{station.profilePath}</span>
+                <span className="qdb-tag" data-testid={`station-type-${station.stationId}`}>{station.stationType}</span>
+                <span
+                  className={`qdb-tag ${station.controlReadiness === "ready" ? "qdb-tag--ok" : "qdb-tag--warn"}`}
+                  title={station.controlReadiness === "ready" ? "Control-ready" : "Cannot start a control Session"}
+                  data-testid={`station-readiness-${station.stationId}`}
+                >
+                  {station.controlReadiness}
+                </span>
+                <span className="qdb-station-health">{station.health}</span>
+                <span
+                  className={`qdb-tag ${station.safetyLock ? "qdb-tag--warn" : ""}`}
+                  title={station.safetyLock ? "Safety state unknown — writes are blocked" : "No active safety lock"}
+                  data-testid={`station-safety-${station.stationId}`}
+                >
+                  {station.safetyLock ? "safety locked" : "no safety lock"}
+                </span>
+                <code title="Station profile SHA-256" data-testid={`station-hash-${station.stationId}`}>
+                  {station.profileHash.slice(0, 12)}
                 </code>
+                {station.safetyProvider && (
+                  <code title="Audited safety provider revision">
+                    {station.safetyProvider.providerId}@{station.safetyProvider.providerRevision.slice(0, 10)}
+                  </code>
+                )}
+              </span>
+              {station.promotion && (
+                <span className="qdb-station-subrow" data-testid={`station-promoted-${station.stationId}`}>
+                  <span className="qdb-tag">promoted revision</span>
+                  <code title="Station revision ID">{station.promotion.stationRevisionId.slice(0, 12)}</code>
+                  <span className="qdb-tag" title="Safety provider resolution at promotion">
+                    providerResolved: {String(station.promotion.providerResolved)}
+                  </span>
+                  {(station.drivers ?? []).map((driver) => (
+                    <span
+                      key={driver.driverRevisionId}
+                      className={`qdb-tag${driver.probeStatus === "failed" ? " qdb-tag--danger" : driver.probeStatus === "observed" ? " qdb-tag--warn" : ""}`}
+                      title={`Driver runtime probe status: ${driver.probeStatus}`}
+                      data-testid={`station-driver-${station.stationId}-${driver.moduleName}`}
+                    >
+                      {driver.moduleName} probe:{driver.probeStatus}
+                    </span>
+                  ))}
+                  <button
+                    className="qdb-button"
+                    onClick={() => void store.probeStationDrivers(station.stationId)}
+                    disabled={driverProbe.busy}
+                    data-testid={`station-probe-run-${station.stationId}`}
+                  >
+                    {driverProbe.busy && driverProbe.stationId === station.stationId ? "Probing…" : "Run driver probe"}
+                  </button>
+                  {driverProbe.stationId === station.stationId && driverProbe.error && (
+                    <span className="qdb-error-text" role="alert" data-testid={`station-probe-error-${station.stationId}`}>
+                      {driverProbe.error}
+                    </span>
+                  )}
+                </span>
               )}
+              {station.driverProbe && (
+                <span className="qdb-station-subrow" data-testid={`station-probe-${station.stationId}`}>
+                  <span
+                    className={`qdb-tag${station.driverProbe.status === "failed" ? " qdb-tag--danger" : " qdb-tag--warn"}`}
+                    data-testid={`station-probe-status-${station.stationId}`}
+                  >
+                    driver probe: {station.driverProbe.status}
+                  </span>
+                  {station.driverProbe.drivers.map((driver) => (
+                    <span
+                      key={driver.driverRevisionId}
+                      className="qdb-tag"
+                      data-testid={`station-probe-driver-${station.stationId}-${driver.moduleName}`}
+                    >
+                      {driver.moduleName} static:{driver.staticInspection} sandbox:{driver.sandboxObservation}
+                    </span>
+                  ))}
+                  <span className="qdb-tag" data-testid={`station-probe-trust-${station.stationId}`}>
+                    trustedImportCompletion: {String(station.driverProbe.trustedImportCompletion)}
+                  </span>
+                  <span className="qdb-panel-note" data-testid={`station-probe-note-${station.stationId}`}>
+                    {station.driverProbe.status === "observed"
+                      ? `Static inspection verified and the sandbox exited cleanly — Import completion cannot be authenticated. The Station remains ${station.controlReadiness}.`
+                      : `Driver probe failed${station.driverProbe.failureCode ? ` (${station.driverProbe.failureCode})` : ""} — the Station remains ${station.controlReadiness}.`}
+                  </span>
+                </span>
+              )}
+              <span className="qdb-station-subrow" data-testid={`station-trust-row-${station.stationId}`}>
+                <span
+                  className={`qdb-tag${station.executionTrustStatus === "authorized" ? " qdb-tag--ok" : station.executionTrustStatus === "stale" ? " qdb-tag--warn" : ""}`}
+                  data-testid={`station-trust-${station.stationId}`}
+                >
+                  execution trust: {station.executionTrustStatus ?? "missing"}
+                </span>
+                <span className="qdb-panel-note" data-testid={`station-trust-note-${station.stationId}`}>
+                  {executionTrustCopy(station)}
+                </span>
+                {station.promotion && (
+                  <button
+                    className="qdb-button"
+                    onClick={() => setTrustStationId(station.stationId)}
+                    data-testid={`station-trust-review-${station.stationId}`}
+                  >
+                    Review driver execution trust…
+                  </button>
+                )}
+              </span>
             </li>
           ))}
         </ul>
+        <p className="qdb-panel-note" data-testid="station-snapshot-note">
+          Selecting a Station for an Experiment freezes an immutable snapshot of its profile — later Station edits
+          never change a running Experiment.
+        </p>
+        </>
       )}
 
+      <div className="qdb-peer-rows" role="group" aria-label="Create or add a Station">
+        <button
+          className={`qdb-action-row${peer === "assistant" ? " qdb-action-row--open" : ""}`}
+          onClick={() => setPeer(peer === "assistant" ? null : "assistant")}
+          aria-expanded={peer === "assistant"}
+          data-testid="station-peer-assistant"
+        >
+          <span>Create with Assistant…</span>
+          <span className="qdb-action-caret">{peer === "assistant" ? "▾" : "▸"}</span>
+        </button>
+        <button
+          className={`qdb-action-row${peer === "import" ? " qdb-action-row--open" : ""}`}
+          onClick={() => setPeer(peer === "import" ? null : "import")}
+          aria-expanded={peer === "import"}
+          data-testid="station-peer-import"
+        >
+          <span>Import Station…</span>
+          <span className="qdb-action-caret">{peer === "import" ? "▾" : "▸"}</span>
+        </button>
+        <button
+          className={`qdb-action-row${peer === "simulated" ? " qdb-action-row--open" : ""}`}
+          onClick={() => setPeer(peer === "simulated" ? null : "simulated")}
+          aria-expanded={peer === "simulated"}
+          data-testid="station-peer-simulated"
+        >
+          <span>Simulated Station…</span>
+          <span className="qdb-action-caret">{peer === "simulated" ? "▾" : "▸"}</span>
+        </button>
+      </div>
+
+      {peer === "assistant" && <StationAssistant onExit={() => setPeer(null)} />}
+
+      {peer === "import" && (
       <form
         className="qdb-panel-subform"
         onSubmit={async (event) => {
@@ -551,6 +704,27 @@ function StationsPanel() {
           </button>
         </div>
       </form>
+      )}
+
+      {peer === "simulated" && (
+        <div className="qdb-panel-subform" data-testid="station-simulated-panel">
+          <p className="qdb-panel-text">
+            The included simulator is a fully local simulated Station with a reviewed safety provider — the fastest
+            way to try the Agent, approvals, sweeps, and recovery without any hardware. It is created together with
+            the tutorial Project.
+          </p>
+          <div className="qdb-panel-actions">
+            <button
+              className="qdb-button qdb-button--primary"
+              onClick={() => void store.runTutorial()}
+              disabled={tutorialBusy}
+              data-testid="station-simulated-start"
+            >
+              {tutorialBusy ? "Creating…" : "Start tutorial with simulated Station"}
+            </button>
+          </div>
+        </div>
+      )}
 
       <form
         className="qdb-panel-subform"
@@ -649,7 +823,15 @@ function StationsPanel() {
           are never written into Station metadata, Projects, logs, or audit entries.
         </p>
       </form>
-      <StationBuilder />
+
+      <details className="qdb-advanced" data-testid="advanced-builder">
+        <summary>Advanced: raw Station YAML</summary>
+        <StationBuilder />
+      </details>
+
+      {trustStation && (
+        <ExecutionTrustDialog station={trustStation} onClose={() => setTrustStationId(null)} />
+      )}
     </section>
   );
 }

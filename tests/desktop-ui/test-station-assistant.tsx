@@ -1,0 +1,815 @@
+// @vitest-environment jsdom
+/**
+ * AST tests (UI-only mock): the Station Driver Assistant wizard — draft CAS,
+ * multi-driver stage/detach, attachment-owned review (digest shown), structured
+ * model → preview (token, verbatim readiness + execution evidence), immutable
+ * commit, promotion into the Station Library, and restart revision discovery.
+ * Real-adapter proof lives in test-adapter-integration.ts (AST-INT).
+ */
+
+import { createHash } from "node:crypto";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../../desktop/webview/src/app/App";
+import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
+import { createMemoryPrefsStore, type PrefsStore } from "../../desktop/webview/src/state/persistence";
+import { sha256HexUtf8 } from "../../desktop/webview/src/state/sha256";
+import { DesktopClient } from "../../desktop/webview/src/transport/client";
+import { fixtureDriverSourceDmm, fixtureDriverSourceLockin } from "../../desktop/webview/src/transport/fixtures";
+import { MockTransport } from "../../desktop/webview/src/transport/mock";
+
+afterEach(() => cleanup());
+
+async function renderStations(options?: { transport?: MockTransport; prefs?: PrefsStore }) {
+  const transport = options?.transport ?? new MockTransport({ latency: 0 });
+  const client = new DesktopClient(transport);
+  const store = new DesktopStore(client, { prefs: options?.prefs ?? createMemoryPrefsStore() });
+  render(
+    <StoreProvider value={store}>
+      <App />
+    </StoreProvider>,
+  );
+  await screen.findByTestId("agent-pane");
+  fireEvent.click(screen.getByTestId("nav-home"));
+  await screen.findByTestId("recent-projects");
+  fireEvent.click(screen.getByTestId("action-stations"));
+  const panel = await screen.findByTestId("welcome-stations");
+  return { store, transport, client, panel };
+}
+
+async function openAssistant(panel: HTMLElement) {
+  fireEvent.click(within(panel).getByTestId("station-peer-assistant"));
+  return within(panel).findByTestId("station-assistant");
+}
+
+async function createDraft(assistant: HTMLElement, name = "Lab Station") {
+  fireEvent.change(within(assistant).getByTestId("assistant-name"), { target: { value: name } });
+  fireEvent.click(within(assistant).getByTestId("assistant-create-draft"));
+  await within(assistant).findByTestId("assistant-draft-identity");
+}
+
+async function stageDriver(
+  assistant: HTMLElement,
+  options: { module?: string; className?: string; source?: string } = {},
+) {
+  fireEvent.click(within(assistant).getByTestId("stage-open"));
+  const form = await within(assistant).findByTestId("driver-stage-form");
+  fireEvent.change(within(form).getByTestId("stage-module"), { target: { value: options.module ?? "mock_dmm" } });
+  fireEvent.change(within(form).getByTestId("stage-class"), { target: { value: options.className ?? "MockDmm" } });
+  fireEvent.change(within(form).getByTestId("stage-manufacturer"), { target: { value: "Example Instruments" } });
+  fireEvent.change(within(form).getByTestId("stage-model"), { target: { value: "DMM-1" } });
+  fireEvent.change(within(form).getByTestId("stage-source"), { target: { value: options.source ?? fixtureDriverSourceDmm() } });
+  fireEvent.click(within(form).getByTestId("stage-submit"));
+  await within(assistant).findByTestId("attachment-list");
+}
+
+async function confirmFirstReview(store: DesktopStore, assistant: HTMLElement) {
+  const attachmentId = store.getState().assistant.wizard.attachments[0]!.attachment.attachmentId;
+  fireEvent.click(within(assistant).getByTestId(`attachment-review-open-${attachmentId}`));
+  await within(assistant).findByTestId("review-digest");
+  fireEvent.click(within(assistant).getByTestId("review-confirm"));
+  await within(assistant).findByText("confirmed", { selector: `[data-testid="attachment-review-${attachmentId}"]` });
+}
+
+async function addInstrument(assistant: HTMLElement) {
+  fireEvent.change(within(assistant).getByTestId("model-inst-name"), { target: { value: "dmm" } });
+  fireEvent.change(within(assistant).getByTestId("model-inst-address"), { target: { value: "USB0::1::INSTR" } });
+  fireEvent.click(within(assistant).getByTestId("model-inst-add"));
+  await within(assistant).findByTestId("model-inst-dmm");
+}
+
+async function addInitAndParameter(assistant: HTMLElement) {
+  fireEvent.change(within(assistant).getByTestId("model-init-name-dmm"), { target: { value: "timeout" } });
+  fireEvent.change(within(assistant).getByTestId("model-init-kind-dmm"), { target: { value: "number" } });
+  fireEvent.change(within(assistant).getByTestId("model-init-value-dmm"), { target: { value: "2" } });
+  fireEvent.click(within(assistant).getByTestId("model-init-add-dmm"));
+  await within(assistant).findByTestId("model-init-entry-dmm-timeout");
+  fireEvent.change(within(assistant).getByTestId("model-param-path-dmm"), { target: { value: "voltage" } });
+  fireEvent.change(within(assistant).getByTestId("model-param-label-dmm"), { target: { value: "Voltage" } });
+  fireEvent.change(within(assistant).getByTestId("model-param-unit-dmm"), { target: { value: "V" } });
+  fireEvent.click(within(assistant).getByTestId("model-param-add-dmm"));
+  await within(assistant).findByTestId("model-param-entry-dmm-voltage");
+}
+
+async function continueTo(assistant: HTMLElement) {
+  fireEvent.click(within(assistant).getByTestId("assistant-continue"));
+}
+
+/** Full happy path up to a generated preview. */
+async function driveToPreview(store: DesktopStore, panel: HTMLElement) {
+  const assistant = await openAssistant(panel);
+  await createDraft(assistant);
+  await stageDriver(assistant);
+  await confirmFirstReview(store, assistant);
+  await continueTo(assistant); // drivers → model
+  await within(assistant).findByTestId("model-editor");
+  await addInstrument(assistant);
+  await addInitAndParameter(assistant);
+  await continueTo(assistant); // model → capability
+  await within(assistant).findByTestId("capability-panel");
+  // Capability gate: every model instrument needs an explicit review before preview.
+  expect(await store.wizardInspectCapability("dmm")).toBe(true);
+  expect(await store.wizardConfirmCapabilityReview("dmm")).toBe(true);
+  await continueTo(assistant); // capability → preview
+  await within(assistant).findByTestId("preview-panel");
+  fireEvent.click(within(assistant).getByTestId("preview-generate"));
+  await within(assistant).findByTestId("preview-result");
+  return assistant;
+}
+
+/** Full happy path up to a committed immutable revision. */
+async function driveToCommit(store: DesktopStore, panel: HTMLElement) {
+  const assistant = await driveToPreview(store, panel);
+  fireEvent.click(within(assistant).getByTestId("preview-commit"));
+  await within(assistant).findByTestId("preview-commit-confirm");
+  fireEvent.click(within(assistant).getByTestId("preview-commit-yes"));
+  await within(assistant).findByTestId("revision-receipt");
+  return assistant;
+}
+
+describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () => {
+  it("AST-1 creates a draft and shows its identity; audit records draft.created", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+
+    const identity = within(assistant).getByTestId("assistant-draft-identity");
+    const draft = store.getState().assistant.wizard.draft!;
+    expect(identity.textContent).toContain("Lab Station");
+    expect(identity.textContent).toContain(draft.draftId);
+    expect(identity.textContent).toContain("revision 1");
+    expect(store.getState().assistant.wizard.audit.map((entry) => entry.action)).toContain("draft.created");
+  });
+
+  it("AST-2 stages the first driver: listed as review-missing with the static-scan summary", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    await stageDriver(assistant);
+
+    const entry = store.getState().assistant.wizard.attachments[0]!;
+    const id = entry.attachment.attachmentId;
+    expect(within(assistant).getByTestId(`attachment-module-${id}`).textContent).toBe("mock_dmm.MockDmm");
+    expect(within(assistant).getByTestId(`attachment-review-${id}`).textContent).toBe("missing");
+    const scan = within(assistant).getByTestId(`attachment-scan-${id}`).textContent!;
+    expect(scan).toContain("constructor(name, address, timeout)");
+    expect(scan).toContain("parameters: current, voltage");
+    expect(scan).toContain("never imported or instantiated");
+  });
+
+  it("AST-3 stages a second driver, lists both, and detaches one", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    await stageDriver(assistant);
+    await stageDriver(assistant, { module: "mock_lockin", className: "MockLockin", source: fixtureDriverSourceLockin() });
+
+    let attachments = store.getState().assistant.wizard.attachments;
+    expect(attachments).toHaveLength(2);
+    const modules = attachments.map((entry) => `${entry.driver.moduleName}.${entry.driver.className}`);
+    expect(modules).toEqual(["mock_dmm.MockDmm", "mock_lockin.MockLockin"]);
+
+    const first = attachments[0]!.attachment;
+    fireEvent.click(within(assistant).getByTestId(`attachment-detach-${first.attachmentId}`));
+    fireEvent.click(await within(assistant).findByTestId(`attachment-detach-confirm-${first.attachmentId}`));
+
+    await within(assistant).findByText("mock_lockin.MockLockin");
+    attachments = store.getState().assistant.wizard.attachments;
+    expect(attachments).toHaveLength(1);
+    expect(attachments[0]!.driver.className).toBe("MockLockin");
+    expect(store.getState().assistant.wizard.audit.map((entry) => entry.action)).toContain("driver.detached");
+  });
+
+  it("AST-4 review shows the source and the attested digest, then confirms", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    await stageDriver(assistant);
+
+    const entry = store.getState().assistant.wizard.attachments[0]!;
+    const id = entry.attachment.attachmentId;
+    fireEvent.click(within(assistant).getByTestId(`attachment-review-open-${id}`));
+    const review = await within(assistant).findByTestId(`review-${id}`);
+    expect(within(review).getByTestId("review-source").textContent).toContain("class MockDmm");
+    // No blind confirm: the exact attested hashes are displayed.
+    expect(within(review).getByTestId("review-source-sha").textContent).toBe(entry.driver.sourceSha256);
+    expect(within(review).getByTestId("review-digest").textContent).toBe(entry.driver.reviewedDigest);
+    expect(within(review).getByTestId("review-scan").textContent).toContain("entry point");
+
+    fireEvent.click(within(review).getByTestId("review-confirm"));
+    await within(assistant).findByText("confirmed", { selector: `[data-testid="attachment-review-${id}"]` });
+    expect(store.getState().assistant.wizard.attachments[0]!.attachment.reviewStatus).toBe("confirmed");
+    expect(store.getState().assistant.wizard.audit.map((entry) => entry.action)).toContain("driver.review.confirmed");
+  });
+
+  it("AST-5 preview is gated on a reviewed driver, renders verbatim honesty, and is invalidated by model edits", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    await stageDriver(assistant);
+
+    // Not reviewed yet: the model step cannot bind any driver.
+    await continueTo(assistant);
+    await within(assistant).findByTestId("model-no-drivers");
+    expect(within(assistant).queryByTestId("model-add-form")).toBeNull();
+
+    fireEvent.click(within(assistant).getByTestId("assistant-back"));
+    await confirmFirstReview(store, assistant);
+    await continueTo(assistant);
+    await addInstrument(assistant);
+    await addInitAndParameter(assistant);
+    await continueTo(assistant); // model → capability
+    await within(assistant).findByTestId("capability-panel");
+    expect(await store.wizardInspectCapability("dmm")).toBe(true);
+    expect(await store.wizardConfirmCapabilityReview("dmm")).toBe(true);
+    await continueTo(assistant); // capability → preview
+    fireEvent.click(await within(assistant).findByTestId("preview-generate"));
+    const preview = await within(assistant).findByTestId("preview-result");
+
+    expect(within(preview).getByTestId("preview-yaml").textContent).toContain("type: mock_dmm.MockDmm");
+    expect(within(preview).getByTestId("preview-yaml").textContent).toContain("voltage");
+    expect(within(preview).getByTestId("readiness-importable").textContent).toBe("importable");
+    expect(within(preview).getByTestId("readiness-driver-verification").textContent).toContain("reviewed-runtime-observation");
+    expect(within(preview).getByTestId("readiness-runtime").textContent).toBe("Not runtime-verified");
+    expect(within(preview).getByTestId("readiness-control").textContent).toBe("Not control-ready");
+    expect(within(preview).getByTestId("readiness-control-readiness").textContent).toBe("missing-safety");
+    // Every execution-evidence flag renders as an honest "no …" badge.
+    for (const key of [
+      "userDriverCodeExecuted",
+      "candidateSourceExecuted",
+      "driverImported",
+      "instrumentInstantiated",
+      "deviceCommandSent",
+      "networkScanPerformed",
+      "connectivityChecked",
+    ]) {
+      expect(within(preview).getByTestId(`evidence-${key}`).textContent).toMatch(/^no /);
+    }
+    expect(within(preview).getByTestId("preview-issues").textContent).toContain("CONTROL_DESCRIPTOR_MISSING");
+    expect(within(preview).getByTestId("preview-token-note").textContent).toContain("expires at");
+
+    // Editing the model after a preview invalidates the token: preview cleared, re-prompted.
+    fireEvent.click(within(assistant).getByTestId("assistant-back")); // preview → capability
+    fireEvent.click(within(assistant).getByTestId("assistant-back")); // capability → model
+    fireEvent.change(await within(assistant).findByTestId("model-init-name-dmm"), { target: { value: "retries" } });
+    fireEvent.change(within(assistant).getByTestId("model-init-value-dmm"), { target: { value: "3" } });
+    fireEvent.click(within(assistant).getByTestId("model-init-add-dmm"));
+    expect(store.getState().assistant.wizard.preview).toBeNull();
+    await screen.findByTestId("toast-info");
+    await continueTo(assistant);
+    // The model change also retired the capability reviews — re-review is required.
+    await within(assistant).findByTestId("capability-panel");
+    expect(within(assistant).queryByTestId("preview-result")).toBeNull();
+    expect(within(assistant).getByTestId("capability-progress").textContent).toContain("0 of 1 instruments reviewed");
+    expect(await store.wizardInspectCapability("dmm")).toBe(true);
+    expect(await store.wizardConfirmCapabilityReview("dmm")).toBe(true);
+    await continueTo(assistant);
+    await within(assistant).findByTestId("preview-generate");
+  });
+
+  it("AST-6 commit produces the immutable receipt and converts the commit action", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await driveToCommit(store, panel);
+
+    const revision = store.getState().assistant.wizard.revision!;
+    expect(revision.stationRevisionId).toMatch(/^[a-f0-9]{64}$/);
+    expect(within(assistant).getByTestId("revision-id").textContent).toBe(revision.stationRevisionId);
+    expect(within(assistant).getByTestId("revision-yaml-sha").textContent).toBe(revision.stationYamlSha256);
+    expect(within(assistant).getByTestId("revision-readiness").textContent).toBe("missing-safety");
+    expect(within(assistant).getByTestId("revision-discovery-note").textContent).toContain("immutable");
+    // The commit action is gone after success; only the receipt + promote remain.
+    expect(within(assistant).queryByTestId("preview-commit")).toBeNull();
+    await within(assistant).findByTestId("revision-promote");
+  });
+
+  it("AST-7 CAS conflict reloads the draft and toasts instead of overwriting", async () => {
+    const { store, client, panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    await stageDriver(assistant);
+
+    // External actor renames the draft, bumping its revision.
+    const draft = store.getState().assistant.wizard.draft!;
+    await client.call("station.assistant.draft.save", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      name: "Renamed outside",
+    });
+
+    // The next mutation refuses on CAS; the store reloads and reports it.
+    await stageDriver(assistant, { module: "mock_lockin", className: "MockLockin", source: fixtureDriverSourceLockin() });
+    const toast = await screen.findByTestId("toast-warning");
+    expect(toast.textContent).toContain("Draft changed — reloaded latest");
+    const refreshed = store.getState().assistant.wizard.draft!;
+    expect(refreshed.name).toBe("Renamed outside");
+    expect(refreshed.revision).toBe(draft.revision + 1);
+    // The refused driver was NOT staged.
+    expect(store.getState().assistant.wizard.attachments).toHaveLength(1);
+  });
+
+  it("AST-8 resumes a draft from the persisted lastDraftId after a fresh boot", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const prefs = createMemoryPrefsStore();
+    const first = await renderStations({ transport, prefs });
+    const assistant = await openAssistant(first.panel);
+    await createDraft(assistant, "Resume Station");
+    const draftId = first.store.getState().assistant.wizard.draft!.draftId;
+
+    // Fresh boot: new store, same transport + prefs (restart semantics).
+    cleanup();
+    const second = await renderStations({ transport, prefs });
+    const reopened = await openAssistant(second.panel);
+    const resumeRow = await within(reopened).findByTestId("assistant-resume-row");
+    expect(within(resumeRow).getByTestId("assistant-last-draft-id").textContent).toBe(draftId);
+    fireEvent.click(within(resumeRow).getByTestId("assistant-resume"));
+
+    const identity = await within(reopened).findByTestId("assistant-draft-identity");
+    expect(identity.textContent).toContain("Resume Station");
+    expect(second.store.getState().assistant.wizard.draft!.draftId).toBe(draftId);
+  });
+
+  it("AST-9 renders per-field preview issues for an invalid descriptor reference", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    await stageDriver(assistant);
+    await confirmFirstReview(store, assistant);
+    await continueTo(assistant);
+    await addInstrument(assistant);
+    await addInitAndParameter(assistant);
+    await continueTo(assistant); // model → capability
+    await within(assistant).findByTestId("capability-panel");
+    expect(await store.wizardInspectCapability("dmm")).toBe(true);
+    expect(await store.wizardConfirmCapabilityReview("dmm")).toBe(true);
+    await continueTo(assistant); // capability → preview
+    await within(assistant).findByTestId("preview-panel");
+
+    const descriptor = {
+      schemaVersion: "qdevbot.station-control/1",
+      health: { readbacks: [{ instrument: "dmm", parameter: "nonexistent" }], identityQueries: [] },
+      safetyProvider: {
+        providerId: "example-provider",
+        providerRevision: "rev-1",
+        abortSummary: "abort",
+        finalizationSummary: "finalize",
+        finalReadbacks: [],
+        preserveStateSupported: false,
+      },
+    };
+    fireEvent.change(within(assistant).getByTestId("preview-descriptor"), { target: { value: JSON.stringify(descriptor) } });
+    fireEvent.click(within(assistant).getByTestId("preview-generate"));
+
+    const preview = await within(assistant).findByTestId("preview-result");
+    const issues = within(preview).getByTestId("preview-issues");
+    expect(issues.textContent).toContain("[error] CONTROL_UNKNOWN_PARAMETER $.controlDescriptor.health.readbacks[0].parameter");
+    expect(issues.textContent).toContain("not present in the reviewed driver capability");
+    expect(within(preview).getByTestId("readiness-importable").textContent).toBe("not importable");
+    expect(within(preview).getByTestId("readiness-control-readiness").textContent).toBe("invalid");
+    // No token, nothing to commit.
+    expect(within(preview).getByTestId("preview-no-token")).toBeTruthy();
+    expect((within(preview).getByTestId("preview-commit") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("AST-10 the receipt audit trail renders every event in order", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await driveToCommit(store, panel);
+
+    const entries = store.getState().assistant.wizard.audit;
+    const actions = entries.map((entry) => entry.action);
+    expect(actions).toEqual(["draft.created", "driver.staged", "driver.review.confirmed"]);
+    const rendered = within(assistant)
+      .getAllByTestId(/^audit-entry-\d+$/)
+      .map((node) => node.textContent ?? "");
+    expect(rendered[0]).toContain("draft.created");
+    expect(rendered[1]).toContain("driver.staged");
+    expect(rendered[2]).toContain("driver.review.confirmed");
+  });
+
+  it("AST-11 promote saves the revision into the Library with honest not-run probes; re-promote is idempotent", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await driveToCommit(store, panel);
+    const revision = store.getState().assistant.wizard.revision!;
+
+    fireEvent.click(within(assistant).getByTestId("revision-promote"));
+    const evidence = await within(assistant).findByTestId("promotion-evidence");
+    expect(within(evidence).getByTestId("promotion-station-id").textContent).toBe(`qdst_${revision.stationRevisionId}`);
+    expect(within(evidence).getByTestId("promotion-control-readiness").textContent).toBe("missing-safety");
+    expect(within(evidence).getByTestId("promotion-provider-resolved").textContent).toBe("false");
+    expect(within(evidence).getByTestId("promotion-no-exec").textContent).toContain("userDriverCodeExecuted: false");
+    expect(within(evidence).getByTestId("promotion-driver-mock_dmm").textContent).toContain("probe: not-run");
+
+    // Library list refreshed from the adapter: the promoted Station is visible,
+    // with probe badges and NO ready claim.
+    const stationId = `qdst_${revision.stationRevisionId}`;
+    const row = await within(panel).findByTestId(`station-${stationId}`);
+    expect(within(row).getByTestId(`station-readiness-${stationId}`).textContent).not.toBe("ready");
+    expect(within(row).getByTestId(`station-driver-${stationId}-mock_dmm`).textContent).toBe("mock_dmm probe:not-run");
+    await within(row).findByTestId(`station-promoted-${stationId}`);
+
+    // Double-promote returns the same Library entry; nothing duplicates.
+    const before = store.getState().stations.filter((station) => station.stationId === stationId).length;
+    expect(before).toBe(1);
+    await store.wizardPromoteRevision(revision.stationRevisionId);
+    const after = store.getState().stations.filter((station) => station.stationId === stationId).length;
+    expect(after).toBe(1);
+  });
+
+  it("AST-12 a committed revision is rediscovered via station.revision.list after a restart", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const first = await renderStations({ transport });
+    await driveToCommit(first.store, first.panel);
+    const revisionId = first.store.getState().assistant.wizard.revision!.stationRevisionId;
+
+    // Restart: a brand-new store against the same transport (fresh prefs).
+    cleanup();
+    const second = await renderStations({ transport, prefs: createMemoryPrefsStore() });
+    const reopened = await openAssistant(second.panel);
+    const list = await within(reopened).findByTestId("revision-list");
+    await within(list).findByTestId(`revision-${revisionId.slice(0, 12)}`);
+    expect(second.store.getState().assistant.wizard.revisions.map((revision) => revision.stationRevisionId)).toContain(revisionId);
+  });
+});
+
+describe("LIB: Station Library badges", () => {
+  it("LIB-1 station rows render type, readiness, safety, and hash badges verbatim", async () => {
+    const { panel } = await renderStations();
+    const row = await within(panel).findByTestId("station-station-sim-01");
+    expect(within(row).getByTestId("station-type-station-sim-01").textContent).toBe("simulated");
+    expect(within(row).getByTestId("station-readiness-station-sim-01").textContent).toBe("ready");
+    expect(within(row).getByTestId("station-safety-station-sim-01").textContent).toBe("no safety lock");
+    expect(within(row).getByTestId("station-hash-station-sim-01").textContent).toBe("sha256:sim01");
+
+    const real = within(panel).getByTestId("station-station-real-02");
+    expect(within(real).getByTestId("station-type-station-real-02").textContent).toBe("local");
+    expect(within(real).getByTestId("station-readiness-station-real-02").textContent).toBe("driver-unverified");
+  });
+
+  it("LIB-2 the immutable-snapshot note is present", async () => {
+    const { panel } = await renderStations();
+    const note = await within(panel).findByTestId("station-snapshot-note");
+    expect(note.textContent).toContain("freezes an immutable snapshot");
+  });
+});
+
+describe("WEL-11: three Station peers", () => {
+  it("shows Assistant / Import / Simulated as peers; the legacy builder stays collapsed", async () => {
+    const { panel } = await renderStations();
+    await within(panel).findByTestId("station-peer-assistant");
+    await within(panel).findByTestId("station-peer-import");
+    await within(panel).findByTestId("station-peer-simulated");
+
+    // Assistant peer opens the wizard.
+    expect(within(panel).queryByTestId("station-assistant")).toBeNull();
+    fireEvent.click(within(panel).getByTestId("station-peer-assistant"));
+    await within(panel).findByTestId("station-assistant");
+
+    // Legacy raw-YAML builder exists but is collapsed by default.
+    const advanced = (await within(panel).findByTestId("advanced-builder")) as HTMLDetailsElement;
+    expect(advanced.open).toBe(false);
+    await within(advanced).findByTestId("station-builder");
+  });
+});
+
+/** Deterministic File stand-in: jsdom's File may lack .text() — pin it per instance. */
+function makeSourceFile(content: string | Error, name: string): File {
+  const file = new File([typeof content === "string" ? content : ""], name, { type: "text/x-python" });
+  Object.defineProperty(file, "text", {
+    value:
+      typeof content === "string"
+        ? async () => content
+        : async () => {
+            throw content;
+          },
+  });
+  return file;
+}
+
+const FILE_DRIVER_SOURCE = [
+  "from qcodes.instrument import Instrument",
+  "",
+  "class MockDmm(Instrument):",
+  "    def __init__(self, name, address=None):",
+  "        super().__init__(name)",
+  "        self.address = address",
+  "        self.add_parameter('voltage')",
+  "",
+].join("\n");
+
+describe("FILE: driver source staging via the browser File API", () => {
+  it("FILE-1 a successful read fills the textarea with real content, attribution, and module name", async () => {
+    const { panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    fireEvent.click(within(assistant).getByTestId("stage-open"));
+    await within(assistant).findByTestId("driver-stage-form");
+
+    fireEvent.change(within(assistant).getByTestId("stage-source-file"), {
+      target: { files: [makeSourceFile(FILE_DRIVER_SOURCE, "mock_dmm.py")] },
+    });
+
+    await waitFor(() => {
+      expect((within(assistant).getByTestId("stage-source") as HTMLTextAreaElement).value).toBe(FILE_DRIVER_SOURCE);
+    });
+    expect(within(assistant).getByTestId("stage-source-attribution").textContent).toBe(
+      `Source: file mock_dmm.py (${FILE_DRIVER_SOURCE.length} bytes)`,
+    );
+    expect((within(assistant).getByTestId("stage-module") as HTMLInputElement).value).toBe("mock_dmm");
+    expect(within(assistant).queryByTestId("stage-example")).toBeNull();
+  });
+
+  it("FILE-2 a read error renders inline verbatim and never touches the textarea", async () => {
+    const { panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    fireEvent.click(within(assistant).getByTestId("stage-open"));
+    await within(assistant).findByTestId("driver-stage-form");
+
+    fireEvent.change(within(assistant).getByTestId("stage-source-file"), {
+      target: { files: [makeSourceFile(new Error("simulated read failure"), "broken.py")] },
+    });
+
+    const error = await within(assistant).findByTestId("stage-source-error");
+    expect(error.textContent).toContain("simulated read failure");
+    expect((within(assistant).getByTestId("stage-source") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("FILE-3 empty or whitespace-only content is rejected with an inline error", async () => {
+    const { panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    fireEvent.click(within(assistant).getByTestId("stage-open"));
+    await within(assistant).findByTestId("driver-stage-form");
+
+    fireEvent.change(within(assistant).getByTestId("stage-source-file"), {
+      target: { files: [makeSourceFile("   \n  ", "blank.py")] },
+    });
+
+    const error = await within(assistant).findByTestId("stage-source-error");
+    expect(error.textContent).toContain("empty or whitespace-only");
+    expect((within(assistant).getByTestId("stage-source") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("FILE-4 a manual edit flips the attribution to pasted/edited", async () => {
+    const { panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    fireEvent.click(within(assistant).getByTestId("stage-open"));
+    await within(assistant).findByTestId("driver-stage-form");
+
+    fireEvent.change(within(assistant).getByTestId("stage-source-file"), {
+      target: { files: [makeSourceFile(FILE_DRIVER_SOURCE, "mock_dmm.py")] },
+    });
+    await within(assistant).findByTestId("stage-source-attribution");
+
+    fireEvent.change(within(assistant).getByTestId("stage-source"), {
+      target: { value: `${FILE_DRIVER_SOURCE}# edited by hand\n` },
+    });
+    expect(within(assistant).getByTestId("stage-source-attribution").textContent).toBe("Source: pasted or edited");
+  });
+});
+
+
+/** Drive the wizard to the Capability step with one model instrument ("dmm"). */
+async function driveToCapability(store: DesktopStore, panel: HTMLElement) {
+  const assistant = await openAssistant(panel);
+  await createDraft(assistant);
+  await stageDriver(assistant);
+  await confirmFirstReview(store, assistant);
+  await continueTo(assistant); // drivers → model
+  await within(assistant).findByTestId("model-editor");
+  await addInstrument(assistant);
+  await addInitAndParameter(assistant);
+  await continueTo(assistant); // model → capability
+  await within(assistant).findByTestId("capability-panel");
+  return assistant;
+}
+
+/** Inspect + confirm one instrument entirely through the UI. */
+async function reviewCapabilityViaUi(assistant: HTMLElement, instrument = "dmm") {
+  fireEvent.click(within(assistant).getByTestId(`capability-inspect-${instrument}`));
+  await within(assistant).findByTestId(`capability-inventory-${instrument}`);
+  fireEvent.click(within(assistant).getByTestId(`capability-check-${instrument}`));
+  fireEvent.click(within(assistant).getByTestId(`capability-confirm-${instrument}`));
+  await within(assistant).findByTestId(`capability-reviewed-${instrument}`);
+}
+
+describe("SHA256: webview hash util", () => {
+  it("matches FIPS known vectors and Node crypto for UTF-8 inputs", () => {
+    expect(sha256HexUtf8("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    expect(sha256HexUtf8("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    for (const input of ["héllo⌀世界", JSON.stringify(["current", "voltage"]), "x".repeat(10_000)]) {
+      expect(sha256HexUtf8(input)).toBe(createHash("sha256").update(input, "utf8").digest("hex"));
+    }
+  });
+});
+
+describe("CAP: capability inspect and review", () => {
+  it("CAP-1 inspect shows the full inventory with honesty banners, hash binding, and parameter metadata", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await driveToCapability(store, panel);
+
+    fireEvent.click(within(assistant).getByTestId("capability-inspect-dmm"));
+    const inventory = await within(assistant).findByTestId("capability-inventory-dmm");
+
+    const honesty = within(inventory).getByTestId("capability-honesty-dmm");
+    expect(honesty.textContent).toContain("runtimeVerified: false");
+    expect(honesty.textContent).toContain("complete: false");
+    expect(honesty.textContent).toContain("trustedInventoryCompletion: false");
+    expect(within(inventory).getByTestId("capability-honesty-note-dmm").textContent).toContain(
+      "clean sandbox exit is not an authenticated inventory completion",
+    );
+    expect(within(inventory).getByTestId("capability-sandbox-dmm").textContent).toContain(
+      "qdevbot.macos-seatbelt · attested: true",
+    );
+    expect(within(inventory).getByTestId("capability-inventory-id-dmm").textContent).toMatch(/^[a-f0-9]{64}$/);
+
+    const voltage = within(inventory).getByTestId("capability-param-dmm-voltage");
+    expect(voltage.textContent).toContain("true");
+    expect(voltage.textContent).toContain("Numbers -10…10");
+    expect(within(inventory).getByTestId("capability-param-dmm-current")).toBeTruthy();
+    expect(within(inventory).getByTestId("capability-suggested-dmm").textContent).toContain("current, voltage");
+  });
+
+  it("CAP-2 confirm sends the exact payload — inventoryId and the sha256 of the sorted suggested list", async () => {
+    const { store, transport, panel } = await renderStations();
+    const assistant = await driveToCapability(store, panel);
+    fireEvent.click(within(assistant).getByTestId("capability-inspect-dmm"));
+    await within(assistant).findByTestId("capability-inventory-dmm");
+
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.click(within(assistant).getByTestId("capability-check-dmm"));
+    fireEvent.click(within(assistant).getByTestId("capability-confirm-dmm"));
+    await within(assistant).findByTestId("capability-reviewed-dmm");
+
+    const inventoryId = store.getState().assistant.wizard.capabilities.dmm?.inventory?.inventoryId;
+    expect(inventoryId).toBeTruthy();
+    const confirmCall = requestSpy.mock.calls.find(
+      ([request]) => request.method === "station.assistant.driver.capability.review.confirm",
+    );
+    expect(confirmCall).toBeTruthy();
+    const payload = confirmCall![0].payload as {
+      expectedInventoryId: string;
+      expectedSuggestedParameterPathsSha256: string;
+      confirmed: boolean;
+    };
+    expect(payload.expectedInventoryId).toBe(inventoryId);
+    expect(payload.expectedSuggestedParameterPathsSha256).toBe(
+      createHash("sha256").update(JSON.stringify(["current", "voltage"]), "utf8").digest("hex"),
+    );
+    expect(payload.confirmed).toBe(true);
+  });
+
+  it("CAP-3 a failed observation shows the verbatim reason and offers no confirm affordance", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    transport.nextCapabilityOutcome = "failed";
+    const { store, panel } = await renderStations({ transport });
+    const assistant = await driveToCapability(store, panel);
+
+    fireEvent.click(within(assistant).getByTestId("capability-inspect-dmm"));
+    const failed = await within(assistant).findByTestId("capability-failed-dmm");
+    expect(failed.textContent).toContain("source-import-failed");
+    expect(within(assistant).queryByTestId("capability-confirm-dmm")).toBeNull();
+    expect(within(assistant).queryByTestId("capability-check-dmm")).toBeNull();
+  });
+
+  it("CAP-3b an IO-attempt-contaminated observation blocks the confirm button", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    transport.nextCapabilityOutcome = "attempts";
+    const { store, panel } = await renderStations({ transport });
+    const assistant = await driveToCapability(store, panel);
+
+    fireEvent.click(within(assistant).getByTestId("capability-inspect-dmm"));
+    const attempts = await within(assistant).findByTestId("capability-attempts-dmm");
+    expect(attempts.textContent).toContain("network");
+    fireEvent.click(within(assistant).getByTestId("capability-check-dmm"));
+    expect((within(assistant).getByTestId("capability-confirm-dmm") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("CAP-4 a confirm refusal surfaces the verbatim error and requires re-inspect", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    transport.nextCapabilityConfirmFailure = "Observed parameter list changed before review.";
+    const { store, panel } = await renderStations({ transport });
+    const assistant = await driveToCapability(store, panel);
+
+    fireEvent.click(within(assistant).getByTestId("capability-inspect-dmm"));
+    await within(assistant).findByTestId("capability-inventory-dmm");
+    fireEvent.click(within(assistant).getByTestId("capability-check-dmm"));
+    fireEvent.click(within(assistant).getByTestId("capability-confirm-dmm"));
+
+    const error = await within(assistant).findByTestId("capability-error-dmm");
+    expect(error.textContent).toContain("Observed parameter list changed before review.");
+    expect(store.getState().assistant.wizard.capabilities.dmm?.inventory).toBeNull();
+    expect(within(assistant).getByTestId("capability-inspect-dmm").textContent).toContain("Re-inspect");
+  });
+
+  it("CAP-5 a wrong draft revision fails closed and auto-refreshes", async () => {
+    const { store, client, panel } = await renderStations();
+    const assistant = await driveToCapability(store, panel);
+
+    // External actor renames the draft, bumping its revision behind the store.
+    const draft = store.getState().assistant.wizard.draft!;
+    await client.call("station.assistant.draft.save", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      name: "Renamed outside",
+    });
+
+    expect(await store.wizardInspectCapability("dmm")).toBe(false);
+    const toast = await screen.findByTestId("toast-warning");
+    expect(toast.textContent).toContain("Draft changed — reloaded latest");
+    expect(store.getState().assistant.wizard.capabilities.dmm?.inventory ?? null).toBeNull();
+    expect(within(assistant).getByTestId("assistant-draft-identity").textContent).toContain("Renamed outside");
+  });
+
+  it("CAP-6 after a reload the capability state is unknown and a fresh inspect+confirm is required", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const prefs = createMemoryPrefsStore();
+    const first = await renderStations({ transport, prefs });
+    const assistant = await driveToCapability(first.store, first.panel);
+    await reviewCapabilityViaUi(assistant);
+    expect(first.store.getState().assistant.wizard.capabilities.dmm?.review).toBeTruthy();
+
+    // Restart: a brand-new store against the same transport and prefs.
+    cleanup();
+    const second = await renderStations({ transport, prefs });
+    const reopened = await openAssistant(second.panel);
+    const resumeRow = await within(reopened).findByTestId("assistant-resume-row");
+    fireEvent.click(within(resumeRow).getByTestId("assistant-resume"));
+    await within(reopened).findByTestId("attachment-list");
+
+    // Fail closed: nothing carried over into the new window's state.
+    expect(second.store.getState().assistant.wizard.capabilities).toEqual({});
+
+    // Rebuild the model, then the capability step demands a fresh inspection.
+    await continueTo(reopened); // drivers → model
+    await addInstrument(reopened);
+    await addInitAndParameter(reopened);
+    await continueTo(reopened); // model → capability
+    await within(reopened).findByTestId("capability-unknown");
+    expect(reopened.textContent).toContain("0 of 1 instruments reviewed");
+    await reviewCapabilityViaUi(reopened);
+    expect(reopened.textContent).toContain("1 of 1 instruments reviewed");
+  });
+
+  it("CAP-7 the preview is gated until every instrument is reviewed, with an explicit checklist", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await driveToCapability(store, panel);
+
+    expect(within(assistant).getByTestId("capability-progress").textContent).toContain("0 of 1 instruments reviewed");
+    expect((within(assistant).getByTestId("assistant-continue") as HTMLButtonElement).disabled).toBe(true);
+    expect(await store.wizardPreview()).toBe(false);
+    const toast = await screen.findByTestId("toast-warning");
+    expect(toast.textContent).toContain("0 of 1 instruments reviewed");
+
+    await reviewCapabilityViaUi(assistant);
+    expect(within(assistant).getByTestId("capability-progress").textContent).toContain("1 of 1 instruments reviewed");
+    expect((within(assistant).getByTestId("assistant-continue") as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("HAPPY: full assistant journey", () => {
+  it("HAPPY-1 draft → File-API stage → reviews → capability → preview → commit → promote → Library row", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant, "Journey Station");
+
+    // Stage through the browser File API (real source, file attribution).
+    fireEvent.click(within(assistant).getByTestId("stage-open"));
+    const form = await within(assistant).findByTestId("driver-stage-form");
+    fireEvent.change(within(form).getByTestId("stage-source-file"), {
+      target: { files: [makeSourceFile(fixtureDriverSourceDmm(), "mock_dmm.py")] },
+    });
+    await within(form).findByTestId("stage-source-attribution");
+    expect((within(form).getByTestId("stage-module") as HTMLInputElement).value).toBe("mock_dmm");
+    fireEvent.change(within(form).getByTestId("stage-class"), { target: { value: "MockDmm" } });
+    fireEvent.change(within(form).getByTestId("stage-manufacturer"), { target: { value: "Example Instruments" } });
+    fireEvent.change(within(form).getByTestId("stage-model"), { target: { value: "DMM-1" } });
+    fireEvent.click(within(form).getByTestId("stage-submit"));
+    await within(assistant).findByTestId("attachment-list");
+
+    await confirmFirstReview(store, assistant);
+    await continueTo(assistant); // drivers → model
+    await addInstrument(assistant);
+    await addInitAndParameter(assistant);
+    await continueTo(assistant); // model → capability
+    await reviewCapabilityViaUi(assistant);
+    await continueTo(assistant); // capability → preview
+
+    fireEvent.click(within(assistant).getByTestId("preview-generate"));
+    await within(assistant).findByTestId("preview-result");
+    expect(within(assistant).getByTestId("readiness-driver-verification").textContent).toContain(
+      "reviewed-runtime-observation",
+    );
+    fireEvent.click(within(assistant).getByTestId("preview-commit"));
+    await within(assistant).findByTestId("preview-commit-confirm");
+    fireEvent.click(within(assistant).getByTestId("preview-commit-yes"));
+    await within(assistant).findByTestId("revision-receipt");
+
+    fireEvent.click(within(assistant).getByTestId("revision-promote"));
+    await within(assistant).findByTestId("promotion-evidence");
+    const revisionId = store.getState().assistant.wizard.revision!.stationRevisionId;
+    const row = await within(panel).findByTestId(`station-qdst_${revisionId}`);
+    await within(row).findByTestId(`station-promoted-qdst_${revisionId}`);
+    expect(within(row).getByTestId(`station-readiness-qdst_${revisionId}`).textContent).not.toBe("ready");
+  });
+});

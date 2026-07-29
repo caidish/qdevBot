@@ -402,3 +402,142 @@ describe("EXIT: /exit guard", () => {
     expect(screen.queryByTestId("exit-request-banner")).toBeNull();
   });
 });
+
+/**
+ * Slice D verification gaps against the existing INST/DASH coverage: safety
+ * lock projection, measurement/series retention disclosures, the control-owner
+ * line, and degraded/stale vocabulary. INST-1/1b/2b and DASH-2b already cover
+ * live bounds classification, task-ownership survival, disconnect projection,
+ * and per-channel point truncation — those facets are not re-tested here.
+ */
+describe("D: observability verification gaps", () => {
+  it("D-1 a safety lock shows LOCKED on the dashboard status card and lock state across the workspace", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.sessionId === store.getState().runtime?.controlSessionId,
+    )!;
+
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+    await addCard("status", "Station status", "station:current");
+    fireEvent.click(screen.getByTestId("toggle-instrument-window"));
+    const instrumentWindow = await screen.findByTestId("instrument-window");
+    await within(instrumentWindow).findByTestId("reading-vi-mapper-field_T");
+
+    act(() => {
+      transport.emitForSession("safety.locked", {
+        operationId: "op-lock-1",
+        failedInstruments: ["nanonis"],
+        lastReadings: { field_T: 0.0004, vti_K: 4.21 },
+        summary: "Safety state unknown — finalization readbacks failed.",
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+    });
+
+    // Dashboard status card names the lock; the topbar and banner agree.
+    const statusCard = store.getState().dashboard.cards.find((card) => card.kind === "status")!;
+    const card = await screen.findByTestId(`card-${statusCard.cardId}`);
+    expect(within(card).getByText("Safety")).toBeTruthy();
+    expect(within(card).getByText("LOCKED")).toBeTruthy();
+    expect(screen.getByTestId("runtime-safety-lock").textContent).toContain("Safety lock — hardware writes blocked");
+    expect(screen.getByTestId("safety-lock-banner").textContent).toContain("nanonis");
+
+    // Reads stay honestly available under the lock; control ownership remains.
+    expect(within(instrumentWindow).getByTestId("reading-vi-mapper-field_T")).toBeTruthy();
+    expect(screen.getByTestId("safety-strip-owner").textContent).toContain("Control: SQUID tip V-I sweep");
+  });
+
+  it("D-2 the measurement retention disclosure names the live retention bound", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.sessionId === store.getState().runtime?.controlSessionId,
+    )!;
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+    expect(screen.queryByTestId("dashboard-measurements-truncated")).toBeNull();
+
+    act(() => {
+      for (let index = 0; index < 257; index += 1) {
+        transport.emitForSession("measurement.progress", {
+          measurementId: `sweep-${index}`,
+          completed: 1,
+          total: 1,
+          status: "completed",
+        }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+      }
+    });
+
+    const disclosure = await screen.findByTestId("dashboard-measurements-truncated");
+    expect(disclosure.textContent).toContain("256");
+    expect(disclosure.textContent).toContain("saved data artifacts");
+  });
+
+  it("D-3 the Instrument List owner line names the control Experiment/Session and survives a historical view", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.click(screen.getByTestId("toggle-instrument-window"));
+    const window = await screen.findByTestId("instrument-window");
+    expect(window.textContent).toContain("Control squid-tip-vi-sweep-a1b2c3d4 · desk-session-08");
+
+    // Viewing a different, historical Experiment must not move the owner line
+    // (the running-task association is covered by INST-1b).
+    store.selectExperiment(store.getState().project!.experiments[1]!);
+    await waitFor(() => {
+      expect(screen.getByTestId("experiment-current").textContent).toContain("Tip conditioning");
+    });
+    expect(window.textContent).toContain("Control squid-tip-vi-sweep-a1b2c3d4 · desk-session-08");
+  });
+
+  it("D-4 a degraded instrument shows its error text, and a disconnect renders stale copy", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.sessionId === store.getState().runtime?.controlSessionId,
+    )!;
+    fireEvent.click(screen.getByTestId("toggle-instrument-window"));
+    const window = await screen.findByTestId("instrument-window");
+
+    // The fixture Station health check reported nanonis degraded with an error.
+    await within(window).findByTestId("instrument-nanonis");
+    await waitFor(() => {
+      expect(within(window).getByTestId("instrument-health-nanonis").textContent).toContain("degraded");
+    });
+    expect(window.textContent).toContain("heartbeat slow");
+
+    // instrMCP ≠ connected ⇒ honest stale copy (last-known readings, no freshness claim).
+    act(() => {
+      transport.emitForSession("runtime.failed", {
+        component: "live-observability",
+        summary: "connection refused",
+        recoverable: true,
+        affectedSessionId: controlSession.sessionId,
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+    });
+    expect(within(window).getByTestId("instrument-updated").textContent).toContain("stale");
+  });
+
+  it("D-5 a time-series card discloses channel-level retention eviction", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.sessionId === store.getState().runtime?.controlSessionId,
+    )!;
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+    await addCard("time-series", "Channel sweep", "measurement:multi#ch-512");
+
+    act(() => {
+      for (let index = 0; index <= 512; index += 1) {
+        transport.emitForSession("measurement.series", {
+          measurementId: "multi",
+          channel: `ch-${index}`,
+          points: [{ x: 0, y: index }, { x: 1, y: index + 1 }],
+          append: false,
+        }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+      }
+    });
+
+    // The oldest channel fell outside the retention window — the card says so.
+    await screen.findByText(/Older channels are outside the live retention window/);
+  });
+});

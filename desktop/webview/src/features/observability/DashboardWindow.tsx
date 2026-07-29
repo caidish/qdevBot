@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useDesktopState, useDesktopStore, type DashboardCard } from "../../state/desktop-store";
+import { LIVE_MEASUREMENT_LIMIT, useDesktopState, useDesktopStore, type DashboardCard } from "../../state/desktop-store";
 import { DashboardCardView } from "./DashboardCard";
 import { FloatingWindow } from "./FloatingWindow";
 
@@ -183,7 +183,8 @@ export function DashboardWindow() {
           </div>
           {measurementRetention.measurementsTruncated && (
             <div className="qdb-retention-warning" role="status" data-testid="dashboard-measurements-truncated">
-              Older measurement runs are outside the live retention window. Cards show retained runs only; use the saved data artifacts for complete history.
+              Older measurement runs are outside the live retention window — only the latest {LIVE_MEASUREMENT_LIMIT}{" "}
+              runs are kept. Cards show retained runs only; use the saved data artifacts for complete history.
             </div>
           )}
         </>

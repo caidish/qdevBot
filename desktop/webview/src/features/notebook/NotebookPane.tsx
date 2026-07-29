@@ -20,7 +20,7 @@ const CELL_STATUS_DOT: Record<string, string> = {
  */
 export function NotebookPane() {
   const store = useDesktopStore();
-  const { notebook, notebookLoading, files, filesLoading, runtime, selection } = useDesktopState();
+  const { notebook, notebookLoading, files, filesLoading, runtime, selection, controlFrontend } = useDesktopState();
   const [tab, setTab] = useState<"notebook" | "files" | "audit">("notebook");
   const [expanded, setExpanded] = useState(false);
   const [labPath, setLabPath] = useState<string | null>(null);
@@ -35,7 +35,19 @@ export function NotebookPane() {
   const rootSrc = labUrl ? labRootUrl(labUrl) : null;
   const fileSrc = labUrl && labPath ? buildLabFileUrl(labUrl, labPath) : null;
   const previewSrc = labUrl && preview ? buildLabFileUrl(labUrl, preview.path) : null;
-  const iframeSrc = expanded ? (labPath ? fileSrc : rootSrc) : null;
+  // Consent-frontend auto-attach: while a control start awaits JupyterLab
+  // attestation, the durable projection (or the live required/attested event)
+  // pins the exact control notebook open so the consent UI is never hidden.
+  // An iframe load here is never itself attestation or control readiness.
+  const attach =
+    controlFrontend &&
+    controlFrontend.experimentId === selection.experimentId &&
+    (controlFrontend.phase === "required" || controlFrontend.phase === "attested")
+      ? controlFrontend
+      : null;
+  const attachSrc = attach ? buildLabFileUrl(attach.jupyterLabUrl, attach.notebookPath) : null;
+  const showLab = expanded || attachSrc !== null;
+  const iframeSrc = attachSrc ?? (expanded ? (labPath ? fileSrc : rootSrc) : null);
   const labUrlInvalid = labUrl !== null && rootSrc === null;
 
   if (!selection.experimentId) {
@@ -47,7 +59,7 @@ export function NotebookPane() {
   }
 
   return (
-    <section className={`qdb-notebook${expanded ? " qdb-notebook--expanded" : ""}`} data-testid="notebook-pane">
+    <section className={`qdb-notebook${showLab ? " qdb-notebook--expanded" : ""}`} data-testid="notebook-pane">
       <div className="qdb-notebook-head">
         <div className="qdb-notebook-tabs" role="tablist">
           <button
@@ -82,7 +94,7 @@ export function NotebookPane() {
           </button>
         </div>
         <div className="qdb-topbar-spacer" />
-        {rootSrc && (
+        {rootSrc && !attach && (
           <button
             className="qdb-button"
             onClick={() => {
@@ -103,7 +115,7 @@ export function NotebookPane() {
         </p>
       )}
 
-      {tab === "notebook" && !expanded && (
+      {tab === "notebook" && !showLab && (
         <div className="qdb-cellflow" data-testid="cell-flow">
           {notebookLoading && <p className="qdb-empty-hint">Loading notebook…</p>}
           {!notebookLoading && !notebook && <p className="qdb-empty-hint">No notebook summary available.</p>}
@@ -131,7 +143,7 @@ export function NotebookPane() {
         </div>
       )}
 
-      {tab === "files" && !expanded && (
+      {tab === "files" && !showLab && (
         <div className="qdb-filelist" data-testid="file-list">
           {filesLoading && <p className="qdb-empty-hint">Loading files…</p>}
           {!filesLoading && files.length === 0 && <p className="qdb-empty-hint">No files at this level.</p>}
@@ -184,9 +196,9 @@ export function NotebookPane() {
         </div>
       )}
 
-      {tab === "audit" && !expanded && <AuditDataPane />}
+      {tab === "audit" && !showLab && <AuditDataPane />}
 
-      {expanded && iframeSrc && (
+      {showLab && iframeSrc && (
         <iframe
           className="qdb-jupyter"
           src={iframeSrc}

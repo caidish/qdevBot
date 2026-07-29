@@ -7,6 +7,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -391,4 +392,253 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
     expect(page.entries).toHaveLength(1);
     expect(page.next).toBeUndefined();
   });
+
+  it("AST-INT: assistant draft → stage → review → preview → commit → revision discovery → promote, all through the real adapter", async () => {
+    // The preview/promote path fingerprints and statically revalidates through
+    // the SELECTED Python runtime (real QCoDeS schema validation). Mirror the
+    // backend tests' environment requirement through real adapter RPCs.
+    const { environments } = await client.call("runtime.environment.list", {});
+    const ready = environments.find((environment) => environment.status === "ready");
+    expect(ready, "AST-INT requires a ready Python environment with QCoDeS (backend tests use anaconda3/envs/instrMCPdev)").toBeTruthy();
+    const selected = await client.call("runtime.environment.select", { kind: ready!.kind, path: ready!.path });
+    expect(selected.environment.status).toBe("ready");
+
+    // 1. Draft.
+    const saved = await client.call("station.assistant.draft.save", { name: "AST-INT Station" });
+    const draft = saved.draft;
+    expect(draft.revision).toBe(1);
+
+    // 2. Stage a driver (real AST scan in an isolated Python process; no execution).
+    const source = [
+      "from qcodes.instrument import Instrument",
+      "class AstIntDriver(Instrument):",
+      "    def __init__(self, name, address=None, timeout=1):",
+      "        super().__init__(name)",
+      "        self.add_parameter('voltage')",
+      "",
+    ].join("\n");
+    const staged = await client.call("station.assistant.driver.attachment.stage", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      target: { kind: "add" },
+      sourceOrigin: "imported",
+      sourceFileName: "ast_int_driver.py",
+      source,
+      moduleName: "ast_int_driver",
+      className: "AstIntDriver",
+      dependencies: [],
+      evidence: { manufacturer: "Example Instruments", model: "D-INT", transport: "visa" },
+    });
+    expect(staged.draft.revision).toBe(2);
+    expect(staged.driver.staticScanPolicyRevision).toBe("qdevbot.driver-static-scan/2");
+    expect(staged.attachment.reviewStatus).toBe("missing");
+
+    // 3. Real attachment list supplies the exact review hashes.
+    const listed = await client.call("station.assistant.driver.attachment.list", { draftId: draft.draftId });
+    expect(listed.attachments).toHaveLength(1);
+    const { attachment, driver } = listed.attachments[0]!;
+    expect(driver.sourceSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(driver.reviewedDigest).toMatch(/^[a-f0-9]{64}$/);
+
+    // 4. Attachment-owned review confirmation.
+    const reviewed = await client.call("station.assistant.driver.review.confirm", {
+      draftId: draft.draftId,
+      expectedRevision: staged.draft.revision,
+      attachmentId: attachment.attachmentId,
+      driverRevisionId: driver.driverRevisionId,
+      sourceSha256: driver.sourceSha256,
+      reviewedDigest: driver.reviewedDigest,
+      policyRevision: "qdevbot.driver-review/1",
+      confirmed: true,
+    });
+    expect(reviewed.draft.revision).toBe(3);
+    expect(reviewed.draft.driverAttachments[0]!.reviewStatus).toBe("confirmed");
+    expect(reviewed.draft.driverAttachments[0]!.driverReview?.schemaVersion).toBe("qdevbot.driver-review/2");
+
+    // 5. Preview a one-instrument structured model (token + honest readiness).
+    const model = {
+      schemaVersion: "qdevbot.station-yaml-builder/1" as const,
+      instruments: [
+        {
+          name: "meter",
+          driverRevisionId: driver.driverRevisionId,
+          address: "USB0::1::INSTR",
+          init: [{ name: "timeout", value: { kind: "number" as const, value: 2 } }],
+          parameters: [{ path: "voltage", label: "Voltage", unit: "V" }],
+        },
+      ],
+    };
+    const { preview } = await client.call("station.assistant.profile.preview", {
+      draftId: draft.draftId,
+      expectedRevision: reviewed.draft.revision,
+      model,
+    });
+    expect(preview.validationToken).toMatch(/^qdstp1_[A-Za-z0-9_-]{43}$/);
+    expect(preview.proposedStationRevisionId).toMatch(/^[a-f0-9]{64}$/);
+    expect(preview.readiness).toEqual({
+      importable: true,
+      driverVerification: "reviewed-static-only",
+      runtimeDriverVerified: false,
+      controlReady: false,
+      controlReadiness: "missing-safety",
+    });
+    expect(preview.stationYaml).toContain("ast_int_driver.AstIntDriver");
+
+    // 6. Commit the immutable revision.
+    const { revision } = await client.call("station.assistant.revision.commit", {
+      draftId: draft.draftId,
+      expectedRevision: reviewed.draft.revision,
+      validationToken: preview.validationToken!,
+    });
+    expect(revision.stationRevisionId).toBe(preview.proposedStationRevisionId);
+    expect(revision.stationRevisionId).toMatch(/^[a-f0-9]{64}$/);
+    expect(revision.stationYamlSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(revision.normalizedModelSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(revision.runtimeFingerprintHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(revision.qcodesVersion).toBeTruthy();
+    expect(revision.controlReadiness).toBe("missing-safety");
+    expect(revision.driverBindings[0]).toMatchObject({
+      moduleName: "ast_int_driver",
+      className: "AstIntDriver",
+      driverRevisionId: driver.driverRevisionId,
+    });
+    expect(revision.executionEvidence.userDriverCodeExecuted).toBe(false);
+
+    // 7. Per-draft audit trail exists and is ordered.
+    const { entries } = await client.call("station.assistant.audit.list", { draftId: draft.draftId });
+    expect(entries.map((entry) => entry.action)).toEqual([
+      "draft.created",
+      "driver.staged",
+      "driver.review.confirmed",
+    ]);
+
+    // 8. Revision discovery: list + get (restart-safe, adapter-owned).
+    const { revisions } = await client.call("station.revision.list", {});
+    expect(revisions.map((candidate) => candidate.stationRevisionId)).toContain(revision.stationRevisionId);
+    const fetched = await client.call("station.revision.get", { stationRevisionId: revision.stationRevisionId });
+    expect(fetched.revision.stationRevisionId).toBe(revision.stationRevisionId);
+
+    // 9. Promote into the Station Library (static revalidation, no driver execution).
+    const promoted = await client.call("station.revision.promote", { stationRevisionId: revision.stationRevisionId });
+    expect(promoted.station.stationId).toBe(`qdst_${revision.stationRevisionId}`);
+    expect(promoted.promotion.schemaVersion).toBe("qdevbot.station-promotion/1");
+    expect(promoted.promotion.controlReadiness).not.toBe("ready");
+    expect(promoted.promotion.userDriverCodeExecuted).toBe(false);
+    expect(promoted.promotion.runtimeFingerprintHash).toBe(revision.runtimeFingerprintHash);
+
+    // 10. The Library lists the promoted Station with unprobed drivers.
+    const { stations } = await client.call("station.list", {});
+    const libraryEntry = stations.find((station) => station.stationId === promoted.station.stationId);
+    expect(libraryEntry).toBeTruthy();
+    expect(libraryEntry!.controlReadiness).not.toBe("ready");
+    expect(libraryEntry!.stationRevisionId).toBe(revision.stationRevisionId);
+    expect(libraryEntry!.drivers).toHaveLength(1);
+    expect(libraryEntry!.drivers![0]).toMatchObject({
+      moduleName: "ast_int_driver",
+      className: "AstIntDriver",
+      probeStatus: "not-run",
+    });
+  }, 180_000);
+
+  it("AST-INT-2: capability.inspect → review.confirm through the real adapter and the real macOS sandbox", async () => {
+    // Same environment requirement as AST-INT: a ready QCoDeS Python runtime
+    // (the capability service runs the real seatbelt sandbox worker).
+    const { environments } = await client.call("runtime.environment.list", {});
+    const ready = environments.find((environment) => environment.status === "ready");
+    expect(ready, "AST-INT-2 requires a ready Python environment with QCoDeS").toBeTruthy();
+    await client.call("runtime.environment.select", { kind: ready!.kind, path: ready!.path });
+
+    const saved = await client.call("station.assistant.draft.save", { name: "AST-INT-2 Station" });
+    const draft = saved.draft;
+    const source = [
+      "from qcodes.instrument import Instrument",
+      "class AstInt2Driver(Instrument):",
+      "    def __init__(self, name, address=None, timeout=1):",
+      "        super().__init__(name)",
+      "        self.add_parameter('voltage')",
+      "",
+    ].join("\n");
+    const staged = await client.call("station.assistant.driver.attachment.stage", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      target: { kind: "add" },
+      sourceOrigin: "imported",
+      sourceFileName: "ast_int2_driver.py",
+      source,
+      moduleName: "ast_int2_driver",
+      className: "AstInt2Driver",
+      dependencies: [],
+      evidence: { manufacturer: "Example Instruments", model: "D-INT-2", transport: "visa" },
+    });
+    const { attachments } = await client.call("station.assistant.driver.attachment.list", { draftId: draft.draftId });
+    const { attachment, driver } = attachments[0]!;
+    const reviewed = await client.call("station.assistant.driver.review.confirm", {
+      draftId: draft.draftId,
+      expectedRevision: staged.draft.revision,
+      attachmentId: attachment.attachmentId,
+      driverRevisionId: driver.driverRevisionId,
+      sourceSha256: driver.sourceSha256,
+      reviewedDigest: driver.reviewedDigest,
+      policyRevision: "qdevbot.driver-review/1",
+      confirmed: true,
+    });
+
+    // Real sandboxed observation of the exact instrument binding.
+    const model = {
+      schemaVersion: "qdevbot.station-yaml-builder/1" as const,
+      instruments: [
+        {
+          name: "meter",
+          driverRevisionId: driver.driverRevisionId,
+          address: "USB0::1::INSTR",
+          init: [{ name: "timeout", value: { kind: "number" as const, value: 2 } }],
+          parameters: [{ path: "voltage", label: "Voltage", unit: "V" }],
+        },
+      ],
+    };
+    const { inventory } = await client.call("station.assistant.driver.capability.inspect", {
+      draftId: draft.draftId,
+      expectedRevision: reviewed.draft.revision,
+      model,
+      instrumentName: "meter",
+    });
+    expect(inventory.schemaVersion).toBe("qdevbot.station-driver-capability/1");
+    expect(inventory.observationStatus).toBe("observed");
+    expect(inventory.sandbox.attested).toBe(true);
+    expect(inventory.instrumentName).toBe("meter");
+    expect(inventory.runtimeVerified).toBe(false);
+    expect(inventory.trustedInventoryCompletion).toBe(false);
+    expect(inventory.complete).toBe(false);
+    expect(inventory.externalIoAllowed).toBe(false);
+    expect(inventory.allowedParameterPaths).toEqual([]);
+    expect(inventory.attempts).toEqual([]);
+    expect(inventory.truncation).toBeNull();
+    expect(inventory.suggestedParameterPaths).toContain("voltage");
+    expect(inventory.parameters.map((parameter) => parameter.path)).toContain("voltage");
+
+    // Fail-closed confirm: a wrong list hash is refused verbatim.
+    const sortedSuggested = [...inventory.suggestedParameterPaths].sort();
+    await expect(
+      client.call("station.assistant.driver.capability.review.confirm", {
+        expectedInventoryId: inventory.inventoryId,
+        expectedSuggestedParameterPathsSha256: createHash("sha256").update('["wrong"]').digest("hex"),
+        confirmed: true,
+      }),
+    ).rejects.toThrow("Observed parameter list changed before review.");
+
+    const { review } = await client.call("station.assistant.driver.capability.review.confirm", {
+      expectedInventoryId: inventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: createHash("sha256")
+        .update(JSON.stringify(sortedSuggested), "utf8")
+        .digest("hex"),
+      confirmed: true,
+    });
+    expect(review.schemaVersion).toBe("qdevbot.station-driver-capability-review/1");
+    expect(review.confirmed).toBe(true);
+    expect(review.inventoryId).toBe(inventory.inventoryId);
+    expect(review.allowedParameterPaths).toEqual(sortedSuggested);
+    expect(review.reviewedParameterPathsSha256).toBe(
+      createHash("sha256").update(JSON.stringify(sortedSuggested), "utf8").digest("hex"),
+    );
+  }, 180_000);
 });

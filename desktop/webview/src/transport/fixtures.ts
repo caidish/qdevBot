@@ -121,6 +121,7 @@ export function fixtureStations(): DesktopStationSummary[] {
       health: "healthy",
       safetyLock: false,
       controlReadiness: "ready",
+      executionTrustStatus: "bundled-pinned",
     },
     {
       stationId: "station-real-02",
@@ -132,7 +133,175 @@ export function fixtureStations(): DesktopStationSummary[] {
       safetyLock: false,
       controlReadiness: "driver-unverified",
     },
+    fixturePromotedStation(),
+    fixtureStaleTrustStation(),
+    fixtureUnresolvedTrustStation(),
   ];
+}
+
+/** 64-hex fixture revision ID; the Library stationId is derived as qdst_<revision>. */
+export const FIXTURE_PROMOTED_STATION_REVISION_ID =
+  "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4";
+
+/**
+ * Promoted Library Station whose safety provider resolved but whose drivers
+ * were never runtime-probed: controlReadiness "driver-unverified", per-driver
+ * probeStatus not-run/stale. It is the station.driver.probe target for UI
+ * tests — the probe can never make it "ready".
+ */
+export function fixturePromotedStation(): DesktopStationSummary {
+  const stationRevisionId = FIXTURE_PROMOTED_STATION_REVISION_ID;
+  const stationId = `qdst_${stationRevisionId}`;
+  const manifestSha256 = "sha256:promoted03-manifest";
+  const runtimeFingerprintHash = "sha256:promoted03-runtime";
+  return {
+    stationId,
+    name: "Promoted Probe Lab",
+    profilePath: "/registry/promoted-probe-lab/station.yaml",
+    profileHash: "sha256:promoted03",
+    stationType: "local",
+    health: "unknown",
+    safetyLock: false,
+    controlReadiness: "driver-unverified",
+    stationRevisionId,
+    stationRevisionManifestSha256: manifestSha256,
+    runtimeFingerprintHash,
+    executionTrustStatus: "missing",
+    drivers: [
+      {
+        driverRevisionId: "b2c3d4e5b2c3d4e5b2c3d4e5b2c3d4e5b2c3d4e5b2c3d4e5b2c3d4e5b2c3d4e5",
+        sourceSha256: "sha256:src-mock-dmm",
+        capabilityRevisionId: "sha256:cap-mock-dmm",
+        moduleName: "mock_dmm",
+        className: "MockDmm",
+        dependencies: [],
+        probeStatus: "not-run",
+      },
+      {
+        driverRevisionId: "c3d4e5f6c3d4e5f6c3d4e5f6c3d4e5f6c3d4e5f6c3d4e5f6c3d4e5f6c3d4e5f6",
+        sourceSha256: "sha256:src-mock-lockin",
+        capabilityRevisionId: "sha256:cap-mock-lockin",
+        moduleName: "mock_lockin",
+        className: "MockLockin",
+        dependencies: [],
+        probeStatus: "stale",
+      },
+    ],
+    promotion: {
+      schemaVersion: "qdevbot.station-promotion/1",
+      stationId,
+      stationRevisionId,
+      manifestSha256,
+      runtimeFingerprintHash,
+      qcodesValidatedHash: "sha256:promoted03-qcodes",
+      controlReadiness: "driver-unverified",
+      providerResolved: true,
+      promotedAt: "2026-07-28T08:00:00.000Z",
+      userDriverCodeExecuted: false,
+    },
+  };
+}
+
+/** 64-hex revision ID for the stale-trust fixture Station. */
+export const FIXTURE_STALE_TRUST_REVISION_ID =
+  "d4e5f6a7d4e5f6a7d4e5f6a7d4e5f6a7d4e5f6a7d4e5f6a7d4e5f6a7d4e5f6a7";
+
+/**
+ * Promoted Library Station whose driver execution authorization no longer
+ * matches the current revision authority: executionTrustStatus "stale".
+ * The only honest remedy is a fresh execution-trust review of the revision.
+ */
+export function fixtureStaleTrustStation(): DesktopStationSummary {
+  const stationRevisionId = FIXTURE_STALE_TRUST_REVISION_ID;
+  const stationId = `qdst_${stationRevisionId}`;
+  return {
+    stationId,
+    name: "Stale Trust Lab",
+    profilePath: "/registry/stale-trust-lab/station.yaml",
+    profileHash: "sha256:stale04",
+    stationType: "local",
+    health: "unknown",
+    safetyLock: false,
+    controlReadiness: "driver-unverified",
+    stationRevisionId,
+    stationRevisionManifestSha256: "sha256:stale04-manifest",
+    runtimeFingerprintHash: "sha256:stale04-runtime",
+    executionTrustStatus: "stale",
+    drivers: [
+      {
+        driverRevisionId: "f6a7b8c9f6a7b8c9f6a7b8c9f6a7b8c9f6a7b8c9f6a7b8c9f6a7b8c9f6a7b8c9",
+        sourceSha256: "sha256:src-stale-dmm",
+        capabilityRevisionId: "sha256:cap-stale-dmm",
+        moduleName: "mock_dmm",
+        className: "MockDmm",
+        dependencies: [],
+        probeStatus: "stale",
+      },
+    ],
+    promotion: {
+      schemaVersion: "qdevbot.station-promotion/1",
+      stationId,
+      stationRevisionId,
+      manifestSha256: "sha256:stale04-manifest",
+      runtimeFingerprintHash: "sha256:stale04-runtime",
+      qcodesValidatedHash: "sha256:stale04-qcodes",
+      controlReadiness: "driver-unverified",
+      providerResolved: true,
+      promotedAt: "2026-07-27T08:00:00.000Z",
+      userDriverCodeExecuted: false,
+    },
+  };
+}
+
+/** 64-hex revision ID for the provider-unresolved trust fixture Station. */
+export const FIXTURE_UNRESOLVED_TRUST_REVISION_ID =
+  "e5f6a7b8e5f6a7b8e5f6a7b8e5f6a7b8e5f6a7b8e5f6a7b8e5f6a7b8e5f6a7b8";
+
+/**
+ * Promoted Library Station whose safety provider never resolved
+ * (controlReadiness "provider-unavailable"): an execution-trust authorization
+ * can land on it, but it must NEVER render control-ready.
+ */
+export function fixtureUnresolvedTrustStation(): DesktopStationSummary {
+  const stationRevisionId = FIXTURE_UNRESOLVED_TRUST_REVISION_ID;
+  const stationId = `qdst_${stationRevisionId}`;
+  return {
+    stationId,
+    name: "Unresolved Provider Lab",
+    profilePath: "/registry/unresolved-provider-lab/station.yaml",
+    profileHash: "sha256:unresolved05",
+    stationType: "local",
+    health: "unknown",
+    safetyLock: false,
+    controlReadiness: "provider-unavailable",
+    stationRevisionId,
+    stationRevisionManifestSha256: "sha256:unresolved05-manifest",
+    runtimeFingerprintHash: "sha256:unresolved05-runtime",
+    executionTrustStatus: "missing",
+    drivers: [
+      {
+        driverRevisionId: "a7b8c9d0a7b8c9d0a7b8c9d0a7b8c9d0a7b8c9d0a7b8c9d0a7b8c9d0a7b8c9d0",
+        sourceSha256: "sha256:src-unresolved-dmm",
+        capabilityRevisionId: "sha256:cap-unresolved-dmm",
+        moduleName: "mock_dmm",
+        className: "MockDmm",
+        dependencies: [],
+        probeStatus: "not-run",
+      },
+    ],
+    promotion: {
+      schemaVersion: "qdevbot.station-promotion/1",
+      stationId,
+      stationRevisionId,
+      manifestSha256: "sha256:unresolved05-manifest",
+      runtimeFingerprintHash: "sha256:unresolved05-runtime",
+      qcodesValidatedHash: "sha256:unresolved05-qcodes",
+      controlReadiness: "provider-unavailable",
+      providerResolved: false,
+      promotedAt: "2026-07-28T07:00:00.000Z",
+      userDriverCodeExecuted: false,
+    },
+  };
 }
 
 export function fixtureStationHealth(): DesktopStationHealth {
@@ -292,6 +461,23 @@ export const ADAPTER_CAPABILITIES: DesktopRequestMethod[] = [
   "station.list",
   "station.endpoint.add",
   "station.assistant.catalog",
+  "station.assistant.draft.save",
+  "station.assistant.draft.get",
+  "station.assistant.audit.list",
+  "station.assistant.driver.attachment.stage",
+  "station.assistant.driver.attachment.detach",
+  "station.assistant.driver.attachment.list",
+  "station.assistant.driver.capability.inspect",
+  "station.assistant.driver.capability.review.confirm",
+  "station.assistant.driver.review.confirm",
+  "station.assistant.profile.preview",
+  "station.assistant.revision.commit",
+  "station.revision.list",
+  "station.revision.get",
+  "station.revision.promote",
+  "station.driver.probe",
+  "station.revision.executionTrust.review",
+  "station.revision.executionTrust.confirm",
   "station.draft.validate",
   "station.create",
   "station.resource.discover",
@@ -361,6 +547,8 @@ export function fixtureStationCatalog(): StationCatalog {
       qcodesVersion: "0.56.0",
       qcodesSchemaPath: "env/lib/python3.11/site-packages/qcodes/station/schema.json",
       qcodesSchemaHash: "sha256:9f2c4a1b7e01",
+      pythonExecutableRealPath: "/Users/scientist/.qdevbot/runtime/py311/bin/python",
+      pythonExecutableSha256: "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
     },
     canonicalExampleYaml: [
       "instruments:",
@@ -397,6 +585,54 @@ export function fixtureStationCatalog(): StationCatalog {
         "Desktop removes initial_value and monitor from safe starter profiles. Writes and background monitoring must be explicit lifecycle-controlled actions.",
     },
   };
+}
+
+/**
+ * Fixture driver sources for the Station Assistant wizard (UI tests + dev).
+ * QCoDeS-style single-file classes: one top-level class, an explicit __init__
+ * taking `name` plus optional keyword arguments, and add_parameter hints the
+ * mock's static scan can extract without executing anything.
+ */
+export function fixtureDriverSourceDmm(): string {
+  return [
+    "from qcodes.instrument import Instrument",
+    "",
+    "",
+    "class MockDmm(Instrument):",
+    '    """Fixture digital multimeter driver (UI-only, never executed)."""',
+    "",
+    "    def __init__(self, name, address=None, timeout=5):",
+    "        super().__init__(name)",
+    "        self.address = address",
+    "        self.timeout = timeout",
+    "        self.add_parameter('voltage')",
+    "        self.add_parameter('current')",
+    "",
+    "    def self_test(self):",
+    "        return True",
+    "",
+  ].join("\n");
+}
+
+export function fixtureDriverSourceLockin(): string {
+  return [
+    "from qcodes.instrument import Instrument",
+    "",
+    "",
+    "class MockLockin(Instrument):",
+    '    """Fixture lock-in amplifier driver (UI-only, never executed)."""',
+    "",
+    "    def __init__(self, name, address=None, sensitivity=1.0):",
+    "        super().__init__(name)",
+    "        self.address = address",
+    "        self.sensitivity = sensitivity",
+    "        self.add_parameter('x')",
+    "        self.add_parameter('y')",
+    "",
+    "    def arm(self):",
+    '        return "armed"',
+    "",
+  ].join("\n");
 }
 
 export function fixtureAuditLog(experimentId: string): DesktopAuditEntry[] {
