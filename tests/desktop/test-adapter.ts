@@ -147,6 +147,7 @@ function setup(options: {
     startKernel: vi.fn(async () => ({ kernelId: `kernel-${++kernelCount}` })),
     stopKernel: vi.fn(async () => {}),
     bindInstrMcp: vi.fn(async () => ({ url: "http://127.0.0.1:8123/mcp", transport: "http", local: true })),
+    waitForControlFrontend: vi.fn(async () => {}),
     checkStation: vi.fn(async () => ({
       checkedAt: "2026-07-29T00:00:00.000Z",
       endpointStatus: "reachable",

@@ -774,6 +774,35 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     throw new Error(`InstrMCP did not become ready: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
   }
 
+  async waitForControlFrontend(kernelId: string, stationSnapshotId: string): Promise<void> {
+    if (
+      !this.controlBinding
+      || this.controlBinding.kernelId !== kernelId
+      || this.controlBinding.snapshotId !== stationSnapshotId
+      || !this.mcp
+    ) {
+      throw new Error("Consent frontend attestation does not match the active control kernel and frozen Station snapshot.");
+    }
+    const deadline = Date.now() + this.startTimeoutMs;
+    let lastError: unknown;
+    while (Date.now() < deadline) {
+      try {
+        const frontend = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_read_variable", {
+          name: "qdevbot_instrmcp_frontend",
+          detailed: true,
+        }));
+        if (matchesFrontendAttestation(frontend, this.controlBinding.frontendAttestationNonce)) return;
+        lastError = new Error("JupyterLab is running, but its InstrMCP consent toolbar has not attached to this control kernel.");
+      } catch (error) {
+        lastError = error;
+      }
+      await sleep(250);
+    }
+    throw new Error(
+      `InstrMCP consent frontend attestation timed out; hardware execution remains blocked: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    );
+  }
+
   async checkStation(_stationSnapshotId: string): Promise<DesktopStationHealth> {
     const checkedAt = new Date().toISOString();
     if (!this.mcp) return {

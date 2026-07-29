@@ -37,6 +37,7 @@ function setup(health = healthy()) {
     startKernel: vi.fn(async (_project, _experiment, mode) => ({ kernelId: `${mode}-kernel` })),
     stopKernel: vi.fn(async () => {}),
     bindInstrMcp: vi.fn(async () => {}),
+    waitForControlFrontend: vi.fn(async () => {}),
     checkStation: vi.fn(async () => health),
     requestGracefulStop: vi.fn(async () => ({ taskStatus: "stopped" })),
     runSafetyFinalization: vi.fn(async () => ({ finalReadbacks: { voltage: 0 } })),
@@ -66,9 +67,38 @@ describe("DesktopLifecycleSupervisor", () => {
     expect(result.runtime.controlExperimentId).toBe(first.experimentId);
     expect(result.session.status).toBe("running");
     expect(driver.bindInstrMcp).toHaveBeenCalledOnce();
+    expect(driver.waitForControlFrontend).toHaveBeenCalledWith("control-kernel", "snapshot-a");
+    expect(vi.mocked(driver.waitForControlFrontend!).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(driver.checkStation).mock.invocationCallOrder[0]);
     expect(events).toContain("project.server.ready");
+    expect(events).toContain("experiment.control.frontend.required");
+    expect(events).toContain("experiment.control.frontend.attested");
     expect(events).toContain("station.health");
     expect(events).toContain("experiment.control.ready");
+    expect(events.indexOf("experiment.control.frontend.required"))
+      .toBeLessThan(events.indexOf("experiment.control.frontend.attested"));
+    expect(events.indexOf("experiment.control.frontend.attested"))
+      .toBeLessThan(events.indexOf("station.health"));
+  });
+
+  it("fails closed before Station reads when the consent frontend does not attest", async () => {
+    const { first, driver, events, supervisor } = setup();
+    vi.mocked(driver.waitForControlFrontend!).mockRejectedValueOnce(new Error("frontend attestation timed out"));
+    await supervisor.openProject();
+
+    await expect(supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    })).rejects.toThrow(/attestation timed out/i);
+    expect(driver.bindInstrMcp).toHaveBeenCalledOnce();
+    expect(driver.checkStation).not.toHaveBeenCalled();
+    expect(driver.stopKernel).toHaveBeenCalledWith("control-kernel");
+    expect(events).toContain("experiment.control.frontend.required");
+    expect(events).not.toContain("experiment.control.frontend.attested");
+    expect(events).not.toContain("station.health");
+    expect(supervisor.getStatus()).toMatchObject({ kernel: "stopped", instrMcp: "failed", agent: "stopped" });
   });
 
   it("rejects a second control experiment until the active one is stopped", async () => {

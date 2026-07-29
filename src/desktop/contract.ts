@@ -609,6 +609,17 @@ export interface DesktopEventPayloads {
   "approval.resolved": { approvalId: string; decision: "denied" | "allowed" | "always-allowed-session" };
   "project.updated": { project: DesktopProjectSummary };
   "project.server.ready": { projectId: string; jupyterLabUrl: string; processState: string };
+  "experiment.control.frontend.required": {
+    experimentId: string;
+    sessionId: string;
+    controlKernelId: string;
+    jupyterLabUrl: string;
+  };
+  "experiment.control.frontend.attested": {
+    experimentId: string;
+    sessionId: string;
+    controlKernelId: string;
+  };
   "experiment.control.ready": {
     experimentId: string;
     sessionId: string;

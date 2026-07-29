@@ -33,6 +33,7 @@ export interface DesktopRuntimeDriver {
   ): Promise<{ kernelId: string }>;
   stopKernel(kernelId: string): Promise<void>;
   bindInstrMcp(kernelId: string, stationSnapshotId: string): Promise<DesktopMcpEndpoint | void>;
+  waitForControlFrontend(kernelId: string, stationSnapshotId: string): Promise<void>;
   checkStation(stationSnapshotId: string): Promise<DesktopStationHealth>;
   requestGracefulStop(experimentId: string): Promise<{ taskStatus: string }>;
   runSafetyFinalization(
@@ -261,6 +262,18 @@ export class DesktopLifecycleSupervisor {
         this.runtime.instrMcp = "connecting";
         const endpoint = await this.driver.bindInstrMcp(kernel.kernelId, experiment.stationSnapshotId!);
         mcpEndpoint = endpoint || undefined;
+        this.emit("experiment.control.frontend.required", {
+          experimentId: input.experimentId,
+          sessionId: session.sessionId,
+          controlKernelId: kernel.kernelId,
+          jupyterLabUrl: this.runtime.jupyterLabUrl!,
+        }, input.experimentId, session.sessionId);
+        await this.driver.waitForControlFrontend(kernel.kernelId, experiment.stationSnapshotId!);
+        this.emit("experiment.control.frontend.attested", {
+          experimentId: input.experimentId,
+          sessionId: session.sessionId,
+          controlKernelId: kernel.kernelId,
+        }, input.experimentId, session.sessionId);
         stationHealth = await this.driver.checkStation(experiment.stationSnapshotId!);
         this.emit("station.health", stationHealth, input.experimentId);
         if (
@@ -433,18 +446,34 @@ export class DesktopLifecycleSupervisor {
       "control",
       active.stationSnapshotId,
     );
-    const endpoint = await this.driver.bindInstrMcp(kernel.kernelId, active.stationSnapshotId);
-    const stationHealth = await this.driver.checkStation(active.stationSnapshotId);
-    this.emit("station.health", stationHealth, active.experimentId, active.sessionId);
-    if (
-      stationHealth.endpointStatus !== "reachable" ||
-      stationHealth.safetyLock ||
-      stationHealth.failures.length > 0
-    ) {
+    let endpoint: DesktopMcpEndpoint | void;
+    let stationHealth: DesktopStationHealth;
+    try {
+      endpoint = await this.driver.bindInstrMcp(kernel.kernelId, active.stationSnapshotId);
+      this.emit("experiment.control.frontend.required", {
+        experimentId: active.experimentId,
+        sessionId: active.sessionId,
+        controlKernelId: kernel.kernelId,
+        jupyterLabUrl: this.runtime.jupyterLabUrl!,
+      }, active.experimentId, active.sessionId);
+      await this.driver.waitForControlFrontend(kernel.kernelId, active.stationSnapshotId);
+      this.emit("experiment.control.frontend.attested", {
+        experimentId: active.experimentId,
+        sessionId: active.sessionId,
+        controlKernelId: kernel.kernelId,
+      }, active.experimentId, active.sessionId);
+      stationHealth = await this.driver.checkStation(active.stationSnapshotId);
+      this.emit("station.health", stationHealth, active.experimentId, active.sessionId);
+      if (
+        stationHealth.endpointStatus !== "reachable" ||
+        stationHealth.safetyLock ||
+        stationHealth.failures.length > 0
+      ) throw new Error("Station health check failed after runtime recovery; hardware execution remains blocked.");
+    } catch (error) {
       await this.driver.stopKernel(kernel.kernelId).catch(() => {});
       this.runtime.kernel = "failed";
       this.runtime.instrMcp = "failed";
-      throw new Error("Station health check failed after runtime recovery; hardware execution remains blocked.");
+      throw error;
     }
     const recovered: ActiveKernel = { ...active, kernelId: kernel.kernelId };
     this.control = recovered;
