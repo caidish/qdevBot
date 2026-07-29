@@ -35,6 +35,7 @@ import {
 import { LocalDesktopRuntimeDriver } from "./local-runtime-driver.js";
 import { simulatedStationControlDescriptor } from "./simulated-station-provider.js";
 import { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import { DesktopManagedRuntimeService } from "./managed-runtime-service.js";
 import { DesktopStationResourceService } from "./station-resource-service.js";
 import { DesktopCredentialStore } from "./credential-store.js";
 import type { MCPServerConfig } from "../config.js";
@@ -70,6 +71,7 @@ export interface DesktopAdapterOptions {
   emitEvent?: (event: DesktopEvent) => void;
   configService?: DesktopConfigService;
   runtimeEnvironmentService?: DesktopRuntimeEnvironmentService;
+  managedRuntimeService?: DesktopManagedRuntimeService;
   stationResourceService?: DesktopStationResourceService;
   credentialStore?: DesktopCredentialStore;
   stationRegistry?: DesktopStationRegistry;
@@ -244,6 +246,7 @@ export class DesktopAdapter {
   private readonly eventSink: (event: DesktopEvent) => void;
   private readonly configService: DesktopConfigService;
   private readonly runtimeEnvironmentService: DesktopRuntimeEnvironmentService;
+  private readonly managedRuntimeService: DesktopManagedRuntimeService;
   private readonly stationResourceService: DesktopStationResourceService;
   private readonly credentialStore: DesktopCredentialStore;
   private readonly stationDraftService: DesktopStationDraftService;
@@ -269,6 +272,10 @@ export class DesktopAdapter {
     this.runtimeEnvironmentService = options.runtimeEnvironmentService ?? new DesktopRuntimeEnvironmentService({
       configDirectory: this.configService.configDirectory,
     });
+    this.managedRuntimeService = options.managedRuntimeService ?? new DesktopManagedRuntimeService({
+      managedPath: this.runtimeEnvironmentService.managedEnvironmentPath,
+    });
+    this.managedRuntimeService.subscribeProgress((progress) => this.emit("runtime.setup.progress", progress));
     this.stationResourceService = options.stationResourceService ?? new DesktopStationResourceService({
       pythonPath: () => this.runtimeEnvironmentService.getSelectedPythonPath(),
       ledgerPath: join(this.configService.configDirectory, "station-assistant-operations.jsonl"),
@@ -575,13 +582,24 @@ export class DesktopAdapter {
         }
         case "runtime.environment.select": {
           const payload = request.payload as DesktopRequest<"runtime.environment.select">["payload"];
-          const runtime = this.lifecycle?.getStatus();
-          if (runtime && (runtime.projectServer !== "stopped" || runtime.controlExperimentId)) {
-            throw new Error("Close the active Project runtime before changing its Python environment.");
-          }
+          this.assertRuntimeInactive("changing its Python environment");
           return this.success(request, {
             environment: this.runtimeEnvironmentService.select(payload.kind, payload.path),
           }) as DesktopResponse<M>;
+        }
+        case "runtime.managed.status":
+          return this.success(request, { runtime: this.managedRuntimeService.status() }) as DesktopResponse<M>;
+        case "runtime.managed.install": {
+          this.assertRuntimeInactive("installing or repairing the managed runtime");
+          const payload = request.payload as DesktopRequest<"runtime.managed.install">["payload"];
+          this.activeRequestId = request.requestId;
+          try {
+            const runtime = this.managedRuntimeService.install(payload);
+            const environment = this.runtimeEnvironmentService.select("managed", runtime.managedPath);
+            return this.success(request, { runtime, environment }) as DesktopResponse<M>;
+          } finally {
+            if (this.activeRequestId === request.requestId) this.activeRequestId = null;
+          }
         }
         case "station.import": {
           const payload = request.payload as { projectId?: string; sourcePath: string; name?: string };
@@ -910,6 +928,13 @@ export class DesktopAdapter {
   private requireLifecycle(): DesktopLifecycleSupervisor {
     if (!this.lifecycle) throw new Error("No Desktop Project lifecycle is active.");
     return this.lifecycle;
+  }
+
+  private assertRuntimeInactive(action: string): void {
+    const runtime = this.lifecycle?.getStatus();
+    if (runtime && (runtime.projectServer !== "stopped" || runtime.controlExperimentId)) {
+      throw new Error(`Close the active Project runtime before ${action}.`);
+    }
   }
 
   private async closeCurrentProject(confirmStop: boolean): Promise<void> {

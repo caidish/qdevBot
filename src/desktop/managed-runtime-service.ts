@@ -186,7 +186,7 @@ export class DesktopManagedRuntimeService {
   private readonly releasesPath: string;
   private readonly lockPath: string;
   private readonly probeRunner: NonNullable<ManagedRuntimeOptions["probeRunner"]>;
-  private readonly onProgress: NonNullable<ManagedRuntimeOptions["onProgress"]>;
+  private readonly progressListeners = new Set<NonNullable<ManagedRuntimeOptions["onProgress"]>>();
 
   constructor(options: ManagedRuntimeOptions = {}) {
     this.managedPath = resolve(options.managedPath ?? join(homedir(), ".qdevbot", "runtime", "managed"));
@@ -200,7 +200,12 @@ export class DesktopManagedRuntimeService {
       ?? join(resourcesPath, "qdevbot-runtime", "manifest.json"),
     );
     this.probeRunner = options.probeRunner ?? ((pythonPath) => this.runProbe(pythonPath));
-    this.onProgress = options.onProgress ?? (() => {});
+    if (options.onProgress) this.progressListeners.add(options.onProgress);
+  }
+
+  subscribeProgress(listener: (progress: DesktopManagedRuntimeProgress) => void): () => void {
+    this.progressListeners.add(listener);
+    return () => this.progressListeners.delete(listener);
   }
 
   status(): DesktopManagedRuntimeStatus {
@@ -436,7 +441,8 @@ export class DesktopManagedRuntimeService {
   }
 
   private progress(phase: DesktopManagedRuntimeProgress["phase"], completed: number, total: number, summary: string): void {
-    this.onProgress({ phase, completed, total, summary });
+    const event = { phase, completed, total, summary };
+    for (const listener of this.progressListeners) listener(event);
   }
 
   private withLock<T>(operation: () => T): T {

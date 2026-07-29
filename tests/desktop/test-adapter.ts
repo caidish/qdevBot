@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { arch, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DesktopAdapter,
@@ -19,6 +21,7 @@ import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
 import type { DesktopRuntimeDriver } from "../../src/desktop/lifecycle-supervisor.js";
 import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
+import { DesktopManagedRuntimeService, type DesktopManagedRuntimeManifest } from "../../src/desktop/managed-runtime-service.js";
 import { DesktopStationResourceService } from "../../src/desktop/station-resource-service.js";
 import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
 
@@ -82,6 +85,7 @@ function request<M extends DesktopRequest["method"]>(
 
 function setup(options: {
   runtimeEnvironmentService?: DesktopRuntimeEnvironmentService;
+  managedRuntimeService?: DesktopManagedRuntimeService;
   stationResourceService?: DesktopStationResourceService;
   credentialStore?: DesktopCredentialStore;
 } = {}) {
@@ -137,6 +141,7 @@ function setup(options: {
     emitEvent: (event) => events.push(event),
     configService: new DesktopConfigService(join(projectPath, "test-config")),
     runtimeEnvironmentService: options.runtimeEnvironmentService,
+    managedRuntimeService: options.managedRuntimeService,
     stationResourceService: options.stationResourceService,
     credentialStore: options.credentialStore,
     stationRegistry,
@@ -500,6 +505,92 @@ describe("DesktopAdapter", () => {
       thinkingLevel: "xhigh",
     }));
     expect(await adapter.handle(request("runtime.environment.select", { kind: "conda", path: conda })))
+      .toMatchObject({ ok: false, error: { message: expect.stringMatching(/close the active Project runtime/i) } });
+  });
+
+  it("wires verified managed-runtime setup, progress, selection, and active-runtime blocking", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-adapter-managed-runtime-"));
+    roots.push(root);
+    const source = join(root, "source");
+    const bundle = join(root, "bundle");
+    const managedPath = join(root, "state", "managed");
+    mkdirSync(join(source, "bin"), { recursive: true });
+    mkdirSync(bundle);
+    const pythonPath = join(source, "bin", "python");
+    writeFileSync(pythonPath, "#!/bin/sh\nexit 0\n", "utf8");
+    chmodSync(pythonPath, 0o755);
+    const archivePath = join(bundle, "runtime.tar.gz");
+    execFileSync("tar", ["-czf", archivePath, "-C", source, "."]);
+    const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+    const versions = {
+      python: "3.13.5",
+      ipykernel: "6.30.0",
+      instrmcp: "2.3.5",
+      jupyterlab: "4.5.6",
+      qcodes: "0.56.0",
+    };
+    const manifest: DesktopManagedRuntimeManifest = {
+      schemaVersion: 1,
+      runtimeId: "qdevbot-python-3.13.5",
+      platform: platform(),
+      arch: arch(),
+      archive: "runtime.tar.gz",
+      archiveSha256: digest(archivePath),
+      pythonRelativePath: "bin/python",
+      versions,
+      files: { "bin/python": { sha256: digest(pythonPath) } },
+    };
+    const manifestPath = join(bundle, "manifest.json");
+    writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`, "utf8");
+    const probe = () => ({
+      pythonVersion: versions.python,
+      packages: {
+        ipykernel: versions.ipykernel,
+        instrmcp: versions.instrmcp,
+        jupyterlab: versions.jupyterlab,
+        qcodes: versions.qcodes,
+      },
+    });
+    const environmentService = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(root, "config"),
+      managedEnvironmentPath: managedPath,
+      processEnvironment: {},
+      condaEnvironmentRunner: () => [],
+      probeRunner: probe,
+    });
+    const managedService = new DesktopManagedRuntimeService({ managedPath, manifestPath, probeRunner: probe });
+    const { adapter, events, experiment, projectPath } = setup({
+      runtimeEnvironmentService: environmentService,
+      managedRuntimeService: managedService,
+    });
+
+    expect(await adapter.handle(request("runtime.managed.status", {})))
+      .toMatchObject({ ok: true, payload: { runtime: { state: "not-installed" } } });
+    expect(await adapter.handle(request("runtime.managed.install", {}))).toMatchObject({
+      ok: true,
+      payload: {
+        runtime: { state: "ready", versions },
+        environment: { kind: "managed", selected: true, status: "ready" },
+      },
+    });
+    expect(events.filter((event) => event.eventType === "runtime.setup.progress")).toEqual([
+      expect.objectContaining({ requestId: "request-runtime.managed.install", payload: expect.objectContaining({ phase: "verify", completed: 1, total: 5 }) }),
+      expect.objectContaining({ requestId: "request-runtime.managed.install", payload: expect.objectContaining({ phase: "extract", completed: 2, total: 5 }) }),
+      expect.objectContaining({ requestId: "request-runtime.managed.install", payload: expect.objectContaining({ phase: "probe", completed: 3, total: 5 }) }),
+      expect.objectContaining({ requestId: "request-runtime.managed.install", payload: expect.objectContaining({ phase: "activate", completed: 4, total: 5 }) }),
+      expect.objectContaining({ requestId: "request-runtime.managed.install", payload: expect.objectContaining({ phase: "complete", completed: 5, total: 5 }) }),
+    ]);
+
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    expect(await adapter.handle(request("runtime.managed.install", { repair: true, confirmRepair: true })))
       .toMatchObject({ ok: false, error: { message: expect.stringMatching(/close the active Project runtime/i) } });
   });
 

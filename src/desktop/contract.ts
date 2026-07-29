@@ -197,6 +197,16 @@ export interface DesktopRuntimeEnvironmentSummary {
   issues: string[];
 }
 
+export interface DesktopManagedRuntimeSummary {
+  state: "bundle-missing" | "not-installed" | "ready" | "invalid";
+  managedPath: string;
+  runtimeId?: string;
+  releasePath?: string;
+  manifestHash?: string;
+  versions: Record<string, string>;
+  issues: string[];
+}
+
 export interface DesktopHarnessState {
   goal: { id: string; objective: string; status: string; turnsUsed?: number } | null;
   queue: Array<{ id: string; objective: string; position: number }>;
@@ -296,6 +306,8 @@ export interface DesktopRequestPayloads {
   "runtime.environment.list": Record<string, never>;
   "runtime.environment.probe": { kind: "managed" | "conda" | "venv"; path: string };
   "runtime.environment.select": { kind: "managed" | "conda" | "venv"; path: string };
+  "runtime.managed.status": Record<string, never>;
+  "runtime.managed.install": { repair?: boolean; confirmRepair?: boolean };
   "station.import": { projectId?: string; sourcePath: string; name?: string };
   "station.list": { projectId?: string };
   "station.endpoint.add": { name: string; endpoint: DesktopMcpEndpoint };
@@ -367,6 +379,11 @@ export interface DesktopResponsePayloads {
   "runtime.environment.list": { environments: DesktopRuntimeEnvironmentSummary[] };
   "runtime.environment.probe": { environment: DesktopRuntimeEnvironmentSummary };
   "runtime.environment.select": { environment: DesktopRuntimeEnvironmentSummary };
+  "runtime.managed.status": { runtime: DesktopManagedRuntimeSummary };
+  "runtime.managed.install": {
+    runtime: DesktopManagedRuntimeSummary;
+    environment: DesktopRuntimeEnvironmentSummary;
+  };
   "station.import": { station: DesktopStationSummary };
   "station.list": { stations: DesktopStationSummary[] };
   "station.endpoint.add": { station: DesktopStationSummary };
@@ -487,6 +504,12 @@ export interface DesktopEventPayloads {
   "station.health": DesktopStationHealth;
   "runtime.failed": { component: string; summary: string; recoverable: boolean; affectedSessionId?: string };
   "runtime.recovered": { component: string; stationHealth: DesktopStationHealth; sessionId?: string };
+  "runtime.setup.progress": {
+    phase: "verify" | "extract" | "probe" | "activate" | "complete";
+    completed: number;
+    total: number;
+    summary: string;
+  };
   "safety.locked": {
     operationId: string;
     failedInstruments: string[];
@@ -582,6 +605,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "runtime.environment.list": true,
   "runtime.environment.probe": true,
   "runtime.environment.select": true,
+  "runtime.managed.status": true,
+  "runtime.managed.install": true,
   "station.import": true,
   "station.list": true,
   "station.endpoint.add": true,
