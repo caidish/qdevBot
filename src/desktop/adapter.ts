@@ -98,7 +98,7 @@ export interface DesktopAgentBridge {
   prompt(text: string): Promise<void>;
   abort(): Promise<void>;
   dispose(): Promise<void>;
-  continueAfterResume(health: DesktopStationHealth): Promise<void>;
+  continueAfterResume(health?: DesktopStationHealth): Promise<void>;
   subscribe(listener: (event: DesktopAgentBridgeEvent) => void): () => void;
   getHarnessState(): DesktopHarnessState;
   getInstrMcpConfiguration(): DesktopInstrMcpConfiguration;
@@ -219,10 +219,12 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
     await this.bot.dispose();
   }
 
-  async continueAfterResume(health: DesktopStationHealth): Promise<void> {
+  async continueAfterResume(health?: DesktopStationHealth): Promise<void> {
     const summary = [
       "QDevBot Desktop resumed this persistent Session.",
-      `Fresh Station health: ${JSON.stringify(health)}.`,
+      health
+        ? `Fresh Station health: ${JSON.stringify(health)}.`
+        : "This is an analysis Session. No Station, QCoDeS instrument, or InstrMCP access is attached.",
       "Continue from the current Station state. Do not replay an interrupted notebook cell, tool call, or hardware action.",
       "Any new hardware action must use the existing consent flow.",
     ].join("\n");
@@ -1123,24 +1125,76 @@ export class DesktopAdapter {
 
   private async resume(request: DesktopRequest<"session.resume">): Promise<DesktopResponse<"session.resume">> {
     const payload = request.payload;
-    await this.closeCurrentProject(false);
-    this.setProject(DesktopProjectStore.open(payload.projectPath));
-    await this.requireLifecycle().openProject();
+    if (this.project?.projectPath !== payload.projectPath) {
+      await this.closeCurrentProject(false);
+      this.setProject(DesktopProjectStore.open(payload.projectPath));
+    }
+    const project = this.requireProject();
+    const lifecycle = this.requireLifecycle();
+    await lifecycle.openProject();
+    const experiment = project.getProject().experiments.find(
+      (item) => item.experimentId === payload.experimentId,
+    );
+    const sourceSession = experiment?.sessions.find(
+      (item) => item.qdevbotSessionRef === payload.sessionRef,
+    );
+    if (!sourceSession) {
+      throw new Error("Persistent Agent Session is not linked to this Desktop Experiment.");
+    }
+    if (this.agentsBySession.has(sourceSession.sessionId)) {
+      throw new Error("This Session is already active; reattach with desktop.state.get instead of resuming it again.");
+    }
+    const profile = payload.profile ?? sourceSession.profile ?? "measurement";
+    const result = await lifecycle.startExperiment({
+      experimentId: payload.experimentId,
+      kernelMode: sourceSession.kernelMode,
+      model: sourceSession.model,
+      thinkingLevel: this.configService.get().thinkingLevel,
+      profile,
+      confirmConcurrentAnalysis: payload.confirmConcurrentAnalysis,
+    });
     this.experimentId = payload.experimentId;
-    const experiment = this.requireProject().getProject().experiments.find((item) => item.experimentId === payload.experimentId);
-    const session = experiment?.sessions.find((item) => item.qdevbotSessionRef === payload.sessionRef)
-      ?? experiment?.sessions[experiment.sessions.length - 1];
-    if (!session) throw new Error("Persistent Agent Session is not linked to this Desktop Experiment.");
-    this.sessionId = session.sessionId;
-    const binding = await this.createSessionAgent({
-      cwd: payload.projectPath,
-      resumeSession: payload.sessionRef,
-      profile: payload.profile ?? session.profile ?? "measurement",
-      instrumentAccess: "disabled",
-    }, payload.experimentId, session.sessionId, session.kernelMode);
-    await binding.agent.continueAfterResume(payload.stationHealth);
+    this.sessionId = result.session.sessionId;
+    if (sourceSession.kernelMode === "control") this.mcpEndpoint = result.mcpEndpoint ?? null;
+    let binding: DesktopAgentBinding | null = null;
+    try {
+      binding = await this.createSessionAgent({
+        cwd: payload.projectPath,
+        model: sourceSession.model,
+        thinkingLevel: this.configService.get().thinkingLevel,
+        resumeSession: payload.sessionRef,
+        profile,
+        instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
+        instrumentAccess: sourceSession.kernelMode === "control" ? "required" : "disabled",
+      }, payload.experimentId, result.session.sessionId, sourceSession.kernelMode);
+      await binding.agent.continueAfterResume(result.stationHealth);
+    } catch (error) {
+      if (binding) await this.disposeBinding(binding).catch(() => {});
+      if (sourceSession.kernelMode === "control") {
+        await lifecycle.stopExperiment(payload.experimentId, "user").catch(() => {});
+        this.mcpEndpoint = null;
+      } else {
+        await lifecycle.stopAnalysisSession(result.session.sessionId, "user").catch(() => {});
+      }
+      throw error;
+    }
+    if (binding.agent.sessionRef) {
+      result.session = project.updateSession(result.session.sessionId, {
+        qdevbotSessionRef: binding.agent.sessionRef,
+      });
+    }
+    this.appendAudit("recovery", "Persistent Agent Session resumed as a new run segment", {
+      sourceSessionId: sourceSession.sessionId,
+      resumedSessionId: result.session.sessionId,
+      kernelMode: sourceSession.kernelMode,
+      stationHealth: result.stationHealth,
+      callerHealthIgnored: payload.stationHealth !== undefined,
+    }, payload.experimentId, result.session.sessionId);
     this.emitHarnessState(binding, request.requestId);
-    return this.success(request, { session, runtime: this.runtimeStatus() }, session.sessionId);
+    return this.success(request, {
+      session: result.session,
+      runtime: this.runtimeStatus(),
+    }, result.session.sessionId);
   }
 
   private async replaceProjectAgent(

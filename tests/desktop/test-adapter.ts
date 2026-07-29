@@ -130,7 +130,7 @@ function setup(options: {
   const experiment = projectStore.createExperiment({ name: "Adapter Experiment", stationId: station.stationId });
   projectStore.createSession({
     experimentId: experiment.experimentId,
-    kernelMode: "control",
+    kernelMode: "analysis",
     model: "gpt-5.6-terra",
     profile: "coding",
     qdevbotSessionRef: "/tmp/persistent.jsonl",
@@ -467,13 +467,15 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).candidates).toContainEqual(expect.objectContaining({ value: "/goal" }));
   });
 
-  it("resumes by persistent reference and supplies Station health exactly once", async () => {
-    const { adapter, bridges, createAgentBridge, experiment, projectPath } = setup();
-    await adapter.handle(request("initialize", { projectPath }));
-    const stationHealth: DesktopStationHealth = {
+  it("resumes an analysis reference as a new segment and ignores caller health", async () => {
+    const { adapter, bridges, createAgentBridge, events, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const sourceSessionId = (initialized.payload as { project: { experiments: Array<{ sessions: Array<{ sessionId: string; qdevbotSessionRef?: string }> }> } })
+      .project.experiments[0].sessions.find((session) => session.qdevbotSessionRef === "/tmp/persistent.jsonl")!.sessionId;
+    const forgedStationHealth: DesktopStationHealth = {
       checkedAt: new Date().toISOString(),
       endpointStatus: "reachable",
-      instruments: [],
+      instruments: [{ id: "forged", name: "forged", status: "healthy", readings: { voltage: 99 } }],
       failures: [],
       safetyLock: false,
     };
@@ -482,17 +484,86 @@ describe("DesktopAdapter", () => {
       sessionRef: "/tmp/persistent.jsonl",
       projectPath,
       experimentId: experiment.experimentId,
-      stationHealth,
+      stationHealth: forgedStationHealth,
     }));
 
     expect(response.ok).toBe(true);
+    const resumedSession = (response.payload as { session: { sessionId: string; kernelMode: string } }).session;
+    expect(resumedSession).toMatchObject({ kernelMode: "analysis" });
+    expect(resumedSession.sessionId).not.toBe(sourceSessionId);
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
       resumeSession: "/tmp/persistent.jsonl",
       profile: "coding",
       instrumentAccess: "disabled",
     }));
+    expect(runtimeDriver.startKernel).toHaveBeenCalledWith(
+      projectPath,
+      experiment.experimentId,
+      "analysis",
+      undefined,
+    );
+    expect(runtimeDriver.bindInstrMcp).not.toHaveBeenCalled();
+    expect(runtimeDriver.checkStation).not.toHaveBeenCalled();
     expect(bridges[1].continueAfterResume).toHaveBeenCalledOnce();
-    expect(bridges[1].continueAfterResume).toHaveBeenCalledWith(stationHealth);
+    expect(bridges[1].continueAfterResume).toHaveBeenCalledWith(undefined);
+    expect(events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Persistent Agent Session resumed as a new run segment"
+    ))).toMatchObject({
+      sessionId: resumedSession.sessionId,
+      payload: { entry: { details: { sourceSessionId, callerHealthIgnored: true } } },
+    });
+  });
+
+  it("resumes control only after a fresh kernel, frontend attestation, and Station check", async () => {
+    const { adapter, bridges, createAgentBridge, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const first = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sourceSessionId = (first.payload as { session: { sessionId: string } }).session.sessionId;
+    await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }, sourceSessionId));
+    const forgedStationHealth: DesktopStationHealth = {
+      checkedAt: "2000-01-01T00:00:00.000Z",
+      endpointStatus: "reachable",
+      instruments: [{ id: "forged", name: "forged", status: "healthy", readings: { voltage: 99 } }],
+      failures: [],
+      safetyLock: false,
+    };
+
+    const response = await adapter.handle(request("session.resume", {
+      sessionRef: "/tmp/fake-session.jsonl",
+      projectPath,
+      experimentId: experiment.experimentId,
+      stationHealth: forgedStationHealth,
+    }));
+
+    expect(response.ok).toBe(true);
+    const resumedSessionId = (response.payload as { session: { sessionId: string } }).session.sessionId;
+    expect(resumedSessionId).not.toBe(sourceSessionId);
+    expect(runtimeDriver.startKernel).toHaveBeenLastCalledWith(
+      projectPath,
+      experiment.experimentId,
+      "control",
+      expect.any(String),
+    );
+    expect(runtimeDriver.waitForControlFrontend).toHaveBeenCalledTimes(2);
+    expect(runtimeDriver.checkStation).toHaveBeenCalledTimes(2);
+    expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
+      resumeSession: "/tmp/fake-session.jsonl",
+      instrumentAccess: "required",
+      instrMcpConfig: { url: "http://127.0.0.1:8123/mcp" },
+    }));
+    expect(bridges[2].continueAfterResume).toHaveBeenCalledWith(expect.objectContaining({
+      checkedAt: "2026-07-29T00:00:00.000Z",
+      instruments: [expect.objectContaining({ id: "demo_gate" })],
+    }));
+    expect(bridges[2].continueAfterResume).not.toHaveBeenCalledWith(forgedStationHealth);
   });
 
   it("returns an explicit unsupported-version error", async () => {

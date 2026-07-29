@@ -293,8 +293,10 @@ export interface DesktopRequestPayloads {
     sessionRef: string;
     projectPath: string;
     experimentId: string;
-    stationHealth: DesktopStationHealth;
+    /** Legacy caller hint; the adapter never trusts it in place of a fresh lifecycle check. */
+    stationHealth?: DesktopStationHealth;
     profile?: DesktopAgentProfile;
+    confirmConcurrentAnalysis?: boolean;
   };
   "session.stop": {
     projectId: string;
