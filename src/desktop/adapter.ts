@@ -36,6 +36,7 @@ import { LocalDesktopRuntimeDriver } from "./local-runtime-driver.js";
 import { simulatedStationControlDescriptor } from "./simulated-station-provider.js";
 import { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
 import { DesktopStationResourceService } from "./station-resource-service.js";
+import { DesktopCredentialStore } from "./credential-store.js";
 import type { MCPServerConfig } from "../config.js";
 
 export type DesktopAgentBridgeEvent = {
@@ -70,6 +71,7 @@ export interface DesktopAdapterOptions {
   configService?: DesktopConfigService;
   runtimeEnvironmentService?: DesktopRuntimeEnvironmentService;
   stationResourceService?: DesktopStationResourceService;
+  credentialStore?: DesktopCredentialStore;
   stationRegistry?: DesktopStationRegistry;
   stationDraftService?: DesktopStationDraftService;
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
@@ -243,6 +245,7 @@ export class DesktopAdapter {
   private readonly configService: DesktopConfigService;
   private readonly runtimeEnvironmentService: DesktopRuntimeEnvironmentService;
   private readonly stationResourceService: DesktopStationResourceService;
+  private readonly credentialStore: DesktopCredentialStore;
   private readonly stationDraftService: DesktopStationDraftService;
   private stationRegistry: DesktopStationRegistry | null;
   private readonly checkStation: NonNullable<DesktopAdapterOptions["checkStation"]>;
@@ -270,6 +273,7 @@ export class DesktopAdapter {
       pythonPath: () => this.runtimeEnvironmentService.getSelectedPythonPath(),
       ledgerPath: join(this.configService.configDirectory, "station-assistant-operations.jsonl"),
     });
+    this.credentialStore = options.credentialStore ?? new DesktopCredentialStore(this.configService.configDirectory);
     this.stationDraftService = options.stationDraftService ?? new DesktopStationDraftService();
     this.stationRegistry = options.stationRegistry ?? null;
     this.checkStation = options.checkStation ?? (async (station) => ({
@@ -613,7 +617,33 @@ export class DesktopAdapter {
           }) as DesktopResponse<M>;
         case "station.endpoint.add": {
           const payload = request.payload as { name: string; endpoint: Parameters<DesktopStationRegistry["addEndpoint"]>[1] };
-          const station = this.requireStationRegistry().addEndpoint(payload.name, payload.endpoint);
+          if (payload.endpoint.headers && payload.endpoint.credentialRef) {
+            throw new Error("Provide new endpoint headers or an existing credential reference, not both.");
+          }
+          let createdCredentialRef: string | undefined;
+          let credentialRef = payload.endpoint.credentialRef;
+          if (payload.endpoint.headers && Object.keys(payload.endpoint.headers).length > 0) {
+            const endpointUrl = new URL(payload.endpoint.url);
+            const loopback = ["127.0.0.1", "localhost", "::1"].includes(endpointUrl.hostname);
+            if (endpointUrl.protocol !== "https:" && !(loopback && endpointUrl.protocol === "http:")) {
+              throw new Error("Authenticated remote Station endpoints require HTTPS except for loopback testing.");
+            }
+            credentialRef = this.credentialStore.putStationEndpoint(payload.endpoint.headers);
+            createdCredentialRef = credentialRef;
+          } else if (credentialRef && !this.credentialStore.hasStationEndpoint(credentialRef)) {
+            throw new Error("Station endpoint credential reference is unavailable.");
+          }
+          let station;
+          try {
+            station = this.requireStationRegistry().addEndpoint(payload.name, {
+              ...payload.endpoint,
+              headers: undefined,
+              credentialRef,
+            });
+          } catch (error) {
+            if (createdCredentialRef) this.credentialStore.removeStationEndpoint(createdCredentialRef);
+            throw error;
+          }
           return this.success(request, { station: this.stationSummary(station) }) as DesktopResponse<M>;
         }
         case "station.assistant.catalog":

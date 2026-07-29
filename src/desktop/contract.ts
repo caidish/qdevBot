@@ -21,6 +21,7 @@ export interface DesktopMcpEndpoint {
   transport: "http" | "sse" | "stdio";
   local: boolean;
   headers?: Record<string, string>;
+  credentialRef?: string;
 }
 
 export interface DesktopStationSummary {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,6 +20,7 @@ import type { DesktopRuntimeDriver } from "../../src/desktop/lifecycle-superviso
 import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import { DesktopStationResourceService } from "../../src/desktop/station-resource-service.js";
+import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
 
 const roots: string[] = [];
 
@@ -82,6 +83,7 @@ function request<M extends DesktopRequest["method"]>(
 function setup(options: {
   runtimeEnvironmentService?: DesktopRuntimeEnvironmentService;
   stationResourceService?: DesktopStationResourceService;
+  credentialStore?: DesktopCredentialStore;
 } = {}) {
   const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-adapter-")));
   roots.push(projectPath);
@@ -136,11 +138,12 @@ function setup(options: {
     configService: new DesktopConfigService(join(projectPath, "test-config")),
     runtimeEnvironmentService: options.runtimeEnvironmentService,
     stationResourceService: options.stationResourceService,
+    credentialStore: options.credentialStore,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
     createRuntimeDriver: () => runtimeDriver,
   });
-  return { adapter, bridges, createAgentBridge, events, experiment, projectPath, runtimeDriver, station };
+  return { adapter, bridges, createAgentBridge, events, experiment, projectPath, runtimeDriver, station, stationRegistry };
 }
 
 describe("DesktopAdapter", () => {
@@ -245,8 +248,11 @@ describe("DesktopAdapter", () => {
     expect(models).toMatchObject({ ok: true, payload: { models: [{ modelId: "gpt-5.6-terra" }] } });
   });
 
-  it("rejects remote Station credentials instead of copying them into Station metadata", async () => {
-    const { adapter } = setup();
+  it("stores remote Station credentials privately and returns only non-secret Station metadata", async () => {
+    const privateConfig = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-station-credentials-")));
+    roots.push(privateConfig);
+    const credentialStore = new DesktopCredentialStore(privateConfig);
+    const { adapter, projectPath, stationRegistry } = setup({ credentialStore });
     const response = await adapter.handle(request("station.endpoint.add", {
       name: "Remote Station",
       endpoint: {
@@ -257,9 +263,46 @@ describe("DesktopAdapter", () => {
       },
     }));
 
+    expect(response).toMatchObject({ ok: true, payload: { station: { name: "Remote Station", stationType: "remote" } } });
+    const record = stationRegistry.list().find((candidate) => candidate.name === "Remote Station");
+    expect(record?.endpoint).toMatchObject({
+      url: "https://station.example/mcp",
+      transport: "http",
+      local: false,
+      credentialRef: expect.stringMatching(/^station-cred-/),
+    });
+    expect(credentialStore.resolveStationEndpoint(record!.endpoint!.credentialRef!)).toEqual({
+      authorization: "Bearer station-secret",
+    });
+    expect(statSync(credentialStore.path).mode & 0o777).toBe(0o600);
+    const publicArtifacts = [
+      JSON.stringify(response),
+      readFileSync(join(projectPath, "test-stations", record!.stationId, "station.json"), "utf8"),
+      readFileSync(join(projectPath, ".qdevbot", "project.json"), "utf8"),
+    ].join("\n");
+    expect(publicArtifacts).not.toContain("station-secret");
+    expect(publicArtifacts).not.toContain("Authorization");
+  });
+
+  it("rejects authenticated non-TLS remote Station endpoints without persisting credentials", async () => {
+    const privateConfig = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-station-credentials-")));
+    roots.push(privateConfig);
+    const credentialStore = new DesktopCredentialStore(privateConfig);
+    const { adapter } = setup({ credentialStore });
+
+    const response = await adapter.handle(request("station.endpoint.add", {
+      name: "Unsafe Remote",
+      endpoint: {
+        url: "http://station.example/mcp",
+        transport: "http",
+        local: false,
+        headers: { Authorization: "Bearer never-write-this" },
+      },
+    }));
+
     expect(response).toMatchObject({ ok: false, error: { code: "DESKTOP_OPERATION_FAILED" } });
-    expect(JSON.stringify(response)).not.toContain("station-secret");
-    expect(JSON.stringify(response)).not.toContain("Authorization");
+    expect(JSON.stringify(response)).not.toContain("never-write-this");
+    expect(credentialStore.hasStationEndpoint("station-cred-00000000-0000-4000-8000-000000000000")).toBe(false);
   });
 
   it("serves Project files, notebook summaries, and Dashboard persistence from the open Project", async () => {

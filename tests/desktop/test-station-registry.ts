@@ -104,7 +104,41 @@ describe("DesktopStationRegistry", () => {
       transport: "http",
       local: false,
     })).toThrow(/credential reference/i);
+    expect(() => registry.addEndpoint("Remote", {
+      url: "https://user:secret@station.example.test/mcp",
+      transport: "http",
+      local: false,
+    })).toThrow(/credential reference/i);
+    expect(() => registry.addEndpoint("Remote", {
+      url: "file:///tmp/mcp.sock",
+      transport: "stdio",
+      local: true,
+    })).toThrow(/remote Station/i);
     expect(registry.list()).toEqual([]);
+  });
+
+  it("persists only an opaque credential reference for a remote endpoint", () => {
+    const root = tempRoot("qdevbot-stations-");
+    const registry = new DesktopStationRegistry(root);
+    const credentialRef = "station-cred-00000000-0000-4000-8000-000000000000";
+
+    const station = registry.addEndpoint("  Shared remote  ", {
+      url: "https://station.example.test/mcp",
+      transport: "sse",
+      local: false,
+      credentialRef,
+    });
+
+    expect(station.name).toBe("Shared remote");
+    expect(station.endpoint).toEqual({
+      url: "https://station.example.test/mcp",
+      transport: "sse",
+      local: false,
+      credentialRef,
+    });
+    const persisted = readFileSync(join(root, station.stationId, "station.json"), "utf8");
+    expect(persisted).toContain(credentialRef);
+    expect(persisted).not.toMatch(/authorization|bearer|secret/i);
   });
 
   it("reuses one reviewed revision while keeping Project snapshots independent", () => {

@@ -162,17 +162,30 @@ export class DesktopStationRegistry {
   }
 
   addEndpoint(name: string, endpoint: DesktopMcpEndpoint): DesktopStationRecord {
+    const stationName = name.trim();
+    if (!stationName || stationName.length > 200) throw new Error("Remote Station name must contain 1 to 200 characters.");
     if (!endpoint.url) throw new Error("Station endpoint URL is required.");
     const parsed = new URL(endpoint.url);
-    if (parsed.username || parsed.password || parsed.search || endpoint.headers && Object.keys(endpoint.headers).length > 0) {
+    if (parsed.username || parsed.password || parsed.search || parsed.hash || endpoint.headers && Object.keys(endpoint.headers).length > 0) {
       throw new Error("Remote Station credentials must be stored as a private credential reference, not in endpoint or Station metadata.");
     }
+    if (!["http:", "https:"].includes(parsed.protocol) || !["http", "sse"].includes(endpoint.transport) || endpoint.local) {
+      throw new Error("A remote Station requires a user-managed HTTP(S) MCP endpoint.");
+    }
+    if (endpoint.credentialRef && !/^station-cred-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(endpoint.credentialRef)) {
+      throw new Error("Remote Station credential reference is invalid.");
+    }
     return this.persistValidatedProfile({
-      name,
+      name: stationName,
       stationType: "remote",
       stationYaml: "# User-managed remote endpoint; Station metadata is obtained during an explicit health check.\ninstruments: {}\n",
       controlReadiness: "missing-safety",
-      endpoint: { url: endpoint.url, transport: endpoint.transport, local: endpoint.local },
+      endpoint: {
+        url: parsed.toString(),
+        transport: endpoint.transport,
+        local: false,
+        credentialRef: endpoint.credentialRef,
+      },
     });
   }
 
