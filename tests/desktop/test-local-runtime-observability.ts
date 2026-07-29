@@ -51,16 +51,47 @@ describe("Local Desktop runtime observability normalization", () => {
   });
 
   it("requires every health readback to prove a non-stale live source", () => {
+    const expected = [
+      { instrument: "gate", parameter: "voltage" },
+      { instrument: "meter", parameter: "current" },
+    ];
     expect(validateFreshReadbacks([
       { query: { instrument: "gate", parameter: "voltage" }, value: 0.2, source: "live", stale: false },
-    ])).toEqual([]);
+      { query: { instrument: "meter", parameter: "current" }, value: null, source: "live", stale: false },
+    ], expected)).toEqual([]);
     expect(validateFreshReadbacks([
       { query: { instrument: "gate", parameter: "voltage" }, value: 0.2, source: "cache", stale: true },
       { query: { instrument: "meter", parameter: "current" }, error: "offline" },
-    ])).toEqual([
+    ], expected)).toEqual([
       "gate.voltage: health requires a fresh live read; cached or stale data was returned.",
       "meter.current: offline",
     ]);
+  });
+
+  it("rejects missing, duplicate, misidentified, and valueless health readbacks", () => {
+    const expected = [
+      { instrument: "gate", parameter: "voltage" },
+      { instrument: "meter", parameter: "current" },
+    ];
+    expect(validateFreshReadbacks([
+      { query: { instrument: "gate", parameter: "voltage" }, value: 0.2, source: "live", stale: false },
+    ], expected)).toContain("meter.current: declared live readback is missing.");
+    expect(validateFreshReadbacks([
+      { query: { instrument: "gate", parameter: "voltage" }, value: 0.2, source: "live", stale: false },
+      { query: { instrument: "gate", parameter: "voltage" }, value: 0.3, source: "live", stale: false },
+      { query: { instrument: "meter", parameter: "current" }, value: 1, source: "live", stale: false },
+    ], expected)).toContain("gate.voltage: declared live readback was returned 2 times.");
+    expect(validateFreshReadbacks([
+      { query: { instrument: "other", parameter: "current" }, value: 1, source: "live", stale: false },
+    ], expected)).toEqual(expect.arrayContaining([
+      "other.current: response was not declared by the frozen Station health descriptor.",
+      "gate.voltage: declared live readback is missing.",
+      "meter.current: declared live readback is missing.",
+    ]));
+    expect(validateFreshReadbacks([
+      { query: { instrument: "gate", parameter: "voltage" }, source: "live", stale: false },
+      { query: { instrument: "meter", parameter: "current" }, value: 1, source: "live", stale: false },
+    ], expected)).toContain("gate.voltage: live readback omitted a supported primitive value.");
   });
 
   it("requires the exact live MCP capability set and rejects dynamic tools", () => {

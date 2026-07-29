@@ -294,23 +294,50 @@ export function classifyReadingsAgainstBounds(
   return { status: "healthy" };
 }
 
-export function validateFreshReadbacks(value: unknown): string[] {
+export function validateFreshReadbacks(
+  value: unknown,
+  expectedQueries: Array<{ instrument: string; parameter: string }>,
+): string[] {
   const entries = Array.isArray(value) ? value : [value];
-  return entries.flatMap((entry, index) => {
+  const failures: string[] = [];
+  const keyFor = (instrument: string, parameter: string) => `${instrument}\0${parameter}`;
+  const expected = new Map(expectedQueries.map((query) => [keyFor(query.instrument, query.parameter), query]));
+  const counts = new Map<string, number>();
+  if (expected.size !== expectedQueries.length) failures.push("Station health descriptor contains duplicate readback queries.");
+  entries.forEach((entry, index) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      return [`Readback ${index + 1} returned a malformed response.`];
+      failures.push(`Readback ${index + 1} returned a malformed response.`);
+      return;
     }
     const record = entry as Record<string, unknown>;
     const query = record.query && typeof record.query === "object" && !Array.isArray(record.query)
       ? record.query as Record<string, unknown> : {};
-    const instrument = String(query.instrument ?? record.instrument ?? `readback-${index + 1}`);
-    const parameter = String(query.parameter ?? record.parameter ?? "unknown");
-    if (typeof record.error === "string") return [`${instrument}.${parameter}: ${record.error}`];
-    if (record.source !== "live" || record.stale !== false) {
-      return [`${instrument}.${parameter}: health requires a fresh live read; cached or stale data was returned.`];
+    const instrument = query.instrument ?? record.instrument;
+    const parameter = query.parameter ?? record.parameter;
+    if (typeof instrument !== "string" || !instrument || typeof parameter !== "string" || !parameter) {
+      failures.push(`Readback ${index + 1} omitted its instrument/parameter identity.`);
+      return;
     }
-    return [];
+    const key = keyFor(instrument, parameter);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!expected.has(key)) failures.push(`${instrument}.${parameter}: response was not declared by the frozen Station health descriptor.`);
+    if (typeof record.error === "string") {
+      failures.push(`${instrument}.${parameter}: ${record.error}`);
+      return;
+    }
+    if (record.source !== "live" || record.stale !== false) {
+      failures.push(`${instrument}.${parameter}: health requires a fresh live read; cached or stale data was returned.`);
+    }
+    if (observableValue(record.value) === undefined) {
+      failures.push(`${instrument}.${parameter}: live readback omitted a supported primitive value.`);
+    }
   });
+  for (const [key, query] of expected) {
+    const count = counts.get(key) ?? 0;
+    if (count === 0) failures.push(`${query.instrument}.${query.parameter}: declared live readback is missing.`);
+    else if (count > 1) failures.push(`${query.instrument}.${query.parameter}: declared live readback was returned ${count} times.`);
+  }
+  return failures;
 }
 
 export function validateControlToolNames(toolNames: readonly string[]): string[] {
@@ -1118,7 +1145,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         queries: JSON.stringify(queries),
         detailed: true,
       }));
-      failures = validateFreshReadbacks(result);
+      failures = validateFreshReadbacks(result, queries);
       if (failures.length === 0) return { result, failures };
       const entries = Array.isArray(result) ? result : [result];
       const retryable = entries.length > 0 && entries.every((entry) => (
