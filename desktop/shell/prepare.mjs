@@ -122,14 +122,29 @@ export async function prepare() {
 
   if (!FORCE && existsSync(STAMP_PATH)) {
     const stamp = JSON.parse(readFileSync(STAMP_PATH, "utf8"));
-    if (
+    const preparedBaseMatches =
       stamp.commit === pin.commit
       && stamp.tarballSha256 === pin.tarballSha256
-      && stamp.patchesHash === patchesHash
-      && stamp.productOverlayHash === productOverlayHash
-    ) {
+      && stamp.patchesHash === patchesHash;
+    if (preparedBaseMatches && stamp.productOverlayHash === productOverlayHash) {
       console.log(`[prepare] up to date: ${pin.commit} (${patchEntries.length} patches)`);
       return { skipped: true, stamp };
+    }
+    if (preparedBaseMatches) {
+      const extractDir = join(CACHE_DIR, `vscode-${pin.commit}`);
+      if (existsSync(extractDir)) {
+        const overlayKeys = overlayProduct(extractDir);
+        const nextStamp = {
+          ...stamp,
+          productOverlayHash,
+          productOverlayKeys: overlayKeys ?? [],
+          preparedAt: new Date().toISOString(),
+          stampId: randomUUID(),
+        };
+        writeFileSync(STAMP_PATH, `${JSON.stringify(nextStamp, null, 2)}\n`, "utf8");
+        console.log(`[prepare] refreshed product overlay in place: ${pin.commit}`);
+        return { skipped: false, stamp: nextStamp };
+      }
     }
   }
 

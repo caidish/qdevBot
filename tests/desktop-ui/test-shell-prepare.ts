@@ -143,14 +143,18 @@ describe("SHELL: Code - OSS reproducible prepare", () => {
     const environment = { QDEVBOT_SHELL_PRODUCT_OVERLAY: overlayPath };
     expect(runPrepare(environment).code).toBe(0);
     const first = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
+    const preservedBuildArtifact = join(cacheDir, "vscode-fixturecommit0001", "compiled-native-sentinel");
+    writeFileSync(preservedBuildArtifact, "preserve me");
 
     writeFileSync(overlayPath, JSON.stringify({ nameShort: "QDevBot Desktop B", applicationName: "qdevbot-desktop" }));
     const secondRun = runPrepare(environment);
     expect(secondRun.code).toBe(0);
     expect(secondRun.output).not.toContain("up to date");
+    expect(secondRun.output).toContain("refreshed product overlay in place");
     const second = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
     expect(second.productOverlayHash).not.toBe(first.productOverlayHash);
     expect(second.stampId).not.toBe(first.stampId);
+    expect(readFileSync(preservedBuildArtifact, "utf8")).toBe("preserve me");
     expect(JSON.parse(readFileSync(join(cacheDir, "vscode-fixturecommit0001", "product.json"), "utf8")).nameShort)
       .toBe("QDevBot Desktop B");
   });
