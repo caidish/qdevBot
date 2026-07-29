@@ -9,12 +9,22 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DesktopChildBridge, type BridgeDiagnostics } from "../../desktop/extension/src/child-bridge";
+import { DesktopChildBridge, desktopRequestTimeout, type BridgeDiagnostics } from "../../desktop/extension/src/child-bridge";
 import { AdapterHub, activateWithHandshake, buildSuccessMarker } from "../../desktop/extension/src/activation";
 import { WebviewRouter } from "../../desktop/extension/src/webview-router";
 
 const CLI = resolve(__dirname, "../../dist/cli.js");
 const SCHEMA = "1.0.0";
+
+describe("method-aware request deadlines", () => {
+  it("keeps paid turns and runtime operations beyond the interactive deadline", () => {
+    expect(desktopRequestTimeout({ method: "prompt" })).toBe(6 * 60 * 60_000);
+    expect(desktopRequestTimeout({ method: "runtime.managed.install" })).toBe(30 * 60_000);
+    expect(desktopRequestTimeout({ method: "experiment.stop" })).toBe(10 * 60_000);
+    expect(desktopRequestTimeout({ method: "station.health" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "config.get" })).toBe(30_000);
+  });
+});
 
 function collectDiagnostics(): { list: BridgeDiagnostics[]; sink: (d: BridgeDiagnostics) => void } {
   const list: BridgeDiagnostics[] = [];

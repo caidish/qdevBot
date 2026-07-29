@@ -7,8 +7,7 @@ import { redactValue } from "../../state/redact";
  * Display-only — never an approve button here.
  */
 export function ApprovalBanner() {
-  const { harness } = useDesktopState();
-  const approval = harness?.approval;
+  const { approval } = useDesktopState();
   if (!approval?.pending) return null;
   const redacted = redactValue("summary", approval.summary);
   const summary = typeof redacted === "string" && redacted !== "•••"

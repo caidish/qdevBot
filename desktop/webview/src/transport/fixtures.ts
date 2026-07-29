@@ -251,10 +251,9 @@ export function fixtureDashboardLayout(): DesktopDashboardLayout {
 }
 
 /**
- * Adapter capability mirror: the methods the CURRENT adapter implements
- * (contract DESKTOP_ADAPTER_CAPABILITIES), not every schema-allowed method.
- * A unit test pins set equality against the real contract export — never
- * hard-code a count.
+ * Methods the MOCK actually handles — and therefore advertises. This is a
+ * subset of the adapter's real capability set: the mock must never advertise
+ * a method it cannot answer (the capability test probes every entry).
  */
 export const ADAPTER_CAPABILITIES: DesktopRequestMethod[] = [
   "initialize",

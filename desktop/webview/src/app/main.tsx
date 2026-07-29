@@ -1,8 +1,8 @@
 /**
- * Standalone development entry. Mounts the app against the UI-only mock
- * transport so the whole shell is exercisable in a browser. The Desktop
- * extension mounts the same App with the in-process transport wired to the
- * real DesktopAdapter instead — this file is never part of that bundle.
+ * Production webview entry (extension host). VS Code host transport only —
+ * if the VS Code API is missing or acquisition fails, the app renders an
+ * explicit fatal screen and NEVER falls back to a mock. Development uses
+ * dev.tsx (Vite dev server), which is the only place the mock exists.
  */
 
 import { StrictMode } from "react";
@@ -10,21 +10,35 @@ import { createRoot } from "react-dom/client";
 import "../design/tokens.css";
 import "../design/app.css";
 import { DesktopClient } from "../transport/client";
-import { MockTransport } from "../transport/mock";
-import { createVsCodeTransport, hasVsCodeApi } from "../transport/vscode";
 import { DesktopStore, StoreProvider } from "../state/desktop-store";
+import { createVsCodeTransport } from "../transport/vscode";
 import { App } from "./App";
 
-// In the extension webview the transport is the VS Code host (real stdio
-// child); in the standalone Vite dev server it is the UI-only mock.
-const transport = hasVsCodeApi() ? createVsCodeTransport() : new MockTransport({ latency: 220 });
-const client = new DesktopClient(transport);
-const store = new DesktopStore(client);
+function renderFatal(message: string): void {
+  createRoot(document.getElementById("root")!).render(
+    <div className="qdb-center-page">
+      <div className="qdb-home">
+        <h1 className="qdb-home-title">QDevBot Desktop could not start</h1>
+        <p className="qdb-error-text" role="alert" data-testid="boot-fatal">
+          {message}
+        </p>
+      </div>
+    </div>,
+  );
+}
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <StoreProvider value={store}>
-      <App />
-    </StoreProvider>
-  </StrictMode>,
-);
+try {
+  const store = new DesktopStore(new DesktopClient(createVsCodeTransport()));
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <StoreProvider value={store}>
+        <App />
+      </StoreProvider>
+    </StrictMode>,
+  );
+} catch (error) {
+  renderFatal(
+    `The extension host webview API is unavailable: ${error instanceof Error ? error.message : String(error)}. ` +
+      "QDevBot Desktop cannot run without its real adapter transport.",
+  );
+}

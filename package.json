@@ -14,7 +14,7 @@
     "start": "node dist/cli.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "desktop:dev": "vite desktop/webview",
+    "desktop:dev": "vite desktop/webview --open /dev.html",
     "desktop:build": "vite build desktop/webview",
     "desktop:typecheck": "tsc -p desktop/webview/tsconfig.json",
     "desktop:prepare": "node desktop/shell/prepare.mjs",

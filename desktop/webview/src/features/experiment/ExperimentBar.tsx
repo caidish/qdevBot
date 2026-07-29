@@ -2,29 +2,30 @@ import { useState } from "react";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 
 /**
- * Experiment lifecycle controls. Stop Experiment always goes through the
- * contract preview (affected tasks, preserve-state capability, finalization
- * summary) before the graceful stop; Emergency Stop is always visible and
- * bypasses every other flow. Analysis starts require an explicit second
- * confirmation because only one Experiment owns instrument control.
+ * Experiment lifecycle controls: create, and start control or analysis
+ * Sessions (analysis requires an explicit second confirmation because only
+ * one Experiment owns instrument control). Stop and Emergency Stop live in
+ * the App-level safety strip, always bound to the control owner — never to
+ * whatever happens to be selected here.
  */
 export function ExperimentBar() {
   const store = useDesktopStore();
-  const { project, selection, runtime, stations, turnActive } = useDesktopState();
+  const { project, selection, runtime, settings } = useDesktopState();
   const [creating, setCreating] = useState(false);
   const [confirmAnalysis, setConfirmAnalysis] = useState(false);
-  const [stopPreview, setStopPreview] = useState<Awaited<ReturnType<typeof store.previewStop>> | null>(null);
-  const [confirmEStop, setConfirmEStop] = useState(false);
   const [suppressAnalysisWarning, setSuppressAnalysisWarning] = useState(false);
+  const [suppressionScope, setSuppressionScope] = useState<"project" | "session">("project");
 
   const experiment = project?.experiments.find((candidate) => candidate.experimentId === selection.experimentId) ?? null;
   if (!project) return null;
 
   const controlRunning = runtime?.controlExperimentId != null;
-  const controlElsewhere = controlRunning && runtime?.controlExperimentId !== experiment?.experimentId;
+  const controlSessionId = project.experiments
+    .find((item) => item.experimentId === runtime?.controlExperimentId)
+    ?.sessions.slice().reverse().find((session) => session.kernelMode === "control" && session.status === "running")?.sessionId;
 
   const startAnalysis = async () => {
-    if (controlElsewhere && !suppressAnalysisWarning) {
+    if (controlRunning && !store.isAnalysisWarningSuppressed(project.projectId, controlSessionId)) {
       setConfirmAnalysis(true);
       return;
     }
@@ -39,6 +40,11 @@ export function ExperimentBar() {
             <b>{experiment.name}</b>
             <span className="qdb-expbar-meta">
               {experiment.stationSnapshotId ? `station snapshot ${experiment.stationSnapshotId}` : "no Station snapshot"}
+            </span>
+            <span className="qdb-expbar-meta" data-testid="experiment-model">
+              {settings.defaultModel
+                ? `${settings.defaultModel} · thinking ${settings.thinkingLevel}`
+                : "model not configured"}
             </span>
           </>
         ) : (
@@ -61,21 +67,6 @@ export function ExperimentBar() {
             <button className="qdb-button" onClick={startAnalysis} data-testid="exp-start-analysis">
               Start analysis
             </button>
-            <button
-              className="qdb-button"
-              onClick={async () => setStopPreview(await store.previewStop(experiment.experimentId))}
-              disabled={turnActive}
-              data-testid="exp-stop"
-            >
-              Stop Experiment…
-            </button>
-            <button
-              className="qdb-button qdb-button--estop"
-              onClick={() => setConfirmEStop(true)}
-              data-testid="exp-estop"
-            >
-              ⬤ Emergency Stop
-            </button>
           </>
         )}
       </div>
@@ -97,91 +88,33 @@ export function ExperimentBar() {
                 onChange={(event) => setSuppressAnalysisWarning(event.target.checked)}
                 data-testid="analysis-suppress"
               />
-              Don't warn again for this Project
+              Suppress this warning for
+              <select
+                className="qdb-input"
+                value={suppressionScope}
+                onChange={(event) => setSuppressionScope(event.target.value as "project" | "session")}
+                aria-label="Analysis warning suppression scope"
+                data-testid="analysis-suppress-scope"
+              >
+                <option value="project">this Project</option>
+                <option value="session" disabled={!controlSessionId}>this control Session</option>
+              </select>
             </label>
             <div className="qdb-panel-actions">
               <button
                 className="qdb-button qdb-button--primary"
                 onClick={async () => {
                   setConfirmAnalysis(false);
-                  await store.startExperiment(experiment, "analysis");
+                  if (suppressAnalysisWarning) {
+                    store.suppressAnalysisWarning(suppressionScope, project.projectId, controlSessionId);
+                  }
+                  await store.startExperiment(experiment, "analysis", undefined, true);
                 }}
                 data-testid="analysis-confirm-yes"
               >
                 Start analysis kernel
               </button>
               <button className="qdb-button" onClick={() => setConfirmAnalysis(false)} data-testid="analysis-confirm-no">
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {stopPreview && experiment && (
-        <div className="qdb-dialog-backdrop" role="presentation">
-          <div className="qdb-dialog" role="alertdialog" aria-label="Stop Experiment preview" data-testid="stop-preview">
-            <h3>Stop “{experiment.name}”?</h3>
-            <p>{stopPreview.safetyFinalizationSummary}</p>
-            <h4>Affected tasks</h4>
-            <ul className="qdb-dialog-list" data-testid="stop-preview-tasks">
-              {stopPreview.affectedTasks.map((task) => (
-                <li key={task.id}>
-                  <span>{task.label}</span> <span className="qdb-tag">{task.status}</span>
-                </li>
-              ))}
-            </ul>
-            <div className="qdb-panel-actions">
-              <button
-                className="qdb-button qdb-button--danger"
-                onClick={async () => {
-                  setStopPreview(null);
-                  await store.stopExperiment(experiment.experimentId, false);
-                }}
-                data-testid="stop-confirm"
-              >
-                Stop and run safety finalization
-              </button>
-              {stopPreview.preserveDeclaredStateAllowed && (
-                <button
-                  className="qdb-button"
-                  onClick={async () => {
-                    setStopPreview(null);
-                    await store.stopExperiment(experiment.experimentId, true);
-                  }}
-                  data-testid="stop-preserve"
-                >
-                  Stop but preserve declared state
-                </button>
-              )}
-              <button className="qdb-button" onClick={() => setStopPreview(null)} data-testid="stop-cancel">
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {confirmEStop && experiment && (
-        <div className="qdb-dialog-backdrop" role="presentation">
-          <div className="qdb-dialog qdb-dialog--estop" role="alertdialog" aria-label="Emergency Stop" data-testid="estop-confirm">
-            <h3>⬤ Emergency Stop</h3>
-            <p>
-              This bypasses the Agent and the notebook and directly requests the Station abort plus
-              safety-finalization. Use it when anything looks wrong.
-            </p>
-            <div className="qdb-panel-actions">
-              <button
-                className="qdb-button qdb-button--estop"
-                onClick={async () => {
-                  setConfirmEStop(false);
-                  await store.emergencyStop(experiment.experimentId, "user-confirmed");
-                }}
-                data-testid="estop-confirm-yes"
-              >
-                Emergency Stop now
-              </button>
-              <button className="qdb-button" onClick={() => setConfirmEStop(false)} data-testid="estop-confirm-no">
                 Cancel
               </button>
             </div>
@@ -197,7 +130,7 @@ function NewExperimentDialog({ onClose }: { onClose: () => void }) {
   const { stations } = useDesktopState();
   const [name, setName] = useState("");
   const [notebook, setNotebook] = useState("experiment.ipynb");
-  const [stationId, setStationId] = useState("");
+  const [stationId, setStationId] = useState(stations[0]?.stationId ?? "");
   const [error, setError] = useState<string | null>(null);
 
   return (
@@ -209,8 +142,8 @@ function NewExperimentDialog({ onClose }: { onClose: () => void }) {
         data-testid="experiment-create"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (!name.trim()) {
-            setError("Name the Experiment.");
+          if (!name.trim() || !stationId) {
+            setError(!name.trim() ? "Name the Experiment." : "Choose a Station.");
             return;
           }
           const created = await store.createExperiment({
@@ -253,7 +186,7 @@ function NewExperimentDialog({ onClose }: { onClose: () => void }) {
             aria-label="Station"
             data-testid="exp-create-station"
           >
-            <option value="">Choose later</option>
+            <option value="" disabled>Choose a Station</option>
             {stations.map((station) => (
               <option key={station.stationId} value={station.stationId}>
                 {station.name} ({station.stationType} · {station.controlReadiness})
@@ -267,7 +200,7 @@ function NewExperimentDialog({ onClose }: { onClose: () => void }) {
         </p>
         {error && <p className="qdb-error-text" role="alert">{error}</p>}
         <div className="qdb-panel-actions">
-          <button className="qdb-button qdb-button--primary" type="submit" data-testid="exp-create-submit">
+          <button className="qdb-button qdb-button--primary" type="submit" disabled={!stationId} data-testid="exp-create-submit">
             Create
           </button>
           <button className="qdb-button" type="button" onClick={onClose} data-testid="exp-create-cancel">

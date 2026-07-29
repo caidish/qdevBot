@@ -1,0 +1,47 @@
+/**
+ * Bundle negative-sentinel test: a FRESH production build must contain no
+ * mock/fixture code and no source maps. The mock exists only behind the
+ * dev-server entry — Vite constant-folds it away, and this test proves it.
+ */
+
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const DIST = resolve(__dirname, "../../desktop/webview/dist");
+
+const MOCK_SENTINELS = [
+  "Simulated agent failure",
+  "/Users/scientist/Projects",
+  "MockTransport",
+  "fixtureRecentProjects",
+  "nextPickedPath",
+];
+
+describe("BUNDLE: production artifact contains no mock and no source maps", () => {
+  it("fresh build: executable JS has no mock/fixture sentinels, and no .map files exist", () => {
+    execFileSync("npm", ["run", "desktop:build"], {
+      stdio: "inherit",
+      env: { ...process.env, NODE_ENV: "production" },
+    });
+    const assetsDir = join(DIST, "assets");
+    expect(existsSync(assetsDir)).toBe(true);
+    const assets = readdirSync(assetsDir);
+    const jsFiles = assets.filter((name) => name.endsWith(".js"));
+    expect(jsFiles.length).toBeGreaterThan(0);
+
+    for (const file of jsFiles) {
+      const content = readFileSync(join(assetsDir, file), "utf8");
+      for (const sentinel of MOCK_SENTINELS) {
+        expect(content.includes(sentinel), `${file} leaked mock sentinel: ${sentinel}`).toBe(false);
+      }
+      // Mode proof: a true production bundle never contains dev React builds.
+      expect(content.includes("react.development"), `${file} is NOT a production React build`).toBe(false);
+      expect(content.includes("react-dom.development"), `${file} is NOT a production React build`).toBe(false);
+      // Production React is minified and far smaller than the dev build.
+      expect(content.length).toBeLessThan(500_000);
+    }
+    expect(assets.filter((name) => name.endsWith(".map"))).toEqual([]);
+  }, 180_000);
+});

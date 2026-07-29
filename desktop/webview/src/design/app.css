@@ -10,6 +10,33 @@ body,
   height: 100%;
 }
 
+.qdb-root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+}
+
+.qdb-root > .qdb-center-page,
+.qdb-root > .qdb-app {
+  flex: 1;
+  min-height: 0;
+}
+
+.qdb-root > .qdb-safety-strip,
+.qdb-root > .qdb-safety-banner,
+.qdb-root > .qdb-recovery-banner {
+  flex: none;
+}
+
+.qdb-center-page {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--qdb-bg-subtle);
+}
+
 body {
   margin: 0;
   overflow: hidden;
@@ -131,9 +158,34 @@ button:disabled {
 /* ---------- app shell ---------- */
 
 .qdb-app {
-  display: grid;
-  grid-template-rows: var(--qdb-topbar-height) 1fr;
-  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Topbar and every banner take only their natural height; the workspace
+ * always gets the rest — a banner can never eat the main area. */
+.qdb-app > .qdb-topbar,
+.qdb-app > .qdb-exit-banner,
+.qdb-app > .qdb-safety-banner,
+.qdb-app > .qdb-recovery-banner,
+.qdb-app > .qdb-approval-banner {
+  flex: none;
+}
+
+.qdb-app > .qdb-workspace {
+  flex: 1;
+  min-height: 0;
+}
+
+.qdb-app--narrow .qdb-crumb {
+  display: none;
+}
+
+.qdb-app--narrow .qdb-topbar {
+  row-gap: var(--qdb-space-1);
+  padding-top: 4px;
+  padding-bottom: 4px;
 }
 
 .qdb-topbar {
@@ -258,9 +310,114 @@ button:disabled {
 /* ---------- workspace ---------- */
 
 .qdb-workspace {
-  display: grid;
-  grid-template-columns: auto minmax(380px, 1fr) minmax(260px, 34%);
+  display: flex;
   min-height: 0;
+  min-width: 0;
+}
+
+.qdb-topbar,
+.qdb-workspace--narrow {
+  min-width: 0;
+}
+
+.qdb-topbar {
+  flex-wrap: wrap;
+  row-gap: var(--qdb-space-1);
+  min-width: 0;
+}
+
+.qdb-workspace--narrow {
+  flex-direction: column;
+  min-height: 0;
+}
+
+.qdb-narrow-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px var(--qdb-space-3);
+  border-bottom: 1px solid var(--qdb-border);
+  background: var(--qdb-bg-subtle);
+}
+
+.qdb-narrow-panel {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.qdb-narrow-panel > * {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.qdb-split {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.qdb-split-left {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.qdb-split-left > * {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.qdb-split-right {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.qdb-split-right > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.qdb-split-divider {
+  flex: 0 0 5px;
+  cursor: col-resize;
+  background: transparent;
+}
+
+.qdb-split-divider:hover,
+.qdb-split-divider:focus-visible {
+  background: var(--qdb-accent-subtle);
+  outline: none;
+}
+
+.qdb-split-divider:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--qdb-accent);
+}
+
+.qdb-split-toggle {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  z-index: 5;
+  width: 18px;
+  height: 44px;
+  margin-top: -22px;
+  border: 1px solid var(--qdb-border);
+  border-radius: var(--qdb-radius);
+  background: var(--qdb-bg);
+  color: var(--qdb-text-tertiary);
+  font-size: 10px;
+}
+
+.qdb-split-toggle:hover {
+  color: var(--qdb-text);
+  border-color: var(--qdb-border-strong);
 }
 
 /* ---------- experiment bar / dialogs / banners ---------- */
@@ -275,7 +432,8 @@ button:disabled {
 .qdb-expbar {
   display: flex;
   align-items: center;
-  gap: var(--qdb-space-3);
+  flex-wrap: wrap;
+  gap: var(--qdb-space-2) var(--qdb-space-3);
   padding: 6px var(--qdb-space-4);
   border-bottom: 1px solid var(--qdb-border);
   background: var(--qdb-bg);
@@ -285,18 +443,27 @@ button:disabled {
   display: flex;
   align-items: baseline;
   gap: var(--qdb-space-2);
+  flex: 1 1 140px;
   min-width: 0;
   font-size: var(--qdb-font-size-sm);
+  overflow: hidden;
+}
+
+.qdb-expbar-current b,
+.qdb-expbar-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .qdb-expbar-meta {
   color: var(--qdb-text-tertiary);
   font-size: var(--qdb-font-size-xs);
-  white-space: nowrap;
 }
 
 .qdb-expbar-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--qdb-space-2);
   margin-left: auto;
 }
@@ -410,6 +577,27 @@ button:disabled {
   color: var(--qdb-text-secondary);
 }
 
+.qdb-safety-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--qdb-space-2);
+  padding: 6px var(--qdb-space-3);
+  border-bottom: 1px solid var(--qdb-border);
+  background: var(--qdb-ok-subtle);
+  flex-shrink: 0;
+}
+
+.qdb-safety-strip-label {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--qdb-font-size-sm);
+  font-weight: 600;
+  color: var(--qdb-ok);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .qdb-recovery-banner {
   display: flex;
   align-items: center;
@@ -429,6 +617,7 @@ button:disabled {
 .qdb-notebook {
   display: flex;
   flex-direction: column;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   border-left: 1px solid var(--qdb-border);

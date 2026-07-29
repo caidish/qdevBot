@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
+import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
 import { redactDetails, redactValue } from "../../desktop/webview/src/state/redact";
@@ -18,7 +19,7 @@ afterEach(() => cleanup());
 async function renderWorkspace() {
   const transport = new MockTransport({ latency: 0 });
   const client = new DesktopClient(transport);
-  const store = new DesktopStore(client);
+  const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(
     <StoreProvider value={store}>
       <App />

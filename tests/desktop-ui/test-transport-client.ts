@@ -13,7 +13,7 @@ import {
   type DesktopResponse,
 } from "../../src/desktop/contract.js";
 import { DesktopClient, DesktopRequestError } from "../../desktop/webview/src/transport/client";
-import { ADAPTER_CAPABILITIES } from "../../desktop/webview/src/transport/fixtures";
+import { ADAPTER_CAPABILITIES, fixtureStationHealth } from "../../desktop/webview/src/transport/fixtures";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
 import { DESKTOP_SCHEMA_VERSION as WEBVIEW_SCHEMA_VERSION } from "../../desktop/webview/src/transport/types";
 
@@ -54,10 +54,86 @@ describe("webview schema mirror", () => {
 });
 
 describe("mock capabilities", () => {
-  it("advertise exactly the adapter's implemented capability set", () => {
-    expect(new Set(ADAPTER_CAPABILITIES)).toEqual(new Set(DESKTOP_ADAPTER_CAPABILITIES));
+  it("advertise a subset of the adapter's real capability set", () => {
+    const advertised = new Set(ADAPTER_CAPABILITIES);
+    const real = new Set(DESKTOP_ADAPTER_CAPABILITIES);
+    for (const method of advertised) {
+      expect(real.has(method), `mock advertises unhandled-by-adapter method: ${method}`).toBe(true);
+    }
+  });
+
+  it("initialize advertises exactly what the mock handles", async () => {
+    const mock = new MockTransport({ latency: 0 });
+    const client = new DesktopClient(mock);
+    const init = await client.call("initialize", { projectPath: "/tmp/fixture" });
+    expect(new Set(init.capabilities)).toEqual(new Set(ADAPTER_CAPABILITIES));
+  });
+
+  it("never advertises a method it cannot answer (probe every advertised method)", async () => {
+    const mock = new MockTransport({ latency: 0 });
+    for (const method of ADAPTER_CAPABILITIES) {
+      const response = await mock.request({
+        schemaVersion: DESKTOP_SCHEMA_VERSION,
+        requestId: `probe-${method}`,
+        sessionId: null,
+        method,
+        payload: PROBE_PAYLOADS[method] ?? {},
+      } as never);
+      expect(
+        (response as { error?: { code?: string } }).error?.code,
+        `mock advertises but does not handle: ${method}`,
+      ).not.toBe("NOT_IMPLEMENTED");
+    }
   });
 });
+
+/** Minimal payloads so probes exercise the handler, not a schema failure. */
+const PROBE_PAYLOADS: Record<string, unknown> = {
+  initialize: { projectPath: "/tmp/fixture" },
+  prompt: { text: "probe" },
+  complete: { text: "/", cursor: 1 },
+  "session.resume": { sessionRef: "x", projectPath: "/tmp/fixture", experimentId: "x", stationHealth: fixtureStationHealth() },
+  "project.create": { path: "/tmp/fixture", name: "probe" },
+  "project.open": { path: "/tmp/fixture" },
+  "project.close": { projectId: "proj-fixture-0001" },
+  "experiment.create": { projectId: "proj-fixture-0001", name: "probe" },
+  "experiment.start": {
+    projectId: "proj-fixture-0001",
+    experimentId: "squid-tip-vi-sweep-a1b2c3d4",
+    kernelMode: "analysis",
+    model: "anthropic/claude-sonnet-4",
+    thinkingLevel: "medium",
+  },
+  "experiment.stop": { projectId: "proj-fixture-0001", experimentId: "squid-tip-vi-sweep-a1b2c3d4" },
+  "experiment.stop.preview": { projectId: "proj-fixture-0001", experimentId: "squid-tip-vi-sweep-a1b2c3d4" },
+  "experiment.emergencyStop": { projectId: "proj-fixture-0001", experimentId: "squid-tip-vi-sweep-a1b2c3d4" },
+  "runtime.status": { projectId: "proj-fixture-0001" },
+  "runtime.recover": { projectId: "proj-fixture-0001", experimentId: "squid-tip-vi-sweep-a1b2c3d4", component: "kernel" },
+  "safety.status": { projectId: "proj-fixture-0001" },
+  "safety.resolve": { projectId: "proj-fixture-0001", experimentId: "squid-tip-vi-sweep-a1b2c3d4", confirmVerifiedRecovery: true },
+  "runtime.environment.probe": { kind: "venv", path: "/tmp/env" },
+  "runtime.environment.select": { kind: "venv", path: "/tmp/env" },
+  "station.import": { sourcePath: "/tmp/station.yaml" },
+  "station.endpoint.add": { name: "probe", endpoint: { url: "http://127.0.0.1:3000", transport: "http", local: false } },
+  "station.health": { projectId: "proj-fixture-0001", stationId: "station-sim-01", allowIdentityQueries: false },
+  "station.draft.validate": { name: "probe", stationYaml: "instruments: {}\n" },
+  "station.create": { name: "probe", stationYaml: "instruments: {}\n", validatedHash: "x" },
+  "station.resource.identityQuery": { discoveryId: "d", resourceId: "r", confirmed: true },
+  "notebook.summary": { projectId: "proj-fixture-0001", experimentId: "squid-tip-vi-sweep-a1b2c3d4" },
+  "project.files.list": { projectId: "proj-fixture-0001" },
+  "project.files.read": { projectId: "proj-fixture-0001", relativePath: "readme.md" },
+  "dashboard.layout.get": { projectId: "proj-fixture-0001", experimentId: "squid-tip-vi-sweep-a1b2c3d4" },
+  "dashboard.layout.save": {
+    projectId: "proj-fixture-0001",
+    experimentId: "squid-tip-vi-sweep-a1b2c3d4",
+    layout: { experimentId: "squid-tip-vi-sweep-a1b2c3d4", name: "probe", cards: [], updatedAt: new Date().toISOString() },
+  },
+  "config.saveProvider": { provider: "probe", apiKey: "sk-probe", defaultModel: "probe-model" },
+  "config.verifyProvider": { provider: "anthropic" },
+  "config.removeProvider": { provider: "probe", confirm: true },
+  "model.list": {},
+  "audit.list": { projectId: "proj-fixture-0001", experimentId: "squid-tip-vi-sweep-a1b2c3d4" },
+};
 
 describe("DesktopClient", () => {
   it("builds contract envelopes and unwraps typed payloads", async () => {
@@ -92,7 +168,7 @@ describe("DesktopClient", () => {
     expect(failure.recoverable).toBe(true);
   });
 
-  it("routes events to typed subscribers and ignores other families", async () => {
+  it("routes events to typed subscribers and never lets events steer the session target", async () => {
     const { listeners, transport } = fakeTransport((request) => okResponse(request, {}));
     const client = new DesktopClient(transport);
     const seen: string[] = [];
@@ -113,6 +189,15 @@ describe("DesktopClient", () => {
     for (const listener of listeners) listener(make("agent.message.delta", { text: "hello" }));
 
     expect(seen).toEqual(["hello"]);
+    // Explicit context is the ONLY way routing changes.
+    expect(client.sessionId).toBeNull();
+    client.setSessionContext("s1");
+    expect(client.sessionId).toBe("s1");
+    // A late event from another session cannot steal the target.
+    for (const listener of listeners) listener(make("agent.message.delta", { text: "other" }));
+    expect(client.sessionId).toBe("s1");
+    // Responses don't steer either: envelopes keep the explicit context.
+    await client.call("abort", {});
     expect(client.sessionId).toBe("s1");
   });
 });

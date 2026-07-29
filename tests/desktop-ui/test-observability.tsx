@@ -10,6 +10,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
+import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
 
@@ -18,7 +19,7 @@ afterEach(() => cleanup());
 async function renderWorkspace(latency = 0) {
   const transport = new MockTransport({ latency });
   const client = new DesktopClient(transport);
-  const store = new DesktopStore(client);
+  const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(
     <StoreProvider value={store}>
       <App />
@@ -198,6 +199,10 @@ describe("DASH: Measurement Dashboard", () => {
 describe("EXIT: /exit guard", () => {
   it("EXIT-1 consumes experiment.exit.requested and agent.view.clear; confirm stops, cancel keeps running", async () => {
     const { store } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find((session) => session.kernelMode === "control" && session.status === "running")!;
+    store.selectSession(experiment, controlSession);
+    await waitFor(() => expect(store.getState().viewBySession[controlSession.sessionId]?.hydrated).toBe(true));
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "/exit" } });
     fireEvent.click(screen.getByTestId("send-button"));
 

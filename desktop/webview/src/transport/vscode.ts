@@ -11,16 +11,8 @@ import type {
   DesktopResponse,
 } from "../../../../src/desktop/contract";
 import { DESKTOP_SCHEMA_VERSION, type DesktopTransport } from "./types";
-
-interface VsCodeApi {
-  postMessage(message: unknown): void;
-}
-
-declare global {
-  interface Window {
-    acquireVsCodeApi?: () => VsCodeApi;
-  }
-}
+import { collectSmokeReport } from "./smoke-report";
+import { getVsCodeApi } from "./vscode-api";
 
 export interface VsCodeTransport extends DesktopTransport {
   /** Native directory picker via the extension host (null when cancelled). */
@@ -32,7 +24,8 @@ export interface VsCodeTransport extends DesktopTransport {
 }
 
 export function createVsCodeTransport(): VsCodeTransport {
-  const api = window.acquireVsCodeApi!();
+  const api = getVsCodeApi();
+  if (!api) throw new Error("VS Code webview API is unavailable outside the extension host.");
   const listeners = new Set<(event: DesktopEvent) => void>();
   const deepLinkListeners = new Set<(target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }) => void>();
   const pending = new Map<string, (response: DesktopResponse) => void>();
@@ -90,6 +83,16 @@ export function createVsCodeTransport(): VsCodeTransport {
     }
     if (message.channel === "deep-link") {
       for (const listener of deepLinkListeners) listener(message.target);
+      return;
+    }
+    // Dev-smoke only: the host asks for real webview viewport/landmarks;
+    // echo the nonce so the host can trust the answer.
+    const smokeRequest = message as { channel?: string; nonce?: string };
+    if (smokeRequest.channel === "smoke-report-request") {
+      api.postMessage({
+        channel: "smoke-report",
+        ...collectSmokeReport(document, window, smokeRequest.nonce ?? null),
+      });
     }
   });
   api.postMessage({ channel: "webview-ready" });
@@ -128,5 +131,5 @@ export function createVsCodeTransport(): VsCodeTransport {
 }
 
 export function hasVsCodeApi(): boolean {
-  return typeof window !== "undefined" && typeof window.acquireVsCodeApi === "function";
+  return getVsCodeApi() !== null;
 }

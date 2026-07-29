@@ -5,6 +5,7 @@
  */
 
 import { createContext, useContext, useSyncExternalStore } from "react";
+import { createPrefsStore, sanitizeLayoutPrefs, type PrefsStore } from "./persistence";
 import type {
   DesktopExperimentSummary,
   DesktopHarnessState,
@@ -20,12 +21,13 @@ import { DesktopClient, DesktopRequestError } from "../transport/client";
 
 export type Screen = "welcome" | "settings" | "workspace";
 export type StreamItem =
-  | { kind: "user"; id: number; text: string }
-  | { kind: "assistant"; id: number; text: string }
-  | { kind: "thinking"; id: number; text: string }
+  | { kind: "user"; id: number; sourceId?: string; text: string }
+  | { kind: "assistant"; id: number; sourceId?: string; text: string }
+  | { kind: "thinking"; id: number; sourceId?: string; text: string }
   | {
       kind: "tool";
       id: number;
+      sourceId?: string;
       toolCallId: string;
       name: string;
       input: unknown;
@@ -34,6 +36,23 @@ export type StreamItem =
       isError?: boolean;
       status: "running" | "done";
     };
+
+export interface SessionViewState {
+  stream: StreamItem[];
+  turnActive: boolean;
+  harness: DesktopHarnessState | null;
+  agentError: string | null;
+  agentUnavailable: boolean;
+  approval: DesktopHarnessState["approval"];
+  approvalFromEvent: boolean;
+  /** Monotonic local mutation counter used to preserve live events during hydration. */
+  generation: number;
+  /** Generation of the most recent explicit /clear, if any. */
+  clearedGeneration: number;
+  hydrated: boolean;
+  hydrating: boolean;
+  hydrateError: string | null;
+}
 
 export interface Toast {
   id: number;
@@ -159,8 +178,11 @@ export interface DesktopState {
   turnActive: boolean;
   agentError: string | null;
   harness: DesktopHarnessState | null;
+  approval: DesktopHarnessState["approval"];
   toasts: Toast[];
   settings: SettingsState;
+  settingsSection: "instrmcp" | "diagnostics" | null;
+  analysisWarningSuppression: { projectIds: string[]; sessionIds: string[] };
   recents: RecentProject[];
   recentsLoading: boolean;
   tutorialBusy: boolean;
@@ -170,7 +192,7 @@ export interface DesktopState {
   measurements: MeasurementState;
   windows: Record<FloatingWindowId, FloatingWindowState>;
   dashboard: DashboardState;
-  exitRequested: { source: "slash-command" } | null;
+  exitRequested: { source: "slash-command"; experimentId: string | null; sessionId: string | null } | null;
   assistant: StationAssistantState;
   safety: DesktopSafetyState | null;
   recoveryNotice: { component: string; summary: string; recoverable: boolean } | null;
@@ -200,6 +222,17 @@ export interface DesktopState {
     next?: string;
   };
   agentUnavailable: boolean;
+  splitRatio: number;
+  rightCollapsed: boolean;
+  narrowMode: boolean;
+  narrowTab: "agent" | "notebook" | "pm";
+  bootError: string | null;
+  stopInFlight: boolean;
+  closeDialog: boolean;
+  /** True when the current context has no live view bucket (not a history). */
+  sessionViewUnavailable: boolean;
+  /** Per-session agent views, keyed by Desktop sessionId (or __project__). */
+  viewBySession: Record<string, SessionViewState>;
 }
 
 const initialSettings: SettingsState = {
@@ -227,8 +260,11 @@ const initialState: DesktopState = {
   turnActive: false,
   agentError: null,
   harness: null,
+  approval: { pending: false },
   toasts: [],
   settings: initialSettings,
+  settingsSection: null,
+  analysisWarningSuppression: { projectIds: [], sessionIds: [] },
   recents: [],
   recentsLoading: false,
   tutorialBusy: false,
@@ -275,35 +311,106 @@ const initialState: DesktopState = {
   },
   audit: { experimentId: null, entries: [], loading: false, error: null },
   agentUnavailable: false,
+  splitRatio: 0.62,
+  rightCollapsed: false,
+  narrowMode: false,
+  narrowTab: "agent",
+  bootError: null,
+  stopInFlight: false,
+  closeDialog: false,
+  sessionViewUnavailable: false,
+  viewBySession: {},
 };
 
 let streamSeq = 0;
 let toastSeq = 0;
 
+function emptySessionView(): SessionViewState {
+  return {
+    stream: [],
+    turnActive: false,
+    harness: null,
+    agentError: null,
+    agentUnavailable: false,
+    approval: { pending: false },
+    approvalFromEvent: false,
+    generation: 0,
+    clearedGeneration: -1,
+    hydrated: false,
+    hydrating: false,
+    hydrateError: null,
+  };
+}
+
+function clampWindowToViewport(
+  window: { open: boolean; minimized: boolean; x: number; y: number; width: number; height: number },
+  viewport: { width: number; height: number },
+): typeof window {
+  const width = Math.min(window.width, Math.max(280, viewport.width));
+  const height = Math.min(window.height, Math.max(200, viewport.height));
+  const x = Math.min(window.x, Math.max(0, viewport.width - width));
+  const y = Math.min(Math.max(40, window.y), Math.max(40, viewport.height - 60));
+  if (width === window.width && height === window.height && x === window.x && y === window.y) return window;
+  return { ...window, width, height, x, y };
+}
+
 export class DesktopStore {
   private state: DesktopState = initialState;
   private readonly listeners = new Set<() => void>();
   private auditLoadSequence = 0;
+  private hydrateRequestSequence = 0;
+  private readonly latestHydrateBySession = new Map<string, number>();
+  private readonly prefs: PrefsStore;
 
-  constructor(readonly client: DesktopClient) {
+  constructor(readonly client: DesktopClient, options: { prefs?: PrefsStore } = {}) {
+    this.prefs = options.prefs ?? createPrefsStore();
+    // Sanitize at the consumption point, against the CURRENT viewport: a
+    // window saved on a bigger screen must reopen with its title bar and an
+    // operable area inside this one.
+    const viewport =
+      typeof window !== "undefined"
+        ? { width: window.innerWidth, height: window.innerHeight }
+        : undefined;
+    const saved = sanitizeLayoutPrefs(this.prefs.load(), viewport);
+    this.state = {
+      ...this.state,
+      splitRatio: saved.splitRatio ?? this.state.splitRatio,
+      rightCollapsed: saved.rightCollapsed ?? false,
+      sidebarCollapsed: saved.sidebarCollapsed ?? false,
+      analysisWarningSuppression:
+        saved.analysisWarningSuppression ?? this.state.analysisWarningSuppression,
+      windows: saved.windows
+        ? {
+            instrument: { ...this.state.windows.instrument, ...saved.windows.instrument },
+            dashboard: { ...this.state.windows.dashboard, ...saved.windows.dashboard },
+          }
+        : this.state.windows,
+    };
     const deepLinker = (client.transportWithPicker as unknown as {
       onDeepLink?: (listener: (target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }) => void) => void;
     } | null)?.onDeepLink;
     deepLinker?.((target) => this.applyDeepLink(target));
 
-    client.on("agent.turn.started", () => {
+    client.on("agent.turn.started", (payload, event) => {
+      if (!this.forCurrent(event, "agent.turn.started", payload)) return;
       this.set({ turnActive: true, agentError: null, agentUnavailable: false });
+      this.syncCurrentBucket();
     });
-    client.on("agent.turn.completed", () => {
+    client.on("agent.turn.completed", (payload, event) => {
+      if (!this.forCurrent(event, "agent.turn.completed", payload)) return;
       this.set({ turnActive: false });
+      this.syncCurrentBucket();
     });
-    client.on("agent.message.delta", (payload) => {
+    client.on("agent.message.delta", (payload, event) => {
+      if (!this.forCurrent(event, "agent.message.delta", payload)) return;
       this.appendStreamText("assistant", payload.text);
     });
-    client.on("agent.thinking.delta", (payload) => {
+    client.on("agent.thinking.delta", (payload, event) => {
+      if (!this.forCurrent(event, "agent.thinking.delta", payload)) return;
       this.appendStreamText("thinking", payload.text);
     });
-    client.on("agent.tool.started", (payload) => {
+    client.on("agent.tool.started", (payload, event) => {
+      if (!this.forCurrent(event, "agent.tool.started", payload)) return;
       this.set({
         stream: [
           ...this.state.stream,
@@ -317,22 +424,31 @@ export class DesktopStore {
           },
         ],
       });
+      this.syncCurrentBucket();
     });
-    client.on("agent.tool.updated", (payload) => {
+    client.on("agent.tool.updated", (payload, event) => {
+      if (!this.forCurrent(event, "agent.tool.updated", payload)) return;
       this.patchTool(payload.toolCallId, { partialResult: payload.partialResult });
     });
-    client.on("agent.tool.completed", (payload) => {
+    client.on("agent.tool.completed", (payload, event) => {
+      if (!this.forCurrent(event, "agent.tool.completed", payload)) return;
       this.patchTool(payload.toolCallId, {
         output: payload.output,
         isError: payload.isError,
         status: "done",
       });
     });
-    client.on("agent.error", (payload) => {
+    client.on("agent.error", (payload, event) => {
+      if (!this.forCurrent(event, "agent.error", payload)) return;
       this.set({ agentError: payload.message, turnActive: false, agentUnavailable: true });
+      this.syncCurrentBucket();
     });
-    client.on("harness.state", (payload) => {
-      this.set({ harness: payload });
+    client.on("harness.state", (payload, event) => {
+      if (!this.forCurrent(event, "harness.state", payload)) return;
+      const bucket = this.state.viewBySession[this.contextKey()];
+      const approval = bucket?.approvalFromEvent ? bucket.approval : payload.approval;
+      this.set({ harness: { ...payload, approval }, approval });
+      this.syncCurrentBucket();
     });
     client.on("project.updated", (payload) => {
       this.set({ project: payload.project });
@@ -348,36 +464,95 @@ export class DesktopStore {
       this.set({ recoveryNotice: null });
       this.pushToast("success", "Runtime recovered", `${payload.component} is back.`);
     });
-    client.on("agent.view.clear", () => {
-      this.set({ stream: [], agentError: null });
-    });
-    client.on("experiment.exit.requested", (payload) => {
-      this.set({ exitRequested: payload });
-    });
-    client.on("approval.pending", (payload) => {
-      const harness = this.state.harness;
-      if (!harness) return;
+    client.on("safety.locked", (payload, event) => {
       this.set({
-        harness: {
-          ...harness,
-          approval: {
-            pending: true,
-            approvalId: payload.approvalId,
+        safety: {
+          safetyLock: true,
+          lastFailure: {
+            occurredAt: event.occurredAt,
             summary: payload.summary,
-            sessionScopedAlwaysAllow: payload.sessionScopedAlwaysAllow,
+            operationId: payload.operationId,
+            failedInstruments: payload.failedInstruments,
+            lastReadings: payload.lastReadings,
           },
         },
+        ...(this.state.runtime
+          ? { runtime: { ...this.state.runtime, safetyLock: true } }
+          : {}),
       });
     });
-    client.on("approval.resolved", (payload) => {
-      const harness = this.state.harness;
-      if (!harness) return;
+    client.on("safety.resolved", () => {
       this.set({
-        harness: {
-          ...harness,
-          approval: { pending: false, sessionScopedAlwaysAllow: payload.decision === "always-allowed-session" },
+        safety: { safetyLock: false },
+        ...(this.state.runtime
+          ? { runtime: { ...this.state.runtime, safetyLock: false } }
+          : {}),
+      });
+    });
+    client.on("experiment.stopped", (_payload, event) => {
+      if (!event.experimentId || !event.sessionId) return;
+      const stoppedSession = this.state.project?.experiments
+        .find((experiment) => experiment.experimentId === event.experimentId)
+        ?.sessions.find((session) => session.sessionId === event.sessionId);
+      this.applySessionStatus(event.experimentId, {
+        sessionId: event.sessionId,
+        status: "stopped",
+        endedAt: event.occurredAt,
+      });
+      if (
+        stoppedSession?.kernelMode === "control" &&
+        this.state.runtime?.controlExperimentId === event.experimentId
+      ) {
+        this.set({
+          runtime: {
+            ...this.state.runtime,
+            controlExperimentId: undefined,
+            instrMcp: "disconnected",
+          },
+        });
+      }
+    });
+    client.on("agent.view.clear", (payload, event) => {
+      if (!this.forCurrent(event, "agent.view.clear", payload)) return;
+      this.set({ stream: [], agentError: null });
+      this.syncCurrentBucket(true);
+    });
+    client.on("experiment.exit.requested", (payload, event) => {
+      this.set({
+        exitRequested: {
+          source: payload.source,
+          experimentId: event.experimentId,
+          sessionId: event.sessionId,
         },
       });
+    });
+    client.on("approval.pending", (payload, event) => {
+      if (!this.forCurrent(event, "approval.pending", payload)) return;
+      const harness = this.state.harness;
+      const approval: DesktopHarnessState["approval"] = {
+        pending: true,
+        approvalId: payload.approvalId,
+        summary: payload.summary,
+        sessionScopedAlwaysAllow: payload.sessionScopedAlwaysAllow,
+      };
+      this.set({
+        approval,
+        ...(harness ? { harness: { ...harness, approval } } : {}),
+      });
+      this.syncCurrentBucket(false, true);
+    });
+    client.on("approval.resolved", (payload, event) => {
+      if (!this.forCurrent(event, "approval.resolved", payload)) return;
+      const harness = this.state.harness;
+      const approval: DesktopHarnessState["approval"] = {
+        pending: false,
+        sessionScopedAlwaysAllow: payload.decision === "always-allowed-session",
+      };
+      this.set({
+        approval,
+        ...(harness ? { harness: { ...harness, approval } } : {}),
+      });
+      this.syncCurrentBucket(false, true);
     });
     client.on("audit.appended", (payload, event) => {
       if (!event.experimentId || event.experimentId !== this.state.audit.experimentId) return;
@@ -472,10 +647,138 @@ export class DesktopStore {
         },
       });
     });
-    client.onAny((event) => {
-      if (event.sessionId && event.sessionId !== this.state.agentSessionId) {
-        this.set({ agentSessionId: event.sessionId });
+    client.on("desktop.settings.requested", (payload) => {
+      this.set({ settingsSection: payload.section });
+      if (this.state.screen !== "settings") this.pushHistory("settings");
+      void this.loadSettings();
+    });
+  }
+
+  /**
+   * Session isolation guard. Event key = its sessionId or "__project__" for
+   * the standalone Project Agent; context key = the explicit routing context
+   * or "__project__". Only equal keys repaint the visible view — everything
+   * else merges into its own bucket.
+   */
+  private eventKey(sessionId: string | null): string {
+    return sessionId ?? "__project__";
+  }
+
+  private contextKey(): string {
+    return this.eventKey(this.client.sessionId);
+  }
+
+  private forCurrent(event: { sessionId: string | null }, eventType: string, payload: unknown): boolean {
+    const key = this.eventKey(event.sessionId);
+    if (key !== this.contextKey()) {
+      this.mergeBucket(key, eventType, payload);
+      return false;
+    }
+    return true;
+  }
+
+  /** Merge an event into a background session bucket (no visible repaint). */
+  private mergeBucket(sessionId: string, eventType: string, payload: unknown): void {
+    const bucket = this.state.viewBySession[sessionId] ?? emptySessionView();
+    const next: SessionViewState = {
+      ...bucket,
+      stream: [...bucket.stream],
+      generation: bucket.generation + 1,
+    };
+    const body = payload as Record<string, unknown>;
+    if (eventType === "agent.turn.started") {
+      next.turnActive = true;
+      next.agentUnavailable = false;
+      next.agentError = null;
+    } else if (eventType === "agent.turn.completed") next.turnActive = false;
+    else if (eventType === "harness.state") {
+      const harness = payload as DesktopHarnessState;
+      if (!next.approvalFromEvent) next.approval = harness.approval;
+      next.harness = {
+        ...harness,
+        approval: next.approvalFromEvent ? next.approval : harness.approval,
+      };
+    }
+    else if (eventType === "agent.error") {
+      next.agentError = String(body.message ?? "");
+      next.agentUnavailable = true;
+      next.turnActive = false;
+    } else if (eventType === "agent.view.clear") {
+      next.stream = [];
+      next.agentError = null;
+      next.clearedGeneration = next.generation;
+    } else if (eventType === "approval.pending") {
+      next.approval = {
+        pending: true,
+        approvalId: String(body.approvalId),
+        summary: String(body.summary),
+        sessionScopedAlwaysAllow: Boolean(body.sessionScopedAlwaysAllow),
+      };
+      next.approvalFromEvent = true;
+      if (next.harness) {
+        next.harness = {
+          ...next.harness,
+          approval: next.approval,
+        };
       }
+    } else if (eventType === "approval.resolved") {
+      next.approval = {
+        pending: false,
+        sessionScopedAlwaysAllow: body.decision === "always-allowed-session",
+      };
+      next.approvalFromEvent = true;
+      if (next.harness) {
+        next.harness = {
+          ...next.harness,
+          approval: next.approval,
+        };
+      }
+    } else if (eventType === "agent.tool.started") {
+      next.stream.push({
+        kind: "tool",
+        id: (streamSeq += 1),
+        toolCallId: String(body.toolCallId),
+        name: String(body.name),
+        input: body.input,
+        status: "running",
+      } as never);
+    } else if (eventType === "agent.tool.updated" || eventType === "agent.tool.completed") {
+      next.stream = next.stream.map((item) =>
+        item.kind === "tool" && item.toolCallId === body.toolCallId
+          ? { ...item, ...(eventType === "agent.tool.updated" ? { partialResult: body.partialResult } : { output: body.output, isError: body.isError as boolean, status: "done" as const }) }
+          : item,
+      );
+    } else if (eventType === "agent.message.delta" || eventType === "agent.thinking.delta") {
+      const kind = eventType === "agent.message.delta" ? "assistant" : "thinking";
+      const last = next.stream[next.stream.length - 1];
+      if (last && last.kind === kind) next.stream[next.stream.length - 1] = { ...last, text: last.text + String(body.text ?? "") };
+      else next.stream.push({ kind, id: (streamSeq += 1), text: String(body.text ?? "") } as never);
+    }
+    this.set({ viewBySession: { ...this.state.viewBySession, [sessionId]: next } });
+  }
+
+  /** Mirror the visible view into the bucket of the current context key —
+   * buckets and the visible view never diverge for the live context. */
+  private syncCurrentBucket(cleared = false, approvalFromEvent = false): void {
+    const key = this.contextKey();
+    const bucket = this.state.viewBySession[key] ?? emptySessionView();
+    const generation = bucket.generation + 1;
+    this.set({
+      viewBySession: {
+        ...this.state.viewBySession,
+        [key]: {
+          ...bucket,
+          stream: this.state.stream,
+          turnActive: this.state.turnActive,
+          harness: this.state.harness,
+          agentError: this.state.agentError,
+          agentUnavailable: this.state.agentUnavailable,
+          approval: this.state.approval,
+          approvalFromEvent: approvalFromEvent || bucket.approvalFromEvent,
+          generation,
+          ...(cleared ? { clearedGeneration: generation } : {}),
+        },
+      },
     });
   }
 
@@ -491,6 +794,29 @@ export class DesktopStore {
     for (const listener of this.listeners) listener();
   }
 
+  private applySessionStatus(
+    experimentId: string,
+    patch: Pick<DesktopSessionSummary, "sessionId"> & Partial<DesktopSessionSummary>,
+  ): void {
+    const project = this.state.project;
+    if (!project) return;
+    this.set({
+      project: {
+        ...project,
+        experiments: project.experiments.map((experiment) =>
+          experiment.experimentId !== experimentId
+            ? experiment
+            : {
+                ...experiment,
+                sessions: experiment.sessions.map((session) =>
+                  session.sessionId === patch.sessionId ? { ...session, ...patch } : session,
+                ),
+              },
+        ),
+      },
+    });
+  }
+
   private appendStreamText(kind: "assistant" | "thinking", text: string): void {
     const stream = [...this.state.stream];
     const last = stream[stream.length - 1];
@@ -500,6 +826,7 @@ export class DesktopStore {
       stream.push({ kind, id: (streamSeq += 1), text });
     }
     this.set({ stream });
+    this.syncCurrentBucket();
   }
 
   private patchTool(
@@ -511,12 +838,23 @@ export class DesktopStore {
         item.kind === "tool" && item.toolCallId === toolCallId ? { ...item, ...patch } : item,
       ),
     });
+    this.syncCurrentBucket();
   }
 
   private pushToast(severity: Toast["severity"], title: string, body: string): void {
     const id = (toastSeq += 1);
     this.set({ toasts: [...this.state.toasts, { id, severity, title, body }] });
     setTimeout(() => this.dismissToast(id), 8000);
+  }
+
+  private allowRecoveredAction(action: string): boolean {
+    if (!this.state.bootError) return true;
+    this.pushToast(
+      "warning",
+      "Recover Desktop state first",
+      `${action} is disabled until the authoritative daemon state has been recovered.`,
+    );
+    return false;
   }
 
   dismissToast = (id: number): void => {
@@ -538,9 +876,60 @@ export class DesktopStore {
    * Falls back to Welcome with an explicit recovery notice when the last
    * Project's path is unavailable.
    */
+  /**
+   * App boot: FIRST ask the daemon for authoritative state. Only when
+   * desktop.state.get succeeds AND reports project: null do we fall back to
+   * recents — a daemon/protocol failure must never masquerade as "no active
+   * Project" and clobber an active control.
+   */
   bootstrap = async (): Promise<void> => {
     if (this.state.bootstrapped) return;
-    this.set({ bootstrapped: true, recentsLoading: true, stationsLoading: true });
+    let authoritative;
+    try {
+      authoritative = await this.client.call("desktop.state.get", {});
+    } catch (error) {
+      this.set({ bootError: describeError(error) });
+      this.pushToast("error", "State recovery failed", describeError(error));
+      return; // fail closed — stop here, keep known safe state
+    }
+    this.set({ bootstrapped: true, bootError: null });
+
+    if (authoritative.project) {
+      const { project, runtime, selection, harness, safety } = authoritative;
+      // Authoritative reattach sets the session routing context.
+      this.client.setSessionContext(selection.sessionId);
+      const contextKey = this.eventKey(selection.sessionId);
+      const existingView = this.state.viewBySession[contextKey] ?? emptySessionView();
+      this.set({
+        project,
+        runtime,
+        harness,
+        safety: safety ?? { safetyLock: false },
+        selection: { experimentId: selection.experimentId, sessionId: selection.sessionId },
+        agentSessionId: selection.sessionId,
+        viewBySession: {
+          ...this.state.viewBySession,
+          [contextKey]: { ...existingView, harness, hydrated: selection.sessionId === null },
+        },
+        screen: "workspace",
+        expandedExperiments: project.experiments.map((experiment) => experiment.experimentId),
+      });
+      void this.loadWelcome();
+      if (selection.experimentId) {
+        void this.loadDashboardLayout(selection.experimentId);
+        void this.loadNotebook(selection.experimentId);
+        void this.loadFiles();
+        if (selection.sessionId) {
+          const experiment = project.experiments.find((candidate) => candidate.experimentId === selection.experimentId);
+          const session = experiment?.sessions.find((candidate) => candidate.sessionId === selection.sessionId);
+          if (experiment && session) void this.hydrateSessionView(experiment, session);
+        }
+      }
+      return;
+    }
+
+    // Explicit "no active Project" from a healthy daemon → recents fallback.
+    this.set({ recentsLoading: true, stationsLoading: true });
     let recents: RecentProject[] = [];
     try {
       const { projects } = await this.client.call("project.recent.list", {});
@@ -563,9 +952,20 @@ export class DesktopStore {
     }
   };
 
+  /** Retry after an authoritative-state recovery failure. */
+  retryBootstrap = async (): Promise<void> => {
+    this.set({ bootstrapped: false, bootError: null });
+    await this.bootstrap();
+  };
+
   goHome = (): void => {
     this.set({ screen: "welcome", history: [], restoreNotice: null });
     void this.loadWelcome();
+  };
+
+  returnToWorkspace = (): void => {
+    if (!this.state.project) return;
+    this.set({ screen: "workspace", history: [] });
   };
 
   goBack = (): void => {
@@ -574,16 +974,32 @@ export class DesktopStore {
     if (previous) this.set({ screen: previous, history });
   };
 
-  /** Close the current Project via the contract and return to Welcome. */
-  closeProjectAndGoHome = async (): Promise<void> => {
-    const project = this.state.project;
-    if (project) {
-      try {
-        await this.client.call("project.close", { projectId: project.projectId });
-      } catch (error) {
-        this.pushToast("warning", "Project close reported an error", describeError(error));
-      }
+  /** Ask to close the Project. With an active control the UI must first show
+   * the three-option consequence dialog; without one, close directly. */
+  requestCloseProject = async (): Promise<void> => {
+    if (this.state.runtime?.controlExperimentId) {
+      this.set({ closeDialog: true });
+      return;
     }
+    await this.closeProjectConfirmed(false);
+  };
+
+  /** The dialog's resolution. cancel/keep-running never reach this; only an
+   * explicit Stop-and-Close does — exactly one project.close call. */
+  closeProjectConfirmed = async (confirmStop: boolean): Promise<void> => {
+    const project = this.state.project;
+    this.set({ closeDialog: false });
+    if (!project) {
+      this.goHome();
+      return;
+    }
+    try {
+      await this.client.call("project.close", { projectId: project.projectId, ...(confirmStop ? { confirmStop: true } : {}) });
+    } catch (error) {
+      this.pushToast("error", "Close Project refused", describeError(error));
+      return; // keep Project/runtime/selection/screen exactly as they are
+    }
+    this.client.setSessionContext(null);
     this.set({
       project: null,
       runtime: null,
@@ -592,13 +1008,32 @@ export class DesktopStore {
       harness: null,
       measurements: {},
       instruments: { checkedAt: null, byId: {} },
+      viewBySession: {},
       screen: "welcome",
       history: [],
     });
     void this.loadWelcome();
   };
 
+  cancelCloseDialog = (): void => {
+    this.set({ closeDialog: false });
+  };
+
+  /** Keep running: zero requests. Navigate Home while the Project and its
+   * control ownership (and the global safety strip) stay fully alive. */
+  keepRunningAndGoHome = (): void => {
+    this.set({ closeDialog: false, screen: "welcome", history: [] });
+    void this.loadWelcome();
+  };
+
   showSettings = (): void => {
+    this.set({ settingsSection: null });
+    this.pushHistory("settings");
+    void this.loadSettings();
+  };
+
+  showDiagnostics = (): void => {
+    this.set({ settingsSection: "diagnostics" });
     this.pushHistory("settings");
     void this.loadSettings();
   };
@@ -609,30 +1044,114 @@ export class DesktopStore {
 
   toggleSidebar = (): void => {
     this.set({ sidebarCollapsed: !this.state.sidebarCollapsed });
+    this.persistPrefs();
+  };
+
+  // ---------- layout persistence ----------
+
+  private persistPrefs(): void {
+    this.prefs.save({
+      splitRatio: this.state.splitRatio,
+      rightCollapsed: this.state.rightCollapsed,
+      sidebarCollapsed: this.state.sidebarCollapsed,
+      windows: this.state.windows,
+      analysisWarningSuppression: this.state.analysisWarningSuppression,
+    });
+  }
+
+  isAnalysisWarningSuppressed(projectId: string, controlSessionId?: string): boolean {
+    return (
+      this.state.analysisWarningSuppression.projectIds.includes(projectId) ||
+      Boolean(controlSessionId && this.state.analysisWarningSuppression.sessionIds.includes(controlSessionId))
+    );
+  }
+
+  suppressAnalysisWarning(scope: "project" | "session", projectId: string, controlSessionId?: string): void {
+    if (scope === "session" && !controlSessionId) return;
+    const current = this.state.analysisWarningSuppression;
+    this.set({
+      analysisWarningSuppression:
+        scope === "project"
+          ? { ...current, projectIds: [...new Set([...current.projectIds, projectId])] }
+          : { ...current, sessionIds: [...new Set([...current.sessionIds, controlSessionId!])] },
+    });
+    this.persistPrefs();
+  }
+
+  setSplitRatio = (ratio: number): void => {
+    this.set({ splitRatio: ratio });
+    this.persistPrefs();
+  };
+
+  /** Re-clamp windows into a new viewport (resize / zoom / display
+   * change). Every window is clamped — including closed ones, which must
+   * never reopen off-screen. Called by the App's resize effect; the store
+   * itself owns no listeners, so nothing leaks across instances. */
+  reclampWindows = (viewport: { width: number; height: number }): void => {
+    const windows = { ...this.state.windows };
+    let changed = false;
+    for (const id of Object.keys(windows) as FloatingWindowId[]) {
+      const clamped = clampWindowToViewport(windows[id], viewport);
+      if (clamped !== windows[id]) {
+        windows[id] = clamped;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.set({ windows });
+      this.persistPrefs();
+    }
+  };
+
+  toggleRightCollapsed = (): void => {
+    this.set({ rightCollapsed: !this.state.rightCollapsed });
+    this.persistPrefs();
+  };
+
+  /** Single-panel mode for narrow windows (≤ ~900px): one pane at a time,
+   * with an explicit switcher so nothing is ever unreachable. */
+  setNarrowMode = (narrow: boolean): void => {
+    if (this.state.narrowMode !== narrow) this.set({ narrowMode: narrow });
+  };
+
+  setNarrowTab = (tab: "agent" | "notebook" | "pm"): void => {
+    this.set({ narrowTab: tab });
   };
 
   // ---------- floating windows ----------
 
   toggleWindow = (id: FloatingWindowId): void => {
     const window = this.state.windows[id];
+    const opening = !window.open;
+    const geometry =
+      opening && typeof globalThis.window !== "undefined"
+        ? clampWindowToViewport(window, {
+            width: globalThis.window.innerWidth,
+            height: globalThis.window.innerHeight,
+          })
+        : window;
     this.set({
-      windows: { ...this.state.windows, [id]: { ...window, open: !window.open, minimized: false } },
+      windows: { ...this.state.windows, [id]: { ...geometry, open: opening, minimized: false } },
     });
+    this.persistPrefs();
   };
 
   closeWindow = (id: FloatingWindowId): void => {
     const window = this.state.windows[id];
     this.set({ windows: { ...this.state.windows, [id]: { ...window, open: false } } });
+    this.persistPrefs();
   };
 
   minimizeWindow = (id: FloatingWindowId): void => {
     const window = this.state.windows[id];
     this.set({ windows: { ...this.state.windows, [id]: { ...window, minimized: !window.minimized } } });
+    this.persistPrefs();
   };
 
   moveWindow = (id: FloatingWindowId, x: number, y: number): void => {
     const window = this.state.windows[id];
     this.set({ windows: { ...this.state.windows, [id]: { ...window, x, y } } });
+    this.persistPrefs();
   };
 
   resizeWindow = (id: FloatingWindowId, width: number, height: number): void => {
@@ -640,6 +1159,7 @@ export class DesktopStore {
     this.set({
       windows: { ...this.state.windows, [id]: { ...window, width: Math.max(280, width), height: Math.max(200, height) } },
     });
+    this.persistPrefs();
   };
 
   // ---------- dashboard layout (Experiment-scoped) ----------
@@ -752,6 +1272,10 @@ export class DesktopStore {
   createExperiment = async (input: { name: string; mainNotebook?: string; stationId?: string }): Promise<boolean> => {
     const project = this.state.project;
     if (!project) return false;
+    if (!input.stationId) {
+      this.pushToast("warning", "Station required", "Choose a Station before creating the Experiment.");
+      return false;
+    }
     try {
       const { experiment } = await this.client.call("experiment.create", {
         projectId: project.projectId,
@@ -763,6 +1287,8 @@ export class DesktopStore {
         ...project,
         experiments: [...project.experiments, experiment],
       };
+      this.client.setSessionContext(null);
+      this.restoreViewForCurrentContext();
       this.set({ project: updated, selection: { experimentId: experiment.experimentId, sessionId: null } });
       void this.loadDashboardLayout(experiment.experimentId);
       this.pushToast("success", "Experiment created", experiment.name);
@@ -777,19 +1303,27 @@ export class DesktopStore {
     experiment: DesktopExperimentSummary,
     kernelMode: "control" | "analysis",
     model?: string,
+    confirmConcurrentAnalysis = false,
   ): Promise<boolean> => {
     const project = this.state.project;
     if (!project) return false;
-    const harnessModel = this.state.harness?.model;
-    const effectiveModel =
-      model ?? (harnessModel ? `${harnessModel.provider}/${harnessModel.modelId}` : "anthropic/claude-sonnet-4");
+    if (!model && !this.state.settings.defaultModel && !this.state.settings.loading) {
+      await this.loadSettings();
+    }
+    const effectiveModel = model ?? this.state.settings.defaultModel;
+    if (!effectiveModel) {
+      this.pushToast("warning", "Model configuration required", "Choose a default model in Settings before starting.");
+      this.showSettings();
+      return false;
+    }
     try {
       const { session, runtime } = await this.client.call("experiment.start", {
         projectId: project.projectId,
         experimentId: experiment.experimentId,
         kernelMode,
         model: effectiveModel,
-        thinkingLevel: (this.state.harness?.model.thinkingLevel as never) ?? "medium",
+        thinkingLevel: this.state.settings.thinkingLevel,
+        ...(confirmConcurrentAnalysis ? { confirmConcurrentAnalysis: true } : {}),
       });
       const updated = {
         ...project,
@@ -803,6 +1337,22 @@ export class DesktopStore {
         project: updated,
         runtime,
         selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
+        agentSessionId: session.sessionId,
+      });
+      this.client.setSessionContext(session.sessionId);
+      const key = session.sessionId;
+      const bucket = this.state.viewBySession[key] ?? emptySessionView();
+      this.set({
+        viewBySession: {
+          ...this.state.viewBySession,
+          [key]: { ...bucket, hydrated: true, hydrating: false, hydrateError: null },
+        },
+        stream: bucket.stream,
+        harness: bucket.harness,
+        turnActive: bucket.turnActive,
+        agentError: bucket.agentError,
+        agentUnavailable: bucket.agentUnavailable,
+        sessionViewUnavailable: false,
       });
       void this.loadDashboardLayout(experiment.experimentId);
       return true;
@@ -814,9 +1364,17 @@ export class DesktopStore {
 
   previewStop = async (experimentId: string) => {
     const project = this.state.project;
-    if (!project) return null;
+    if (!project || this.state.runtime?.controlExperimentId !== experimentId) {
+      this.pushToast("warning", "Control owner changed", "Refresh the stop preview for the current control Experiment.");
+      return null;
+    }
     try {
-      return await this.client.call("experiment.stop.preview", { projectId: project.projectId, experimentId });
+      const preview = await this.client.call("experiment.stop.preview", { projectId: project.projectId, experimentId });
+      if (this.state.runtime?.controlExperimentId !== experimentId) {
+        this.pushToast("warning", "Control owner changed", "The preview is stale; no stop request was sent.");
+        return null;
+      }
+      return preview;
     } catch (error) {
       this.pushToast("error", "Stop preview failed", describeError(error));
       return null;
@@ -825,28 +1383,48 @@ export class DesktopStore {
 
   stopExperiment = async (experimentId: string, preserveDeclaredState?: boolean): Promise<void> => {
     const project = this.state.project;
-    if (!project) return;
+    if (!project || this.state.stopInFlight) return;
+    if (this.state.runtime?.controlExperimentId !== experimentId) {
+      this.pushToast("warning", "Control owner changed", "The stale confirmation was cancelled; no stop request was sent.");
+      return;
+    }
+    this.set({ stopInFlight: true });
     try {
-      const { finalReadbacks } = await this.client.call("experiment.stop", {
+      const { session, finalReadbacks } = await this.client.call("experiment.stop", {
         projectId: project.projectId,
         experimentId,
         ...(preserveDeclaredState !== undefined ? { preserveDeclaredState } : {}),
       });
+      this.applySessionStatus(experimentId, session);
+      if (this.state.runtime?.controlExperimentId === experimentId) {
+        this.set({ runtime: { ...this.state.runtime, controlExperimentId: undefined, instrMcp: "disconnected" } });
+      }
+      void this.refreshRuntime();
       this.pushToast("info", "Experiment stopped", `Final readbacks: ${JSON.stringify(finalReadbacks)}`);
     } catch (error) {
       this.pushToast("error", "Stop failed", describeError(error));
+    } finally {
+      this.set({ stopInFlight: false });
     }
   };
 
   emergencyStop = async (experimentId: string, reason?: string): Promise<void> => {
     const project = this.state.project;
     if (!project) return;
+    if (this.state.runtime?.controlExperimentId !== experimentId) {
+      this.pushToast("warning", "Control owner changed", "The stale Emergency Stop confirmation was cancelled.");
+      return;
+    }
     try {
       const result = await this.client.call("experiment.emergencyStop", {
         projectId: project.projectId,
         experimentId,
         ...(reason ? { reason } : {}),
       });
+      this.applySessionStatus(experimentId, result.session);
+      if (this.state.runtime?.controlExperimentId === experimentId) {
+        this.set({ runtime: { ...this.state.runtime, controlExperimentId: undefined, instrMcp: "disconnected", safetyLock: result.safetyLock } });
+      }
       this.pushToast(
         result.safetyLock ? "error" : "warning",
         "Emergency Stop executed",
@@ -855,6 +1433,7 @@ export class DesktopStore {
           : `Final readbacks: ${JSON.stringify(result.finalReadbacks)}`,
       );
       await this.loadSafety();
+      void this.refreshRuntime();
     } catch (error) {
       this.pushToast("error", "Emergency Stop failed", describeError(error));
     }
@@ -875,8 +1454,11 @@ export class DesktopStore {
 
   resolveSafety = async (): Promise<void> => {
     const project = this.state.project;
-    const experimentId = this.state.selection.experimentId;
-    if (!project || !experimentId) return;
+    const experimentId = this.state.runtime?.controlExperimentId;
+    if (!project || !experimentId) {
+      this.pushToast("warning", "Nothing to reconcile", "No active control Experiment owns the instruments.");
+      return;
+    }
     try {
       const { safety, verificationReadbacks } = await this.client.call("safety.resolve", {
         projectId: project.projectId,
@@ -895,7 +1477,7 @@ export class DesktopStore {
   recoverRuntime = async (): Promise<void> => {
     const project = this.state.project;
     const notice = this.state.recoveryNotice;
-    const experimentId = this.state.selection.experimentId;
+    const experimentId = this.state.runtime?.controlExperimentId;
     if (!project || !notice || !experimentId) return;
     try {
       const { runtime } = await this.client.call("runtime.recover", {
@@ -1115,18 +1697,56 @@ export class DesktopStore {
   };
 
   dismissExitRequest = (): void => {
+    // Cancel: zero requests — the Session keeps running.
     this.set({ exitRequested: null });
   };
 
-  /** The Agent approved /exit: run the Experiment stop lifecycle. */
+  /** The Agent approved /exit. Exactly one stop request, routed by the
+   * Session's kernelMode: control → experiment.stop (full control-combo
+   * teardown); analysis → session.stop source=exit (precise kernel stop). */
   confirmExitRequest = async (): Promise<void> => {
     const project = this.state.project;
-    const experimentId = this.state.selection.experimentId;
-    this.set({ exitRequested: null });
-    if (!project || !experimentId) return;
+    const request = this.state.exitRequested;
+    if (!project || !request?.experimentId) return;
+    const experiment = project.experiments.find((candidate) => candidate.experimentId === request.experimentId);
+    const session = experiment?.sessions.find((candidate) => candidate.sessionId === request.sessionId);
+    const isActiveAnalysis = session?.kernelMode === "analysis" && session.status === "running";
+    const isControlOwner =
+      session?.kernelMode === "control" &&
+      session.status === "running" &&
+      this.state.runtime?.controlExperimentId === request.experimentId;
+    if (!session || (!isActiveAnalysis && !isControlOwner)) {
+      this.pushToast(
+        "warning",
+        "Exit target changed",
+        "The Session is missing, stale, or no longer owns control. Refresh or cancel; no stop request was sent.",
+      );
+      return;
+    }
     try {
-      await this.client.call("experiment.stop", { projectId: project.projectId, experimentId });
-      this.pushToast("info", "Experiment stopped", "The control combination was shut down by /exit.");
+      if (isActiveAnalysis) {
+        const result = await this.client.call("session.stop", {
+          projectId: project.projectId,
+          experimentId: request.experimentId,
+          sessionId: session.sessionId,
+          source: "exit",
+        });
+        this.applySessionStatus(request.experimentId, result.session);
+        this.set({ runtime: result.runtime });
+        this.pushToast("info", "Analysis Session stopped", "The analysis kernel was shut down by /exit.");
+      } else {
+        const result = await this.client.call("experiment.stop", {
+          projectId: project.projectId,
+          experimentId: request.experimentId,
+        });
+        this.applySessionStatus(request.experimentId, result.session);
+        if (this.state.runtime?.controlExperimentId === request.experimentId) {
+          this.set({ runtime: { ...this.state.runtime, controlExperimentId: undefined, instrMcp: "disconnected" } });
+        }
+        void this.refreshRuntime();
+        this.pushToast("info", "Experiment stopped", "The control combination was shut down by /exit.");
+      }
+      this.set({ exitRequested: null });
     } catch (error) {
       this.pushToast("error", "Stop failed", describeError(error));
     }
@@ -1136,6 +1756,7 @@ export class DesktopStore {
 
   private async enterWorkspace(project: DesktopProjectSummary): Promise<void> {
     this.set({ project, busy: true, agentError: null });
+    this.client.setSessionContext(null);
     try {
       const result = await this.client.call("initialize", { projectPath: project.path });
       const firstExperiment = result.project.experiments[0];
@@ -1149,7 +1770,10 @@ export class DesktopStore {
           experimentId: firstExperiment?.experimentId ?? null,
           sessionId: null,
         },
+        agentSessionId: null,
       });
+      this.restoreViewForCurrentContext();
+      void this.loadSettings();
       if (firstExperiment) {
         void this.loadDashboardLayout(firstExperiment.experimentId);
         void this.loadNotebook(firstExperiment.experimentId);
@@ -1165,6 +1789,8 @@ export class DesktopStore {
   }
 
   openProject = async (path: string, options: { initializeIfNeeded?: boolean } = {}): Promise<void> => {
+    if (!this.allowRecoveredAction("Opening a Project")) return;
+    if (this.state.project) throw new Error("Close the active Project before opening another one.");
     this.set({ busy: true });
     try {
       const { project } = await this.client.call("project.open", {
@@ -1178,6 +1804,8 @@ export class DesktopStore {
   };
 
   createProject = async (path: string, name: string): Promise<void> => {
+    if (!this.allowRecoveredAction("Creating a Project")) return;
+    if (this.state.project) throw new Error("Close the active Project before creating another one.");
     this.set({ busy: true });
     try {
       const { project } = await this.client.call("project.create", { path, name });
@@ -1227,6 +1855,11 @@ export class DesktopStore {
 
   /** Create the guided tutorial Project with its simulated Station, then open it. */
   runTutorial = async (path?: string): Promise<void> => {
+    if (!this.allowRecoveredAction("Starting the tutorial")) return;
+    if (this.state.project) {
+      this.pushToast("warning", "Active Project", "Close the active Project before starting the tutorial.");
+      return;
+    }
     this.set({ tutorialBusy: true });
     try {
       const { project, station } = await this.client.call("tutorial.create", path ? { path } : {});
@@ -1241,6 +1874,7 @@ export class DesktopStore {
 
   /** Import an existing station.yaml into the global Station Registry. */
   importStation = async (input: { sourcePath: string; name?: string }): Promise<boolean> => {
+    if (!this.allowRecoveredAction("Importing a Station")) return false;
     try {
       const { station } = await this.client.call("station.import", {
         sourcePath: input.sourcePath,
@@ -1306,6 +1940,7 @@ export class DesktopStore {
   };
 
   validateAssistantDraft = async (): Promise<StationDraftValidation | null> => {
+    if (!this.allowRecoveredAction("Validating a Station")) return null;
     const { draft } = this.state.assistant;
     if (!draft.name.trim()) {
       this.pushToast("warning", "Station name required", "Name the Station before validating.");
@@ -1328,6 +1963,7 @@ export class DesktopStore {
   };
 
   createAssistantStation = async (): Promise<boolean> => {
+    if (!this.allowRecoveredAction("Creating a Station")) return false;
     const { draft, validation } = this.state.assistant;
     if (!validation?.importable || !validation.validatedHash) return false;
     this.set({ assistant: { ...this.state.assistant, creating: true } });
@@ -1358,6 +1994,7 @@ export class DesktopStore {
 
   /** Register a remote InstrMCP endpoint as a Station. */
   addStationEndpoint = async (input: { name: string; endpoint: DesktopMcpEndpoint }): Promise<boolean> => {
+    if (!this.allowRecoveredAction("Adding an InstrMCP endpoint")) return false;
     try {
       const { station } = await this.client.call("station.endpoint.add", input);
       this.set({ stations: [...this.state.stations, station] });
@@ -1386,33 +2023,255 @@ export class DesktopStore {
   };
 
   selectExperiment = (experiment: DesktopExperimentSummary): void => {
-    this.set({ selection: { experimentId: experiment.experimentId, sessionId: null } });
+    this.client.setSessionContext(null);
+    this.restoreViewForCurrentContext();
+    this.set({ selection: { experimentId: experiment.experimentId, sessionId: null }, agentSessionId: null });
     void this.loadDashboardLayout(experiment.experimentId);
     void this.loadNotebook(experiment.experimentId);
   };
 
   selectSession = (experiment: DesktopExperimentSummary, session: DesktopSessionSummary): void => {
-    this.set({ selection: { experimentId: experiment.experimentId, sessionId: session.sessionId } });
+    // User selection is a routing-context change; the Session's view is
+    // hydrated from the backend (epoch-guarded against late responses).
+    this.client.setSessionContext(session.sessionId);
+    this.restoreViewForCurrentContext();
+    this.set({
+      selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
+      agentSessionId: session.sessionId,
+    });
+    void this.hydrateSessionView(experiment, session);
     if (this.state.dashboard.experimentId !== experiment.experimentId) {
       void this.loadDashboardLayout(experiment.experimentId);
     }
     void this.loadNotebook(experiment.experimentId);
   };
 
+  /** Select the standalone Project Agent view (no Session). */
+  selectProjectAgent = (): void => {
+    this.client.setSessionContext(null);
+    this.restoreViewForCurrentContext();
+    this.set({ selection: { experimentId: this.state.selection.experimentId, sessionId: null }, agentSessionId: null });
+  };
+
+  resumeSession = async (
+    experiment: DesktopExperimentSummary,
+    session: DesktopSessionSummary,
+    confirmConcurrentAnalysis = false,
+  ): Promise<boolean> => {
+    const project = this.state.project;
+    if (!project || !session.qdevbotSessionRef || session.status === "running") return false;
+    try {
+      const result = await this.client.call("session.resume", {
+        sessionRef: session.qdevbotSessionRef,
+        projectPath: project.path,
+        experimentId: experiment.experimentId,
+        ...(session.profile ? { profile: session.profile } : {}),
+        ...(confirmConcurrentAnalysis ? { confirmConcurrentAnalysis: true } : {}),
+      });
+      const updatedProject: DesktopProjectSummary = {
+        ...project,
+        experiments: project.experiments.map((candidate) =>
+          candidate.experimentId !== experiment.experimentId
+            ? candidate
+            : {
+                ...candidate,
+                sessions: candidate.sessions.some((item) => item.sessionId === result.session.sessionId)
+                  ? candidate.sessions.map((item) =>
+                      item.sessionId === result.session.sessionId ? result.session : item,
+                    )
+                  : [...candidate.sessions, result.session],
+              },
+        ),
+      };
+      this.client.setSessionContext(result.session.sessionId);
+      const key = result.session.sessionId;
+      const bucket = this.state.viewBySession[key] ?? emptySessionView();
+      this.set({
+        project: updatedProject,
+        runtime: result.runtime,
+        selection: { experimentId: experiment.experimentId, sessionId: result.session.sessionId },
+        agentSessionId: result.session.sessionId,
+        viewBySession: {
+          ...this.state.viewBySession,
+          [key]: { ...bucket, hydrating: true, hydrateError: null },
+        },
+        stream: bucket.stream,
+        harness: bucket.harness,
+        turnActive: bucket.turnActive,
+        agentError: bucket.agentError,
+        agentUnavailable: false,
+        sessionViewUnavailable: false,
+      });
+      await this.hydrateSessionView(experiment, result.session);
+      return true;
+    } catch (error) {
+      this.pushToast("error", "Resume Session failed", describeError(error));
+      return false;
+    }
+  };
+
+  /** Restore the visible view from the bucket of the current context key. */
+  private restoreViewForCurrentContext(): void {
+    const view = this.state.viewBySession[this.contextKey()];
+    this.set({
+      stream: view?.stream ?? [],
+      turnActive: view?.turnActive ?? false,
+      harness: view?.harness ?? null,
+      approval: view?.approval ?? { pending: false },
+      agentError: view?.agentError ?? null,
+      agentUnavailable: view?.agentUnavailable ?? false,
+      sessionViewUnavailable:
+        this.contextKey() !== "__project__" && Boolean(view?.hydrateError || (view && !view.hydrating && !view.hydrated)),
+    });
+  }
+
+  /**
+   * Hydrate a Session's view from the backend. Each Session owns its request
+   * token and mutation generation: a late A response may update only A, live
+   * events that arrived while loading are preserved, and /clear wins over an
+   * older hydration response.
+   */
+  hydrateSessionView = async (experiment: DesktopExperimentSummary, session: DesktopSessionSummary): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    const key = session.sessionId;
+    const requestId = (this.hydrateRequestSequence += 1);
+    this.latestHydrateBySession.set(key, requestId);
+    const before = this.state.viewBySession[key] ?? emptySessionView();
+    const baseGeneration = before.generation;
+    const loading: SessionViewState = { ...before, hydrating: true, hydrateError: null };
+    this.set({ viewBySession: { ...this.state.viewBySession, [key]: loading } });
+    if (this.contextKey() === key) this.set({ sessionViewUnavailable: false });
+    try {
+      const view = await this.client.call("session.view.get", {
+        projectId: project.projectId,
+        experimentId: experiment.experimentId,
+        sessionId: key,
+      });
+      if (this.latestHydrateBySession.get(key) !== requestId) return;
+      const persisted: StreamItem[] = view.items.map((item) =>
+        item.kind === "tool"
+          ? {
+              kind: "tool",
+              id: (streamSeq += 1),
+              sourceId: item.id,
+              toolCallId: item.toolCallId,
+              name: item.name,
+              input: item.input,
+              output: item.output,
+              isError: item.isError,
+              status: item.status,
+            }
+          : { kind: item.kind, id: (streamSeq += 1), sourceId: item.id, text: item.text },
+      );
+      const bucket = this.state.viewBySession[key] ?? emptySessionView();
+      let stream = persisted;
+      if (bucket.clearedGeneration > baseGeneration) {
+        stream = bucket.stream;
+      } else if (bucket.generation !== baseGeneration || bucket.stream.length > 0) {
+        stream = [...persisted];
+        for (const live of bucket.stream) {
+          const sourceIndex = live.sourceId
+            ? stream.findIndex((item) => item.sourceId === live.sourceId)
+            : -1;
+          if (sourceIndex >= 0) {
+            // The same persisted item received a delta/update while the read
+            // was in flight. Preserve the newer local projection in-place.
+            stream[sourceIndex] = live;
+            continue;
+          }
+          if (live.kind === "tool") {
+            const toolIndex = stream.findIndex(
+              (item) => item.kind === "tool" && item.toolCallId === live.toolCallId,
+            );
+            if (toolIndex >= 0) stream[toolIndex] = live;
+            else stream.push(live);
+            continue;
+          }
+          const sameText = stream.some(
+            (item) => item.kind === live.kind && "text" in item && item.text === live.text,
+          );
+          if (sameText) continue;
+          let compatibleIndex = -1;
+          for (let index = stream.length - 1; index >= 0; index -= 1) {
+            const item = stream[index];
+            if (item.kind === live.kind && "text" in item && live.text.startsWith(item.text)) {
+              compatibleIndex = index;
+              break;
+            }
+          }
+          if (compatibleIndex >= 0) stream[compatibleIndex] = live;
+          else stream.push(live);
+        }
+      }
+      const merged: SessionViewState = {
+        ...bucket,
+        stream,
+        generation: bucket.generation + 1,
+        hydrated: true,
+        hydrating: false,
+        hydrateError: null,
+      };
+      this.set({ viewBySession: { ...this.state.viewBySession, [key]: merged } });
+      if (this.contextKey() === key) {
+        this.set({
+          stream,
+          sessionViewUnavailable: false,
+          turnActive: merged.turnActive,
+          harness: merged.harness,
+          approval: merged.approval,
+          agentError: merged.agentError,
+          agentUnavailable: merged.agentUnavailable,
+        });
+      }
+    } catch (error) {
+      if (this.latestHydrateBySession.get(key) !== requestId) return;
+      const bucket = this.state.viewBySession[key] ?? emptySessionView();
+      const failed: SessionViewState = {
+        ...bucket,
+        hydrating: false,
+        hydrateError: describeError(error),
+      };
+      this.set({ viewBySession: { ...this.state.viewBySession, [key]: failed } });
+      if (this.contextKey() === key) {
+        this.set({ sessionViewUnavailable: true });
+        this.pushToast("warning", "Session view unavailable", describeError(error));
+      }
+    }
+  };
+
   // ---------- agent interaction ----------
 
-  sendPrompt = async (text: string): Promise<void> => {
+  sendPrompt = async (text: string): Promise<boolean> => {
     const trimmed = text.trim();
-    if (!trimmed || this.state.turnActive) return;
+    if (!trimmed || this.state.turnActive) return false;
+    const selectedExperiment = this.state.project?.experiments.find(
+      (experiment) => experiment.experimentId === this.state.selection.experimentId,
+    );
+    const selectedSession = selectedExperiment?.sessions.find(
+      (session) => session.sessionId === this.state.selection.sessionId,
+    );
+    const view = this.state.viewBySession[this.contextKey()];
+    if (
+      this.state.selection.sessionId &&
+      (selectedSession?.status !== "running" || this.state.sessionViewUnavailable || view?.hydrating)
+    ) {
+      this.pushToast("warning", "Resume required", "Resume this Session and wait for its history before sending a prompt.");
+      return false;
+    }
     this.set({
       stream: [...this.state.stream, { kind: "user", id: (streamSeq += 1), text: trimmed }],
       turnActive: true,
       agentError: null,
     });
+    this.syncCurrentBucket();
     try {
       await this.client.call("prompt", { text: trimmed });
+      return true;
     } catch (error) {
       this.set({ agentError: describeError(error), turnActive: false });
+      this.syncCurrentBucket();
+      return false;
     }
   };
 

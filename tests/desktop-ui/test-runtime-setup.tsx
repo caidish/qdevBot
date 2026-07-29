@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
+import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
 
@@ -18,7 +19,7 @@ afterEach(() => cleanup());
 async function renderActiveSettings() {
   const transport = new MockTransport({ latency: 0 });
   const client = new DesktopClient(transport);
-  const store = new DesktopStore(client);
+  const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(
     <StoreProvider value={store}>
       <App />
@@ -33,13 +34,14 @@ async function renderActiveSettings() {
 async function renderIdleSettings() {
   const transport = new MockTransport({ latency: 0 });
   const client = new DesktopClient(transport);
-  const store = new DesktopStore(client);
+  const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(
     <StoreProvider value={store}>
       <App />
     </StoreProvider>,
   );
   fireEvent.click(await screen.findByTestId("nav-close-project"));
+  fireEvent.click(await screen.findByTestId("close-stop-close"));
   await screen.findByTestId("recent-projects");
   fireEvent.click(screen.getByTestId("open-settings"));
   await screen.findByTestId("settings-runtime-setup");

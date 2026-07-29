@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { createConnection, type Socket } from "node:net";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
-import type { BridgeDiagnostics, DesktopTransportBridge } from "./child-bridge";
+import { desktopRequestTimeout, type BridgeDiagnostics, type DesktopTransportBridge } from "./child-bridge";
 
 interface PendingRequest {
   resolve: (response: Record<string, unknown>) => void;
@@ -42,25 +42,6 @@ export interface DesktopSupervisorBridgeOptions {
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
-}
-
-function requestTimeout(request: Record<string, unknown>): number {
-  switch (request.method) {
-    case "prompt":
-      return 6 * 60 * 60_000;
-    case "runtime.managed.install":
-      return 30 * 60_000;
-    case "experiment.start":
-    case "experiment.stop":
-    case "experiment.emergencyStop":
-    case "runtime.recover":
-      return 10 * 60_000;
-    case "station.health":
-    case "station.resource.discover":
-      return 5 * 60_000;
-    default:
-      return 30_000;
-  }
 }
 
 function currentUserOwns(path: string): boolean {
@@ -129,7 +110,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     if (!this.socket || this.socket.destroyed || this.disposed) {
       return Promise.reject(new Error("Desktop supervisor socket is not connected."));
     }
-    const effectiveTimeout = timeoutMs ?? requestTimeout(request);
+    const effectiveTimeout = timeoutMs ?? desktopRequestTimeout(request);
     return new Promise((resolvePromise, rejectPromise) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);

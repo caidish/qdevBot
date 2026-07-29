@@ -35,18 +35,28 @@ type EventListener = (event: DesktopEvent) => void;
 export class DesktopClient {
   private requestSeq = 0;
   private readonly listeners = new Set<EventListener>();
-  /** sessionId observed on the most recent envelope; carried onto requests. */
+  /**
+   * Routing context for prompt/abort and other session-scoped requests.
+   * Changed ONLY by an explicit setSessionContext call (user selection,
+   * start/resume, or authoritative state reattach). Async events and
+   * responses NEVER mutate it — a late event from another session cannot
+   * redirect the next request.
+   */
   private currentSessionId: string | null = null;
 
   constructor(private readonly transport: DesktopTransport) {
     this.transport.onEvent((event) => {
-      if (event.sessionId) this.currentSessionId = event.sessionId;
       for (const listener of this.listeners) listener(event);
     });
   }
 
   get sessionId(): string | null {
     return this.currentSessionId;
+  }
+
+  /** The ONLY way session routing changes. */
+  setSessionContext(sessionId: string | null): void {
+    this.currentSessionId = sessionId;
   }
 
   /** The transport, when it offers native pickers (host-only). */
@@ -80,7 +90,6 @@ export class DesktopClient {
       payload,
     };
     const response = (await this.transport.request(request)) as DesktopResponse<M>;
-    if (response.sessionId) this.currentSessionId = response.sessionId;
     if (!response.ok || response.payload === undefined) {
       const error = response.error ?? {
         code: "EMPTY_RESPONSE",

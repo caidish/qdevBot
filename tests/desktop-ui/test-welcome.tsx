@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
+import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
 
@@ -18,7 +19,7 @@ afterEach(() => cleanup());
 async function renderBooted(latency = 0) {
   const transport = new MockTransport({ latency });
   const client = new DesktopClient(transport);
-  const store = new DesktopStore(client);
+  const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(
     <StoreProvider value={store}>
       <App />
@@ -28,10 +29,11 @@ async function renderBooted(latency = 0) {
   return { store, transport, client };
 }
 
-/** Boot, then navigate Home to the Welcome screen. */
+/** Boot, then explicitly stop/close the active Project to test idle Home. */
 async function renderWelcome(latency = 0) {
   const ctx = await renderBooted(latency);
-  fireEvent.click(screen.getByTestId("nav-home"));
+  fireEvent.click(screen.getByTestId("nav-close-project"));
+  fireEvent.click(await screen.findByTestId("close-stop-close"));
   await screen.findByTestId("recent-projects");
   return ctx;
 }
@@ -43,15 +45,15 @@ describe("NAV: launch restore and navigation", () => {
     expect(screen.getByTestId("topbar-crumb").textContent).toContain("auto-tip");
   });
 
-  it("NAV-2 Home returns to Welcome and Close Project resets state via project.close", async () => {
+  it("NAV-2 Home keeps the active Project explicit, then Stop & Close resets state", async () => {
     const { store } = await renderBooted();
     fireEvent.click(screen.getByTestId("nav-home"));
     await screen.findByTestId("recent-projects");
     expect(store.getState().screen).toBe("welcome");
-
-    fireEvent.click(await screen.findByTestId("recent-proj-fixture-0002"));
-    await screen.findByTestId("agent-pane");
-    fireEvent.click(screen.getByTestId("nav-close-project"));
+    expect(screen.getByTestId("active-project-card").textContent).toContain("Instrument control is still running");
+    expect((screen.getByTestId("recent-proj-fixture-0002") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("close-active-project"));
+    fireEvent.click(await screen.findByTestId("close-stop-close"));
     await screen.findByTestId("recent-projects");
     expect(store.getState().project).toBeNull();
     expect(store.getState().runtime).toBeNull();

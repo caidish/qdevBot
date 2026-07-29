@@ -15,7 +15,7 @@ const EFFORT_LEVELS: DesktopThinkingLevel[] = ["off", "minimal", "low", "medium"
  */
 export function SettingsScreen() {
   const store = useDesktopStore();
-  const { settings, runtime, stations } = useDesktopState();
+  const { settings, runtime, stations, settingsSection } = useDesktopState();
   const [provider, setProvider] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -33,6 +33,13 @@ export function SettingsScreen() {
     void store.loadStations();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!settingsSection) return;
+    const section = document.querySelector<HTMLElement>(`[data-settings-section="${settingsSection}"]`);
+    section?.scrollIntoView({ block: "start" });
+    section?.focus({ preventScroll: true });
+  }, [settingsSection]);
 
   const selectModel = (reference: string) => {
     setDefaultModel(reference);
@@ -242,7 +249,7 @@ export function SettingsScreen() {
         <RuntimeSetupSection />
 
         {/* 3 — InstrMCP & endpoints (read-only diagnostics) */}
-        <section className="qdb-settings-section" data-testid="settings-instrmcp">
+        <section className="qdb-settings-section" data-testid="settings-instrmcp" data-settings-section="instrmcp" tabIndex={-1}>
           <h2>InstrMCP &amp; Stations</h2>
           {stations.length === 0 ? (
             <p className="qdb-settings-hint">No Station or endpoint registered.</p>
@@ -268,7 +275,7 @@ export function SettingsScreen() {
         </section>
 
         {/* 4 — Diagnostics, privacy, updates */}
-        <section className="qdb-settings-section" data-testid="settings-diagnostics">
+        <section className="qdb-settings-section" data-testid="settings-diagnostics" data-settings-section="diagnostics" tabIndex={-1}>
           <h2>Diagnostics, privacy &amp; updates</h2>
           <div className="qdb-settings-env">
             <div className="qdb-inst-reading">

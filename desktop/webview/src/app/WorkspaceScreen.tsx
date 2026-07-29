@@ -1,15 +1,77 @@
+import { useEffect, useRef } from "react";
 import { AgentPane } from "../features/agent/AgentPane";
 import { ExperimentBar } from "../features/experiment/ExperimentBar";
 import { NotebookPane } from "../features/notebook/NotebookPane";
+import { SplitPane } from "../features/layout/SplitPane";
 import { DashboardWindow } from "../features/observability/DashboardWindow";
 import { InstrumentListWindow } from "../features/observability/InstrumentListWindow";
 import { ProjectManager } from "../features/project-manager/ProjectManager";
-import { RecoveryBanner, SafetyLockBanner } from "../features/safety/SafetyBanners";
 import { ApprovalBanner } from "../features/status/ApprovalBanner";
 import { TopBarRuntime } from "../features/status/RuntimeStrip";
 import { useDesktopState, useDesktopStore } from "../state/desktop-store";
 
-/** Banner for the Agent-approved /exit guard: confirm runs the stop lifecycle. */
+const NARROW_BELOW = 900;
+
+/** Narrow single-panel switcher: a segmented button group (not a fake tab
+ * list) — every panel stays one press away. */
+function NarrowSwitcher() {
+  const store = useDesktopStore();
+  const { narrowTab } = useDesktopState();
+  const tabs = [
+    { id: "agent" as const, label: "Agent" },
+    { id: "notebook" as const, label: "Notebook & Data" },
+    { id: "pm" as const, label: "Project" },
+  ];
+  return (
+    <div className="qdb-narrow-tabs" role="group" aria-label="Workspace panels" data-testid="narrow-switcher">
+      {tabs.map((tab) => (
+        <button
+          key={tab.id}
+          aria-pressed={narrowTab === tab.id}
+          className={`qdb-tab${narrowTab === tab.id ? " qdb-tab--active" : ""}`}
+          onClick={() => store.setNarrowTab(tab.id)}
+          data-testid={`narrow-tab-${tab.id}`}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Three-option close dialog for an active control (PRD consequences). */
+function CloseProjectDialog() {
+  const store = useDesktopStore();
+  const { project, runtime } = useDesktopState();
+  const controlId = runtime?.controlExperimentId;
+  const controlName = project?.experiments.find((e) => e.experimentId === controlId)?.name ?? controlId;
+  return (
+    <div className="qdb-dialog-backdrop" role="presentation">
+      <div className="qdb-dialog" role="alertdialog" aria-label="Close Project with active control" data-testid="close-dialog">
+        <h3>Close Project with an active control?</h3>
+        <p>
+          <b>{controlName}</b> currently owns the instruments. Closing now must either keep it running in the
+          background or stop it with the safety-finalization sequence.
+        </p>
+        <div className="qdb-panel-actions">
+          <button
+            className="qdb-button qdb-button--danger"
+            onClick={() => store.closeProjectConfirmed(true)}
+            data-testid="close-stop-close"
+          >
+            Stop and Close
+          </button>
+          <button className="qdb-button" onClick={() => store.keepRunningAndGoHome()} data-testid="close-keep-running">
+            Keep running, go Home
+          </button>
+          <button className="qdb-button" onClick={store.cancelCloseDialog} data-testid="close-cancel">
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 function ExitRequestBanner() {
   const store = useDesktopStore();
   const { exitRequested } = useDesktopState();
@@ -33,10 +95,33 @@ function ExitRequestBanner() {
 /** Active-Project workspace: Agent-first, notebook region arrives with the contract in a later slice. */
 export function WorkspaceScreen() {
   const store = useDesktopStore();
-  const { project, windows } = useDesktopState();
+  const { project, windows, narrowMode, narrowTab, closeDialog } = useDesktopState();
+  const workspaceRef = useRef<HTMLDivElement>(null);
+
+  // Narrow single-panel mode below 900px, measured on the real container.
+  useEffect(() => {
+    const node = workspaceRef.current;
+    if (!node) return;
+    // jsdom / hidden panels report clientWidth 0 — that is "unknown", never
+    // a real width: fall back to the window size, and keep the previous
+    // mode when both are unknown.
+    const measure = () => {
+      const measured = node.clientWidth;
+      const effective = measured > 0 ? measured : window.innerWidth;
+      if (effective > 0) store.setNarrowMode(effective < NARROW_BELOW);
+    };
+    measure();
+    if (typeof ResizeObserver === "function") {
+      const observer = new ResizeObserver(measure);
+      observer.observe(node);
+      return () => observer.disconnect();
+    }
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [store]);
 
   return (
-    <div className="qdb-app">
+    <div className={`qdb-app${narrowMode ? " qdb-app--narrow" : ""}`} ref={workspaceRef}>
       <header className="qdb-topbar">
         <button className="qdb-icon-button" onClick={store.goHome} aria-label="Home" data-testid="nav-home">
           ⌂
@@ -72,24 +157,39 @@ export function WorkspaceScreen() {
         </button>
         <button
           className="qdb-button"
-          onClick={() => store.closeProjectAndGoHome()}
+          onClick={() => store.requestCloseProject()}
           data-testid="nav-close-project"
         >
           Close Project
         </button>
       </header>
       <ExitRequestBanner />
-      <SafetyLockBanner />
-      <RecoveryBanner />
+      {closeDialog && <CloseProjectDialog />}
       <ApprovalBanner />
-      <div className="qdb-workspace">
-        <ProjectManager />
-        <div className="qdb-agent-column">
+      {narrowMode ? (
+        <div className="qdb-workspace qdb-workspace--narrow">
           <ExperimentBar />
-          <AgentPane />
+          <NarrowSwitcher />
+          <div className="qdb-narrow-panel" role="region" aria-live="polite">
+            {narrowTab === "agent" && <AgentPane />}
+            {narrowTab === "notebook" && <NotebookPane />}
+            {narrowTab === "pm" && <ProjectManager />}
+          </div>
         </div>
-        <NotebookPane />
-      </div>
+      ) : (
+        <div className="qdb-workspace">
+          <ProjectManager />
+          <SplitPane
+            left={
+              <div className="qdb-agent-column">
+                <ExperimentBar />
+                <AgentPane />
+              </div>
+            }
+            right={<NotebookPane />}
+          />
+        </div>
+      )}
       <InstrumentListWindow />
       <DashboardWindow />
     </div>

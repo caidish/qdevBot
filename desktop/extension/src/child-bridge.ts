@@ -49,6 +49,28 @@ interface PendingRequest {
 
 const STDERR_TAIL_LINES = 40;
 
+/** Long-running methods cannot share the interactive 30s deadline. Prompt
+ * resolves only after the full Agent turn, and runtime/control operations
+ * include external processes and verified hardware finalization. */
+export function desktopRequestTimeout(request: Record<string, unknown>): number {
+  switch (request.method) {
+    case "prompt":
+      return 6 * 60 * 60_000;
+    case "runtime.managed.install":
+      return 30 * 60_000;
+    case "experiment.start":
+    case "experiment.stop":
+    case "experiment.emergencyStop":
+    case "runtime.recover":
+      return 10 * 60_000;
+    case "station.health":
+    case "station.resource.discover":
+      return 5 * 60_000;
+    default:
+      return 30_000;
+  }
+}
+
 export class DesktopChildBridge implements DesktopTransportBridge {
   private child: ChildProcess | null = null;
   private readonly pending = new Map<string, PendingRequest>();
@@ -154,7 +176,7 @@ export class DesktopChildBridge implements DesktopTransportBridge {
     if (!this.child?.stdin || this.exited || this.disposed) {
       return Promise.reject(new Error("Desktop child is not running."));
     }
-    const effectiveTimeout = timeoutMs ?? this.options.requestTimeoutMs ?? 30_000;
+    const effectiveTimeout = timeoutMs ?? this.options.requestTimeoutMs ?? desktopRequestTimeout(request);
     return new Promise((resolvePromise, rejectPromise) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);

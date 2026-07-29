@@ -30,7 +30,10 @@ export function FloatingWindow({
   const onHeaderPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest("button")) return;
     dragRef.current = { offsetX: event.clientX - window.x, offsetY: event.clientY - window.y };
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    const target = event.currentTarget as HTMLElement;
+    if (typeof target.setPointerCapture === "function") {
+      target.setPointerCapture(event.pointerId);
+    }
   };
   const onHeaderPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
@@ -40,10 +43,18 @@ export function FloatingWindow({
   const onHeaderPointerUp = () => {
     dragRef.current = null;
   };
+  const endDrag = () => {
+    // pointercancel / lostpointercapture: always release both drag states.
+    dragRef.current = null;
+    resizeRef.current = null;
+  };
 
   const onResizePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     resizeRef.current = { startX: event.clientX, startY: event.clientY, width: window.width, height: window.height };
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    const target = event.currentTarget as HTMLElement;
+    if (typeof target.setPointerCapture === "function") {
+      target.setPointerCapture(event.pointerId);
+    }
     event.stopPropagation();
   };
   const onResizePointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -73,6 +84,8 @@ export function FloatingWindow({
         onPointerDown={onHeaderPointerDown}
         onPointerMove={onHeaderPointerMove}
         onPointerUp={onHeaderPointerUp}
+        onPointerCancel={endDrag}
+        onLostPointerCapture={endDrag}
         data-testid={`${testId}-head`}
       >
         <div className="qdb-float-title">
@@ -104,6 +117,8 @@ export function FloatingWindow({
             onPointerDown={onResizePointerDown}
             onPointerMove={onResizePointerMove}
             onPointerUp={onResizePointerUp}
+            onPointerCancel={onResizePointerUp}
+            onLostPointerCapture={onResizePointerUp}
             aria-hidden="true"
             data-testid={`${testId}-resize`}
           />

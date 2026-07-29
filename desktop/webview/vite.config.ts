@@ -10,7 +10,9 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    sourcemap: true,
+    // Production ships no source maps: maps would embed the dev-only mock
+    // branch and test hooks into the packaged webview-ui.
+    sourcemap: false,
     rollupOptions: {
       output: {
         // Stable names: the extension host references assets/index.js and

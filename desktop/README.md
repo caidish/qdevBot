@@ -53,10 +53,10 @@ desktop/
 ## 命令
 
 ```bash
-npm run desktop:dev        # Vite dev server（mock transport）→ http://localhost:5273
-npm run desktop:build      # webview 产物（稳定资产名 assets/index.js/css，供扩展宿主）
+npm run desktop:dev        # Vite dev server（mock transport）→ 自动打开 http://localhost:5273/dev.html
+npm run desktop:build      # webview 产物（稳定资产名 assets/index.js/css，供扩展宿主；production 根路径 index.html 无 mock，宿主外打开显示 fatal）
 npm run desktop:typecheck  # webview 严格类型检查
-npm run desktop:ext:build  # 扩展编译（child-bridge/router/extension）
+npm run desktop:ext:build  # 扩展编译（child-bridge/router/extension；无 source map）
 npm run desktop:prepare    # Code OSS 基座可复现准备（sha256 校验 + patch + overlay）
 npx vitest run tests/desktop-ui/   # 前端全部测试
 ```
@@ -72,6 +72,11 @@ npx vitest run tests/desktop-ui/   # 前端全部测试
 
 1. **LATER = 迭代切片，不是产品边界。** 最终交付覆盖完整 PRD（Experiment 生命周期、JupyterLab/cell flow、safety/E-stop/recovery、audit/data、tutorial、offline、原生通知、accessibility、packaging）。任何切片不得丢失这些面的导航位置、状态模型或事件接线；汇报只说切片完成，不称产品完成。
 2. **Station Assistant 事实来源（2026-07-29 修订）。** 可靠来源只有三个：instrMCP@7f5d854 `config/station.yaml` 的真实字段结构、当前选定 Python 环境内 QCoDeS 0.56.0 的 station JSON schema、对候选 module/class 的实际只读 import 验证。`config/drivers.yaml` 未被 InstrMCP 代码引用且多条路径在 QCoDeS 0.56.0 无法 import：**不得**渲染为可靠 driver catalog，默认不展示、不生成；最多标为"未经验证的遗留参考"。canonical station.yaml 的 `initial_value` 会在 QCoDeS `load_instrument` 时写硬件：Desktop 将其迁移为显式 consented action，绝不原样生成。safety manifest / outOfBand 只是候选 Desktop-owned 协议（未批准未接线），UI 不得表现为上游或已可用能力。Builder 等后端**更新后**的 catalog contract，不按旧 contract 实现。
+
+## 后续队列（下一 goal 首要 P0）
+
+- **closeProjectAndGoHome 只能成功后清空**：后端拒绝 active-control close 时，保留 authoritative project/runtime/safety/selection，并给 Stop / keep-running / cancel 控制入口；绝不可硬件在跑而 UI 假关闭。
+- **App 级全局 safety strip**：基于 authoritative state 的常驻 Emergency Stop，任何导航（Home/Settings/面板切换/窄屏）都不可使其消失；不得以局部 CSS 掩盖。
 
 ## 视觉：简约 Neo
 

@@ -30,6 +30,7 @@ function ToolItem({ item }: { item: Extract<StreamItem, { kind: "tool" }> }) {
 
 function StreamView({ stream }: { stream: StreamItem[] }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const { sessionViewUnavailable } = useDesktopState();
   useEffect(() => {
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
@@ -38,7 +39,12 @@ function StreamView({ stream }: { stream: StreamItem[] }) {
   return (
     <div className="qdb-agent-stream" ref={scrollRef} data-testid="agent-stream">
       <div className="qdb-agent-stream-inner">
-        {stream.length === 0 && (
+        {sessionViewUnavailable && (
+          <p className="qdb-stream-empty" data-testid="session-view-unavailable">
+            This Session has no live view in this window — resume it to continue where it left off.
+          </p>
+        )}
+        {!sessionViewUnavailable && stream.length === 0 && (
           <p className="qdb-stream-empty">
             Describe the next experiment, or type “/” for harness commands. Execution always requires your consent.
           </p>
@@ -81,12 +87,20 @@ interface CompletionCandidate {
 
 function Composer() {
   const store = useDesktopStore();
-  const { turnActive, agentUnavailable } = useDesktopState();
+  const { turnActive, agentUnavailable, sessionViewUnavailable, selection, project, viewBySession } = useDesktopState();
   const [value, setValue] = useState("");
   const [candidates, setCandidates] = useState<CompletionCandidate[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectedSession = project?.experiments
+    .find((experiment) => experiment.experimentId === selection.experimentId)
+    ?.sessions.find((session) => session.sessionId === selection.sessionId);
+  const selectedView = selection.sessionId ? viewBySession[selection.sessionId] : undefined;
+  const composerDisabled = Boolean(
+    selection.sessionId &&
+      (selectedSession?.status !== "running" || sessionViewUnavailable || selectedView?.hydrating),
+  );
 
   const closeMenu = () => setCandidates([]);
 
@@ -116,10 +130,9 @@ function Composer() {
 
   const send = async () => {
     const text = value.trim();
-    if (!text || turnActive) return;
-    setValue("");
+    if (!text || turnActive || composerDisabled) return;
     closeMenu();
-    await store.sendPrompt(text);
+    if (await store.sendPrompt(text)) setValue("");
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -192,6 +205,7 @@ function Composer() {
             placeholder="Describe the next experiment or type / for commands"
             aria-label="Agent prompt"
             data-testid="composer-input"
+            disabled={composerDisabled}
           />
           {turnActive ? (
             <button className="qdb-button qdb-button--danger" onClick={() => store.abort()} data-testid="abort-button">
@@ -201,7 +215,7 @@ function Composer() {
             <button
               className="qdb-button qdb-button--primary"
               onClick={() => void send()}
-              disabled={!value.trim()}
+              disabled={!value.trim() || composerDisabled}
               data-testid="send-button"
             >
               Send
@@ -216,16 +230,29 @@ function Composer() {
 /** Agent-first conversation pane: session strip, stream, error banner, composer. */
 export function AgentPane() {
   const store = useDesktopStore();
-  const { stream, agentError, harness, agentSessionId, agentUnavailable } = useDesktopState();
+  const { stream, agentError, harness, selection, project, agentUnavailable, sessionViewUnavailable, runtime, viewBySession } = useDesktopState();
+  const [confirmResume, setConfirmResume] = useState(false);
+  const experiment = project?.experiments.find((item) => item.experimentId === selection.experimentId);
+  const session = experiment?.sessions.find((item) => item.sessionId === selection.sessionId);
+  const view = selection.sessionId ? viewBySession[selection.sessionId] : undefined;
+  const canResume = Boolean(session && session.status !== "running" && session.qdevbotSessionRef);
+  const resume = async () => {
+    if (!experiment || !session) return;
+    if (session.kernelMode === "analysis" && runtime?.controlExperimentId) {
+      setConfirmResume(true);
+      return;
+    }
+    await store.resumeSession(experiment, session);
+  };
   return (
     <section className="qdb-agent" data-testid="agent-pane">
       <div className="qdb-session-strip" data-testid="session-strip">
         <span className="qdb-session-strip-item" data-testid="session-model">
           {harness ? `${harness.model.provider}/${harness.model.modelId} · ${harness.model.thinkingLevel}` : "Agent not initialized"}
         </span>
-        {agentSessionId && (
+        {selection.sessionId && (
           <span className="qdb-session-strip-item qdb-session-strip-id" data-testid="session-id">
-            {agentSessionId}
+            {selection.sessionId}
           </span>
         )}
         {agentUnavailable && (
@@ -234,6 +261,13 @@ export function AgentPane() {
           </span>
         )}
       </div>
+      {view?.hydrating && <div className="qdb-agent-error" role="status" data-testid="session-view-loading">Loading Session history…</div>}
+      {sessionViewUnavailable && session && (
+        <div className="qdb-agent-error" role="status" data-testid="session-resume-cta">
+          <span>{view?.hydrateError ?? "This Session is not attached to a live Agent."}</span>
+          {canResume && <button className="qdb-button" onClick={() => void resume()} data-testid="session-resume">Resume Session</button>}
+        </div>
+      )}
       <StreamView stream={stream} />
       {agentError && (
         <div className="qdb-agent-error" role="alert" data-testid="agent-error">
@@ -244,6 +278,21 @@ export function AgentPane() {
         </div>
       )}
       <Composer />
+      {confirmResume && experiment && session && (
+        <div className="qdb-dialog-backdrop" role="presentation">
+          <div className="qdb-dialog" role="alertdialog" aria-label="Resume analysis Session" data-testid="resume-analysis-confirm">
+            <h3>Resume analysis Session?</h3>
+            <p>The active control Experiment keeps exclusive instrument access. This resumed analysis Agent has no Station or InstrMCP tools.</p>
+            <div className="qdb-panel-actions">
+              <button className="qdb-button qdb-button--primary" onClick={async () => {
+                setConfirmResume(false);
+                await store.resumeSession(experiment, session, true);
+              }} data-testid="resume-analysis-yes">Resume without instruments</button>
+              <button className="qdb-button" onClick={() => setConfirmResume(false)} data-testid="resume-analysis-no">Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

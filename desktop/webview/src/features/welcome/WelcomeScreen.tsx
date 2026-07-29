@@ -17,7 +17,7 @@ type Section = "open" | "new" | "tutorial" | "stations" | null;
  */
 export function WelcomeScreen() {
   const store = useDesktopStore();
-  const { busy, recents, recentsLoading, restoreNotice } = useDesktopState();
+  const { busy, recents, recentsLoading, restoreNotice, bootError, project, runtime } = useDesktopState();
   const [section, setSection] = useState<Section>(null);
   const [activeRecent, setActiveRecent] = useState(0);
   const activeRecentRef = useRef(0);
@@ -33,7 +33,7 @@ export function WelcomeScreen() {
   };
 
   const onRecentsKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (recents.length === 0) return;
+    if (recents.length === 0 || project || bootError) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       moveRecent(Math.min(activeRecentRef.current + 1, recents.length - 1));
@@ -64,7 +64,48 @@ export function WelcomeScreen() {
           </p>
         )}
 
-        <section className="qdb-home-recents" aria-label="Recent Projects">
+        {bootError && (
+          <section className="qdb-panel" role="alert" data-testid="boot-error">
+            <h3 className="qdb-panel-title">Could not recover Desktop state</h3>
+            <p className="qdb-panel-text">
+              The authoritative state service did not answer: <code>{bootError}</code> Nothing was opened or changed —
+              an active control, if any, is untouched. Retry, or start the daemon and retry again.
+            </p>
+            <div className="qdb-panel-actions">
+              <button className="qdb-button qdb-button--primary" onClick={() => store.retryBootstrap()} data-testid="boot-retry">
+                Retry recovery
+              </button>
+              <button className="qdb-button" onClick={store.showDiagnostics} data-testid="boot-diagnostics">
+                Open diagnostics
+              </button>
+            </div>
+          </section>
+        )}
+
+        {!bootError && project && (
+          <section className="qdb-panel" data-testid="active-project-card">
+            <h2 className="qdb-panel-title">Active Project</h2>
+            <p className="qdb-panel-text">
+              <b>{project.name}</b> remains open at <code>{project.path}</code>.
+              {runtime?.controlExperimentId
+                ? " Instrument control is still running; another Project cannot be opened until this one is stopped and closed."
+                : " Close it before opening or creating another Project."}
+            </p>
+            <div className="qdb-panel-actions">
+              <button className="qdb-button qdb-button--primary" onClick={store.returnToWorkspace} data-testid="return-active-project">
+                Return to Project
+              </button>
+              <button className="qdb-button" onClick={() => {
+                store.returnToWorkspace();
+                void store.requestCloseProject();
+              }} data-testid="close-active-project">
+                {runtime?.controlExperimentId ? "Review stop & close…" : "Close Project"}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {!bootError && <section className="qdb-home-recents" aria-label="Recent Projects">
           <h2 className="qdb-home-heading">Recent Projects</h2>
           {recentsLoading ? (
             <p className="qdb-home-hint">Loading recent Projects…</p>
@@ -96,7 +137,7 @@ export function WelcomeScreen() {
                     moveRecent(index);
                     void store.openRecentProject(entry);
                   }}
-                  disabled={busy}
+                  disabled={busy || Boolean(project)}
                   data-testid={`recent-${entry.projectId}`}
                 >
                   <span className="qdb-recent-main">
@@ -111,14 +152,14 @@ export function WelcomeScreen() {
               ))}
             </div>
           )}
-        </section>
+        </section>}
 
-        <nav className="qdb-home-actions" aria-label="Get started">
-          <ActionRow label="Open Project…" section="open" current={section} onToggle={setSection} testId="action-open" />
-          <ActionRow label="New Project…" section="new" current={section} onToggle={setSection} testId="action-new" />
-          <ActionRow label="Run Tutorial…" section="tutorial" current={section} onToggle={setSection} testId="action-tutorial" />
-          <ActionRow label="Stations…" section="stations" current={section} onToggle={setSection} testId="action-stations" />
-        </nav>
+        {!bootError && <nav className="qdb-home-actions" aria-label="Get started">
+          <ActionRow label="Open Project…" section="open" current={section} onToggle={setSection} testId="action-open" disabled={Boolean(project)} />
+          <ActionRow label="New Project…" section="new" current={section} onToggle={setSection} testId="action-new" disabled={Boolean(project)} />
+          <ActionRow label="Run Tutorial…" section="tutorial" current={section} onToggle={setSection} testId="action-tutorial" disabled={Boolean(project)} />
+          <ActionRow label="Stations…" section="stations" current={section} onToggle={setSection} testId="action-stations" disabled={false} />
+        </nav>}
 
         {section === "open" && <OpenProjectPanel onDone={() => setSection(null)} />}
         {section === "new" && <NewProjectPanel onDone={() => setSection(null)} />}
@@ -142,12 +183,14 @@ function ActionRow({
   current,
   onToggle,
   testId,
+  disabled,
 }: {
   label: string;
   section: Exclude<Section, null>;
   current: Section;
   onToggle: (section: Section) => void;
   testId: string;
+  disabled: boolean;
 }) {
   return (
     <button
@@ -155,6 +198,7 @@ function ActionRow({
       onClick={() => onToggle(current === section ? null : section)}
       aria-expanded={current === section}
       data-testid={testId}
+      disabled={disabled}
     >
       <span>{label}</span>
       <span className="qdb-action-caret">{current === section ? "▾" : "▸"}</span>
