@@ -2032,6 +2032,17 @@ export class DesktopAdapter {
     if (this.agentsBySession.has(sourceSession.sessionId)) {
       throw new Error("This Session is already active; reattach with desktop.state.get instead of resuming it again.");
     }
+    if (sourceSession.status === "starting" || sourceSession.status === "running") {
+      project.updateSession(sourceSession.sessionId, {
+        status: "interrupted",
+        endedAt: new Date().toISOString(),
+      });
+      this.appendAudit("recovery", "Stale persisted Session reconciled before resume", {
+        sourceSessionId: sourceSession.sessionId,
+        previousStatus: sourceSession.status,
+        reason: "No live Session binding exists in the authoritative Desktop supervisor.",
+      }, payload.experimentId, sourceSession.sessionId);
+    }
     const profile = payload.profile ?? sourceSession.profile ?? "measurement";
     const result = await lifecycle.startExperiment({
       experimentId: payload.experimentId,

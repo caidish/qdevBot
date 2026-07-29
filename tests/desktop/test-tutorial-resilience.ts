@@ -423,6 +423,63 @@ describe("DesktopAdapter Tutorial fail-closed resilience", () => {
     },
   );
 
+  it("reconciles a stale persisted Tutorial Session before resume so a stopped replacement can be deleted", async () => {
+    const fixture = resilienceFixture();
+    const firstHost = fixture.makeAdapter();
+    const created = await createTutorial(firstHost.adapter, fixture.tutorialPath);
+    const started = await startTutorialControl(firstHost.adapter, created);
+    const staleSessionId = started.session.sessionId;
+    const staleSessionRef = firstHost.bridges[0]!.sessionRef;
+    await firstHost.adapter.dispose();
+    adapters.delete(firstHost.adapter);
+    // Model an unclean supervisor exit: the durable Project still says this
+    // exact Tutorial segment was running, but a fresh supervisor has no live
+    // binding for it. The Station snapshot and Journey lineage are genuine
+    // products of the first control start rather than test-invented state.
+    const metadataPath = join(fixture.tutorialPath, ".qdevbot", "project.json");
+    const metadata = JSON.parse(readFileSync(metadataPath, "utf8")) as {
+      experiments: Array<{ sessions: Array<{ sessionId: string; status: string; endedAt?: string }> }>;
+    };
+    const staleMetadata = metadata.experiments[0]!.sessions.find((session) => session.sessionId === staleSessionId)!;
+    staleMetadata.status = "running";
+    delete staleMetadata.endedAt;
+    writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600 });
+
+    const restartedHost = fixture.makeAdapter();
+    responsePayload(await restartedHost.adapter.handle(request("project.open", { path: fixture.tutorialPath })));
+    const resumed = responsePayload<{ session: { sessionId: string } }>(await restartedHost.adapter.handle(request("session.resume", {
+      sessionRef: staleSessionRef,
+      projectPath: fixture.tutorialPath,
+      experimentId: created.experiment.experimentId,
+    })));
+
+    let sessions = DesktopProjectStore.open(fixture.tutorialPath).getProject().experiments[0]!.sessions;
+    expect(sessions).toContainEqual(expect.objectContaining({
+      sessionId: staleSessionId,
+      status: "interrupted",
+      endedAt: expect.any(String),
+    }));
+    expect(sessions).toContainEqual(expect.objectContaining({
+      sessionId: resumed.session.sessionId,
+      status: "running",
+    }));
+
+    responsePayload(await restartedHost.adapter.handle(request("experiment.stop", {
+      projectId: created.project.projectId,
+      experimentId: created.experiment.experimentId,
+    }, resumed.session.sessionId)));
+    const removed = responsePayload<{ deleted: boolean; recoveryPath: string }>(await restartedHost.adapter.handle(request("tutorial.delete", {
+      projectId: created.project.projectId,
+      tutorialId: created.journey.tutorialId,
+      confirmDelete: true,
+      confirmProjectPath: fixture.tutorialPath,
+    })));
+
+    expect(removed.deleted).toBe(true);
+    expect(existsSync(fixture.tutorialPath)).toBe(false);
+    expect(existsSync(removed.recoveryPath)).toBe(true);
+  });
+
   it("accepts approval progress only from the lifecycle consent journal, never Agent bridge events", async () => {
     const fixture = resilienceFixture();
     const { adapter, bridges, events } = fixture.makeAdapter();
