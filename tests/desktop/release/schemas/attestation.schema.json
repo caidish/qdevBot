@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qdevbot.dev/schemas/attestation.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "producer", "runId", "gateId", "challenge", "recordedAt", "appSha256", "registrySha256", "route", "landmark", "correlations", "components", "negativeOracleEndpoint", "surfaces"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "producer": { "const": "qdevbot-native-release-harness" },
+    "runId": { "type": "string", "minLength": 1 },
+    "gateId": { "type": "string", "pattern": "^AUTO-" },
+    "challenge": { "type": "string", "minLength": 32 },
+    "recordedAt": { "type": "string", "format": "date-time" },
+    "appSha256": { "$ref": "#/$defs/sha256" },
+    "registrySha256": { "$ref": "#/$defs/sha256" },
+    "route": { "type": "string", "minLength": 1 },
+    "landmark": { "type": "string", "minLength": 1 },
+    "correlations": { "$ref": "#/$defs/correlations" },
+    "negativeOracleEndpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["componentType", "path"],
+      "properties": {
+        "componentType": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "pattern": "^/" }
+      }
+    },
+    "surfaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requirementId", "route", "landmark", "observedWindowUrl", "locatorCount", "visible", "appProcessId", "playwrightTestId", "tracePath", "traceSha256", "recordedAt"],
+        "properties": {
+          "requirementId": { "type": "string", "pattern": "^UI-" },
+          "route": { "type": "string", "pattern": "^app://" },
+          "landmark": { "type": "string", "minLength": 1 },
+          "observedWindowUrl": { "type": "string", "minLength": 1 },
+          "locatorCount": { "const": 1 },
+          "visible": { "const": true },
+          "appProcessId": { "type": "integer", "minimum": 1 },
+          "playwrightTestId": { "type": "string", "minLength": 1 },
+          "tracePath": { "type": "string", "pattern": "^/" },
+          "traceSha256": { "$ref": "#/$defs/sha256" },
+          "recordedAt": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    "cleanMacMatrix": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "$ref": "#/$defs/cleanMacCase" }
+    },
+    "components": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "path", "sha256", "version", "processId", "transportPeer", "challengeResponseHash"],
+        "properties": {
+          "type": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "pattern": "^/" },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "version": { "type": "string", "minLength": 1 },
+          "processId": { "type": "integer", "minimum": 1 },
+          "transportPeer": { "type": "string", "minLength": 1 },
+          "challengeResponseHash": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "cleanMacCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["caseId", "imageId", "macOS", "arch", "hostMachineIdHash", "virtualizationProvider", "providerRunId", "appSha256", "sourceSnapshotSha256", "quarantinePresent", "gatekeeperAssessment", "runtimeProvenancePath", "runtimeProvenanceSha256", "childResultPath", "childResultSha256", "recordedAt", "challengeResponseHash"],
+      "properties": {
+        "caseId": { "type": "string", "pattern": "^UI-043\\.[a-d]$" },
+        "imageId": { "type": "string", "minLength": 1 },
+        "macOS": { "type": "string", "pattern": "^(14\\.7\\.6|15\\.6)$" },
+        "arch": { "enum": ["arm64", "x86_64"] },
+        "hostMachineIdHash": { "$ref": "#/$defs/sha256" },
+        "virtualizationProvider": { "type": "string", "minLength": 1 },
+        "providerRunId": { "type": "string", "minLength": 1 },
+        "appSha256": { "$ref": "#/$defs/sha256" },
+        "sourceSnapshotSha256": { "$ref": "#/$defs/sha256" },
+        "quarantinePresent": { "const": true },
+        "gatekeeperAssessment": { "const": "accepted-after-documented-user-override" },
+        "runtimeProvenancePath": { "type": "string", "pattern": "^/" },
+        "runtimeProvenanceSha256": { "$ref": "#/$defs/sha256" },
+        "childResultPath": { "type": "string", "pattern": "^/" },
+        "childResultSha256": { "$ref": "#/$defs/sha256" },
+        "recordedAt": { "type": "string", "format": "date-time" },
+        "challengeResponseHash": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "correlations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "experimentId", "sessionId", "requestId", "operationId", "eventId"],
+      "properties": {
+        "projectId": { "type": "string", "minLength": 1 },
+        "experimentId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "requestId": { "type": "string", "minLength": 1 },
+        "operationId": { "type": "string", "minLength": 1 },
+        "eventId": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

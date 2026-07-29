@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qdevbot.dev/schemas/run-manifest.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "runId", "requestedLevel", "startedAt", "finishedAt", "gitCommit", "sourceSnapshotSha256", "worktreeClean", "runnerSha256", "validatorSha256", "probeMonitorSha256", "negativeOracleProbeSha256", "cleanMacProviderPublicKeySha256", "probeMonitorPublicKey", "appPath", "appSha256", "registryPath", "registrySha256", "registryVersion", "sourceHashes", "model", "thinkingEffort", "statuses", "outcome"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "runId": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
+    "requestedLevel": { "enum": ["L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "RELEASE"] },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "finishedAt": { "type": ["string", "null"], "format": "date-time" },
+    "gitCommit": { "type": "string", "minLength": 1 },
+    "sourceSnapshotSha256": { "$ref": "#/$defs/sha256" },
+    "worktreeClean": { "type": "boolean" },
+    "runnerSha256": { "$ref": "#/$defs/sha256" },
+    "validatorSha256": { "$ref": "#/$defs/sha256" },
+    "probeMonitorSha256": { "$ref": "#/$defs/sha256" },
+    "negativeOracleProbeSha256": { "$ref": "#/$defs/sha256" },
+    "cleanMacProviderPublicKeySha256": { "$ref": "#/$defs/sha256" },
+    "probeMonitorPublicKey": { "type": "string", "pattern": "^-----BEGIN PUBLIC KEY-----" },
+    "appPath": { "type": ["string", "null"] },
+    "appSha256": { "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+    "registryPath": { "type": "string", "pattern": "^/" },
+    "registrySha256": { "$ref": "#/$defs/sha256" },
+    "registryVersion": { "const": 1 },
+    "sourceHashes": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/sha256" } },
+    "model": { "const": "gpt-5.6-terra" },
+    "thinkingEffort": { "const": "xhigh" },
+    "statuses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scope", "code", "detail"],
+        "properties": { "scope": { "type": "string" }, "code": { "type": "string" }, "detail": { "type": ["string", "null"] } }
+      }
+    },
+    "outcome": { "enum": ["running", "passed", "failed"] }
+  },
+  "$defs": { "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+}
