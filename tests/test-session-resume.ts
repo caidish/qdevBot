@@ -1,0 +1,61 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const originalHome = process.env.HOME;
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  if (originalHome === undefined) delete process.env.HOME;
+  else process.env.HOME = originalHome;
+  vi.resetModules();
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+async function fixture() {
+  const homeDir = mkdtempSync(join(tmpdir(), "qdevbot-session-home-"));
+  const cwd = mkdtempSync(join(tmpdir(), "qdevbot-session-cwd-"));
+  tempDirs.push(homeDir, cwd);
+  process.env.HOME = homeDir;
+  vi.resetModules();
+
+  const config = await import("../src/config.js");
+  config.initializeUserDir(resolve("workspace"));
+
+  const sessionId = "session-resume-test";
+  const sessionFile = join(config.getSessionsDir(), `2026-07-29T00-00-00-000Z_${sessionId}.jsonl`);
+  writeFileSync(sessionFile, `${JSON.stringify({
+    type: "session",
+    version: 3,
+    id: sessionId,
+    timestamp: "2026-07-29T00:00:00.000Z",
+    cwd,
+  })}\n`);
+
+  return { cwd, sessionId, sessionFile };
+}
+
+describe("persistent Session resume by ID", () => {
+  it("resolves the exact persisted JSONL and opens it in createQdevBotSession", async () => {
+    const item = await fixture();
+    const { createQdevBotSession } = await import("../src/agent.js");
+
+    const bot = await createQdevBotSession({ cwd: item.cwd, sessionId: item.sessionId });
+    try {
+      expect(bot.sessionManager.getSessionId()).toBe(item.sessionId);
+      expect(bot.sessionManager.getSessionFile()).toBe(item.sessionFile);
+    } finally {
+      await bot.dispose();
+    }
+  });
+
+  it("fails with an actionable error when the requested ID does not exist", async () => {
+    const item = await fixture();
+    const { resolveSessionFileById } = await import("../src/agent.js");
+
+    await expect(resolveSessionFileById("missing-session", item.cwd)).rejects.toThrow(
+      /Session 'missing-session' was not found.*\.qdevbot\/sessions/s,
+    );
+  });
+});

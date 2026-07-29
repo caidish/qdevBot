@@ -129,6 +129,26 @@ export interface QdevBotSession {
   trace?: TraceEmitter;
 }
 
+/** Resolve a persisted Pi-Agent session ID to its JSONL file. */
+export async function resolveSessionFileById(sessionId: string, cwd: string): Promise<string> {
+  const normalizedId = sessionId.trim();
+  if (!normalizedId) throw new Error("Session ID must be non-empty.");
+
+  const sessionsDir = getSessionsDir();
+  const matches = (await SessionManager.list(cwd, sessionsDir))
+    .filter((session) => session.id === normalizedId);
+  if (matches.length === 0) {
+    throw new Error(
+      `Session '${normalizedId}' was not found in ${sessionsDir}. ` +
+      "Use a session ID from an existing ~/.qdevbot/sessions/*.jsonl file.",
+    );
+  }
+  if (matches.length > 1) {
+    throw new Error(`Session ID '${normalizedId}' is ambiguous in ${sessionsDir}.`);
+  }
+  return matches[0].path;
+}
+
 /**
  * Create a qdevBot agent session with direct AgentSession construction.
  * Uses baseToolsOverride to replace Pi's default tools,
@@ -155,6 +175,9 @@ export async function createQdevBotSession(
     sessionManager = SessionManager.inMemory(cwd);
   } else if (opts.resumeSession) {
     sessionManager = SessionManager.open(opts.resumeSession, getSessionsDir());
+  } else if (opts.sessionId) {
+    const sessionFile = await resolveSessionFileById(opts.sessionId, cwd);
+    sessionManager = SessionManager.open(sessionFile, getSessionsDir());
   } else {
     sessionManager = SessionManager.create(cwd, getSessionsDir());
   }
