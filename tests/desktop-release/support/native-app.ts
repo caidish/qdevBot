@@ -1,10 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { _electron as electron, test as base, type ElectronApplication, type Page } from "@playwright/test";
+import { _electron as electron, test as base, type ElectronApplication, type Frame, type Page } from "@playwright/test";
+import { discoverCodeOssWebviewPanelFrame, discoverNestedJupyterLabFrame } from "./frame-discovery.js";
 import { recordReleaseEvidence, type EvidenceObservation, type SurfaceObservation } from "./release-evidence.js";
 
 type NativeFixtures = {
   appWindow: Page;
+  qdevbotWebview: Frame;
+  jupyterLabFrame: Frame;
   captureSurface: (surface: { requirementId: string; route: string; landmark: string }) => Promise<SurfaceObservation>;
   writeReleaseEvidence: (observation: EvidenceObservation) => Promise<void>;
 };
@@ -50,9 +53,7 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
     if (!existsSync(executablePath)) throw new Error(`Packaged executable does not exist: ${executablePath}`);
     const gateDirectory = resolve(requireEnv("QDEVBOT_RELEASE_GATE_DIRECTORY"));
     const userDataDirectory = resolve(gateDirectory, "isolated-user-data");
-    const extensionsDirectory = resolve(gateDirectory, "isolated-user-extensions");
     mkdirSync(userDataDirectory, { recursive: true });
-    mkdirSync(extensionsDirectory, { recursive: true });
     const appEnvironment = Object.fromEntries(
       Object.entries(process.env).filter(([name, value]) => value !== undefined
         && !/(?:API[_-]?KEY|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name)
@@ -63,7 +64,6 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
       env: appEnvironment,
       args: [
         `--user-data-dir=${userDataDirectory}`,
-        `--extensions-dir=${extensionsDirectory}`,
         "--disable-updates",
       ],
     });
@@ -76,17 +76,24 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
     page.on("domcontentloaded", () => rejectDevelopmentWindow(page));
     await use(page);
   },
-  captureSurface: async ({ nativeApp, appWindow }, use, testInfo) => {
+  qdevbotWebview: async ({ appWindow }, use) => {
+    rejectDevelopmentWindow(appWindow);
+    await use(await discoverCodeOssWebviewPanelFrame(appWindow));
+  },
+  jupyterLabFrame: async ({ qdevbotWebview }, use) => {
+    await use(await discoverNestedJupyterLabFrame(qdevbotWebview));
+  },
+  captureSurface: async ({ nativeApp, appWindow, qdevbotWebview }, use, testInfo) => {
     await use(async (surface) => {
       rejectDevelopmentWindow(appWindow);
-      const locator = appWindow.locator(surface.landmark);
+      const locator = qdevbotWebview.locator(surface.landmark);
       const locatorCount = await locator.count();
       const visible = locatorCount === 1 && await locator.isVisible();
       const appProcessId = nativeApp.process().pid;
       if (!appProcessId) throw new Error("Electron root process has no PID");
       return {
         ...surface,
-        observedWindowUrl: appWindow.url(),
+        observedWindowUrl: qdevbotWebview.url(),
         locatorCount,
         visible,
         appProcessId,
@@ -95,9 +102,9 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
       };
     });
   },
-  writeReleaseEvidence: async ({ appWindow }, use) => {
+  writeReleaseEvidence: async ({ qdevbotWebview }, use) => {
     await use(async (observation) => {
-      await appWindow.locator(observation.landmark).waitFor({ state: "visible" });
+      await qdevbotWebview.locator(observation.landmark).waitFor({ state: "visible" });
       recordReleaseEvidence(observation);
     });
   },

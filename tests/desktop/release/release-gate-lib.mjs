@@ -601,6 +601,7 @@ export function validateRegisteredReleaseTestFiles({ registry, repoRoot, discove
   for (const file of discovered) if (!registered.has(file)) errors.push(`unregistered release spec ${file}`);
   for (const file of registered) {
     if (!/^tests\/desktop-release\/(?:contract|integration|ui|e2e|package|paid|security)\/.+\.spec\.ts$/.test(file)) errors.push(`registered testFile outside runner partitions ${file}`);
+    else if (!existsSync(resolve(repoRoot, file))) errors.push(`registered testFile missing ${file}`);
   }
   return errors;
 }

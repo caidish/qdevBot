@@ -102,8 +102,21 @@ test("base Vitest discovery excludes the desktop-release Playwright/config/suppo
 test("an unregistered release spec fails the closed test-file inventory", () => {
   const orphan = "tests/desktop-release/ui/orphan-release-check.spec.ts";
   const errors = validateRegisteredReleaseTestFiles({ registry, repoRoot, discoveredFiles: [orphan] });
-  assert.deepEqual(errors, [`unregistered release spec ${orphan}`]);
+  assert.ok(errors.includes(`unregistered release spec ${orphan}`));
 });
+
+test("a registered release spec that does not exist fails the closed test-file inventory", () => withTemp((directory) => {
+  const testFile = "tests/desktop-release/ui/missing.spec.ts";
+  const fixtureRegistry = {
+    policy: { allowUnregisteredTests: false },
+    uiRequirements: [{ testFile }],
+    crossCuttingGates: [],
+  };
+  assert.deepEqual(
+    validateRegisteredReleaseTestFiles({ registry: fixtureRegistry, repoRoot: directory, discoveredFiles: [] }),
+    [`registered testFile missing ${testFile}`],
+  );
+}));
 
 test("source snapshot fingerprint detects an uncommitted or concurrent rewrite", () => withTemp((directory) => {
   assert.equal(spawnSync("git", ["init", "-q"], { cwd: directory }).status, 0);
