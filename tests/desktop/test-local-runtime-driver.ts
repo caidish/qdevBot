@@ -34,6 +34,9 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
     try {
       const server = await driver.startProjectServer(projectPath);
       expect(server.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/lab\?token=/);
+      const jupyterPage = await fetch(server.url);
+      expect(jupyterPage.ok).toBe(true);
+      expect(jupyterPage.headers.get("content-security-policy")).toContain("frame-ancestors 'self' https://*.vscode-cdn.net");
 
       const analysis = await driver.startKernel(projectPath, experiment.experimentId, "analysis");
       expect(analysis.kernelId).toEqual(expect.any(String));

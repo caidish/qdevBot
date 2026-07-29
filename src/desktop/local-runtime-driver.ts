@@ -32,6 +32,7 @@ import {
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 45_000;
+const CODE_OSS_WEBVIEW_FRAME_ANCESTOR = "https://*.vscode-cdn.net";
 
 interface JupyterSessionResponse {
   id: string;
@@ -93,6 +94,22 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
 
 function projectHash(projectPath: string): string {
   return createHash("sha256").update(resolve(projectPath)).digest("hex").slice(0, 16);
+}
+
+function normalizeParentOrigin(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const parsed = new URL(value);
+  if (
+    !["http:", "https:"].includes(parsed.protocol)
+    || parsed.username
+    || parsed.password
+    || parsed.search
+    || parsed.hash
+    || parsed.pathname !== "/"
+  ) {
+    throw new Error("Jupyter parent origin must be an HTTP(S) origin without credentials, path, query, or fragment.");
+  }
+  return parsed.origin;
 }
 
 function parseSnapshot(projectPath: string, snapshotId: string): DesktopStationSnapshot {
@@ -293,7 +310,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       ?? process.env.QDEVBOT_DESKTOP_PYTHON
       ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
     this.runtimeRoot = options.runtimeRoot ?? join(homedir(), ".qdevbot", "runtime", "desktop");
-    this.parentOrigin = options.parentOrigin;
+    this.parentOrigin = normalizeParentOrigin(options.parentOrigin);
     this.mcpPort = options.mcpPort ?? LOCAL_MCP_PORT;
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
     this.projectPath = options.projectPath ? resolve(options.projectPath) : null;
@@ -369,10 +386,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       `c.ServerApp.root_dir = ${JSON.stringify(this.projectPath)}`,
       `c.IdentityProvider.token = ${JSON.stringify(token)}`,
     ];
-    if (this.parentOrigin) {
-      lines.push(`c.ServerApp.allow_origin = ${JSON.stringify(this.parentOrigin)}`);
-      lines.push(`c.ServerApp.tornado_settings = {'headers': {'Content-Security-Policy': ${JSON.stringify(`frame-ancestors 'self' ${this.parentOrigin}`)}}}`);
-    }
+    if (this.parentOrigin) lines.push(`c.ServerApp.allow_origin = ${JSON.stringify(this.parentOrigin)}`);
+    const frameAncestors = ["'self'", CODE_OSS_WEBVIEW_FRAME_ANCESTOR, this.parentOrigin].filter(Boolean).join(" ");
+    lines.push(`c.ServerApp.tornado_settings = {'headers': {'Content-Security-Policy': ${JSON.stringify(`frame-ancestors ${frameAncestors}`)}}}`);
     writeFileSync(configPath, `${lines.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
     chmodSync(configPath, 0o600);
 

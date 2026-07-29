@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { normalizeLiveReadbacks, normalizeMeasureItStatus } from "../../src/desktop/local-runtime-driver.js";
+import { LocalDesktopRuntimeDriver, normalizeLiveReadbacks, normalizeMeasureItStatus } from "../../src/desktop/local-runtime-driver.js";
 
 describe("Local Desktop runtime observability normalization", () => {
+  it("rejects parent-origin values that could broaden the Jupyter frame policy", () => {
+    expect(() => new LocalDesktopRuntimeDriver({ parentOrigin: "https://desktop.example/path" })).toThrow(/without credentials, path, query, or fragment/i);
+    expect(() => new LocalDesktopRuntimeDriver({ parentOrigin: "https://desktop.example'; frame-src *" })).toThrow();
+    expect(() => new LocalDesktopRuntimeDriver({ parentOrigin: "https://desktop.example" })).not.toThrow();
+  });
+
   it("groups only finite primitive fresh readbacks using the real InstrMCP query envelope", () => {
     expect(normalizeLiveReadbacks([
       { query: { instrument: "gate", parameter: "voltage" }, value: 0.2, source: "instrument", stale: false },
