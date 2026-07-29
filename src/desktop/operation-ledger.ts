@@ -34,7 +34,8 @@ const SECRET = /(?:authorization|api[-_]?key|token|password|secret|credential)/i
 function redactString(value: string): string {
   return value
     .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [REDACTED]")
-    .replace(/\b(authorization|api[-_]?key|token|password|secret|credential)\s*[:=]\s*[^\s,;&]+/gi, "$1=[REDACTED]");
+    .replace(/\b(authorization|api[-_]?key|token|password|secret|credential)\s*[:=]\s*[^\s,;&]+/gi, "$1=[REDACTED]")
+    .replace(/\bsk-[a-zA-Z0-9_-]{8,}\b/g, "[REDACTED]");
 }
 
 function redactValue(value: unknown): unknown {

@@ -434,6 +434,9 @@ export interface DesktopResponse<M extends DesktopRequestMethod = DesktopRequest
 export interface DesktopAuditEntry {
   auditId: string;
   occurredAt: string;
+  requestId?: string;
+  sessionId?: string;
+  operationId?: string;
   category:
     | "agent"
     | "station"

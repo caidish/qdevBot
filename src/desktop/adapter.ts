@@ -732,6 +732,9 @@ export class DesktopAdapter {
         case "audit.list": {
           const payload = request.payload as DesktopRequest<"audit.list">["payload"];
           const project = this.requireProject(payload.projectId);
+          if (!project.getProject().experiments.some((experiment) => experiment.experimentId === payload.experimentId)) {
+            throw new Error(`Unknown Desktop Experiment: ${payload.experimentId}`);
+          }
           const entries = new DesktopAuditStore(project.projectPath, payload.experimentId).list(payload);
           return this.success(request, {
             entries,
@@ -933,6 +936,9 @@ export class DesktopAdapter {
       category,
       summary,
       details,
+      requestId: this.activeRequestId ?? undefined,
+      sessionId: this.sessionId ?? undefined,
+      operationId: typeof details?.operationId === "string" ? details.operationId : undefined,
     });
     this.emit("audit.appended", { entry });
   }
