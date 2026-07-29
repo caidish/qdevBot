@@ -1087,6 +1087,7 @@ export class DesktopAdapter {
             thinkingLevel: payload.thinkingLevel,
             profile: payload.profile ?? "measurement",
             confirmConcurrentAnalysis: payload.confirmConcurrentAnalysis,
+            confirmIdentityQueries: payload.confirmIdentityQueries === true,
           }).catch((error) => {
             const failedSession = project.getProject().experiments
               .find((item) => item.experimentId === payload.experimentId)
@@ -1140,6 +1141,8 @@ export class DesktopAdapter {
             kernelMode: result.session.kernelMode,
             stationSnapshotId: experiment.stationSnapshotId,
             stationHealth: result.stationHealth,
+            callerHealthIgnored: "stationHealth" in (payload as object),
+            callerReceiptIgnored: Object.prototype.hasOwnProperty.call(payload, "identityQueryConsentReceipt"),
             profile: result.session.profile ?? "measurement",
           }, payload.experimentId, result.session.sessionId);
           const authoritativeProject = project.getProject();
@@ -2125,6 +2128,7 @@ export class DesktopAdapter {
       thinkingLevel: this.configService.get().thinkingLevel,
       profile,
       confirmConcurrentAnalysis: payload.confirmConcurrentAnalysis,
+      confirmIdentityQueries: payload.confirmIdentityQueries === true,
     });
     this.experimentId = payload.experimentId;
     this.sessionId = result.session.sessionId;
@@ -2174,7 +2178,8 @@ export class DesktopAdapter {
       resumedSessionId: result.session.sessionId,
       kernelMode: sourceSession.kernelMode,
       stationHealth: result.stationHealth,
-      callerHealthIgnored: payload.stationHealth !== undefined,
+      callerHealthIgnored: "stationHealth" in (payload as object),
+      callerReceiptIgnored: Object.prototype.hasOwnProperty.call(payload, "identityQueryConsentReceipt"),
     }, payload.experimentId, result.session.sessionId);
     this.emitHarnessState(binding, request.requestId);
     return this.success(request, {

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
@@ -20,12 +20,20 @@ import { basename, dirname, join, resolve } from "node:path";
 import { InstrMCPAdapter, unwrapMCPResult } from "../mcp/instrmcp-adapter.js";
 import type {
   DesktopMcpEndpoint,
+  DesktopIdentityQueryConsentReceipt,
+  DesktopIdentityQueryConsentScope,
   DesktopStationDriverExecutionAuthorization,
   DesktopStationDriverExecutionAuthorizationReceipt,
   DesktopStationControlDescriptorV1,
   DesktopStationHealth,
+  DesktopProjectSummary,
 } from "./contract.js";
-import type { DesktopLiveObservabilitySnapshot, DesktopRuntimeDriver } from "./lifecycle-supervisor.js";
+import type {
+  DesktopKernelSessionScope,
+  DesktopLiveObservabilitySnapshot,
+  DesktopRuntimeDriver,
+} from "./lifecycle-supervisor.js";
+import { DesktopProjectStore } from "./project-store.js";
 import type { DesktopStationSnapshot } from "./station-registry.js";
 import {
   SIMULATED_STATION_PROVIDER_ID,
@@ -244,7 +252,14 @@ export interface FrozenStationExecutionPayload {
 }
 
 function readPinnedRegularFile(path: string, expectedSha256: string, label: string): string {
-  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const namedBeforeOpen = lstatSync(path, { bigint: true });
+  if (!namedBeforeOpen.isFile() || namedBeforeOpen.isSymbolicLink()) {
+    throw new Error(`${label} is not the expected regular non-symbolic-link file.`);
+  }
+  const descriptor = openSync(
+    path,
+    constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0),
+  );
   try {
     const opened = fstatSync(descriptor, { bigint: true });
     const namedBefore = lstatSync(path, { bigint: true });
@@ -321,11 +336,11 @@ export function captureFrozenStationExecutionPayload(
   return { stationYaml, drivers };
 }
 
-function parseSnapshot(
+function parseSnapshotAuthority(
   projectPath: string,
   snapshotId: string,
   executionAuthorizationVerifier?: LocalRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"],
-): DesktopStationSnapshot {
+): { snapshot: DesktopStationSnapshot; descriptor: DesktopStationControlDescriptorV1 } {
   const path = join(projectPath, ".qdevbot", "station-snapshots", snapshotId, "snapshot.json");
   if (!existsSync(path)) throw new Error(`Frozen Station snapshot is missing: ${snapshotId}`);
   const snapshot = JSON.parse(readFileSync(path, "utf8")) as DesktopStationSnapshot;
@@ -334,20 +349,28 @@ function parseSnapshot(
     const absolute = resolve(candidate);
     return absolute === snapshotRoot || absolute.startsWith(`${snapshotRoot}/`);
   };
-  const fileHash = (candidate: string) => createHash("sha256").update(readFileSync(candidate)).digest("hex");
   if (
     snapshot.snapshotId !== snapshotId
     || resolve(snapshot.manifestPath) !== resolve(path)
     || !isInsideSnapshot(snapshot.profilePath)
     || !isInsideSnapshot(snapshot.controlDescriptorPath)
-    || !existsSync(snapshot.profilePath)
-    || !existsSync(snapshot.controlDescriptorPath)
-    || fileHash(snapshot.profilePath) !== snapshot.profileHash
-    || fileHash(snapshot.controlDescriptorPath) !== snapshot.controlDescriptorHash
     || !Array.isArray(snapshot.driverSources)
+    || snapshot.driverSources.some((driver) => !isInsideSnapshot(driver.path))
+  ) {
+    throw new Error(`Frozen Station snapshot is invalid: ${snapshotId}`);
+  }
+  const descriptorText = readPinnedRegularFile(
+    snapshot.controlDescriptorPath,
+    snapshot.controlDescriptorHash,
+    "Frozen Station control descriptor",
+  );
+  const descriptor = JSON.parse(descriptorText) as DesktopStationControlDescriptorV1;
+  const fileHash = (candidate: string) => createHash("sha256").update(readFileSync(candidate)).digest("hex");
+  if (
+    !existsSync(snapshot.profilePath)
+    || fileHash(snapshot.profilePath) !== snapshot.profileHash
     || snapshot.driverSources.some((driver) => (
-      !isInsideSnapshot(driver.path)
-      || !existsSync(driver.path)
+      !existsSync(driver.path)
       || fileHash(driver.path) !== driver.sha256
     ))
   ) {
@@ -364,7 +387,7 @@ function parseSnapshot(
       snapshot.stationRevisionManifestSha256 !== authorization.authority.manifestSha256 ||
       snapshot.runtimeFingerprintHash !== authorization.authority.runtimeFingerprintHash ||
       snapshot.profileHash !== authorization.authority.stationYamlSha256 ||
-      createHash("sha256").update(canonicalJson(JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")))).digest("hex") !==
+      createHash("sha256").update(canonicalJson(descriptor)).digest("hex") !==
         authorization.authority.controlDescriptorSha256 ||
       trustedDrivers.size !== authorization.authority.drivers.length || trustedDrivers.size !== snapshot.driverSources.length ||
       [...trustedDrivers.values()].some((driver) => {
@@ -375,7 +398,6 @@ function parseSnapshot(
   } else if (snapshot.executionTrustStatus !== "bundled-pinned") {
     throw new Error(`Frozen Station execution trust is unavailable: ${snapshotId}`);
   }
-  const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as unknown;
   const expectedDriverHash = createHash("sha256").update(SIMULATED_STATION_DRIVER_SOURCE).digest("hex");
   if (
     snapshot.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
@@ -390,7 +412,15 @@ function parseSnapshot(
   ) {
     throw new Error(`Frozen simulated Station snapshot does not match the audited provider revision: ${snapshotId}`);
   }
-  return snapshot;
+  return { snapshot, descriptor };
+}
+
+function parseSnapshot(
+  projectPath: string,
+  snapshotId: string,
+  executionAuthorizationVerifier?: LocalRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"],
+): DesktopStationSnapshot {
+  return parseSnapshotAuthority(projectPath, snapshotId, executionAuthorizationVerifier).snapshot;
 }
 
 function observableValue(value: unknown): string | number | boolean | null | undefined {
@@ -453,10 +483,58 @@ export function classifyReadingsAgainstBounds(
 export function declaredStationHealthQueries(
   descriptor: DesktopStationControlDescriptorV1,
 ): Array<{ instrument: string; parameter: string; fresh: true }> {
-  return [
-    ...descriptor.health.readbacks.map((query) => ({ ...query, fresh: true as const })),
-    ...descriptor.health.identityQueries.map((query) => ({ ...query, fresh: true as const })),
-  ];
+  return descriptor.health.readbacks.map((query) => ({ ...query, fresh: true as const }));
+}
+
+function identityQueryConsentAuthority(
+  scope: DesktopIdentityQueryConsentScope,
+  snapshot: DesktopStationSnapshot,
+  descriptor: DesktopStationControlDescriptorV1,
+): DesktopIdentityQueryConsentReceipt["authority"] {
+  const scopeValues = [scope.projectId, scope.experimentId, scope.sessionId, scope.stationSnapshotId];
+  if (scopeValues.some((value) => typeof value !== "string" || value.length === 0)) {
+    throw new Error("Identity query consent scope is invalid.");
+  }
+  if (
+    typeof snapshot.stationId !== "string"
+    || typeof snapshot.profileHash !== "string"
+    || typeof snapshot.controlDescriptorHash !== "string"
+    || !Array.isArray(descriptor.health?.identityQueries)
+    || descriptor.health.identityQueries.some((query) => (
+      !query || typeof query.instrument !== "string" || !query.instrument
+      || typeof query.parameter !== "string" || !query.parameter
+    ))
+    || (snapshot.stationRevisionId !== undefined && typeof snapshot.stationRevisionId !== "string")
+    || (
+      snapshot.stationRevisionManifestSha256 !== undefined
+      && typeof snapshot.stationRevisionManifestSha256 !== "string"
+    )
+  ) {
+    throw new Error("Frozen Station identity-query authority is invalid.");
+  }
+  return {
+    ...structuredClone(scope),
+    stationId: snapshot.stationId,
+    profileHash: snapshot.profileHash,
+    controlDescriptorHash: snapshot.controlDescriptorHash,
+    ...(snapshot.stationRevisionId === undefined
+      ? {}
+      : { stationRevisionId: snapshot.stationRevisionId }),
+    ...(snapshot.stationRevisionManifestSha256 === undefined
+      ? {}
+      : { stationRevisionManifestSha256: snapshot.stationRevisionManifestSha256 }),
+    identityQueries: structuredClone(descriptor.health.identityQueries),
+  };
+}
+
+function hasExactKeys(
+  value: Record<string, unknown>,
+  required: readonly string[],
+  optional: readonly string[] = [],
+): boolean {
+  const allowed = new Set([...required, ...optional]);
+  return required.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+    && Object.keys(value).every((key) => allowed.has(key));
 }
 
 export function validateFreshReadbacks(
@@ -978,6 +1056,7 @@ function writeKernelSpec(
 
 /** Real project-scoped JupyterLab, kernel, and InstrMCP runtime. */
 export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
+  private readonly identityQueryConsentSecret = randomBytes(32);
   private readonly pythonPath: string;
   private readonly runtimeRoot: string;
   private readonly parentOrigin?: string;
@@ -994,6 +1073,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private controlBinding: {
     kernelId: string;
     snapshotId: string;
+    identityQueryConsentScope: DesktopIdentityQueryConsentScope;
     nonce: string;
     frontendAttestationNonce: string;
     startupStatusPath: string;
@@ -1035,6 +1115,131 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
 
   private parseStationSnapshot(projectPath: string, snapshotId: string): DesktopStationSnapshot {
     return parseSnapshot(projectPath, snapshotId, this.stationSnapshotExecutionAuthorizationVerifier);
+  }
+
+  private parseStationSnapshotAuthority(
+    projectPath: string,
+    snapshotId: string,
+  ): { snapshot: DesktopStationSnapshot; descriptor: DesktopStationControlDescriptorV1 } {
+    return parseSnapshotAuthority(projectPath, snapshotId, this.stationSnapshotExecutionAuthorizationVerifier);
+  }
+
+  private requireAuthoritativeActiveIdentityScope(scope: DesktopIdentityQueryConsentScope): void {
+    const boundScope = this.controlBinding?.identityQueryConsentScope;
+    if (
+      !boundScope
+      || boundScope.projectId !== scope.projectId
+      || boundScope.experimentId !== scope.experimentId
+      || boundScope.sessionId !== scope.sessionId
+      || boundScope.stationSnapshotId !== scope.stationSnapshotId
+    ) {
+      throw new Error("Identity query scope does not match the active control runtime binding.");
+    }
+    if (!this.projectPath) {
+      throw new Error("Identity query Project metadata authority is missing because the runtime is not bound.");
+    }
+    let project: DesktopProjectSummary;
+    try {
+      project = DesktopProjectStore.open(this.projectPath).getProject();
+    } catch (error) {
+      throw new Error(
+        `Identity query Project metadata authority is missing, invalid, or corrupt: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (project.projectId !== scope.projectId) {
+      throw new Error("Identity query active scope does not match the authoritative Project identity.");
+    }
+    if (this.controlBinding?.snapshotId !== scope.stationSnapshotId) {
+      throw new Error("Identity query active scope does not match the active control Station snapshot authority.");
+    }
+
+    const activeControls = project.experiments.flatMap((experiment) => experiment.sessions
+      .filter((session) => (
+        session.kernelMode === "control"
+        && (session.status === "starting" || session.status === "running")
+      ))
+      .map((session) => ({ experiment, session })));
+    if (activeControls.length > 1) {
+      throw new Error("Identity query active control Session authority is ambiguous.");
+    }
+    if (activeControls.length === 0) {
+      throw new Error("Identity query active control Session authority is missing or terminal.");
+    }
+
+    const scopedExperiment = project.experiments.find(
+      (experiment) => experiment.experimentId === scope.experimentId,
+    );
+    const scopedSession = scopedExperiment?.sessions.find(
+      (session) => session.sessionId === scope.sessionId,
+    );
+    if (scopedSession?.kernelMode === "analysis") {
+      throw new Error("Identity consent analysis Session cannot be an active control Session authority.");
+    }
+    if (scopedSession && !["starting", "running"].includes(scopedSession.status)) {
+      throw new Error("Identity query Session scope is terminal and no longer an active control authority.");
+    }
+    if (!scopedExperiment || scopedExperiment.stationSnapshotId !== scope.stationSnapshotId) {
+      throw new Error("Identity query active Experiment scope does not match the control snapshot authority.");
+    }
+    const active = activeControls[0];
+    if (
+      active.experiment.experimentId !== scope.experimentId
+      || active.experiment.stationSnapshotId !== scope.stationSnapshotId
+      || active.session.sessionId !== scope.sessionId
+    ) {
+      throw new Error("Identity query scope does not match the unique active control Session authority.");
+    }
+  }
+
+  issueIdentityQueryConsentReceipt(
+    scope: DesktopIdentityQueryConsentScope,
+  ): DesktopIdentityQueryConsentReceipt {
+    this.requireAuthoritativeActiveIdentityScope(scope);
+    const { snapshot, descriptor } = this.parseStationSnapshotAuthority(
+      this.projectPath!,
+      scope.stationSnapshotId,
+    );
+    const authority = identityQueryConsentAuthority(scope, snapshot, descriptor);
+    return {
+      authority,
+      recordMac: createHmac("sha256", this.identityQueryConsentSecret)
+        .update(canonicalJson(authority))
+        .digest("hex"),
+    };
+  }
+
+  private verifyIdentityQueryConsentReceipt(
+    scope: DesktopIdentityQueryConsentScope,
+    receipt: unknown,
+    snapshot: DesktopStationSnapshot,
+    descriptor: DesktopStationControlDescriptorV1,
+  ): receipt is DesktopIdentityQueryConsentReceipt {
+    if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) return false;
+    const record = receipt as Record<string, unknown>;
+    if (!hasExactKeys(record, ["authority", "recordMac"])) return false;
+    if (!record.authority || typeof record.authority !== "object" || Array.isArray(record.authority)) return false;
+    const authority = record.authority as Record<string, unknown>;
+    if (!hasExactKeys(authority, [
+      "projectId",
+      "experimentId",
+      "sessionId",
+      "stationSnapshotId",
+      "stationId",
+      "profileHash",
+      "controlDescriptorHash",
+      "identityQueries",
+    ], ["stationRevisionId", "stationRevisionManifestSha256"])) return false;
+    if (typeof record.recordMac !== "string" || !/^[a-f0-9]{64}$/.test(record.recordMac)) return false;
+    try {
+      const expectedAuthority = identityQueryConsentAuthority(scope, snapshot, descriptor);
+      if (canonicalJson(authority) !== canonicalJson(expectedAuthority)) return false;
+      const expectedMac = createHmac("sha256", this.identityQueryConsentSecret)
+        .update(canonicalJson(expectedAuthority))
+        .digest();
+      return timingSafeEqual(Buffer.from(record.recordMac, "hex"), expectedMac);
+    } catch {
+      return false;
+    }
   }
 
   private getExactRuntimeDependencies(): string[] {
@@ -1228,6 +1433,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     experimentId: string,
     mode: "control" | "analysis",
     stationSnapshotId?: string,
+    sessionScope?: DesktopKernelSessionScope,
   ): Promise<{ kernelId: string }> {
     if (!this.runtimePath || !this.baseUrl || resolve(projectPath) !== this.projectPath) {
       throw new Error("The Project-scoped JupyterLab server is not ready.");
@@ -1238,6 +1444,43 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     let controlStartup: { path: string; sha256: string } | null = null;
     if (mode === "control") {
       if (!stationSnapshotId) throw new Error("A control kernel requires a frozen Station snapshot.");
+      let identityQueryConsentScope: DesktopIdentityQueryConsentScope;
+      if (sessionScope) {
+        if (
+          sessionScope.experimentId !== experimentId
+          || sessionScope.stationSnapshotId !== stationSnapshotId
+        ) {
+          throw new Error("Identity query scope does not match the requested control runtime binding.");
+        }
+        identityQueryConsentScope = {
+          projectId: sessionScope.projectId,
+          experimentId: sessionScope.experimentId,
+          sessionId: sessionScope.sessionId,
+          stationSnapshotId,
+        };
+      } else {
+        const project = DesktopProjectStore.open(projectPath).getProject();
+        const activeControls = project.experiments.flatMap((candidate) => candidate.sessions
+          .filter((session) => (
+            session.kernelMode === "control"
+            && (session.status === "starting" || session.status === "running")
+          ))
+          .map((session) => ({ candidate, session })));
+        const active = activeControls.length === 1 ? activeControls[0] : undefined;
+        if (
+          !active
+          || active.candidate.experimentId !== experimentId
+          || active.candidate.stationSnapshotId !== stationSnapshotId
+        ) {
+          throw new Error("Identity query active control Session authority is missing or ambiguous for the runtime binding.");
+        }
+        identityQueryConsentScope = {
+          projectId: project.projectId,
+          experimentId,
+          sessionId: active.session.sessionId,
+          stationSnapshotId,
+        };
+      }
       if (!await portIsAvailable(this.mcpPort)) {
         throw new Error(`InstrMCP loopback port ${this.mcpPort} is already occupied; no foreign process was stopped.`);
       }
@@ -1293,6 +1536,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       this.controlBinding = {
         kernelId: "pending",
         snapshotId: stationSnapshotId,
+        identityQueryConsentScope: structuredClone(identityQueryConsentScope),
         nonce: bindingNonce,
         frontendAttestationNonce,
         startupStatusPath,
@@ -1430,13 +1674,36 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     );
   }
 
-  async checkStation(_stationSnapshotId: string): Promise<DesktopStationHealth> {
+  async checkStation(
+    scope: DesktopIdentityQueryConsentScope,
+    receipt?: DesktopIdentityQueryConsentReceipt,
+  ): Promise<DesktopStationHealth> {
     const checkedAt = new Date().toISOString();
-    if (!this.mcp) return {
-      checkedAt, endpointStatus: "unreachable", instruments: [],
-      failures: ["InstrMCP is not bound to the control kernel."], safetyLock: false,
-    };
+    const receiptWasSupplied = receipt !== undefined;
+    let receiptIsValid = false;
     try {
+      this.requireAuthoritativeActiveIdentityScope(scope);
+      const { snapshot, descriptor } = this.parseStationSnapshotAuthority(
+        this.projectPath!,
+        scope.stationSnapshotId,
+      );
+      receiptIsValid = receiptWasSupplied
+        && this.verifyIdentityQueryConsentReceipt(scope, receipt, snapshot, descriptor);
+      if (!this.mcp) return {
+        checkedAt, endpointStatus: "unreachable", instruments: [],
+        failures: [
+          "InstrMCP is not bound to the control kernel.",
+          ...(receiptWasSupplied && !receiptIsValid
+            ? ["Identity query consent receipt is invalid."]
+            : []),
+        ],
+        safetyLock: false,
+      };
+      const activeMcp = this.mcp;
+      const activeControlBinding = this.controlBinding;
+      if (!activeControlBinding) {
+        throw new Error("Identity query control runtime authority is not bound.");
+      }
       const server = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_server_status", { detailed: true }));
       const kernel = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_kernel_status", { detailed: true }));
       const binding = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_read_variable", {
@@ -1478,18 +1745,14 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       ) {
         readinessFailures.push("InstrMCP consent frontend is not attested for the active control kernel.");
       }
-      if (!this.projectPath) throw new Error("Project runtime is not bound.");
-      const snapshot = this.parseStationSnapshot(this.projectPath, _stationSnapshotId);
-      const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
       const result = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_instrument_info", {
-        name: "*", with_values: true, detailed: false,
+        name: "*", with_values: false, detailed: false,
       }));
       const records = result && typeof result === "object" && Array.isArray((result as { instruments?: unknown }).instruments)
         ? (result as { instruments: Array<Record<string, unknown>> }).instruments : [];
       const error = result && typeof result === "object" && typeof (result as { error?: unknown }).error === "string"
         ? (result as { error: string }).error : undefined;
       const declaredReadbacks = descriptor.health.readbacks.map((readback) => ({ ...readback, fresh: true as const }));
-      const declaredQueries = declaredStationHealthQueries(descriptor);
       const limitsByInstrument = new Map<string, Record<string, string | number | boolean | null>>();
       for (const readback of descriptor.health.readbacks) {
         try {
@@ -1514,11 +1777,49 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           );
         }
       }
-      const { result: readbackResult, failures: readbackFailures } = await this.readFreshReadbacks(declaredQueries);
+      const { result: readbackResult, failures: readbackFailures } = await this.readFreshReadbacks(declaredReadbacks);
       const readbacks = Array.isArray(readbackResult)
         ? readbackResult as Array<Record<string, unknown>>
         : [readbackResult as Record<string, unknown>];
       const readingsByInstrument = new Map(normalizeLiveReadbacks(readbacks).map((entry) => [entry.instrumentId, entry.values]));
+      const inventoryFailures = error ? [error] : records.length === 0 ? ["Station exposes no instruments."] : [];
+      const identityFailures: string[] = [];
+      if (
+        receiptIsValid
+        && readinessFailures.length === 0
+        && readbackFailures.length === 0
+        && inventoryFailures.length === 0
+      ) {
+        if (this.mcp !== activeMcp || this.controlBinding !== activeControlBinding) {
+          throw new Error("Identity query control runtime authority changed during the Station health gate.");
+        }
+        this.requireAuthoritativeActiveIdentityScope(scope);
+        const currentAuthority = this.parseStationSnapshotAuthority(
+          this.projectPath!,
+          scope.stationSnapshotId,
+        );
+        receiptIsValid = this.verifyIdentityQueryConsentReceipt(
+          scope,
+          receipt,
+          currentAuthority.snapshot,
+          currentAuthority.descriptor,
+        );
+        const identityQueries = currentAuthority.descriptor.health.identityQueries
+          .map((query) => ({ ...query, fresh: true as const }));
+        if (receiptIsValid && identityQueries.length > 0) {
+          const identity = await this.readFreshReadbacks(identityQueries, {
+            mcp: activeMcp,
+            controlBinding: activeControlBinding,
+          });
+          identityFailures.push(...identity.failures);
+          for (const reading of normalizeLiveReadbacks(identity.result)) {
+            readingsByInstrument.set(reading.instrumentId, {
+              ...(readingsByInstrument.get(reading.instrumentId) ?? {}),
+              ...reading.values,
+            });
+          }
+        }
+      }
       const boundFailures: string[] = [];
       const stationHealth: DesktopStationHealth = {
         checkedAt,
@@ -1555,19 +1856,29 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         failures: [
           ...readinessFailures,
           ...readbackFailures,
+          ...identityFailures,
           ...boundFailures,
-          ...(error ? [error] : records.length === 0 ? ["Station exposes no instruments."] : []),
+          ...inventoryFailures,
+          ...(receiptWasSupplied && !receiptIsValid
+            ? ["Identity query consent receipt is invalid."]
+            : []),
         ],
         safetyLock: false,
       };
-      if (this.controlBinding?.snapshotId === _stationSnapshotId) {
+      if (this.controlBinding?.snapshotId === scope.stationSnapshotId) {
         this.controlBinding.stationHealth = structuredClone(stationHealth);
       }
       return stationHealth;
     } catch (error) {
       return {
         checkedAt, endpointStatus: "unreachable", instruments: [],
-        failures: [error instanceof Error ? error.message : String(error)], safetyLock: false,
+        failures: [
+          error instanceof Error ? error.message : String(error),
+          ...(receiptWasSupplied && !receiptIsValid
+            ? ["Identity query consent receipt is invalid."]
+            : []),
+        ],
+        safetyLock: false,
       };
     }
   }
@@ -1575,8 +1886,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   async readLiveObservability(stationSnapshotId: string): Promise<DesktopLiveObservabilitySnapshot> {
     if (!this.mcp) throw new Error("InstrMCP is not bound to the control kernel.");
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
-    const snapshot = this.parseStationSnapshot(this.projectPath, stationSnapshotId);
-    const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
+    const { snapshot, descriptor } = this.parseStationSnapshotAuthority(this.projectPath, stationSnapshotId);
     const declaredQueries = declaredStationHealthQueries(descriptor);
     const { result: readbackResult, failures: freshnessFailures } = await this.readFreshReadbacks(declaredQueries);
     if (readbackResult && typeof readbackResult === "object" && !Array.isArray(readbackResult)
@@ -1714,13 +2024,24 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
 
   private async readFreshReadbacks(
     queries: Array<{ instrument: string; parameter: string; fresh: true }>,
+    identityAuthority?: {
+      mcp: InstrMCPAdapter;
+      controlBinding: NonNullable<LocalDesktopRuntimeDriver["controlBinding"]>;
+    },
   ): Promise<{ result: unknown; failures: string[] }> {
     if (!this.mcp) throw new Error("InstrMCP is not bound to the control kernel.");
     const deadline = Date.now() + FRESH_READBACK_TIMEOUT_MS;
     let result: unknown;
     let failures: string[] = [];
     do {
-      result = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_get_parameter_values", {
+      if (identityAuthority && (
+        this.mcp !== identityAuthority.mcp
+        || this.controlBinding !== identityAuthority.controlBinding
+      )) {
+        throw new Error("Identity query control runtime authority changed before a fresh readback attempt.");
+      }
+      const mcp = identityAuthority?.mcp ?? this.mcp;
+      result = unwrapMCPResult(await mcp.callUnfiltered("qcodes_get_parameter_values", {
         queries: JSON.stringify(queries),
         detailed: true,
       }));

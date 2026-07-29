@@ -320,6 +320,26 @@ export interface DesktopStationControlDescriptorV1 {
   };
 }
 
+/** Backend-owned scope for one control Session's optional identity-query consent. */
+export interface DesktopIdentityQueryConsentScope {
+  projectId: string;
+  experimentId: string;
+  sessionId: string;
+  stationSnapshotId: string;
+}
+
+export interface DesktopIdentityQueryConsentReceipt {
+  authority: DesktopIdentityQueryConsentScope & {
+    stationId: string;
+    profileHash: string;
+    controlDescriptorHash: string;
+    stationRevisionId?: string;
+    stationRevisionManifestSha256?: string;
+    identityQueries: Array<{ instrument: string; parameter: string }>;
+  };
+  recordMac: string;
+}
+
 export interface DesktopStationAssistantSource {
   sourceKind: "pinned-git-ref" | "bundled-fallback";
   repositoryPath: string;
@@ -952,10 +972,9 @@ export interface DesktopRequestPayloads {
     sessionRef: string;
     projectPath: string;
     experimentId: string;
-    /** Legacy caller hint; the adapter never trusts it in place of a fresh lifecycle check. */
-    stationHealth?: DesktopStationHealth;
     profile?: DesktopAgentProfile;
     confirmConcurrentAnalysis?: boolean;
+    confirmIdentityQueries?: boolean;
   };
   "session.stop": {
     projectId: string;
@@ -992,6 +1011,7 @@ export interface DesktopRequestPayloads {
     thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
     profile?: DesktopAgentProfile;
     confirmConcurrentAnalysis?: boolean;
+    confirmIdentityQueries?: boolean;
   };
   "experiment.stop": { projectId: string; experimentId: string; preserveDeclaredState?: boolean };
   "experiment.stop.preview": { projectId: string; experimentId: string };

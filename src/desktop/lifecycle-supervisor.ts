@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import type {
   DesktopAgentProfile,
+  DesktopIdentityQueryConsentReceipt,
+  DesktopIdentityQueryConsentScope,
   DesktopEvent,
   DesktopEventPayloads,
   DesktopEventType,
@@ -31,11 +33,18 @@ export interface DesktopRuntimeDriver {
     experimentId: string,
     mode: DesktopKernelMode,
     stationSnapshotId?: string,
+    sessionScope?: DesktopKernelSessionScope,
   ): Promise<{ kernelId: string }>;
   stopKernel(kernelId: string): Promise<void>;
   bindInstrMcp(kernelId: string, stationSnapshotId: string): Promise<DesktopMcpEndpoint | void>;
   waitForControlFrontend(kernelId: string, stationSnapshotId: string): Promise<void>;
-  checkStation(stationSnapshotId: string): Promise<DesktopStationHealth>;
+  issueIdentityQueryConsentReceipt(
+    scope: DesktopIdentityQueryConsentScope,
+  ): DesktopIdentityQueryConsentReceipt;
+  checkStation(
+    scope: DesktopIdentityQueryConsentScope,
+    receipt?: DesktopIdentityQueryConsentReceipt,
+  ): Promise<DesktopStationHealth>;
   requestGracefulStop(experimentId: string): Promise<{ taskStatus: string }>;
   runSafetyFinalization(
     stationSnapshotId: string,
@@ -51,6 +60,13 @@ export interface DesktopRuntimeDriver {
     readbacks: Record<string, unknown>;
   }>;
   readLiveObservability?(stationSnapshotId: string): Promise<DesktopLiveObservabilitySnapshot>;
+}
+
+export interface DesktopKernelSessionScope {
+  projectId: string;
+  experimentId: string;
+  sessionId: string;
+  stationSnapshotId: string | undefined;
 }
 
 export interface DesktopLiveObservabilitySnapshot {
@@ -112,6 +128,8 @@ interface ActiveKernel {
   experimentId: string;
   mode: DesktopKernelMode;
   stationSnapshotId?: string;
+  identityQueryConsentScope?: DesktopIdentityQueryConsentScope;
+  identityQueryConsentReceipt?: DesktopIdentityQueryConsentReceipt;
 }
 
 export interface StartExperimentInput {
@@ -121,6 +139,7 @@ export interface StartExperimentInput {
   thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
   profile?: DesktopAgentProfile;
   confirmConcurrentAnalysis?: boolean;
+  confirmIdentityQueries?: boolean;
 }
 
 const initialRuntime = (safetyLock = false): DesktopRuntimeStatus => ({
@@ -285,30 +304,63 @@ export class DesktopLifecycleSupervisor {
       if (!experiment.stationSnapshotId) throw new Error("A control Experiment requires a frozen Station snapshot.");
     }
 
-    this.runtime.kernel = "starting";
-    const kernel = await this.driver.startKernel(
-      this.store.projectPath,
-      input.experimentId,
-      input.kernelMode,
-      experiment.stationSnapshotId,
-    );
     const session = this.store.createSession({
       experimentId: input.experimentId,
       kernelMode: input.kernelMode,
       model: input.model,
       profile: input.profile,
     });
+    const stationSnapshotId = input.kernelMode === "control"
+      ? experiment.stationSnapshotId
+      : undefined;
+    const sessionScope: DesktopKernelSessionScope = {
+      projectId: this.store.getProject().projectId,
+      experimentId: input.experimentId,
+      sessionId: session.sessionId,
+      stationSnapshotId,
+    };
+    this.runtime.kernel = "starting";
+    let kernel: { kernelId: string };
+    try {
+      kernel = await this.driver.startKernel(
+        this.store.projectPath,
+        input.experimentId,
+        input.kernelMode,
+        stationSnapshotId,
+        sessionScope,
+      );
+    } catch (error) {
+      this.store.updateSession(session.sessionId, {
+        status: "failed",
+        endedAt: new Date().toISOString(),
+      });
+      this.runtime.kernel = "failed";
+      throw error;
+    }
     const active: ActiveKernel = {
       kernelId: kernel.kernelId,
       sessionId: session.sessionId,
       experimentId: input.experimentId,
       mode: input.kernelMode,
-      stationSnapshotId: experiment.stationSnapshotId,
+      stationSnapshotId,
     };
+    if (input.kernelMode === "control") {
+      active.identityQueryConsentScope = {
+        projectId: sessionScope.projectId,
+        experimentId: sessionScope.experimentId,
+        sessionId: sessionScope.sessionId,
+        stationSnapshotId: experiment.stationSnapshotId!,
+      };
+    }
     this.kernels.set(session.sessionId, active);
 
     if (input.kernelMode === "control") {
       try {
+        if (input.confirmIdentityQueries === true) {
+          active.identityQueryConsentReceipt = this.driver.issueIdentityQueryConsentReceipt(
+            active.identityQueryConsentScope!,
+          );
+        }
         this.runtime.instrMcp = "connecting";
         const endpoint = await this.driver.bindInstrMcp(kernel.kernelId, experiment.stationSnapshotId!);
         mcpEndpoint = endpoint || undefined;
@@ -329,7 +381,10 @@ export class DesktopLifecycleSupervisor {
           sessionId: session.sessionId,
           controlKernelId: kernel.kernelId,
         }, input.experimentId, session.sessionId);
-        stationHealth = await this.driver.checkStation(experiment.stationSnapshotId!);
+        stationHealth = await this.driver.checkStation(
+          active.identityQueryConsentScope!,
+          active.identityQueryConsentReceipt,
+        );
         this.lastControlHealth = structuredClone(stationHealth);
         this.emit("station.health", stationHealth, input.experimentId, session.sessionId);
         if (
@@ -563,6 +618,7 @@ export class DesktopLifecycleSupervisor {
       active.experimentId,
       "control",
       active.stationSnapshotId,
+      active.identityQueryConsentScope,
     );
     let endpoint: DesktopMcpEndpoint | void;
     let stationHealth: DesktopStationHealth;
@@ -589,7 +645,10 @@ export class DesktopLifecycleSupervisor {
         sessionId: active.sessionId,
         controlKernelId: kernel.kernelId,
       }, active.experimentId, active.sessionId);
-      stationHealth = await this.driver.checkStation(active.stationSnapshotId);
+      stationHealth = await this.driver.checkStation(
+        active.identityQueryConsentScope!,
+        active.identityQueryConsentReceipt,
+      );
       this.lastControlHealth = structuredClone(stationHealth);
       this.emit("station.health", stationHealth, active.experimentId, active.sessionId);
       if (

@@ -11,6 +11,7 @@ import {
 } from "../../src/desktop/adapter.js";
 import {
   DESKTOP_SCHEMA_VERSION,
+  type DesktopIdentityQueryConsentScope,
   type DesktopRequest,
   type DesktopStationHealth,
 } from "../../src/desktop/contract.js";
@@ -27,6 +28,7 @@ import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "../../src/desktop/station-promotion-service.js";
 import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
+import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support.mjs";
 
 const roots: string[] = [];
 
@@ -119,6 +121,51 @@ function request<M extends DesktopRequest["method"]>(
   } as DesktopRequest<M>;
 }
 
+function typedRequest<M extends DesktopRequest["method"]>(
+  method: M,
+  payload: DesktopRequest<M>["payload"],
+  sessionId: string | null = null,
+): DesktopRequest<M> {
+  return request(method, payload, sessionId);
+}
+
+function expectStartKernelBoundToScope(
+  call: unknown[],
+  scope: {
+    projectId: string;
+    experimentId: string;
+    sessionId: string;
+    stationSnapshotId: string | undefined;
+  },
+): void {
+  expect(call[4]).toEqual(scope);
+}
+
+function containsObjectKey(value: unknown, key: string): boolean {
+  if (!value || typeof value !== "object") return false;
+  if (Object.prototype.hasOwnProperty.call(value, key)) return true;
+  return Object.values(value).some((child) => containsObjectKey(child, key));
+}
+
+function containsIdentityConsentReceiptShape(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (
+    Object.prototype.hasOwnProperty.call(record, "identityQueryConsentReceipt")
+    || Object.prototype.hasOwnProperty.call(record, "recordMac")
+    || Object.prototype.hasOwnProperty.call(record, "receiptId")
+  ) return true;
+  if (
+    typeof record.projectId === "string"
+    && typeof record.experimentId === "string"
+    && typeof record.sessionId === "string"
+    && typeof record.stationSnapshotId === "string"
+    && typeof record.controlDescriptorHash === "string"
+    && Array.isArray(record.identityQueries)
+  ) return true;
+  return Object.values(record).some((child) => containsIdentityConsentReceiptShape(child));
+}
+
 function setup(options: {
   runtimeEnvironmentService?: DesktopRuntimeEnvironmentService;
   managedRuntimeService?: DesktopManagedRuntimeService;
@@ -149,6 +196,18 @@ function setup(options: {
     return bridge;
   });
   let kernelCount = 0;
+  let identityReceiptCount = 0;
+  const issueIdentityQueryConsentReceipt = vi.fn((scope: DesktopIdentityQueryConsentScope) => {
+    identityReceiptCount += 1;
+    return testIdentityQueryConsentReceipt(scope, identityReceiptCount);
+  });
+  const backendStationHealth: DesktopStationHealth = {
+    checkedAt: "2026-07-29T00:00:00.000Z",
+    endpointStatus: "reachable",
+    instruments: [{ id: "demo_gate", name: "demo_gate", status: "healthy", readings: { dac1: 0 } }],
+    failures: [],
+    safetyLock: false,
+  };
   const runtimeDriver: DesktopRuntimeDriver = {
     getRuntimeIdentity: () => ({
       interpreter: "/managed/python",
@@ -161,13 +220,8 @@ function setup(options: {
     stopKernel: vi.fn(async () => {}),
     bindInstrMcp: vi.fn(async () => ({ url: "http://127.0.0.1:8123/mcp", transport: "http", local: true })),
     waitForControlFrontend: vi.fn(async () => {}),
-    checkStation: vi.fn(async () => ({
-      checkedAt: "2026-07-29T00:00:00.000Z",
-      endpointStatus: "reachable",
-      instruments: [{ id: "demo_gate", name: "demo_gate", status: "healthy", readings: { dac1: 0 } }],
-      failures: [],
-      safetyLock: false,
-    })),
+    issueIdentityQueryConsentReceipt,
+    checkStation: vi.fn(async () => backendStationHealth),
     requestGracefulStop: vi.fn(async () => ({ taskStatus: "stopped" })),
     runSafetyFinalization: vi.fn(async () => ({ finalReadbacks: { "demo_gate.dac1": 0 } })),
     requestEmergencyStop: vi.fn(async () => ({ finalReadbacks: { "demo_gate.dac1": 0 } })),
@@ -192,10 +246,30 @@ function setup(options: {
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
     createRuntimeDriver: () => runtimeDriver,
   });
-  return { adapter, bridges, createAgentBridge, events, experiment, projectPath, runtimeDriver, station, stationRegistry };
+  return {
+    adapter,
+    backendStationHealth,
+    bridges,
+    createAgentBridge,
+    events,
+    experiment,
+    issueIdentityQueryConsentReceipt,
+    projectPath,
+    runtimeDriver,
+    station,
+    stationRegistry,
+  };
 }
 
 describe("DesktopAdapter", () => {
+  it("passes the executed identity-consent public/internal contract typecheck", () => {
+    expect(() => execFileSync(
+      join(process.cwd(), "node_modules", ".bin", "tsc"),
+      ["--project", "tests/desktop/tsconfig.identity-consent.json", "--pretty", "false"],
+      { cwd: process.cwd(), encoding: "utf8", stdio: "pipe" },
+    )).not.toThrow();
+  });
+
   it("initializes a persistent bridge and returns versioned capabilities", async () => {
     const { adapter, createAgentBridge, projectPath, runtimeDriver } = setup();
     const response = await adapter.handle(request("initialize", {
@@ -870,11 +944,97 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).candidates).toContainEqual(expect.objectContaining({ value: "/goal" }));
   });
 
-  it("resumes an analysis reference as a new segment and ignores caller health", async () => {
-    const { adapter, bridges, createAgentBridge, events, experiment, projectPath, runtimeDriver } = setup();
+  it("resumes an analysis reference through a valid public request and binds the new persisted Session internally", async () => {
+    const {
+      adapter,
+      bridges,
+      createAgentBridge,
+      events,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+    } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
-    const sourceSessionId = (initialized.payload as { project: { experiments: Array<{ sessions: Array<{ sessionId: string; qdevbotSessionRef?: string }> }> } })
-      .project.experiments[0].sessions.find((session) => session.qdevbotSessionRef === "/tmp/persistent.jsonl")!.sessionId;
+    const initializedProject = (initialized.payload as {
+      project: {
+        projectId: string;
+        experiments: Array<{ sessions: Array<{ sessionId: string; qdevbotSessionRef?: string }> }>;
+      };
+    }).project;
+    const sourceSessionId = initializedProject.experiments[0].sessions
+      .find((session) => session.qdevbotSessionRef === "/tmp/persistent.jsonl")!.sessionId;
+
+    const response = await adapter.handle(typedRequest("session.resume", {
+      sessionRef: "/tmp/persistent.jsonl",
+      projectPath,
+      experimentId: experiment.experimentId,
+      confirmIdentityQueries: true,
+    }));
+
+    expect(response.ok).toBe(true);
+    const resumedSession = (response.payload as { session: { sessionId: string; kernelMode: string } }).session;
+    expect(resumedSession).toMatchObject({ kernelMode: "analysis" });
+    expect(resumedSession.sessionId).not.toBe(sourceSessionId);
+    expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
+      resumeSession: "/tmp/persistent.jsonl",
+      profile: "coding",
+      instrumentAccess: "disabled",
+    }));
+    const analysisStartCall = vi.mocked(runtimeDriver.startKernel).mock.calls.at(-1) as unknown[];
+    expect(analysisStartCall.slice(0, 4)).toEqual([
+      projectPath,
+      experiment.experimentId,
+      "analysis",
+      undefined,
+    ]);
+    expectStartKernelBoundToScope(analysisStartCall, {
+      projectId: initializedProject.projectId,
+      experimentId: experiment.experimentId,
+      sessionId: resumedSession.sessionId,
+      stationSnapshotId: undefined,
+    });
+    expect(runtimeDriver.bindInstrMcp).not.toHaveBeenCalled();
+    expect(runtimeDriver.checkStation).not.toHaveBeenCalled();
+    expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+    expect(bridges[1].continueAfterResume).toHaveBeenCalledOnce();
+    expect(bridges[1].continueAfterResume).toHaveBeenCalledWith(undefined);
+    expect(events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Persistent Agent Session resumed as a new run segment"
+    ))).toMatchObject({
+      sessionId: resumedSession.sessionId,
+      payload: {
+        entry: {
+          details: {
+            sourceSessionId,
+            callerHealthIgnored: false,
+            callerReceiptIgnored: false,
+          },
+        },
+      },
+    });
+  });
+
+  it("securely ignores caller health and consent fields on analysis resume and audits the omission", async () => {
+    const {
+      adapter,
+      bridges,
+      events,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+    } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const initializedProject = (initialized.payload as {
+      project: {
+        projectId: string;
+        experiments: Array<{ sessions: Array<{ sessionId: string; qdevbotSessionRef?: string }> }>;
+      };
+    }).project;
+    const sourceSessionId = initializedProject.experiments[0].sessions
+      .find((session) => session.qdevbotSessionRef === "/tmp/persistent.jsonl")!.sessionId;
     const forgedStationHealth: DesktopStationHealth = {
       checkedAt: new Date().toISOString(),
       endpointStatus: "reachable",
@@ -888,75 +1048,111 @@ describe("DesktopAdapter", () => {
       projectPath,
       experimentId: experiment.experimentId,
       stationHealth: forgedStationHealth,
-    }));
+      identityQueryConsentReceipt: { receiptId: "frontend-forged", recordMac: "0".repeat(64) },
+    } as never));
 
-    expect(response.ok).toBe(true);
-    const resumedSession = (response.payload as { session: { sessionId: string; kernelMode: string } }).session;
-    expect(resumedSession).toMatchObject({ kernelMode: "analysis" });
-    expect(resumedSession.sessionId).not.toBe(sourceSessionId);
-    expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
-      resumeSession: "/tmp/persistent.jsonl",
-      profile: "coding",
-      instrumentAccess: "disabled",
-    }));
-    expect(runtimeDriver.startKernel).toHaveBeenCalledWith(
-      projectPath,
-      experiment.experimentId,
-      "analysis",
-      undefined,
-    );
+    expect(response).toMatchObject({
+      ok: true,
+      payload: { session: { kernelMode: "analysis", sessionId: expect.any(String) } },
+    });
+    const resumedSessionId = (response.payload as { session: { sessionId: string } }).session.sessionId;
+    expect(resumedSessionId).not.toBe(sourceSessionId);
+    const startCall = vi.mocked(runtimeDriver.startKernel).mock.calls.at(-1) as unknown[];
+    expectStartKernelBoundToScope(startCall, {
+      projectId: initializedProject.projectId,
+      experimentId: experiment.experimentId,
+      sessionId: resumedSessionId,
+      stationSnapshotId: undefined,
+    });
     expect(runtimeDriver.bindInstrMcp).not.toHaveBeenCalled();
     expect(runtimeDriver.checkStation).not.toHaveBeenCalled();
-    expect(bridges[1].continueAfterResume).toHaveBeenCalledOnce();
-    expect(bridges[1].continueAfterResume).toHaveBeenCalledWith(undefined);
-    expect(events.find((event) => (
+    expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+    expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledWith(undefined);
+    expect(bridges.at(-1)?.continueAfterResume).not.toHaveBeenCalledWith(forgedStationHealth);
+    expect(containsIdentityConsentReceiptShape(response.payload)).toBe(false);
+    const audit = events.find((event) => (
       event.eventType === "audit.appended"
       && event.payload.entry.summary === "Persistent Agent Session resumed as a new run segment"
-    ))).toMatchObject({
-      sessionId: resumedSession.sessionId,
-      payload: { entry: { details: { sourceSessionId, callerHealthIgnored: true } } },
+    ));
+    expect(audit).toMatchObject({
+      sessionId: resumedSessionId,
+      payload: {
+        entry: {
+          details: {
+            sourceSessionId,
+            callerHealthIgnored: true,
+            callerReceiptIgnored: true,
+          },
+        },
+      },
     });
+    expect(JSON.stringify(audit)).not.toContain(forgedStationHealth.checkedAt);
+    expect(JSON.stringify(audit)).not.toContain("frontend-forged");
+    expect(JSON.stringify(audit)).not.toContain("0".repeat(64));
   });
 
   it("resumes control only after a fresh kernel, frontend attestation, and Station check", async () => {
-    const { adapter, bridges, createAgentBridge, experiment, projectPath, runtimeDriver } = setup();
+    const {
+      adapter,
+      backendStationHealth,
+      bridges,
+      createAgentBridge,
+      events,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+    } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
-    const first = await adapter.handle(request("experiment.start", {
+    const first = await adapter.handle(typedRequest("experiment.start", {
       projectId,
       experimentId: experiment.experimentId,
       kernelMode: "control",
       model: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
     }));
-    const sourceSessionId = (first.payload as { session: { sessionId: string } }).session.sessionId;
-    await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }, sourceSessionId));
-    const forgedStationHealth: DesktopStationHealth = {
-      checkedAt: "2000-01-01T00:00:00.000Z",
-      endpointStatus: "reachable",
-      instruments: [{ id: "forged", name: "forged", status: "healthy", readings: { voltage: 99 } }],
-      failures: [],
-      safetyLock: false,
+    const firstPayload = first.payload as {
+      experiment: { stationSnapshotId: string };
+      session: { sessionId: string };
     };
-
-    const response = await adapter.handle(request("session.resume", {
+    const sourceSessionId = firstPayload.session.sessionId;
+    await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }, sourceSessionId));
+    const response = await adapter.handle(typedRequest("session.resume", {
       sessionRef: "/tmp/fake-session.jsonl",
       projectPath,
       experimentId: experiment.experimentId,
-      stationHealth: forgedStationHealth,
+      confirmIdentityQueries: true,
     }));
 
     expect(response.ok).toBe(true);
     const resumedSessionId = (response.payload as { session: { sessionId: string } }).session.sessionId;
     expect(resumedSessionId).not.toBe(sourceSessionId);
-    expect(runtimeDriver.startKernel).toHaveBeenLastCalledWith(
+    const resumedKernelCall = vi.mocked(runtimeDriver.startKernel).mock.calls.at(-1) as unknown[];
+    expect(resumedKernelCall.slice(0, 4)).toEqual([
       projectPath,
       experiment.experimentId,
       "control",
       expect.any(String),
-    );
+    ]);
+    expectStartKernelBoundToScope(resumedKernelCall, {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: resumedSessionId,
+      stationSnapshotId: firstPayload.experiment.stationSnapshotId,
+    });
     expect(runtimeDriver.waitForControlFrontend).toHaveBeenCalledTimes(2);
     expect(runtimeDriver.checkStation).toHaveBeenCalledTimes(2);
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledTimes(2);
+    const issuedReceipts = issueIdentityQueryConsentReceipt.mock.results.map((result) => result.value);
+    expect(issuedReceipts[1]).not.toBe(issuedReceipts[0]);
+    expect(issueIdentityQueryConsentReceipt.mock.calls.map((call) => call[0].sessionId)).toEqual([
+      sourceSessionId,
+      resumedSessionId,
+    ]);
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls.map((call) => call[1]))
+      .toEqual(issuedReceipts);
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
       resumeSession: "/tmp/fake-session.jsonl",
       instrumentAccess: "required",
@@ -966,7 +1162,178 @@ describe("DesktopAdapter", () => {
       checkedAt: "2026-07-29T00:00:00.000Z",
       instruments: [expect.objectContaining({ id: "demo_gate" })],
     }));
-    expect(bridges[2].continueAfterResume).not.toHaveBeenCalledWith(forgedStationHealth);
+    await adapter.handle(request("experiment.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }, resumedSessionId));
+    const receiptOnlyResumePayload = {
+      sessionRef: "/tmp/fake-session.jsonl",
+      projectPath,
+      experimentId: experiment.experimentId,
+      confirmIdentityQueries: true,
+      identityQueryConsentReceipt: undefined,
+    };
+    expect(Object.prototype.hasOwnProperty.call(
+      receiptOnlyResumePayload,
+      "identityQueryConsentReceipt",
+    )).toBe(true);
+
+    const receiptOnlyResume = await adapter.handle(request(
+      "session.resume",
+      receiptOnlyResumePayload as never,
+    ));
+    expect(receiptOnlyResume.ok).toBe(true);
+    const receiptOnlySessionId = (
+      receiptOnlyResume.payload as { session: { sessionId: string } }
+    ).session.sessionId;
+    const receiptOnlyScope = {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: receiptOnlySessionId,
+      stationSnapshotId: firstPayload.experiment.stationSnapshotId,
+    };
+    const backendReceipt = issueIdentityQueryConsentReceipt.mock.results.at(-1)?.value;
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledTimes(3);
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenLastCalledWith(receiptOnlyScope);
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls.at(-1)).toEqual([
+      receiptOnlyScope,
+      backendReceipt,
+    ]);
+    expectStartKernelBoundToScope(
+      vi.mocked(runtimeDriver.startKernel).mock.calls.at(-1) as unknown[],
+      receiptOnlyScope,
+    );
+    expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledWith(backendStationHealth);
+    expect(containsIdentityConsentReceiptShape(receiptOnlyResume.payload)).toBe(false);
+    const receiptOnlyAudit = events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.sessionId === receiptOnlySessionId
+      && event.payload.entry.summary === "Persistent Agent Session resumed as a new run segment"
+    ));
+    expect(receiptOnlyAudit).toMatchObject({
+      payload: {
+        entry: {
+          details: {
+            callerHealthIgnored: false,
+            callerReceiptIgnored: true,
+            stationHealth: backendStationHealth,
+          },
+        },
+      },
+    });
+    expect(containsIdentityConsentReceiptShape(receiptOnlyAudit)).toBe(false);
+    expect(events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.sessionId === resumedSessionId
+      && event.payload.entry.summary === "Persistent Agent Session resumed as a new run segment"
+    ))).toMatchObject({
+      payload: { entry: { details: { callerReceiptIgnored: false } } },
+    });
+  });
+
+  it("does not carry identity consent into a new control Session resumed without renewed confirmation", async () => {
+    const {
+      adapter,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+    } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const first = await adapter.handle(typedRequest("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    expect(first.ok).toBe(true);
+    const firstPayload = first.payload as {
+      experiment: { stationSnapshotId: string };
+      session: { sessionId: string };
+    };
+    const firstSessionId = firstPayload.session.sessionId;
+    await adapter.handle(request("experiment.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }, firstSessionId));
+    vi.mocked(runtimeDriver.startKernel).mockClear();
+    vi.mocked(runtimeDriver.checkStation).mockClear();
+
+    const resumed = await adapter.handle(typedRequest("session.resume", {
+      sessionRef: "/tmp/fake-session.jsonl",
+      projectPath,
+      experimentId: experiment.experimentId,
+    }));
+
+    expect(resumed.ok).toBe(true);
+    const resumedSessionId = (resumed.payload as { session: { sessionId: string } }).session.sessionId;
+    expect(resumedSessionId).not.toBe(firstSessionId);
+    expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+    const resumedKernelCall = vi.mocked(runtimeDriver.startKernel).mock.calls.at(-1) as unknown[];
+    expect(resumedKernelCall.slice(0, 4)).toEqual([
+      projectPath,
+      experiment.experimentId,
+      "control",
+      firstPayload.experiment.stationSnapshotId,
+    ]);
+    expectStartKernelBoundToScope(resumedKernelCall, {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: resumedSessionId,
+      stationSnapshotId: firstPayload.experiment.stationSnapshotId,
+    });
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls).toEqual([[
+      {
+        projectId,
+        experimentId: experiment.experimentId,
+        sessionId: resumedSessionId,
+        stationSnapshotId: firstPayload.experiment.stationSnapshotId,
+      },
+      undefined,
+    ]]);
+  });
+
+  it("never issues consent when resume confirmation is absent, false, or a non-boolean value", async () => {
+    const { adapter, experiment, issueIdentityQueryConsentReceipt, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const source = await adapter.handle(typedRequest("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sourcePayload = source.payload as {
+      experiment: { stationSnapshotId: string };
+      session: { sessionId: string };
+    };
+    const sourceSessionId = sourcePayload.session.sessionId;
+    await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }, sourceSessionId));
+    const candidates: unknown[] = [undefined, false, "true", 1, { confirmed: true }];
+
+    for (const candidate of candidates) {
+      const base = {
+        sessionRef: "/tmp/fake-session.jsonl",
+        projectPath,
+        experimentId: experiment.experimentId,
+      };
+      const resumed = candidate === undefined
+        ? await adapter.handle(typedRequest("session.resume", base))
+        : candidate === false
+          ? await adapter.handle(typedRequest("session.resume", { ...base, confirmIdentityQueries: false }))
+          : await adapter.handle(request("session.resume", { ...base, confirmIdentityQueries: candidate } as never));
+      expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+      expect(vi.mocked(runtimeDriver.checkStation).mock.calls.every((call) => call[1] === undefined)).toBe(true);
+      if (!resumed.ok) continue;
+      const resumedSessionId = (resumed.payload as { session: { sessionId: string } }).session.sessionId;
+      await adapter.handle(request("experiment.stop", {
+        projectId,
+        experimentId: experiment.experimentId,
+      }, resumedSessionId));
+    }
   });
 
   it("returns an explicit unsupported-version error", async () => {
@@ -1255,22 +1622,29 @@ describe("DesktopAdapter", () => {
         },
       },
     });
-    expect(runtimeDriver.startKernel).toHaveBeenCalledWith(
+    const startedPayload = started.payload as {
+      experiment: { stationSnapshotId: string; sessions: Array<{ sessionId: string }> };
+      session: { sessionId: string };
+    };
+    const controlStartCall = vi.mocked(runtimeDriver.startKernel).mock.calls.at(-1) as unknown[];
+    expect(controlStartCall.slice(0, 4)).toEqual([
       projectPath,
       experiment.experimentId,
       "control",
       expect.any(String),
-    );
+    ]);
+    expectStartKernelBoundToScope(controlStartCall, {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: startedPayload.session.sessionId,
+      stationSnapshotId: startedPayload.experiment.stationSnapshotId,
+    });
     expect(runtimeDriver.bindInstrMcp).toHaveBeenCalledBefore(vi.mocked(runtimeDriver.checkStation));
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
       instrMcpConfig: { url: "http://127.0.0.1:8123/mcp" },
       profile: "coding",
       instrumentAccess: "required",
     }));
-    const startedPayload = started.payload as {
-      experiment: { stationSnapshotId: string; sessions: Array<{ sessionId: string }> };
-      session: { sessionId: string };
-    };
     const ready = events.find((event) => event.eventType === "experiment.control.ready")!;
     const reopened = DesktopProjectStore.open(projectPath).getProject().experiments[0]!;
     expect(startedPayload.experiment.stationSnapshotId).toBe(
@@ -1282,11 +1656,446 @@ describe("DesktopAdapter", () => {
     );
   });
 
-  it("routes Stop and runtime recovery through the lifecycle without replay", async () => {
-    const { adapter, bridges, events, experiment, projectPath, runtimeDriver } = setup();
+  it("threads a typed literal-true confirmation into control startup and passes only the internal receipt", async () => {
+    const {
+      adapter,
+      events,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+    } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
-    await adapter.handle(request("experiment.start", {
+
+    const started = await adapter.handle(typedRequest("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+    const internalReceipt = issueIdentityQueryConsentReceipt.mock.results[0]?.value;
+
+    expect(started.ok).toBe(true);
+    expect(containsObjectKey(started.payload, "identityQueryConsentReceipt")).toBe(false);
+    expect(containsObjectKey(started.payload, "recordMac")).toBe(false);
+    expect(containsObjectKey(started.payload, "receiptId")).toBe(false);
+    expect(containsIdentityConsentReceiptShape(started.payload)).toBe(false);
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledWith(expect.objectContaining({
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId,
+      stationSnapshotId: expect.any(String),
+    }));
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls[0][1]).toBe(internalReceipt);
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls[0][0])
+      .toEqual(issueIdentityQueryConsentReceipt.mock.calls[0][0]);
+    expect(events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.sessionId === sessionId
+      && event.payload.entry.summary === "Experiment Session started"
+    ))).toMatchObject({
+      payload: { entry: { details: { callerReceiptIgnored: false } } },
+    });
+  });
+
+  it("securely ignores caller receipt and health fields on confirmed start while auditing backend authority", async () => {
+    const {
+      adapter,
+      backendStationHealth,
+      bridges,
+      events,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+    } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const forgedHealth: DesktopStationHealth = {
+      ...backendStationHealth,
+      checkedAt: "2000-01-01T00:00:00.000Z",
+      instruments: [{ id: "forged", name: "forged", status: "healthy" }],
+    };
+
+    const response = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+      identityQueryConsentReceipt: { authority: { sessionId: "forged" }, recordMac: "0".repeat(64) },
+      stationHealth: forgedHealth,
+    } as never));
+
+    expect(response).toMatchObject({
+      ok: true,
+      payload: {
+        experiment: { stationSnapshotId: expect.any(String) },
+        session: { sessionId: expect.any(String) },
+      },
+    });
+    const payload = response.payload as {
+      experiment: { stationSnapshotId: string };
+      session: { sessionId: string };
+    };
+    const internalReceipt = issueIdentityQueryConsentReceipt.mock.results[0]?.value;
+    const scope = {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: payload.session.sessionId,
+      stationSnapshotId: payload.experiment.stationSnapshotId,
+    };
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledOnce();
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledWith(scope);
+    expect(internalReceipt).toBeDefined();
+    expect(internalReceipt?.recordMac).not.toBe("0".repeat(64));
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls).toEqual([[scope, internalReceipt]]);
+    expectStartKernelBoundToScope(
+      vi.mocked(runtimeDriver.startKernel).mock.calls[0] as unknown[],
+      scope,
+    );
+    expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledWith(backendStationHealth);
+    expect(bridges.at(-1)?.continueAfterResume).not.toHaveBeenCalledWith(forgedHealth);
+    expect(containsObjectKey(response.payload, "identityQueryConsentReceipt")).toBe(false);
+    expect(containsObjectKey(response.payload, "recordMac")).toBe(false);
+    expect(containsObjectKey(response.payload, "receiptId")).toBe(false);
+    expect(containsIdentityConsentReceiptShape(response.payload)).toBe(false);
+    const audit = events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Experiment Session started"
+    ));
+    expect(audit).toMatchObject({
+      sessionId: payload.session.sessionId,
+      payload: {
+        entry: {
+          details: {
+            callerHealthIgnored: true,
+            callerReceiptIgnored: true,
+            stationHealth: backendStationHealth,
+          },
+        },
+      },
+    });
+    expect(JSON.stringify(audit)).not.toContain(forgedHealth.checkedAt);
+    expect(JSON.stringify(audit)).not.toContain("0".repeat(64));
+    expect(JSON.stringify(audit)).not.toContain('"sessionId":"forged"');
+  });
+
+  it("audits caller-health omission independently when only a caller receipt accompanies confirmed start", async () => {
+    const {
+      adapter,
+      backendStationHealth,
+      events,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+    } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const forgedReceipt = {
+      authority: { sessionId: "forged", identityQueries: [{ instrument: "forged", parameter: "identity" }] },
+      recordMac: "0".repeat(64),
+    };
+
+    const response = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+      identityQueryConsentReceipt: forgedReceipt,
+    } as never));
+
+    expect(response).toMatchObject({
+      ok: true,
+      payload: {
+        experiment: { stationSnapshotId: expect.any(String) },
+        session: { sessionId: expect.any(String) },
+      },
+    });
+    const payload = response.payload as {
+      experiment: { stationSnapshotId: string };
+      session: { sessionId: string };
+    };
+    const scope = {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: payload.session.sessionId,
+      stationSnapshotId: payload.experiment.stationSnapshotId,
+    };
+    const internalReceipt = issueIdentityQueryConsentReceipt.mock.results[0]?.value;
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledOnce();
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledWith(scope);
+    expect(internalReceipt).toBeDefined();
+    expect(internalReceipt).not.toEqual(forgedReceipt);
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls).toEqual([[scope, internalReceipt]]);
+    expectStartKernelBoundToScope(
+      vi.mocked(runtimeDriver.startKernel).mock.calls[0] as unknown[],
+      scope,
+    );
+    expect(containsIdentityConsentReceiptShape(response.payload)).toBe(false);
+    const audit = events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Experiment Session started"
+    ));
+    expect(audit).toMatchObject({
+      sessionId: payload.session.sessionId,
+      payload: {
+        entry: {
+          details: {
+            callerHealthIgnored: false,
+            callerReceiptIgnored: true,
+            stationHealth: backendStationHealth,
+          },
+        },
+      },
+    });
+    expect(JSON.stringify(audit)).not.toContain("0".repeat(64));
+    expect(JSON.stringify(audit)).not.toContain('"sessionId":"forged"');
+  });
+
+  it("securely ignores caller receipt and health fields on confirmed resume while auditing backend authority", async () => {
+    const {
+      adapter,
+      backendStationHealth,
+      bridges,
+      events,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+    } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const source = await adapter.handle(typedRequest("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sourcePayload = source.payload as {
+      experiment: { stationSnapshotId: string };
+      session: { sessionId: string };
+    };
+    const sourceSessionId = sourcePayload.session.sessionId;
+    await adapter.handle(request("experiment.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }, sourceSessionId));
+    vi.mocked(runtimeDriver.startKernel).mockClear();
+    vi.mocked(runtimeDriver.bindInstrMcp).mockClear();
+    vi.mocked(runtimeDriver.checkStation).mockClear();
+    const forgedHealth: DesktopStationHealth = {
+      ...backendStationHealth,
+      checkedAt: "2000-01-01T00:00:00.000Z",
+      instruments: [{ id: "forged", name: "forged", status: "healthy" }],
+    };
+
+    const response = await adapter.handle(request("session.resume", {
+      sessionRef: "/tmp/fake-session.jsonl",
+      projectPath,
+      experimentId: experiment.experimentId,
+      confirmIdentityQueries: true,
+      identityQueryConsentReceipt: { authority: { sessionId: "forged" }, recordMac: "0".repeat(64) },
+      stationHealth: forgedHealth,
+    } as never));
+
+    expect(response).toMatchObject({
+      ok: true,
+      payload: { session: { sessionId: expect.any(String) } },
+    });
+    const resumedSessionId = (response.payload as { session: { sessionId: string } }).session.sessionId;
+    expect(resumedSessionId).not.toBe(sourceSessionId);
+    const stationSnapshotId = sourcePayload.experiment.stationSnapshotId;
+    const scope = {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: resumedSessionId,
+      stationSnapshotId,
+    };
+    const internalReceipt = issueIdentityQueryConsentReceipt.mock.results[0]?.value;
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledOnce();
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledWith(scope);
+    expect(internalReceipt).toBeDefined();
+    expect(internalReceipt?.recordMac).not.toBe("0".repeat(64));
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls).toEqual([[scope, internalReceipt]]);
+    expectStartKernelBoundToScope(
+      vi.mocked(runtimeDriver.startKernel).mock.calls[0] as unknown[],
+      scope,
+    );
+    expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledWith(backendStationHealth);
+    expect(bridges.at(-1)?.continueAfterResume).not.toHaveBeenCalledWith(forgedHealth);
+    expect(containsObjectKey(response.payload, "identityQueryConsentReceipt")).toBe(false);
+    expect(containsObjectKey(response.payload, "recordMac")).toBe(false);
+    expect(containsObjectKey(response.payload, "receiptId")).toBe(false);
+    expect(containsIdentityConsentReceiptShape(response.payload)).toBe(false);
+    const audit = events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Persistent Agent Session resumed as a new run segment"
+    ));
+    expect(audit).toMatchObject({
+      sessionId: resumedSessionId,
+      payload: {
+        entry: {
+          details: {
+            sourceSessionId,
+            resumedSessionId,
+            callerHealthIgnored: true,
+            callerReceiptIgnored: true,
+            stationHealth: backendStationHealth,
+          },
+        },
+      },
+    });
+    expect(JSON.stringify(audit)).not.toContain(forgedHealth.checkedAt);
+    expect(JSON.stringify(audit)).not.toContain("0".repeat(64));
+    expect(JSON.stringify(audit)).not.toContain('"sessionId":"forged"');
+  });
+
+  it("never issues consent for absent, false, string, number, or object confirmation values", async () => {
+    const candidates: unknown[] = [undefined, false, "true", 1, { confirmed: true }];
+
+    for (const candidate of candidates) {
+      const { adapter, experiment, issueIdentityQueryConsentReceipt, projectPath, runtimeDriver } = setup();
+      const initialized = await adapter.handle(request("initialize", { projectPath }));
+      const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+      const base = {
+        projectId,
+        experimentId: experiment.experimentId,
+        kernelMode: "control" as const,
+        model: "openai/gpt-5.6-terra",
+        thinkingLevel: "xhigh" as const,
+      };
+      const response = candidate === undefined
+        ? await adapter.handle(typedRequest("experiment.start", base))
+        : candidate === false
+          ? await adapter.handle(typedRequest("experiment.start", { ...base, confirmIdentityQueries: false }))
+          : await adapter.handle(request("experiment.start", { ...base, confirmIdentityQueries: candidate } as never));
+
+      expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+      expect(vi.mocked(runtimeDriver.checkStation).mock.calls.every((call) => call[1] === undefined)).toBe(true);
+    }
+  });
+
+  it("securely ignores caller receipt and health fields on unconfirmed or false-confirmed control start", async () => {
+    const cases = [
+      { confirmation: false, callerReceipt: undefined },
+      {
+        confirmation: undefined,
+        callerReceipt: { receiptId: "frontend-forged", recordMac: "0".repeat(64) },
+      },
+    ] as const;
+
+    for (const { confirmation, callerReceipt } of cases) {
+      const {
+        adapter,
+        backendStationHealth,
+        bridges,
+        events,
+        experiment,
+        issueIdentityQueryConsentReceipt,
+        projectPath,
+        runtimeDriver,
+      } = setup();
+      const initialized = await adapter.handle(request("initialize", { projectPath }));
+      const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+      const forgedHealth: DesktopStationHealth = {
+        checkedAt: "2000-01-01T00:00:00.000Z",
+        endpointStatus: "reachable",
+        instruments: [{ id: "forged", name: "forged", status: "healthy" }],
+        failures: [],
+        safetyLock: false,
+      };
+      const rawPayload = {
+        projectId,
+        experimentId: experiment.experimentId,
+        kernelMode: "control",
+        model: "openai/gpt-5.6-terra",
+        thinkingLevel: "xhigh",
+        ...(confirmation === undefined ? {} : { confirmIdentityQueries: confirmation }),
+        identityQueryConsentReceipt: callerReceipt,
+        stationHealth: forgedHealth,
+      };
+      expect(Object.prototype.hasOwnProperty.call(rawPayload, "identityQueryConsentReceipt")).toBe(true);
+      const response = await adapter.handle(request("experiment.start", rawPayload as never));
+
+      expect(response).toMatchObject({
+        ok: true,
+        payload: {
+          experiment: { stationSnapshotId: expect.any(String) },
+          session: { sessionId: expect.any(String) },
+        },
+      });
+      const payload = response.payload as {
+        experiment: { stationSnapshotId: string };
+        session: { sessionId: string };
+      };
+      const scope = {
+        projectId,
+        experimentId: experiment.experimentId,
+        sessionId: payload.session.sessionId,
+        stationSnapshotId: payload.experiment.stationSnapshotId,
+      };
+      expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+      expect(vi.mocked(runtimeDriver.checkStation).mock.calls).toEqual([[scope, undefined]]);
+      expectStartKernelBoundToScope(
+        vi.mocked(runtimeDriver.startKernel).mock.calls[0] as unknown[],
+        scope,
+      );
+      expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledWith(backendStationHealth);
+      expect(bridges.at(-1)?.continueAfterResume).not.toHaveBeenCalledWith(forgedHealth);
+      expect(containsObjectKey(response.payload, "identityQueryConsentReceipt")).toBe(false);
+      expect(containsObjectKey(response.payload, "recordMac")).toBe(false);
+      expect(containsObjectKey(response.payload, "receiptId")).toBe(false);
+      expect(containsIdentityConsentReceiptShape(response.payload)).toBe(false);
+      const audit = events.find((event) => (
+        event.eventType === "audit.appended"
+        && event.payload.entry.summary === "Experiment Session started"
+      ));
+      expect(audit).toMatchObject({
+        sessionId: payload.session.sessionId,
+        payload: {
+          entry: {
+            details: {
+              callerHealthIgnored: true,
+              callerReceiptIgnored: true,
+              stationHealth: backendStationHealth,
+            },
+          },
+        },
+      });
+      expect(JSON.stringify(audit)).not.toContain(forgedHealth.checkedAt);
+      expect(JSON.stringify(audit)).not.toContain("frontend-forged");
+      expect(JSON.stringify(audit)).not.toContain("0".repeat(64));
+    }
+  });
+
+  it("does not turn a confirmed Station-library health request into control-Session consent", async () => {
+    const {
+      adapter,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+      station,
+    } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+
+    const libraryHealth = await adapter.handle(typedRequest("station.health", {
+      projectId,
+      stationId: station.stationId,
+      allowIdentityQueries: true,
+    }));
+    const started = await adapter.handle(typedRequest("experiment.start", {
       projectId,
       experimentId: experiment.experimentId,
       kernelMode: "control",
@@ -1294,16 +2103,55 @@ describe("DesktopAdapter", () => {
       thinkingLevel: "xhigh",
     }));
 
+    expect(libraryHealth.ok).toBe(true);
+    expect(started.ok).toBe(true);
+    expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls[0][1]).toBeUndefined();
+  });
+
+  it("routes Stop and runtime recovery through the lifecycle without replay", async () => {
+    const {
+      adapter,
+      bridges,
+      events,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+    } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    await adapter.handle(typedRequest("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    }));
+    const internalReceipt = issueIdentityQueryConsentReceipt.mock.results[0]?.value;
+
     const recovered = await adapter.handle(request("runtime.recover", {
       projectId,
       experimentId: experiment.experimentId,
       component: "instrmcp",
-    }));
-    expect(recovered).toMatchObject({ ok: true, payload: { runtime: { instrMcp: "connected" } } });
-    expect(events.some((event) => event.eventType === "runtime.recovered")).toBe(true);
-    expect(bridges[1].abort).toHaveBeenCalledOnce();
-    expect(bridges[1].dispose).toHaveBeenCalledOnce();
-    expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledOnce();
+      identityQueryConsentReceipt: { receiptId: "frontend-forged", recordMac: "0".repeat(64) },
+    } as never));
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledOnce();
+    if (recovered.ok) {
+      expect(recovered).toMatchObject({ payload: { runtime: { instrMcp: "connected" } } });
+      expect(events.some((event) => event.eventType === "runtime.recovered")).toBe(true);
+      expect(bridges[1].abort).toHaveBeenCalledOnce();
+      expect(bridges[1].dispose).toHaveBeenCalledOnce();
+      expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledOnce();
+      expect(vi.mocked(runtimeDriver.checkStation).mock.calls.map((call) => call[1])).toEqual([
+        internalReceipt,
+        internalReceipt,
+      ]);
+    } else {
+      expect(events.some((event) => event.eventType === "runtime.recovered")).toBe(false);
+      expect(vi.mocked(runtimeDriver.checkStation).mock.calls.map((call) => call[1])).toEqual([internalReceipt]);
+    }
 
     const stopped = await adapter.handle(request("experiment.stop", {
       projectId,
@@ -2123,7 +2971,13 @@ describe("DesktopAdapter", () => {
       usbDiscovery: () => ({ resources: [] }),
       identityQuery,
     });
-    const { adapter } = setup({ stationResourceService });
+    const {
+      adapter,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+    } = setup({ stationResourceService });
 
     const discovered = await adapter.handle(request("station.resource.discover", {}));
     expect(discovered).toMatchObject({
@@ -2154,5 +3008,18 @@ describe("DesktopAdapter", () => {
       payload: { identity: "QDEV,INSTRUMENT,SERIAL,1.0", query: "*IDN?" },
     });
     expect(identityQuery).toHaveBeenCalledOnce();
+
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const control = await adapter.handle(typedRequest("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    expect(control.ok).toBe(true);
+    expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls[0][1]).toBeUndefined();
   });
 });

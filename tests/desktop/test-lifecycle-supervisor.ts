@@ -7,7 +7,11 @@ import {
   DesktopLifecycleSupervisor,
   type DesktopRuntimeDriver,
 } from "../../src/desktop/lifecycle-supervisor.js";
-import type { DesktopStationHealth } from "../../src/desktop/contract.js";
+import type {
+  DesktopIdentityQueryConsentScope,
+  DesktopStationHealth,
+} from "../../src/desktop/contract.js";
+import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support.mjs";
 
 const roots: string[] = [];
 
@@ -31,13 +35,36 @@ function setup(health = healthy()) {
   const store = DesktopProjectStore.create(path, "Lifecycle");
   const first = store.createExperiment({ name: "Control A", stationSnapshotId: "snapshot-a" });
   const second = store.createExperiment({ name: "Control B", stationSnapshotId: "snapshot-b" });
+  let receiptSequence = 0;
+  const sessionIdsObservedAtReceiptIssuance: string[] = [];
+  const kernelStartObservations: Array<{
+    binding: unknown;
+    persistedSessionIds: string[];
+  }> = [];
+  const issueIdentityQueryConsentReceipt = vi.fn((scope: DesktopIdentityQueryConsentScope) => {
+    const sessionExists = store.getProject().experiments
+      .find((experiment) => experiment.experimentId === scope.experimentId)
+      ?.sessions.some((session) => session.sessionId === scope.sessionId);
+    if (sessionExists) sessionIdsObservedAtReceiptIssuance.push(scope.sessionId);
+    receiptSequence += 1;
+    return testIdentityQueryConsentReceipt(scope, receiptSequence);
+  });
+  const startKernel = vi.fn(async (...args: unknown[]) => {
+    kernelStartObservations.push({
+      binding: structuredClone(args[4]),
+      persistedSessionIds: store.getProject().experiments
+        .flatMap((experiment) => experiment.sessions.map((session) => session.sessionId)),
+    });
+    return { kernelId: `${String(args[2])}-kernel` };
+  });
   const driver: DesktopRuntimeDriver = {
     startProjectServer: vi.fn(async () => ({ url: "http://127.0.0.1:8888/lab" })),
     stopProjectServer: vi.fn(async () => {}),
-    startKernel: vi.fn(async (_project, _experiment, mode) => ({ kernelId: `${mode}-kernel` })),
+    startKernel: startKernel as unknown as DesktopRuntimeDriver["startKernel"],
     stopKernel: vi.fn(async () => {}),
     bindInstrMcp: vi.fn(async () => {}),
     waitForControlFrontend: vi.fn(async () => {}),
+    issueIdentityQueryConsentReceipt,
     checkStation: vi.fn(async () => health),
     requestGracefulStop: vi.fn(async () => ({ taskStatus: "stopped" })),
     runSafetyFinalization: vi.fn(async () => ({ finalReadbacks: { voltage: 0 } })),
@@ -50,7 +77,33 @@ function setup(health = healthy()) {
     events.push(event.eventType);
     eventEnvelopes.push(event);
   }, 10);
-  return { store, first, second, driver, events, eventEnvelopes, supervisor };
+  return {
+    store,
+    first,
+    second,
+    driver,
+    events,
+    eventEnvelopes,
+    issueIdentityQueryConsentReceipt,
+    kernelStartObservations,
+    sessionIdsObservedAtReceiptIssuance,
+    supervisor,
+  };
+}
+
+function expectKernelStartBoundToScope(
+  call: unknown[],
+  scope: Omit<DesktopIdentityQueryConsentScope, "stationSnapshotId"> & {
+    stationSnapshotId: string | undefined;
+  },
+): void {
+  expect(call.slice(0, 4)).toEqual([
+    expect.any(String),
+    scope.experimentId,
+    expect.any(String),
+    scope.stationSnapshotId,
+  ]);
+  expect(call[4]).toEqual(scope);
 }
 
 describe("DesktopLifecycleSupervisor", () => {
@@ -100,6 +153,220 @@ describe("DesktopLifecycleSupervisor", () => {
       jupyterLabUrl: "http://127.0.0.1:8888/lab",
       notebookPath: first.mainNotebook,
     });
+  });
+
+  it("does not issue identity consent when a control start was not explicitly confirmed", async () => {
+    const { store, first, driver, issueIdentityQueryConsentReceipt, supervisor } = setup();
+
+    await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+
+    expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+    expect(vi.mocked(driver.checkStation).mock.calls[0]?.[0]).toEqual({
+      projectId: store.getProject().projectId,
+      experimentId: first.experimentId,
+      sessionId: expect.any(String),
+      stationSnapshotId: "snapshot-a",
+    });
+    expect(vi.mocked(driver.checkStation).mock.calls[0]?.[1]).toBeUndefined();
+  });
+
+  it("issues consent only after creating the authoritative control Session and passes it internally to health", async () => {
+    const {
+      store,
+      first,
+      driver,
+      issueIdentityQueryConsentReceipt,
+      kernelStartObservations,
+      sessionIdsObservedAtReceiptIssuance,
+      supervisor,
+    } = setup();
+
+    const started = await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    });
+    const receipt = issueIdentityQueryConsentReceipt.mock.results[0]?.value;
+
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledOnce();
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledWith({
+      projectId: store.getProject().projectId,
+      experimentId: first.experimentId,
+      sessionId: started.session.sessionId,
+      stationSnapshotId: "snapshot-a",
+    });
+    expect(receipt).toBeDefined();
+    expect(sessionIdsObservedAtReceiptIssuance).toEqual([started.session.sessionId]);
+    expect(kernelStartObservations).toEqual([{
+      binding: expect.anything(),
+      persistedSessionIds: [started.session.sessionId],
+    }]);
+    expectKernelStartBoundToScope(
+      vi.mocked(driver.startKernel).mock.calls[0] as unknown[],
+      {
+        projectId: store.getProject().projectId,
+        experimentId: first.experimentId,
+        sessionId: started.session.sessionId,
+        stationSnapshotId: "snapshot-a",
+      },
+    );
+    expect(vi.mocked(driver.checkStation).mock.calls[0]).toEqual([{
+      projectId: store.getProject().projectId,
+      experimentId: first.experimentId,
+      sessionId: started.session.sessionId,
+      stationSnapshotId: "snapshot-a",
+    }, receipt]);
+  });
+
+  it("never issues an identity-query receipt for analysis mode", async () => {
+    const {
+      store,
+      first,
+      driver,
+      issueIdentityQueryConsentReceipt,
+      kernelStartObservations,
+      supervisor,
+    } = setup();
+
+    const started = await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "analysis",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    });
+
+    expect(started.session.kernelMode).toBe("analysis");
+    expect(kernelStartObservations).toEqual([{
+      binding: expect.anything(),
+      persistedSessionIds: [started.session.sessionId],
+    }]);
+    expectKernelStartBoundToScope(
+      vi.mocked(driver.startKernel).mock.calls[0] as unknown[],
+      {
+        projectId: store.getProject().projectId,
+        experimentId: first.experimentId,
+        sessionId: started.session.sessionId,
+        stationSnapshotId: undefined,
+      },
+    );
+    expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+    expect(driver.checkStation).not.toHaveBeenCalled();
+  });
+
+  it("reuses the exact same internal receipt for same-Session recovery without reissuing it", async () => {
+    const { store, first, driver, issueIdentityQueryConsentReceipt, supervisor } = setup();
+    const started = await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    });
+    const receipt = issueIdentityQueryConsentReceipt.mock.results[0]?.value;
+
+    await supervisor.recoverExperiment(first.experimentId, "instrmcp");
+
+    expect(supervisor.getControlSession()?.sessionId).toBe(started.session.sessionId);
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledOnce();
+    const scope = {
+      projectId: store.getProject().projectId,
+      experimentId: first.experimentId,
+      sessionId: started.session.sessionId,
+      stationSnapshotId: "snapshot-a",
+    };
+    expect(vi.mocked(driver.checkStation).mock.calls).toEqual([
+      [scope, receipt],
+      [scope, receipt],
+    ]);
+    const startCalls = vi.mocked(driver.startKernel).mock.calls as unknown[][];
+    expect(startCalls).toHaveLength(2);
+    expectKernelStartBoundToScope(startCalls[0]!, scope);
+    expectKernelStartBoundToScope(startCalls[1]!, scope);
+  });
+
+  it("persists a failed kernel-start Session and leaves no stale consent authority before a clean retry", async () => {
+    const { store, first, driver, issueIdentityQueryConsentReceipt, supervisor } = setup();
+    vi.mocked(driver.startKernel).mockRejectedValueOnce(new Error("kernel launch failed"));
+
+    await expect(supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    })).rejects.toThrow(/kernel launch failed/i);
+
+    const failedSession = store.getProject().experiments
+      .find((experiment) => experiment.experimentId === first.experimentId)!
+      .sessions.at(-1)!;
+    expect(failedSession).toMatchObject({
+      kernelMode: "control",
+      status: "failed",
+      endedAt: expect.any(String),
+    });
+    expect(supervisor.getStatus().kernel).toBe("failed");
+    expect(supervisor.getControlSession()).toBeNull();
+    expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+    expect(driver.bindInstrMcp).not.toHaveBeenCalled();
+    expect(driver.checkStation).not.toHaveBeenCalled();
+
+    const retried = await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    });
+    expect(retried.session.sessionId).not.toBe(failedSession.sessionId);
+    expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledOnce();
+    expect(issueIdentityQueryConsentReceipt.mock.calls[0]?.[0].sessionId).toBe(retried.session.sessionId);
+    expectKernelStartBoundToScope(
+      vi.mocked(driver.startKernel).mock.calls[1] as unknown[],
+      {
+        projectId: store.getProject().projectId,
+        experimentId: first.experimentId,
+        sessionId: retried.session.sessionId,
+        stationSnapshotId: "snapshot-a",
+      },
+    );
+  });
+
+  it("does not latch analysis confirmation into a later unconfirmed control Session", async () => {
+    const { store, first, second, driver, issueIdentityQueryConsentReceipt, supervisor } = setup();
+    const analysis = await supervisor.startExperiment({
+      experimentId: second.experimentId,
+      kernelMode: "analysis",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    });
+
+    const control = await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+
+    expect(analysis.session.kernelMode).toBe("analysis");
+    expect(issueIdentityQueryConsentReceipt).not.toHaveBeenCalled();
+    expect(vi.mocked(driver.checkStation).mock.calls).toEqual([[
+      {
+        projectId: store.getProject().projectId,
+        experimentId: first.experimentId,
+        sessionId: control.session.sessionId,
+        stationSnapshotId: "snapshot-a",
+      },
+      undefined,
+    ]]);
   });
 
   it("projects the pending frontend handshake durably while start is blocked", async () => {
