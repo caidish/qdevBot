@@ -19,6 +19,8 @@
     "desktop:typecheck": "tsc -p desktop/webview/tsconfig.json",
     "desktop:prepare": "node desktop/shell/prepare.mjs",
     "desktop:install-extension": "node desktop/shell/install-extension.mjs",
+    "desktop:package:macos": "node desktop/shell/package-macos.mjs",
+    "desktop:host-smoke": "node desktop/shell/host-smoke.mjs",
     "desktop:dev-launch": "node desktop/shell/dev-launch.mjs",
     "desktop:ext:build": "tsc -p desktop/extension/tsconfig.json",
     "test:desktop:verify-manifest": "node tests/desktop/verify-release-test-registry.mjs",

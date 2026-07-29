@@ -1,0 +1,80 @@
+import { createHash } from "node:crypto";
+import {
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+} from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+
+export function sha256Text(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function sha256File(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function within(root, candidate) {
+  const path = relative(root, candidate);
+  return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !path.startsWith(sep));
+}
+
+function safeSymlink(root, path, target) {
+  if (isAbsolute(target)) return false;
+  const resolved = resolve(dirname(path), target);
+  return within(root, resolved);
+}
+
+export function treeEntries(root, options = {}) {
+  const canonicalRoot = realpathSync(root);
+  const entries = [];
+  const walk = (directory, prefix = "") => {
+    for (const name of readdirSync(directory).sort()) {
+      const path = resolve(directory, name);
+      const relativePath = prefix ? `${prefix}/${name}` : name;
+      if (options.exclude?.(relativePath)) continue;
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink()) {
+        const target = readlinkSync(path);
+        if (options.rejectSymlinks || !safeSymlink(canonicalRoot, path, target)) {
+          throw new Error(`Symbolic link is not allowed in packaged input: ${relativePath}`);
+        }
+        entries.push({ path: relativePath, symlink: target });
+      } else if (stat.isDirectory()) {
+        walk(path, relativePath);
+      } else if (stat.isFile()) {
+        entries.push({ path: relativePath, sha256: sha256File(path), size: stat.size });
+      } else {
+        throw new Error(`Unsupported filesystem entry in packaged input: ${relativePath}`);
+      }
+    }
+  };
+  walk(canonicalRoot);
+  return entries;
+}
+
+export function sha256Tree(root, options = {}) {
+  return sha256Text(JSON.stringify(treeEntries(root, options)));
+}
+
+export function sha256Entries(entries) {
+  return sha256Text(JSON.stringify(entries));
+}
+
+/** Hash the immutable prepared Code - OSS source while excluding only known
+ * dependency/build/staged-extension outputs. */
+export function preparedSourceSha256(root) {
+  return sha256Tree(root, {
+    exclude: (path) =>
+      path === "node_modules"
+      || path.startsWith("node_modules/")
+      || path === ".build"
+      || path.startsWith(".build/")
+      || /^out(?:\/|$)/.test(path)
+      || /^VSCode-darwin-(?:arm64|x64)(?:\/|$)/.test(path)
+      || path === "extensions/qdevbot-desktop"
+      || path.startsWith("extensions/qdevbot-desktop/"),
+  });
+}

@@ -35,3 +35,12 @@ export function isPackagedSmoke(env: NodeJS.ProcessEnv): boolean {
     env.QDEVBOT_SMOKE_NONCE.length >= 16
   );
 }
+
+/** A normal installed product opens directly into its primary workspace.
+ * Generic Development/Test extension hosts retain their normal workbench. */
+export function shouldOpenPrimaryWorkspaceOnActivation(
+  context: { extensionMode: number },
+  _env: NodeJS.ProcessEnv,
+): boolean {
+  return context.extensionMode === 1;
+}

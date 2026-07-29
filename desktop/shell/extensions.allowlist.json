@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "extensions": [
+    {
+      "directory": "qdevbot-desktop",
+      "id": "qdevbot.qdevbot-desktop",
+      "reason": "Primary QDevBot product workspace and supervised Desktop adapter bridge."
+    },
+    {
+      "directory": "theme-defaults",
+      "id": "vscode.theme-defaults",
+      "reason": "Built-in light and dark workbench themes required by the host."
+    },
+    {
+      "directory": "theme-seti",
+      "id": "vscode.vscode-theme-seti",
+      "reason": "Default file icon theme required by the host."
+    }
+  ],
+  "forbiddenCliFlags": [
+    "--extensions-dir",
+    "--extensions-download-dir",
+    "--builtin-extensions-dir",
+    "--extensionDevelopmentPath",
+    "--extensionTestsPath",
+    "--install-extension",
+    "--install-builtin-extension",
+    "--uninstall-extension",
+    "--update-extensions",
+    "--disable-extension"
+  ],
+  "userExtensions": "disabled-by-host-policy",
+  "marketplace": "disabled"
+}

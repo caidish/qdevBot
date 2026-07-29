@@ -8,9 +8,6 @@
   "licenseUrl": "https://github.com/caidish/qdevBot/blob/main/LICENSE",
   "reportIssueUrl": "https://github.com/caidish/qdevBot/issues",
   "urlProtocol": "qdevbot-desktop",
-  "extensionsGallery": {
-    "serviceUrl": "",
-    "itemUrl": "",
-    "controlUrl": ""
-  }
+  "extensionsGallery": null,
+  "builtInExtensions": []
 }

@@ -10,6 +10,7 @@ import {
   isDevLaunchSmoke,
   isPackagedSmoke,
   resolveAdapterCommandFor,
+  shouldOpenPrimaryWorkspaceOnActivation,
 } from "../../desktop/extension/src/commands";
 
 describe("EXTSEC: adapter command resolution", () => {
@@ -62,5 +63,16 @@ describe("EXTSEC: smoke gates", () => {
     );
     expect(isPackagedSmoke({ QDEVBOT_SMOKE_REPORT: "/tmp/r.json", QDEVBOT_SMOKE_NONCE: "short" } as never)).toBe(false);
     expect(isPackagedSmoke({ QDEVBOT_SMOKE_REPORT: "/tmp/r.json" } as never)).toBe(false);
+  });
+});
+
+describe("EXTSEC: primary product surface", () => {
+  it("opens the QDevBot workspace automatically for a normal Production activation", () => {
+    expect(shouldOpenPrimaryWorkspaceOnActivation({ extensionMode: 1 }, {} as never)).toBe(true);
+  });
+
+  it("does not turn generic Development or Test extension hosts into product launches", () => {
+    expect(shouldOpenPrimaryWorkspaceOnActivation({ extensionMode: 2 }, {} as never)).toBe(false);
+    expect(shouldOpenPrimaryWorkspaceOnActivation({ extensionMode: 3 }, {} as never)).toBe(false);
   });
 });

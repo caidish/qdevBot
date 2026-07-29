@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Unified-diff payloads necessarily contain context prefixes that look like
+# whitespace errors to an outer git diff; validate them by applying the patch.
+desktop/shell/patches/*.patch -whitespace

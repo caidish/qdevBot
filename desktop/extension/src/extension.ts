@@ -12,7 +12,12 @@
 import * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
 import { AdapterHub, activateWithHandshake } from "./activation";
-import { isDevLaunchSmoke, isPackagedSmoke, resolveAdapterCommandFor } from "./commands";
+import {
+  isDevLaunchSmoke,
+  isPackagedSmoke,
+  resolveAdapterCommandFor,
+  shouldOpenPrimaryWorkspaceOnActivation,
+} from "./commands";
 import { mapDesktopEventToNotification, shouldNotifyNatively } from "./notifications";
 import { DesktopSupervisorBridge } from "./supervisor-bridge";
 import { WebviewRouter } from "./webview-router";
@@ -251,6 +256,7 @@ export function activate(context: vscode.ExtensionContext): void {
       },
     });
   } else {
+    if (shouldOpenPrimaryWorkspaceOnActivation(context, process.env)) void openWorkspacePanel();
     void hub.start().catch(() => {
       /* startup failure already surfaced via onHostDiagnostics */
     });

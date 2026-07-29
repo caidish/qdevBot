@@ -92,7 +92,7 @@ async function main() {
       "--disable-workspace-trust",
       workspaceDir,
     ],
-    { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env } },
+    { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, QDEVBOT_DEV_SMOKE: "1" } },
   );
   let hostLog = "";
   child.stdout.on("data", (chunk) => (hostLog += chunk));

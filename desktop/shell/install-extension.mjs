@@ -1,101 +1,158 @@
 #!/usr/bin/env node
 /**
- * Deterministically installs the QDevBot built-in extension into the prepared
- * Code - OSS tree:
- *   <tree>/extensions/qdevbot-desktop/
- *     package.json, dist/ (extension host code), webview-ui/ (React bundle),
- *     adapter/ (qdevbot CLI dist for the stdio child)
- *
- * Writes INSTALL-MANIFEST.json (file list + sha256) so any later run can
- * verify the install byte-for-byte. Idempotent: reinstall wipes the target
- * first. Requires prepare.mjs to have produced a stamped tree.
+ * Atomically stages the QDevBot built-in extension into a prepared Code - OSS
+ * tree. INSTALL-MANIFEST.json binds the installed bytes to deterministic
+ * source-input hashes; no timestamps or machine-local paths are recorded.
  */
 
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   cpSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sha256Entries, sha256File, sha256Tree, treeEntries } from "./integrity.mjs";
 import { stageAdapterDeps } from "./stage-adapter.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
-const CACHE_DIR = process.env.QDEVBOT_SHELL_CACHE ?? join(REPO_ROOT, ".cache", "qdevbot-desktop-shell");
-const STAMP_PATH = join(CACHE_DIR, "PREPARED.json");
 
-function hashFile(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+function paths(options = {}) {
+  const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const cacheDir = options.cacheDir ?? process.env.QDEVBOT_SHELL_CACHE ?? join(repoRoot, ".cache", "qdevbot-desktop-shell");
+  const extensionSrc = options.extensionSrc ?? process.env.QDEVBOT_EXT_SRC ?? join(repoRoot, "desktop", "extension");
+  const webviewDist = options.webviewDist ?? join(repoRoot, "desktop", "webview", "dist");
+  const adapterDist = options.adapterDist ?? join(repoRoot, "dist");
+  const packageLockPath = options.packageLockPath ?? join(repoRoot, "package-lock.json");
+  return { repoRoot, cacheDir, extensionSrc, webviewDist, adapterDist, packageLockPath };
 }
 
-function walk(dir, base = dir) {
-  const entries = [];
-  for (const name of readdirSync(dir)) {
-    const full = join(dir, name);
-    if (statSync(full).isDirectory()) entries.push(...walk(full, base));
-    else entries.push(relative(base, full));
-  }
-  return entries.sort();
-}
-
-export function install() {
-  if (!existsSync(STAMP_PATH)) {
-    throw new Error("No prepared Code - OSS tree. Run `npm run desktop:prepare` first.");
-  }
-  const stamp = JSON.parse(readFileSync(STAMP_PATH, "utf8"));
-  const tree = join(CACHE_DIR, `vscode-${stamp.commit}`);
-  if (!existsSync(tree)) throw new Error(`Prepared tree missing: ${tree}`);
-
-  const extensionSrc = process.env.QDEVBOT_EXT_SRC ?? join(REPO_ROOT, "desktop", "extension");
-  const webviewDist = join(REPO_ROOT, "desktop", "webview", "dist");
-  const adapterDist = join(REPO_ROOT, "dist");
+function requireArtifacts(resolved) {
   for (const required of [
-    join(extensionSrc, "package.json"),
-    join(extensionSrc, "dist", "extension.js"),
-    // The manifest references resources/icon.svg — a missing icon is an
-    // install failure, never a silently broken extension.
-    join(extensionSrc, "resources", "icon.svg"),
-    join(webviewDist, "index.html"),
-    join(adapterDist, "cli.js"),
+    join(resolved.extensionSrc, "package.json"),
+    join(resolved.extensionSrc, "dist", "extension.js"),
+    join(resolved.extensionSrc, "resources", "icon.svg"),
+    join(resolved.webviewDist, "index.html"),
+    join(resolved.adapterDist, "cli.js"),
   ]) {
     if (!existsSync(required)) {
       throw new Error(`Build artifact missing: ${required} — run desktop:build, desktop:ext:build and npm run build first.`);
     }
   }
+}
 
-  const target = join(tree, "extensions", "qdevbot-desktop");
-  rmSync(target, { recursive: true, force: true });
-  mkdirSync(target, { recursive: true });
-
-  cpSync(join(extensionSrc, "package.json"), join(target, "package.json"));
-  cpSync(join(extensionSrc, "dist"), join(target, "dist"), { recursive: true });
-  cpSync(join(extensionSrc, "resources"), join(target, "resources"), { recursive: true });
-  cpSync(webviewDist, join(target, "webview-ui"), { recursive: true });
-  cpSync(adapterDist, join(target, "adapter"), { recursive: true });
-
-  // The adapter child must run outside this repo: ship its production
-  // dependencies (staged from package-lock) inside the packaged extension.
+function adapterNodeModules(options) {
+  if (options.adapterNodeModulesPath) return options.adapterNodeModulesPath;
   const stage = stageAdapterDeps();
-  rmSync(join(target, "adapter", "node_modules"), { recursive: true, force: true });
-  cpSync(join(stage, "node_modules"), join(target, "adapter", "node_modules"), { recursive: true });
+  return join(stage, "node_modules");
+}
 
-  // Packaged runtime dependencies for the adapter live outside this slice
-  // (packaging goal); development launches use qdevbot.adapterPath instead.
-  const manifest = {
-    installedAt: new Date().toISOString(),
-    tree,
-    files: walk(target).map((file) => ({ path: file, sha256: hashFile(join(target, file)) })),
+/** Hash every input that contributes packaged extension bytes. */
+export function computeInstallSourceInputs(options = {}) {
+  const resolved = paths(options);
+  requireArtifacts(resolved);
+  const nodeModules = adapterNodeModules(options);
+  if (!existsSync(nodeModules)) throw new Error(`Adapter production dependencies are missing: ${nodeModules}`);
+  const excludeSourceMap = (path) => path.endsWith(".map");
+  return {
+    extensionPackageSha256: sha256File(join(resolved.extensionSrc, "package.json")),
+    extensionDistSha256: sha256Tree(join(resolved.extensionSrc, "dist"), { rejectSymlinks: true }),
+    extensionResourcesSha256: sha256Tree(join(resolved.extensionSrc, "resources"), { rejectSymlinks: true }),
+    webviewDistSha256: sha256Tree(resolved.webviewDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
+    adapterDistSha256: sha256Tree(resolved.adapterDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
+    adapterDependenciesSha256: sha256Tree(nodeModules),
+    packageLockSha256: existsSync(resolved.packageLockPath) ? sha256File(resolved.packageLockPath) : null,
   };
-  writeFileSync(join(target, "INSTALL-MANIFEST.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-  console.log(`[install-extension] installed ${manifest.files.length} files into ${target}`);
-  return { target, files: manifest.files.length };
+}
+
+function same(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Verify the staged payload byte-for-byte and bind it to current sources. */
+export function verifyInstalledExtension(target, expectedSourceInputs) {
+  const manifestPath = join(target, "INSTALL-MANIFEST.json");
+  if (!existsSync(manifestPath)) throw new Error(`Installed extension manifest is missing: ${manifestPath}`);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.files) || typeof manifest.payloadSha256 !== "string") {
+    throw new Error("Installed extension manifest is invalid.");
+  }
+  if (!same(manifest.sourceInputs, expectedSourceInputs)) {
+    throw new Error("Installed extension is stale relative to its source inputs.");
+  }
+  const files = treeEntries(target, { exclude: (path) => path === "INSTALL-MANIFEST.json" });
+  if (!same(files, manifest.files) || sha256Entries(files) !== manifest.payloadSha256) {
+    throw new Error("Installed extension payload does not match INSTALL-MANIFEST.json.");
+  }
+  return manifest;
+}
+
+function copyPayload(staging, resolved, nodeModules) {
+  cpSync(join(resolved.extensionSrc, "package.json"), join(staging, "package.json"));
+  cpSync(join(resolved.extensionSrc, "dist"), join(staging, "dist"), { recursive: true });
+  cpSync(join(resolved.extensionSrc, "resources"), join(staging, "resources"), { recursive: true });
+  const filter = (source) => !source.endsWith(".map");
+  cpSync(resolved.webviewDist, join(staging, "webview-ui"), { recursive: true, filter });
+  cpSync(resolved.adapterDist, join(staging, "adapter"), { recursive: true, filter });
+  rmSync(join(staging, "adapter", "node_modules"), { recursive: true, force: true });
+  cpSync(nodeModules, join(staging, "adapter", "node_modules"), { recursive: true });
+  for (const entry of treeEntries(staging)) {
+    if (entry.path.endsWith(".map")) throw new Error(`source map leaked into the packaged extension: ${entry.path}`);
+  }
+}
+
+/** Build into a sibling directory, verify it, then swap it into place. */
+export function install(options = {}) {
+  const resolved = paths(options);
+  const stampPath = join(resolved.cacheDir, "PREPARED.json");
+  if (!existsSync(stampPath)) throw new Error("No prepared Code - OSS tree. Run `npm run desktop:prepare` first.");
+  const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
+  const tree = join(resolved.cacheDir, `vscode-${stamp.commit}`);
+  if (!existsSync(tree)) throw new Error(`Prepared tree missing: ${tree}`);
+
+  // Validate and hash all sources before changing the last valid target.
+  const sourceInputs = computeInstallSourceInputs(options);
+  const nodeModules = adapterNodeModules(options);
+  const extensionsRoot = join(tree, "extensions");
+  mkdirSync(extensionsRoot, { recursive: true });
+  const target = join(extensionsRoot, "qdevbot-desktop");
+  const staging = join(extensionsRoot, `.qdevbot-desktop.staging-${randomUUID()}`);
+  const backup = join(extensionsRoot, `.qdevbot-desktop.backup-${randomUUID()}`);
+  let movedOldTarget = false;
+  try {
+    mkdirSync(staging, { recursive: true });
+    copyPayload(staging, resolved, nodeModules);
+    const files = treeEntries(staging);
+    const manifest = {
+      schemaVersion: 1,
+      sourceInputs,
+      payloadSha256: sha256Entries(files),
+      files,
+    };
+    writeFileSync(join(staging, "INSTALL-MANIFEST.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    verifyInstalledExtension(staging, sourceInputs);
+
+    if (existsSync(target)) {
+      renameSync(target, backup);
+      movedOldTarget = true;
+    }
+    renameSync(staging, target);
+    rmSync(backup, { recursive: true, force: true });
+    console.log(`[install-extension] installed ${manifest.files.length} files into ${target}`);
+    return { target, files: manifest.files.length, manifest };
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
+    if (movedOldTarget && !existsSync(target) && existsSync(backup)) renameSync(backup, target);
+    throw error;
+  } finally {
+    rmSync(backup, { recursive: true, force: true });
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

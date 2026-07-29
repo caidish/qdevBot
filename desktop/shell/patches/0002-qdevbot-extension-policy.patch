@@ -1,0 +1,35 @@
+diff --git a/src/main.ts b/src/main.ts
+index 3d48ac1..6c5c3ad 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -37,5 +37,30 @@ const portable = configurePortable(product);
+ 
+ const args = parseCLIArgs();
++// qdevbot-extension-policy: user extensions disabled
++const qdevbotForbiddenExtensionArguments = [
++	'--extensions-dir',
++	'--extensions-download-dir',
++	'--builtin-extensions-dir',
++	'--extensionDevelopmentPath',
++	'--extensionTestsPath',
++	'--install-extension',
++	'--install-builtin-extension',
++	'--uninstall-extension',
++	'--update-extensions',
++	'--disable-extension'
++];
++const qdevbotForbiddenExtensionArgument = process.argv.find(argument =>
++	qdevbotForbiddenExtensionArguments.some(flag => argument === flag || argument.startsWith(`${flag}=`))
++);
++if (qdevbotForbiddenExtensionArgument) {
++	const message = `QDevBot Desktop does not permit extension injection or mutation: ${qdevbotForbiddenExtensionArgument}`;
++	console.error(message);
++	app.exit(64);
++	throw new Error(message);
++}
++// Code - OSS interprets this as disabling non-built-in extensions. The
++// packaged built-in directory is independently reduced to our allowlist.
++args['disable-extensions'] = true;
+ // Configure static command line arguments
+ const argvConfig = configureCommandlineSwitchesSync(args);
+ // Enable sandbox globally unless

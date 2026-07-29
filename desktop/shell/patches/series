@@ -2,3 +2,5 @@
 # One patch per line, paths relative to desktop/shell/patches/. Keep patches
 # small, reviewable, and regenerable against UPSTREAM.json's commit.
 0001-qdevbot-build-info.patch
+0002-qdevbot-extension-policy.patch
+0003-qdevbot-extension-mutation-lockdown.patch

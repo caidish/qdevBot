@@ -1,0 +1,145 @@
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  computeInstallSourceInputs,
+  install,
+  verifyInstalledExtension,
+} from "../../desktop/shell/install-extension.mjs";
+import {
+  enforceBuiltInAllowlist,
+  findForbiddenExtensionArgument,
+  loadExtensionPolicy,
+} from "../../desktop/shell/extension-policy.mjs";
+
+const POLICY = new URL("../../desktop/shell/extensions.allowlist.json", import.meta.url).pathname;
+let temporaryRoots: string[] = [];
+
+afterEach(() => {
+  for (const root of temporaryRoots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function fileHash(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "qdb-extension-install-"));
+  temporaryRoots.push(root);
+  const cacheDir = join(root, "cache");
+  const tree = join(cacheDir, "vscode-fixturecommit");
+  const extensionSrc = join(root, "extension");
+  const webviewDist = join(root, "webview-dist");
+  const adapterDist = join(root, "adapter-dist");
+  const adapterNodeModulesPath = join(root, "adapter-node-modules");
+  mkdirSync(join(tree, "extensions"), { recursive: true });
+  mkdirSync(join(extensionSrc, "dist"), { recursive: true });
+  mkdirSync(join(extensionSrc, "resources"), { recursive: true });
+  mkdirSync(join(webviewDist, "assets"), { recursive: true });
+  mkdirSync(adapterDist, { recursive: true });
+  mkdirSync(join(adapterNodeModulesPath, "dependency"), { recursive: true });
+  writeFileSync(join(cacheDir, "PREPARED.json"), JSON.stringify({ commit: "fixturecommit" }));
+  writeFileSync(join(extensionSrc, "package.json"), JSON.stringify({ name: "qdevbot-desktop" }));
+  writeFileSync(join(extensionSrc, "dist", "extension.js"), "export const build = 1;\n");
+  writeFileSync(join(extensionSrc, "resources", "icon.svg"), "<svg/>\n");
+  writeFileSync(join(webviewDist, "index.html"), "<main>QDevBot</main>\n");
+  writeFileSync(join(webviewDist, "assets", "index.js"), "export {};\n");
+  writeFileSync(join(adapterDist, "cli.js"), "console.log('adapter');\n");
+  writeFileSync(join(adapterNodeModulesPath, "dependency", "index.js"), "module.exports = 1;\n");
+  const options = { cacheDir, extensionSrc, webviewDist, adapterDist, adapterNodeModulesPath };
+  return { root, tree, extensionSrc, options };
+}
+
+describe("SHELL: atomic built-in extension staging", () => {
+  it("records source hashes, detects stale bytes, and replaces them atomically", () => {
+    const item = fixture();
+    const first = install(item.options);
+    expect(first.manifest.schemaVersion).toBe(1);
+    expect(first.manifest).not.toHaveProperty("installedAt");
+    expect(first.manifest).not.toHaveProperty("tree");
+    expect(verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).toEqual(first.manifest);
+
+    writeFileSync(join(item.extensionSrc, "dist", "extension.js"), "export const build = 2;\n");
+    expect(() => verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).toThrow(/stale/i);
+
+    const second = install(item.options);
+    expect(fileHash(join(second.target, "dist", "extension.js"))).toBe(
+      fileHash(join(item.extensionSrc, "dist", "extension.js")),
+    );
+    expect(verifyInstalledExtension(second.target, computeInstallSourceInputs(item.options))).toEqual(second.manifest);
+  });
+
+  it("preserves the last valid install when a new source contains a forbidden symlink", () => {
+    const item = fixture();
+    const first = install(item.options);
+    const installedPath = join(first.target, "dist", "extension.js");
+    const before = fileHash(installedPath);
+    const outside = join(item.root, "outside.js");
+    writeFileSync(outside, "secret\n");
+    symlinkSync(outside, join(item.extensionSrc, "dist", "escape.js"));
+    expect(readlinkSync(join(item.extensionSrc, "dist", "escape.js"))).toBe(outside);
+
+    expect(() => install(item.options)).toThrow(/symbolic link/i);
+    expect(existsSync(installedPath)).toBe(true);
+    expect(fileHash(installedPath)).toBe(before);
+    expect(existsSync(join(first.target, "dist", "escape.js"))).toBe(false);
+  });
+});
+
+describe("SHELL: built-in extension policy", () => {
+  it("has an explicit minimal allowlist and rejects every extension injection/mutation flag", () => {
+    const policy = loadExtensionPolicy(POLICY);
+    expect(policy.extensions.map((item) => item.directory)).toEqual([
+      "qdevbot-desktop",
+      "theme-defaults",
+      "theme-seti",
+    ]);
+    for (const flag of policy.forbiddenCliFlags) {
+      expect(findForbiddenExtensionArgument(["Electron", flag, "payload"], policy)).toBe(flag);
+      expect(findForbiddenExtensionArgument(["Electron", `${flag}=payload`], policy)).toBe(`${flag}=payload`);
+    }
+    expect(findForbiddenExtensionArgument(["Electron", "--skip-welcome"], policy)).toBeNull();
+  });
+
+  it("removes non-allowlisted built-ins and fails if an allowlisted extension is absent", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-extension-policy-"));
+    temporaryRoots.push(root);
+    for (const directory of ["qdevbot-desktop", "theme-defaults", "theme-seti", "github-authentication"]) {
+      mkdirSync(join(root, directory), { recursive: true });
+      const identities: Record<string, { publisher: string; name: string }> = {
+        "qdevbot-desktop": { publisher: "qdevbot", name: "qdevbot-desktop" },
+        "theme-defaults": { publisher: "vscode", name: "theme-defaults" },
+        "theme-seti": { publisher: "vscode", name: "vscode-theme-seti" },
+        "github-authentication": { publisher: "vscode", name: "github-authentication" },
+      };
+      writeFileSync(join(root, directory, "package.json"), JSON.stringify(identities[directory]));
+    }
+    const policy = loadExtensionPolicy(POLICY);
+    expect(enforceBuiltInAllowlist(root, policy).removed).toEqual(["github-authentication"]);
+    expect(existsSync(join(root, "github-authentication"))).toBe(false);
+
+    writeFileSync(
+      join(root, "theme-seti", "package.json"),
+      JSON.stringify({ publisher: "untrusted", name: "vscode-theme-seti" }),
+    );
+    expect(() => enforceBuiltInAllowlist(root, policy)).toThrow(/identity mismatch.*theme-seti/i);
+    writeFileSync(
+      join(root, "theme-seti", "package.json"),
+      JSON.stringify({ publisher: "vscode", name: "vscode-theme-seti" }),
+    );
+
+    rmSync(join(root, "qdevbot-desktop"), { recursive: true, force: true });
+    expect(() => enforceBuiltInAllowlist(root, policy)).toThrow(/required built-in.*qdevbot-desktop/i);
+  });
+});

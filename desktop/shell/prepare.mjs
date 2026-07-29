@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { preparedSourceSha256 } from "./integrity.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -122,22 +123,28 @@ export async function prepare() {
 
   if (!FORCE && existsSync(STAMP_PATH)) {
     const stamp = JSON.parse(readFileSync(STAMP_PATH, "utf8"));
+    const extractDir = join(CACHE_DIR, `vscode-${pin.commit}`);
+    const preparedBytesMatch =
+      existsSync(extractDir)
+      && typeof stamp.preparedSourceSha256 === "string"
+      && preparedSourceSha256(extractDir) === stamp.preparedSourceSha256;
     const preparedBaseMatches =
       stamp.commit === pin.commit
       && stamp.tarballSha256 === pin.tarballSha256
-      && stamp.patchesHash === patchesHash;
+      && stamp.patchesHash === patchesHash
+      && preparedBytesMatch;
     if (preparedBaseMatches && stamp.productOverlayHash === productOverlayHash) {
       console.log(`[prepare] up to date: ${pin.commit} (${patchEntries.length} patches)`);
       return { skipped: true, stamp };
     }
     if (preparedBaseMatches) {
-      const extractDir = join(CACHE_DIR, `vscode-${pin.commit}`);
       if (existsSync(extractDir)) {
         const overlayKeys = overlayProduct(extractDir);
         const nextStamp = {
           ...stamp,
           productOverlayHash,
           productOverlayKeys: overlayKeys ?? [],
+          preparedSourceSha256: preparedSourceSha256(extractDir),
           preparedAt: new Date().toISOString(),
           stampId: randomUUID(),
         };
@@ -185,6 +192,7 @@ export async function prepare() {
     patchesHash,
     productOverlayHash,
     productOverlayKeys: overlayKeys ?? [],
+    preparedSourceSha256: preparedSourceSha256(extractDir),
     preparedAt: new Date().toISOString(),
     stampId: randomUUID(),
   };

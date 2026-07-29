@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+/** Controlled first-phase macOS packager for the pinned Code - OSS host. */
+
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  enforceBuiltInAllowlist,
+  loadExtensionPolicy,
+  verifyBuiltHostPolicy,
+  verifyPreparedHostPolicy,
+} from "./extension-policy.mjs";
+import { computeInstallSourceInputs, install, verifyInstalledExtension } from "./install-extension.mjs";
+import { preparedSourceSha256, sha256File, sha256Text, sha256Tree } from "./integrity.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(HERE, "../..");
+
+function json(path, label) {
+  if (!existsSync(path)) throw new Error(`${label} is missing: ${path}`);
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function series(path) {
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"));
+}
+
+function patchFingerprint(seriesPath, entries) {
+  const patchRoot = dirname(seriesPath);
+  return sha256Text(entries.map((entry) => `${entry}:${sha256File(join(patchRoot, entry))}`).join("\n"));
+}
+
+function equal(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function within(root, candidate) {
+  const path = relative(resolve(root), resolve(candidate));
+  return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !path.startsWith(sep);
+}
+
+function validatePreparedInputs(options) {
+  const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const cacheDir = options.cacheDir ?? process.env.QDEVBOT_SHELL_CACHE ?? join(repoRoot, ".cache", "qdevbot-desktop-shell");
+  const pinPath = options.pinPath ?? join(repoRoot, "desktop", "shell", "UPSTREAM.json");
+  const overlayPath = options.overlayPath ?? join(repoRoot, "desktop", "shell", "product.qdevbot.json");
+  const seriesPath = options.seriesPath ?? join(repoRoot, "desktop", "shell", "patches", "series");
+  const policyPath = options.policyPath ?? join(repoRoot, "desktop", "shell", "extensions.allowlist.json");
+  const stampPath = join(cacheDir, "PREPARED.json");
+  const pin = json(pinPath, "Code - OSS pin");
+  const stamp = json(stampPath, "Prepared-tree stamp");
+  if (typeof pin.commit !== "string" || !/^[a-f0-9]{40}$/.test(pin.commit)) {
+    throw new Error("Code - OSS pin must contain an exact 40-character commit SHA.");
+  }
+  if (stamp.commit !== pin.commit || (options.commit && options.commit !== pin.commit)) {
+    throw new Error(`Code - OSS pin drift: pin=${pin.commit}, prepared=${stamp.commit}.`);
+  }
+  if (stamp.tarballSha256 !== pin.tarballSha256) throw new Error("Prepared Code - OSS tarball pin is stale.");
+  if (sha256File(overlayPath) !== stamp.productOverlayHash) throw new Error("Product overlay is stale relative to PREPARED.json.");
+  const patchEntries = series(seriesPath);
+  if (!equal(patchEntries, stamp.patches) || patchFingerprint(seriesPath, patchEntries) !== stamp.patchesHash) {
+    throw new Error("Prepared Code - OSS patch queue is stale relative to PREPARED.json.");
+  }
+  const tree = join(cacheDir, `vscode-${pin.commit}`);
+  if (options.tree && resolve(options.tree) !== resolve(tree)) throw new Error("Prepared Code - OSS tree path does not match its pin.");
+  if (!existsSync(tree)) throw new Error(`Prepared Code - OSS tree is missing: ${tree}`);
+  const product = json(join(tree, "product.json"), "Prepared product.json");
+  const overlay = json(overlayPath, "Product overlay");
+  for (const [key, value] of Object.entries(overlay)) {
+    if (key !== "$comment" && !equal(product[key], value)) throw new Error(`Prepared product overlay value is stale: ${key}.`);
+  }
+  const policy = loadExtensionPolicy(policyPath);
+  verifyPreparedHostPolicy(tree, policy);
+  const preparedHash = preparedSourceSha256(tree);
+  if (typeof stamp.preparedSourceSha256 !== "string" || stamp.preparedSourceSha256 !== preparedHash) {
+    throw new Error("Prepared Code - OSS source tree is stale or modified; rerun desktop:prepare.");
+  }
+  return { repoRoot, cacheDir, pin, stamp, tree, product, policy, policyPath, preparedSourceSha256: preparedHash };
+}
+
+function defaultBuild({ gulpPath, task, tree, environment }) {
+  execFileSync(gulpPath, [task], {
+    cwd: tree,
+    env: environment,
+    stdio: "inherit",
+    timeout: 60 * 60 * 1000,
+  });
+}
+
+function atomicJson(path, value) {
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = `${path}.tmp-${randomUUID()}`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+export function packageMacOS(options = {}) {
+  const platform = options.platform ?? process.platform;
+  const hostArch = options.hostArch ?? process.arch;
+  const requestedArch = options.arch ?? hostArch;
+  if (platform !== "darwin") throw new Error("desktop:package:macos requires macOS.");
+  if (!new Set(["arm64", "x64"]).has(requestedArch)) throw new Error(`Unsupported macOS architecture: ${requestedArch}`);
+  if (requestedArch !== hostArch) {
+    throw new Error("Phase-one macOS packaging supports the current host architecture only; universal packaging is not attested.");
+  }
+
+  const prepared = validatePreparedInputs(options);
+  const gulpPath = join(prepared.tree, "node_modules", ".bin", "gulp");
+  if (!existsSync(gulpPath)) {
+    throw new Error(`Upstream Code - OSS gulp prerequisite is missing: ${gulpPath}. Install the pinned upstream dependencies first.`);
+  }
+
+  const installOptions = { repoRoot: prepared.repoRoot, cacheDir: prepared.cacheDir, ...(options.installOptions ?? {}) };
+  const sourceInputs = computeInstallSourceInputs(installOptions);
+  const staged = install(installOptions);
+  verifyInstalledExtension(staged.target, sourceInputs);
+
+  const outputDirectory = join(prepared.cacheDir, `VSCode-darwin-${requestedArch}`);
+  if (!within(prepared.cacheDir, outputDirectory)) throw new Error("Refusing to clean an uncontrolled package output path.");
+  rmSync(outputDirectory, { recursive: true, force: true });
+  const environment = { ...process.env, BUILD_SOURCEVERSION: prepared.pin.commit };
+  const task = `vscode-darwin-${requestedArch}`;
+  (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, task, gulpPath });
+
+  const appPath = join(outputDirectory, `${prepared.product.nameLong}.app`);
+  if (!existsSync(appPath)) throw new Error(`Code - OSS build did not produce the expected app: ${appPath}`);
+  const appRoot = join(appPath, "Contents", "Resources", "app");
+  const packagedProduct = json(join(appRoot, "product.json"), "Packaged product.json");
+  if (packagedProduct.applicationName !== prepared.product.applicationName) {
+    throw new Error("Packaged product identity does not match the prepared QDevBot product.");
+  }
+  if (packagedProduct.commit !== prepared.pin.commit) {
+    throw new Error(`Packaged Code - OSS commit mismatch: expected ${prepared.pin.commit}, observed ${packagedProduct.commit}.`);
+  }
+  verifyBuiltHostPolicy(appRoot);
+
+  const packagedExtensions = join(appRoot, "extensions");
+  const packagedQdevbot = join(packagedExtensions, "qdevbot-desktop");
+  rmSync(packagedQdevbot, { recursive: true, force: true });
+  cpSync(staged.target, packagedQdevbot, { recursive: true });
+  const inventory = enforceBuiltInAllowlist(packagedExtensions, prepared.policy);
+  const packagedExtensionManifest = verifyInstalledExtension(packagedQdevbot, sourceInputs);
+
+  const manifest = {
+    schemaVersion: 1,
+    kind: "qdevbot-code-oss-macos-phase-one",
+    arch: requestedArch,
+    codeOssCommit: prepared.pin.commit,
+    appDirectory: `${prepared.product.nameLong}.app`,
+    appSha256: sha256Tree(appPath),
+    preparedSourceSha256: prepared.preparedSourceSha256,
+    extensionManifestSha256: sha256Text(JSON.stringify(packagedExtensionManifest)),
+    policySha256: sha256File(prepared.policyPath),
+    builtInExtensions: inventory.retained,
+    universal: false,
+    managedRuntimeBundled: false,
+    cleanMachineAttested: false,
+    limitations: [
+      "Current-host architecture only; no universal binary attestation.",
+      "Managed Python/instrMCP runtime bundling is not part of phase one.",
+      "Clean-machine launch has not been attested by this build step.",
+    ],
+  };
+  const manifestPath = join(prepared.cacheDir, `PACKAGE-macos-${requestedArch}.json`);
+  atomicJson(manifestPath, manifest);
+  return { appPath, manifestPath, manifest };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  try {
+    const result = packageMacOS();
+    console.log(`[package-macos] app: ${result.appPath}`);
+    console.log(`[package-macos] manifest: ${result.manifestPath}`);
+  } catch (error) {
+    console.error(`[package-macos] FAILED: ${error.message}`);
+    process.exit(1);
+  }
+}
