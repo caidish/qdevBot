@@ -115,6 +115,7 @@ export class DesktopLifecycleSupervisor {
   private observabilityTimer: ReturnType<typeof setTimeout> | null = null;
   private observabilityGeneration = 0;
   private observabilityFailureReported = false;
+  private lastControlHealth: DesktopStationHealth | null = null;
 
   constructor(
     private readonly store: DesktopProjectStore,
@@ -284,6 +285,7 @@ export class DesktopLifecycleSupervisor {
           controlKernelId: kernel.kernelId,
         }, input.experimentId, session.sessionId);
         stationHealth = await this.driver.checkStation(experiment.stationSnapshotId!);
+        this.lastControlHealth = structuredClone(stationHealth);
         this.emit("station.health", stationHealth, input.experimentId, session.sessionId);
         if (
           stationHealth.endpointStatus !== "reachable" ||
@@ -371,6 +373,7 @@ export class DesktopLifecycleSupervisor {
       }
       this.kernels.delete(active.sessionId);
       this.control = null;
+      this.lastControlHealth = null;
       delete this.runtime.controlExperimentId;
       delete this.runtime.controlSessionId;
       this.runtime.kernel = this.kernels.size > 0 ? "ready" : "stopped";
@@ -424,6 +427,7 @@ export class DesktopLifecycleSupervisor {
       emergencyError = error;
     }
     this.control = null;
+    this.lastControlHealth = null;
     this.kernels.delete(active.sessionId);
     delete this.runtime.controlExperimentId;
     delete this.runtime.controlSessionId;
@@ -519,6 +523,7 @@ export class DesktopLifecycleSupervisor {
         controlKernelId: kernel.kernelId,
       }, active.experimentId, active.sessionId);
       stationHealth = await this.driver.checkStation(active.stationSnapshotId);
+      this.lastControlHealth = structuredClone(stationHealth);
       this.emit("station.health", stationHealth, active.experimentId, active.sessionId);
       if (
         stationHealth.endpointStatus !== "reachable" ||
@@ -584,6 +589,7 @@ export class DesktopLifecycleSupervisor {
         this.validateObservabilitySnapshot(snapshot);
         this.observabilityFailureReported = false;
         if (snapshot.stationHealth) {
+          this.lastControlHealth = structuredClone(snapshot.stationHealth);
           this.emit("station.health", snapshot.stationHealth, active.experimentId, active.sessionId);
         }
         this.emit("instrument.readings", {
@@ -611,7 +617,26 @@ export class DesktopLifecycleSupervisor {
       } catch (error) {
         if (!this.observabilityFailureReported && generation === this.observabilityGeneration) {
           this.observabilityFailureReported = true;
+          const checkedAt = new Date().toISOString();
+          const summary = error instanceof Error ? error.message : String(error);
+          this.runtime.instrMcp = "failed";
+          this.emit("station.health", {
+            checkedAt,
+            endpointStatus: "unreachable",
+            instruments: (this.lastControlHealth?.instruments ?? []).map((instrument) => ({
+              ...instrument,
+              status: "failed" as const,
+              error: `Live observability disconnected: ${summary}`,
+              logs: [
+                ...(instrument.logs ?? []).slice(-9),
+                { occurredAt: checkedAt, level: "error" as const, message: `Live observability disconnected: ${summary}` },
+              ],
+            })),
+            failures: [`Live observability disconnected: ${summary}`],
+            safetyLock: this.runtime.safetyLock,
+          }, active.experimentId, active.sessionId);
           this.emitRuntimeFailure("live-observability", error, true, active.sessionId);
+          this.stopObservability();
         }
       }
       if (generation === this.observabilityGeneration && this.control?.sessionId === active.sessionId) {

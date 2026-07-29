@@ -294,6 +294,15 @@ export function classifyReadingsAgainstBounds(
   return { status: "healthy" };
 }
 
+export function declaredStationHealthQueries(
+  descriptor: DesktopStationControlDescriptorV1,
+): Array<{ instrument: string; parameter: string; fresh: true }> {
+  return [
+    ...descriptor.health.readbacks.map((query) => ({ ...query, fresh: true as const })),
+    ...descriptor.health.identityQueries.map((query) => ({ ...query, fresh: true as const })),
+  ];
+}
+
 export function validateFreshReadbacks(
   value: unknown,
   expectedQueries: Array<{ instrument: string; parameter: string }>,
@@ -924,6 +933,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const error = result && typeof result === "object" && typeof (result as { error?: unknown }).error === "string"
         ? (result as { error: string }).error : undefined;
       const declaredReadbacks = descriptor.health.readbacks.map((readback) => ({ ...readback, fresh: true as const }));
+      const declaredQueries = declaredStationHealthQueries(descriptor);
       const limitsByInstrument = new Map<string, Record<string, string | number | boolean | null>>();
       for (const readback of descriptor.health.readbacks) {
         try {
@@ -948,7 +958,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           );
         }
       }
-      const { result: readbackResult, failures: readbackFailures } = await this.readFreshReadbacks(declaredReadbacks);
+      const { result: readbackResult, failures: readbackFailures } = await this.readFreshReadbacks(declaredQueries);
       const readbacks = Array.isArray(readbackResult)
         ? readbackResult as Array<Record<string, unknown>>
         : [readbackResult as Record<string, unknown>];
@@ -1011,8 +1021,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
     const snapshot = parseSnapshot(this.projectPath, stationSnapshotId);
     const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
-    const declaredReadbacks = descriptor.health.readbacks.map((readback) => ({ ...readback, fresh: true as const }));
-    const { result: readbackResult, failures: freshnessFailures } = await this.readFreshReadbacks(declaredReadbacks);
+    const declaredQueries = declaredStationHealthQueries(descriptor);
+    const { result: readbackResult, failures: freshnessFailures } = await this.readFreshReadbacks(declaredQueries);
     if (readbackResult && typeof readbackResult === "object" && !Array.isArray(readbackResult)
       && typeof (readbackResult as { error?: unknown }).error === "string") {
       throw new Error(`Live Station readback failed: ${(readbackResult as { error: string }).error}`);
@@ -1025,7 +1035,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       throw new Error(`Live Station readback freshness check failed: ${freshnessFailures.join(" ")}`);
     }
     const readings = normalizeLiveReadbacks(readbackResult);
-    if (declaredReadbacks.length > 0 && readings.length === 0) {
+    if (declaredQueries.length > 0 && readings.length === 0) {
       throw new Error("Live Station readback returned no usable declared values.");
     }
     const checkedAt = new Date().toISOString();

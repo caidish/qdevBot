@@ -510,7 +510,7 @@ describe("DesktopLifecycleSupervisor", () => {
     }
   });
 
-  it("rejects malformed live snapshots once without breaking the control Session", async () => {
+  it("projects a live readback disconnect as failed and requires explicit runtime recovery", async () => {
     vi.useFakeTimers();
     try {
       const { first, driver, eventEnvelopes, supervisor } = setup();
@@ -534,7 +534,18 @@ describe("DesktopLifecycleSupervisor", () => {
         sessionId: expect.any(String),
         payload: { component: "live-observability", recoverable: true },
       });
-      expect(supervisor.getStatus()).toMatchObject({ agent: "ready", kernel: "ready", instrMcp: "connected" });
+      expect(eventEnvelopes.filter((event) => event.eventType === "station.health").at(-1)).toMatchObject({
+        experimentId: first.experimentId,
+        sessionId: expect.any(String),
+        payload: {
+          endpointStatus: "unreachable",
+          instruments: [expect.objectContaining({ id: "source", status: "failed" })],
+          failures: [expect.stringContaining("Live observability disconnected")],
+        },
+      });
+      expect(supervisor.getStatus()).toMatchObject({ agent: "ready", kernel: "ready", instrMcp: "failed" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(driver.readLiveObservability).toHaveBeenCalledOnce();
       await supervisor.stopExperiment(first.experimentId);
     } finally {
       vi.useRealTimers();

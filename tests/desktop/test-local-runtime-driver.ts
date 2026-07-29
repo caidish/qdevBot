@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   classifyReadingsAgainstBounds,
+  declaredStationHealthQueries,
   LocalDesktopRuntimeDriver,
   normalizeQcodesParameterBounds,
 } from "../../src/desktop/local-runtime-driver.js";
@@ -27,6 +28,20 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       status: "degraded",
       error: "Live value outside declared bounds: dac1=1.5 (expected -1…1).",
     });
+  });
+
+  it("executes both declared health readbacks and read-only identity queries as fresh reads", () => {
+    expect(declaredStationHealthQueries({
+      schemaVersion: "qdevbot.station-control/1",
+      health: {
+        readbacks: [{ instrument: "source", parameter: "voltage" }],
+        identityQueries: [{ instrument: "wrapper", parameter: "status" }],
+      },
+      safetyProvider: simulatedStationControlDescriptor().safetyProvider,
+    })).toEqual([
+      { instrument: "source", parameter: "voltage", fresh: true },
+      { instrument: "wrapper", parameter: "status", fresh: true },
+    ]);
   });
 });
 
