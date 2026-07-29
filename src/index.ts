@@ -56,6 +56,14 @@ export {
   type CreateSessionInput,
 } from "./desktop/project-store.js";
 export { DesktopAuditStore } from "./desktop/audit-store.js";
+export {
+  DesktopRawLogStore,
+  DESKTOP_RAW_LOG_SOURCES,
+  type DesktopRawLogSource,
+  type DesktopRawLogRecord,
+  type DesktopRawLogDescriptor,
+  type DesktopRawLogPageOptions,
+} from "./desktop/raw-log-store.js";
 export { DesktopConfigService } from "./desktop/config-service.js";
 export { DesktopProjectDataService } from "./desktop/project-data-service.js";
 export { DesktopRecentProjects, type DesktopRecentProject } from "./desktop/recent-projects.js";
@@ -91,6 +99,18 @@ export {
   STATION_PROMOTION_POLICY,
   type DesktopStationPromotionServiceOptions,
 } from "./desktop/station-promotion-service.js";
+export {
+  DesktopStationSafetyProviderRegistry,
+  canonicalStationSafetyAuthorityHash,
+  canonicalStationSafetyAuthorizationHash,
+  createBundledSimulatorSafetyAuthority,
+  type DesktopStationSafetyProvider,
+  type DesktopStationSafetyProviderAuthority,
+  type DesktopStationSafetyAuthorization,
+  type DesktopStationSafetyAuthorizationReceipt,
+  type DesktopStationSafetyAuthorizationEvidence,
+  type DesktopStationSafetyAuthorizationVerifier,
+} from "./desktop/station-safety-provider-registry.js";
 export {
   DesktopStationDriverProbeService,
   type DesktopStationDriverProbeServiceOptions,
@@ -154,6 +174,7 @@ export {
 export {
   DesktopHarnessCommandExecutor,
   type DesktopHarnessCommandCallbacks,
+  type DesktopHarnessStopReconciliation,
 } from "./desktop/harness-commands.js";
 export { TraceEmitter, type TraceEvent } from "./telemetry/trace.js";
 export type { ActiveSubagentRun } from "./subagent/runner.js";
