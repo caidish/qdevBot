@@ -201,6 +201,7 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).capabilities).toContain("session.resume");
     expect((response.payload as any).capabilities).toContain("session.view.get");
     expect((response.payload as any).capabilities).toContain("desktop.state.get");
+    expect((response.payload as any).capabilities).toContain("station.assistant.driver.review.confirm");
     expect(createAgentBridge).toHaveBeenCalledWith(expect.objectContaining({
       cwd: projectPath,
       model: "openai/gpt-5.6-terra",
@@ -1460,6 +1461,121 @@ describe("DesktopAdapter", () => {
     }));
     expect(await adapter.handle(request("runtime.managed.install", { repair: true, confirmRepair: true })))
       .toMatchObject({ ok: false, error: { message: expect.stringMatching(/close the active Project runtime/i) } });
+  });
+
+  it("routes a durable Station driver draft through AST-only staging and explicit hash-bound review", async () => {
+    const { adapter } = setup();
+    const saved = await adapter.handle(request("station.assistant.draft.save", { name: "Driver review Station" }));
+    const draft = (saved.payload as any).draft;
+    const driverSource = [
+      "from qcodes.instrument import Instrument",
+      "class DeviceDriver(Instrument):",
+      "    def __init__(self, name, address=None, **kwargs):",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter('signal')",
+      "",
+    ].join("\n");
+    const stagedResponse = await adapter.handle(request("station.assistant.driver.stage", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      sourceOrigin: "imported",
+      sourceFileName: "device_driver.py",
+      source: driverSource,
+      moduleName: "device_driver",
+      className: "DeviceDriver",
+      dependencies: ["qcodes==0.56.0"],
+      evidence: {
+        manufacturer: "Example Instruments",
+        model: "D-1",
+        transport: "visa",
+        protocol: "SCPI",
+        manualReference: "https://docs.example.invalid/d-1",
+        resource: {
+          kind: "visa",
+          resourceId: "visa-example",
+          address: "USB0::0x1234::0x5678::SERIAL::INSTR",
+          discoveryId: "discovery-example",
+          identityOperationId: "identity-example",
+          sanitizedIdentity: "EXAMPLE,D-1,SERIAL,1.0",
+        },
+      },
+    }));
+    const staged = stagedResponse.payload as any;
+
+    expect(staged).toMatchObject({
+      draft: { revision: 2 },
+      driver: {
+        driverRevisionId: expect.stringMatching(/^[a-f0-9]{64}$/),
+        sourceSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        reviewedDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        reviewPolicyRevision: "qdevbot.driver-review/1",
+        staticScan: { userDriverCodeExecuted: false, parameterHints: ["signal"] },
+      },
+    });
+    expect(await adapter.handle(request("station.assistant.driver.get", { draftId: draft.draftId }))).toMatchObject({
+      ok: true,
+      payload: { driver: { source: driverSource } },
+    });
+    expect(await adapter.handle(request("station.assistant.driver.review.confirm", {
+      draftId: draft.draftId,
+      expectedRevision: staged.draft.revision,
+      driverRevisionId: staged.driver.driverRevisionId,
+      sourceSha256: staged.driver.sourceSha256,
+      reviewedDigest: staged.driver.reviewedDigest,
+      policyRevision: staged.driver.reviewPolicyRevision,
+      confirmed: "yes",
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/confirmation/i) } });
+    expect(await adapter.handle(request("station.assistant.driver.review.confirm", {
+      draftId: draft.draftId,
+      expectedRevision: staged.draft.revision,
+      driverRevisionId: staged.driver.driverRevisionId,
+      sourceSha256: staged.driver.sourceSha256,
+      reviewedDigest: staged.driver.reviewedDigest,
+      policyRevision: staged.driver.reviewPolicyRevision,
+      confirmed: true,
+    }))).toMatchObject({
+      ok: true,
+      payload: {
+        draft: {
+          revision: 3,
+          driverReview: {
+            confirmed: true,
+            reviewer: "local-user",
+            policyRevision: "qdevbot.driver-review/1",
+          },
+        },
+      },
+    });
+    expect(await adapter.handle(request("station.assistant.driver.stage", {
+      draftId: draft.draftId,
+      expectedRevision: 3,
+      sourceOrigin: "imported",
+      sourceFileName: "device_driver.py",
+      source: driverSource,
+      moduleName: "device_driver",
+      className: "DeviceDriver",
+      dependencies: ["qcodes==0.56.0"],
+      evidence: {
+        manufacturer: "Example Instruments",
+        model: "D-1",
+        transport: "tcp",
+        resource: {
+          kind: "tcp",
+          resourceId: "tcp-example",
+          address: "tcp://user:secret@example.invalid:5025",
+        },
+      },
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/credentials/i) } });
+    expect(await adapter.handle(request("station.assistant.audit.list", { draftId: draft.draftId }))).toMatchObject({
+      ok: true,
+      payload: {
+        entries: [
+          { action: "draft.created" },
+          { action: "driver.staged" },
+          { action: "driver.review.confirmed" },
+        ],
+      },
+    });
   });
 
   it("routes Station resource discovery and a separately confirmed fixed identity query", async () => {

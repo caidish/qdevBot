@@ -113,6 +113,92 @@ export interface DesktopStationAssistantCatalog {
   };
 }
 
+export type DesktopStationDriverSourceOrigin = "imported" | "generated" | "labview-wrapper";
+export type DesktopStationDriverTransport = "visa" | "serial" | "usb" | "tcp" | "labview-wrapper" | "other";
+
+export interface DesktopStationDriverEvidence {
+  manufacturer: string;
+  model: string;
+  firmware?: string;
+  transport: DesktopStationDriverTransport;
+  protocol?: string;
+  manualReference?: string;
+  resource?: {
+    kind: "visa" | "serial" | "usb" | "tcp";
+    resourceId: string;
+    address: string;
+    discoveryId?: string;
+    identityOperationId?: string;
+    sanitizedIdentity?: string;
+  };
+  sdk?: {
+    distribution: string;
+    module: string;
+    version?: string;
+    documentReferences: string[];
+  };
+}
+
+export interface DesktopStationDriverStaticScan {
+  userDriverCodeExecuted: false;
+  entryPointFound: boolean;
+  classNames: string[];
+  imports: string[];
+  constructorArguments: string[];
+  parameterHints: string[];
+  publicMethods: string[];
+  requiresRuntimeInstantiationForCapabilities: true;
+}
+
+export interface DesktopStationDriverRevision {
+  driverRevisionId: string;
+  sourceOrigin: DesktopStationDriverSourceOrigin;
+  sourceFileName: string;
+  sourceSha256: string;
+  sourceSize: number;
+  moduleName: string;
+  className: string;
+  dependencies: string[];
+  evidence: DesktopStationDriverEvidence;
+  staticScan: DesktopStationDriverStaticScan;
+  reviewedDigest: string;
+  reviewPolicyRevision: "qdevbot.driver-review/1";
+  createdAt: string;
+}
+
+export interface DesktopStationDriverReview {
+  reviewId: string;
+  driverRevisionId: string;
+  sourceSha256: string;
+  reviewedDigest: string;
+  policyRevision: "qdevbot.driver-review/1";
+  confirmed: true;
+  reviewer: "local-user";
+  confirmedAt: string;
+}
+
+export interface DesktopStationAssistantDraft {
+  draftId: string;
+  revision: number;
+  name: string;
+  driverRevisionId?: string;
+  driverReview?: DesktopStationDriverReview;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DesktopStationAssistantAuditEntry {
+  eventId: string;
+  draftId: string;
+  action: "draft.created" | "draft.saved" | "driver.staged" | "driver.stage.reused" | "driver.review.confirmed";
+  occurredAt: string;
+  details: Record<string, string | number | boolean>;
+}
+
+export interface DesktopStationDriverRevisionWithSource extends DesktopStationDriverRevision {
+  source: string;
+}
+
 export interface DesktopStationResource {
   resourceId: string;
   kind: "visa" | "serial" | "usb" | "tcp";
@@ -413,6 +499,30 @@ export interface DesktopRequestPayloads {
   "station.list": { projectId?: string };
   "station.endpoint.add": { name: string; endpoint: DesktopMcpEndpoint };
   "station.assistant.catalog": Record<string, never>;
+  "station.assistant.draft.save": { draftId?: string; expectedRevision?: number; name: string };
+  "station.assistant.draft.get": { draftId: string };
+  "station.assistant.audit.list": { draftId: string };
+  "station.assistant.driver.stage": {
+    draftId: string;
+    expectedRevision: number;
+    sourceOrigin: DesktopStationDriverSourceOrigin;
+    sourceFileName: string;
+    source: string;
+    moduleName: string;
+    className: string;
+    dependencies: string[];
+    evidence: DesktopStationDriverEvidence;
+  };
+  "station.assistant.driver.get": { draftId: string };
+  "station.assistant.driver.review.confirm": {
+    draftId: string;
+    expectedRevision: number;
+    driverRevisionId: string;
+    sourceSha256: string;
+    reviewedDigest: string;
+    policyRevision: "qdevbot.driver-review/1";
+    confirmed: boolean;
+  };
   "station.resource.discover": { explicitTcp?: { host: string; port: number } };
   "station.resource.identityQuery": { discoveryId: string; resourceId: string; confirmed: boolean };
   "station.draft.validate": { name: string; stationYaml: string; controlDescriptorJson?: string };
@@ -566,6 +676,12 @@ export interface DesktopResponsePayloads {
   "station.list": { stations: DesktopStationSummary[] };
   "station.endpoint.add": { station: DesktopStationSummary };
   "station.assistant.catalog": { catalog: DesktopStationAssistantCatalog };
+  "station.assistant.draft.save": { draft: DesktopStationAssistantDraft };
+  "station.assistant.draft.get": { draft: DesktopStationAssistantDraft };
+  "station.assistant.audit.list": { entries: DesktopStationAssistantAuditEntry[] };
+  "station.assistant.driver.stage": { draft: DesktopStationAssistantDraft; driver: DesktopStationDriverRevisionWithSource };
+  "station.assistant.driver.get": { draft: DesktopStationAssistantDraft; driver: DesktopStationDriverRevisionWithSource | null };
+  "station.assistant.driver.review.confirm": { draft: DesktopStationAssistantDraft };
   "station.resource.discover": { discovery: DesktopStationResourceDiscovery };
   "station.resource.identityQuery": {
     resource: DesktopStationResource;
@@ -869,6 +985,12 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.list": true,
   "station.endpoint.add": true,
   "station.assistant.catalog": true,
+  "station.assistant.draft.save": true,
+  "station.assistant.draft.get": true,
+  "station.assistant.audit.list": true,
+  "station.assistant.driver.stage": true,
+  "station.assistant.driver.get": true,
+  "station.assistant.driver.review.confirm": true,
   "station.resource.discover": true,
   "station.resource.identityQuery": true,
   "station.draft.validate": true,
