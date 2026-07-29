@@ -107,4 +107,5 @@ Thumbs.db
 # Stale artifact
 undefined/
 .cache/qdevbot-desktop-shell/
+.cache/qdevbot-managed-runtime/
 artifacts/desktop-release/
