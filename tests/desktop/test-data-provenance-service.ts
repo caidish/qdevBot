@@ -119,6 +119,8 @@ describe("DesktopDataProvenanceService", () => {
       sessionId: item.session.sessionId,
       sourceKind: "qdevbot",
       relativePath,
+      outputId: "scan-summary-v1",
+      measurementId: "scan",
     });
 
     expect(output).toMatchObject({
@@ -127,8 +129,29 @@ describe("DesktopDataProvenanceService", () => {
       sourcePath: relativePath,
       experimentId: item.experiment.experimentId,
       sessionId: item.session.sessionId,
+      outputId: "scan-summary-v1",
+      measurementId: "scan",
       sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
+    const restartedService = new DesktopDataProvenanceService(item.store);
+    expect(restartedService.recordProjectOutput({
+      experimentId: item.experiment.experimentId,
+      sessionId: item.session.sessionId,
+      sourceKind: "qdevbot",
+      relativePath,
+      outputId: "scan-summary-v1",
+      measurementId: "scan",
+    }).provenanceId).toBe(output.provenanceId);
+    expect(restartedService.list(item.experiment.experimentId)).toHaveLength(1);
+    writeFileSync(join(item.projectPath, relativePath), '{"complete":false}\n', "utf8");
+    expect(() => restartedService.recordProjectOutput({
+      experimentId: item.experiment.experimentId,
+      sessionId: item.session.sessionId,
+      sourceKind: "qdevbot",
+      relativePath,
+      outputId: "scan-summary-v1",
+      measurementId: "scan",
+    })).toThrow(/immutable/i);
     expect(() => item.service.recordProjectOutput({
       experimentId: item.experiment.experimentId,
       sourceKind: "measureit",

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -46,7 +48,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
 });
 
 describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRuntimeDriver integration", () => {
-  it("starts the real stack but refuses control readiness without a JupyterLab consent frontend", async () => {
+  it("starts the real stack, executes its publisher in the control kernel, and refuses readiness without consent", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-real-runtime-"));
     roots.push(root);
     const projectPath = join(root, "project");
@@ -82,6 +84,69 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       );
       const endpoint = await driver.bindInstrMcp(control.kernelId, snapshot.snapshotId);
       const health = await driver.checkStation(snapshot.snapshotId);
+      const outputDirectory = join(projectPath, "data", experiment.experimentId);
+      mkdirSync(outputDirectory, { recursive: true });
+      const outputContent = "gate_x,gate_y,current\n0,0,1\n1,0,2\n0,1,3\n1,1,4\n";
+      writeFileSync(join(outputDirectory, "map.csv"), outputContent);
+      const publishPayload = {
+        measurements: [{
+          measurementId: "real-map",
+          completed: 4,
+          total: 4,
+          unit: "points",
+          status: "completed",
+          series: { current: [{ x: 0, y: 1 }, { x: 1, y: 2 }] },
+          map: {
+            xChannel: "gate_x",
+            yChannel: "gate_y",
+            valueChannel: "current",
+            width: 2,
+            height: 2,
+            values: [1, 2, 3, 4],
+          },
+        }],
+        outputs: [{
+          outputId: "real-map-csv-v1",
+          measurementId: "real-map",
+          relativePath: `data/${experiment.experimentId}/map.csv`,
+          sourceKind: "qdevbot",
+        }],
+      };
+      const publisherProbe = [
+        "import json, pathlib, queue, sys, time",
+        "from jupyter_client import BlockingKernelClient",
+        "matches = list(pathlib.Path(sys.argv[1]).glob('**/kernel-' + sys.argv[2] + '.json'))",
+        "assert len(matches) == 1, matches",
+        "payload = json.loads(sys.argv[3])",
+        "client = BlockingKernelClient(connection_file=str(matches[0]))",
+        "client.load_connection_file()",
+        "client.start_channels()",
+        "try:",
+        "    client.wait_for_ready(timeout=15)",
+        "    message_id = client.execute('qdevbot_publish_observability(' + repr(payload) + ')', store_history=False, allow_stdin=False)",
+        "    deadline = time.monotonic() + 15",
+        "    while time.monotonic() < deadline:",
+        "        try:",
+        "            reply = client.get_shell_msg(timeout=1)",
+        "        except queue.Empty:",
+        "            continue",
+        "        if reply.get('parent_header', {}).get('msg_id') != message_id:",
+        "            continue",
+        "        assert reply.get('header', {}).get('msg_type') == 'execute_reply', reply",
+        "        assert reply.get('content', {}).get('status') == 'ok', reply",
+        "        break",
+        "    else:",
+        "        raise RuntimeError('publisher execute reply timed out')",
+        "finally:",
+        "    client.stop_channels()",
+      ].join("\n");
+      execFileSync("/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python", [
+        "-c",
+        publisherProbe,
+        join(root, "runtime"),
+        control.kernelId,
+        JSON.stringify(publishPayload),
+      ], { timeout: 40_000 });
       const live = await driver.readLiveObservability(snapshot.snapshotId);
       expect(existsSync(join(projectPath, "data", experiment.experimentId, "qcodes.db"))).toBe(true);
 
@@ -103,7 +168,21 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       expect(live).toMatchObject({
         checkedAt: expect.any(String),
         readings: [{ instrumentId: "demo_gate", values: { dac1: 0 } }],
-        measurements: [],
+        measurements: [{
+          measurementId: "real-map",
+          completed: 4,
+          total: 4,
+          status: "completed",
+          series: { current: [{ x: 0, y: 1 }, { x: 1, y: 2 }] },
+          map: { width: 2, height: 2, values: [1, 2, 3, 4] },
+        }],
+        outputs: [{
+          outputId: "real-map-csv-v1",
+          measurementId: "real-map",
+          relativePath: `data/${experiment.experimentId}/map.csv`,
+          sourceKind: "qdevbot",
+          contentSha256: createHash("sha256").update(outputContent).digest("hex"),
+        }],
       });
       await driver.stopKernel(control.kernelId);
       await expect(driver.requestEmergencyStop(snapshot.snapshotId, {

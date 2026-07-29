@@ -41,6 +41,9 @@ export interface DesktopProjectOutputInput {
   sessionId?: string;
   sourceKind: "measureit" | "qdevbot" | "instrmcp";
   relativePath: string;
+  outputId?: string;
+  measurementId?: string;
+  expectedSha256?: string;
 }
 
 function within(root: string, candidate: string): boolean {
@@ -245,6 +248,9 @@ export class DesktopDataProvenanceService {
 
   recordProjectOutput(input: DesktopProjectOutputInput): DesktopDataProvenanceEntry {
     this.requireOwnership(input.experimentId, input.sessionId);
+    if (input.expectedSha256 !== undefined && !/^[a-f0-9]{64}$/.test(input.expectedSha256)) {
+      throw new Error("Expected Project output SHA-256 is invalid.");
+    }
     const projectRoot = realpathSync(this.store.projectPath);
     const requested = resolve(projectRoot, input.relativePath);
     if (!within(projectRoot, requested)) throw new Error("Project output path escapes the Project directory.");
@@ -283,7 +289,11 @@ export class DesktopDataProvenanceService {
       if (finished.size !== opened.size || finished.mtimeMs !== opened.mtimeMs) {
         throw new Error("Project output changed while provenance was recorded; retry after the write completes.");
       }
-      return this.record({
+      const sha256 = digest.digest("hex");
+      if (input.expectedSha256 !== undefined && sha256 !== input.expectedSha256) {
+        throw new Error(`Published output ${input.outputId ?? input.relativePath} does not match its declared content SHA-256.`);
+      }
+      const candidate: Omit<DesktopDataProvenanceEntry, "provenanceId" | "observedAt"> = {
         experimentId: input.experimentId,
         sessionId: input.sessionId,
         operation: "output",
@@ -291,8 +301,29 @@ export class DesktopDataProvenanceService {
         sourcePath: relative(projectRoot, canonical),
         sourceModifiedAt: opened.mtime.toISOString(),
         sourceSize: opened.size,
-        sha256: digest.digest("hex"),
-      });
+        sha256,
+        ...(input.outputId ? { outputId: input.outputId } : {}),
+        ...(input.measurementId ? { measurementId: input.measurementId } : {}),
+      };
+      if (input.outputId) {
+        const existing = this.list(input.experimentId).find((entry) => (
+          entry.operation === "output" &&
+          entry.sessionId === input.sessionId &&
+          entry.outputId === input.outputId
+        ));
+        if (existing) {
+          if (
+            existing.sourceKind !== candidate.sourceKind ||
+            existing.sourcePath !== candidate.sourcePath ||
+            existing.sha256 !== candidate.sha256 ||
+            existing.measurementId !== candidate.measurementId
+          ) {
+            throw new Error(`Published output ${input.outputId} is immutable within its Session.`);
+          }
+          return existing;
+        }
+      }
+      return this.record(candidate);
     } finally {
       closeSync(descriptor);
     }
@@ -334,6 +365,8 @@ export class DesktopDataProvenanceService {
             || typeof entry.sourcePath !== "string"
             || !Number.isFinite(Date.parse(entry.observedAt))
             || !Number.isFinite(Date.parse(entry.sourceModifiedAt))
+            || (entry.outputId !== undefined && typeof entry.outputId !== "string")
+            || (entry.measurementId !== undefined && typeof entry.measurementId !== "string")
           ) {
             throw new Error("invalid record");
           }

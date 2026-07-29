@@ -468,7 +468,23 @@ describe("DesktopLifecycleSupervisor", () => {
           safetyLock: false,
         },
         readings: [{ instrumentId: "source", values: { voltage: 1.25 } }],
-        measurements: [{ measurementId: "sweep", completed: 25, total: 100, unit: "%", status: "running" }],
+        measurements: [{
+          measurementId: "sweep",
+          completed: 25,
+          total: 100,
+          unit: "%",
+          status: "running",
+          series: { current: [{ x: 0, y: 0.1 }, { x: 1, y: 0.2 }] },
+          map: {
+            xChannel: "gate_x",
+            yChannel: "gate_y",
+            valueChannel: "current",
+            width: 2,
+            height: 2,
+            values: [1, 2, 3, 4],
+          },
+        }],
+        outputs: [{ outputId: "sweep-csv-v1", measurementId: "sweep", relativePath: "data/control-a/sweep.csv", sourceKind: "qdevbot", contentSha256: "a".repeat(64) }],
       });
       await vi.advanceTimersByTimeAsync(0);
 
@@ -478,10 +494,26 @@ describe("DesktopLifecycleSupervisor", () => {
         sessionId: started.session.sessionId,
         payload: { readings: [{ instrumentId: "source", values: { voltage: 1.25 } }] },
       });
-      expect(eventEnvelopes.find((event) => event.eventType === "measurement.progress")).toMatchObject({
+      const progress = eventEnvelopes.find((event) => event.eventType === "measurement.progress");
+      expect(progress).toMatchObject({
         experimentId: first.experimentId,
         sessionId: started.session.sessionId,
         payload: { measurementId: "sweep", completed: 25, total: 100, status: "running" },
+      });
+      expect(progress?.payload).not.toHaveProperty("series");
+      expect(progress?.payload).not.toHaveProperty("map");
+      expect(eventEnvelopes.find((event) => event.eventType === "measurement.map")).toMatchObject({
+        experimentId: first.experimentId,
+        sessionId: started.session.sessionId,
+        payload: { measurementId: "sweep", width: 2, height: 2, values: [1, 2, 3, 4] },
+      });
+      expect(eventEnvelopes.find((event) => event.eventType === "measurement.series" && event.payload.channel === "current")).toMatchObject({
+        payload: { measurementId: "sweep", points: [{ x: 0, y: 0.1 }, { x: 1, y: 0.2 }], append: false },
+      });
+      expect(eventEnvelopes.find((event) => event.eventType === "data.output.created")).toMatchObject({
+        experimentId: first.experimentId,
+        sessionId: started.session.sessionId,
+        payload: { outputId: "sweep-csv-v1", measurementId: "sweep", relativePath: "data/control-a/sweep.csv", sourceKind: "qdevbot", contentSha256: "a".repeat(64) },
       });
       expect(eventEnvelopes.filter((event) => event.eventType === "station.health").at(-1)).toMatchObject({
         experimentId: first.experimentId,
@@ -491,7 +523,7 @@ describe("DesktopLifecycleSupervisor", () => {
           instruments: [expect.objectContaining({ id: "source", status: "degraded" })],
         },
       });
-      expect(eventEnvelopes.find((event) => event.eventType === "measurement.series")).toMatchObject({
+      expect(eventEnvelopes.find((event) => event.eventType === "measurement.series" && event.payload.channel === "source.voltage")).toMatchObject({
         experimentId: first.experimentId,
         sessionId: started.session.sessionId,
         payload: {
@@ -510,7 +542,7 @@ describe("DesktopLifecycleSupervisor", () => {
     }
   });
 
-  it("projects a live readback disconnect as failed and requires explicit runtime recovery", async () => {
+  it("projects a live readback disconnect as failed and stops polling until recovery", async () => {
     vi.useFakeTimers();
     try {
       const { first, driver, eventEnvelopes, supervisor } = setup();

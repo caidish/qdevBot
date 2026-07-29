@@ -696,6 +696,11 @@ export class DesktopStore {
       if (this.state.audit.entries.some((entry) => entry.auditId === payload.entry.auditId)) return;
       this.set({ audit: { ...this.state.audit, entries: [...this.state.audit.entries, payload.entry] } });
     });
+    client.on("data.output.created", (_payload, event) => {
+      if (event.experimentId && event.experimentId === this.state.selection.experimentId) {
+        void this.loadProvenance(event.experimentId);
+      }
+    });
     client.on("instrument.readings", (payload, event) => {
       if (!this.isControlOwnerEvent(event)) return;
       if (!this.acceptObservabilityRevision(event.sessionId, payload.revision)) return;

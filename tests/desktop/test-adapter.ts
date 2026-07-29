@@ -347,11 +347,36 @@ describe("DesktopAdapter", () => {
   });
 
   it("retains an authoritative observability snapshot for window reattachment", async () => {
-    const { adapter, experiment, projectPath, runtimeDriver } = setup();
+    const { adapter, events, experiment, projectPath, runtimeDriver } = setup();
+    const outputDirectory = join(projectPath, "data", experiment.experimentId);
+    mkdirSync(outputDirectory, { recursive: true });
+    let outputContent = "gate_x,gate_y,current\n0,0,1\n1,0,2\n0,1,3\n1,1,4\n";
+    writeFileSync(join(outputDirectory, "scan.csv"), outputContent);
     runtimeDriver.readLiveObservability = vi.fn(async () => ({
       checkedAt: "2026-07-29T00:00:01.000Z",
       readings: [{ instrumentId: "demo_gate", values: { dac1: 0.25 } }],
-      measurements: [{ measurementId: "scan-1", completed: 2, total: 10, status: "running" as const }],
+      measurements: [{
+        measurementId: "scan-1",
+        completed: 4,
+        total: 4,
+        status: "completed" as const,
+        series: { current: [{ x: 0, y: 1 }, { x: 1, y: 2 }] },
+        map: {
+          xChannel: "gate_x",
+          yChannel: "gate_y",
+          valueChannel: "current",
+          width: 2,
+          height: 2,
+          values: [1, 2, 3, 4],
+        },
+      }],
+      outputs: [{
+        outputId: "scan-1-csv-v1",
+        measurementId: "scan-1",
+        relativePath: `data/${experiment.experimentId}/scan.csv`,
+        sourceKind: "qdevbot" as const,
+        contentSha256: createHash("sha256").update(outputContent).digest("hex"),
+      }],
     }));
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
@@ -378,13 +403,52 @@ describe("DesktopAdapter", () => {
             readings: [{ instrumentId: "demo_gate", values: { dac1: 0.25 } }],
             measurements: [expect.objectContaining({
               measurementId: "scan-1",
-              progress: expect.objectContaining({ completed: 2, total: 10, status: "running" }),
-              series: expect.objectContaining({ "demo_gate.dac1": expect.any(Array) }),
+              progress: expect.objectContaining({ completed: 4, total: 4, status: "completed" }),
+              series: expect.objectContaining({
+                current: [{ x: 0, y: 1 }, { x: 1, y: 2 }],
+                "demo_gate.dac1": expect.any(Array),
+              }),
+              map: expect.objectContaining({ width: 2, height: 2, values: [1, 2, 3, 4] }),
             })],
           },
         },
       });
     });
+    const provenance = await adapter.handle(request("data.provenance.list", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }));
+    expect(provenance).toMatchObject({
+      ok: true,
+      payload: {
+        entries: [expect.objectContaining({
+          operation: "output",
+          sourceKind: "qdevbot",
+          outputId: "scan-1-csv-v1",
+          measurementId: "scan-1",
+          sourcePath: `data/${experiment.experimentId}/scan.csv`,
+          sessionId: expect.any(String),
+          sha256: expect.any(String),
+        })],
+      },
+    });
+    outputContent = "gate_x,gate_y,current\n0,0,9\n";
+    writeFileSync(join(outputDirectory, "scan.csv"), outputContent);
+    await vi.waitFor(() => {
+      expect(events.find((event) => (
+        event.eventType === "runtime.failed" &&
+        (event.payload as { component?: string }).component === "live-observability"
+      ))).toMatchObject({
+        experimentId: experiment.experimentId,
+        sessionId: expect.any(String),
+        payload: { summary: expect.stringMatching(/immutable/i) },
+      });
+    }, { timeout: 3_000, interval: 50 });
+    const afterMutation = await adapter.handle(request("data.provenance.list", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }));
+    expect((afterMutation.payload as { entries: unknown[] }).entries).toHaveLength(1);
     await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }));
     await adapter.handle(request("project.close", { projectId, confirmStop: false }));
   });

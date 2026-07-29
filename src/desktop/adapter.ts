@@ -1655,6 +1655,26 @@ export class DesktopAdapter {
       if (event.eventType === "experiment.control.ready") {
         this.mcpEndpoint = (event.payload as DesktopEventPayloads["experiment.control.ready"]).instrMcpEndpoint;
       }
+      if (event.eventType === "data.output.created") {
+        const payload = event.payload as DesktopEventPayloads["data.output.created"];
+        if (!event.experimentId || !event.sessionId) throw new Error("Automatic output provenance requires Experiment and Session ownership.");
+        const provenance = this.requireDataProvenance().recordProjectOutput({
+          experimentId: event.experimentId,
+          sessionId: event.sessionId,
+          sourceKind: payload.sourceKind,
+          relativePath: payload.relativePath,
+          outputId: payload.outputId,
+          measurementId: payload.measurementId,
+          expectedSha256: payload.contentSha256,
+        });
+        this.appendAudit("data", "Measurement output recorded automatically", {
+          outputId: payload.outputId,
+          measurementId: payload.measurementId,
+          sourceKind: payload.sourceKind,
+          relativePath: provenance.sourcePath,
+          sha256: provenance.sha256,
+        }, event.experimentId, event.sessionId);
+      }
       this.eventSink(event);
       try {
         this.auditLifecycleEvent(event);

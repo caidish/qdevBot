@@ -236,6 +236,7 @@ export function AuditDataPane() {
             <div className="qdb-audit-main">
               <span className="qdb-tag">{entry.operation}</span>
               <span className="qdb-audit-summary">{entry.sourcePath}</span>
+              {entry.measurementId && <span className="qdb-tree-meta">measurement {entry.measurementId}</span>}
               {entry.destinationPath && <span className="qdb-tree-meta">→ {entry.destinationPath}</span>}
               {entry.sha256 && <code>{entry.sha256.slice(0, 16)}</code>}
             </div>

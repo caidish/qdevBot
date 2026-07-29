@@ -16,6 +16,7 @@ import type {
 import { DESKTOP_SCHEMA_VERSION } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
 import { DesktopOperationLedger, type DesktopOperationKind } from "./operation-ledger.js";
+import { RUNTIME_MAP_MAX_CELLS } from "./runtime-observability-bridge.js";
 
 export interface DesktopRuntimeDriver {
   getRuntimeIdentity?(): {
@@ -65,6 +66,22 @@ export interface DesktopLiveObservabilitySnapshot {
     total: number;
     unit?: string;
     status: "queued" | "running" | "completed" | "failed" | "aborted";
+    series?: Record<string, Array<{ x: number; y: number }>>;
+    map?: {
+      xChannel: string;
+      yChannel: string;
+      valueChannel: string;
+      width: number;
+      height: number;
+      values: number[];
+    };
+  }>;
+  outputs?: Array<{
+    outputId: string;
+    measurementId: string;
+    relativePath: string;
+    sourceKind: "measureit" | "qdevbot" | "instrmcp";
+    contentSha256: string;
   }>;
 }
 
@@ -116,6 +133,8 @@ export class DesktopLifecycleSupervisor {
   private observabilityGeneration = 0;
   private observabilityFailureReported = false;
   private lastControlHealth: DesktopStationHealth | null = null;
+  private observabilityOutputSessionId: string | null = null;
+  private readonly observedOutputs = new Map<string, string>();
 
   constructor(
     private readonly store: DesktopProjectStore,
@@ -582,6 +601,10 @@ export class DesktopLifecycleSupervisor {
 
   private startObservability(active: ActiveKernel): void {
     this.stopObservability();
+    if (this.observabilityOutputSessionId !== active.sessionId) {
+      this.observabilityOutputSessionId = active.sessionId;
+      this.observedOutputs.clear();
+    }
     if (!this.driver.readLiveObservability || !active.stationSnapshotId) return;
     const generation = this.observabilityGeneration;
     const poll = async () => {
@@ -600,7 +623,38 @@ export class DesktopLifecycleSupervisor {
           readings: snapshot.readings,
         }, active.experimentId, active.sessionId);
         for (const measurement of snapshot.measurements) {
-          this.emit("measurement.progress", measurement, active.experimentId, active.sessionId);
+          this.emit("measurement.progress", {
+            measurementId: measurement.measurementId,
+            completed: measurement.completed,
+            total: measurement.total,
+            ...(measurement.unit === undefined ? {} : { unit: measurement.unit }),
+            status: measurement.status,
+          }, active.experimentId, active.sessionId);
+          for (const [channel, points] of Object.entries(measurement.series ?? {})) {
+            this.emit("measurement.series", {
+              measurementId: measurement.measurementId,
+              channel,
+              points,
+              append: false,
+            }, active.experimentId, active.sessionId);
+          }
+          if (measurement.map) {
+            this.emit("measurement.map", {
+              measurementId: measurement.measurementId,
+              ...measurement.map,
+            }, active.experimentId, active.sessionId);
+          }
+        }
+        for (const output of snapshot.outputs ?? []) {
+          const signature = JSON.stringify([output.measurementId, output.relativePath, output.sourceKind, output.contentSha256]);
+          if (this.observedOutputs.get(output.outputId) === signature) continue;
+          this.emit("data.output.created", output, active.experimentId, active.sessionId);
+          this.observedOutputs.delete(output.outputId);
+          this.observedOutputs.set(output.outputId, signature);
+          if (this.observedOutputs.size > 1_024) {
+            const oldest = this.observedOutputs.keys().next().value as string | undefined;
+            if (oldest) this.observedOutputs.delete(oldest);
+          }
         }
         const seriesMeasurementId = snapshot.measurements.find((measurement) => measurement.status === "running")?.measurementId
           ?? snapshot.measurements[0]?.measurementId
@@ -709,7 +763,34 @@ export class DesktopLifecycleSupervisor {
       ) {
         throw new Error("Live observability returned invalid measurement progress.");
       }
+      const series = measurement.series ?? {};
+      if (!series || typeof series !== "object" || Array.isArray(series) || Object.keys(series).length > 512) {
+        throw new Error("Live observability returned invalid measurement series.");
+      }
+      for (const [channel, points] of Object.entries(series)) {
+        if (!channel || channel.length > 200 || !Array.isArray(points) || points.length > 10_000 || points.some((point) => (
+          !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)
+        ))) throw new Error("Live observability returned invalid measurement series.");
+      }
+      if (measurement.map && (
+        !Number.isInteger(measurement.map.width) ||
+        !Number.isInteger(measurement.map.height) ||
+        measurement.map.width < 1 || measurement.map.height < 1 ||
+        measurement.map.width > 512 || measurement.map.height > 512 ||
+        measurement.map.width * measurement.map.height > RUNTIME_MAP_MAX_CELLS ||
+        measurement.map.values.length !== measurement.map.width * measurement.map.height ||
+        measurement.map.values.some((value) => !Number.isFinite(value))
+      )) throw new Error("Live observability returned an invalid measurement map.");
     }
+    const measurementIds = new Set(snapshot.measurements.map((measurement) => measurement.measurementId));
+    if (!Array.isArray(snapshot.outputs ?? []) || (snapshot.outputs?.length ?? 0) > 256 || snapshot.outputs?.some((output) => (
+      !output || typeof output.outputId !== "string" || !output.outputId || output.outputId.length > 200 ||
+      typeof output.measurementId !== "string" || !output.measurementId || output.measurementId.length > 200 ||
+      typeof output.relativePath !== "string" || !output.relativePath || output.relativePath.length > 1000 ||
+      !["measureit", "qdevbot", "instrmcp"].includes(output.sourceKind) ||
+      typeof output.contentSha256 !== "string" || !/^[a-f0-9]{64}$/.test(output.contentSha256) ||
+      !measurementIds.has(output.measurementId)
+    ))) throw new Error("Live observability returned an invalid output collection.");
   }
 
   private emit<E extends DesktopEventType>(

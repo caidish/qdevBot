@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LocalDesktopRuntimeDriver,
+  mergePublishedMeasurements,
   matchesFrontendAttestation,
   normalizeLiveReadbacks,
   normalizeMeasureItStatus,
@@ -42,6 +43,28 @@ describe("Local Desktop runtime observability normalization", () => {
       { measurementId: "sweep_b", completed: 13, total: 100, unit: "%", status: "running" },
       { measurementId: "sweep_c", completed: 70, total: 100, unit: "%", status: "failed" },
     ]);
+  });
+
+  it("keeps live MeasureIt progress authoritative while adding published series and maps", () => {
+    expect(mergePublishedMeasurements([
+      { measurementId: "scan", completed: 100, total: 100, unit: "%", status: "completed" },
+    ], [{
+      measurementId: "scan",
+      completed: 2,
+      total: 10,
+      unit: "points",
+      status: "running",
+      series: { current: [{ x: 0, y: 1 }] },
+      map: { xChannel: "x", yChannel: "y", valueChannel: "z", width: 1, height: 1, values: [1] },
+    }])).toEqual([{
+      measurementId: "scan",
+      completed: 100,
+      total: 100,
+      unit: "%",
+      status: "completed",
+      series: { current: [{ x: 0, y: 1 }] },
+      map: { xChannel: "x", yChannel: "y", valueChannel: "z", width: 1, height: 1, values: [1] },
+    }]);
   });
 
   it("fails closed to an empty stream for malformed status shapes", () => {

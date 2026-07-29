@@ -683,6 +683,8 @@ export interface DesktopDataProvenanceEntry {
   destinationPath?: string;
   copiedAt?: string;
   sha256?: string;
+  outputId?: string;
+  measurementId?: string;
 }
 
 export interface DesktopDiagnosticsSummary {
@@ -785,6 +787,13 @@ export interface DesktopEventPayloads {
     width: number;
     height: number;
     values: number[];
+  };
+  "data.output.created": {
+    outputId: string;
+    measurementId: string;
+    relativePath: string;
+    sourceKind: "measureit" | "qdevbot" | "instrmcp";
+    contentSha256: string;
   };
   "instrument.readings": {
     revision?: number;

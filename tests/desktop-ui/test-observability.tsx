@@ -269,6 +269,33 @@ describe("DASH: Measurement Dashboard", () => {
     expect(warning.textContent).toContain("earlier points truncated");
   });
 
+  it("DASH-2c safely samples a large valid 2D map instead of freezing the webview", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.kernelMode === "control" && session.status === "running",
+    )!;
+    store.selectSession(experiment, controlSession);
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+    await addCard("map-2d", "Large map", "measurement:large-map");
+
+    act(() => {
+      transport.emitForSession("measurement.map", {
+        measurementId: "large-map",
+        xChannel: "x",
+        yChannel: "y",
+        valueChannel: "signal",
+        width: 128,
+        height: 128,
+        values: Array.from({ length: 128 * 128 }, (_, index) => index),
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+    });
+
+    await screen.findByText(/display sampled/);
+    expect(document.querySelectorAll(".qdb-heatmap-cell")).toHaveLength(4_096);
+  });
+
   it("DASH-3 saves, restores, and isolates layouts per Experiment via dashboard.layout.*", async () => {
     const { store } = await renderWorkspace();
     fireEvent.click(screen.getByTestId("toggle-dashboard-window"));

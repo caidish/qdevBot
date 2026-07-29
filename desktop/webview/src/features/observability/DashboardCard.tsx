@@ -41,18 +41,32 @@ function Sparkline({ points, testId }: { points: Array<{ x: number; y: number }>
 }
 
 function HeatMap({ map, testId }: { map: NonNullable<MeasurementState[string]["map"]>; testId: string }) {
-  const min = Math.min(...map.values);
-  const max = Math.max(...map.values);
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const value of map.values) {
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
   const span = max - min || 1;
+  const maxRenderedCells = 4_096;
+  const stride = Math.max(1, Math.ceil(Math.sqrt(map.values.length / maxRenderedCells)));
+  const rendered: Array<{ index: number; value: number }> = [];
+  for (let row = 0; row < map.height; row += stride) {
+    for (let column = 0; column < map.width; column += stride) {
+      const index = row * map.width + column;
+      rendered.push({ index, value: map.values[index]! });
+    }
+  }
+  const renderedWidth = Math.ceil(map.width / stride);
   return (
     <div data-testid={testId}>
       <div
         className="qdb-heatmap"
-        style={{ gridTemplateColumns: `repeat(${map.width}, 1fr)` }}
+        style={{ gridTemplateColumns: `repeat(${renderedWidth}, 1fr)` }}
         role="img"
         aria-label={`2D map ${map.xChannel} × ${map.yChannel}`}
       >
-        {map.values.map((value, index) => {
+        {rendered.map(({ value, index }) => {
           const t = (value - min) / span;
           return (
             <span
@@ -66,6 +80,7 @@ function HeatMap({ map, testId }: { map: NonNullable<MeasurementState[string]["m
       </div>
       <div className="qdb-card-unit">
         {map.xChannel} × {map.yChannel} → {map.valueChannel}
+        {stride > 1 ? ` · display sampled ${rendered.length.toLocaleString()} of ${map.values.length.toLocaleString()} cells` : ""}
       </div>
     </div>
   );
