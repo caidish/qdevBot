@@ -141,12 +141,21 @@ describe("DesktopStationSafetyProviderRegistry", () => {
 
     expect(registry.resolve(exact, evidence)).not.toBeNull();
     for (const tampered of [
+      { ...exact, stationId: "qdst_station-b" },
       { ...exact, stationRevisionId: "revision-b" },
       { ...exact, snapshotId: "snapshot-b" },
+      { ...exact, manifestSha256: sha("manifest-b") },
+      { ...exact, stationYamlSha256: sha("yaml-b") },
+      { ...exact, controlDescriptorSha256: sha("control-b") },
+      { ...exact, runtimeFingerprintHash: sha("runtime-b") },
+      { ...exact, providerId: "lab.other-provider" },
+      { ...exact, providerRevision: sha("provider-v2") },
       { ...exact, providerImplementationSha256: sha("swapped-code") },
       { ...exact, driverSourceSha256s: [sha("swapped-driver")] },
       { ...exact, endpointIdentitySha256: sha("remote-other") },
       { ...exact, credentialRef: "station-cred-11111111-1111-4111-8111-111111111111" },
+      { ...exact, healthReadbacks: [{ instrument: "dac", parameter: "current" }] },
+      { ...exact, identityQueries: [{ instrument: "dac", parameter: "serial" }] },
       { ...exact, finalReadbacks: [{ instrument: "dac", parameter: "current" }] },
       { ...exact, preserveStateSupported: true },
     ]) {
