@@ -62,6 +62,7 @@ export class SubagentRunner {
   private deps: SubagentRunnerDeps;
   private loadedRoles: Map<string, RoleConfig>;
   private readonly activeRuns = new Map<string, ActiveSubagentRun>();
+  private readonly activeRunControllers = new Map<string, AbortController>();
   private readonly activityListeners = new Set<() => void>();
 
   constructor(deps: SubagentRunnerDeps) {
@@ -89,11 +90,49 @@ export class SubagentRunner {
   }
 
   /**
+   * Requests cancellation of every currently active subagent and waits until
+   * each captured run has left the authoritative active-run map. A timed-out
+   * run is reported as remaining; callers must not describe it as stopped.
+   */
+  async abortAll(timeoutMs = 5_000): Promise<{ requestedIds: string[]; remainingIds: string[] }> {
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
+      throw new Error("Subagent abort timeout must be between 1 and 60000 milliseconds.");
+    }
+    const requestedIds = [...this.activeRuns.keys()];
+    if (requestedIds.length === 0) return { requestedIds, remainingIds: [] };
+    const pending = () => requestedIds.filter((id) => this.activeRuns.has(id));
+    for (const id of requestedIds) {
+      this.activeRunControllers.get(id)?.abort(new Error("QDevBot graceful stop cancelled the subagent run."));
+    }
+    if (pending().length === 0) return { requestedIds, remainingIds: [] };
+    await new Promise<void>((resolvePromise) => {
+      let settled = false;
+      let unsubscribe = () => {};
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsubscribe();
+        resolvePromise();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      timer.unref?.();
+      unsubscribe = this.subscribeActivity(() => {
+        if (pending().length === 0) finish();
+      });
+      if (pending().length === 0) finish();
+    });
+    return { requestedIds, remainingIds: pending() };
+  }
+
+  /**
    * Run a subagent with the specified role and task.
    * Creates an ephemeral Agent+Session, runs to completion, and returns structured results.
    */
   async run(options: SubagentRunOptions): Promise<SubagentResult> {
     const id = randomUUID();
+    const controller = new AbortController();
+    this.activeRunControllers.set(id, controller);
     this.activeRuns.set(id, {
       id,
       role: options.role,
@@ -103,14 +142,15 @@ export class SubagentRunner {
     });
     this.emitActivity();
     try {
-      return await this.runInternal(options);
+      return await this.runInternal(options, controller.signal);
     } finally {
+      this.activeRunControllers.delete(id);
       this.activeRuns.delete(id);
       this.emitActivity();
     }
   }
 
-  private async runInternal(options: SubagentRunOptions): Promise<SubagentResult> {
+  private async runInternal(options: SubagentRunOptions, ownerSignal: AbortSignal): Promise<SubagentResult> {
     const { role, task, context, roleOverrides } = options;
     const { config, subagentConfig, workspaceDir, parentAdapter, mcpConfig, memoryManager, indexer, modelRegistry, authStorage, getApiKey } = this.deps;
 
@@ -165,6 +205,7 @@ export class SubagentRunner {
 
     // Session declared outside try for proper cleanup in finally
     let session: AgentSession | null = null;
+    let ownerAbortListener: (() => void) | null = null;
 
     try {
       // 7. Build system prompt
@@ -249,6 +290,11 @@ export class SubagentRunner {
 
       // Disable auto-compaction for subagent
       session.setAutoCompactionEnabled(false);
+      ownerAbortListener = () => {
+        if (session) void Promise.resolve(session.abort()).catch(() => {});
+      };
+      if (ownerSignal.aborted) ownerAbortListener();
+      else ownerSignal.addEventListener("abort", ownerAbortListener, { once: true });
 
       // 13. Subscribe for transcript capture + token counting + budget enforcement
       session.subscribe((event) => {
@@ -351,6 +397,7 @@ export class SubagentRunner {
         }
       }
     } finally {
+      if (ownerAbortListener) ownerSignal.removeEventListener("abort", ownerAbortListener);
       // 16. Dispose session
       if (session) {
         try { session.dispose(); } catch { /* ignore */ }

@@ -23,6 +23,7 @@ const mockPrompt = vi.fn<any>().mockResolvedValue(undefined);
 const mockSubscribe = vi.fn();
 const mockGetContextUsage = vi.fn(() => ({ tokens: 5000, contextWindow: 200000, percent: 3 }));
 const mockSessionDispose = vi.fn();
+const mockAbort = vi.fn<any>().mockResolvedValue(undefined);
 const mockSetAutoCompaction = vi.fn();
 const mockReload = vi.fn().mockResolvedValue(undefined);
 
@@ -42,6 +43,7 @@ vi.mock("@mariozechner/pi-coding-agent", async () => {
       setAutoCompactionEnabled: mockSetAutoCompaction,
       subscribe: mockSubscribe,
       prompt: mockPrompt,
+      abort: mockAbort,
       getContextUsage: mockGetContextUsage,
       dispose: mockSessionDispose,
     })),
@@ -152,6 +154,7 @@ describe("SubagentRunner lifecycle", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockPrompt.mockResolvedValue(undefined);
+    mockAbort.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -207,6 +210,29 @@ describe("SubagentRunner lifecycle", () => {
 
     expect(runner.getActiveRuns()).toEqual([]);
     expect(snapshots).toEqual([1, 0]);
+  });
+
+  it("aborts every live subagent execution and waits for authoritative reconciliation", async () => {
+    const setup = createRunnerDeps();
+    tmpDir = setup.tmpDir;
+    logDir = setup.logDir;
+    memoryManager = setup.memoryManager;
+    let release!: () => void;
+    mockPrompt.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    mockAbort.mockImplementationOnce(async () => { release(); });
+    const runner = new SubagentRunner(setup.deps);
+
+    const running = runner.run({ role: "scout", task: "Inspect Station" });
+    await vi.waitFor(() => {
+      expect(mockPrompt).toHaveBeenCalledOnce();
+      expect(runner.getActiveRuns()).toHaveLength(1);
+    });
+    const activeId = runner.getActiveRuns()[0]!.id;
+
+    await expect(runner.abortAll(1_000)).resolves.toEqual({ requestedIds: [activeId], remainingIds: [] });
+    expect(mockAbort).toHaveBeenCalledOnce();
+    await running;
+    expect(runner.getActiveRuns()).toEqual([]);
   });
 
   it("captures submit_result when subagent calls it", async () => {
