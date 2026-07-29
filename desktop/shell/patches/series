@@ -4,3 +4,4 @@
 0001-qdevbot-build-info.patch
 0002-qdevbot-extension-policy.patch
 0003-qdevbot-extension-mutation-lockdown.patch
+0004-qdevbot-vscode-type-resolution.patch

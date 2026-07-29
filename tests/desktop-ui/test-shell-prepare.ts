@@ -30,6 +30,18 @@ function makeFixtureUpstream(): void {
   writeFileSync(join(tree, "product.json"), JSON.stringify({ nameShort: "Code - OSS", version: "1.96.2" }, null, 2));
   writeFileSync(join(tree, "package.json"), JSON.stringify({ name: "code-oss-dev", version: "1.96.2" }));
   writeFileSync(join(tree, "src", "hello.txt"), "upstream\n");
+  writeFileSync(join(tree, "src", "tsconfig.base.json"), [
+    "{",
+    '\t"compilerOptions": {',
+    '\t\t"baseUrl": ".",',
+    '\t\t"paths": {',
+    '\t\t\t"vs/*": [',
+    '\t\t\t\t"./vs/*"',
+    "\t\t\t]",
+    "\t\t}",
+    "\t}",
+    "}",
+  ].join("\n"));
   writeFileSync(
     join(tree, "src", "main.ts"),
     "const portable = configurePortable(product);\n\nconst args = parseCLIArgs();\n// Configure static command line arguments\n",
@@ -139,6 +151,7 @@ describe("SHELL: Code - OSS reproducible prepare", () => {
       "0001-qdevbot-build-info.patch",
       "0002-qdevbot-extension-policy.patch",
       "0003-qdevbot-extension-mutation-lockdown.patch",
+      "0004-qdevbot-vscode-type-resolution.patch",
     ]);
     const mainSource = readFileSync(join(extractDir, "src", "main.ts"), "utf8");
     expect(mainSource).toContain("qdevbot-extension-policy: user extensions disabled");
@@ -159,6 +172,8 @@ describe("SHELL: Code - OSS reproducible prepare", () => {
       .toContain("qdevbot-extension-mutation-policy: install/uninstall disabled");
     expect(readFileSync(join(extractDir, "src/vs/platform/extensionManagement/node/extensionManagementService.ts"), "utf8"))
       .toContain("qdevbot-extension-mutation-policy: install/uninstall disabled");
+    expect(JSON.parse(readFileSync(join(extractDir, "src/tsconfig.base.json"), "utf8")).compilerOptions.paths.vscode)
+      .toEqual(["./vscode-dts/vscode.d.ts"]);
     expect(stamp.productOverlayKeys).toContain("applicationName");
     expect(stamp.productOverlayHash).toMatch(/^[a-f0-9]{64}$/);
     expect(stamp.preparedSourceSha256).toMatch(/^[a-f0-9]{64}$/);
