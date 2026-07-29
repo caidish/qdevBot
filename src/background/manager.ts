@@ -17,6 +17,8 @@ export interface CreateTaskOptions {
   toolName: string;
   args: unknown;
   triggerReason: BackgroundTriggerReason;
+  /** Cancels the detached execution itself, not just its visible task state. */
+  abortExecution?: () => void;
 }
 
 export class BackgroundTaskManager {
@@ -24,6 +26,7 @@ export class BackgroundTaskManager {
   private counter = 0;
   private listeners = new Set<BackgroundEventListener>();
   private pendingNotifications: BackgroundTask[] = [];
+  private readonly abortExecutions = new Map<string, () => void>();
 
   /** Create a new background task and emit "created" event. */
   create(opts: CreateTaskOptions): BackgroundTask {
@@ -38,6 +41,7 @@ export class BackgroundTaskManager {
       startedAt: Date.now(),
     };
     this.tasks.set(id, task);
+    if (opts.abortExecution) this.abortExecutions.set(id, opts.abortExecution);
     this.emit({ type: "created", task });
     return task;
   }
@@ -51,28 +55,40 @@ export class BackgroundTaskManager {
     task.result = result;
     task.isError = isError;
     task.completedAt = Date.now();
+    this.abortExecutions.delete(id);
 
     this.pendingNotifications.push(task);
     this.emit({ type: "completed", task });
   }
 
   /** Cancel a running task. */
-  cancel(id: string): void {
+  cancel(id: string): boolean {
     const task = this.tasks.get(id);
-    if (!task || task.status !== "running") return;
+    if (!task || task.status !== "running") return false;
 
+    const abortExecution = this.abortExecutions.get(id);
+    this.abortExecutions.delete(id);
+    try {
+      abortExecution?.();
+    } catch {
+      // Cancellation state must still reconcile even if a third-party abort
+      // callback is faulty. The caller can diagnose the execution separately.
+    }
     task.status = "cancelled";
     task.completedAt = Date.now();
     this.emit({ type: "cancelled", task });
+    return true;
   }
 
   /** Cancel all running tasks. */
-  cancelAll(): void {
+  cancelAll(): string[] {
+    const cancelled: string[] = [];
     for (const task of this.tasks.values()) {
       if (task.status === "running") {
-        this.cancel(task.id);
+        if (this.cancel(task.id)) cancelled.push(task.id);
       }
     }
+    return cancelled;
   }
 
   /** Get a task by ID. */
@@ -148,6 +164,7 @@ export class BackgroundTaskManager {
   /** Clear all listeners and tasks. For cleanup on dispose. */
   dispose(): void {
     this.cancelAll();
+    this.abortExecutions.clear();
     this.listeners.clear();
     this.pendingNotifications = [];
   }

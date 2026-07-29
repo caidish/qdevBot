@@ -178,6 +178,31 @@ describe("BackgroundTaskManager", () => {
     expect(mgr.get(t1.id)!.status).toBe("completed"); // Already completed
     expect(mgr.get(t2.id)!.status).toBe("cancelled");
   });
+
+  it("invokes each registered execution abort exactly once before reporting cancellation", () => {
+    const firstAbort = vi.fn();
+    const secondAbort = vi.fn();
+    const first = mgr.create({
+      toolCallId: "tc-1",
+      toolName: "bash",
+      args: {},
+      triggerReason: "timeout",
+      abortExecution: firstAbort,
+    });
+    const second = mgr.create({
+      toolCallId: "tc-2",
+      toolName: "instrmcp",
+      args: {},
+      triggerReason: "user",
+      abortExecution: secondAbort,
+    });
+
+    expect(mgr.cancelAll()).toEqual([first.id, second.id]);
+    expect(firstAbort).toHaveBeenCalledOnce();
+    expect(secondAbort).toHaveBeenCalledOnce();
+    expect(mgr.cancel(first.id)).toBe(false);
+    expect(firstAbort).toHaveBeenCalledOnce();
+  });
 });
 
 // ── BackgroundSignal ──
@@ -346,6 +371,36 @@ describe("wrapToolForBackground", () => {
     const task = mgr.get("bg-001")!;
     expect(task.status).toBe("completed");
     expect(task.isError).toBeFalsy();
+  });
+
+  it("manager cancellation aborts the detached execution instead of only relabeling it", async () => {
+    let receivedSignal: AbortSignal | undefined;
+    let observedAbort!: () => void;
+    const aborted = new Promise<void>((resolve) => { observedAbort = resolve; });
+    const tool = makeTool("long", async (_tc: string, _p: any, signal?: AbortSignal) => {
+      receivedSignal = signal;
+      await new Promise<void>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          observedAbort();
+          reject(signal.reason);
+        }, { once: true });
+      });
+      return makeResult("unreachable");
+    });
+    const wrapped = wrapToolForBackground(tool, {
+      autoBackgroundMs: 20,
+      manager: mgr,
+      signal,
+    });
+
+    const result = await wrapped.execute("tc-1", {});
+    expect(JSON.parse(result.content[0].text as string).taskId).toBe("bg-001");
+    expect(receivedSignal?.aborted).toBe(false);
+
+    expect(mgr.cancelAll()).toEqual(["bg-001"]);
+    await aborted;
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(mgr.get("bg-001")?.status).toBe("cancelled");
   });
 
   it("parent abort before backgrounding propagates to detached signal", async () => {
