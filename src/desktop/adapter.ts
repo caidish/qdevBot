@@ -60,6 +60,7 @@ export interface CreateDesktopAgentBridgeOptions {
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
   resumeSession?: string;
   instrMcpConfig?: MCPServerConfig;
+  instrumentAccess: "disabled" | "required";
 }
 
 export type DesktopAgentBridgeFactory = (
@@ -236,6 +237,7 @@ async function createDefaultAgentBridge(
     thinkingLevel: options.thinkingLevel,
     resumeSession: options.resumeSession,
     instrMcpConfig: options.instrMcpConfig,
+    instrumentAccess: options.instrumentAccess,
     ephemeral: false,
   });
   return new QdevBotDesktopAgentBridge(bot);
@@ -450,6 +452,7 @@ export class DesktopAdapter {
               model: payload.model,
               thinkingLevel: payload.thinkingLevel,
               instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
+              instrumentAccess: payload.kernelMode === "control" ? "required" : "disabled",
             });
             if (this.agent?.sessionRef) {
               result.session = project.updateSession(result.session.sessionId, {
@@ -538,6 +541,7 @@ export class DesktopAdapter {
               cwd: project.projectPath,
               resumeSession: session.qdevbotSessionRef,
               instrMcpConfig: this.mcpEndpoint ? { url: this.mcpEndpoint.url } : undefined,
+              instrumentAccess: "required",
             });
             await this.agent!.continueAfterResume(recovered.stationHealth);
           }
@@ -815,6 +819,9 @@ export class DesktopAdapter {
 
   private async initialize(request: DesktopRequest<"initialize">): Promise<DesktopResponse<"initialize">> {
     const payload = request.payload;
+    if (payload.mcpEndpoint) {
+      throw new Error("Desktop initialization cannot enable instrument access before a Station health gate.");
+    }
     await this.closeCurrentProject(false);
     this.setProject(DesktopProjectStore.open(payload.projectPath));
     this.recentProjects.record(this.requireProject().getProject());
@@ -824,10 +831,7 @@ export class DesktopAdapter {
       cwd: payload.projectPath,
       model: payload.modelOverride,
       thinkingLevel: payload.thinkingLevel,
-      instrMcpConfig: payload.mcpEndpoint ? {
-        url: payload.mcpEndpoint.url,
-        headers: payload.mcpEndpoint.headers,
-      } : undefined,
+      instrumentAccess: "disabled",
     });
     this.emitHarnessState(request.requestId);
     return this.success(request, {
@@ -845,7 +849,7 @@ export class DesktopAdapter {
     await this.replaceAgent({
       cwd: payload.projectPath,
       resumeSession: payload.sessionRef,
-      instrMcpConfig: this.mcpEndpoint ? { url: this.mcpEndpoint.url } : undefined,
+      instrumentAccess: "disabled",
     });
     await this.agent!.continueAfterResume(payload.stationHealth);
     const experiment = this.requireProject().getProject().experiments.find((item) => item.experimentId === payload.experimentId);

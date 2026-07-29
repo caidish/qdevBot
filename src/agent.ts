@@ -79,6 +79,11 @@ export interface CreateQdevBotSessionOptions {
   trace?: TraceEmitter;
   /** Desktop-scoped InstrMCP endpoint override; never persisted to user config. */
   instrMcpConfig?: MCPServerConfig;
+  /**
+   * Instrument access policy. CLI keeps `configured`; Desktop uses `disabled`
+   * until its Station health gate passes, then `required` with a frozen endpoint.
+   */
+  instrumentAccess?: "configured" | "disabled" | "required";
 }
 
 export interface ContextUsageInfo {
@@ -195,13 +200,23 @@ export async function createQdevBotSession(
 
   // --- InstrMCP Adapter (eager connection) ---
   let instrMCPAdapter: InstrMCPAdapter | null = null;
-  const mcpConfig = opts.instrMcpConfig ?? config.mcp?.instrMCP;
+  const instrumentAccess = opts.instrumentAccess ?? "configured";
+  if (instrumentAccess === "required" && !opts.instrMcpConfig) {
+    throw new Error("Instrument access is required but no health-verified Desktop InstrMCP endpoint was provided.");
+  }
+  const mcpConfig = instrumentAccess === "disabled"
+    ? undefined
+    : opts.instrMcpConfig ?? (instrumentAccess === "configured" ? config.mcp?.instrMCP : undefined);
   if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
     instrMCPAdapter = new InstrMCPAdapter(mcpConfig);
     try {
       await instrMCPAdapter.connect();
     } catch (err: any) {
-      // Log warning but don't crash — degrade gracefully
+      if (instrumentAccess === "required") {
+        await instrMCPAdapter.disconnect().catch(() => {});
+        throw new Error(`Health-verified InstrMCP endpoint could not be attached to the Desktop Agent: ${err.message}`);
+      }
+      // CLI configured mode retains its existing offline degradation.
       console.error(`instrMCP: ${err.message}`);
     }
   }
@@ -266,7 +281,7 @@ export async function createQdevBotSession(
       subagentConfig,
       workspaceDir,
       parentAdapter: instrMCPAdapter,
-      mcpConfig: config.mcp?.instrMCP,
+      mcpConfig: instrumentAccess === "disabled" ? undefined : mcpConfig,
       memoryManager,
       indexer: workspaceIndexer,
       modelRegistry,
@@ -311,6 +326,7 @@ export async function createQdevBotSession(
       subagentRunner?.getRoles() ?? null,
       planning.tools,
       opts.trace,
+      instrumentAccess !== "disabled",
     ),
     ...loopController.tools,
     ...goalController.tools,

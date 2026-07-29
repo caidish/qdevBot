@@ -95,6 +95,7 @@ export function createCustomTools(
   roles?: Map<string, RoleConfig> | null,
   planningTools?: PlanningTools | null,
   trace?: TraceEmitter,
+  includeInstrMcpTool = true,
 ): ToolDefinition[] {
   let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter);
   if (bgConfig?.enabled && bgConfig.instrMcpTimeoutMs > 0) {
@@ -116,7 +117,7 @@ export function createCustomTools(
     wrap(createFsSearchTool(cwd, toolsConfig.search)),
     wrap(createFindFilesTool(cwd, toolsConfig.findFiles)),
     // Domain
-    instrmcp,
+    ...(includeInstrMcpTool ? [instrmcp] : []),
     createSafetyCheckTool(),       // intentionally NOT wrapped (in neverReflectTools default)
     wrap(createMeasurementPlanTool()),
     wrap(createMemorySaveTool(memoryManager)),

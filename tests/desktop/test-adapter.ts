@@ -167,6 +167,7 @@ describe("DesktopAdapter", () => {
       cwd: projectPath,
       model: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
+      instrumentAccess: "disabled",
     }));
   });
 
@@ -214,6 +215,7 @@ describe("DesktopAdapter", () => {
     expect(response.ok).toBe(true);
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
       resumeSession: "/tmp/persistent.jsonl",
+      instrumentAccess: "disabled",
     }));
     expect(bridges[1].continueAfterResume).toHaveBeenCalledOnce();
     expect(bridges[1].continueAfterResume).toHaveBeenCalledWith(stationHealth);
@@ -227,6 +229,20 @@ describe("DesktopAdapter", () => {
 
     expect(response.ok).toBe(false);
     expect(response.error?.code).toBe("UNSUPPORTED_SCHEMA_VERSION");
+  });
+
+  it("rejects a caller-supplied InstrMCP endpoint before the Station health gate", async () => {
+    const { adapter, createAgentBridge, projectPath } = setup();
+    const response = await adapter.handle(request("initialize", {
+      projectPath,
+      mcpEndpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+    }));
+
+    expect(response).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/cannot enable instrument access before a Station health gate/i) },
+    });
+    expect(createAgentBridge).not.toHaveBeenCalled();
   });
 
   it("wires BYOK Settings through the portable config without returning the key", async () => {
@@ -371,6 +387,7 @@ describe("DesktopAdapter", () => {
     expect(runtimeDriver.bindInstrMcp).toHaveBeenCalledBefore(vi.mocked(runtimeDriver.checkStation));
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
       instrMcpConfig: { url: "http://127.0.0.1:8123/mcp" },
+      instrumentAccess: "required",
     }));
     expect(DesktopProjectStore.open(projectPath).getProject().experiments[0].stationSnapshotId).toEqual(expect.any(String));
   });

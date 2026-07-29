@@ -514,6 +514,26 @@ describe("tools", () => {
     expect(names).toContain("memory_search");
   });
 
+  it("omits the InstrMCP proxy entirely when Desktop instrument access is disabled", () => {
+    const tools = createCustomTools(
+      "/tmp/test",
+      toolsConfig,
+      DEFAULT_HOOKS,
+      new SnapshotMap(),
+      null,
+      memoryManager,
+      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+
+    expect(tools.map((tool) => tool.name)).not.toContain("instrmcp");
+  });
+
   it("safety_check should pass valid parameters", async () => {
     const tools = createCustomTools("/tmp/test", toolsConfig, DEFAULT_HOOKS, new SnapshotMap(), null, memoryManager);
     const safetyTool = tools.find((t) => t.name === "safety_check")!;
