@@ -94,6 +94,8 @@ describe("SHELL: Code - OSS reproducible prepare", () => {
     expect(product.nameShort).toBe("QDevBot Desktop");
     expect(product.applicationName).toBe("qdevbot-desktop");
     expect(product.version).toBe("1.96.2"); // upstream key preserved
+    expect(product.extensionsGallery).toEqual({ serviceUrl: "", itemUrl: "", controlUrl: "" });
+    expect(Object.keys(product).every((key) => key === key.trim())).toBe(true);
 
     // Stamp records pin + patches for reproducibility.
     const stamp = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
