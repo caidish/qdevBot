@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
   linkSync,
   lstatSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -14,6 +15,24 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DesktopStationSafetyProviderAuthorizationService } from "../../src/desktop/station-safety-provider-authorization-service.js";
 import type { DesktopStationSafetyProviderAuthority } from "../../src/desktop/station-safety-provider-registry.js";
+
+const fsInterposition = vi.hoisted(() => ({
+  afterRead: undefined as undefined | (() => void),
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      const result = (actual.readFileSync as (...values: unknown[]) => unknown)(...args);
+      const afterRead = fsInterposition.afterRead;
+      fsInterposition.afterRead = undefined;
+      afterRead?.();
+      return result;
+    },
+  };
+});
 
 const roots: string[] = [];
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -49,6 +68,7 @@ function authority(overrides: Partial<DesktopStationSafetyProviderAuthority> = {
 }
 
 afterEach(() => {
+  fsInterposition.afterRead = undefined;
   for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
@@ -121,5 +141,41 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     chmodSync(path, 0o600);
     writeFileSync(path, "{broken\n");
     expect(() => service.find(exact)).toThrow(/invalid/i);
+  });
+
+  it("requires current-user 0700 storage directories and exact 0600 records on every operation", () => {
+    const storagePath = root();
+    const service = new DesktopStationSafetyProviderAuthorizationService(storagePath);
+    const exact = authority();
+    const issued = service.issue({ authority: exact, manualEvidenceSha256: sha("evidence"), confirmed: true });
+    const path = join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`);
+
+    chmodSync(path, 0o400);
+    expect(() => service.find(exact)).toThrow(/0600|permissions/i);
+
+    chmodSync(path, 0o600);
+    chmodSync(join(storagePath, "authorizations"), 0o750);
+    expect(() => service.find(exact)).toThrow(/0700|private directory/i);
+    expect(() => service.issue({
+      authority: authority({ snapshotId: "snapshot-b" }),
+      manualEvidenceSha256: sha("evidence-b"),
+      confirmed: true,
+    })).toThrow(/0700|private directory/i);
+  });
+
+  it("rejects an authorization path inode replacement after reading the opened descriptor", () => {
+    const storagePath = root();
+    const service = new DesktopStationSafetyProviderAuthorizationService(storagePath);
+    const exact = authority();
+    const issued = service.issue({ authority: exact, manualEvidenceSha256: sha("evidence"), confirmed: true });
+    const path = join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`);
+    const displaced = join(storagePath, "displaced.json");
+    const original = readFileSync(path, "utf8");
+    fsInterposition.afterRead = () => {
+      renameSync(path, displaced);
+      writeFileSync(path, original, { encoding: "utf8", mode: 0o600 });
+    };
+
+    expect(() => service.find(exact)).toThrow(/changed/i);
   });
 });

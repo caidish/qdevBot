@@ -1,6 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -60,17 +59,31 @@ function exactKeys(value: object, expected: readonly string[]): boolean {
 }
 
 function ensurePrivateDirectory(path: string): void {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (!existsSync(path)) mkdirSync(path, { recursive: true, mode: 0o700 });
   const info = lstatSync(path);
-  if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Station safety authorization storage must be a non-symbolic-link directory.");
-  chmodSync(path, 0o700);
+  if (
+    info.isSymbolicLink()
+    || !info.isDirectory()
+    || info.uid !== currentUid()
+    || (info.mode & 0o777) !== 0o700
+  ) {
+    throw new Error("Station safety authorization storage must be a current-user 0700 private directory, not a symbolic link.");
+  }
+}
+
+function currentUid(): number {
+  const getuid = process.getuid;
+  if (typeof getuid !== "function") throw new Error("Station safety authorization requires an operating system user identity.");
+  return getuid();
 }
 
 function requirePrivateFile(path: string, label: string): void {
   const info = lstatSync(path);
   if (info.isSymbolicLink()) throw new Error(`${label} cannot be a symbolic link.`);
-  if (!info.isFile() || info.nlink !== 1) throw new Error(`${label} must be a private regular file.`);
-  if ((info.mode & 0o077) !== 0) throw new Error(`${label} has unsafe permissions.`);
+  if (!info.isFile() || info.nlink !== 1 || info.uid !== currentUid()) {
+    throw new Error(`${label} must be a current-user private regular file with one link.`);
+  }
+  if ((info.mode & 0o777) !== 0o600) throw new Error(`${label} must have exact 0600 permissions.`);
 }
 
 function readPrivateFile(path: string, label: string): string {
@@ -82,13 +95,38 @@ function readPrivateFile(path: string, label: string): string {
     if (
       !opened.isFile()
       || opened.nlink !== 1
+      || opened.uid !== currentUid()
+      || (opened.mode & 0o777) !== 0o600
+      || current.isSymbolicLink()
+      || !current.isFile()
+      || current.nlink !== 1
+      || current.uid !== currentUid()
+      || (current.mode & 0o777) !== 0o600
       || current.dev !== opened.dev
       || current.ino !== opened.ino
     ) throw new Error(`${label} changed while it was being opened.`);
     if (opened.size > MAX_AUTHORIZATION_BYTES) throw new Error(`${label} exceeds the read limit.`);
     const raw = readFileSync(descriptor, "utf8");
     const finished = fstatSync(descriptor);
-    if (opened.size !== finished.size || opened.mtimeMs !== finished.mtimeMs) {
+    const after = lstatSync(path);
+    if (
+      !finished.isFile()
+      || finished.nlink !== 1
+      || finished.uid !== currentUid()
+      || (finished.mode & 0o777) !== 0o600
+      || after.isSymbolicLink()
+      || !after.isFile()
+      || after.nlink !== 1
+      || after.uid !== currentUid()
+      || (after.mode & 0o777) !== 0o600
+      || opened.dev !== finished.dev
+      || opened.ino !== finished.ino
+      || opened.dev !== after.dev
+      || opened.ino !== after.ino
+      || opened.size !== finished.size
+      || opened.mtimeMs !== finished.mtimeMs
+      || finished.size !== after.size
+    ) {
       throw new Error(`${label} changed while it was being read.`);
     }
     return raw;
@@ -109,10 +147,19 @@ function writePrivateNoReplaceAtomic(path: string, content: string): void {
     );
     writeFileSync(descriptor, content, "utf8");
     fsyncSync(descriptor);
+    const written = fstatSync(descriptor);
+    if (
+      !written.isFile()
+      || written.nlink !== 1
+      || written.uid !== currentUid()
+      || (written.mode & 0o777) !== 0o600
+      || written.size !== Buffer.byteLength(content, "utf8")
+    ) throw new Error("Station safety authorization temporary record is not trusted.");
     closeSync(descriptor);
     descriptor = null;
     linkSync(temporary, path);
     unlinkSync(temporary);
+    requirePrivateFile(path, "Station safety authorization record");
     const directoryDescriptor = openSync(realpathSync(directory), constants.O_RDONLY);
     try {
       fsyncSync(directoryDescriptor);
@@ -159,6 +206,7 @@ export class DesktopStationSafetyProviderAuthorizationService {
   }
 
   issue(input: IssueDesktopStationSafetyAuthorizationInput): DesktopStationSafetyAuthorizationEvidence {
+    this.requireSafeStorage();
     if (input.confirmed !== true) throw new Error("Station safety authorization requires literal true confirmation.");
     if (!isDesktopStationSafetyProviderAuthority(input.authority)) throw new Error("Station safety authority is invalid.");
     if (!SHA256.test(input.manualEvidenceSha256)) throw new Error("Manual hardware protocol evidence must be a SHA-256 hash.");
@@ -196,6 +244,7 @@ export class DesktopStationSafetyProviderAuthorizationService {
   }
 
   find(authority: DesktopStationSafetyProviderAuthority): DesktopStationSafetyAuthorizationEvidence | null {
+    this.requireSafeStorage();
     if (!isDesktopStationSafetyProviderAuthority(authority)) throw new Error("Station safety authority is invalid.");
     const path = this.authorizationPath(canonicalStationSafetyAuthorityHash(authority));
     if (!existsSync(path)) return null;
@@ -270,5 +319,11 @@ export class DesktopStationSafetyProviderAuthorizationService {
       .update("\0")
       .update(canonicalJson(payload))
       .digest("hex");
+  }
+
+  private requireSafeStorage(): void {
+    ensurePrivateDirectory(resolve(this.storagePath));
+    ensurePrivateDirectory(this.authorizationsPath);
+    requirePrivateFile(this.keyPath, "Station safety host key");
   }
 }
