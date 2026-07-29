@@ -92,6 +92,27 @@ export interface DesktopStationAssistantCatalog {
   };
 }
 
+export interface DesktopStationResource {
+  resourceId: string;
+  kind: "visa" | "serial" | "usb" | "tcp";
+  displayName: string;
+  address: string;
+  source: string;
+  identityQuerySupported: boolean;
+}
+
+export interface DesktopStationResourceDiscovery {
+  discoveryId: string;
+  discoveredAt: string;
+  resources: DesktopStationResource[];
+  unavailable: Array<{ kind: "visa" | "serial" | "usb"; reason: string }>;
+  policy: {
+    networkScanPerformed: false;
+    deviceCommandSent: false;
+    identityQueryRequiresConfirmation: true;
+  };
+}
+
 export interface DesktopSessionSummary {
   sessionId: string;
   experimentId: string;
@@ -278,6 +299,8 @@ export interface DesktopRequestPayloads {
   "station.list": { projectId?: string };
   "station.endpoint.add": { name: string; endpoint: DesktopMcpEndpoint };
   "station.assistant.catalog": Record<string, never>;
+  "station.resource.discover": { explicitTcp?: { host: string; port: number } };
+  "station.resource.identityQuery": { discoveryId: string; resourceId: string; confirmed: boolean };
   "station.draft.validate": { name: string; stationYaml: string; controlDescriptorJson?: string };
   "station.create": {
     name: string;
@@ -346,6 +369,13 @@ export interface DesktopResponsePayloads {
   "station.list": { stations: DesktopStationSummary[] };
   "station.endpoint.add": { station: DesktopStationSummary };
   "station.assistant.catalog": { catalog: DesktopStationAssistantCatalog };
+  "station.resource.discover": { discovery: DesktopStationResourceDiscovery };
+  "station.resource.identityQuery": {
+    resource: DesktopStationResource;
+    identity: string;
+    query: "*IDN?";
+    operationId: string;
+  };
   "station.draft.validate": { validation: DesktopStationDraftValidation };
   "station.create": { station: DesktopStationSummary };
   "station.health": { station: DesktopStationSummary; health: DesktopStationHealth };
@@ -548,6 +578,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.list": true,
   "station.endpoint.add": true,
   "station.assistant.catalog": true,
+  "station.resource.discover": true,
+  "station.resource.identityQuery": true,
   "station.draft.validate": true,
   "station.create": true,
   "station.health": true,

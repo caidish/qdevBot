@@ -35,6 +35,7 @@ import {
 import { LocalDesktopRuntimeDriver } from "./local-runtime-driver.js";
 import { simulatedStationControlDescriptor } from "./simulated-station-provider.js";
 import { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import { DesktopStationResourceService } from "./station-resource-service.js";
 import type { MCPServerConfig } from "../config.js";
 
 export type DesktopAgentBridgeEvent = {
@@ -68,6 +69,7 @@ export interface DesktopAdapterOptions {
   emitEvent?: (event: DesktopEvent) => void;
   configService?: DesktopConfigService;
   runtimeEnvironmentService?: DesktopRuntimeEnvironmentService;
+  stationResourceService?: DesktopStationResourceService;
   stationRegistry?: DesktopStationRegistry;
   stationDraftService?: DesktopStationDraftService;
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
@@ -240,6 +242,7 @@ export class DesktopAdapter {
   private readonly eventSink: (event: DesktopEvent) => void;
   private readonly configService: DesktopConfigService;
   private readonly runtimeEnvironmentService: DesktopRuntimeEnvironmentService;
+  private readonly stationResourceService: DesktopStationResourceService;
   private readonly stationDraftService: DesktopStationDraftService;
   private stationRegistry: DesktopStationRegistry | null;
   private readonly checkStation: NonNullable<DesktopAdapterOptions["checkStation"]>;
@@ -262,6 +265,10 @@ export class DesktopAdapter {
     this.configService = options.configService ?? new DesktopConfigService();
     this.runtimeEnvironmentService = options.runtimeEnvironmentService ?? new DesktopRuntimeEnvironmentService({
       configDirectory: this.configService.configDirectory,
+    });
+    this.stationResourceService = options.stationResourceService ?? new DesktopStationResourceService({
+      pythonPath: () => this.runtimeEnvironmentService.getSelectedPythonPath(),
+      ledgerPath: join(this.configService.configDirectory, "station-assistant-operations.jsonl"),
     });
     this.stationDraftService = options.stationDraftService ?? new DesktopStationDraftService();
     this.stationRegistry = options.stationRegistry ?? null;
@@ -611,6 +618,24 @@ export class DesktopAdapter {
         }
         case "station.assistant.catalog":
           return this.success(request, { catalog: await this.stationDraftService.catalog() }) as DesktopResponse<M>;
+        case "station.resource.discover": {
+          const payload = request.payload as DesktopRequest<"station.resource.discover">["payload"];
+          return this.success(request, {
+            discovery: this.stationResourceService.discover(payload.explicitTcp),
+          }) as DesktopResponse<M>;
+        }
+        case "station.resource.identityQuery": {
+          const payload = request.payload as DesktopRequest<"station.resource.identityQuery">["payload"];
+          const result = this.stationResourceService.identityQuery(payload);
+          this.appendAudit("station", "Confirmed Station identity query completed", {
+            operationId: result.operationId,
+            resourceId: result.resource.resourceId,
+            resourceKind: result.resource.kind,
+            query: result.query,
+            responseLength: result.identity.length,
+          });
+          return this.success(request, result) as DesktopResponse<M>;
+        }
         case "station.draft.validate": {
           const payload = request.payload as DesktopRequest<"station.draft.validate">["payload"];
           return this.success(request, { validation: await this.stationDraftService.validate(payload) }) as DesktopResponse<M>;

@@ -19,6 +19,7 @@ import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
 import type { DesktopRuntimeDriver } from "../../src/desktop/lifecycle-supervisor.js";
 import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
+import { DesktopStationResourceService } from "../../src/desktop/station-resource-service.js";
 
 const roots: string[] = [];
 
@@ -78,7 +79,10 @@ function request<M extends DesktopRequest["method"]>(
   } as DesktopRequest<M>;
 }
 
-function setup(options: { runtimeEnvironmentService?: DesktopRuntimeEnvironmentService } = {}) {
+function setup(options: {
+  runtimeEnvironmentService?: DesktopRuntimeEnvironmentService;
+  stationResourceService?: DesktopStationResourceService;
+} = {}) {
   const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-adapter-"));
   roots.push(projectPath);
   const projectStore = DesktopProjectStore.create(projectPath, "Adapter Project");
@@ -131,6 +135,7 @@ function setup(options: { runtimeEnvironmentService?: DesktopRuntimeEnvironmentS
     emitEvent: (event) => events.push(event),
     configService: new DesktopConfigService(join(projectPath, "test-config")),
     runtimeEnvironmentService: options.runtimeEnvironmentService,
+    stationResourceService: options.stationResourceService,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
     createRuntimeDriver: () => runtimeDriver,
@@ -445,5 +450,58 @@ describe("DesktopAdapter", () => {
     }));
     expect(await adapter.handle(request("runtime.environment.select", { kind: "conda", path: conda })))
       .toMatchObject({ ok: false, error: { message: expect.stringMatching(/close the active Project runtime/i) } });
+  });
+
+  it("routes Station resource discovery and a separately confirmed fixed identity query", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-adapter-resource-"));
+    roots.push(root);
+    const identityQuery = vi.fn(() => "QDEV,INSTRUMENT,SERIAL,1.0\n");
+    const stationResourceService = new DesktopStationResourceService({
+      pythonPath: () => "/not/invoked/python",
+      ledgerPath: join(root, "resource-operations.jsonl"),
+      visaDiscovery: () => ({
+        resources: [{
+          kind: "visa",
+          address: "USB0::0x1234::0x5678::SERIAL::INSTR",
+          displayName: "Test instrument",
+          source: "test VISA enumeration",
+          identityQuerySupported: true,
+        }],
+      }),
+      serialDiscovery: () => ({ resources: [] }),
+      usbDiscovery: () => ({ resources: [] }),
+      identityQuery,
+    });
+    const { adapter } = setup({ stationResourceService });
+
+    const discovered = await adapter.handle(request("station.resource.discover", {}));
+    expect(discovered).toMatchObject({
+      ok: true,
+      payload: {
+        discovery: {
+          policy: { networkScanPerformed: false, deviceCommandSent: false },
+          resources: [expect.objectContaining({ kind: "visa", identityQuerySupported: true })],
+        },
+      },
+    });
+    const discovery = (discovered.payload as any).discovery;
+    const resource = discovery.resources[0];
+
+    expect(await adapter.handle(request("station.resource.identityQuery", {
+      discoveryId: discovery.discoveryId,
+      resourceId: resource.resourceId,
+      confirmed: false,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/confirmation/i) } });
+    expect(identityQuery).not.toHaveBeenCalled();
+
+    expect(await adapter.handle(request("station.resource.identityQuery", {
+      discoveryId: discovery.discoveryId,
+      resourceId: resource.resourceId,
+      confirmed: true,
+    }))).toMatchObject({
+      ok: true,
+      payload: { identity: "QDEV,INSTRUMENT,SERIAL,1.0", query: "*IDN?" },
+    });
+    expect(identityQuery).toHaveBeenCalledOnce();
   });
 });

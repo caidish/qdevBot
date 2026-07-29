@@ -8,7 +8,8 @@ export type DesktopOperationKind =
   | "measurement-run"
   | "hardware-operation"
   | "safety-finalization"
-  | "emergency-stop";
+  | "emergency-stop"
+  | "identity-query";
 
 export type DesktopOperationPhase =
   | "before-send"
@@ -30,7 +31,14 @@ export interface DesktopOperationLedgerEntry {
 
 const SECRET = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 
+function redactString(value: string): string {
+  return value
+    .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [REDACTED]")
+    .replace(/\b(authorization|api[-_]?key|token|password|secret|credential)\s*[:=]\s*[^\s,;&]+/gi, "$1=[REDACTED]");
+}
+
 function redactValue(value: unknown): unknown {
+  if (typeof value === "string") return redactString(value);
   if (Array.isArray(value)) return value.map(redactValue);
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, nested]) => [
