@@ -25,6 +25,7 @@ function compatibleProbe() {
       instrmcp: "2.3.5",
       jupyterlab: "4.5.6",
       qcodes: "0.56.0",
+      qmeasure: "1.2.7",
     },
   };
 }
@@ -63,6 +64,7 @@ function compatibleFingerprint(pythonPath: string, dependencies: string[] = []) 
     instrmcp: "2.3.5",
     jupyterlab: "4.5.6",
     qcodes: "0.56.0",
+    qmeasure: "1.2.7",
   };
   for (const requirement of dependencies) {
     const distribution = requirement.split(/[<>=!~;]/, 1)[0];
@@ -70,9 +72,9 @@ function compatibleFingerprint(pythonPath: string, dependencies: string[] = []) 
   }
   const artifactEntries = Object.entries(versions).map(([name, version], index) => [name, {
     version,
-    metadataSha256: String(index + 3).repeat(64),
-    recordSha256: String(index + 4).repeat(64),
-    installedFilesSha256: String(index + 5).repeat(64),
+    metadataSha256: createHash("sha256").update(`metadata:${index}`).digest("hex"),
+    recordSha256: createHash("sha256").update(`record:${index}`).digest("hex"),
+    installedFilesSha256: createHash("sha256").update(`files:${index}`).digest("hex"),
     recordVerified: true as const,
     editable: false,
   }] as const);
@@ -142,7 +144,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
     });
 
     expect(service.list()).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "conda", path: conda, status: "ready", versions: { qcodes: "0.56.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", ipykernel: "6.30.0", python: "3.13.5" } }),
+      expect.objectContaining({ kind: "conda", path: conda, status: "ready", versions: { qcodes: "0.56.0", qmeasure: "1.2.7", instrmcp: "2.3.5", jupyterlab: "4.5.6", ipykernel: "6.30.0", python: "3.13.5" } }),
       expect.objectContaining({ kind: "venv", path: venv, status: "ready" }),
       expect.objectContaining({ kind: "managed", status: "missing", issues: ["Python executable is missing."] }),
     ]));
@@ -178,7 +180,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
       condaEnvironmentRunner: () => [],
       probeRunner: vi.fn(() => ({
         pythonVersion: "3.10.9",
-        packages: { ipykernel: null, instrmcp: null, jupyterlab: "4.1.0", qcodes: null },
+        packages: { ipykernel: null, instrmcp: null, jupyterlab: "4.1.0", qcodes: null, qmeasure: null },
       })),
     });
 
@@ -188,6 +190,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
       "ipykernel is not installed.",
       "instrmcp is not installed.",
       "qcodes is not installed.",
+      "qmeasure is not installed.",
       "Python 3.11 or newer is required.",
       "JupyterLab 4.2 or newer is required.",
     ]));

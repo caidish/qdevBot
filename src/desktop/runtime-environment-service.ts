@@ -17,6 +17,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { DesktopRuntimeFingerprint } from "./contract.js";
+import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
 
 export type DesktopEnvironmentKind = "managed" | "conda" | "venv";
 
@@ -301,7 +302,7 @@ export class DesktopRuntimeEnvironmentService {
       const result = this.probeRunner(pythonPath);
       const versions: Record<string, string> = { python: result.pythonVersion };
       const issues: string[] = [];
-      for (const packageName of ["ipykernel", "instrmcp", "jupyterlab", "qcodes"]) {
+      for (const packageName of DESKTOP_CORE_RUNTIME_DISTRIBUTIONS) {
         const version = result.packages[packageName];
         if (version) versions[packageName] = version;
         else issues.push(`${packageName} is not installed.`);
@@ -443,7 +444,7 @@ export class DesktopRuntimeEnvironmentService {
     const script = [
       "import json, platform",
       ...isolatedPythonEnvironmentBootstrap(1),
-      "names = ['ipykernel', 'instrmcp', 'jupyterlab', 'qcodes']",
+      `names = ${JSON.stringify([...DESKTOP_CORE_RUNTIME_DISTRIBUTIONS])}`,
       "packages = {}",
       "for name in names:",
       "    try: packages[name] = get_distribution(name).version",
@@ -498,7 +499,7 @@ export class DesktopRuntimeEnvironmentService {
       "site_startup_sha256 = hashlib.sha256(json.dumps(site_entries, separators=(',', ':'), ensure_ascii=False).encode('utf-8')).hexdigest()",
       "raw_requirements = json.loads(sys.argv[2])",
       "requirements = [Requirement(value) for value in raw_requirements]",
-      "core = ['ipykernel', 'instrmcp', 'jupyterlab', 'qcodes']",
+      `core = ${JSON.stringify([...DESKTOP_CORE_RUNTIME_DISTRIBUTIONS])}`,
       "names = sorted(set(core + [requirement.name for requirement in requirements]), key=str.lower)",
       "packages = {}",
       "package_artifacts = {}",
@@ -586,7 +587,9 @@ export class DesktopRuntimeEnvironmentService {
       "    entries, total = [], 0",
       "    for top_level in sorted(top_levels):",
       "        if not top_level.replace('_', '').isalnum(): return True, None",
-      "        candidate = root / top_level",
+      "        candidates = [candidate for candidate in (root / top_level, root / 'src' / top_level) if candidate.exists()]",
+      "        if len(candidates) != 1: return True, None",
+      "        candidate = candidates[0]",
       "        files = [candidate] if candidate.is_file() else sorted(candidate.rglob('*')) if candidate.is_dir() else []",
       "        for path in files:",
       "            relative_path = path.relative_to(root)",
@@ -775,8 +778,8 @@ export class DesktopRuntimeEnvironmentService {
       !result.packages || typeof result.packages !== "object" || Array.isArray(result.packages) ||
       !result.packageArtifacts || typeof result.packageArtifacts !== "object" || Array.isArray(result.packageArtifacts) ||
       Object.entries(result.packages).some(([name, version]) => !/^[a-z0-9][a-z0-9_.-]{0,127}$/.test(name) || !boundedWorkerText(version, 256)) ||
-      ["ipykernel", "instrmcp", "jupyterlab", "qcodes"].some((name) => !result.packages[name] || !result.packageArtifacts[name]) ||
-      ["ipykernel", "instrmcp", "jupyterlab", "qcodes"].some((name) => result.packages[name] !== environment.versions[name])
+      DESKTOP_CORE_RUNTIME_DISTRIBUTIONS.some((name) => !result.packages[name] || !result.packageArtifacts[name]) ||
+      DESKTOP_CORE_RUNTIME_DISTRIBUTIONS.some((name) => result.packages[name] !== environment.versions[name])
     ) throw new Error("Runtime fingerprint package identity is invalid.");
     if (
       Object.entries(result.packageArtifacts).some(([name, artifact]) => (
@@ -815,7 +818,7 @@ export class DesktopRuntimeEnvironmentService {
       ))
     ) throw new Error("Runtime dependency fingerprint is invalid or incomplete.");
     const expectedPackages = new Set([
-      "ipykernel", "instrmcp", "jupyterlab", "qcodes",
+      ...DESKTOP_CORE_RUNTIME_DISTRIBUTIONS,
       ...result.dependencies.flatMap((dependency) => dependency.installedVersion ? [dependency.distribution] : []),
     ]);
     if (

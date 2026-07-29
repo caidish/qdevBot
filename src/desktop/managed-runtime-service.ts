@@ -24,6 +24,7 @@ import {
 } from "node:fs";
 import { arch, homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
 
 export interface DesktopManagedRuntimeManifest {
   schemaVersion: 1;
@@ -61,7 +62,7 @@ interface ManagedRuntimeOptions {
   onProgress?: (progress: DesktopManagedRuntimeProgress) => void;
 }
 
-const REQUIRED_PACKAGES = ["ipykernel", "instrmcp", "jupyterlab", "qcodes"] as const;
+const REQUIRED_PACKAGES = DESKTOP_CORE_RUNTIME_DISTRIBUTIONS;
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024;
 
 function within(root: string, candidate: string): boolean {

@@ -10,6 +10,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -41,6 +42,7 @@ import {
   RUNTIME_OBSERVABILITY_MAX_BYTES,
   RUNTIME_OBSERVABILITY_SCHEMA,
 } from "./runtime-observability-bridge.js";
+import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 45_000;
@@ -577,11 +579,20 @@ function experimentNotebook(projectPath: string, experimentId: string): string {
   return experiment.mainNotebook;
 }
 
+function isolatedPythonModuleLauncher(moduleName: string, importPaths: readonly string[]): string {
+  return [
+    "import runpy, sys",
+    `sys.path.extend(${JSON.stringify(importPaths)})`,
+    `runpy.run_module(${JSON.stringify(moduleName)}, run_name='__main__', alter_sys=True)`,
+  ].join("; ");
+}
+
 function writeKernelSpec(
   kernelsRoot: string,
   kernelName: string,
   pythonPath: string,
   mode: "control" | "analysis",
+  kernelImportPaths: readonly string[],
   snapshot?: DesktopStationSnapshot,
   executionPayload?: FrozenStationExecutionPayload,
   bindingNonce?: string,
@@ -592,7 +603,15 @@ function writeKernelSpec(
 ): string | undefined {
   const directory = join(kernelsRoot, "kernels", kernelName);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const argv = [pythonPath, "-m", "ipykernel_launcher", "-f", "{connection_file}"];
+  const argv = [
+    pythonPath,
+    "-I",
+    "-S",
+    "-c",
+    isolatedPythonModuleLauncher("ipykernel_launcher", kernelImportPaths),
+    "-f",
+    "{connection_file}",
+  ];
   writeFileSync(join(directory, "kernel.json"), `${JSON.stringify({
     argv,
     display_name: mode === "control" ? "QDevBot Control (InstrMCP)" : "QDevBot Analysis",
@@ -868,6 +887,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   } | null = null;
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
   private runtimeDependencies: string[] | null = null;
+  private readonly kernelImportPaths = new Map<string, string[]>();
 
   constructor(options: LocalRuntimeDriverOptions = {}) {
     this.pythonPath = options.pythonPath
@@ -905,7 +925,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
     const script = [
       "import importlib.metadata as metadata, json",
-      "names = ['instrmcp', 'jupyterlab', 'qcodes']",
+      `names = ${JSON.stringify([...DESKTOP_CORE_RUNTIME_DISTRIBUTIONS])}`,
       "print(json.dumps([f'{name}=={metadata.version(name)}' for name in names]))",
     ].join("\n");
     try {
@@ -929,6 +949,64 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
   }
 
+  private getKernelImportPaths(dependencies: readonly string[] = []): string[] {
+    const distributionNames = [...new Set([
+      ...DESKTOP_CORE_RUNTIME_DISTRIBUTIONS,
+      ...dependencies.map((requirement) => requirement.match(/^[A-Za-z0-9][A-Za-z0-9._-]*/)?.[0] ?? ""),
+    ].filter(Boolean).map((name) => name.toLowerCase()))].sort();
+    const cacheKey = distributionNames.join("\0");
+    const cached = this.kernelImportPaths.get(cacheKey);
+    if (cached) return [...cached];
+    if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
+    const script = [
+      "import importlib.metadata as metadata, json, os, pathlib, sys, sysconfig, urllib.parse",
+      "paths = sorted(set(filter(None, (sysconfig.get_path('purelib'), sysconfig.get_path('platlib')))))",
+      "sys.path.extend(paths)",
+      "external = []",
+      "for name in json.loads(sys.argv[1]):",
+      "    distribution = metadata.distribution(name)",
+      "    direct_text = distribution.read_text('direct_url.json')",
+      "    if not direct_text: continue",
+      "    direct = json.loads(direct_text)",
+      "    if not direct.get('dir_info', {}).get('editable'): continue",
+      "    parsed = urllib.parse.urlparse(direct.get('url', ''))",
+      "    if parsed.scheme != 'file' or parsed.netloc not in ('', 'localhost'): raise ValueError('unsupported editable distribution')",
+      "    root = pathlib.Path(urllib.parse.unquote(parsed.path)).resolve(strict=True)",
+      "    top_levels = [line.strip() for line in (distribution.read_text('top_level.txt') or '').splitlines() if line.strip()]",
+      "    if not top_levels: raise ValueError('editable distribution has no top-level identity')",
+      "    candidates = []",
+      "    for top_level in top_levels:",
+      "        parents = [parent for parent in (root, root / 'src') if (parent / top_level).exists() or (parent / (top_level + '.py')).exists()]",
+      "        if len(parents) != 1: raise ValueError('editable distribution source root is missing or ambiguous')",
+      "        candidates.append(parents[0].resolve(strict=True))",
+      "    external.extend(str(candidate) for candidate in candidates)",
+      "print(json.dumps({'prefix': os.path.realpath(sys.prefix), 'paths': [os.path.realpath(path) for path in paths], 'external': sorted(set(external))}))",
+    ].join("\n");
+    const output = execFileSync(this.pythonPath, ["-I", "-S", "-c", script, JSON.stringify(distributionNames)], {
+      encoding: "utf8",
+      timeout: 5_000,
+      env: {
+        HOME: process.env.HOME,
+        PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+      },
+    });
+    const result = JSON.parse(output.trim()) as { prefix?: unknown; paths?: unknown; external?: unknown };
+    if (
+      typeof result.prefix !== "string" || !Array.isArray(result.paths) || result.paths.length < 1 ||
+      result.paths.some((path) => typeof path !== "string") || !Array.isArray(result.external) ||
+      result.external.some((path) => typeof path !== "string")
+    ) throw new Error("Managed Desktop Python returned invalid isolated import roots.");
+    const prefix = realpathSync(result.prefix);
+    const paths = (result.paths as string[]).map((path) => realpathSync(path));
+    if (paths.some((path) => path !== prefix && !path.startsWith(`${prefix}/`))) {
+      throw new Error("Managed Desktop Python import roots escape the selected environment.");
+    }
+    const external = (result.external as string[]).map((path) => realpathSync(path));
+    const importPaths = [...new Set([...paths, ...external])].sort();
+    this.kernelImportPaths.set(cacheKey, importPaths);
+    return [...importPaths];
+  }
+
   async startProjectServer(projectPath: string): Promise<{ url: string }> {
     if (this.child && this.baseUrl && this.token) return { url: `${this.baseUrl}/lab?token=${this.token}` };
     if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
@@ -944,7 +1022,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const jupyterRuntime = join(this.runtimePath, "jupyter-runtime");
     mkdirSync(kernelsRoot, { recursive: true, mode: 0o700 });
     mkdirSync(jupyterRuntime, { recursive: true, mode: 0o700 });
-    writeKernelSpec(kernelsRoot, "qdevbot-analysis", this.pythonPath, "analysis");
+    const kernelImportPaths = this.getKernelImportPaths();
+    writeKernelSpec(kernelsRoot, "qdevbot-analysis", this.pythonPath, "analysis", kernelImportPaths);
 
     const port = await reserveEphemeralPort();
     const token = randomBytes(32).toString("hex");
@@ -981,7 +1060,15 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     for (const [name, value] of Object.entries(process.env)) {
       if (name.startsWith("LC_") && value) childEnvironment[name] = value;
     }
-    const child = spawn(this.pythonPath, ["-m", "jupyter", "lab", "--no-browser", `--config=${configPath}`], {
+    const child = spawn(this.pythonPath, [
+      "-I",
+      "-S",
+      "-c",
+      isolatedPythonModuleLauncher("jupyter", kernelImportPaths),
+      "lab",
+      "--no-browser",
+      `--config=${configPath}`,
+    ], {
       cwd: this.projectPath,
       env: childEnvironment,
       stdio: ["ignore", logFd, logFd],
@@ -1061,6 +1148,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         kernelName,
         this.pythonPath,
         "control",
+        this.getKernelImportPaths(snapshot.driverExecutionAuthorization?.authority.drivers.flatMap((driver) => driver.dependencies) ?? []),
         snapshot,
         executionPayload,
         bindingNonce,

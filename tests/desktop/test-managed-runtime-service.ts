@@ -39,6 +39,7 @@ function compatibleProbe() {
       instrmcp: "2.3.5",
       jupyterlab: "4.5.6",
       qcodes: "0.56.0",
+      qmeasure: "1.2.7",
     },
   };
 }

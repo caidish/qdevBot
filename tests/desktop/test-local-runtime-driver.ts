@@ -140,6 +140,13 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
     roots.push(root);
     const projectPath = join(root, "project");
     const store = DesktopProjectStore.create(projectPath, "Runtime Integration");
+    const projectShadowMarker = join(root, "project-shadow-imported.txt");
+    writeFileSync(join(projectPath, "secrets.py"), [
+      "from pathlib import Path",
+      `Path(${JSON.stringify(projectShadowMarker)}).write_text('unsafe project import')`,
+      "raise RuntimeError('Project shadow module must never load during managed runtime startup')",
+      "",
+    ].join("\n"));
     const registry = new DesktopStationRegistry(join(root, "stations"));
     const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
     const experiment = store.createExperiment({ name: "Simulator", stationId: station.stationId });
@@ -154,6 +161,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
 
     try {
       const server = await driver.startProjectServer(projectPath);
+      expect(existsSync(projectShadowMarker)).toBe(false);
       expect(server.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/lab\?token=/);
       const jupyterPage = await fetch(server.url);
       expect(jupyterPage.ok).toBe(true);
@@ -169,6 +177,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
         "control",
         snapshot.snapshotId,
       );
+      expect(existsSync(projectShadowMarker)).toBe(false);
       const endpoint = await driver.bindInstrMcp(control.kernelId, snapshot.snapshotId);
       const health = await driver.checkStation(snapshot.snapshotId);
       const outputDirectory = join(projectPath, "data", experiment.experimentId);
