@@ -15,7 +15,7 @@ const clone = () => structuredClone(registry);
 test("the checked-in release registry is valid and intentionally small", () => {
   const result = validateReleaseRegistry(registry, repoRoot);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.counts, { requirements: 50, suites: 9, files: 64 });
+  assert.deepEqual(result.counts, { requirements: 50, suites: 9, files: 65 });
 });
 
 test("registry validation fails closed on a missing registered file", () => {
