@@ -1,0 +1,274 @@
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import {
+  canonicalStationSafetyAuthorizationHash,
+  canonicalStationSafetyAuthorityHash,
+  isDesktopStationSafetyProviderAuthority,
+  type DesktopStationSafetyAuthorization,
+  type DesktopStationSafetyAuthorizationEvidence,
+  type DesktopStationSafetyAuthorizationReceipt,
+  type DesktopStationSafetyProviderAuthority,
+} from "./station-safety-provider-registry.js";
+
+const SHA256 = /^[a-f0-9]{64}$/;
+const KEY_FILE = ".station-safety-host-key";
+const RECEIPT_SCHEMA = "qdevbot.station-safety-authorization-receipt/1" as const;
+const MAX_AUTHORIZATION_BYTES = 128 * 1024;
+
+export interface IssueDesktopStationSafetyAuthorizationInput {
+  authority: DesktopStationSafetyProviderAuthority;
+  manualEvidenceSha256: string;
+  confirmed: true;
+  confirmedAt?: string;
+}
+
+interface StoredAuthorizationEnvelope extends DesktopStationSafetyAuthorizationEvidence {}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) throw new Error("Station safety authorization contains an unsupported value.");
+  return encoded;
+}
+
+function exactKeys(value: object, expected: readonly string[]): boolean {
+  const actual = Object.keys(value).sort();
+  const keys = [...expected].sort();
+  return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
+}
+
+function ensurePrivateDirectory(path: string): void {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  const info = lstatSync(path);
+  if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Station safety authorization storage must be a non-symbolic-link directory.");
+  chmodSync(path, 0o700);
+}
+
+function requirePrivateFile(path: string, label: string): void {
+  const info = lstatSync(path);
+  if (info.isSymbolicLink()) throw new Error(`${label} cannot be a symbolic link.`);
+  if (!info.isFile() || info.nlink !== 1) throw new Error(`${label} must be a private regular file.`);
+  if ((info.mode & 0o077) !== 0) throw new Error(`${label} has unsafe permissions.`);
+}
+
+function readPrivateFile(path: string, label: string): string {
+  requirePrivateFile(path, label);
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const opened = fstatSync(descriptor);
+    const current = lstatSync(path);
+    if (
+      !opened.isFile()
+      || opened.nlink !== 1
+      || current.dev !== opened.dev
+      || current.ino !== opened.ino
+    ) throw new Error(`${label} changed while it was being opened.`);
+    if (opened.size > MAX_AUTHORIZATION_BYTES) throw new Error(`${label} exceeds the read limit.`);
+    const raw = readFileSync(descriptor, "utf8");
+    const finished = fstatSync(descriptor);
+    if (opened.size !== finished.size || opened.mtimeMs !== finished.mtimeMs) {
+      throw new Error(`${label} changed while it was being read.`);
+    }
+    return raw;
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function writePrivateNoReplaceAtomic(path: string, content: string): void {
+  const directory = dirname(path);
+  const temporary = join(directory, `.${randomUUID()}.tmp`);
+  let descriptor: number | null = null;
+  try {
+    descriptor = openSync(
+      temporary,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o600,
+    );
+    writeFileSync(descriptor, content, "utf8");
+    fsyncSync(descriptor);
+    closeSync(descriptor);
+    descriptor = null;
+    linkSync(temporary, path);
+    unlinkSync(temporary);
+    const directoryDescriptor = openSync(realpathSync(directory), constants.O_RDONLY);
+    try {
+      fsyncSync(directoryDescriptor);
+    } finally {
+      closeSync(directoryDescriptor);
+    }
+  } catch (error) {
+    if (descriptor !== null) closeSync(descriptor);
+    if (existsSync(temporary)) unlinkSync(temporary);
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error("Station safety authorization already exists for this exact authority.");
+    }
+    throw error;
+  }
+}
+
+export class DesktopStationSafetyProviderAuthorizationService {
+  private readonly keyPath: string;
+  private readonly authorizationsPath: string;
+  private readonly hostKey: Buffer;
+
+  constructor(readonly storagePath: string) {
+    const root = resolve(storagePath);
+    ensurePrivateDirectory(root);
+    this.keyPath = join(root, KEY_FILE);
+    this.authorizationsPath = join(root, "authorizations");
+    ensurePrivateDirectory(this.authorizationsPath);
+    if (!existsSync(this.keyPath)) {
+      const descriptor = openSync(
+        this.keyPath,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        0o600,
+      );
+      try {
+        writeFileSync(descriptor, `${randomBytes(32).toString("hex")}\n`, "utf8");
+        fsyncSync(descriptor);
+      } finally {
+        closeSync(descriptor);
+      }
+    }
+    const encoded = readPrivateFile(this.keyPath, "Station safety host key").trim();
+    if (!SHA256.test(encoded)) throw new Error("Station safety host key is invalid.");
+    this.hostKey = Buffer.from(encoded, "hex");
+  }
+
+  issue(input: IssueDesktopStationSafetyAuthorizationInput): DesktopStationSafetyAuthorizationEvidence {
+    if (input.confirmed !== true) throw new Error("Station safety authorization requires literal true confirmation.");
+    if (!isDesktopStationSafetyProviderAuthority(input.authority)) throw new Error("Station safety authority is invalid.");
+    if (!SHA256.test(input.manualEvidenceSha256)) throw new Error("Manual hardware protocol evidence must be a SHA-256 hash.");
+    const confirmedAt = input.confirmedAt ?? new Date().toISOString();
+    if (!Number.isFinite(Date.parse(confirmedAt))) throw new Error("Station safety authorization timestamp is invalid.");
+    const authoritySha256 = canonicalStationSafetyAuthorityHash(input.authority);
+    const authorization: DesktopStationSafetyAuthorization = {
+      schemaVersion: "qdevbot.station-safety-authorization/1",
+      authorizationId: randomUUID(),
+      authoritySha256,
+      stationRevisionId: input.authority.stationRevisionId,
+      snapshotId: input.authority.snapshotId,
+      providerId: input.authority.providerId,
+      providerRevision: input.authority.providerRevision,
+      manualEvidenceSha256: input.manualEvidenceSha256,
+      authorizer: "local-user",
+      confirmed: true,
+      confirmedAt,
+    };
+    const receiptPayload: Omit<DesktopStationSafetyAuthorizationReceipt, "recordMac"> = {
+      schemaVersion: RECEIPT_SCHEMA,
+      authorizationSha256: canonicalStationSafetyAuthorizationHash(authorization),
+      authoritySha256,
+    };
+    const receipt: DesktopStationSafetyAuthorizationReceipt = {
+      ...receiptPayload,
+      recordMac: this.mac(receiptPayload),
+    };
+    const envelope: StoredAuthorizationEnvelope = { authorization, receipt };
+    writePrivateNoReplaceAtomic(
+      this.authorizationPath(authoritySha256),
+      `${JSON.stringify(envelope, null, 2)}\n`,
+    );
+    return structuredClone(envelope);
+  }
+
+  find(authority: DesktopStationSafetyProviderAuthority): DesktopStationSafetyAuthorizationEvidence | null {
+    if (!isDesktopStationSafetyProviderAuthority(authority)) throw new Error("Station safety authority is invalid.");
+    const path = this.authorizationPath(canonicalStationSafetyAuthorityHash(authority));
+    if (!existsSync(path)) return null;
+    let envelope: StoredAuthorizationEnvelope;
+    try {
+      envelope = JSON.parse(readPrivateFile(path, "Station safety authorization record")) as StoredAuthorizationEnvelope;
+    } catch (error) {
+      if (error instanceof Error && /symbolic link|private regular file|permissions|changed|read limit/i.test(error.message)) throw error;
+      throw new Error("Station safety authorization record is invalid.");
+    }
+    if (
+      !envelope
+      || typeof envelope !== "object"
+      || !exactKeys(envelope, ["authorization", "receipt"])
+      || !this.verify(authority, envelope.authorization, envelope.receipt)
+    ) throw new Error("Station safety authorization record is invalid.");
+    return structuredClone(envelope);
+  }
+
+  verify(
+    authority: DesktopStationSafetyProviderAuthority,
+    authorization: DesktopStationSafetyAuthorization,
+    receipt: DesktopStationSafetyAuthorizationReceipt,
+  ): boolean {
+    try {
+      if (!isDesktopStationSafetyProviderAuthority(authority)) return false;
+      if (!authorization || typeof authorization !== "object" || !exactKeys(authorization, [
+        "schemaVersion", "authorizationId", "authoritySha256", "stationRevisionId", "snapshotId",
+        "providerId", "providerRevision", "manualEvidenceSha256", "authorizer", "confirmed", "confirmedAt",
+      ])) return false;
+      if (!receipt || typeof receipt !== "object" || !exactKeys(receipt, [
+        "schemaVersion", "authorizationSha256", "authoritySha256", "recordMac",
+      ])) return false;
+      const authoritySha256 = canonicalStationSafetyAuthorityHash(authority);
+      if (
+        authorization.schemaVersion !== "qdevbot.station-safety-authorization/1"
+        || !authorization.authorizationId
+        || authorization.authoritySha256 !== authoritySha256
+        || authorization.stationRevisionId !== authority.stationRevisionId
+        || authorization.snapshotId !== authority.snapshotId
+        || authorization.providerId !== authority.providerId
+        || authorization.providerRevision !== authority.providerRevision
+        || !SHA256.test(authorization.manualEvidenceSha256)
+        || authorization.authorizer !== "local-user"
+        || authorization.confirmed !== true
+        || !Number.isFinite(Date.parse(authorization.confirmedAt))
+        || receipt.schemaVersion !== RECEIPT_SCHEMA
+        || receipt.authorizationSha256 !== canonicalStationSafetyAuthorizationHash(authorization)
+        || receipt.authoritySha256 !== authoritySha256
+        || !SHA256.test(receipt.recordMac)
+      ) return false;
+      const payload = {
+        schemaVersion: receipt.schemaVersion,
+        authorizationSha256: receipt.authorizationSha256,
+        authoritySha256: receipt.authoritySha256,
+      };
+      const expected = this.mac(payload);
+      return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(receipt.recordMac, "hex"));
+    } catch {
+      return false;
+    }
+  }
+
+  private authorizationPath(authoritySha256: string): string {
+    if (!SHA256.test(authoritySha256)) throw new Error("Station safety authority hash is invalid.");
+    return join(this.authorizationsPath, `${authoritySha256}.json`);
+  }
+
+  private mac(payload: object): string {
+    return createHmac("sha256", this.hostKey)
+      .update(RECEIPT_SCHEMA)
+      .update("\0")
+      .update(canonicalJson(payload))
+      .digest("hex");
+  }
+}

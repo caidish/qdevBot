@@ -1,0 +1,125 @@
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  chmodSync,
+  linkSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { DesktopStationSafetyProviderAuthorizationService } from "../../src/desktop/station-safety-provider-authorization-service.js";
+import type { DesktopStationSafetyProviderAuthority } from "../../src/desktop/station-safety-provider-registry.js";
+
+const roots: string[] = [];
+const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+
+function root(): string {
+  const path = mkdtempSync(join(tmpdir(), "qdevbot-safety-auth-"));
+  roots.push(path);
+  return path;
+}
+
+function authority(overrides: Partial<DesktopStationSafetyProviderAuthority> = {}): DesktopStationSafetyProviderAuthority {
+  return {
+    schemaVersion: "qdevbot.station-safety-authority/1",
+    stationId: "qdst_lab",
+    stationRevisionId: "revision-a",
+    snapshotId: "snapshot-a",
+    manifestSha256: sha("manifest"),
+    stationYamlSha256: sha("yaml"),
+    controlDescriptorSha256: sha("descriptor"),
+    runtimeFingerprintHash: sha("runtime"),
+    endpointIdentitySha256: sha("endpoint"),
+    credentialRef: "station-cred-11111111-1111-4111-8111-111111111111",
+    providerId: "lab.safe-provider",
+    providerRevision: sha("provider"),
+    providerImplementationSha256: sha("implementation"),
+    driverSourceSha256s: [sha("driver")],
+    healthReadbacks: [{ instrument: "dac", parameter: "voltage" }],
+    identityQueries: [{ instrument: "dac", parameter: "IDN" }],
+    finalReadbacks: [{ instrument: "dac", parameter: "voltage" }],
+    preserveStateSupported: false,
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true });
+});
+
+describe("DesktopStationSafetyProviderAuthorizationService", () => {
+  it("persists a private host-MAC receipt and verifies it after restart", () => {
+    const storagePath = root();
+    const first = new DesktopStationSafetyProviderAuthorizationService(storagePath);
+    const exact = authority();
+    const issued = first.issue({
+      authority: exact,
+      manualEvidenceSha256: sha("physical-protocol-report"),
+      confirmed: true,
+      confirmedAt: "2026-07-29T20:00:00.000Z",
+    });
+
+    expect(first.verify(exact, issued.authorization, issued.receipt)).toBe(true);
+    const restarted = new DesktopStationSafetyProviderAuthorizationService(storagePath);
+    expect(restarted.find(exact)).toEqual(issued);
+    expect(lstatSync(join(storagePath, ".station-safety-host-key")).mode & 0o777).toBe(0o600);
+    expect(lstatSync(join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`)).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`), "utf8"))
+      .not.toContain("Bearer");
+  });
+
+  it("requires literal true confirmation and never persists rejected authorization", () => {
+    const storagePath = root();
+    const service = new DesktopStationSafetyProviderAuthorizationService(storagePath);
+    for (const confirmed of [false, "true", 1, {}, null]) {
+      expect(() => service.issue({
+        authority: authority(),
+        manualEvidenceSha256: sha("evidence"),
+        confirmed: confirmed as true,
+      })).toThrow(/literal true/i);
+    }
+    expect(service.find(authority())).toBeNull();
+  });
+
+  it("rejects cross-Station and tampered authority, authorization, receipt, and MAC replay", () => {
+    const service = new DesktopStationSafetyProviderAuthorizationService(root());
+    const exact = authority();
+    const issued = service.issue({ authority: exact, manualEvidenceSha256: sha("evidence"), confirmed: true });
+    expect(service.verify({ ...exact, stationRevisionId: "revision-b" }, issued.authorization, issued.receipt)).toBe(false);
+    expect(service.verify({ ...exact, snapshotId: "snapshot-b" }, issued.authorization, issued.receipt)).toBe(false);
+    expect(service.verify(exact, { ...issued.authorization, manualEvidenceSha256: sha("other") }, issued.receipt)).toBe(false);
+    expect(service.verify(exact, issued.authorization, { ...issued.receipt, recordMac: sha("forged") })).toBe(false);
+  });
+
+  it("fails closed on symlink, hardlink, weak-permission, and corrupt authorization records", () => {
+    const storagePath = root();
+    const service = new DesktopStationSafetyProviderAuthorizationService(storagePath);
+    const exact = authority();
+    const issued = service.issue({ authority: exact, manualEvidenceSha256: sha("evidence"), confirmed: true });
+    const path = join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`);
+    const outside = join(storagePath, "outside.json");
+    writeFileSync(outside, readFileSync(path));
+
+    rmSync(path);
+    symlinkSync(outside, path);
+    expect(() => service.find(exact)).toThrow(/symbolic link/i);
+
+    rmSync(path);
+    linkSync(outside, path);
+    expect(() => service.find(exact)).toThrow(/private regular file/i);
+
+    rmSync(path);
+    writeFileSync(path, readFileSync(outside), { mode: 0o600 });
+    chmodSync(path, 0o644);
+    expect(() => service.find(exact)).toThrow(/permissions/i);
+
+    chmodSync(path, 0o600);
+    writeFileSync(path, "{broken\n");
+    expect(() => service.find(exact)).toThrow(/invalid/i);
+  });
+});

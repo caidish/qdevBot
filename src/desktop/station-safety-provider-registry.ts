@@ -206,6 +206,12 @@ function validAuthority(authority: DesktopStationSafetyProviderAuthority): boole
     && typeof authority.preserveStateSupported === "boolean";
 }
 
+export function isDesktopStationSafetyProviderAuthority(
+  value: unknown,
+): value is DesktopStationSafetyProviderAuthority {
+  return validAuthority(value as DesktopStationSafetyProviderAuthority);
+}
+
 function validAuthorizationEvidence(
   authority: DesktopStationSafetyProviderAuthority,
   evidence: DesktopStationSafetyAuthorizationEvidence,
