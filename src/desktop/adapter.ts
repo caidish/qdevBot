@@ -451,17 +451,44 @@ export class DesktopAdapter {
           await this.disposeAgentBinding(request.sessionId);
           return this.success(request, { disposed: true }) as DesktopResponse<M>;
         case "desktop.state.get": {
-          const binding = this.getAgentBinding(request.sessionId);
+          const authoritativeSessionId = request.sessionId ?? this.sessionId;
+          const binding = this.getAgentBinding(authoritativeSessionId);
           return this.success(request, {
             project: this.project?.getProject() ?? null,
             runtime: this.runtimeStatus(),
             selection: { experimentId: this.experimentId, sessionId: this.sessionId },
             harness: binding?.agent.getHarnessState() ?? null,
             safety: this.lifecycle?.getSafetyState() ?? null,
-          }) as DesktopResponse<M>;
+          }, authoritativeSessionId) as DesktopResponse<M>;
         }
         case "session.resume":
           return await this.resume(request as DesktopRequest<"session.resume">) as DesktopResponse<M>;
+        case "session.stop": {
+          const payload = request.payload as DesktopRequest<"session.stop">["payload"];
+          const project = this.requireProject(payload.projectId);
+          const experiment = project.getProject().experiments.find(
+            (candidate) => candidate.experimentId === payload.experimentId,
+          );
+          const session = experiment?.sessions.find((candidate) => candidate.sessionId === payload.sessionId);
+          if (!session || session.kernelMode !== "analysis") {
+            throw new Error(`Analysis Session ${payload.sessionId} does not belong to Experiment ${payload.experimentId}.`);
+          }
+          const binding = this.agentsBySession.get(payload.sessionId);
+          await binding?.agent.abort().catch(() => {});
+          const result = await this.requireLifecycle().stopAnalysisSession(
+            payload.sessionId,
+            payload.source ?? "user",
+          );
+          if (binding) await this.disposeBinding(binding);
+          this.appendAudit(
+            "lifecycle",
+            payload.source === "exit" ? "Analysis Session stopped by /exit" : "Analysis Session stopped",
+            {},
+            payload.experimentId,
+            payload.sessionId,
+          );
+          return this.success(request, result, payload.sessionId) as DesktopResponse<M>;
+        }
         case "project.create": {
           const payload = request.payload as { path: string; name: string };
           await this.closeCurrentProject(false);

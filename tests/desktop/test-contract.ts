@@ -45,6 +45,7 @@ describe("Desktop contract", () => {
       "abort",
       "dispose",
       "session.resume",
+      "session.stop",
       "experiment.start",
       "experiment.stop",
       "experiment.stop.preview",

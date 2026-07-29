@@ -296,6 +296,12 @@ export interface DesktopRequestPayloads {
     stationHealth: DesktopStationHealth;
     profile?: DesktopAgentProfile;
   };
+  "session.stop": {
+    projectId: string;
+    experimentId: string;
+    sessionId: string;
+    source?: "user" | "exit";
+  };
   "project.create": { path: string; name: string };
   "project.open": { path: string; initializeIfNeeded?: boolean };
   "project.close": { projectId: string; confirmStop?: boolean };
@@ -420,6 +426,7 @@ export interface DesktopResponsePayloads {
     safety: DesktopSafetyState | null;
   };
   "session.resume": { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus };
+  "session.stop": { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus };
   "project.create": { project: DesktopProjectSummary };
   "project.open": { project: DesktopProjectSummary };
   "project.close": { closed: true };
@@ -721,6 +728,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   dispose: true,
   "desktop.state.get": true,
   "session.resume": true,
+  "session.stop": true,
   "project.create": true,
   "project.open": true,
   "project.close": true,

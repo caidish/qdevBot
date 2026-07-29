@@ -32,6 +32,8 @@ afterEach(() => {
 });
 
 class FakeBridge implements DesktopAgentBridge {
+  constructor(private readonly bridgeId = 0) {}
+
   readonly sessionRef = "/tmp/fake-session.jsonl";
   readonly prompt = vi.fn(async (text: string) => {
     this.publish({ eventType: "agent.message.delta", payload: { text } });
@@ -70,7 +72,7 @@ class FakeBridge implements DesktopAgentBridge {
       memory: { categories: [] },
       mcp: { connected: true, toolNames: [] },
       plan: null,
-      workspace: { path: "/tmp/project" },
+      workspace: { path: `/tmp/project-${this.bridgeId}` },
       approval: { pending: false },
     };
   }
@@ -136,7 +138,7 @@ function setup(options: {
   const bridges: FakeBridge[] = [];
   const events: any[] = [];
   const createAgentBridge = vi.fn(async () => {
-    const bridge = new FakeBridge();
+    const bridge = new FakeBridge(bridges.length);
     bridges.push(bridge);
     return bridge;
   });
@@ -232,13 +234,14 @@ describe("DesktopAdapter", () => {
     const { adapter, createAgentBridge, experiment, projectPath, runtimeDriver } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
-    await adapter.handle(request("experiment.start", {
+    const started = await adapter.handle(request("experiment.start", {
       projectId,
       experimentId: experiment.experimentId,
       kernelMode: "control",
       model: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
     }));
+    const activeSessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
 
     const reinitialized = await adapter.handle(request("initialize", { projectPath }));
 
@@ -249,7 +252,12 @@ describe("DesktopAdapter", () => {
     expect(createAgentBridge).toHaveBeenCalledTimes(2);
     expect(runtimeDriver.stopKernel).not.toHaveBeenCalled();
     expect(await adapter.handle(request("desktop.state.get", {}))).toMatchObject({
-      payload: { runtime: { controlExperimentId: experiment.experimentId, instrMcp: "connected" } },
+      sessionId: activeSessionId,
+      payload: {
+        runtime: { controlExperimentId: experiment.experimentId, instrMcp: "connected" },
+        selection: { experimentId: experiment.experimentId, sessionId: activeSessionId },
+        harness: { workspace: { path: "/tmp/project-1" } },
+      },
     });
   });
 
@@ -384,6 +392,44 @@ describe("DesktopAdapter", () => {
     expect(confirmed.ok).toBe(true);
     expect(runtimeDriver.requestGracefulStop).toHaveBeenCalledOnce();
     expect(runtimeDriver.runSafetyFinalization).toHaveBeenCalledOnce();
+    expect(bridges[1].dispose).toHaveBeenCalledOnce();
+  });
+
+  it("stops the exact analysis Session confirmed after slash exit", async () => {
+    const { adapter, bridges, events, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+
+    bridges[1].requestExit();
+    expect(events.find((event) => event.eventType === "experiment.exit.requested")).toMatchObject({
+      experimentId: experiment.experimentId,
+      sessionId,
+    });
+    expect(runtimeDriver.stopKernel).not.toHaveBeenCalled();
+
+    const confirmed = await adapter.handle(request("session.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId,
+      source: "exit",
+    }, sessionId));
+
+    expect(confirmed).toMatchObject({
+      ok: true,
+      sessionId,
+      payload: { session: { sessionId, status: "stopped" }, runtime: { kernel: "stopped" } },
+    });
+    expect(runtimeDriver.stopKernel).toHaveBeenCalledWith("kernel-1");
+    expect(runtimeDriver.runSafetyFinalization).not.toHaveBeenCalled();
+    expect(bridges[1].abort).toHaveBeenCalledOnce();
     expect(bridges[1].dispose).toHaveBeenCalledOnce();
   });
 
