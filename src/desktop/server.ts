@@ -11,6 +11,7 @@ import { DesktopAdapter, type DesktopAdapterOptions } from "./adapter.js";
 
 export interface DesktopRequestHandler {
   handle(request: DesktopRequest): Promise<DesktopResponse>;
+  dispose?(): Promise<void>;
 }
 
 export interface DesktopAdapterServerOptions extends Omit<DesktopAdapterOptions, "emitEvent"> {
@@ -86,7 +87,11 @@ export async function startDesktopAdapterServer(options: DesktopAdapterServerOpt
     createAgentBridge: options.createAgentBridge,
     emitEvent: writeMessage,
   });
-  await runDesktopProtocolConnection({ input, output, errorOutput, handler: adapter });
+  try {
+    await runDesktopProtocolConnection({ input, output, errorOutput, handler: adapter });
+  } finally {
+    await adapter.dispose?.();
+  }
 }
 
 /** Serves one transport connection against an already-owned adapter instance. */

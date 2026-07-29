@@ -556,6 +556,11 @@ export class DesktopAdapter {
     this.codeOssRevision = options.codeOssRevision ?? QDEVBOT_CODE_OSS_REVISION;
   }
 
+  /** Release every Project-owned Agent, kernel, simulator, and Jupyter process. */
+  async dispose(): Promise<void> {
+    await this.closeCurrentProject(true);
+  }
+
   async handle<M extends DesktopRequestMethod>(request: DesktopRequest<M>): Promise<DesktopResponse<M>> {
     return await this.requestContext.run(request.requestId, () => this.handleRequest(request));
   }

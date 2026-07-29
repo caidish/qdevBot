@@ -189,6 +189,7 @@ export async function startDesktopSupervisorServer(
       closed = true;
       for (const client of clients) client.destroy();
       await closeServer(server);
+      await adapter.dispose?.();
       if (existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
       if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) {
         const recordedPid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
