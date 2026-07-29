@@ -842,6 +842,7 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Gate control and recovery on a nonce-bound real Jupyter InstrMCP consent-frontend attestation before any Station health read; fail closed and reap the new kernel on timeout.
 - [x] Add measurement/coding profile persistence and real InstrMCP tool/parameter configuration RPCs with policy-locked Desktop safety blocks.
 - [x] Prove the real CLI supervisor survives one window transport closing and accepts a second client on the same daemon PID without replaying ambiguous requests.
+- [x] Add a bounded, Project-owned persistent Session view endpoint so reload/resume can hydrate messages, thinking and tool results without accepting arbitrary filesystem paths.
 - [ ] Switch the built-in extension from per-window stdio ownership to the persistent supervisor and hydrate reload state through `desktop.state.get` without closing an active Project.
 - [ ] Wire the explicit consent-frontend-required event to automatic real JupyterLab attachment; never claim control readiness before the attested event.
 - [x] Add the independently reviewed fail-closed PRD test registry, 365 atomic schema cases, 85-case CLI inventory, manual plan and release verifier self-tests.

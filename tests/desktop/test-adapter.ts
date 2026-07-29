@@ -199,6 +199,7 @@ describe("DesktopAdapter", () => {
     expect(response.ok).toBe(true);
     expect(response.schemaVersion).toBe(DESKTOP_SCHEMA_VERSION);
     expect((response.payload as any).capabilities).toContain("session.resume");
+    expect((response.payload as any).capabilities).toContain("session.view.get");
     expect((response.payload as any).capabilities).toContain("desktop.state.get");
     expect(createAgentBridge).toHaveBeenCalledWith(expect.objectContaining({
       cwd: projectPath,
@@ -215,6 +216,56 @@ describe("DesktopAdapter", () => {
         selection: { experimentId: null, sessionId: null },
         harness: { model: { modelId: "gpt-5.6-terra", thinkingLevel: "xhigh" } },
       },
+    });
+  });
+
+  it("hydrates the current branch of a linked persistent Session without accepting caller paths", async () => {
+    const { adapter, experiment, projectPath } = setup();
+    const project = DesktopProjectStore.open(projectPath);
+    const sourceSession = project.getProject().experiments[0]!.sessions[0]!;
+    const sessionRef = join(projectPath, "agent-history.jsonl");
+    const records = [
+      { type: "session", version: 3, id: "pi-session", timestamp: "2026-07-29T00:00:00.000Z", cwd: projectPath },
+      { type: "message", id: "entry-user", parentId: null, timestamp: "2026-07-29T00:00:01.000Z", message: { role: "user", content: "measure gate", timestamp: Date.parse("2026-07-29T00:00:01.000Z") } },
+      { type: "message", id: "entry-assistant", parentId: "entry-user", timestamp: "2026-07-29T00:00:02.000Z", message: { role: "assistant", content: [
+        { type: "thinking", thinking: "checking constraints" },
+        { type: "text", text: "Reading the gate." },
+        { type: "toolCall", id: "call-1", name: "qcodes_get_parameter", arguments: { instrument: "gate", parameter: "voltage" } },
+      ], timestamp: Date.parse("2026-07-29T00:00:02.000Z"), stopReason: "toolUse", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, provider: "openai", model: "gpt-5.6-terra", api: "openai-completions" } },
+      { type: "message", id: "entry-tool", parentId: "entry-assistant", timestamp: "2026-07-29T00:00:03.000Z", message: { role: "toolResult", toolCallId: "call-1", toolName: "qcodes_get_parameter", content: [{ type: "text", text: "0.125 V" }], isError: false, timestamp: Date.parse("2026-07-29T00:00:03.000Z") } },
+    ];
+    writeFileSync(sessionRef, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+    project.updateSession(sourceSession.sessionId, { qdevbotSessionRef: sessionRef });
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+
+    const response = await adapter.handle(request("session.view.get", {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: sourceSession.sessionId,
+    }, sourceSession.sessionId));
+
+    expect(response).toMatchObject({
+      ok: true,
+      sessionId: sourceSession.sessionId,
+      payload: {
+        sessionId: sourceSession.sessionId,
+        truncated: false,
+        items: [
+          { kind: "user", text: "measure gate" },
+          { kind: "thinking", text: "checking constraints" },
+          { kind: "assistant", text: "Reading the gate." },
+          { kind: "tool", toolCallId: "call-1", name: "qcodes_get_parameter", status: "done", isError: false },
+        ],
+      },
+    });
+    expect(await adapter.handle(request("session.view.get", {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: sourceSession.sessionId,
+    }, "different-session"))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("does not match") },
     });
   });
 

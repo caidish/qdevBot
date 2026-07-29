@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-agent";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
 import { subscribeToSession } from "../events.js";
 import { matchCommandsWithInfo } from "../tui/commands.js";
@@ -25,6 +26,7 @@ import {
   type DesktopRequest,
   type DesktopRequestMethod,
   type DesktopResponse,
+  type DesktopSessionViewItem,
   type DesktopStationHealth,
   type DesktopStationSummary,
 } from "./contract.js";
@@ -87,6 +89,148 @@ function validateInstrMcpParamFilter(value: DesktopInstrMcpParamFilter): Desktop
     drivers[driver] = { hidden: [...new Set(hidden)] };
   }
   return { enabled: value.enabled, drivers };
+}
+
+const MAX_SESSION_VIEW_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_SESSION_VIEW_ITEMS = 1_000;
+const MAX_SESSION_VIEW_VALUE_CHARS = 32_000;
+
+function sessionTimestamp(value: unknown, fallback: string): string {
+  const parsed = typeof value === "number" ? new Date(value) : new Date(String(value ?? ""));
+  return Number.isNaN(parsed.valueOf()) ? fallback : parsed.toISOString();
+}
+
+function sessionContentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return String(content ?? "");
+  return content.map((part) => {
+    if (!part || typeof part !== "object") return "";
+    const value = part as Record<string, unknown>;
+    if (value.type === "text") return String(value.text ?? "");
+    if (value.type === "image") return "[Image omitted from Desktop history]";
+    return "";
+  }).filter(Boolean).join("\n");
+}
+
+function sessionViewValue(value: unknown, depth = 0): unknown {
+  if (value === null || typeof value === "number" || typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    return value.length <= MAX_SESSION_VIEW_VALUE_CHARS
+      ? value
+      : `${value.slice(0, MAX_SESSION_VIEW_VALUE_CHARS)}… [truncated]`;
+  }
+  if (depth >= 6) return "[nested value omitted]";
+  if (Array.isArray(value)) return value.slice(0, 100).map((item) => sessionViewValue(item, depth + 1));
+  if (!value || typeof value !== "object") return String(value);
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+    .slice(0, 100)
+    .map(([key, item]) => [key, sessionViewValue(item, depth + 1)]));
+}
+
+function currentSessionBranch(entries: SessionEntry[]): SessionEntry[] {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const branch: SessionEntry[] = [];
+  let cursor = entries.at(-1);
+  const visited = new Set<string>();
+  while (cursor && !visited.has(cursor.id)) {
+    branch.push(cursor);
+    visited.add(cursor.id);
+    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+  }
+  return branch.reverse();
+}
+
+function sessionViewItems(entries: SessionEntry[]): { items: DesktopSessionViewItem[]; truncated: boolean } {
+  const items: DesktopSessionViewItem[] = [];
+  const toolItems = new Map<string, number>();
+  for (const entry of currentSessionBranch(entries)) {
+    if (entry.type !== "message" && entry.type !== "custom_message") continue;
+    const message = entry.type === "message"
+      ? entry.message as unknown as Record<string, unknown>
+      : {
+          role: "custom",
+          content: entry.content,
+          display: entry.display,
+          timestamp: entry.timestamp,
+        };
+    const role = message.role;
+    const timestamp = sessionTimestamp(message.timestamp, entry.timestamp);
+    if (role === "user" || (role === "custom" && message.display === true)) {
+      const text = sessionContentText(message.content);
+      if (text) items.push({ kind: "user", id: entry.id, text, timestamp });
+      continue;
+    }
+    if (role === "assistant" && Array.isArray(message.content)) {
+      for (const [index, rawPart] of message.content.entries()) {
+        if (!rawPart || typeof rawPart !== "object") continue;
+        const part = rawPart as Record<string, unknown>;
+        if (part.type === "text" && String(part.text ?? "")) {
+          items.push({ kind: "assistant", id: `${entry.id}:text:${index}`, text: String(part.text), timestamp });
+        } else if (part.type === "thinking" && String(part.thinking ?? "")) {
+          items.push({ kind: "thinking", id: `${entry.id}:thinking:${index}`, text: String(part.thinking), timestamp });
+        } else if (part.type === "toolCall") {
+          const toolCallId = String(part.id ?? `${entry.id}:${index}`);
+          toolItems.set(toolCallId, items.length);
+          items.push({
+            kind: "tool",
+            id: `${entry.id}:tool:${index}`,
+            toolCallId,
+            name: String(part.name ?? "tool"),
+            input: sessionViewValue(part.arguments),
+            status: "running",
+            timestamp,
+          });
+        }
+      }
+      if (typeof message.errorMessage === "string" && message.errorMessage) {
+        items.push({ kind: "assistant", id: `${entry.id}:error`, text: message.errorMessage, timestamp });
+      }
+      continue;
+    }
+    if (role === "toolResult") {
+      const toolCallId = String(message.toolCallId ?? entry.id);
+      const existingIndex = toolItems.get(toolCallId);
+      const output = Array.isArray(message.content)
+        ? sessionContentText(message.content)
+        : sessionViewValue(message.content);
+      if (existingIndex !== undefined) {
+        const existing = items[existingIndex];
+        if (existing?.kind === "tool") {
+          items[existingIndex] = { ...existing, output, isError: message.isError === true, status: "done" };
+        }
+      } else {
+        items.push({
+          kind: "tool",
+          id: entry.id,
+          toolCallId,
+          name: String(message.toolName ?? "tool"),
+          input: null,
+          output,
+          isError: message.isError === true,
+          status: "done",
+          timestamp,
+        });
+      }
+      continue;
+    }
+    if (role === "bashExecution") {
+      items.push({
+        kind: "tool",
+        id: entry.id,
+        toolCallId: entry.id,
+        name: "bash",
+        input: { command: sessionViewValue(message.command) },
+        output: sessionViewValue(message.output),
+        isError: typeof message.exitCode === "number" && message.exitCode !== 0,
+        status: "done",
+        timestamp,
+      });
+    }
+  }
+  return {
+    items: items.slice(-MAX_SESSION_VIEW_ITEMS),
+    truncated: items.length > MAX_SESSION_VIEW_ITEMS,
+  };
 }
 
 export type DesktopAgentBridgeEvent = {
@@ -462,6 +606,39 @@ export class DesktopAdapter {
             harness: binding?.agent.getHarnessState() ?? null,
             safety: this.lifecycle?.getSafetyState() ?? null,
           }, authoritativeSessionId) as DesktopResponse<M>;
+        }
+        case "session.view.get": {
+          const payload = request.payload as DesktopRequest<"session.view.get">["payload"];
+          if (request.sessionId !== payload.sessionId) {
+            throw new Error("Session view request context does not match the requested Session.");
+          }
+          const project = this.requireProject(payload.projectId);
+          const experiment = project.getProject().experiments.find(
+            (candidate) => candidate.experimentId === payload.experimentId,
+          );
+          const session = experiment?.sessions.find(
+            (candidate) => candidate.sessionId === payload.sessionId,
+          );
+          if (!session) throw new Error("Session does not belong to this Desktop Experiment.");
+          if (!session.qdevbotSessionRef) throw new Error("This Session has no persistent Agent history.");
+          const sessionRef = resolve(session.qdevbotSessionRef);
+          if (!existsSync(sessionRef)) throw new Error("The persistent Agent history file is unavailable.");
+          const stats = statSync(sessionRef);
+          if (!stats.isFile()) throw new Error("The persistent Agent history reference is not a file.");
+          if (stats.size > MAX_SESSION_VIEW_FILE_BYTES) {
+            throw new Error("The persistent Agent history is too large to display safely.");
+          }
+          const parsed = parseSessionEntries(readFileSync(sessionRef, "utf8"));
+          const header = parsed.find((entry) => entry.type === "session");
+          if (!header || resolve(header.cwd) !== resolve(project.projectPath)) {
+            throw new Error("The persistent Agent history does not belong to this Desktop Project.");
+          }
+          const view = sessionViewItems(parsed.filter((entry): entry is SessionEntry => entry.type !== "session"));
+          return this.success(request, {
+            sessionId: session.sessionId,
+            items: view.items,
+            truncated: view.truncated,
+          }, session.sessionId) as DesktopResponse<M>;
         }
         case "session.resume":
           return await this.resume(request as DesktopRequest<"session.resume">) as DesktopResponse<M>;

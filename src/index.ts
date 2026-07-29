@@ -35,6 +35,7 @@ export {
   type DesktopProjectSummary,
   type DesktopExperimentSummary,
   type DesktopSessionSummary,
+  type DesktopSessionViewItem,
   type DesktopRuntimeStatus,
   type DesktopStationHealth,
   type DesktopStationSummary,

@@ -141,6 +141,22 @@ export interface DesktopSessionSummary {
   endedAt?: string;
 }
 
+export type DesktopSessionViewItem =
+  | { kind: "user"; id: string; text: string; timestamp: string }
+  | { kind: "assistant"; id: string; text: string; timestamp: string }
+  | { kind: "thinking"; id: string; text: string; timestamp: string }
+  | {
+      kind: "tool";
+      id: string;
+      toolCallId: string;
+      name: string;
+      input: unknown;
+      output?: unknown;
+      isError?: boolean;
+      status: "running" | "done";
+      timestamp: string;
+    };
+
 export interface DesktopExperimentSummary {
   experimentId: string;
   name: string;
@@ -289,6 +305,7 @@ export interface DesktopRequestPayloads {
   abort: Record<string, never>;
   dispose: Record<string, never>;
   "desktop.state.get": Record<string, never>;
+  "session.view.get": { projectId: string; experimentId: string; sessionId: string };
   "session.resume": {
     sessionRef: string;
     projectPath: string;
@@ -426,6 +443,11 @@ export interface DesktopResponsePayloads {
     selection: { experimentId: string | null; sessionId: string | null };
     harness: DesktopHarnessState | null;
     safety: DesktopSafetyState | null;
+  };
+  "session.view.get": {
+    sessionId: string;
+    items: DesktopSessionViewItem[];
+    truncated: boolean;
   };
   "session.resume": { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus };
   "session.stop": { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus };
@@ -729,6 +751,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   abort: true,
   dispose: true,
   "desktop.state.get": true,
+  "session.view.get": true,
   "session.resume": true,
   "session.stop": true,
   "project.create": true,
