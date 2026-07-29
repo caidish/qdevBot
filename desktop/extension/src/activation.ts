@@ -16,6 +16,8 @@ export interface AdapterHubOptions {
   }) => DesktopChildBridge;
   /** Host-level diagnostics surface (e.g. showErrorMessage in the extension). */
   onHostDiagnostics?: (diagnostics: BridgeDiagnostics) => void;
+  /** Optional tap on every adapter event (native notification mapping). */
+  onAnyEvent?: (event: Record<string, unknown>) => void;
 }
 
 export class AdapterHub {
@@ -26,6 +28,7 @@ export class AdapterHub {
     this.bridge = options.spawnBridge({
       onEvent: (event) => {
         for (const router of this.routers) router.onBridgeEvent(event);
+        options.onAnyEvent?.(event);
       },
       onDiagnostics: (diagnostics) => {
         for (const router of this.routers) router.onBridgeDiagnostics(diagnostics);
@@ -42,6 +45,11 @@ export class AdapterHub {
 
   get routerCount(): number {
     return this.routers.size;
+  }
+
+  /** Forward a deep-link target to every attached webview. */
+  broadcastDeepLink(target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }): void {
+    for (const router of this.routers) router.onDeepLink(target);
   }
 
   async start(): Promise<void> {

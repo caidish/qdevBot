@@ -22,6 +22,7 @@ import type {
 import {
   ADAPTER_CAPABILITIES,
   FIXTURE_SLASH_CANDIDATES,
+  fixtureAuditLog,
   fixtureConfig,
   fixtureHarnessState,
   fixtureManagedRuntime,
@@ -55,6 +56,7 @@ export class MockTransport implements DesktopTransport {
   private readingsTick = 0;
   private lastValidatedHash: string | undefined;
   private safety: DesktopSafetyState = { safetyLock: false };
+  private auditLog = fixtureAuditLog("squid-tip-vi-sweep-a1b2c3d4");
   private managed: DesktopManagedRuntimeSummary = fixtureManagedRuntime("ready");
   private environments: DesktopRuntimeEnvironmentSummary[] = [
     fixtureConfig().environment!,
@@ -523,6 +525,23 @@ export class MockTransport implements DesktopTransport {
         });
       }
       case "project.files.list": {
+        const payload = request.payload as { relativePath?: string };
+        if (payload.relativePath?.startsWith("data/")) {
+          return this.success(request, {
+            entries: [
+              { name: "vi-sweep-run17.csv", path: "data/squid-tip-vi-sweep-a1b2c3d4/vi-sweep-run17.csv", type: "file" as const, modifiedAt: "2026-07-27T18:10:00.000Z" },
+              { name: "field-map.png", path: "data/squid-tip-vi-sweep-a1b2c3d4/field-map.png", type: "file" as const, modifiedAt: "2026-07-27T18:12:00.000Z" },
+            ],
+          });
+        }
+        if (payload.relativePath?.startsWith("artifacts/")) {
+          return this.success(request, {
+            entries: [
+              { name: "sweep-figure.png", path: "artifacts/squid-tip-vi-sweep-a1b2c3d4/sweep-figure.png", type: "file" as const, modifiedAt: "2026-07-27T18:14:00.000Z" },
+              { name: "analysis-notes.md", path: "artifacts/squid-tip-vi-sweep-a1b2c3d4/analysis-notes.md", type: "file" as const, modifiedAt: "2026-07-28T09:20:00.000Z" },
+            ],
+          });
+        }
         return this.success(request, {
           entries: [
             { name: "experiments", path: "experiments", type: "directory" as const, modifiedAt: "2026-07-21T09:00:00.000Z" },
@@ -536,6 +555,15 @@ export class MockTransport implements DesktopTransport {
         const payload = request.payload as { relativePath: string };
         if (payload.relativePath.includes("..")) {
           return this.failure(request, "INVALID_PATH", "Paths outside the Project are not readable.", true);
+        }
+        if (payload.relativePath.endsWith(".png")) {
+          return this.failure(request, "BINARY_FILE", "Binary file — open it in JupyterLab instead of previewing.", true);
+        }
+        if (payload.relativePath.endsWith(".csv")) {
+          const content = "bias_mV,lockin_x_uV\n-10.0,0.42\n-9.9,0.44\n";
+          return this.success(request, {
+            file: { path: payload.relativePath, content, encoding: "utf8" as const, size: content.length, modifiedAt: "2026-07-27T18:10:00.000Z", sha256: "sha256:csv-fixture" },
+          });
         }
         if (!payload.relativePath.endsWith(".md")) {
           return this.failure(request, "FILE_NOT_FOUND", `No such Project file: ${payload.relativePath}`, true);
@@ -551,6 +579,15 @@ export class MockTransport implements DesktopTransport {
             sha256: "sha256:readme-fixture",
           },
         });
+      }
+      case "audit.list": {
+        const payload = request.payload as { experimentId: string; after?: string; limit?: number };
+        const all = this.auditLog.filter((entry) => entry.details?.experimentId === payload.experimentId || !entry.details?.experimentId);
+        const start = payload.after ? all.findIndex((entry) => entry.auditId === payload.after) + 1 : 0;
+        const limit = payload.limit ?? 50;
+        const slice = all.slice(Math.max(0, start), Math.max(0, start) + limit);
+        const next = Math.max(0, start) + limit < all.length ? slice.at(-1)?.auditId : undefined;
+        return this.success(request, { entries: structuredClone(slice), next });
       }
       case "experiment.start": {
         const payload = request.payload as { experimentId: string; kernelMode: "control" | "analysis"; model: string };

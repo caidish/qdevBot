@@ -5,6 +5,7 @@
  */
 
 import type {
+  DesktopAuditEntry,
   DesktopDashboardLayout,
   DesktopHarnessState,
   DesktopProjectSummary,
@@ -376,6 +377,68 @@ export function fixtureStationCatalog(): StationCatalog {
         "initial_value in a QCoDeS station.yaml writes to hardware at load_instrument time. Desktop never generates implicit initial values; setting an initial state is an explicit consented action.",
     },
   };
+}
+
+export function fixtureAuditLog(experimentId: string): DesktopAuditEntry[] {
+  const at = (minute: number) => new Date(Date.UTC(2026, 6, 28, 9, minute)).toISOString();
+  return [
+    {
+      auditId: "audit-01",
+      occurredAt: at(1),
+      category: "lifecycle",
+      summary: "Control session started (kernel control-1)",
+      details: { experimentId, kernelMode: "control" },
+    },
+    {
+      auditId: "audit-02",
+      occurredAt: at(3),
+      category: "station",
+      summary: "Station health check passed — 3 instruments, no failures",
+      details: { experimentId, endpoint: "http://127.0.0.1:3000", instruments: 3 },
+    },
+    {
+      auditId: "audit-03",
+      occurredAt: at(5),
+      category: "agent",
+      summary: "Agent plan accepted: 201-point V-I sweep at B = 0 T",
+      details: { experimentId, planSteps: 2 },
+    },
+    {
+      auditId: "audit-04",
+      occurredAt: at(6),
+      category: "consent",
+      summary: "Consent granted for run_measurement (this session only)",
+      details: { experimentId, decision: "allowed", sessionScopedAlwaysAllow: false, authorization: "Bearer •••redacted-fixture•••" },
+    },
+    {
+      auditId: "audit-05",
+      occurredAt: at(12),
+      category: "tool",
+      summary: "read_station completed in 312 ms",
+      details: { experimentId, durationMs: 312 },
+    },
+    {
+      auditId: "audit-06",
+      occurredAt: at(18),
+      category: "data",
+      summary: "Run 17 written to data/squid-tip-vi-sweep-a1b2c3d4/vi-sweep-run17.csv",
+      details: { experimentId, path: "data/squid-tip-vi-sweep-a1b2c3d4/vi-sweep-run17.csv" },
+    },
+    {
+      auditId: "audit-07",
+      occurredAt: at(20),
+      category: "safety",
+      summary: "Safety-finalization sequence verified (dry run)",
+      details: { experimentId, result: "completed" },
+    },
+    {
+      auditId: "audit-08",
+      occurredAt: at(24),
+      category: "recovery",
+      summary: "InstrMCP reconnect succeeded after transient timeout",
+      details: { experimentId, component: "instrMCP" },
+    },
+  ];
 }
 
 export interface SlashCandidate {

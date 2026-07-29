@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 import { buildLabFileUrl, labRootUrl } from "../../transport/laburl";
+import { AuditDataPane } from "../audit/AuditDataPane";
 
 const CELL_STATUS_DOT: Record<string, string> = {
   completed: "ok",
@@ -20,7 +21,7 @@ const CELL_STATUS_DOT: Record<string, string> = {
 export function NotebookPane() {
   const store = useDesktopStore();
   const { notebook, notebookLoading, files, filesLoading, runtime, selection } = useDesktopState();
-  const [tab, setTab] = useState<"notebook" | "files">("notebook");
+  const [tab, setTab] = useState<"notebook" | "files" | "audit">("notebook");
   const [expanded, setExpanded] = useState(false);
   const [labPath, setLabPath] = useState<string | null>(null);
   const [preview, setPreview] = useState<{
@@ -69,6 +70,15 @@ export function NotebookPane() {
             data-testid="tab-files"
           >
             Files
+          </button>
+          <button
+            className={`qdb-tab${tab === "audit" ? " qdb-tab--active" : ""}`}
+            onClick={() => setTab("audit")}
+            role="tab"
+            aria-selected={tab === "audit"}
+            data-testid="tab-audit"
+          >
+            Audit &amp; Data
           </button>
         </div>
         <div className="qdb-topbar-spacer" />
@@ -173,6 +183,8 @@ export function NotebookPane() {
           )}
         </div>
       )}
+
+      {tab === "audit" && !expanded && <AuditDataPane />}
 
       {expanded && iframeSrc && (
         <iframe

@@ -81,7 +81,7 @@ interface CompletionCandidate {
 
 function Composer() {
   const store = useDesktopStore();
-  const { turnActive } = useDesktopState();
+  const { turnActive, agentUnavailable } = useDesktopState();
   const [value, setValue] = useState("");
   const [candidates, setCandidates] = useState<CompletionCandidate[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -175,6 +175,12 @@ function Composer() {
         </div>
       )}
       <div className="qdb-composer-inner">
+        {agentUnavailable && (
+          <p className="qdb-composer-degraded" role="status" data-testid="composer-degraded">
+            The Agent reported an error — prompts remain available; notebook, files, audit, and data browsing are
+            unaffected.
+          </p>
+        )}
         <div className="qdb-composer-box">
           <textarea
             ref={inputRef}
@@ -210,7 +216,7 @@ function Composer() {
 /** Agent-first conversation pane: session strip, stream, error banner, composer. */
 export function AgentPane() {
   const store = useDesktopStore();
-  const { stream, agentError, harness, agentSessionId } = useDesktopState();
+  const { stream, agentError, harness, agentSessionId, agentUnavailable } = useDesktopState();
   return (
     <section className="qdb-agent" data-testid="agent-pane">
       <div className="qdb-session-strip" data-testid="session-strip">
@@ -220,6 +226,11 @@ export function AgentPane() {
         {agentSessionId && (
           <span className="qdb-session-strip-item qdb-session-strip-id" data-testid="session-id">
             {agentSessionId}
+          </span>
+        )}
+        {agentUnavailable && (
+          <span className="qdb-tag qdb-tag--warn" data-testid="session-unavailable">
+            agent unavailable
           </span>
         )}
       </div>

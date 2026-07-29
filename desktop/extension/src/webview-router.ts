@@ -21,10 +21,14 @@ export interface WebviewRouterOptions {
 
 type WebviewInbound =
   | { channel: "desktop-request"; request: Record<string, unknown> }
+  | { channel: "webview-ready" }
   | { channel: "pick-directory"; title?: string; nonce: string }
   | { channel: "pick-file"; title?: string; filters?: Array<{ name: string; extensions: string[] }>; nonce: string };
 
 export class WebviewRouter {
+  private ready = false;
+  private pendingDeepLink: unknown = null;
+
   constructor(private readonly options: WebviewRouterOptions) {
     options.webview.onDidReceiveMessage((message) => {
       void this.onWebviewMessage(message as WebviewInbound);
@@ -37,12 +41,28 @@ export class WebviewRouter {
     this.post({ channel: "desktop-event", event });
   }
 
+  onDeepLink(target: unknown): void {
+    if (!this.ready) {
+      this.pendingDeepLink = target;
+      return;
+    }
+    this.post({ channel: "deep-link", target });
+  }
+
   onBridgeDiagnostics(diagnostics: BridgeDiagnostics): void {
     this.post({ channel: "adapter-diagnostics", diagnostics });
   }
 
   private async onWebviewMessage(message: WebviewInbound): Promise<void> {
     if (!message || typeof message !== "object") return;
+    if (message.channel === "webview-ready") {
+      this.ready = true;
+      if (this.pendingDeepLink !== null) {
+        this.post({ channel: "deep-link", target: this.pendingDeepLink });
+        this.pendingDeepLink = null;
+      }
+      return;
+    }
     if (message.channel === "desktop-request") {
       try {
         const response = await this.options.bridge.request(message.request);

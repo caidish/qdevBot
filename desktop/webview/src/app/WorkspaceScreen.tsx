@@ -5,6 +5,7 @@ import { DashboardWindow } from "../features/observability/DashboardWindow";
 import { InstrumentListWindow } from "../features/observability/InstrumentListWindow";
 import { ProjectManager } from "../features/project-manager/ProjectManager";
 import { RecoveryBanner, SafetyLockBanner } from "../features/safety/SafetyBanners";
+import { ApprovalBanner } from "../features/status/ApprovalBanner";
 import { TopBarRuntime } from "../features/status/RuntimeStrip";
 import { useDesktopState, useDesktopStore } from "../state/desktop-store";
 
@@ -80,6 +81,7 @@ export function WorkspaceScreen() {
       <ExitRequestBanner />
       <SafetyLockBanner />
       <RecoveryBanner />
+      <ApprovalBanner />
       <div className="qdb-workspace">
         <ProjectManager />
         <div className="qdb-agent-column">

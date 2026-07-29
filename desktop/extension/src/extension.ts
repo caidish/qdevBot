@@ -8,6 +8,7 @@ import * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
 import { AdapterHub, activateWithHandshake } from "./activation";
 import { DesktopChildBridge } from "./child-bridge";
+import { mapDesktopEventToNotification, shouldNotifyNatively } from "./notifications";
 import { WebviewRouter } from "./webview-router";
 
 const WEBVIEW_DIST = "webview-ui";
@@ -90,6 +91,27 @@ class QdevbotWorkspaceProvider implements vscode.WebviewViewProvider {
 
 export function activate(context: vscode.ExtensionContext): void {
   const { command, args } = resolveAdapterCommand(context);
+
+  const showNative = async (spec: {
+    severity: "info" | "warning" | "error";
+    title: string;
+    body: string;
+    deepLink?: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null };
+  }) => {
+    const action = "Open QDevBot";
+    const show =
+      spec.severity === "error"
+        ? vscode.window.showErrorMessage
+        : spec.severity === "warning"
+          ? vscode.window.showWarningMessage
+          : vscode.window.showInformationMessage;
+    const picked = await show(`${spec.title} — ${spec.body}`, action);
+    if (picked === action) {
+      await vscode.commands.executeCommand("workbench.view.extension.qdevbot");
+      if (spec.deepLink) hub.broadcastDeepLink(spec.deepLink);
+    }
+  };
+
   const hub = new AdapterHub({
     spawnBridge: (sinks) =>
       new DesktopChildBridge({
@@ -99,6 +121,15 @@ export function activate(context: vscode.ExtensionContext): void {
         onEvent: sinks.onEvent,
         onDiagnostics: sinks.onDiagnostics,
       }),
+    onAnyEvent: (event) => {
+      const spec = mapDesktopEventToNotification(
+        event as unknown as Parameters<typeof mapDesktopEventToNotification>[0],
+        { windowFocused: vscode.window.state.focused },
+      );
+      if (spec && shouldNotifyNatively(spec, { windowFocused: vscode.window.state.focused })) {
+        void showNative(spec);
+      }
+    },
     onHostDiagnostics: (diagnostics) => {
       if (diagnostics.phase === "handshake" || (diagnostics.phase === "running" && diagnostics.exitCode !== 0)) {
         void vscode.window.showErrorMessage(

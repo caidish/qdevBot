@@ -561,6 +561,88 @@ button:disabled {
   display: none;
 }
 
+/* audit & data */
+
+.qdb-audit {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--qdb-space-3);
+}
+
+.qdb-audit-list {
+  margin: 0 0 var(--qdb-space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.qdb-audit-row {
+  border-bottom: 1px solid var(--qdb-border);
+}
+
+.qdb-audit-main {
+  display: flex;
+  align-items: center;
+  gap: var(--qdb-space-2);
+  width: 100%;
+  padding: 6px 2px;
+  border: 0;
+  background: transparent;
+  font-size: var(--qdb-font-size-sm);
+  text-align: left;
+}
+
+.qdb-audit-time {
+  color: var(--qdb-text-tertiary);
+  font-size: var(--qdb-font-size-xs);
+  font-family: var(--qdb-font-mono);
+  white-space: nowrap;
+}
+
+.qdb-audit-summary {
+  flex: 1;
+  min-width: 0;
+  color: var(--qdb-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qdb-audit-details {
+  margin: 0 0 var(--qdb-space-2);
+  padding: var(--qdb-space-2);
+  border: 1px solid var(--qdb-border);
+  border-radius: var(--qdb-radius);
+  background: var(--qdb-bg);
+  font-family: var(--qdb-font-mono);
+  font-size: var(--qdb-font-size-xs);
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+/* approval mirror */
+
+.qdb-approval-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--qdb-space-3);
+  padding: 6px var(--qdb-space-4);
+  border-bottom: 1px solid var(--qdb-warn);
+  background: var(--qdb-warn-subtle);
+  font-size: var(--qdb-font-size-sm);
+}
+
+.qdb-approval-banner > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.qdb-approval-tag {
+  color: var(--qdb-warn);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 /* ---------- project manager ---------- */
 
 .qdb-pm {
@@ -861,6 +943,12 @@ button:disabled {
   resize: none;
   font-size: var(--qdb-font-size);
   line-height: var(--qdb-line-height);
+}
+
+.qdb-composer-degraded {
+  margin: 0 0 var(--qdb-space-2);
+  color: var(--qdb-warn);
+  font-size: var(--qdb-font-size-xs);
 }
 
 .qdb-completion {

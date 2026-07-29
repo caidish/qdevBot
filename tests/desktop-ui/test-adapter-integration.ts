@@ -294,4 +294,67 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
     const { stations } = await client.call("station.list", {});
     expect(stations.map((station) => station.stationId)).toContain(created.station.stationId);
   });
+
+  it("AUD-INT: audit.list pages real audit entries written by adapter actions", async () => {
+    // tutorial.create + dashboard.layout.save write real audit entries
+    // through the backend audit store (not a mock).
+    const tutorialPath = join(root, "tutorial-audit");
+    const { experiment } = await client.call("tutorial.create", { path: tutorialPath });
+    const { project } = await client.call("project.open", { path: tutorialPath });
+    await client.call("dashboard.layout.save", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      layout: {
+        experimentId: experiment.experimentId,
+        name: "audit-fixture",
+        cards: [],
+        updatedAt: new Date().toISOString(),
+      },
+    });
+
+    // Backend semantics: `next` is present only when more entries remain.
+    const first = await client.call("audit.list", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      limit: 1,
+    });
+    expect(first.entries).toHaveLength(1);
+    expect(first.entries[0]!.category).toBeTruthy();
+    expect(first.entries[0]!.summary).toBeTruthy();
+    expect(first.next).toBeTruthy();
+
+    const second = await client.call("audit.list", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      after: first.next,
+      limit: 50,
+    });
+    expect(second.entries.length).toBeGreaterThanOrEqual(1);
+    const firstIds = new Set(first.entries.map((entry) => entry.auditId));
+    expect(second.entries.every((entry) => !firstIds.has(entry.auditId))).toBe(true);
+
+    // Data browsing against the real Project tree.
+    const { entries } = await client.call("project.files.list", { projectId: project.projectId });
+    expect(entries.some((entry) => entry.type === "directory" && entry.name === "experiments")).toBe(true);
+    const notebookPath = experiment.mainNotebook;
+    const { file } = await client.call("project.files.read", { projectId: project.projectId, relativePath: notebookPath });
+    expect(file.content).toContain("cells");
+    expect(file.sha256).toBeTruthy();
+  });
+
+  it("AUD-INT-EOF: exactly one matching entry yields no fake cursor", async () => {
+    // A freshly created tutorial Experiment has exactly one audit entry;
+    // at EOF the backend must return next: undefined, never a fake cursor.
+    const tutorialPath = join(root, "tutorial-eof");
+    const { experiment } = await client.call("tutorial.create", { path: tutorialPath });
+    const { project } = await client.call("project.open", { path: tutorialPath });
+
+    const page = await client.call("audit.list", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      limit: 1,
+    });
+    expect(page.entries).toHaveLength(1);
+    expect(page.next).toBeUndefined();
+  });
 });

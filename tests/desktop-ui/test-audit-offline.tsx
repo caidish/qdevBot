@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+/**
+ * AUD/OFF tests: audit timeline with redacted details, data/artifact
+ * browsing, and the offline/degraded UX (Agent/provider failure never blanks
+ * local browsing; no fake recovery).
+ */
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { App } from "../../desktop/webview/src/app/App";
+import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
+import { DesktopClient } from "../../desktop/webview/src/transport/client";
+import { MockTransport } from "../../desktop/webview/src/transport/mock";
+import { redactDetails, redactValue } from "../../desktop/webview/src/state/redact";
+
+afterEach(() => cleanup());
+
+async function renderWorkspace() {
+  const transport = new MockTransport({ latency: 0 });
+  const client = new DesktopClient(transport);
+  const store = new DesktopStore(client);
+  render(
+    <StoreProvider value={store}>
+      <App />
+    </StoreProvider>,
+  );
+  await screen.findByTestId("agent-pane");
+  return { store, transport, client };
+}
+
+describe("AUD: audit timeline and data browsing", () => {
+  it("AUD-1 lists real audit entries with category, time, and summary", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("tab-audit"));
+    const list = await screen.findByTestId("audit-list");
+    expect(list.textContent).toContain("Station health check passed");
+    expect(list.textContent).toContain("Consent");
+    expect(list.textContent).toContain("Recovery");
+  });
+
+  it("AUD-2 details are collapsible and redacted (never raw secrets)", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("tab-audit"));
+    const row = await screen.findByTestId("audit-audit-04");
+    fireEvent.click(within(row).getByRole("button"));
+    const details = await screen.findByTestId("audit-details-audit-04");
+    expect(details.textContent).toContain("allowed");
+    expect(details.textContent).toContain("•••");
+    expect(details.textContent).not.toContain("Bearer");
+    expect(details.textContent).not.toContain("redacted-fixture");
+  });
+
+  it("AUD-3 paginates through the audit cursor without duplicates", async () => {
+    const { client } = await renderWorkspace();
+    const projectId = "proj-fixture-0001";
+    const experimentId = "squid-tip-vi-sweep-a1b2c3d4";
+    const first = await client.call("audit.list", { projectId, experimentId, limit: 3 });
+    expect(first.entries).toHaveLength(3);
+    expect(first.next).toBeTruthy();
+    const second = await client.call("audit.list", { projectId, experimentId, after: first.next, limit: 3 });
+    expect(second.entries[0]!.auditId).toBe("audit-04");
+    const ids = new Set([...first.entries, ...second.entries].map((entry) => entry.auditId));
+    expect(ids.size).toBe(first.entries.length + second.entries.length);
+  });
+
+  it("AUD-4 data and artifacts browse real files with safe previews and Jupyter links", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("tab-audit"));
+    const files = await screen.findByTestId("data-files");
+    expect(files.textContent).toContain("vi-sweep-run17.csv");
+    expect(files.textContent).toContain("sweep-figure.png");
+
+    fireEvent.click(within(files).getByTestId("data-preview-vi-sweep-run17.csv"));
+    const preview = await screen.findByTestId("data-preview");
+    expect(preview.textContent).toContain("bias_mV");
+
+    // Binary files fail closed instead of faking a text preview.
+    fireEvent.click(within(files).getByTestId("data-preview-field-map.png"));
+    const binaryPreview = await screen.findByTestId("data-preview");
+    expect(within(binaryPreview).getByText(/binary or unreadable/i)).toBeTruthy();
+  });
+
+  it("AUD-5 redaction masks sensitive keys and truncates long values", () => {
+    expect(redactValue("apiKey", "sk-secret")).toBe("•••");
+    expect(redactValue("Authorization", "Bearer x")).toBe("•••");
+    expect(redactValue("message", "provider returned token sk-abc123")).toBe("•••");
+    expect(redactValue("url", "https://user:password@example.test/path")).toBe("•••");
+    expect(redactValue("notes", "a".repeat(500))).toHaveLength(241);
+    const redacted = redactDetails({ token: "abc", nested: { password: "pw", keep: 1 }, list: ["ok"] });
+    expect(redacted).toEqual({ token: "•••", nested: { password: "•••", keep: 1 }, list: ["ok"] });
+  });
+});
+
+describe("OFF: offline / degraded UX", () => {
+  it("OFF-1 agent failure names the problem while audit and files keep working", async () => {
+    await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "trigger-error" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+
+    await screen.findByTestId("agent-error");
+    expect(screen.getByTestId("agent-error").textContent).toContain("Simulated agent failure");
+    expect(await screen.findByTestId("session-unavailable")).toBeTruthy();
+    expect(await screen.findByTestId("composer-degraded")).toBeTruthy();
+
+    // Local reads unaffected.
+    fireEvent.click(screen.getByTestId("tab-audit"));
+    expect(await screen.findByTestId("audit-list")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("tab-files"));
+    expect(await screen.findByTestId("file-readme.md")).toBeTruthy();
+  });
+
+  it("OFF-2 runtime failure names the component and local navigation survives", async () => {
+    await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+
+    const banner = await screen.findByTestId("recovery-banner");
+    expect(banner.textContent).toContain("instrMCP");
+    fireEvent.click(screen.getByTestId("tab-audit"));
+    expect(await screen.findByTestId("audit-list")).toBeTruthy();
+  });
+
+  it("OFF-3 unavailable state clears only on a real turn, never by itself", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "trigger-error" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("session-unavailable");
+
+    // Nothing magically recovers.
+    expect(store.getState().agentUnavailable).toBe(true);
+
+    // A real prompt turn starts → availability restored by the real event.
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "check the field" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await waitFor(() => {
+      expect(store.getState().agentUnavailable).toBe(false);
+    });
+  });
+});

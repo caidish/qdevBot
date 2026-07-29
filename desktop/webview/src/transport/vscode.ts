@@ -27,11 +27,14 @@ export interface VsCodeTransport extends DesktopTransport {
   pickDirectory(title: string): Promise<string | null>;
   /** Native single-file picker via the extension host (null when cancelled). */
   pickFile(title: string, filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
+  /** Deep-link targets pushed by host-native notification clicks. */
+  onDeepLink(listener: (target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }) => void): void;
 }
 
 export function createVsCodeTransport(): VsCodeTransport {
   const api = window.acquireVsCodeApi!();
   const listeners = new Set<(event: DesktopEvent) => void>();
+  const deepLinkListeners = new Set<(target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }) => void>();
   const pending = new Map<string, (response: DesktopResponse) => void>();
   const pickPending = new Map<string, (path: string | null) => void>();
   let pickSeq = 0;
@@ -42,7 +45,8 @@ export function createVsCodeTransport(): VsCodeTransport {
       | { channel: "desktop-response"; response: DesktopResponse }
       | { channel: "desktop-event"; event: DesktopEvent }
       | { channel: "adapter-diagnostics"; diagnostics: { phase: string; detail?: string } }
-      | { channel: "pick-result"; nonce: string; path: string | null };
+      | { channel: "pick-result"; nonce: string; path: string | null }
+      | { channel: "deep-link"; target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null } };
     if (!message || typeof message !== "object" || !("channel" in message)) return;
     if (message.channel === "desktop-response") {
       const resolve = pending.get(message.response.requestId);
@@ -82,8 +86,13 @@ export function createVsCodeTransport(): VsCodeTransport {
         pickPending.delete(message.nonce);
         resolve(message.path);
       }
+      return;
+    }
+    if (message.channel === "deep-link") {
+      for (const listener of deepLinkListeners) listener(message.target);
     }
   });
+  api.postMessage({ channel: "webview-ready" });
 
   return {
     request(request: DesktopRequest): Promise<DesktopResponse> {
@@ -111,6 +120,9 @@ export function createVsCodeTransport(): VsCodeTransport {
         pickPending.set(nonce, resolvePromise);
         api.postMessage({ channel: "pick-file", title, filters, nonce });
       });
+    },
+    onDeepLink(listener) {
+      deepLinkListeners.add(listener);
     },
   };
 }

@@ -192,6 +192,14 @@ export interface DesktopState {
     environments: DesktopResponsePayloads["runtime.environment.list"]["environments"];
     error: string | null;
   };
+  audit: {
+    experimentId: string | null;
+    entries: DesktopResponsePayloads["audit.list"]["entries"];
+    loading: boolean;
+    error: string | null;
+    next?: string;
+  };
+  agentUnavailable: boolean;
 }
 
 const initialSettings: SettingsState = {
@@ -265,6 +273,8 @@ const initialState: DesktopState = {
     environments: [],
     error: null,
   },
+  audit: { experimentId: null, entries: [], loading: false, error: null },
+  agentUnavailable: false,
 };
 
 let streamSeq = 0;
@@ -273,10 +283,16 @@ let toastSeq = 0;
 export class DesktopStore {
   private state: DesktopState = initialState;
   private readonly listeners = new Set<() => void>();
+  private auditLoadSequence = 0;
 
   constructor(readonly client: DesktopClient) {
+    const deepLinker = (client.transportWithPicker as unknown as {
+      onDeepLink?: (listener: (target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }) => void) => void;
+    } | null)?.onDeepLink;
+    deepLinker?.((target) => this.applyDeepLink(target));
+
     client.on("agent.turn.started", () => {
-      this.set({ turnActive: true, agentError: null });
+      this.set({ turnActive: true, agentError: null, agentUnavailable: false });
     });
     client.on("agent.turn.completed", () => {
       this.set({ turnActive: false });
@@ -313,7 +329,7 @@ export class DesktopStore {
       });
     });
     client.on("agent.error", (payload) => {
-      this.set({ agentError: payload.message, turnActive: false });
+      this.set({ agentError: payload.message, turnActive: false, agentUnavailable: true });
     });
     client.on("harness.state", (payload) => {
       this.set({ harness: payload });
@@ -362,6 +378,11 @@ export class DesktopStore {
           approval: { pending: false, sessionScopedAlwaysAllow: payload.decision === "always-allowed-session" },
         },
       });
+    });
+    client.on("audit.appended", (payload, event) => {
+      if (!event.experimentId || event.experimentId !== this.state.audit.experimentId) return;
+      if (this.state.audit.entries.some((entry) => entry.auditId === payload.entry.auditId)) return;
+      this.set({ audit: { ...this.state.audit, entries: [...this.state.audit.entries, payload.entry] } });
     });
     client.on("instrument.readings", (payload, event) => {
       const byId = { ...this.state.instruments.byId };
@@ -709,6 +730,23 @@ export class DesktopStore {
     });
   };
 
+  // ---------- deep link (native notification click) ----------
+
+  /** Select the Experiment/Session a native notification pointed at. */
+  applyDeepLink = (target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }): void => {
+    const project = this.state.project;
+    if (!project || !target.experimentId) return;
+    if (target.projectId && target.projectId !== project.projectId) return;
+    const experiment = project.experiments.find((candidate) => candidate.experimentId === target.experimentId);
+    if (!experiment) return;
+    const session = target.sessionId
+      ? experiment.sessions.find((candidate) => candidate.sessionId === target.sessionId)
+      : undefined;
+    if (session) this.selectSession(experiment, session);
+    else this.selectExperiment(experiment);
+    this.set({ screen: "workspace" });
+  };
+
   // ---------- experiment lifecycle ----------
 
   createExperiment = async (input: { name: string; mainNotebook?: string; stationId?: string }): Promise<boolean> => {
@@ -871,6 +909,44 @@ export class DesktopStore {
     }
   };
 
+  // ---------- audit & data ----------
+
+  loadAudit = async (experimentId: string, options: { append?: boolean } = {}): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    const sequence = (this.auditLoadSequence += 1);
+    const append = options.append === true && this.state.audit.experimentId === experimentId;
+    const after = append ? this.state.audit.next : undefined;
+    this.set({
+      audit: append
+        ? { ...this.state.audit, loading: true, error: null }
+        : { experimentId, entries: [], loading: true, error: null },
+    });
+    try {
+      const { entries, next } = await this.client.call("audit.list", {
+        projectId: project.projectId,
+        experimentId,
+        ...(after ? { after } : {}),
+        limit: 50,
+      });
+      if (sequence !== this.auditLoadSequence || this.state.audit.experimentId !== experimentId) return;
+      const combined = append ? [...this.state.audit.entries, ...entries] : [...entries, ...this.state.audit.entries];
+      const seen = new Set<string>();
+      this.set({
+        audit: {
+          experimentId,
+          entries: combined.filter((entry) => !seen.has(entry.auditId) && Boolean(seen.add(entry.auditId))),
+          loading: false,
+          error: null,
+          next,
+        },
+      });
+    } catch (error) {
+      if (sequence !== this.auditLoadSequence || this.state.audit.experimentId !== experimentId) return;
+      this.set({ audit: { ...this.state.audit, loading: false, error: describeError(error) } });
+    }
+  };
+
   // ---------- notebook & files ----------
 
   loadNotebook = async (experimentId: string): Promise<void> => {
@@ -903,6 +979,19 @@ export class DesktopStore {
       this.set({ filesLoading: false });
       this.pushToast("error", "File list unavailable", describeError(error));
     }
+  };
+
+  /** List one Project directory without replacing the Files tab's shared state. */
+  listProjectDirectory = async (
+    relativePath: string,
+  ): Promise<DesktopResponsePayloads["project.files.list"]["entries"]> => {
+    const project = this.state.project;
+    if (!project) return [];
+    const { entries } = await this.client.call("project.files.list", {
+      projectId: project.projectId,
+      relativePath,
+    });
+    return entries;
   };
 
   /** Read a Project file for preview (contract project.files.read). */
