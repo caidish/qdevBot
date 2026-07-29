@@ -26,22 +26,48 @@ import type {
   DesktopStationDriverRevisionWithSource,
   DesktopStationDriverSourceOrigin,
   DesktopStationDriverStaticScan,
+  DesktopStationDriverStaticScanV1,
+  DesktopStationDriverStaticScanV2,
 } from "./contract.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
+const MAX_DRIVER_MANIFEST_BYTES = 256 * 1024;
 const MAX_AUDIT_BYTES = 16 * 1024 * 1024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const DRIVER_REVIEW_POLICY_REVISION = "qdevbot.driver-review/1" as const;
+export const LEGACY_DRIVER_STATIC_SCAN_POLICY_REVISION = "qdevbot.driver-static-scan/1" as const;
+export const DRIVER_STATIC_SCAN_POLICY_REVISION = "qdevbot.driver-static-scan/2" as const;
 
 interface StaticScanResult {
   error?: string;
   classNames: string[];
   imports: string[];
-  constructorArguments: string[];
+  constructorState: "declared" | "inherited-unknown";
+  keywordConstructorArguments: string[];
+  requiredKeywordConstructorArguments: string[];
+  positionalOnlyConstructorArguments: string[];
+  requiredPositionalOnlyArguments: string[];
+  variadicPositional: boolean;
+  variadicKeyword: boolean;
   parameterHints: string[];
   publicMethods: string[];
 }
+
+const STATIC_SCAN_RESULT_FIELDS = [
+  "error",
+  "classNames",
+  "imports",
+  "constructorState",
+  "keywordConstructorArguments",
+  "requiredKeywordConstructorArguments",
+  "positionalOnlyConstructorArguments",
+  "requiredPositionalOnlyArguments",
+  "variadicPositional",
+  "variadicKeyword",
+  "parameterHints",
+  "publicMethods",
+] as const;
 
 interface DraftTransaction {
   version: 1;
@@ -60,7 +86,7 @@ function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (value && typeof value === "object") {
     return `{${Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
       .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
       .join(",")}}`;
   }
@@ -70,6 +96,58 @@ function canonicalJson(value: unknown): string {
 function exactKeys(value: Record<string, unknown>, allowed: readonly string[], label: string): void {
   const unexpected = Object.keys(value).filter((key) => !allowed.includes(key));
   if (unexpected.length > 0) throw new Error(`${label} contains unknown fields: ${unexpected.join(", ")}.`);
+}
+
+function parseStaticScanResult(stdout: string): StaticScanResult {
+  let value: unknown;
+  try {
+    value = JSON.parse(stdout.trim());
+  } catch {
+    throw new Error("Driver source scan returned an invalid result.");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Driver source scan returned an invalid result.");
+  }
+  const record = value as Record<string, unknown>;
+  exactKeys(record, STATIC_SCAN_RESULT_FIELDS, "Driver source scan result");
+  const listFields = [
+    "classNames",
+    "imports",
+    "keywordConstructorArguments",
+    "requiredKeywordConstructorArguments",
+    "positionalOnlyConstructorArguments",
+    "requiredPositionalOnlyArguments",
+    "parameterHints",
+    "publicMethods",
+  ] as const;
+  for (const field of listFields) {
+    const entries = record[field];
+    if (!Array.isArray(entries) || entries.length > 8_192 || entries.some((entry) => typeof entry !== "string" || entry.length > 4_096)) {
+      throw new Error("Driver source scan returned an invalid result.");
+    }
+  }
+  if (typeof record.variadicPositional !== "boolean" || typeof record.variadicKeyword !== "boolean") {
+    throw new Error("Driver source scan returned an invalid result.");
+  }
+  if (record.constructorState !== "declared" && record.constructorState !== "inherited-unknown") {
+    throw new Error("Driver source scan returned an invalid result.");
+  }
+  if (record.error !== undefined && (typeof record.error !== "string" || record.error.length < 1 || record.error.length > 1_024)) {
+    throw new Error("Driver source scan returned an invalid result.");
+  }
+  const result = record as unknown as StaticScanResult;
+  if (
+    result.requiredKeywordConstructorArguments.some((argument) => !result.keywordConstructorArguments.includes(argument)) ||
+    result.requiredPositionalOnlyArguments.some((argument) => !result.positionalOnlyConstructorArguments.includes(argument))
+  ) {
+    throw new Error("Driver source scan returned inconsistent constructor evidence.");
+  }
+  if (result.constructorState === "inherited-unknown" && (
+    result.keywordConstructorArguments.length > 0 || result.requiredKeywordConstructorArguments.length > 0 ||
+    result.positionalOnlyConstructorArguments.length > 0 || result.requiredPositionalOnlyArguments.length > 0 ||
+    result.variadicPositional || result.variadicKeyword
+  )) throw new Error("Driver source scan returned inconsistent inherited-constructor evidence.");
+  return result;
 }
 
 function boundedText(value: unknown, label: string, max = 200): string {
@@ -401,6 +479,7 @@ export class DesktopStationDriverAssistantService {
       const staticScan = await this.scanSource(input.source, sourceFileName, className);
       if (!staticScan.entryPointFound) throw new Error(`Driver source does not define exactly one reviewed class ${className}.`);
       const sourceSha256 = sha256(input.source);
+      const staticScanSha256 = sha256(canonicalJson(staticScan));
       const identity = {
         sourceOrigin: input.sourceOrigin,
         sourceFileName,
@@ -409,6 +488,8 @@ export class DesktopStationDriverAssistantService {
         className,
         dependencies,
         evidence,
+        staticScanPolicyRevision: DRIVER_STATIC_SCAN_POLICY_REVISION,
+        staticScanSha256,
       };
       const driverRevisionId = sha256(canonicalJson(identity));
       const reviewedDigest = sha256(canonicalJson({
@@ -425,10 +506,12 @@ export class DesktopStationDriverAssistantService {
         ...identity,
         sourceSize: Buffer.byteLength(input.source),
         staticScan,
+        staticScanSha256,
         reviewedDigest,
         reviewPolicyRevision: DRIVER_REVIEW_POLICY_REVISION,
         createdAt,
         source: input.source,
+        requiresRestageForCapabilities: false,
       };
       const persistedDriver = this.persistDriver(driver);
 
@@ -478,6 +561,9 @@ export class DesktopStationDriverAssistantService {
       if (draft.revision !== input.expectedRevision) throw new Error("Station draft changed; reload it before confirming review.");
       if (draft.driverRevisionId !== input.driverRevisionId) throw new Error("The reviewed driver is no longer attached to this Station draft.");
       const driver = this.readDriver(input.driverRevisionId);
+      if (driver.requiresRestageForCapabilities) {
+        throw new Error("This legacy driver must be explicitly re-staged under the current static-scan policy before review.");
+      }
       if (driver.sourceSha256 !== input.sourceSha256) throw new Error("Driver source changed after review; review the current hash again.");
       if (driver.reviewedDigest !== input.reviewedDigest || input.policyRevision !== DRIVER_REVIEW_POLICY_REVISION) {
         throw new Error("Driver review digest or review policy changed; review the current evidence and source again.");
@@ -851,8 +937,12 @@ export class DesktopStationDriverAssistantService {
     mkdirSync(temporaryPath, { recursive: false, mode: 0o700 });
     try {
       writeAtomic(join(temporaryPath, driver.sourceFileName), driver.source);
-      const { source: _source, ...manifest } = driver;
-      writeAtomic(join(temporaryPath, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+      const { source: _source, requiresRestageForCapabilities: _requiresRestage, ...manifest } = driver;
+      const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+      if (Buffer.byteLength(manifestText) > MAX_DRIVER_MANIFEST_BYTES) {
+        throw new Error("Station driver manifest exceeds the bounded persistence size.");
+      }
+      writeAtomic(join(temporaryPath, "manifest.json"), manifestText);
       renameSync(temporaryPath, finalPath);
       fsyncDirectory(this.objectsPath);
       return driver;
@@ -891,40 +981,81 @@ export class DesktopStationDriverAssistantService {
     ) {
       throw new Error("Station driver object storage is unsafe.");
     }
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as DesktopStationDriverRevision;
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
     if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) throw new Error("Station driver manifest is corrupt.");
-    exactKeys(manifest as unknown as Record<string, unknown>, [
+    const legacyScan = manifest.staticScanPolicyRevision === undefined && manifest.staticScanSha256 === undefined;
+    exactKeys(manifest, [
       "driverRevisionId", "sourceOrigin", "sourceFileName", "sourceSha256", "sourceSize", "moduleName", "className",
-      "dependencies", "evidence", "staticScan", "reviewedDigest", "reviewPolicyRevision", "createdAt",
+      "dependencies", "evidence", ...(legacyScan ? [] : ["staticScanPolicyRevision", "staticScanSha256"]),
+      "staticScan", "reviewedDigest", "reviewPolicyRevision", "createdAt",
     ], "Station driver manifest");
     if (
       manifest.driverRevisionId !== driverRevisionId ||
       !(["imported", "generated", "labview-wrapper"] as unknown[]).includes(manifest.sourceOrigin) ||
-      !/^[A-Za-z_][A-Za-z0-9_]*\.py$/.test(manifest.sourceFileName) ||
+      typeof manifest.sourceFileName !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*\.py$/.test(manifest.sourceFileName) ||
       manifest.sourceFileName !== `${manifest.moduleName}.py` ||
+      typeof manifest.moduleName !== "string" || typeof manifest.className !== "string" ||
       !/^[A-Za-z_][A-Za-z0-9_]*$/.test(manifest.moduleName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(manifest.className) ||
-      !/^[a-f0-9]{64}$/.test(manifest.sourceSha256) || !Number.isInteger(manifest.sourceSize) || manifest.sourceSize < 1 ||
+      typeof manifest.sourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(manifest.sourceSha256) ||
+      !Number.isInteger(manifest.sourceSize) || Number(manifest.sourceSize) < 1 ||
+      (!legacyScan && (
+        manifest.staticScanPolicyRevision !== DRIVER_STATIC_SCAN_POLICY_REVISION ||
+        typeof manifest.staticScanSha256 !== "string" || !/^[a-f0-9]{64}$/.test(manifest.staticScanSha256)
+      )) ||
       typeof manifest.createdAt !== "string" || !Number.isFinite(Date.parse(manifest.createdAt))
     ) {
       throw new Error("Station driver manifest is corrupt.");
     }
-    const dependencies = normalizeDependencies(manifest.dependencies);
+    const dependencies = normalizeDependencies(manifest.dependencies as string[]);
     if (canonicalJson(dependencies) !== canonicalJson(manifest.dependencies)) throw new Error("Station driver dependencies are not canonical.");
-    const evidence = normalizeEvidence(manifest.evidence);
+    const evidence = normalizeEvidence(manifest.evidence as DesktopStationDriverEvidence);
     if (canonicalJson(evidence) !== canonicalJson(manifest.evidence)) throw new Error("Station driver evidence is not canonical.");
     const scan = manifest.staticScan;
     if (!scan || typeof scan !== "object" || Array.isArray(scan)) throw new Error("Station driver static scan is corrupt.");
-    exactKeys(scan as unknown as Record<string, unknown>, [
+    const scanRecord = scan as Record<string, unknown>;
+    exactKeys(scanRecord, legacyScan ? [
       "userDriverCodeExecuted", "entryPointFound", "classNames", "imports", "constructorArguments", "parameterHints", "publicMethods",
       "requiresRuntimeInstantiationForCapabilities",
+    ] : [
+      "userDriverCodeExecuted", "entryPointFound", "classNames", "imports", "constructorState", "keywordConstructorArguments",
+      "requiredKeywordConstructorArguments", "positionalOnlyConstructorArguments", "requiredPositionalOnlyArguments",
+      "variadicPositional", "variadicKeyword", "parameterHints", "publicMethods", "requiresRuntimeInstantiationForCapabilities",
     ], "Station driver static scan");
-    const scanLists = [scan.classNames, scan.imports, scan.constructorArguments, scan.parameterHints, scan.publicMethods];
+    const commonLists = [scanRecord.classNames, scanRecord.imports, scanRecord.parameterHints, scanRecord.publicMethods];
     if (
-      scan.userDriverCodeExecuted !== false || scan.entryPointFound !== true ||
-      scan.requiresRuntimeInstantiationForCapabilities !== true ||
-      scanLists.some((values) => !Array.isArray(values) || values.some((value) => typeof value !== "string"))
+      scanRecord.userDriverCodeExecuted !== false || scanRecord.entryPointFound !== true ||
+      scanRecord.requiresRuntimeInstantiationForCapabilities !== true ||
+      commonLists.some((values) => !Array.isArray(values) || values.some((value) => typeof value !== "string" || value.length > 4_096)) ||
+      commonLists.some((values) => new Set(values as string[]).size !== (values as string[]).length) ||
+      commonLists.some((values) => canonicalJson([...(values as string[])].sort()) !== canonicalJson(values))
     ) throw new Error("Station driver static scan is corrupt.");
-    const sourcePath = join(objectPath, manifest.sourceFileName);
+    if (legacyScan) {
+      const legacy = scanRecord as unknown as DesktopStationDriverStaticScanV1;
+      if (!Array.isArray(legacy.constructorArguments) || legacy.constructorArguments.some((value) => typeof value !== "string" || value.length > 4_096)) {
+        throw new Error("Station driver static scan is corrupt.");
+      }
+    } else {
+      const current = scanRecord as unknown as DesktopStationDriverStaticScanV2;
+      const constructorLists = [
+        current.keywordConstructorArguments,
+        current.requiredKeywordConstructorArguments,
+        current.positionalOnlyConstructorArguments,
+        current.requiredPositionalOnlyArguments,
+      ];
+      if (
+        !["declared", "inherited-unknown"].includes(current.constructorState) ||
+        typeof current.variadicPositional !== "boolean" || typeof current.variadicKeyword !== "boolean" ||
+        constructorLists.some((values) => !Array.isArray(values) || values.some((value) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value))) ||
+        constructorLists.some((values) => new Set(values).size !== values.length) ||
+        current.requiredKeywordConstructorArguments.some((argument) => !current.keywordConstructorArguments.includes(argument)) ||
+        current.requiredPositionalOnlyArguments.some((argument) => !current.positionalOnlyConstructorArguments.includes(argument)) ||
+        (current.constructorState === "inherited-unknown" && (
+          constructorLists.some((values) => values.length > 0) || current.variadicPositional || current.variadicKeyword
+        )) ||
+        manifest.staticScanSha256 !== sha256(canonicalJson(current))
+      ) throw new Error("Station driver static scan is corrupt.");
+    }
+    const sourcePath = join(objectPath, manifest.sourceFileName as string);
     if (!existsSync(sourcePath)) throw new Error("Station driver source storage is corrupt.");
     const sourceStatus = lstatSync(sourcePath);
     if (!sourceStatus.isFile() || sourceStatus.isSymbolicLink() || sourceStatus.size > MAX_DRIVER_SOURCE_BYTES) {
@@ -935,7 +1066,7 @@ export class DesktopStationDriverAssistantService {
     if (sha256(source) !== manifest.sourceSha256 || Buffer.byteLength(source) !== manifest.sourceSize) {
       throw new Error("Station driver source changed after staging.");
     }
-    const identity = {
+    const baseIdentity = {
       sourceOrigin: manifest.sourceOrigin,
       sourceFileName: manifest.sourceFileName,
       sourceSha256: manifest.sourceSha256,
@@ -943,6 +1074,11 @@ export class DesktopStationDriverAssistantService {
       className: manifest.className,
       dependencies: manifest.dependencies,
       evidence: manifest.evidence,
+    };
+    const identity = legacyScan ? baseIdentity : {
+      ...baseIdentity,
+      staticScanPolicyRevision: manifest.staticScanPolicyRevision,
+      staticScanSha256: manifest.staticScanSha256,
     };
     if (sha256(canonicalJson(identity)) !== driverRevisionId) throw new Error("Station driver manifest identity is corrupt.");
     const reviewedDigest = sha256(canonicalJson({
@@ -956,10 +1092,22 @@ export class DesktopStationDriverAssistantService {
     if (manifest.reviewPolicyRevision !== DRIVER_REVIEW_POLICY_REVISION || manifest.reviewedDigest !== reviewedDigest) {
       throw new Error("Station driver review material is corrupt.");
     }
-    return { ...manifest, source };
+    if (legacyScan) {
+      return {
+        ...(manifest as unknown as Omit<DesktopStationDriverRevisionWithSource, "staticScanPolicyRevision" | "source" | "requiresRestageForCapabilities">),
+        staticScanPolicyRevision: LEGACY_DRIVER_STATIC_SCAN_POLICY_REVISION,
+        source,
+        requiresRestageForCapabilities: true,
+      } as DesktopStationDriverRevisionWithSource;
+    }
+    return {
+      ...(manifest as unknown as DesktopStationDriverRevision),
+      source,
+      requiresRestageForCapabilities: false,
+    } as DesktopStationDriverRevisionWithSource;
   }
 
-  private async scanSource(source: string, sourceFileName: string, className: string): Promise<DesktopStationDriverStaticScan> {
+  private async scanSource(source: string, sourceFileName: string, className: string): Promise<DesktopStationDriverStaticScanV2> {
     const root = join(this.storagePath, `.scan-${randomUUID()}`);
     mkdirSync(root, { recursive: false, mode: 0o700 });
     const sourcePath = join(root, sourceFileName);
@@ -967,7 +1115,7 @@ export class DesktopStationDriverAssistantService {
     const script = [
       "import ast, json, pathlib, sys",
       "source = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')",
-      "result = {'classNames': [], 'imports': [], 'constructorArguments': [], 'parameterHints': [], 'publicMethods': []}",
+      "result = {'classNames': [], 'imports': [], 'constructorState': 'inherited-unknown', 'keywordConstructorArguments': [], 'requiredKeywordConstructorArguments': [], 'positionalOnlyConstructorArguments': [], 'requiredPositionalOnlyArguments': [], 'variadicPositional': False, 'variadicKeyword': False, 'parameterHints': [], 'publicMethods': []}",
       "try:",
       "    tree = ast.parse(source, filename=sys.argv[1])",
       "    for node in ast.walk(tree):",
@@ -979,13 +1127,24 @@ export class DesktopStationDriverAssistantService {
       "    if len(selected) != 1:",
       "        result['error'] = f'Expected exactly one top-level class {sys.argv[2]}, found {len(selected)}'",
       "    else:",
+      "        constructors = [child for child in selected[0].body if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name == '__init__']",
+      "        if len(constructors) > 1: result['error'] = 'Driver class declares __init__ more than once'",
       "        for child in selected[0].body:",
       "            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):",
       "                if child.name == '__init__':",
-      "                    args = [*child.args.posonlyargs, *child.args.args, *child.args.kwonlyargs]",
-      "                    result['constructorArguments'] = [arg.arg for arg in args if arg.arg != 'self']",
-      "                    if child.args.vararg: result['constructorArguments'].append('*' + child.args.vararg.arg)",
-      "                    if child.args.kwarg: result['constructorArguments'].append('**' + child.args.kwarg.arg)",
+      "                    result['constructorState'] = 'declared'",
+      "                    positional = [('positional-only', arg) for arg in child.args.posonlyargs] + [('keyword', arg) for arg in child.args.args]",
+      "                    if not positional: result['error'] = 'Driver __init__ must declare an instance receiver'",
+      "                    required_positional_count = len(positional) - len(child.args.defaults)",
+      "                    required_positional = positional[:required_positional_count]",
+      "                    remaining = positional[1:]",
+      "                    required_remaining = required_positional[1:] if required_positional else []",
+      "                    result['positionalOnlyConstructorArguments'] = [arg.arg for kind, arg in remaining if kind == 'positional-only']",
+      "                    result['requiredPositionalOnlyArguments'] = [arg.arg for kind, arg in required_remaining if kind == 'positional-only']",
+      "                    result['keywordConstructorArguments'] = [arg.arg for kind, arg in remaining if kind == 'keyword'] + [arg.arg for arg in child.args.kwonlyargs]",
+      "                    result['requiredKeywordConstructorArguments'] = [arg.arg for kind, arg in required_remaining if kind == 'keyword'] + [arg.arg for arg, default in zip(child.args.kwonlyargs, child.args.kw_defaults) if default is None]",
+      "                    result['variadicPositional'] = child.args.vararg is not None",
+      "                    result['variadicKeyword'] = child.args.kwarg is not None",
       "                elif not child.name.startswith('_'): result['publicMethods'].append(child.name)",
       "                for node in ast.walk(child):",
       "                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'add_parameter' and node.args:",
@@ -997,20 +1156,26 @@ export class DesktopStationDriverAssistantService {
     ].join("\n");
     try {
       const pythonPath = this.pythonPath();
-      const { stdout } = await execFileAsync(pythonPath, ["-I", "-c", script, sourcePath, className], {
+      const { stdout } = await execFileAsync(pythonPath, ["-I", "-S", "-B", "-c", script, sourcePath, className], {
         timeout: 10_000,
         maxBuffer: 1024 * 1024,
         cwd: root,
         env: { HOME: root, PATH: `${dirname(pythonPath)}:/usr/bin:/bin`, PYTHONNOUSERSITE: "1" },
       });
-      const result = JSON.parse(stdout.trim()) as StaticScanResult;
+      const result = parseStaticScanResult(stdout);
       if (result.error) throw new Error(`Driver source scan failed: ${result.error}`);
       return {
         userDriverCodeExecuted: false,
         entryPointFound: result.classNames.filter((candidate) => candidate === className).length === 1,
         classNames: [...new Set(result.classNames)].sort(),
         imports: [...new Set(result.imports.filter(Boolean))].sort(),
-        constructorArguments: [...new Set(result.constructorArguments)],
+        constructorState: result.constructorState,
+        keywordConstructorArguments: [...new Set(result.keywordConstructorArguments)],
+        requiredKeywordConstructorArguments: [...new Set(result.requiredKeywordConstructorArguments)],
+        positionalOnlyConstructorArguments: [...new Set(result.positionalOnlyConstructorArguments)],
+        requiredPositionalOnlyArguments: [...new Set(result.requiredPositionalOnlyArguments)],
+        variadicPositional: result.variadicPositional,
+        variadicKeyword: result.variadicKeyword,
         parameterHints: [...new Set(result.parameterHints)].sort(),
         publicMethods: [...new Set(result.publicMethods)].sort(),
         requiresRuntimeInstantiationForCapabilities: true,

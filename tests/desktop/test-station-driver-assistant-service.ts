@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
@@ -113,7 +114,13 @@ describe("DesktopStationDriverAssistantService", () => {
         userDriverCodeExecuted: false,
         entryPointFound: true,
         imports: ["json", "qcodes.instrument"],
-        constructorArguments: ["name", "address", "**kwargs"],
+        constructorState: "declared",
+        keywordConstructorArguments: ["name", "address"],
+        requiredKeywordConstructorArguments: ["name"],
+        positionalOnlyConstructorArguments: [],
+        requiredPositionalOnlyArguments: [],
+        variadicPositional: false,
+        variadicKeyword: true,
         parameterHints: ["voltage"],
         publicMethods: ["identify"],
         requiresRuntimeInstantiationForCapabilities: true,
@@ -137,6 +144,210 @@ describe("DesktopStationDriverAssistantService", () => {
     });
     expect(repeated.draft.revision).toBe(staged.draft.revision);
     expect(repeated.driver.createdAt).toBe(staged.driver.createdAt);
+  });
+
+  it("isolates the AST worker from executable environment startup hooks and records exact constructor semantics", async () => {
+    const { root } = setup();
+    const environmentRoot = join(root, "scan-environment");
+    execFileSync(pythonPath, ["-m", "venv", environmentRoot], { stdio: "ignore" });
+    const pythonLibrary = readdirSync(join(environmentRoot, "lib")).find((entry) => entry.startsWith("python"));
+    expect(pythonLibrary).toBeTruthy();
+    const sitePackages = join(environmentRoot, "lib", pythonLibrary!, "site-packages");
+    mkdirSync(sitePackages, { recursive: true });
+    const sideEffectPath = join(root, "environment-startup-hook-executed.txt");
+    writeFileSync(
+      join(sitePackages, "hostile-startup.pth"),
+      `import pathlib; pathlib.Path(${JSON.stringify(sideEffectPath)}).write_text('executed')\n`,
+      "utf8",
+    );
+    const service = new DesktopStationDriverAssistantService(join(root, "isolated-stations"), () => join(environmentRoot, "bin", "python"));
+    const draft = service.saveDraft({ name: "Isolated scan" });
+    const constructorSource = [
+      "class ReviewedDriver:",
+      "    def __init__(instrument, serial, /, name, address, port=5025, *channels, timeout, terminator='\\n', **kwargs):",
+      "        instrument.add_parameter('voltage')",
+      "",
+    ].join("\n");
+
+    const staged = await service.stageDriver({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      sourceOrigin: "imported",
+      sourceFileName: "reviewed_driver.py",
+      source: constructorSource,
+      moduleName: "reviewed_driver",
+      className: "ReviewedDriver",
+      dependencies: [],
+      evidence,
+    });
+
+    expect(existsSync(sideEffectPath)).toBe(false);
+    expect(staged.driver.staticScan).toMatchObject({
+      constructorState: "declared",
+      keywordConstructorArguments: ["name", "address", "port", "timeout", "terminator"],
+      requiredKeywordConstructorArguments: ["name", "address", "timeout"],
+      positionalOnlyConstructorArguments: ["serial"],
+      requiredPositionalOnlyArguments: ["serial"],
+      variadicPositional: true,
+      variadicKeyword: true,
+      userDriverCodeExecuted: false,
+    });
+  });
+
+  it("distinguishes inherited constructor evidence from an explicit zero-argument constructor", async () => {
+    const { service } = setup();
+    const stage = async (name: string, driverSource: string) => {
+      const draft = service.saveDraft({ name });
+      return (await service.stageDriver({
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        sourceOrigin: "imported",
+        sourceFileName: "reviewed_driver.py",
+        source: driverSource,
+        moduleName: "reviewed_driver",
+        className: "ReviewedDriver",
+        dependencies: [],
+        evidence,
+      })).driver.staticScan;
+    };
+
+    await expect(stage("Inherited constructor", "class ReviewedDriver:\n    pass\n")).resolves.toMatchObject({
+      constructorState: "inherited-unknown",
+      keywordConstructorArguments: [],
+      requiredKeywordConstructorArguments: [],
+      positionalOnlyConstructorArguments: [],
+      requiredPositionalOnlyArguments: [],
+      variadicPositional: false,
+      variadicKeyword: false,
+    });
+    await expect(stage("Explicit constructor", "class ReviewedDriver:\n    def __init__(receiver):\n        pass\n")).resolves.toMatchObject({
+      constructorState: "declared",
+      keywordConstructorArguments: [],
+      requiredKeywordConstructorArguments: [],
+      positionalOnlyConstructorArguments: [],
+      requiredPositionalOnlyArguments: [],
+    });
+    await expect(stage(
+      "Duplicate constructor",
+      "class ReviewedDriver:\n    def __init__(receiver):\n        pass\n    def __init__(instrument):\n        pass\n",
+    )).rejects.toThrow(/declares __init__ more than once/i);
+  });
+
+  it("rejects an oversized manifest before attachment and leaves the draft readable", async () => {
+    const { root, service } = setup();
+    const draft = service.saveDraft({ name: "Bounded manifest" });
+    const oversizedSource = [
+      "class ReviewedDriver:",
+      "    def __init__(self, name):",
+      ...Array.from({ length: 2_600 }, (_, index) => `        self.add_parameter(${JSON.stringify(`p${index}_${"x".repeat(104)}`)})`),
+      "",
+    ].join("\n");
+    expect(Buffer.byteLength(oversizedSource)).toBeLessThan(512 * 1024);
+
+    await expect(service.stageDriver({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      sourceOrigin: "imported",
+      sourceFileName: "reviewed_driver.py",
+      source: oversizedSource,
+      moduleName: "reviewed_driver",
+      className: "ReviewedDriver",
+      dependencies: [],
+      evidence,
+    })).rejects.toThrow(/manifest exceeds/i);
+
+    expect(service.getDraft(draft.draftId)).toEqual(draft);
+    expect(service.getDriver(draft.draftId)).toBeNull();
+    expect(readdirSync(join(root, "stations", ".objects", "drivers"))).toEqual([]);
+    expect(service.listAudit(draft.draftId).map((entry) => entry.action)).toEqual(["draft.created"]);
+  });
+
+  it("loads legacy scan-v1 evidence read-only and requires explicit re-staging", async () => {
+    const { root, service } = setup();
+    const draft = service.saveDraft({ name: "Legacy driver" });
+    const sourceSha256 = createHash("sha256").update(source).digest("hex");
+    const legacyScan = {
+      userDriverCodeExecuted: false as const,
+      entryPointFound: true,
+      classNames: ["ReviewedDriver"],
+      imports: ["qcodes.instrument"],
+      constructorArguments: ["name", "address", "**kwargs"],
+      parameterHints: ["voltage"],
+      publicMethods: ["identify"],
+      requiresRuntimeInstantiationForCapabilities: true as const,
+    };
+    const identity = {
+      sourceOrigin: "imported",
+      sourceFileName: "reviewed_driver.py",
+      sourceSha256,
+      moduleName: "reviewed_driver",
+      className: "ReviewedDriver",
+      dependencies: [],
+      evidence,
+    };
+    const driverRevisionId = createHash("sha256").update(canonicalJson(identity)).digest("hex");
+    const reviewPolicyRevision = "qdevbot.driver-review/1";
+    const reviewedDigest = createHash("sha256").update(canonicalJson({
+      driverRevisionId,
+      sourceSha256,
+      dependencies: [],
+      evidence,
+      staticScan: legacyScan,
+      reviewPolicyRevision,
+    })).digest("hex");
+    const manifest = {
+      driverRevisionId,
+      ...identity,
+      sourceSize: Buffer.byteLength(source),
+      staticScan: legacyScan,
+      reviewedDigest,
+      reviewPolicyRevision,
+      createdAt: new Date().toISOString(),
+    };
+    const objectPath = join(root, "stations", ".objects", "drivers", driverRevisionId);
+    mkdirSync(objectPath, { recursive: true, mode: 0o700 });
+    writeFileSync(join(objectPath, "reviewed_driver.py"), source, { encoding: "utf8", mode: 0o600 });
+    const manifestPath = join(objectPath, "manifest.json");
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    const draftPath = join(root, "stations", ".drafts", draft.draftId, "draft.json");
+    const attachedDraft = { ...draft, revision: 2, driverRevisionId, updatedAt: new Date().toISOString() };
+    writeFileSync(draftPath, `${JSON.stringify(attachedDraft, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+
+    const loaded = service.getDriver(draft.draftId)!;
+    expect(loaded).toMatchObject({
+      driverRevisionId,
+      staticScanPolicyRevision: "qdevbot.driver-static-scan/1",
+      requiresRestageForCapabilities: true,
+    });
+    expect(JSON.parse(readFileSync(manifestPath, "utf8"))).not.toHaveProperty("staticScanPolicyRevision");
+    expect(() => service.confirmDriverReview({
+      draftId: draft.draftId,
+      expectedRevision: 2,
+      driverRevisionId,
+      sourceSha256,
+      reviewedDigest,
+      policyRevision: reviewPolicyRevision,
+      confirmed: true,
+    })).toThrow(/must be explicitly re-staged/i);
+
+    const restaged = await service.stageDriver({
+      draftId: draft.draftId,
+      expectedRevision: 2,
+      sourceOrigin: "imported",
+      sourceFileName: "reviewed_driver.py",
+      source,
+      moduleName: "reviewed_driver",
+      className: "ReviewedDriver",
+      dependencies: [],
+      evidence,
+    });
+    expect(restaged.driver.driverRevisionId).not.toBe(driverRevisionId);
+    expect(restaged.driver).toMatchObject({
+      staticScanPolicyRevision: "qdevbot.driver-static-scan/2",
+      staticScanSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      requiresRestageForCapabilities: false,
+    });
+    expect(restaged.draft).toMatchObject({ revision: 3, driverRevisionId: restaged.driver.driverRevisionId });
   });
 
   it("requires an exact hash and explicit confirmation before recording source review", async () => {
@@ -352,15 +563,17 @@ describe("DesktopStationDriverAssistantService", () => {
       const manifestPath = join(root, "stations", ".objects", "drivers", staged.driver.driverRevisionId, "manifest.json");
       const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
       manifest.staticScan.parameterHints = ["forged"];
+      manifest.staticScanSha256 = createHash("sha256").update(canonicalJson(manifest.staticScan)).digest("hex");
       manifest.reviewedDigest = createHash("sha256").update(canonicalJson({
         driverRevisionId: manifest.driverRevisionId,
         sourceSha256: manifest.sourceSha256,
         dependencies: manifest.dependencies,
         evidence: manifest.evidence,
         staticScan: manifest.staticScan,
+        reviewPolicyRevision: manifest.reviewPolicyRevision,
       })).digest("hex");
       writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`, "utf8");
-      expect(() => service.getDriver(draft.draftId)).toThrow(/review material is corrupt/i);
+      expect(() => service.getDriver(draft.draftId)).toThrow(/identity is corrupt/i);
     }
   });
 

@@ -141,18 +141,33 @@ export interface DesktopStationDriverEvidence {
   };
 }
 
-export interface DesktopStationDriverStaticScan {
+interface DesktopStationDriverStaticScanCommon {
   userDriverCodeExecuted: false;
   entryPointFound: boolean;
   classNames: string[];
   imports: string[];
-  constructorArguments: string[];
   parameterHints: string[];
   publicMethods: string[];
   requiresRuntimeInstantiationForCapabilities: true;
 }
 
-export interface DesktopStationDriverRevision {
+export interface DesktopStationDriverStaticScanV1 extends DesktopStationDriverStaticScanCommon {
+  constructorArguments: string[];
+}
+
+export interface DesktopStationDriverStaticScanV2 extends DesktopStationDriverStaticScanCommon {
+  constructorState: "declared" | "inherited-unknown";
+  keywordConstructorArguments: string[];
+  requiredKeywordConstructorArguments: string[];
+  positionalOnlyConstructorArguments: string[];
+  requiredPositionalOnlyArguments: string[];
+  variadicPositional: boolean;
+  variadicKeyword: boolean;
+}
+
+export type DesktopStationDriverStaticScan = DesktopStationDriverStaticScanV1 | DesktopStationDriverStaticScanV2;
+
+interface DesktopStationDriverRevisionBase {
   driverRevisionId: string;
   sourceOrigin: DesktopStationDriverSourceOrigin;
   sourceFileName: string;
@@ -162,11 +177,22 @@ export interface DesktopStationDriverRevision {
   className: string;
   dependencies: string[];
   evidence: DesktopStationDriverEvidence;
-  staticScan: DesktopStationDriverStaticScan;
   reviewedDigest: string;
   reviewPolicyRevision: "qdevbot.driver-review/1";
   createdAt: string;
 }
+
+export type DesktopStationDriverRevision = DesktopStationDriverRevisionBase & (
+  | {
+      staticScanPolicyRevision: "qdevbot.driver-static-scan/1";
+      staticScan: DesktopStationDriverStaticScanV1;
+    }
+  | {
+      staticScanPolicyRevision: "qdevbot.driver-static-scan/2";
+      staticScanSha256: string;
+      staticScan: DesktopStationDriverStaticScanV2;
+    }
+);
 
 export interface DesktopStationDriverReview {
   reviewId: string;
@@ -197,9 +223,10 @@ export interface DesktopStationAssistantAuditEntry {
   details: Record<string, string | number | boolean>;
 }
 
-export interface DesktopStationDriverRevisionWithSource extends DesktopStationDriverRevision {
+export type DesktopStationDriverRevisionWithSource = DesktopStationDriverRevision & {
   source: string;
-}
+  requiresRestageForCapabilities: boolean;
+};
 
 export interface DesktopStationResource {
   resourceId: string;
