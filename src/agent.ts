@@ -70,6 +70,8 @@ export interface CreateQdevBotSessionOptions {
   resumeSession?: string;
   /** Override model (format: "provider/modelId") */
   model?: string;
+  /** Desktop uses exact to reject provider/model fallbacks; CLI defaults to compatible. */
+  modelResolution?: "compatible" | "exact";
   /** Override thinking level */
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
   /** Run without persistent state (in-memory session) */
@@ -214,10 +216,17 @@ export async function createQdevBotSession(
   // --- Resolve model from config providers first (correct baseUrl + apiKey) ---
   const modelRef = opts.model || config.agent.defaultModel;
   const { provider, modelId } = parseModelRef(modelRef);
-  let model = resolveModelFromConfig(modelRegistry, config, provider, modelId);
+  const modelResolution = opts.modelResolution ?? "compatible";
+  let model = resolveModelFromConfig(modelRegistry, config, provider, modelId, modelResolution);
+  if (modelResolution === "exact" && !model) {
+    throw new Error(`Exact model ${provider}/${modelId} is not configured and available; fallback is disabled for Desktop Sessions.`);
+  }
 
   // Ensure authStorage has the API key for the model's provider name
   if (model && !authStorage.hasAuth(model.provider)) {
+    if (modelResolution === "exact") {
+      throw new Error(`Exact model provider ${model.provider} has no configured credential; cross-provider credential fallback is disabled.`);
+    }
     const firstKey = Object.values(config.models.providers).find(p => p.apiKey)?.apiKey;
     if (firstKey) {
       authStorage.setRuntimeApiKey(model.provider, firstKey);

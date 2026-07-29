@@ -60,12 +60,21 @@ const REQUIRED_CONTROL_TOOLS = [
   "notebook_server_status",
   "notebook_kernel_status",
   "notebook_read_variable",
+  "notebook_read_active_cell",
   "notebook_execute_code",
   "qcodes_instrument_info",
   "qcodes_get_parameter_info",
   "qcodes_get_parameter_values",
   "measureit_get_status",
 ] as const;
+
+export function matchesActiveCellFrontendSnapshot(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.cell_type === "string"
+    && Number.isInteger(record.cell_index)
+    && typeof record.cell_content === "string";
+}
 
 type ControlStartupPhase =
   | "database-load"
@@ -1401,8 +1410,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           name: "qdevbot_instrmcp_frontend",
           detailed: true,
         }));
-        if (matchesFrontendAttestation(frontend, this.controlBinding.frontendAttestationNonce)) return;
-        lastError = new Error("JupyterLab is running, but its InstrMCP consent toolbar has not attached to this control kernel.");
+        if (!matchesFrontendAttestation(frontend, this.controlBinding.frontendAttestationNonce)) {
+          lastError = new Error("JupyterLab is running, but its InstrMCP consent toolbar has not attached to this control kernel.");
+        } else {
+          const activeCell = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_read_active_cell", {
+            fresh_ms: 2_000,
+            detailed: true,
+          }));
+          if (matchesActiveCellFrontendSnapshot(activeCell)) return;
+          lastError = new Error("JupyterLab attested, but its active-cell bridge has not attached to the control notebook.");
+        }
       } catch (error) {
         lastError = error;
       }

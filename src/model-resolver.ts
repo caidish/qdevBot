@@ -33,9 +33,10 @@ export function resolveModelFromConfig(
   registry: ModelRegistry,
   config: QdevBotConfig,
   provider: string,
-  modelId: string
+  modelId: string,
+  mode: "compatible" | "exact" = "compatible",
 ): ReturnType<ModelRegistry["find"]> {
-  const model = resolveModelEntry(registry, config, provider, modelId);
+  const model = resolveModelEntry(registry, config, provider, modelId, mode);
   if (!model) return model;
   const providerHeaders = config.models.providers[model.provider]?.headers;
   return {
@@ -63,14 +64,21 @@ function resolveModelEntry(
   registry: ModelRegistry,
   config: QdevBotConfig,
   provider: string,
-  modelId: string
+  modelId: string,
+  mode: "compatible" | "exact",
 ): ReturnType<ModelRegistry["find"]> {
   // 1. Exact match in config provider
   const configProvider = config.models.providers[provider];
-  if (configProvider) {
+  const declaredExactly = configProvider?.models.some((candidate) => candidate.id === modelId) ?? false;
+  if (configProvider && (mode === "compatible" || declaredExactly)) {
     const m = registry.find(provider, modelId);
     if (m) return m;
   }
+
+  // Desktop sessions are explicit user selections. They must never cross a
+  // provider boundary, accept a prefix match, or silently choose another
+  // configured/built-in model.
+  if (mode === "exact") return undefined;
 
   // 2. Try modelId in each config provider
   for (const providerName of Object.keys(config.models.providers)) {

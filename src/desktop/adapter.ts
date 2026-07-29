@@ -471,7 +471,7 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
       model: {
         provider: model?.provider ?? "unknown",
         modelId: model?.id ?? "unknown",
-        thinkingLevel: this.bot.config.agent.thinkingLevel,
+        thinkingLevel: this.bot.session.thinkingLevel,
       },
       context,
       memory: { categories: ["preferences", "knowledge", "procedures", "logs"] },
@@ -534,6 +534,7 @@ async function createDefaultAgentBridge(
   const bot = await createQdevBotSession({
     cwd: options.cwd,
     model: options.model,
+    modelResolution: "exact",
     thinkingLevel: options.thinkingLevel,
     profile: options.profile,
     resumeSession: options.resumeSession,

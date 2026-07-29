@@ -9,6 +9,7 @@ import {
   captureFrozenStationExecutionPayload,
   declaredStationHealthQueries,
   LocalDesktopRuntimeDriver,
+  matchesActiveCellFrontendSnapshot,
   normalizeQcodesParameterBounds,
 } from "../../src/desktop/local-runtime-driver.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
@@ -68,6 +69,13 @@ afterEach(() => {
 });
 
 describe("LocalDesktopRuntimeDriver validator projection", () => {
+  it("requires a real active-cell snapshot before treating the consent frontend as ready", () => {
+    expect(matchesActiveCellFrontendSnapshot({ cell_type: "code", cell_index: 0, cell_content: "" })).toBe(true);
+    expect(matchesActiveCellFrontendSnapshot({ cell_type: "code", cell_index: 0, cell_content: null })).toBe(false);
+    expect(matchesActiveCellFrontendSnapshot({ message: "No editing cell captured from frontend." })).toBe(false);
+    expect(matchesActiveCellFrontendSnapshot(null)).toBe(false);
+  });
+
   it("captures exact authenticated Station YAML and driver bytes for path-free kernel execution", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-execution-payload-"));
     roots.push(root);
