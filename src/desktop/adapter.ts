@@ -1014,6 +1014,12 @@ export class DesktopAdapter {
             environment: this.runtimeEnvironmentService.select(payload.kind, payload.path),
           }) as DesktopResponse<M>;
         }
+        case "runtime.environment.fingerprint": {
+          const payload = request.payload as DesktopRequest<"runtime.environment.fingerprint">["payload"];
+          return this.success(request, {
+            fingerprint: this.runtimeEnvironmentService.fingerprint(payload.dependencies ?? []),
+          }) as DesktopResponse<M>;
+        }
         case "runtime.managed.status":
           return this.success(request, { runtime: this.managedRuntimeService.status() }) as DesktopResponse<M>;
         case "runtime.managed.install": {

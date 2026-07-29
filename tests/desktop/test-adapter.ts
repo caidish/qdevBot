@@ -1342,7 +1342,9 @@ describe("DesktopAdapter", () => {
     roots.push(root);
     const conda = join(root, "conda-env");
     mkdirSync(join(conda, "bin"), { recursive: true });
+    mkdirSync(join(conda, "qcodes", "dist", "schemas"), { recursive: true });
     writeFileSync(join(conda, "bin", "python"), "#!/bin/sh\n", "utf8");
+    writeFileSync(join(conda, "qcodes", "dist", "schemas", "station-template.schema.json"), "{}\n", "utf8");
     chmodSync(join(conda, "bin", "python"), 0o700);
     const environmentService = new DesktopRuntimeEnvironmentService({
       configDirectory: join(root, "config"),
@@ -1353,6 +1355,47 @@ describe("DesktopAdapter", () => {
         pythonVersion: "3.13.5",
         packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0" },
       }),
+      fingerprintRunner: (_pythonPath, dependencies) => ({
+        python: {
+          executableRealPath: realpathSync(join(conda, "bin", "python")),
+          executableSha256: createHash("sha256").update(readFileSync(join(conda, "bin", "python"))).digest("hex"),
+          prefixRealPath: realpathSync(conda), basePrefixRealPath: realpathSync(conda), basePackagesIncluded: false,
+          sitePackagesRealPaths: [],
+          siteStartup: {
+            policy: "hashed-not-executed-v1", targetsAttested: false,
+            sha256: createHash("sha256").update("[]").digest("hex"),
+            pthFileCount: 0, executablePthFileCount: 0,
+          },
+          version: "3.13.5",
+          implementation: "CPython", platform: "Darwin", machine: "arm64",
+        },
+        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0" },
+        packageArtifacts: Object.fromEntries([
+          ["ipykernel", "6.30.0"], ["instrmcp", "2.3.5"], ["jupyterlab", "4.5.6"], ["qcodes", "0.56.0"],
+        ].map(([name, version]) => [name, {
+          version,
+          metadataSha256: "3".repeat(64),
+          recordSha256: "4".repeat(64),
+          installedFilesSha256: "5".repeat(64),
+          recordVerified: true as const,
+          editable: false,
+        }])),
+        qcodesSchema: {
+          path: realpathSync(join(conda, "qcodes", "dist", "schemas", "station-template.schema.json")),
+          sha256: createHash("sha256").update(readFileSync(join(conda, "qcodes", "dist", "schemas", "station-template.schema.json"))).digest("hex"),
+        },
+        dependencies: dependencies.map((requirement) => ({
+          requirement, distribution: "qcodes", installedVersion: "0.56.0", distributionRecordSha256: "4".repeat(64), markerApplies: true, satisfied: true,
+        })),
+      }),
+      dependencyNormalizer: (_pythonPath, dependencies) => dependencies.map((requirement, inputIndex) => ({
+        inputIndex,
+        requirement,
+        distribution: "qcodes",
+        installedVersion: "0.56.0",
+        markerApplies: true,
+        satisfied: true,
+      })),
     });
     const { adapter, experiment, projectPath } = setup({ runtimeEnvironmentService: environmentService });
 
@@ -1363,6 +1406,17 @@ describe("DesktopAdapter", () => {
     });
     expect(await adapter.handle(request("runtime.environment.select", { kind: "conda", path: conda })))
       .toMatchObject({ ok: true, payload: { environment: { selected: true, status: "ready" } } });
+    expect(await adapter.handle(request("runtime.environment.fingerprint", { dependencies: ["qcodes==0.56.0"] })))
+      .toMatchObject({
+        ok: true,
+        payload: {
+          fingerprint: {
+            fingerprintHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+            python: { executableSha256: createHash("sha256").update(readFileSync(join(conda, "bin", "python"))).digest("hex") },
+            dependencies: [{ requirement: "qcodes==0.56.0", satisfied: true }],
+          },
+        },
+      });
 
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;

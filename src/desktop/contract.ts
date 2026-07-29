@@ -326,6 +326,63 @@ export interface DesktopRuntimeEnvironmentSummary {
   issues: string[];
 }
 
+export interface DesktopRuntimeDependencyFingerprint {
+  requirement: string;
+  distribution: string;
+  installedVersion?: string;
+  distributionRecordSha256?: string;
+  markerApplies: boolean;
+  satisfied: boolean;
+}
+
+/**
+ * Exact identity for the isolated `-I -S -B` Station-driver validation process.
+ * It is not proof of the ordinary Jupyter/kernel startup import closure.
+ */
+export interface DesktopRuntimeFingerprint {
+  schemaVersion: "qdevbot.runtime-fingerprint/1";
+  fingerprintHash: string;
+  environment: {
+    kind: DesktopRuntimeEnvironmentSummary["kind"];
+    path: string;
+    pythonPath: string;
+  };
+  python: {
+    executableRealPath: string;
+    executableSha256: string;
+    prefixRealPath: string;
+    basePrefixRealPath: string;
+    environmentMarkerSha256?: string;
+    basePackagesIncluded: boolean;
+    sitePackagesRealPaths: string[];
+    siteStartup: {
+      policy: "hashed-not-executed-v1";
+      targetsAttested: false;
+      sha256: string;
+      pthFileCount: number;
+      executablePthFileCount: number;
+    };
+    version: string;
+    implementation: string;
+    platform: string;
+    machine: string;
+  };
+  packages: Record<string, string>;
+  packageArtifacts: Record<string, {
+    version: string;
+    metadataSha256: string;
+    recordSha256: string;
+    installedFilesSha256: string;
+    recordVerified: true;
+    editable: boolean;
+    editableSourcePolicy?: "runtime-tree-v1";
+    editableSourceSha256?: string;
+  }>;
+  qcodesSchema: { path: string; sha256: string };
+  dependencies: DesktopRuntimeDependencyFingerprint[];
+  createdAt: string;
+}
+
 export interface DesktopManagedRuntimeSummary {
   state: "bundle-missing" | "not-installed" | "ready" | "invalid";
   managedPath: string;
@@ -493,6 +550,7 @@ export interface DesktopRequestPayloads {
   "runtime.environment.list": Record<string, never>;
   "runtime.environment.probe": { kind: "managed" | "conda" | "venv"; path: string };
   "runtime.environment.select": { kind: "managed" | "conda" | "venv"; path: string };
+  "runtime.environment.fingerprint": { dependencies?: string[] };
   "runtime.managed.status": Record<string, never>;
   "runtime.managed.install": { repair?: boolean; confirmRepair?: boolean };
   "station.import": { projectId?: string; sourcePath: string; name?: string };
@@ -667,6 +725,7 @@ export interface DesktopResponsePayloads {
   "runtime.environment.list": { environments: DesktopRuntimeEnvironmentSummary[] };
   "runtime.environment.probe": { environment: DesktopRuntimeEnvironmentSummary };
   "runtime.environment.select": { environment: DesktopRuntimeEnvironmentSummary };
+  "runtime.environment.fingerprint": { fingerprint: DesktopRuntimeFingerprint };
   "runtime.managed.status": { runtime: DesktopManagedRuntimeSummary };
   "runtime.managed.install": {
     runtime: DesktopManagedRuntimeSummary;
@@ -979,6 +1038,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "runtime.environment.list": true,
   "runtime.environment.probe": true,
   "runtime.environment.select": true,
+  "runtime.environment.fingerprint": true,
   "runtime.managed.status": true,
   "runtime.managed.install": true,
   "station.import": true,

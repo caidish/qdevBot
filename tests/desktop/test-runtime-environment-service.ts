@@ -1,13 +1,18 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 
 function makeEnvironment(root: string, name: string): string {
   const path = join(root, name);
   mkdirSync(join(path, "bin"), { recursive: true });
+  mkdirSync(join(path, "qcodes", "dist", "schemas"), { recursive: true });
   writeFileSync(join(path, "bin", "python"), "#!/bin/sh\n", "utf8");
+  writeFileSync(join(path, "qcodes", "dist", "schemas", "station-template.schema.json"), "{}\n", "utf8");
   chmodSync(join(path, "bin", "python"), 0o700);
   return path;
 }
@@ -22,6 +27,105 @@ function compatibleProbe() {
       qcodes: "0.56.0",
     },
   };
+}
+
+function fileHash(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function normalizedDependencies(dependencies: string[]) {
+  const normalized: Array<{
+    inputIndex: number;
+    requirement: string;
+    distribution: string;
+    installedVersion?: string;
+    markerApplies: boolean;
+    satisfied: boolean;
+  }> = [];
+  for (const [inputIndex, raw] of dependencies.entries()) {
+    const requirement = raw.replace(/\s+/g, "").replace(/^[A-Za-z0-9_.-]+/, (name) => name.toLowerCase());
+    const distribution = requirement.split(/[<>=!~;]/, 1)[0];
+    normalized.push({
+      inputIndex,
+      requirement,
+      distribution,
+      installedVersion: distribution === "pyvisa" ? "1.15.0" : "0.56.0",
+      markerApplies: true,
+      satisfied: true,
+    });
+  }
+  return normalized;
+}
+
+function compatibleFingerprint(pythonPath: string, dependencies: string[] = []) {
+  const versions: Record<string, string> = {
+    ipykernel: "6.30.0",
+    instrmcp: "2.3.5",
+    jupyterlab: "4.5.6",
+    qcodes: "0.56.0",
+  };
+  for (const requirement of dependencies) {
+    const distribution = requirement.split(/[<>=!~;]/, 1)[0];
+    if (distribution === "pyvisa") versions.pyvisa = "1.15.0";
+  }
+  const artifactEntries = Object.entries(versions).map(([name, version], index) => [name, {
+    version,
+    metadataSha256: String(index + 3).repeat(64),
+    recordSha256: String(index + 4).repeat(64),
+    installedFilesSha256: String(index + 5).repeat(64),
+    recordVerified: true as const,
+    editable: false,
+  }] as const);
+  const artifactByName = Object.fromEntries(artifactEntries);
+  const environmentPath = dirname(dirname(pythonPath));
+  return {
+    python: {
+      executableRealPath: realpathSync(pythonPath),
+      executableSha256: fileHash(realpathSync(pythonPath)),
+      prefixRealPath: realpathSync(environmentPath),
+      basePrefixRealPath: realpathSync(environmentPath),
+      basePackagesIncluded: false,
+      sitePackagesRealPaths: [],
+      siteStartup: {
+        policy: "hashed-not-executed-v1" as const,
+        targetsAttested: false as const,
+        sha256: createHash("sha256").update("[]").digest("hex"),
+        pthFileCount: 0,
+        executablePthFileCount: 0,
+      },
+      version: "3.13.5",
+      implementation: "CPython",
+      platform: "Darwin",
+      machine: "arm64",
+    },
+    packages: versions,
+    packageArtifacts: artifactByName,
+    qcodesSchema: {
+      path: realpathSync(join(environmentPath, "qcodes", "dist", "schemas", "station-template.schema.json")),
+      sha256: fileHash(join(environmentPath, "qcodes", "dist", "schemas", "station-template.schema.json")),
+    },
+    dependencies: dependencies.map((requirement) => ({
+      requirement,
+      distribution: requirement.split(/[<>=!~ ]/, 1)[0],
+      installedVersion: requirement.startsWith("pyvisa") ? "1.15.0" : "0.56.0",
+      distributionRecordSha256: artifactByName[requirement.startsWith("pyvisa") ? "pyvisa" : "qcodes"].recordSha256,
+      markerApplies: true,
+      satisfied: true,
+    })),
+  };
+}
+
+function makeFingerprintService(root: string, conda: string, overrides: ConstructorParameters<typeof DesktopRuntimeEnvironmentService>[0] = {}) {
+  return new DesktopRuntimeEnvironmentService({
+    configDirectory: join(root, "config"),
+    managedEnvironmentPath: join(root, "managed"),
+    processEnvironment: { CONDA_PREFIX: conda },
+    condaEnvironmentRunner: () => [],
+    probeRunner: compatibleProbe,
+    dependencyNormalizer: (_pythonPath, dependencies) => normalizedDependencies(dependencies),
+    fingerprintRunner: (pythonPath, dependencies) => compatibleFingerprint(pythonPath, dependencies),
+    ...overrides,
+  });
 }
 
 describe("DesktopRuntimeEnvironmentService", () => {
@@ -105,4 +209,326 @@ describe("DesktopRuntimeEnvironmentService", () => {
 
     expect(() => service.getSelected()).toThrow(/selection is invalid/i);
   });
+
+  it("attests a stable exact runtime fingerprint bound to canonical dependency requirements", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-"));
+    const conda = makeEnvironment(root, "conda-env");
+    const runner = vi.fn((pythonPath: string, dependencies: string[]) => compatibleFingerprint(pythonPath, dependencies));
+    const service = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(root, "config"),
+      managedEnvironmentPath: join(root, "managed"),
+      processEnvironment: { CONDA_PREFIX: conda },
+      condaEnvironmentRunner: () => [],
+      probeRunner: compatibleProbe,
+      fingerprintRunner: runner,
+      dependencyNormalizer: (_pythonPath, dependencies) => normalizedDependencies(dependencies),
+    });
+
+    const first = service.fingerprint(["pyvisa>=1.14", "qcodes==0.56.0"]);
+    const reordered = service.fingerprint(["qcodes==0.56.0", "pyvisa>=1.14", "qcodes==0.56.0"]);
+    expect(first).toMatchObject({
+      schemaVersion: "qdevbot.runtime-fingerprint/1",
+      fingerprintHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      environment: { kind: "conda", path: conda, pythonPath: join(conda, "bin", "python") },
+      python: { executableSha256: fileHash(join(conda, "bin", "python")), version: "3.13.5" },
+      qcodesSchema: { sha256: fileHash(join(conda, "qcodes", "dist", "schemas", "station-template.schema.json")) },
+      dependencies: [
+        expect.objectContaining({ requirement: "pyvisa>=1.14", satisfied: true }),
+        expect.objectContaining({ requirement: "qcodes==0.56.0", satisfied: true }),
+      ],
+    });
+    expect(reordered.fingerprintHash).toBe(first.fingerprintHash);
+    expect(reordered.createdAt).not.toBe("");
+    expect(runner).toHaveBeenLastCalledWith(join(conda, "bin", "python"), ["pyvisa>=1.14", "qcodes==0.56.0"]);
+    expect(() => service.fingerprint(["https://example.invalid/package.whl"])).toThrow(/package requirement/i);
+  });
+
+  it("rejects incomplete or malformed fingerprint evidence", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-invalid-"));
+    const conda = makeEnvironment(root, "conda-env");
+    const service = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(root, "config"),
+      managedEnvironmentPath: join(root, "managed"),
+      processEnvironment: { CONDA_PREFIX: conda },
+      condaEnvironmentRunner: () => [],
+      probeRunner: compatibleProbe,
+      fingerprintRunner: (pythonPath) => ({ ...compatibleFingerprint(pythonPath), packages: { qcodes: "0.56.0" } }),
+    });
+
+    expect(() => service.fingerprint()).toThrow(/package identity/i);
+  });
+
+  it("returns explicit missing and marker-inapplicable dependency evidence", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-missing-"));
+    const conda = makeEnvironment(root, "conda-env");
+    const service = makeFingerprintService(root, conda, {
+      dependencyNormalizer: (_pythonPath, dependencies) => dependencies.map((requirement, inputIndex) => ({
+        inputIndex,
+        requirement,
+        distribution: "missing-pkg",
+        markerApplies: !requirement.includes("python_version <"),
+        satisfied: requirement.includes("python_version <"),
+      })),
+      fingerprintRunner: (pythonPath, dependencies) => ({
+        ...compatibleFingerprint(pythonPath),
+        dependencies: dependencies.map((requirement) => ({
+          requirement,
+          distribution: "missing-pkg",
+          markerApplies: !requirement.includes("python_version <"),
+          satisfied: requirement.includes("python_version <"),
+        })),
+      }),
+    });
+
+    expect(service.fingerprint(["missing-pkg>=1"]).dependencies).toEqual([{
+      requirement: "missing-pkg>=1",
+      distribution: "missing-pkg",
+      markerApplies: true,
+      satisfied: false,
+    }]);
+    expect(service.fingerprint(['missing-pkg>=1; python_version < "2"']).dependencies).toEqual([{
+      requirement: 'missing-pkg>=1; python_version < "2"',
+      distribution: "missing-pkg",
+      markerApplies: false,
+      satisfied: true,
+    }]);
+  });
+
+  it("fails closed on dependency-normalizer omission, remapping, extras, and credentials", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-normalizer-"));
+    const conda = makeEnvironment(root, "conda-env");
+    const omitted = makeFingerprintService(root, conda, {
+      dependencyNormalizer: (_pythonPath, dependencies) => normalizedDependencies(dependencies).slice(0, 1),
+    });
+    expect(() => omitted.fingerprint(["qcodes==0.56.0", "pyvisa>=1.14"])).toThrow(/normalizer returned an invalid result/i);
+
+    const remapped = makeFingerprintService(root, conda, {
+      dependencyNormalizer: () => [{
+        inputIndex: 0, requirement: "instrmcp==2.3.5", distribution: "instrmcp",
+        installedVersion: "2.3.5", markerApplies: true, satisfied: true,
+      }],
+    });
+    expect(() => remapped.fingerprint(["qcodes==0.56.0"])).toThrow(/normalizer returned an invalid result/i);
+    expect(() => remapped.fingerprint(["qcodes[visa]>=0.56"])).toThrow(/package requirement/i);
+    expect(() => remapped.fingerprint(["qcodes==0.56; token=sk-abcdefgh"])).toThrow(/package requirement/i);
+  });
+
+  it("rejects mismatched dependency, schema, and package artifact evidence", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-evidence-"));
+    const conda = makeEnvironment(root, "conda-env");
+    const mismatch = makeFingerprintService(root, conda, {
+      fingerprintRunner: (pythonPath, dependencies) => {
+        const value = compatibleFingerprint(pythonPath, dependencies);
+        value.dependencies[0]!.satisfied = false;
+        return value;
+      },
+    });
+    expect(() => mismatch.fingerprint(["qcodes==0.56.0"])).toThrow(/dependency fingerprint/i);
+
+    const wrongSchema = makeFingerprintService(root, conda, {
+      fingerprintRunner: (pythonPath) => ({
+        ...compatibleFingerprint(pythonPath),
+        qcodesSchema: { ...compatibleFingerprint(pythonPath).qcodesSchema, sha256: "f".repeat(64) },
+      }),
+    });
+    expect(() => wrongSchema.fingerprint()).toThrow(/schema hash/i);
+
+    const unverifiedRecord = makeFingerprintService(root, conda, {
+      fingerprintRunner: (pythonPath) => {
+        const value = compatibleFingerprint(pythonPath);
+        value.packageArtifacts.qcodes!.recordVerified = false as true;
+        return value;
+      },
+    });
+    expect(() => unverifiedRecord.fingerprint()).toThrow(/artifact evidence/i);
+  });
+
+  it("strips unknown worker fields and never returns raw probe failures", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-redaction-"));
+    const conda = makeEnvironment(root, "conda-env");
+    const secret = "sk-supersecretvalue";
+    const sanitized = makeFingerprintService(root, conda, {
+      fingerprintRunner: (pythonPath) => {
+        const value = compatibleFingerprint(pythonPath) as ReturnType<typeof compatibleFingerprint> & {
+          ignoredSecret?: string;
+          python: ReturnType<typeof compatibleFingerprint>["python"] & { ignoredSecret?: string };
+        };
+        value.ignoredSecret = secret;
+        value.python.ignoredSecret = secret;
+        (value.packageArtifacts.qcodes as typeof value.packageArtifacts.qcodes & { ignoredSecret?: string }).ignoredSecret = secret;
+        return value;
+      },
+    });
+    expect(JSON.stringify(sanitized.fingerprint())).not.toContain(secret);
+
+    const failed = makeFingerprintService(root, conda, {
+      fingerprintRunner: () => { throw new Error(`/private/secret ${secret} API_KEY=value`); },
+    });
+    expect(() => failed.fingerprint()).toThrow("Runtime fingerprint probe failed in the selected environment.");
+    try {
+      failed.fingerprint();
+    } catch (error) {
+      expect(String(error)).not.toContain(secret);
+      expect(String(error)).not.toContain("/private/secret");
+    }
+  });
+});
+
+const realInstrMcpPython = process.env.QDEVBOT_TEST_PYTHON ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+
+describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentService real worker", () => {
+  function sitePackages(pythonPath: string, environmentPath: string): string {
+    return execFileSync(pythonPath, ["-I", "-S", "-c", [
+      "import pathlib, sys, sysconfig",
+      "root = pathlib.Path(sys.argv[1]).resolve()",
+      "variables = {'base': str(root), 'platbase': str(root), 'installed_base': str(root), 'installed_platbase': str(root)}",
+      "print(sysconfig.get_path('purelib', vars=variables))",
+    ].join("\n"), environmentPath], { encoding: "utf8" }).trim();
+  }
+
+  function writeSyntheticDistribution(sitePath: string): void {
+    const packagePath = join(sitePath, "mutationpkg");
+    const distInfoPath = join(sitePath, "mutationpkg-1.0.dist-info");
+    mkdirSync(packagePath, { recursive: true });
+    mkdirSync(distInfoPath, { recursive: true });
+    const sourcePath = join(packagePath, "__init__.py");
+    const metadataPath = join(distInfoPath, "METADATA");
+    const recordPath = join(distInfoPath, "RECORD");
+    writeFileSync(sourcePath, "VALUE = 1\n", "utf8");
+    writeFileSync(metadataPath, "Metadata-Version: 2.1\nName: mutationpkg\nVersion: 1.0\n", "utf8");
+    const recordLine = (relativePath: string, path: string) => {
+      const content = readFileSync(path);
+      return `${relativePath},sha256=${createHash("sha256").update(content).digest("base64url")},${content.length}`;
+    };
+    writeFileSync(recordPath, [
+      recordLine("mutationpkg/__init__.py", sourcePath),
+      recordLine("mutationpkg-1.0.dist-info/METADATA", metadataPath),
+      "mutationpkg-1.0.dist-info/RECORD,,",
+    ].join("\n") + "\n", "utf8");
+  }
+
+  function writeSyntheticEditableDistribution(sitePath: string, sourceRoot: string): void {
+    const packagePath = join(sourceRoot, "editpkg", "app", "webapp");
+    const distInfoPath = join(sitePath, "editpkg-1.0.dist-info");
+    mkdirSync(packagePath, { recursive: true });
+    mkdirSync(distInfoPath, { recursive: true });
+    writeFileSync(join(sourceRoot, "editpkg", "__init__.py"), "VALUE = 1\n", "utf8");
+    writeFileSync(join(packagePath, "index.html"), "<main>one</main>\n", "utf8");
+    writeFileSync(join(packagePath, "style.css"), "main { color: blue; }\n", "utf8");
+    writeFileSync(join(packagePath, "app.js"), "export const value = 1;\n", "utf8");
+    const files = new Map<string, string>([
+      ["editpkg-1.0.dist-info/METADATA", join(distInfoPath, "METADATA")],
+      ["editpkg-1.0.dist-info/direct_url.json", join(distInfoPath, "direct_url.json")],
+      ["editpkg-1.0.dist-info/top_level.txt", join(distInfoPath, "top_level.txt")],
+      ["editpkg.pth", join(sitePath, "editpkg.pth")],
+    ]);
+    writeFileSync(files.get("editpkg-1.0.dist-info/METADATA")!, "Metadata-Version: 2.1\nName: editpkg\nVersion: 1.0\n", "utf8");
+    writeFileSync(files.get("editpkg-1.0.dist-info/direct_url.json")!, JSON.stringify({
+      dir_info: { editable: true },
+      url: pathToFileURL(sourceRoot).href,
+    }), "utf8");
+    writeFileSync(files.get("editpkg-1.0.dist-info/top_level.txt")!, "editpkg\n", "utf8");
+    writeFileSync(files.get("editpkg.pth")!, `${sourceRoot}\n`, "utf8");
+    const lines = [...files].map(([relativePath, path]) => {
+      const content = readFileSync(path);
+      return `${relativePath},sha256=${createHash("sha256").update(content).digest("base64url")},${content.length}`;
+    });
+    lines.push("editpkg-1.0.dist-info/RECORD,,");
+    writeFileSync(join(distInfoPath, "RECORD"), `${lines.join("\n")}\n`, "utf8");
+  }
+
+  it("attests symlinked and copied venvs without executing .pth hooks and detects package-tree mutation", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-real-worker-"));
+    try {
+      const isolatedEnvironment = join(root, "isolated");
+      execFileSync(realInstrMcpPython, ["-m", "venv", "--without-pip", isolatedEnvironment], { timeout: 30_000 });
+      const isolatedService = new DesktopRuntimeEnvironmentService({
+        configDirectory: join(root, "isolated-config"),
+        managedEnvironmentPath: join(root, "isolated-managed"),
+        processEnvironment: { VIRTUAL_ENV: isolatedEnvironment },
+        condaEnvironmentRunner: () => [],
+      });
+      expect(isolatedService.probe("venv", isolatedEnvironment)).toMatchObject({
+        status: "incompatible",
+        issues: expect.arrayContaining(["qcodes is not installed.", "instrmcp is not installed."]),
+      });
+      expect(() => isolatedService.fingerprint()).toThrow(/No compatible Desktop Python runtime/i);
+      const isolatedSitePath = sitePackages(join(isolatedEnvironment, "bin", "python"), isolatedEnvironment);
+      for (const suffix of ["one", "two"]) {
+        const duplicatePath = join(isolatedSitePath, `qcodes-${suffix}.dist-info`);
+        mkdirSync(duplicatePath, { recursive: true });
+        writeFileSync(join(duplicatePath, "METADATA"), `Metadata-Version: 2.1\nName: qcodes\nVersion: 0.56.${suffix === "one" ? "1" : "2"}\n`, "utf8");
+      }
+      expect(isolatedService.probe("venv", isolatedEnvironment)).toMatchObject({
+        status: "incompatible",
+        issues: ["Runtime probe failed in the selected environment."],
+      });
+
+      const fakeEnvironment = join(root, "fake-symlink");
+      mkdirSync(join(fakeEnvironment, "bin"), { recursive: true });
+      symlinkSync(realpathSync(realInstrMcpPython), join(fakeEnvironment, "bin", "python"));
+      const fakeService = new DesktopRuntimeEnvironmentService({
+        configDirectory: join(root, "fake-config"),
+        managedEnvironmentPath: join(root, "fake-managed"),
+        processEnvironment: {},
+        condaEnvironmentRunner: () => [],
+      });
+      expect(fakeService.probe("venv", fakeEnvironment)).toMatchObject({
+        status: "incompatible",
+        issues: ["Runtime probe failed in the selected environment."],
+      });
+
+      for (const [name, copy] of [["linked", false], ["copied", true]] as const) {
+        const environmentPath = join(root, name);
+        execFileSync(realInstrMcpPython, ["-m", "venv", "--without-pip", "--system-site-packages", ...(copy ? ["--copies"] : []), environmentPath], { timeout: 30_000 });
+        const pythonPath = join(environmentPath, "bin", "python");
+        const sitePath = sitePackages(pythonPath, environmentPath);
+        mkdirSync(sitePath, { recursive: true });
+        const markerPath = join(root, `${name}-pth-executed`);
+        writeFileSync(join(sitePath, "qdevbot-startup-test.pth"), `import pathlib; pathlib.Path(${JSON.stringify(markerPath)}).write_text('executed')\n`, "utf8");
+        if (copy) {
+          writeSyntheticDistribution(sitePath);
+          writeSyntheticEditableDistribution(sitePath, join(root, "editable-source"));
+        }
+        const service = new DesktopRuntimeEnvironmentService({
+          configDirectory: join(root, `${name}-config`),
+          managedEnvironmentPath: join(root, `${name}-managed`),
+          processEnvironment: { VIRTUAL_ENV: environmentPath },
+          condaEnvironmentRunner: () => [],
+        });
+        const dependencies = copy ? ["editpkg==1.0", "mutationpkg==1.0"] : ["qcodes==0.56.0"];
+        const first = service.fingerprint(dependencies);
+        expect(first.python.prefixRealPath).toBe(realpathSync(environmentPath));
+        expect(first.python.executableSha256).toBe(fileHash(realpathSync(pythonPath)));
+        expect(first.qcodesSchema.path).toMatch(/qcodes\/dist\/schemas\/station-template\.schema\.json$/);
+        expect(first.packageArtifacts.qcodes).toMatchObject({ recordVerified: true, editable: false });
+        expect(first.packageArtifacts.instrmcp).toMatchObject({
+          recordVerified: true,
+          editable: true,
+          editableSourcePolicy: "runtime-tree-v1",
+          editableSourceSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        });
+        expect(existsSync(markerPath)).toBe(false);
+        writeFileSync(join(sitePath, "qdevbot-startup-test.pth"), `# changed but not executed\nimport pathlib; pathlib.Path(${JSON.stringify(markerPath)}).write_text('executed')\n`, "utf8");
+        const changedStartup = service.fingerprint(dependencies);
+        expect(changedStartup.python.siteStartup.sha256).not.toBe(first.python.siteStartup.sha256);
+        expect(changedStartup.fingerprintHash).not.toBe(first.fingerprintHash);
+        expect(existsSync(markerPath)).toBe(false);
+        if (copy) {
+          const beforeAsset = changedStartup.packageArtifacts.editpkg!.editableSourceSha256;
+          writeFileSync(join(root, "editable-source", "editpkg", "app", "webapp", "app.js"), "export const value = 2;\n", "utf8");
+          const changedAsset = service.fingerprint(dependencies);
+          expect(changedAsset.packageArtifacts.editpkg!.editableSourceSha256).not.toBe(beforeAsset);
+          writeFileSync(join(sitePath, "mutationpkg", "extra.py"), "EXTRA = 1\n", "utf8");
+          const withExtra = service.fingerprint(dependencies);
+          expect(withExtra.packageArtifacts.mutationpkg!.installedFilesSha256)
+            .not.toBe(changedAsset.packageArtifacts.mutationpkg!.installedFilesSha256);
+          writeFileSync(join(sitePath, "mutationpkg", "__init__.py"), "VALUE = 2\n", "utf8");
+          expect(() => service.fingerprint(dependencies)).toThrow(/artifact evidence/i);
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
