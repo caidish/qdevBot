@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * qdevBot CLI entry point.
- * Supports interactive, JSON, and RPC modes.
+ * Supports interactive, JSON, RPC, and Desktop adapter modes.
  */
 
 import { resolve, dirname, join } from "path";
@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { createQdevBotSession } from "./agent.js";
 import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, getWorkspaceDir, type Profile } from "./config.js";
 import { startRPCServer } from "./rpc.js";
+import { startDesktopAdapterServer } from "./desktop/server.js";
 import { subscribeToSession } from "./events.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 
@@ -17,7 +18,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 interface CLIArgs {
-  mode: "interactive" | "json" | "rpc";
+  mode: "interactive" | "json" | "rpc" | "desktop";
   message?: string;
   model?: string;
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
@@ -114,6 +115,7 @@ Usage:
   qdevbot                         Interactive mode (TUI)
   qdevbot -m "sweep Vtg"          Single-shot message (JSON output)
   qdevbot --mode rpc              RPC mode (stdin/stdout JSON-RPC)
+  qdevbot --mode desktop          Desktop adapter (stdin/stdout JSONL)
   qdevbot onboard                 First-time setup
   qdevbot setup <run_dir>         Setup workspace in a benchmark run directory
   qdevbot uninstall               Remove ~/.qdevbot/ (config, sessions, workspace)
@@ -122,7 +124,7 @@ Usage:
   qdevbot help                    Show this help
 
 Options:
-  --mode <mode>       Mode: interactive, json, rpc (default: interactive)
+  --mode <mode>       Mode: interactive, json, rpc, desktop (default: interactive)
   -m, --message <msg> Send single message (implies JSON mode)
   --model <ref>       Model to use (format: provider/modelId)
   --thinking <level>  Thinking level: off, minimal, low, medium, high, xhigh
@@ -136,6 +138,7 @@ Examples:
   qdevbot -m "Characterize the pinch-off voltage of gate Vg1"
   qdevbot --model anthropic/claude-opus-4-5 --thinking high
   qdevbot --mode rpc  # For qdevbench integration
+  qdevbot --mode desktop  # For the QDevBot Desktop extension host
 `);
 }
 
@@ -520,6 +523,9 @@ async function main(): Promise<void> {
             model: args.model,
             thinkingLevel: args.thinkingLevel,
           });
+          break;
+        case "desktop":
+          await startDesktopAdapterServer();
           break;
         case "json":
           await runJSON(args);

@@ -1,0 +1,934 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, extname, join } from "node:path";
+import { createQdevBotSession, type QdevBotSession } from "../agent.js";
+import { subscribeToSession } from "../events.js";
+import { matchCommandsWithInfo } from "../tui/commands.js";
+import { DesktopHarnessCommandExecutor } from "./harness-commands.js";
+import {
+  DESKTOP_REQUEST_METHODS,
+  DESKTOP_ADAPTER_CAPABILITIES,
+  DESKTOP_SCHEMA_VERSION,
+  type DesktopEvent,
+  type DesktopEventPayloads,
+  type DesktopEventType,
+  type DesktopHarnessState,
+  type DesktopMcpEndpoint,
+  type DesktopRequest,
+  type DesktopRequestMethod,
+  type DesktopResponse,
+  type DesktopStationHealth,
+  type DesktopStationControlDescriptorV1,
+  type DesktopStationSummary,
+} from "./contract.js";
+import { DesktopProjectStore } from "./project-store.js";
+import { DesktopProjectDataService } from "./project-data-service.js";
+import { DesktopConfigService } from "./config-service.js";
+import { DesktopStationRegistry, type DesktopStationRecord } from "./station-registry.js";
+import { DesktopStationDraftService } from "./station-draft-service.js";
+import { DesktopAuditStore } from "./audit-store.js";
+import { DesktopRecentProjects } from "./recent-projects.js";
+import {
+  DesktopLifecycleSupervisor,
+  type DesktopRuntimeDriver,
+} from "./lifecycle-supervisor.js";
+import { LocalDesktopRuntimeDriver } from "./local-runtime-driver.js";
+import type { MCPServerConfig } from "../config.js";
+
+export type DesktopAgentBridgeEvent = {
+  [E in DesktopEventType]: { eventType: E; payload: DesktopEventPayloads[E] };
+}[DesktopEventType];
+
+export interface DesktopAgentBridge {
+  readonly sessionRef?: string;
+  prompt(text: string): Promise<void>;
+  abort(): Promise<void>;
+  dispose(): Promise<void>;
+  continueAfterResume(health: DesktopStationHealth): Promise<void>;
+  subscribe(listener: (event: DesktopAgentBridgeEvent) => void): () => void;
+  getHarnessState(): DesktopHarnessState;
+}
+
+export interface CreateDesktopAgentBridgeOptions {
+  cwd: string;
+  model?: string;
+  thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  resumeSession?: string;
+  instrMcpConfig?: MCPServerConfig;
+}
+
+export type DesktopAgentBridgeFactory = (
+  options: CreateDesktopAgentBridgeOptions,
+) => Promise<DesktopAgentBridge>;
+
+export interface DesktopAdapterOptions {
+  createAgentBridge?: DesktopAgentBridgeFactory;
+  emitEvent?: (event: DesktopEvent) => void;
+  configService?: DesktopConfigService;
+  stationRegistry?: DesktopStationRegistry;
+  stationDraftService?: DesktopStationDraftService;
+  checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
+  recentProjects?: DesktopRecentProjects;
+  createRuntimeDriver?: (project: DesktopProjectStore) => DesktopRuntimeDriver;
+}
+
+const UNAVAILABLE_SIMULATOR_PROVIDER_REVISION = createHash("sha256")
+  .update("qdevbot.simulated-station/provider-not-yet-registered")
+  .digest("hex");
+
+function simulatedControlDescriptor(): DesktopStationControlDescriptorV1 {
+  return {
+    schemaVersion: "qdevbot.station-control/1",
+    health: {
+      readbacks: [{ instrument: "demo_gate", parameter: "dac1" }],
+      identityQueries: [],
+    },
+    safetyProvider: {
+      providerId: "qdevbot.simulated-station",
+      providerRevision: UNAVAILABLE_SIMULATOR_PROVIDER_REVISION,
+      abortSummary: "Return the simulated gate to zero",
+      finalizationSummary: "Return and verify the simulated gate at zero",
+      finalReadbacks: [{ instrument: "demo_gate", parameter: "dac1" }],
+      preserveStateSupported: false,
+    },
+  };
+}
+
+function controlDescriptorCandidates(profilePath: string): string[] {
+  const extension = extname(profilePath);
+  const base = extension ? profilePath.slice(0, -extension.length) : profilePath;
+  return [join(dirname(profilePath), "station.control.json"), `${base}.control.json`];
+}
+
+class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
+  readonly sessionRef?: string;
+  private readonly listeners = new Set<(event: DesktopAgentBridgeEvent) => void>();
+  private readonly unsubscribers: Array<() => void> = [];
+  private lastUsage: Record<string, number> | undefined;
+  private loopState: DesktopHarnessState["loop"] = { active: false, iteration: 0 };
+  private readonly commands: DesktopHarnessCommandExecutor;
+
+  constructor(private readonly bot: QdevBotSession) {
+    this.sessionRef = bot.sessionManager.getSessionFile();
+    this.commands = new DesktopHarnessCommandExecutor(bot, {
+      emitText: (text) => this.publish({ eventType: "agent.message.delta", payload: { text } }),
+      emitState: () => this.publishHarnessState(),
+      clearView: () => this.publish({ eventType: "agent.view.clear", payload: {} }),
+      requestExit: () => this.publish({ eventType: "experiment.exit.requested", payload: { source: "slash-command" } }),
+      setLoopState: (state) => { this.loopState = state; },
+    });
+    this.unsubscribers.push(subscribeToSession(bot.session, {
+      onTextDelta: (text) => {
+        this.commands.observeTextDelta(text);
+        this.publish({ eventType: "agent.message.delta", payload: { text } });
+      },
+      onThinkingDelta: (text) => this.publish({ eventType: "agent.thinking.delta", payload: { text } }),
+      onToolStartWithId: (toolCallId, name, input) => this.publish({
+        eventType: "agent.tool.started",
+        payload: { toolCallId, name, input },
+      }),
+      onToolUpdate: (toolCallId, name, partialResult) => this.publish({
+        eventType: "agent.tool.updated",
+        payload: { toolCallId, name, partialResult },
+      }),
+      onToolEndWithId: (toolCallId, name, output, isError) => this.publish({
+        eventType: "agent.tool.completed",
+        payload: { toolCallId, name, output, isError },
+      }),
+      onTurnStart: () => {
+        this.commands.setAgentTurnRunning(true);
+        this.publish({ eventType: "agent.turn.started", payload: {} });
+      },
+      onTurnEnd: () => {
+        this.commands.setAgentTurnRunning(false);
+        this.publish({ eventType: "agent.turn.completed", payload: { usage: this.lastUsage } });
+        this.publishHarnessState();
+      },
+      onUsageUpdate: (usage) => {
+        this.lastUsage = usage;
+      },
+    }));
+    this.unsubscribers.push(bot.todoManager.subscribe(() => this.publishHarnessState()));
+    if (bot.bgManager) this.unsubscribers.push(bot.bgManager.subscribe(() => this.publishHarnessState()));
+    if (bot.subagentRunner) {
+      this.unsubscribers.push(bot.subagentRunner.subscribeActivity(() => this.publishHarnessState()));
+    }
+  }
+
+  async prompt(text: string): Promise<void> {
+    await this.commands.submit(text);
+  }
+
+  async abort(): Promise<void> {
+    await this.commands.abort();
+  }
+
+  async dispose(): Promise<void> {
+    for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
+    await this.bot.dispose();
+  }
+
+  async continueAfterResume(health: DesktopStationHealth): Promise<void> {
+    const summary = [
+      "QDevBot Desktop resumed this persistent Session.",
+      `Fresh Station health: ${JSON.stringify(health)}.`,
+      "Continue from the current Station state. Do not replay an interrupted notebook cell, tool call, or hardware action.",
+      "Any new hardware action must use the existing consent flow.",
+    ].join("\n");
+    await this.bot.session.prompt(summary);
+  }
+
+  subscribe(listener: (event: DesktopAgentBridgeEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  getHarnessState(): DesktopHarnessState {
+    const goalState = this.bot.goalController.listQueue();
+    const model = this.bot.session.model;
+    const context = this.bot.getContextUsage() ?? null;
+    const todos = this.bot.todoManager.getAll();
+    return {
+      goal: goalState.active ? {
+        id: goalState.active.goalId,
+        objective: goalState.active.objective,
+        status: goalState.active.status,
+        turnsUsed: goalState.active.turnsUsed,
+      } : null,
+      queue: goalState.queue.map((item, position) => ({
+        id: item.id,
+        objective: item.objective,
+        position,
+      })),
+      loop: this.loopState,
+      todos,
+      subagents: this.bot.subagentRunner?.getActiveRuns().map((run) => ({
+        id: run.id,
+        role: run.role,
+        task: run.task,
+        status: run.status,
+      })) ?? [],
+      backgroundTasks: this.bot.bgManager?.getSummaries().map((task) => ({
+        id: task.id,
+        toolName: task.toolName,
+        status: task.status,
+        startedAt: task.startedAt,
+      })) ?? [],
+      model: {
+        provider: model?.provider ?? "unknown",
+        modelId: model?.id ?? "unknown",
+        thinkingLevel: this.bot.config.agent.thinkingLevel,
+      },
+      context,
+      memory: { categories: ["preferences", "knowledge", "procedures", "logs"] },
+      mcp: {
+        connected: this.bot.instrMCPAdapter?.isConnected() ?? false,
+        toolNames: this.bot.instrMCPAdapter?.getToolNames() ?? [],
+      },
+      plan: todos.length > 0 ? { steps: todos.map((todo) => ({ text: todo.content, status: todo.status })) } : null,
+      workspace: { path: this.bot.workspaceDir },
+      approval: { pending: false },
+    };
+  }
+
+  private publish(event: DesktopAgentBridgeEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+
+  private publishHarnessState(): void {
+    this.publish({ eventType: "harness.state", payload: this.getHarnessState() });
+  }
+}
+
+async function createDefaultAgentBridge(
+  options: CreateDesktopAgentBridgeOptions,
+): Promise<DesktopAgentBridge> {
+  const bot = await createQdevBotSession({
+    cwd: options.cwd,
+    model: options.model,
+    thinkingLevel: options.thinkingLevel,
+    resumeSession: options.resumeSession,
+    instrMcpConfig: options.instrMcpConfig,
+    ephemeral: false,
+  });
+  return new QdevBotDesktopAgentBridge(bot);
+}
+
+export class DesktopAdapter {
+  private readonly createAgentBridge: DesktopAgentBridgeFactory;
+  private readonly eventSink: (event: DesktopEvent) => void;
+  private readonly configService: DesktopConfigService;
+  private readonly stationDraftService: DesktopStationDraftService;
+  private stationRegistry: DesktopStationRegistry | null;
+  private readonly checkStation: NonNullable<DesktopAdapterOptions["checkStation"]>;
+  private readonly recentProjects: DesktopRecentProjects;
+  private readonly createRuntimeDriver: NonNullable<DesktopAdapterOptions["createRuntimeDriver"]>;
+  private agent: DesktopAgentBridge | null = null;
+  private unsubscribeAgent: (() => void) | null = null;
+  private project: DesktopProjectStore | null = null;
+  private projectData: DesktopProjectDataService | null = null;
+  private experimentId: string | null = null;
+  private sessionId: string | null = null;
+  private activeRequestId: string | null = null;
+  private lifecycle: DesktopLifecycleSupervisor | null = null;
+  private runtimeDriver: DesktopRuntimeDriver | null = null;
+  private mcpEndpoint: DesktopMcpEndpoint | null = null;
+
+  constructor(options: DesktopAdapterOptions = {}) {
+    this.createAgentBridge = options.createAgentBridge ?? createDefaultAgentBridge;
+    this.eventSink = options.emitEvent ?? (() => {});
+    this.configService = options.configService ?? new DesktopConfigService();
+    this.stationDraftService = options.stationDraftService ?? new DesktopStationDraftService();
+    this.stationRegistry = options.stationRegistry ?? null;
+    this.checkStation = options.checkStation ?? (async (station) => ({
+      checkedAt: new Date().toISOString(),
+      endpointStatus: station.endpoint ? "unreachable" : "not-configured",
+      instruments: [],
+      failures: [station.endpoint
+        ? "No Desktop lifecycle health driver is connected."
+        : "Station has no InstrMCP endpoint configured."],
+      safetyLock: station.safetyLock,
+    }));
+    this.recentProjects = options.recentProjects ?? new DesktopRecentProjects();
+    this.createRuntimeDriver = options.createRuntimeDriver ?? (() => new LocalDesktopRuntimeDriver());
+  }
+
+  async handle<M extends DesktopRequestMethod>(request: DesktopRequest<M>): Promise<DesktopResponse<M>> {
+    if (request.schemaVersion !== DESKTOP_SCHEMA_VERSION) {
+      return this.failure(request, "UNSUPPORTED_SCHEMA_VERSION", `Unsupported Desktop schema: ${request.schemaVersion}`, false);
+    }
+    if (!(request.method in DESKTOP_REQUEST_METHODS)) {
+      return this.failure(request, "METHOD_NOT_FOUND", `Unknown Desktop method: ${request.method}`, false);
+    }
+
+    try {
+      switch (request.method) {
+        case "initialize":
+          return await this.initialize(request as DesktopRequest<"initialize">) as DesktopResponse<M>;
+        case "prompt": {
+          const agent = this.requireAgent();
+          this.activeRequestId = request.requestId;
+          try {
+            await agent.prompt((request.payload as { text: string }).text);
+            const text = (request.payload as { text: string }).text;
+            this.appendAudit("agent", "Agent input submitted", {
+              kind: text.startsWith("/") ? "slash-command" : "natural-language",
+              command: text.startsWith("/") ? text.split(/\s+/, 1)[0] : undefined,
+              characterCount: text.length,
+            });
+            this.emitHarnessState(request.requestId);
+          } finally {
+            if (this.activeRequestId === request.requestId) this.activeRequestId = null;
+          }
+          return this.success(request, { accepted: true }) as DesktopResponse<M>;
+        }
+        case "complete": {
+          const { text, cursor } = request.payload as { text: string; cursor: number };
+          const prefix = text.slice(0, Math.max(0, Math.min(cursor, text.length))).trimStart();
+          return this.success(request, {
+            candidates: matchCommandsWithInfo(prefix).map((candidate) => ({
+              value: candidate.name,
+              description: candidate.description,
+            })),
+          }) as DesktopResponse<M>;
+        }
+        case "abort":
+          await this.requireAgent().abort();
+          return this.success(request, { aborted: true }) as DesktopResponse<M>;
+        case "dispose":
+          await this.disposeAgent();
+          return this.success(request, { disposed: true }) as DesktopResponse<M>;
+        case "session.resume":
+          return await this.resume(request as DesktopRequest<"session.resume">) as DesktopResponse<M>;
+        case "project.create": {
+          const payload = request.payload as { path: string; name: string };
+          await this.closeCurrentProject(false);
+          this.setProject(DesktopProjectStore.create(payload.path, payload.name));
+          this.recentProjects.record(this.requireProject().getProject());
+          return this.success(request, { project: this.requireProject().getProject() }) as DesktopResponse<M>;
+        }
+        case "project.open": {
+          const payload = request.payload as { path: string; initializeIfNeeded?: boolean };
+          await this.closeCurrentProject(false);
+          this.setProject(payload.initializeIfNeeded
+            ? DesktopProjectStore.create(payload.path, basename(payload.path), { confirmExisting: true })
+            : DesktopProjectStore.open(payload.path));
+          this.recentProjects.record(this.requireProject().getProject());
+          return this.success(request, { project: this.requireProject().getProject() }) as DesktopResponse<M>;
+        }
+        case "project.close": {
+          const payload = request.payload as { projectId: string; confirmStop?: boolean };
+          this.requireProject(payload.projectId);
+          await this.closeCurrentProject(payload.confirmStop ?? false);
+          return this.success(request, { closed: true }) as DesktopResponse<M>;
+        }
+        case "project.recent.list":
+          return this.success(request, { projects: this.recentProjects.list() }) as DesktopResponse<M>;
+        case "tutorial.create": {
+          const payload = request.payload as { path?: string };
+          const projectPath = payload.path ?? join(homedir(), "QDevBot Projects", "QDevBot Tutorial");
+          const project = DesktopProjectStore.create(projectPath, "QDevBot Tutorial", { confirmExisting: true });
+          const station = this.requireStationRegistry().createSimulated(
+            simulatedControlDescriptor(),
+            "provider-unavailable",
+          );
+          const experiment = project.createExperiment({
+            name: "Simulated gate scan",
+            stationId: station.stationId,
+          });
+          this.setProject(project);
+          this.recentProjects.record(project.getProject());
+          this.appendAudit("lifecycle", "Tutorial Project created", {
+            stationId: station.stationId,
+            publicSimulator: true,
+          }, experiment.experimentId);
+          return this.success(request, {
+            project: project.getProject(),
+            experiment,
+            station: this.stationSummary(station),
+          }) as DesktopResponse<M>;
+        }
+        case "experiment.create": {
+          const payload = request.payload as {
+            projectId: string;
+            name: string;
+            mainNotebook?: string;
+            stationId?: string;
+          };
+          const experiment = this.requireProject(payload.projectId).createExperiment(payload);
+          this.appendAudit("lifecycle", "Experiment created", {
+            experimentId: experiment.experimentId,
+            stationId: experiment.stationId,
+          }, experiment.experimentId);
+          return this.success(request, { experiment }) as DesktopResponse<M>;
+        }
+        case "experiment.start": {
+          const payload = request.payload as DesktopRequest<"experiment.start">["payload"];
+          const project = this.requireProject(payload.projectId);
+          const lifecycle = this.requireLifecycle();
+          let experiment = project.getProject().experiments.find((item) => item.experimentId === payload.experimentId);
+          if (!experiment) throw new Error(`Unknown Desktop Experiment: ${payload.experimentId}`);
+          if (payload.kernelMode === "control" && !experiment.stationSnapshotId) {
+            if (!experiment.stationId) throw new Error("A control Experiment requires a Station Profile.");
+            const identity = this.runtimeDriver?.getRuntimeIdentity?.();
+            if (!identity) throw new Error("The Desktop runtime cannot freeze a Station identity.");
+            const snapshot = this.requireStationRegistry().snapshot(
+              project.projectPath,
+              experiment.stationId,
+              identity,
+            );
+            experiment = project.freezeExperimentStation(experiment.experimentId, snapshot.snapshotId);
+            this.appendAudit("station", "Station snapshot frozen", {
+              stationId: snapshot.stationId,
+              stationSnapshotId: snapshot.snapshotId,
+              profileHash: snapshot.profileHash,
+              interpreter: snapshot.interpreter,
+              dependencies: snapshot.dependencies,
+              endpoint: snapshot.endpoint,
+            }, experiment.experimentId);
+          }
+          const result = await lifecycle.startExperiment({
+            experimentId: payload.experimentId,
+            kernelMode: payload.kernelMode,
+            model: payload.model,
+            thinkingLevel: payload.thinkingLevel,
+            confirmConcurrentAnalysis: payload.confirmConcurrentAnalysis,
+          });
+          this.experimentId = payload.experimentId;
+          this.sessionId = result.session.sessionId;
+          this.mcpEndpoint = result.mcpEndpoint ?? null;
+          if (!this.agent || payload.kernelMode === "control") {
+            await this.replaceAgent({
+              cwd: project.projectPath,
+              model: payload.model,
+              thinkingLevel: payload.thinkingLevel,
+              instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
+            });
+            if (this.agent?.sessionRef) {
+              result.session = project.updateSession(result.session.sessionId, {
+                qdevbotSessionRef: this.agent.sessionRef,
+              });
+            }
+          }
+          if (result.stationHealth && this.agent) {
+            await this.agent.continueAfterResume(result.stationHealth);
+          }
+          this.appendAudit("lifecycle", "Experiment Session started", {
+            sessionId: result.session.sessionId,
+            kernelMode: result.session.kernelMode,
+            stationSnapshotId: experiment.stationSnapshotId,
+            stationHealth: result.stationHealth,
+          }, payload.experimentId);
+          return this.success(request, {
+            session: result.session,
+            runtime: this.runtimeStatus(),
+          }) as DesktopResponse<M>;
+        }
+        case "experiment.stop.preview": {
+          const payload = request.payload as DesktopRequest<"experiment.stop.preview">["payload"];
+          this.requireProject(payload.projectId);
+          const harness = this.agent?.getHarnessState();
+          const affectedTasks = [
+            ...(harness?.backgroundTasks ?? []).map((task) => ({ id: task.id, label: task.toolName, status: task.status })),
+            ...(harness?.subagents ?? []).map((task) => ({ id: task.id, label: task.task, status: task.status })),
+          ];
+          return this.success(request, {
+            affectedTasks,
+            preserveDeclaredStateAllowed: false,
+            safetyFinalizationSummary: "Stop active work, run the frozen Station safety-finalization plan, verify fresh readbacks, then tear down control runtime.",
+          }) as DesktopResponse<M>;
+        }
+        case "experiment.stop": {
+          const payload = request.payload as DesktopRequest<"experiment.stop">["payload"];
+          this.requireProject(payload.projectId);
+          await this.agent?.abort().catch(() => {});
+          const result = await this.requireLifecycle().stopExperiment(
+            payload.experimentId,
+            "user",
+            payload.preserveDeclaredState ?? false,
+          );
+          await this.disposeAgent();
+          this.mcpEndpoint = null;
+          this.appendAudit("lifecycle", "Experiment stopped", {
+            sessionId: result.session.sessionId,
+            finalReadbacks: result.finalReadbacks,
+            safetyLock: result.runtime.safetyLock,
+          }, payload.experimentId);
+          return this.success(request, {
+            session: result.session,
+            finalReadbacks: result.finalReadbacks,
+          }) as DesktopResponse<M>;
+        }
+        case "experiment.emergencyStop": {
+          const payload = request.payload as DesktopRequest<"experiment.emergencyStop">["payload"];
+          this.requireProject(payload.projectId);
+          const result = await this.requireLifecycle().emergencyStop(payload.experimentId, payload.reason);
+          await this.disposeAgent();
+          this.mcpEndpoint = null;
+          this.appendAudit("safety", "Emergency Stop requested", {
+            reason: payload.reason,
+            finalReadbacks: result.finalReadbacks,
+            safetyLock: result.runtime.safetyLock,
+          }, payload.experimentId);
+          return this.success(request, {
+            session: result.session,
+            safetyLock: result.runtime.safetyLock,
+            finalReadbacks: result.finalReadbacks,
+          }) as DesktopResponse<M>;
+        }
+        case "runtime.status":
+          this.requireProject((request.payload as { projectId: string }).projectId);
+          return this.success(request, { runtime: this.runtimeStatus() }) as DesktopResponse<M>;
+        case "runtime.recover": {
+          const payload = request.payload as DesktopRequest<"runtime.recover">["payload"];
+          const project = this.requireProject(payload.projectId);
+          const recovered = await this.requireLifecycle().recoverExperiment(payload.experimentId, payload.component);
+          this.mcpEndpoint = recovered.mcpEndpoint ?? this.mcpEndpoint;
+          const experiment = project.getProject().experiments.find((item) => item.experimentId === payload.experimentId);
+          const session = experiment?.sessions.find((item) => item.sessionId === this.sessionId);
+          if (session?.qdevbotSessionRef) {
+            await this.replaceAgent({
+              cwd: project.projectPath,
+              resumeSession: session.qdevbotSessionRef,
+              instrMcpConfig: this.mcpEndpoint ? { url: this.mcpEndpoint.url } : undefined,
+            });
+            await this.agent!.continueAfterResume(recovered.stationHealth);
+          }
+          this.appendAudit("recovery", "Runtime recovered without replay", {
+            component: payload.component,
+            stationHealth: recovered.stationHealth,
+          }, payload.experimentId);
+          return this.success(request, {
+            runtime: recovered.runtime,
+            stationHealth: recovered.stationHealth,
+          }) as DesktopResponse<M>;
+        }
+        case "station.import": {
+          const payload = request.payload as { projectId?: string; sourcePath: string; name?: string };
+          if (payload.projectId) this.requireProject(payload.projectId);
+          if (!existsSync(payload.sourcePath)) throw new Error(`Station Profile does not exist: ${payload.sourcePath}`);
+          const stationYaml = readFileSync(payload.sourcePath, "utf8");
+          const descriptorPath = controlDescriptorCandidates(payload.sourcePath).find((candidate) => existsSync(candidate));
+          const controlDescriptorJson = descriptorPath ? readFileSync(descriptorPath, "utf8") : undefined;
+          const name = payload.name ?? basename(payload.sourcePath, extname(payload.sourcePath));
+          const validation = await this.stationDraftService.validate({ name, stationYaml, controlDescriptorJson });
+          if (!validation.importable || !validation.validatedHash) {
+            throw new Error(`Station import validation failed: ${validation.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`);
+          }
+          const controlDescriptor = this.stationDraftService.parseValidatedControlDescriptor({
+            name,
+            stationYaml,
+            controlDescriptorJson,
+            validatedHash: validation.validatedHash,
+            instrumentNames: validation.instruments.map((instrument) => instrument.name),
+          });
+          const station = this.requireStationRegistry().persistValidatedProfile({
+            name,
+            stationYaml,
+            stationType: "local",
+            controlReadiness: validation.controlReadiness,
+            controlDescriptor,
+          });
+          return this.success(request, { station: this.stationSummary(station) }) as DesktopResponse<M>;
+        }
+        case "station.list":
+          return this.success(request, {
+            stations: this.requireStationRegistry().list().map((station) => this.stationSummary(station)),
+          }) as DesktopResponse<M>;
+        case "station.endpoint.add": {
+          const payload = request.payload as { name: string; endpoint: Parameters<DesktopStationRegistry["addEndpoint"]>[1] };
+          const station = this.requireStationRegistry().addEndpoint(payload.name, payload.endpoint);
+          return this.success(request, { station: this.stationSummary(station) }) as DesktopResponse<M>;
+        }
+        case "station.assistant.catalog":
+          return this.success(request, { catalog: await this.stationDraftService.catalog() }) as DesktopResponse<M>;
+        case "station.draft.validate": {
+          const payload = request.payload as DesktopRequest<"station.draft.validate">["payload"];
+          return this.success(request, { validation: await this.stationDraftService.validate(payload) }) as DesktopResponse<M>;
+        }
+        case "station.create": {
+          const payload = request.payload as DesktopRequest<"station.create">["payload"];
+          const validation = await this.stationDraftService.validate(payload);
+          if (!validation.importable || !validation.validatedHash || validation.validatedHash !== payload.validatedHash) {
+            throw new Error("Station draft is invalid or changed after validation; validate the current preview again.");
+          }
+          const controlDescriptor = this.stationDraftService.parseValidatedControlDescriptor({
+            ...payload,
+            instrumentNames: validation.instruments.map((instrument) => instrument.name),
+          });
+          const station = this.requireStationRegistry().persistValidatedProfile({
+            name: validation.stationName,
+            stationYaml: payload.stationYaml,
+            stationType: "local",
+            controlReadiness: validation.controlReadiness,
+            controlDescriptor,
+          });
+          return this.success(request, { station: this.stationSummary(station) }) as DesktopResponse<M>;
+        }
+        case "station.health": {
+          const payload = request.payload as { projectId: string; stationId: string; allowIdentityQueries: boolean };
+          this.requireProject(payload.projectId);
+          const station = this.requireStationRegistry().get(payload.stationId);
+          const health = await this.checkStation(station, payload.allowIdentityQueries);
+          const status = health.endpointStatus !== "reachable" || health.failures.length > 0
+            ? "failed" as const
+            : health.instruments.some((instrument) => instrument.status === "degraded")
+              ? "degraded" as const
+              : "healthy" as const;
+          const updated = this.requireStationRegistry().updateHealth(station.stationId, status, health.safetyLock);
+          this.emit("station.health", health, request.requestId);
+          this.appendAudit("station", "Station health checked", {
+            stationId: station.stationId,
+            endpointStatus: health.endpointStatus,
+            failures: health.failures,
+            safetyLock: health.safetyLock,
+          });
+          return this.success(request, { station: this.stationSummary(updated), health }) as DesktopResponse<M>;
+        }
+        case "project.files.list": {
+          const payload = request.payload as { projectId: string; relativePath?: string };
+          this.requireProject(payload.projectId);
+          return this.success(request, { entries: this.requireProjectData().listFiles(payload.relativePath) }) as DesktopResponse<M>;
+        }
+        case "notebook.summary": {
+          const payload = request.payload as { projectId: string; experimentId: string };
+          this.requireProject(payload.projectId);
+          return this.success(request, { notebook: this.requireProjectData().notebookSummary(payload.experimentId) }) as DesktopResponse<M>;
+        }
+        case "dashboard.layout.get": {
+          const payload = request.payload as { projectId: string; experimentId: string };
+          this.requireProject(payload.projectId);
+          return this.success(request, { layout: this.requireProjectData().getDashboardLayout(payload.experimentId) }) as DesktopResponse<M>;
+        }
+        case "dashboard.layout.save": {
+          const payload = request.payload as Extract<DesktopRequest<"dashboard.layout.save">["payload"], object>;
+          this.requireProject(payload.projectId);
+          const layout = this.requireProjectData().saveDashboardLayout(payload.experimentId, payload.layout);
+          this.appendAudit("data", "Dashboard layout saved", {
+            layoutName: layout.name,
+            cardCount: layout.cards.length,
+            templateName: layout.templateName,
+          }, payload.experimentId);
+          return this.success(request, { layout }) as DesktopResponse<M>;
+        }
+        case "config.get":
+          return this.success(request, this.configService.get()) as DesktopResponse<M>;
+        case "config.saveProvider":
+          return this.success(request, this.configService.saveProvider(
+            request.payload as DesktopRequest<"config.saveProvider">["payload"],
+          )) as DesktopResponse<M>;
+        case "model.list":
+          return this.success(request, {
+            models: this.configService.listModels((request.payload as { provider?: string }).provider),
+          }) as DesktopResponse<M>;
+        case "audit.list": {
+          const payload = request.payload as DesktopRequest<"audit.list">["payload"];
+          const project = this.requireProject(payload.projectId);
+          const entries = new DesktopAuditStore(project.projectPath, payload.experimentId).list(payload);
+          return this.success(request, {
+            entries,
+            next: payload.limit !== undefined && entries.length === payload.limit
+              ? entries[entries.length - 1]?.auditId
+              : undefined,
+          }) as DesktopResponse<M>;
+        }
+        default:
+          return this.failure(request, "NOT_IMPLEMENTED", `Desktop method is not implemented yet: ${request.method}`, true);
+      }
+    } catch (error) {
+      this.emit("agent.error", {
+        message: error instanceof Error ? error.message : String(error),
+        recoverable: true,
+      });
+      return this.failure(
+        request,
+        "DESKTOP_OPERATION_FAILED",
+        error instanceof Error ? error.message : String(error),
+        true,
+      );
+    }
+  }
+
+  private async initialize(request: DesktopRequest<"initialize">): Promise<DesktopResponse<"initialize">> {
+    const payload = request.payload;
+    await this.closeCurrentProject(false);
+    this.setProject(DesktopProjectStore.open(payload.projectPath));
+    this.recentProjects.record(this.requireProject().getProject());
+    this.experimentId = payload.experimentId ?? null;
+    this.sessionId = payload.sessionId ?? null;
+    await this.replaceAgent({
+      cwd: payload.projectPath,
+      model: payload.modelOverride,
+      thinkingLevel: payload.thinkingLevel,
+      instrMcpConfig: payload.mcpEndpoint ? {
+        url: payload.mcpEndpoint.url,
+        headers: payload.mcpEndpoint.headers,
+      } : undefined,
+    });
+    this.emitHarnessState(request.requestId);
+    return this.success(request, {
+      capabilities: [...DESKTOP_ADAPTER_CAPABILITIES],
+      project: this.requireProject().getProject(),
+      runtime: this.runtimeStatus(),
+    });
+  }
+
+  private async resume(request: DesktopRequest<"session.resume">): Promise<DesktopResponse<"session.resume">> {
+    const payload = request.payload;
+    await this.closeCurrentProject(false);
+    this.setProject(DesktopProjectStore.open(payload.projectPath));
+    this.experimentId = payload.experimentId;
+    await this.replaceAgent({
+      cwd: payload.projectPath,
+      resumeSession: payload.sessionRef,
+      instrMcpConfig: this.mcpEndpoint ? { url: this.mcpEndpoint.url } : undefined,
+    });
+    await this.agent!.continueAfterResume(payload.stationHealth);
+    const experiment = this.requireProject().getProject().experiments.find((item) => item.experimentId === payload.experimentId);
+    const session = experiment?.sessions.find((item) => item.qdevbotSessionRef === payload.sessionRef)
+      ?? experiment?.sessions[experiment.sessions.length - 1];
+    if (!session) throw new Error("Persistent Agent Session is not linked to this Desktop Experiment.");
+    this.sessionId = session.sessionId;
+    this.emitHarnessState(request.requestId);
+    return this.success(request, { session, runtime: this.runtimeStatus() });
+  }
+
+  private async replaceAgent(options: CreateDesktopAgentBridgeOptions): Promise<void> {
+    await this.disposeAgent();
+    this.agent = await this.createAgentBridge(options);
+    this.unsubscribeAgent = this.agent.subscribe((event) => {
+      this.emit(event.eventType, event.payload);
+      if (event.eventType === "experiment.exit.requested") {
+        void this.stopFromExit();
+      } else if (event.eventType === "agent.tool.completed") {
+        const payload = event.payload as DesktopEventPayloads["agent.tool.completed"];
+        this.appendAudit("tool", "Agent tool completed", {
+          toolCallId: payload.toolCallId,
+          name: payload.name,
+          isError: payload.isError,
+        });
+      } else if (event.eventType === "approval.resolved") {
+        const payload = event.payload as DesktopEventPayloads["approval.resolved"];
+        this.appendAudit("consent", "Consent decision recorded", {
+          approvalId: payload.approvalId,
+          decision: payload.decision,
+        });
+      }
+    });
+  }
+
+  private async disposeAgent(): Promise<void> {
+    this.unsubscribeAgent?.();
+    this.unsubscribeAgent = null;
+    if (this.agent) await this.agent.dispose();
+    this.agent = null;
+  }
+
+  private requireAgent(): DesktopAgentBridge {
+    if (!this.agent) throw new Error("Desktop Adapter is not initialized.");
+    return this.agent;
+  }
+
+  private requireProject(projectId?: string): DesktopProjectStore {
+    if (!this.project) throw new Error("No Desktop Project is open.");
+    if (projectId && this.project.getProject().projectId !== projectId) {
+      throw new Error(`Desktop Project is not open: ${projectId}`);
+    }
+    return this.project;
+  }
+
+  private requireProjectData(): DesktopProjectDataService {
+    if (!this.projectData) throw new Error("No Desktop Project is open.");
+    return this.projectData;
+  }
+
+  private requireStationRegistry(): DesktopStationRegistry {
+    if (!this.stationRegistry) {
+      this.stationRegistry = new DesktopStationRegistry(join(homedir(), ".qdevbot", "stations"));
+    }
+    return this.stationRegistry;
+  }
+
+  private setProject(project: DesktopProjectStore): void {
+    this.project = project;
+    this.projectData = new DesktopProjectDataService(project);
+    this.runtimeDriver = this.createRuntimeDriver(project);
+    this.lifecycle = new DesktopLifecycleSupervisor(project, this.runtimeDriver, (event) => {
+      if (event.eventType === "experiment.control.ready") {
+        this.mcpEndpoint = (event.payload as DesktopEventPayloads["experiment.control.ready"]).instrMcpEndpoint;
+      }
+      this.eventSink(event);
+    });
+  }
+
+  private requireLifecycle(): DesktopLifecycleSupervisor {
+    if (!this.lifecycle) throw new Error("No Desktop Project lifecycle is active.");
+    return this.lifecycle;
+  }
+
+  private async closeCurrentProject(confirmStop: boolean): Promise<void> {
+    if (!this.project) return;
+    if (confirmStop) await this.agent?.abort().catch(() => {});
+    await this.lifecycle?.closeProject(confirmStop);
+    await this.disposeAgent();
+    this.project = null;
+    this.projectData = null;
+    this.lifecycle = null;
+    this.runtimeDriver = null;
+    this.mcpEndpoint = null;
+    this.experimentId = null;
+    this.sessionId = null;
+  }
+
+  private async stopFromExit(): Promise<void> {
+    const experimentId = this.experimentId;
+    if (!experimentId || !this.lifecycle?.getStatus().controlExperimentId) {
+      await this.disposeAgent();
+      return;
+    }
+    try {
+      const result = await this.lifecycle.stopExperiment(experimentId, "exit");
+      this.appendAudit("lifecycle", "Experiment stopped by /exit", {
+        finalReadbacks: result.finalReadbacks,
+        safetyLock: result.runtime.safetyLock,
+      }, experimentId);
+    } finally {
+      await this.disposeAgent();
+      this.mcpEndpoint = null;
+    }
+  }
+
+  private stationSummary(station: DesktopStationRecord): DesktopStationSummary {
+    return {
+      stationId: station.stationId,
+      name: station.name,
+      snapshotId: station.snapshotId,
+      profilePath: station.profilePath,
+      profileHash: station.profileHash,
+      stationType: station.stationType,
+      health: station.health,
+      safetyLock: station.safetyLock,
+      controlReadiness: station.controlReadiness,
+      controlDescriptorHash: station.controlDescriptorHash,
+      safetyProvider: station.safetyProvider ? structuredClone(station.safetyProvider) : undefined,
+    };
+  }
+
+  private appendAudit(
+    category: Parameters<DesktopAuditStore["append"]>[0]["category"],
+    summary: string,
+    details?: Record<string, unknown>,
+    experimentId = this.experimentId,
+  ): void {
+    if (!this.project || !experimentId) return;
+    const entry = new DesktopAuditStore(this.project.projectPath, experimentId).append({
+      category,
+      summary,
+      details,
+    });
+    this.emit("audit.appended", { entry });
+  }
+
+  private emitHarnessState(requestId = this.activeRequestId): void {
+    if (this.agent) this.emit("harness.state", this.agent.getHarnessState(), requestId);
+  }
+
+  private emit<E extends DesktopEventType>(
+    eventType: E,
+    payload: DesktopEventPayloads[E],
+    requestId = this.activeRequestId,
+  ): void {
+    this.eventSink({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      eventId: randomUUID(),
+      requestId,
+      sessionId: this.sessionId,
+      projectId: this.project?.getProject().projectId ?? null,
+      experimentId: this.experimentId,
+      eventType,
+      occurredAt: new Date().toISOString(),
+      payload,
+    } as DesktopEvent);
+  }
+
+  private runtimeStatus() {
+    const lifecycle = this.lifecycle?.getStatus();
+    if (!lifecycle) return {
+      projectServer: "stopped" as const,
+      agent: this.agent ? "ready" as const : "stopped" as const,
+      kernel: "stopped" as const,
+      instrMcp: "disconnected" as const,
+      safetyLock: false,
+    };
+    return {
+      ...lifecycle,
+      agent: this.agent ? lifecycle.agent === "busy" ? "busy" as const : "ready" as const : lifecycle.agent,
+    };
+  }
+
+  private success<M extends DesktopRequestMethod>(request: DesktopRequest<M>, payload: unknown): DesktopResponse<M> {
+    return {
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: request.requestId,
+      sessionId: this.sessionId,
+      ok: true,
+      payload: payload as DesktopResponse<M>["payload"],
+    };
+  }
+
+  private failure<M extends DesktopRequestMethod>(
+    request: DesktopRequest<M>,
+    code: string,
+    message: string,
+    recoverable: boolean,
+  ): DesktopResponse<M> {
+    return {
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: request.requestId,
+      sessionId: this.sessionId,
+      ok: false,
+      error: { code, message, recoverable },
+    };
+  }
+}

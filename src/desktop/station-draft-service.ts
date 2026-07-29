@@ -1,0 +1,427 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import type {
+  DesktopStationAssistantCatalog,
+  DesktopStationAssistantSource,
+  DesktopStationControlDescriptorV1,
+  DesktopStationDraftIssue,
+  DesktopStationDraftValidation,
+} from "./contract.js";
+
+const execFileAsync = promisify(execFile);
+
+interface PythonValidationResult {
+  instruments: Array<{ name: string; driverType: string }>;
+  errors: Array<{ path: string; message: string; code?: string }>;
+  qcodesVersion: string;
+  qcodesSchemaPath: string;
+  qcodesSchemaHash: string;
+}
+
+type ProviderResolver = (providerId: string, providerRevision: string) => boolean;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function unexpectedKeys(value: Record<string, unknown>, allowed: readonly string[]): string[] {
+  const allowedSet = new Set(allowed);
+  return Object.keys(value).filter((key) => !allowedSet.has(key));
+}
+
+function combinedHash(
+  name: string,
+  stationYaml: string,
+  descriptor: DesktopStationControlDescriptorV1 | null,
+): string {
+  return createHash("sha256")
+    .update(name.trim())
+    .update("\0")
+    .update(stationYaml)
+    .update("\0")
+    .update(descriptor ? JSON.stringify(descriptor) : "missing-safety")
+    .digest("hex");
+}
+
+function validateReferences(
+  value: unknown,
+  path: string,
+  instrumentNames: ReadonlySet<string>,
+  issues: DesktopStationDraftIssue[],
+  allowEmpty: boolean,
+): value is Array<{ instrument: string; parameter: string }> {
+  if (!Array.isArray(value) || (!allowEmpty && value.length === 0)) {
+    issues.push({
+      severity: "error",
+      code: "CONTROL_READBACKS_REQUIRED",
+      path,
+      message: allowEmpty ? `${path} must be an array.` : `${path} must be a non-empty array.`,
+    });
+    return false;
+  }
+  let valid = true;
+  const seen = new Set<string>();
+  value.forEach((entry, index) => {
+    const entryPath = `${path}[${index}]`;
+    if (!isRecord(entry)) {
+      issues.push({ severity: "error", code: "CONTROL_READBACK_TYPE", path: entryPath, message: "Readback must be an object." });
+      valid = false;
+      return;
+    }
+    for (const key of unexpectedKeys(entry, ["instrument", "parameter"])) {
+      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: `${entryPath}.${key}`, message: `Unknown field: ${key}.` });
+      valid = false;
+    }
+    if (typeof entry.instrument !== "string" || !entry.instrument.trim()) {
+      issues.push({ severity: "error", code: "CONTROL_INSTRUMENT", path: `${entryPath}.instrument`, message: "Instrument is required." });
+      valid = false;
+    } else if (!instrumentNames.has(entry.instrument)) {
+      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_INSTRUMENT", path: `${entryPath}.instrument`, message: `Unknown Station instrument: ${entry.instrument}.` });
+      valid = false;
+    }
+    if (typeof entry.parameter !== "string" || !entry.parameter.trim()) {
+      issues.push({ severity: "error", code: "CONTROL_PARAMETER", path: `${entryPath}.parameter`, message: "Parameter is required." });
+      valid = false;
+    }
+    if (typeof entry.instrument === "string" && typeof entry.parameter === "string") {
+      const identity = `${entry.instrument}\0${entry.parameter}`;
+      if (seen.has(identity)) {
+        issues.push({ severity: "error", code: "CONTROL_DUPLICATE_READBACK", path: entryPath, message: "Duplicate instrument/parameter reference." });
+        valid = false;
+      }
+      seen.add(identity);
+    }
+  });
+  return valid;
+}
+
+function validateControlDescriptor(
+  value: unknown,
+  instrumentNames: ReadonlySet<string>,
+): { descriptor?: DesktopStationControlDescriptorV1; issues: DesktopStationDraftIssue[] } {
+  const issues: DesktopStationDraftIssue[] = [];
+  if (!isRecord(value)) {
+    return {
+      issues: [{ severity: "error", code: "CONTROL_DESCRIPTOR_TYPE", path: "$.controlDescriptor", message: "Control descriptor must be a JSON object." }],
+    };
+  }
+  for (const key of unexpectedKeys(value, ["schemaVersion", "health", "safetyProvider"])) {
+    issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: `$.controlDescriptor.${key}`, message: `Unknown field: ${key}.` });
+  }
+  if (value.schemaVersion !== "qdevbot.station-control/1") {
+    issues.push({ severity: "error", code: "CONTROL_SCHEMA_VERSION", path: "$.controlDescriptor.schemaVersion", message: "schemaVersion must be qdevbot.station-control/1." });
+  }
+  if (!isRecord(value.health)) {
+    issues.push({ severity: "error", code: "CONTROL_HEALTH_TYPE", path: "$.controlDescriptor.health", message: "health must be an object." });
+  } else {
+    for (const key of unexpectedKeys(value.health, ["readbacks", "identityQueries"])) {
+      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: `$.controlDescriptor.health.${key}`, message: `Unknown field: ${key}.` });
+    }
+    validateReferences(value.health.readbacks, "$.controlDescriptor.health.readbacks", instrumentNames, issues, false);
+    validateReferences(value.health.identityQueries, "$.controlDescriptor.health.identityQueries", instrumentNames, issues, true);
+  }
+  if (!isRecord(value.safetyProvider)) {
+    issues.push({ severity: "error", code: "CONTROL_PROVIDER_TYPE", path: "$.controlDescriptor.safetyProvider", message: "safetyProvider must be an object." });
+  } else {
+    const provider = value.safetyProvider;
+    for (const key of unexpectedKeys(provider, [
+      "providerId",
+      "providerRevision",
+      "abortSummary",
+      "finalizationSummary",
+      "finalReadbacks",
+      "preserveStateSupported",
+    ])) {
+      issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: `$.controlDescriptor.safetyProvider.${key}`, message: `Unknown field: ${key}.` });
+    }
+    for (const field of ["providerId", "providerRevision", "abortSummary", "finalizationSummary"] as const) {
+      if (typeof provider[field] !== "string" || !provider[field].trim()) {
+        issues.push({ severity: "error", code: "CONTROL_PROVIDER_FIELD", path: `$.controlDescriptor.safetyProvider.${field}`, message: `${field} is required.` });
+      }
+    }
+    if (typeof provider.providerRevision === "string" && !/^[a-f0-9]{64}$/i.test(provider.providerRevision)) {
+      issues.push({ severity: "error", code: "CONTROL_PROVIDER_REVISION", path: "$.controlDescriptor.safetyProvider.providerRevision", message: "providerRevision must be a SHA-256 hash." });
+    }
+    if (typeof provider.preserveStateSupported !== "boolean") {
+      issues.push({ severity: "error", code: "CONTROL_PRESERVE_STATE", path: "$.controlDescriptor.safetyProvider.preserveStateSupported", message: "preserveStateSupported must be boolean." });
+    }
+    validateReferences(provider.finalReadbacks, "$.controlDescriptor.safetyProvider.finalReadbacks", instrumentNames, issues, false);
+  }
+  return issues.length === 0
+    ? { descriptor: value as unknown as DesktopStationControlDescriptorV1, issues }
+    : { issues };
+}
+
+export class DesktopStationDraftService {
+  constructor(
+    private readonly pythonPath = process.env.QDEVBOT_DESKTOP_PYTHON
+      ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python"),
+    private readonly instrMcpRepository = process.env.QDEVBOT_INSTRMCP_PATH
+      ?? join(homedir(), "instrMCP"),
+    private readonly hasProvider: ProviderResolver = () => false,
+  ) {}
+
+  async catalog(): Promise<DesktopStationAssistantCatalog> {
+    const stationExamplePath = join(this.instrMcpRepository, "config", "station.yaml");
+    if (!existsSync(stationExamplePath)) {
+      throw new Error(`instrMCP Station reference is missing: ${stationExamplePath}.`);
+    }
+    const canonicalExampleYaml = readFileSync(stationExamplePath, "utf8");
+    const safeStarterYaml = await this.removeInitialValues(canonicalExampleYaml);
+    const checked = await this.validateQcodesYaml(safeStarterYaml);
+    if (checked.errors.length > 0) {
+      throw new Error("The instrMCP Station example is not valid under the selected QCoDeS schema.");
+    }
+    const verified = await this.probeTrustedExampleDrivers(checked.instruments.map((item) => item.driverType));
+    return {
+      source: await this.sourceInfo(checked),
+      canonicalExampleYaml,
+      safeStarterYaml,
+      verifiedExampleDrivers: checked.instruments
+        .filter((instrument) => verified.has(instrument.driverType))
+        .map((instrument) => ({ instrumentName: instrument.name, type: instrument.driverType })),
+      safetyPolicy: {
+        implicitInitialValuesAllowed: false,
+        explanation: "The instrMCP example documents QCoDeS initial_value, but QCoDeS calls Parameter.set during load_instrument. Desktop removes it from generated control profiles; hardware state changes remain explicit and consented.",
+      },
+    };
+  }
+
+  async validate(input: {
+    name: string;
+    stationYaml: string;
+    controlDescriptorJson?: string;
+  }): Promise<DesktopStationDraftValidation> {
+    const stationName = input.name.trim();
+    const issues: DesktopStationDraftIssue[] = [];
+    if (!stationName) issues.push({ severity: "error", code: "STATION_NAME", path: "$.name", message: "Station name is required." });
+    if (!input.stationYaml.trim()) issues.push({ severity: "error", code: "STATION_YAML_EMPTY", path: "$.stationYaml", message: "Station YAML is required." });
+
+    let checked: PythonValidationResult | undefined;
+    if (input.stationYaml.trim()) {
+      checked = await this.validateQcodesYaml(input.stationYaml);
+      issues.push(...checked.errors.map((error) => ({
+        severity: "error" as const,
+        code: error.code ?? "QCODES_SCHEMA",
+        path: error.path,
+        message: error.message,
+      })));
+      if (checked.instruments.length === 0 && checked.errors.length === 0) {
+        issues.push({ severity: "error", code: "NO_INSTRUMENTS", path: "$.stationYaml.instruments", message: "Station must declare at least one instrument." });
+      }
+    }
+
+    let descriptor: DesktopStationControlDescriptorV1 | undefined;
+    const instrumentNames = new Set(checked?.instruments.map((item) => item.name) ?? []);
+    if (input.controlDescriptorJson?.trim()) {
+      try {
+        const descriptorResult = validateControlDescriptor(JSON.parse(input.controlDescriptorJson), instrumentNames);
+        descriptor = descriptorResult.descriptor;
+        issues.push(...descriptorResult.issues);
+      } catch (error) {
+        issues.push({
+          severity: "error",
+          code: "CONTROL_DESCRIPTOR_JSON",
+          path: "$.controlDescriptor",
+          message: `Control descriptor is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+    } else {
+      issues.push({
+        severity: "warning",
+        code: "CONTROL_DESCRIPTOR_MISSING",
+        path: "$.controlDescriptor",
+        message: "Station can be imported, but it cannot control hardware until an audited safety provider is configured.",
+      });
+    }
+
+    const importable = issues.every((issue) => issue.severity !== "error");
+    const providerAvailable = descriptor
+      ? this.hasProvider(descriptor.safetyProvider.providerId, descriptor.safetyProvider.providerRevision)
+      : false;
+    const controlReadiness: DesktopStationDraftValidation["controlReadiness"] = !importable
+      ? "invalid"
+      : !descriptor
+        ? "missing-safety"
+        : !providerAvailable
+          ? "provider-unavailable"
+          : "driver-unverified";
+    return {
+      importable,
+      controlReady: false,
+      controlReadiness,
+      validatedHash: importable ? combinedHash(stationName, input.stationYaml, descriptor ?? null) : undefined,
+      stationName,
+      instruments: (checked?.instruments ?? []).map((instrument) => ({
+        name: instrument.name,
+        driverType: instrument.driverType,
+        driverImportStatus: "not-probed" as const,
+      })),
+      issues,
+      userDriverCodeExecuted: false,
+      source: await this.sourceInfo(checked),
+    };
+  }
+
+  parseValidatedControlDescriptor(input: {
+    name: string;
+    stationYaml: string;
+    controlDescriptorJson?: string;
+    validatedHash: string;
+    instrumentNames: string[];
+  }): DesktopStationControlDescriptorV1 | undefined {
+    let descriptor: DesktopStationControlDescriptorV1 | undefined;
+    if (input.controlDescriptorJson?.trim()) {
+      const result = validateControlDescriptor(JSON.parse(input.controlDescriptorJson), new Set(input.instrumentNames));
+      if (!result.descriptor || result.issues.length > 0) throw new Error("Station control descriptor is not valid.");
+      descriptor = result.descriptor;
+    }
+    const actualHash = combinedHash(input.name.trim(), input.stationYaml, descriptor ?? null);
+    if (actualHash !== input.validatedHash) throw new Error("Station draft changed after validation; validate the current preview again.");
+    return descriptor;
+  }
+
+  private async validateQcodesYaml(stationYaml: string): Promise<PythonValidationResult> {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-station-schema-"));
+    const stationPath = join(root, "station.yaml");
+    const isolatedHome = join(root, "home");
+    mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
+    writeFileSync(stationPath, stationYaml, { encoding: "utf8", mode: 0o600 });
+    const script = [
+      "import hashlib, json, qcodes, sys, warnings",
+      "from qcodes import Station",
+      "from qcodes.station import SCHEMA_TEMPLATE_PATH, ValidationWarning",
+      "with open(SCHEMA_TEMPLATE_PATH, 'rb') as schema_file:",
+      "    schema_hash = hashlib.sha256(schema_file.read()).hexdigest()",
+      "out = {'instruments': [], 'errors': [], 'qcodesVersion': qcodes.__version__, 'qcodesSchemaPath': str(SCHEMA_TEMPLATE_PATH), 'qcodesSchemaHash': schema_hash}",
+      "def walk(value, path='$.stationYaml'):",
+      "    if isinstance(value, dict):",
+      "        for key, child in value.items():",
+      "            child_path = f'{path}.{key}'",
+      "            if key == 'initial_value':",
+      "                out['errors'].append({'path': child_path, 'code': 'IMPLICIT_STARTUP_WRITE', 'message': 'initial_value calls Parameter.set during QCoDeS load_instrument and is forbidden in Desktop control profiles.'})",
+      "            walk(child, child_path)",
+      "    elif isinstance(value, list):",
+      "        for index, child in enumerate(value): walk(child, f'{path}[{index}]')",
+      "try:",
+      "    with warnings.catch_warnings():",
+      "        warnings.simplefilter('error', ValidationWarning)",
+      "        station = Station(config_file=sys.argv[1], default=False)",
+      "    walk(station.config)",
+      "    for name, spec in station.config.get('instruments', {}).items():",
+      "        out['instruments'].append({'name': str(name), 'driverType': str(spec.get('type', ''))})",
+      "except Exception as exc:",
+      "    out['errors'].append({'path': '$.stationYaml', 'code': 'QCODES_SCHEMA', 'message': f'{type(exc).__name__}: {exc}'})",
+      "print(json.dumps(out))",
+    ].join("\n");
+    try {
+      const { stdout } = await execFileAsync(this.pythonPath, ["-c", script, stationPath], {
+        timeout: 15_000,
+        maxBuffer: 1024 * 1024,
+        env: {
+          HOME: isolatedHome,
+          PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          PYTHONNOUSERSITE: "1",
+        },
+      });
+      return JSON.parse(stdout.trim()) as PythonValidationResult;
+    } catch (error) {
+      return {
+        instruments: [],
+        qcodesVersion: "unavailable",
+        qcodesSchemaPath: "unavailable",
+        qcodesSchemaHash: "unavailable",
+        errors: [{ path: "$.stationYaml", code: "QCODES_SCHEMA_PROCESS", message: `Static QCoDeS validation failed: ${error instanceof Error ? error.message : String(error)}` }],
+      };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  private async removeInitialValues(stationYaml: string): Promise<string> {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-station-sanitize-"));
+    const sourcePath = join(root, "station.yaml");
+    writeFileSync(sourcePath, stationYaml, { encoding: "utf8", mode: 0o600 });
+    const script = [
+      "import io, sys",
+      "from ruamel.yaml import YAML",
+      "yaml = YAML()",
+      "with open(sys.argv[1], encoding='utf-8') as source: value = yaml.load(source)",
+      "def scrub(node):",
+      "    if isinstance(node, dict):",
+      "        node.pop('initial_value', None)",
+      "        for child in node.values(): scrub(child)",
+      "    elif isinstance(node, list):",
+      "        for child in node: scrub(child)",
+      "scrub(value)",
+      "output = io.StringIO()",
+      "yaml.dump(value, output)",
+      "print(output.getvalue(), end='')",
+    ].join("\n");
+    try {
+      const { stdout } = await execFileAsync(this.pythonPath, ["-c", script, sourcePath], {
+        timeout: 5_000,
+        maxBuffer: 1024 * 1024,
+        env: { HOME: root, PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
+      });
+      return stdout;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  private async probeTrustedExampleDrivers(driverTypes: string[]): Promise<Set<string>> {
+    if (driverTypes.length === 0) return new Set();
+    const script = [
+      "import importlib, json, sys",
+      "verified = []",
+      "for driver_type in json.loads(sys.argv[1]):",
+      "    try:",
+      "        module_name, class_name = driver_type.rsplit('.', 1)",
+      "        if hasattr(importlib.import_module(module_name), class_name): verified.append(driver_type)",
+      "    except Exception:",
+      "        pass",
+      "print(json.dumps(verified))",
+    ].join("\n");
+    const { stdout } = await execFileAsync(this.pythonPath, ["-c", script, JSON.stringify([...new Set(driverTypes)])], {
+      timeout: 15_000,
+      maxBuffer: 1024 * 1024,
+      env: { HOME: tmpdir(), PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
+    });
+    return new Set(JSON.parse(stdout.trim()) as string[]);
+  }
+
+  private async sourceInfo(qcodesEvidence?: PythonValidationResult): Promise<DesktopStationAssistantSource> {
+    const stationExamplePath = join(this.instrMcpRepository, "config", "station.yaml");
+    let revision = "unavailable";
+    try {
+      const result = await execFileAsync("git", ["-C", this.instrMcpRepository, "rev-parse", "HEAD"], { timeout: 5_000, maxBuffer: 64 * 1024 });
+      revision = result.stdout.trim();
+    } catch {}
+    if (!qcodesEvidence || qcodesEvidence.qcodesVersion === "unavailable") {
+      try {
+        const result = await execFileAsync(this.pythonPath, ["-c", [
+          "import hashlib, json, qcodes",
+          "from qcodes.station import SCHEMA_TEMPLATE_PATH",
+          "with open(SCHEMA_TEMPLATE_PATH, 'rb') as f: digest = hashlib.sha256(f.read()).hexdigest()",
+          "print(json.dumps({'qcodesVersion': qcodes.__version__, 'qcodesSchemaPath': str(SCHEMA_TEMPLATE_PATH), 'qcodesSchemaHash': digest}))",
+        ].join("\n")], { timeout: 5_000, maxBuffer: 64 * 1024 });
+        qcodesEvidence = { instruments: [], errors: [], ...JSON.parse(result.stdout.trim()) as Omit<PythonValidationResult, "instruments" | "errors"> };
+      } catch {
+        qcodesEvidence = { instruments: [], errors: [], qcodesVersion: "unavailable", qcodesSchemaPath: "unavailable", qcodesSchemaHash: "unavailable" };
+      }
+    }
+    return {
+      repositoryPath: this.instrMcpRepository,
+      revision,
+      stationExamplePath,
+      qcodesVersion: qcodesEvidence.qcodesVersion,
+      qcodesSchemaPath: qcodesEvidence.qcodesSchemaPath,
+      qcodesSchemaHash: qcodesEvidence.qcodesSchemaHash,
+    };
+  }
+}

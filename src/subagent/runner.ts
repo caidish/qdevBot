@@ -35,6 +35,7 @@ import type {
   RoleConfig,
 } from "./types.js";
 import type { SubmitResultPayload } from "../tools/submit-result.js";
+import { randomUUID } from "node:crypto";
 
 export interface SubagentRunnerDeps {
   config: QdevBotConfig;
@@ -49,9 +50,19 @@ export interface SubagentRunnerDeps {
   getApiKey: (provider: string) => Promise<string | undefined>;
 }
 
+export interface ActiveSubagentRun {
+  id: string;
+  role: string;
+  task: string;
+  status: "running";
+  startedAt: number;
+}
+
 export class SubagentRunner {
   private deps: SubagentRunnerDeps;
   private loadedRoles: Map<string, RoleConfig>;
+  private readonly activeRuns = new Map<string, ActiveSubagentRun>();
+  private readonly activityListeners = new Set<() => void>();
 
   constructor(deps: SubagentRunnerDeps) {
     this.deps = deps;
@@ -68,11 +79,38 @@ export class SubagentRunner {
     return new Map(this.loadedRoles);
   }
 
+  getActiveRuns(): ActiveSubagentRun[] {
+    return [...this.activeRuns.values()].map((run) => ({ ...run }));
+  }
+
+  subscribeActivity(listener: () => void): () => void {
+    this.activityListeners.add(listener);
+    return () => this.activityListeners.delete(listener);
+  }
+
   /**
    * Run a subagent with the specified role and task.
    * Creates an ephemeral Agent+Session, runs to completion, and returns structured results.
    */
   async run(options: SubagentRunOptions): Promise<SubagentResult> {
+    const id = randomUUID();
+    this.activeRuns.set(id, {
+      id,
+      role: options.role,
+      task: options.task,
+      status: "running",
+      startedAt: Date.now(),
+    });
+    this.emitActivity();
+    try {
+      return await this.runInternal(options);
+    } finally {
+      this.activeRuns.delete(id);
+      this.emitActivity();
+    }
+  }
+
+  private async runInternal(options: SubagentRunOptions): Promise<SubagentResult> {
     const { role, task, context, roleOverrides } = options;
     const { config, subagentConfig, workspaceDir, parentAdapter, mcpConfig, memoryManager, indexer, modelRegistry, authStorage, getApiKey } = this.deps;
 
@@ -357,6 +395,10 @@ export class SubagentRunner {
       tokenUsage,
       transcriptPath,
     };
+  }
+
+  private emitActivity(): void {
+    for (const listener of this.activityListeners) listener();
   }
 }
 

@@ -1,0 +1,510 @@
+/**
+ * Versioned contract shared by the qdevBot Desktop adapter and Desktop host.
+ *
+ * Desktop transports may use stdio, IPC, or an in-process test bridge. The
+ * envelope stays identical so the UI never depends on a transport detail.
+ */
+
+export const DESKTOP_SCHEMA_VERSION = "1.0.0" as const;
+
+export type DesktopKernelMode = "control" | "analysis";
+export type DesktopSessionStatus =
+  | "starting"
+  | "running"
+  | "completed"
+  | "interrupted"
+  | "failed"
+  | "stopped";
+
+export interface DesktopMcpEndpoint {
+  url: string;
+  transport: "http" | "sse" | "stdio";
+  local: boolean;
+  headers?: Record<string, string>;
+}
+
+export interface DesktopStationSummary {
+  stationId: string;
+  name: string;
+  snapshotId?: string;
+  profilePath: string;
+  profileHash: string;
+  stationType: "local" | "remote" | "simulated";
+  health: "unknown" | "checking" | "healthy" | "degraded" | "failed";
+  safetyLock: boolean;
+  controlReadiness: "missing-safety" | "invalid" | "provider-unavailable" | "driver-unverified" | "ready";
+  controlDescriptorHash?: string;
+  safetyProvider?: { providerId: string; providerRevision: string };
+}
+
+export interface DesktopStationDraftIssue {
+  severity: "error" | "warning";
+  code: string;
+  path: string;
+  message: string;
+}
+
+export interface DesktopStationDraftValidation {
+  importable: boolean;
+  controlReady: boolean;
+  controlReadiness: DesktopStationSummary["controlReadiness"];
+  validatedHash?: string;
+  stationName: string;
+  instruments: Array<{ name: string; driverType: string; driverImportStatus: "not-probed" }>;
+  issues: DesktopStationDraftIssue[];
+  userDriverCodeExecuted: false;
+  source: DesktopStationAssistantSource;
+}
+
+export interface DesktopStationControlDescriptorV1 {
+  schemaVersion: "qdevbot.station-control/1";
+  health: {
+    readbacks: Array<{ instrument: string; parameter: string }>;
+    identityQueries: Array<{ instrument: string; parameter: string }>;
+  };
+  safetyProvider: {
+    providerId: string;
+    providerRevision: string;
+    abortSummary: string;
+    finalizationSummary: string;
+    finalReadbacks: Array<{ instrument: string; parameter: string }>;
+    preserveStateSupported: boolean;
+  };
+}
+
+export interface DesktopStationAssistantSource {
+  repositoryPath: string;
+  revision: string;
+  stationExamplePath: string;
+  qcodesVersion: string;
+  qcodesSchemaPath: string;
+  qcodesSchemaHash: string;
+}
+
+export interface DesktopStationAssistantCatalog {
+  source: DesktopStationAssistantSource;
+  canonicalExampleYaml: string;
+  safeStarterYaml: string;
+  verifiedExampleDrivers: Array<{ instrumentName: string; type: string }>;
+  safetyPolicy: {
+    implicitInitialValuesAllowed: false;
+    explanation: string;
+  };
+}
+
+export interface DesktopSessionSummary {
+  sessionId: string;
+  experimentId: string;
+  status: DesktopSessionStatus;
+  kernelMode: DesktopKernelMode;
+  model: string;
+  qdevbotSessionRef?: string;
+  startedAt: string;
+  endedAt?: string;
+}
+
+export interface DesktopExperimentSummary {
+  experimentId: string;
+  name: string;
+  mainNotebook: string;
+  stationSnapshotId?: string;
+  stationId?: string;
+  sessions: DesktopSessionSummary[];
+  createdAt: string;
+}
+
+export interface DesktopProjectSummary {
+  projectId: string;
+  name: string;
+  path: string;
+  experiments: DesktopExperimentSummary[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DesktopStationHealth {
+  checkedAt: string;
+  endpointStatus: "reachable" | "unreachable" | "not-configured";
+  instruments: Array<{
+    id: string;
+    name: string;
+    status: "healthy" | "degraded" | "failed" | "unknown";
+    readings?: Record<string, string | number | boolean | null>;
+    limits?: Record<string, string | number | boolean | null>;
+    error?: string;
+  }>;
+  failures: string[];
+  safetyLock: boolean;
+}
+
+export interface DesktopRuntimeStatus {
+  projectServer: "stopped" | "starting" | "ready" | "failed";
+  agent: "stopped" | "starting" | "ready" | "busy" | "failed";
+  kernel: "stopped" | "starting" | "ready" | "busy" | "failed";
+  instrMcp: "disconnected" | "connecting" | "connected" | "failed";
+  jupyterLabUrl?: string;
+  controlExperimentId?: string;
+  safetyLock: boolean;
+}
+
+export interface DesktopHarnessState {
+  goal: { id: string; objective: string; status: string; turnsUsed?: number } | null;
+  queue: Array<{ id: string; objective: string; position: number }>;
+  loop: { active: boolean; iteration: number; maxIterations?: number };
+  todos: Array<{ content: string; status: string }>;
+  subagents: Array<{ id: string; role: string; task: string; status: string }>;
+  backgroundTasks: Array<{ id: string; toolName: string; status: string; startedAt: number }>;
+  model: { provider: string; modelId: string; thinkingLevel: string };
+  context: { tokens: number; contextWindow: number; percent: number } | null;
+  memory: { categories: string[]; updatedAt?: string };
+  mcp: { connected: boolean; endpoint?: string; toolNames: string[] };
+  plan: { steps: Array<{ text: string; status: string }> } | null;
+  workspace: { path: string; indexedFiles?: number };
+  approval: {
+    pending: boolean;
+    approvalId?: string;
+    summary?: string;
+    sessionScopedAlwaysAllow?: boolean;
+  };
+}
+
+export interface DesktopNotebookSummary {
+  path: string;
+  cells: Array<{
+    cellId: string;
+    cellType: "code" | "markdown" | "raw";
+    sourcePreview: string;
+    executionCount: number | null;
+    status: "idle" | "running" | "completed" | "failed" | "interrupted";
+    outputSummary?: string;
+  }>;
+  modifiedAt: string;
+}
+
+export interface DesktopDashboardLayout {
+  experimentId: string;
+  name: string;
+  cards: Array<{
+    cardId: string;
+    kind: "progress" | "time-series" | "map-2d" | "status" | "reading";
+    title: string;
+    source: string;
+    position: { x: number; y: number; width: number; height: number };
+  }>;
+  templateName?: string;
+  updatedAt: string;
+}
+
+export interface DesktopInitializePayload {
+  projectPath: string;
+  experimentId?: string;
+  sessionId?: string;
+  modelOverride?: string;
+  thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  mcpEndpoint?: DesktopMcpEndpoint;
+  stationHealth?: DesktopStationHealth;
+}
+
+export interface DesktopRequestPayloads {
+  initialize: DesktopInitializePayload;
+  prompt: { text: string };
+  complete: { text: string; cursor: number };
+  abort: Record<string, never>;
+  dispose: Record<string, never>;
+  "session.resume": {
+    sessionRef: string;
+    projectPath: string;
+    experimentId: string;
+    stationHealth: DesktopStationHealth;
+  };
+  "project.create": { path: string; name: string };
+  "project.open": { path: string; initializeIfNeeded?: boolean };
+  "project.close": { projectId: string; confirmStop?: boolean };
+  "project.recent.list": Record<string, never>;
+  "tutorial.create": { path?: string };
+  "experiment.create": {
+    projectId: string;
+    name: string;
+    mainNotebook?: string;
+    stationId?: string;
+  };
+  "experiment.start": {
+    projectId: string;
+    experimentId: string;
+    kernelMode: DesktopKernelMode;
+    model: string;
+    thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+    confirmConcurrentAnalysis?: boolean;
+  };
+  "experiment.stop": { projectId: string; experimentId: string; preserveDeclaredState?: boolean };
+  "experiment.stop.preview": { projectId: string; experimentId: string };
+  "experiment.emergencyStop": { projectId: string; experimentId: string; reason?: string };
+  "runtime.status": { projectId: string };
+  "runtime.recover": { projectId: string; experimentId: string; component: string };
+  "station.import": { projectId?: string; sourcePath: string; name?: string };
+  "station.list": { projectId?: string };
+  "station.endpoint.add": { name: string; endpoint: DesktopMcpEndpoint };
+  "station.assistant.catalog": Record<string, never>;
+  "station.draft.validate": { name: string; stationYaml: string; controlDescriptorJson?: string };
+  "station.create": {
+    name: string;
+    stationYaml: string;
+    controlDescriptorJson?: string;
+    validatedHash: string;
+  };
+  "station.health": { projectId: string; stationId: string; allowIdentityQueries: boolean };
+  "notebook.summary": { projectId: string; experimentId: string };
+  "project.files.list": { projectId: string; relativePath?: string };
+  "dashboard.layout.get": { projectId: string; experimentId: string };
+  "dashboard.layout.save": { projectId: string; experimentId: string; layout: DesktopDashboardLayout };
+  "config.get": Record<string, never>;
+  "config.saveProvider": {
+    provider: string;
+    baseUrl?: string;
+    apiKey: string;
+    defaultModel: string;
+    thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  };
+  "model.list": { provider?: string };
+  "audit.list": { projectId: string; experimentId: string; after?: string; limit?: number };
+}
+
+export interface DesktopResponsePayloads {
+  initialize: { capabilities: string[]; project: DesktopProjectSummary; runtime: DesktopRuntimeStatus };
+  prompt: { accepted: true };
+  complete: { candidates: Array<{ value: string; description: string }> };
+  abort: { aborted: boolean };
+  dispose: { disposed: true };
+  "session.resume": { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus };
+  "project.create": { project: DesktopProjectSummary };
+  "project.open": { project: DesktopProjectSummary };
+  "project.close": { closed: true };
+  "project.recent.list": {
+    projects: Array<{ projectId: string; name: string; path: string; lastOpenedAt: string; available: boolean }>;
+  };
+  "tutorial.create": {
+    project: DesktopProjectSummary;
+    experiment: DesktopExperimentSummary;
+    station: DesktopStationSummary;
+  };
+  "experiment.create": { experiment: DesktopExperimentSummary };
+  "experiment.start": { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus };
+  "experiment.stop": { session: DesktopSessionSummary; finalReadbacks: Record<string, unknown> };
+  "experiment.stop.preview": {
+    affectedTasks: Array<{ id: string; label: string; status: string }>;
+    preserveDeclaredStateAllowed: boolean;
+    safetyFinalizationSummary: string;
+  };
+  "experiment.emergencyStop": {
+    session: DesktopSessionSummary;
+    safetyLock: boolean;
+    finalReadbacks: Record<string, unknown>;
+  };
+  "runtime.status": { runtime: DesktopRuntimeStatus };
+  "runtime.recover": { runtime: DesktopRuntimeStatus; stationHealth: DesktopStationHealth };
+  "station.import": { station: DesktopStationSummary };
+  "station.list": { stations: DesktopStationSummary[] };
+  "station.endpoint.add": { station: DesktopStationSummary };
+  "station.assistant.catalog": { catalog: DesktopStationAssistantCatalog };
+  "station.draft.validate": { validation: DesktopStationDraftValidation };
+  "station.create": { station: DesktopStationSummary };
+  "station.health": { station: DesktopStationSummary; health: DesktopStationHealth };
+  "notebook.summary": { notebook: DesktopNotebookSummary };
+  "project.files.list": {
+    entries: Array<{ name: string; path: string; type: "file" | "directory"; modifiedAt: string }>;
+  };
+  "dashboard.layout.get": { layout: DesktopDashboardLayout | null };
+  "dashboard.layout.save": { layout: DesktopDashboardLayout };
+  "config.get": {
+    configuredProviders: Array<{ provider: string; baseUrl?: string; hasCredential: boolean }>;
+    defaultModel?: string;
+    thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+    environment?: { kind: "managed" | "conda" | "venv"; path: string };
+  };
+  "config.saveProvider": {
+    saved: true;
+    provider: string;
+    defaultModel: string;
+    thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  };
+  "model.list": {
+    models: Array<{ provider: string; modelId: string; name: string; reasoning: boolean }>;
+  };
+  "audit.list": { entries: DesktopAuditEntry[]; next?: string };
+}
+
+export type DesktopRequestMethod = keyof DesktopRequestPayloads;
+
+export interface DesktopRequest<M extends DesktopRequestMethod = DesktopRequestMethod> {
+  schemaVersion: typeof DESKTOP_SCHEMA_VERSION;
+  requestId: string;
+  sessionId: string | null;
+  method: M;
+  payload: DesktopRequestPayloads[M];
+}
+
+export interface DesktopResponse<M extends DesktopRequestMethod = DesktopRequestMethod> {
+  schemaVersion: typeof DESKTOP_SCHEMA_VERSION;
+  requestId: string;
+  sessionId: string | null;
+  ok: boolean;
+  payload?: DesktopResponsePayloads[M];
+  error?: { code: string; message: string; recoverable: boolean; details?: unknown };
+}
+
+export interface DesktopAuditEntry {
+  auditId: string;
+  occurredAt: string;
+  category:
+    | "agent"
+    | "station"
+    | "consent"
+    | "tool"
+    | "lifecycle"
+    | "data"
+    | "safety"
+    | "recovery";
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface DesktopEventPayloads {
+  "agent.message.delta": { text: string };
+  "agent.thinking.delta": { text: string };
+  "agent.tool.started": { toolCallId: string; name: string; input: unknown };
+  "agent.tool.updated": { toolCallId: string; name: string; partialResult: unknown };
+  "agent.tool.completed": { toolCallId: string; name: string; output: unknown; isError: boolean };
+  "agent.turn.started": Record<string, never>;
+  "agent.turn.completed": { usage?: Record<string, number> };
+  "agent.error": { message: string; recoverable: boolean };
+  "agent.view.clear": Record<string, never>;
+  "experiment.exit.requested": { source: "slash-command" };
+  "harness.state": DesktopHarnessState;
+  "approval.pending": { approvalId: string; summary: string; sessionScopedAlwaysAllow: boolean };
+  "approval.resolved": { approvalId: string; decision: "denied" | "allowed" | "always-allowed-session" };
+  "project.updated": { project: DesktopProjectSummary };
+  "project.server.ready": { projectId: string; jupyterLabUrl: string; processState: string };
+  "experiment.control.ready": {
+    experimentId: string;
+    sessionId: string;
+    controlKernelId: string;
+    instrMcpEndpoint: DesktopMcpEndpoint;
+    stationSnapshotId: string;
+  };
+  "experiment.analysis.ready": {
+    experimentId: string;
+    sessionId: string;
+    analysisKernelId: string;
+    instrumentControl: false;
+  };
+  "station.health": DesktopStationHealth;
+  "runtime.failed": { component: string; summary: string; recoverable: boolean; affectedSessionId?: string };
+  "runtime.recovered": { component: string; stationHealth: DesktopStationHealth; sessionId?: string };
+  "experiment.stopped": {
+    source: "user" | "switch" | "project-close" | "exit" | "emergency";
+    taskStatus: string;
+    safetyFinalization: "completed" | "failed" | "not-required";
+    finalReadbacks: Record<string, unknown>;
+  };
+  "audit.appended": { entry: DesktopAuditEntry };
+  "measurement.progress": {
+    measurementId: string;
+    completed: number;
+    total: number;
+    unit?: string;
+    status: "queued" | "running" | "completed" | "failed" | "aborted";
+  };
+  "measurement.series": {
+    measurementId: string;
+    channel: string;
+    points: Array<{ x: number; y: number }>;
+    append: boolean;
+  };
+  "measurement.map": {
+    measurementId: string;
+    xChannel: string;
+    yChannel: string;
+    valueChannel: string;
+    width: number;
+    height: number;
+    values: number[];
+  };
+  "instrument.readings": {
+    checkedAt: string;
+    readings: Array<{ instrumentId: string; values: Record<string, string | number | boolean | null> }>;
+  };
+  notification: { severity: "info" | "success" | "warning" | "error"; title: string; body: string };
+}
+
+export type DesktopEventType = keyof DesktopEventPayloads;
+
+export interface DesktopEvent<E extends DesktopEventType = DesktopEventType> {
+  schemaVersion: typeof DESKTOP_SCHEMA_VERSION;
+  eventId: string;
+  requestId: string | null;
+  sessionId: string | null;
+  projectId: string | null;
+  experimentId: string | null;
+  eventType: E;
+  occurredAt: string;
+  payload: DesktopEventPayloads[E];
+}
+
+export function isDesktopRequest(value: unknown): value is DesktopRequest {
+  if (!value || typeof value !== "object") return false;
+  const request = value as Partial<DesktopRequest>;
+  return (
+    request.schemaVersion === DESKTOP_SCHEMA_VERSION &&
+    typeof request.requestId === "string" &&
+    (request.sessionId === null || typeof request.sessionId === "string") &&
+    typeof request.method === "string" &&
+    request.method in DESKTOP_REQUEST_METHODS &&
+    Boolean(request.payload) &&
+    typeof request.payload === "object"
+  );
+}
+
+export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true>> = {
+  initialize: true,
+  prompt: true,
+  complete: true,
+  abort: true,
+  dispose: true,
+  "session.resume": true,
+  "project.create": true,
+  "project.open": true,
+  "project.close": true,
+  "project.recent.list": true,
+  "tutorial.create": true,
+  "experiment.create": true,
+  "experiment.start": true,
+  "experiment.stop": true,
+  "experiment.stop.preview": true,
+  "experiment.emergencyStop": true,
+  "runtime.status": true,
+  "runtime.recover": true,
+  "station.import": true,
+  "station.list": true,
+  "station.endpoint.add": true,
+  "station.assistant.catalog": true,
+  "station.draft.validate": true,
+  "station.create": true,
+  "station.health": true,
+  "notebook.summary": true,
+  "project.files.list": true,
+  "dashboard.layout.get": true,
+  "dashboard.layout.save": true,
+  "config.get": true,
+  "config.saveProvider": true,
+  "model.list": true,
+  "audit.list": true,
+};
+
+/**
+ * Methods that the current adapter actually handles. Keep this separate from
+ * the schema registry so a planned request type is never advertised as a live
+ * product capability.
+ */
+export const DESKTOP_ADAPTER_CAPABILITIES = Object.freeze(
+  Object.keys(DESKTOP_REQUEST_METHODS),
+);

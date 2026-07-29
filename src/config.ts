@@ -11,7 +11,7 @@
  * Auto-migrates from legacy single config.json on first load.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync, unlinkSync, readdirSync, lstatSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync, unlinkSync, readdirSync, lstatSync, chmodSync } from "fs";
 import { join, resolve, relative, sep as pathSep } from "path";
 import { homedir } from "os";
 import {
@@ -273,7 +273,9 @@ function loadJsonFile<T>(path: string, fallback: T): T {
 
 function saveJsonFile(path: string, data: unknown): void {
   ensureDir(CONFIG_DIR);
-  writeFileSync(path, JSON.stringify(data, null, 2), "utf-8");
+  chmodSync(CONFIG_DIR, 0o700);
+  writeFileSync(path, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600 });
+  chmodSync(path, 0o600);
 }
 
 // --- Individual config load/save ---

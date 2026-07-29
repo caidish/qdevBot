@@ -1,0 +1,123 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
+import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
+
+const roots: string[] = [];
+function tempRoot(prefix: string): string {
+  const path = mkdtempSync(join(tmpdir(), prefix));
+  roots.push(path);
+  return path;
+}
+
+const descriptor: DesktopStationControlDescriptorV1 = {
+  schemaVersion: "qdevbot.station-control/1",
+  health: { readbacks: [{ instrument: "source", parameter: "voltage" }], identityQueries: [] },
+  safetyProvider: {
+    providerId: "test.reviewed-provider",
+    providerRevision: "a".repeat(64),
+    abortSummary: "Abort the test source",
+    finalizationSummary: "Return the test source to its reviewed safe state",
+    finalReadbacks: [{ instrument: "source", parameter: "voltage" }],
+    preserveStateSupported: false,
+  },
+};
+
+const stationYaml = [
+  "instruments:",
+  "  source:",
+  "    type: qcodes.instrument_drivers.mock_instruments.DummyInstrument",
+  "    init:",
+  "      gates: [voltage]",
+  "",
+].join("\n");
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe("DesktopStationRegistry", () => {
+  it("persists an importable Station without pretending it is control-ready", () => {
+    const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
+    const station = registry.persistValidatedProfile({
+      name: "Imported lab",
+      stationYaml,
+      stationType: "local",
+      controlReadiness: "missing-safety",
+    });
+
+    expect(station.controlReadiness).toBe("missing-safety");
+    expect(station.controlDescriptorHash).toBeUndefined();
+    expect(() => registry.snapshot(tempRoot("qdevbot-project-"), station.stationId, {
+      interpreter: "/managed/python",
+      dependencies: [],
+      endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+    })).toThrow(/not control-ready: missing-safety/i);
+  });
+
+  it("freezes a ready profile and exact control descriptor into an immutable Project snapshot", () => {
+    const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
+    const station = registry.persistValidatedProfile({
+      name: "Reviewed Station",
+      stationYaml,
+      stationType: "local",
+      controlReadiness: "ready",
+      controlDescriptor: descriptor,
+    });
+    const snapshot = registry.snapshot(tempRoot("qdevbot-project-"), station.stationId, {
+      interpreter: "/opt/qdevbot/python",
+      dependencies: ["qcodes==0.56.0", "instrmcp==2.4.3"],
+      endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+    });
+
+    expect(readFileSync(snapshot.profilePath, "utf8")).toContain("DummyInstrument");
+    expect(JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8"))).toEqual(descriptor);
+    expect(snapshot.controlDescriptorHash).toBe(station.controlDescriptorHash);
+    expect(snapshot.safetyProvider).toEqual({ providerId: "test.reviewed-provider", providerRevision: "a".repeat(64) });
+    expect(snapshot.dependencies).toEqual(["instrmcp==2.4.3", "qcodes==0.56.0"]);
+  });
+
+  it("rejects endpoint credentials instead of persisting them in Station metadata", () => {
+    const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
+
+    expect(() => registry.addEndpoint("Remote", {
+      url: "https://station.example.test/mcp",
+      transport: "http",
+      local: false,
+      headers: { Authorization: "Bearer do-not-persist" },
+    })).toThrow(/credential reference/i);
+    expect(() => registry.addEndpoint("Remote", {
+      url: "https://station.example.test/mcp?token=do-not-persist",
+      transport: "http",
+      local: false,
+    })).toThrow(/credential reference/i);
+    expect(registry.list()).toEqual([]);
+  });
+
+  it("reuses one reviewed revision while keeping Project snapshots independent", () => {
+    const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
+    const station = registry.persistValidatedProfile({
+      name: "Shared reviewed Station",
+      stationYaml,
+      stationType: "local",
+      controlReadiness: "ready",
+      controlDescriptor: descriptor,
+    });
+    const runtime = {
+      interpreter: "/managed/python",
+      dependencies: ["qcodes==0.56.0"],
+      endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http" as const, local: true },
+    };
+
+    const projectA = registry.snapshot(tempRoot("qdevbot-project-a-"), station.stationId, runtime);
+    const projectB = registry.snapshot(tempRoot("qdevbot-project-b-"), station.stationId, runtime);
+    writeFileSync(station.profilePath, `${stationYaml}# changed after snapshots\n`, "utf8");
+
+    expect(projectA.snapshotId).not.toBe(projectB.snapshotId);
+    expect(readFileSync(projectA.profilePath, "utf8")).toBe(stationYaml);
+    expect(readFileSync(projectB.profilePath, "utf8")).toBe(stationYaml);
+    expect(() => registry.snapshot(tempRoot("qdevbot-project-c-"), station.stationId, runtime)).toThrow(/changed after validation/i);
+  });
+});

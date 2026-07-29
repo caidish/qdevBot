@@ -183,6 +183,32 @@ describe("SubagentRunner lifecycle", () => {
     expect(result.transcriptPath).toContain("scout.md");
   });
 
+  it("publishes active-run state for Desktop supervision", async () => {
+    const setup = createRunnerDeps();
+    tmpDir = setup.tmpDir;
+    logDir = setup.logDir;
+    memoryManager = setup.memoryManager;
+    let release!: () => void;
+    mockPrompt.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const runner = new SubagentRunner(setup.deps);
+    const snapshots: number[] = [];
+    const unsubscribe = runner.subscribeActivity(() => snapshots.push(runner.getActiveRuns().length));
+
+    const running = runner.run({ role: "scout", task: "Inspect Station" });
+    await vi.waitFor(() => {
+      expect(mockPrompt).toHaveBeenCalledOnce();
+      expect(runner.getActiveRuns()).toMatchObject([
+        { role: "scout", task: "Inspect Station", status: "running" },
+      ]);
+    });
+    release();
+    await running;
+    unsubscribe();
+
+    expect(runner.getActiveRuns()).toEqual([]);
+    expect(snapshots).toEqual([1, 0]);
+  });
+
   it("captures submit_result when subagent calls it", async () => {
     const setup = createRunnerDeps();
     tmpDir = setup.tmpDir;

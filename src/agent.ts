@@ -33,6 +33,7 @@ import {
   resolveRecapConfig,
   type QdevBotConfig,
   type CompactionConfig,
+  type MCPServerConfig,
   type Profile,
 } from "./config.js";
 import { LoopController } from "./loop/controller.js";
@@ -76,6 +77,8 @@ export interface CreateQdevBotSessionOptions {
   profile?: Profile;
   /** Optional trace emitter — receives doom_loop_detected and reflection_injected events. */
   trace?: TraceEmitter;
+  /** Desktop-scoped InstrMCP endpoint override; never persisted to user config. */
+  instrMcpConfig?: MCPServerConfig;
 }
 
 export interface ContextUsageInfo {
@@ -192,7 +195,7 @@ export async function createQdevBotSession(
 
   // --- InstrMCP Adapter (eager connection) ---
   let instrMCPAdapter: InstrMCPAdapter | null = null;
-  const mcpConfig = config.mcp?.instrMCP;
+  const mcpConfig = opts.instrMcpConfig ?? config.mcp?.instrMCP;
   if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
     instrMCPAdapter = new InstrMCPAdapter(mcpConfig);
     try {

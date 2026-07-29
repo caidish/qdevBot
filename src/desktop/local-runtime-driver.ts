@@ -1,0 +1,481 @@
+import { createHash, randomBytes } from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { InstrMCPAdapter, unwrapMCPResult } from "../mcp/instrmcp-adapter.js";
+import type {
+  DesktopMcpEndpoint,
+  DesktopStationControlDescriptorV1,
+  DesktopStationHealth,
+} from "./contract.js";
+import type { DesktopRuntimeDriver } from "./lifecycle-supervisor.js";
+import type { DesktopStationSnapshot } from "./station-registry.js";
+
+const LOCAL_MCP_PORT = 8123;
+const START_TIMEOUT_MS = 45_000;
+
+interface JupyterSessionResponse {
+  id: string;
+  kernel: { id: string; name: string };
+}
+
+interface LocalRuntimeDriverOptions {
+  pythonPath?: string;
+  runtimeRoot?: string;
+  parentOrigin?: string;
+  mcpPort?: number;
+  startTimeoutMs?: number;
+}
+
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
+}
+
+async function reserveEphemeralPort(): Promise<number> {
+  return new Promise((resolvePromise, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        server.close();
+        reject(new Error("Could not reserve a loopback port for JupyterLab."));
+        return;
+      }
+      const port = address.port;
+      server.close((error) => error ? reject(error) : resolvePromise(port));
+    });
+  });
+}
+
+async function portIsAvailable(port: number): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    const server = createServer();
+    server.once("error", () => resolvePromise(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolvePromise(true)));
+  });
+}
+
+function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolvePromise) => {
+    const timeout = setTimeout(() => {
+      child.off("exit", onExit);
+      resolvePromise(false);
+    }, timeoutMs);
+    const onExit = () => {
+      clearTimeout(timeout);
+      resolvePromise(true);
+    };
+    child.once("exit", onExit);
+  });
+}
+
+function projectHash(projectPath: string): string {
+  return createHash("sha256").update(resolve(projectPath)).digest("hex").slice(0, 16);
+}
+
+function parseSnapshot(projectPath: string, snapshotId: string): DesktopStationSnapshot {
+  const path = join(projectPath, ".qdevbot", "station-snapshots", snapshotId, "snapshot.json");
+  if (!existsSync(path)) throw new Error(`Frozen Station snapshot is missing: ${snapshotId}`);
+  const snapshot = JSON.parse(readFileSync(path, "utf8")) as DesktopStationSnapshot;
+  if (
+    snapshot.snapshotId !== snapshotId
+    || !existsSync(snapshot.profilePath)
+    || !existsSync(snapshot.controlDescriptorPath)
+  ) {
+    throw new Error(`Frozen Station snapshot is invalid: ${snapshotId}`);
+  }
+  return snapshot;
+}
+
+function experimentNotebook(projectPath: string, experimentId: string): string {
+  const metadata = JSON.parse(readFileSync(join(projectPath, ".qdevbot", "project.json"), "utf8")) as {
+    experiments?: Array<{ experimentId: string; mainNotebook: string }>;
+  };
+  const experiment = metadata.experiments?.find((item) => item.experimentId === experimentId);
+  if (!experiment) throw new Error(`Unknown Desktop Experiment: ${experimentId}`);
+  const absolute = resolve(projectPath, experiment.mainNotebook);
+  if (!absolute.startsWith(`${resolve(projectPath)}/`) || !existsSync(absolute)) {
+    throw new Error(`Experiment notebook is outside the Project or missing: ${experiment.mainNotebook}`);
+  }
+  return experiment.mainNotebook;
+}
+
+function writeKernelSpec(
+  kernelsRoot: string,
+  kernelName: string,
+  pythonPath: string,
+  mode: "control" | "analysis",
+  snapshot?: DesktopStationSnapshot,
+  bindingNonce?: string,
+): void {
+  const directory = join(kernelsRoot, "kernels", kernelName);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const argv = [pythonPath, "-m", "ipykernel_launcher", "-f", "{connection_file}"];
+  if (mode === "control") argv.push("--IPKernelApp.exec_files={resource_dir}/qdevbot_startup.py");
+  writeFileSync(join(directory, "kernel.json"), `${JSON.stringify({
+    argv,
+    display_name: mode === "control" ? "QDevBot Control (InstrMCP)" : "QDevBot Analysis",
+    language: "python",
+    metadata: { qdevbot: { mode, stationSnapshotId: snapshot?.snapshotId } },
+  }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+
+  if (mode === "analysis") return;
+  if (!snapshot || !bindingNonce) throw new Error("A control kernelspec requires a frozen Station snapshot and binding nonce.");
+  const startup = [
+    "# Generated by QDevBot Desktop for one frozen Station snapshot.",
+    "def _qdevbot_start_control_runtime():",
+    "    from IPython import get_ipython",
+    "    from qcodes import Station",
+    "    ip = get_ipython()",
+    "    if ip is None:",
+    "        return",
+    "    try:",
+    `        station = Station(config_file=${JSON.stringify(snapshot.profilePath)})`,
+    "        station.load_all_instruments()",
+    "        ip.user_ns['station'] = station",
+    "        for _name, _instrument in station.components.items():",
+    "            ip.user_ns[_name] = _instrument",
+    `        ip.user_ns['qdevbot_binding'] = ${JSON.stringify(`${snapshot.snapshotId}:${bindingNonce}`)}`,
+    "        ip.run_line_magic('load_ext', 'instrmcp.extensions')",
+    "        ip.run_line_magic('mcp_unsafe', '')",
+    "        ip.run_line_magic('mcp_option', 'add measureit')",
+    "        ip.run_line_magic('mcp_option', 'add database')",
+    "        ip.run_line_magic('mcp_start', '')",
+    "    except Exception as exc:",
+    "        print(f'[qdevbot] control runtime failed: {exc}')",
+    "try:",
+    "    import asyncio",
+    "    asyncio.get_event_loop().call_later(0.5, _qdevbot_start_control_runtime)",
+    "except Exception:",
+    "    _qdevbot_start_control_runtime()",
+    "",
+  ].join("\n");
+  writeFileSync(join(directory, "qdevbot_startup.py"), startup, { encoding: "utf8", mode: 0o600 });
+}
+
+/** Real project-scoped JupyterLab, kernel, and InstrMCP runtime. */
+export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
+  private readonly pythonPath: string;
+  private readonly runtimeRoot: string;
+  private readonly parentOrigin?: string;
+  private readonly mcpPort: number;
+  private readonly startTimeoutMs: number;
+  private projectPath: string | null = null;
+  private runtimePath: string | null = null;
+  private child: ChildProcess | null = null;
+  private baseUrl: string | null = null;
+  private token: string | null = null;
+  private readonly sessions = new Map<string, string>();
+  private mcp: InstrMCPAdapter | null = null;
+  private controlBinding: { kernelId: string; snapshotId: string; nonce: string } | null = null;
+
+  constructor(options: LocalRuntimeDriverOptions = {}) {
+    this.pythonPath = options.pythonPath
+      ?? process.env.QDEVBOT_DESKTOP_PYTHON
+      ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    this.runtimeRoot = options.runtimeRoot ?? join(homedir(), ".qdevbot", "runtime", "desktop");
+    this.parentOrigin = options.parentOrigin;
+    this.mcpPort = options.mcpPort ?? LOCAL_MCP_PORT;
+    this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
+  }
+
+  getRuntimeIdentity() {
+    return {
+      interpreter: this.pythonPath,
+      dependencies: ["jupyterlab>=4.2", "instrmcp", "qcodes"],
+      endpoint: {
+        url: `http://127.0.0.1:${this.mcpPort}/mcp`,
+        transport: "http" as const,
+        local: true,
+      },
+    };
+  }
+
+  async startProjectServer(projectPath: string): Promise<{ url: string }> {
+    if (this.child && this.baseUrl && this.token) return { url: `${this.baseUrl}/lab?token=${this.token}` };
+    if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
+    this.projectPath = resolve(projectPath);
+    this.runtimePath = join(this.runtimeRoot, projectHash(this.projectPath));
+    mkdirSync(this.runtimePath, { recursive: true, mode: 0o700 });
+    chmodSync(this.runtimePath, 0o700);
+    const kernelsRoot = join(this.runtimePath, "jupyter-path");
+    const jupyterRuntime = join(this.runtimePath, "jupyter-runtime");
+    mkdirSync(kernelsRoot, { recursive: true, mode: 0o700 });
+    mkdirSync(jupyterRuntime, { recursive: true, mode: 0o700 });
+    writeKernelSpec(kernelsRoot, "qdevbot-analysis", this.pythonPath, "analysis");
+
+    const port = await reserveEphemeralPort();
+    const token = randomBytes(32).toString("hex");
+    const configPath = join(this.runtimePath, "jupyter_server_config.py");
+    const lines = [
+      "c = get_config()  # noqa: F821",
+      "c.ServerApp.open_browser = False",
+      "c.ServerApp.ip = '127.0.0.1'",
+      `c.ServerApp.port = ${port}`,
+      "c.ServerApp.port_retries = 0",
+      `c.ServerApp.root_dir = ${JSON.stringify(this.projectPath)}`,
+      `c.IdentityProvider.token = ${JSON.stringify(token)}`,
+    ];
+    if (this.parentOrigin) {
+      lines.push(`c.ServerApp.allow_origin = ${JSON.stringify(this.parentOrigin)}`);
+      lines.push(`c.ServerApp.tornado_settings = {'headers': {'Content-Security-Policy': ${JSON.stringify(`frame-ancestors 'self' ${this.parentOrigin}`)}}}`);
+    }
+    writeFileSync(configPath, `${lines.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+    chmodSync(configPath, 0o600);
+
+    const logFd = openSync(join(this.runtimePath, "jupyter.log"), "a", 0o600);
+    const childEnvironment: NodeJS.ProcessEnv = {
+      HOME: process.env.HOME,
+      USER: process.env.USER,
+      LOGNAME: process.env.LOGNAME,
+      SHELL: process.env.SHELL,
+      TMPDIR: process.env.TMPDIR,
+      LANG: process.env.LANG ?? "en_US.UTF-8",
+      PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+      PYTHONNOUSERSITE: "1",
+      MPLBACKEND: "Agg",
+      JUPYTER_PATH: kernelsRoot,
+      JUPYTER_RUNTIME_DIR: jupyterRuntime,
+    };
+    for (const [name, value] of Object.entries(process.env)) {
+      if (name.startsWith("LC_") && value) childEnvironment[name] = value;
+    }
+    const child = spawn(this.pythonPath, ["-m", "jupyter", "lab", "--no-browser", `--config=${configPath}`], {
+      cwd: this.projectPath,
+      env: childEnvironment,
+      stdio: ["ignore", logFd, logFd],
+    });
+    closeSync(logFd);
+    this.child = child;
+    this.baseUrl = `http://127.0.0.1:${port}`;
+    this.token = token;
+    child.once("exit", () => {
+      if (this.child === child) {
+        this.child = null;
+        this.baseUrl = null;
+        this.token = null;
+      }
+    });
+    await this.waitForJupyter();
+    return { url: `${this.baseUrl}/lab?token=${token}` };
+  }
+
+  async stopProjectServer(): Promise<void> {
+    const child = this.child;
+    if (!child) return;
+    try { await this.jupyterFetch("/api/shutdown", { method: "POST" }); } catch {}
+    if (!await waitForExit(child, 5_000)) child.kill("SIGTERM");
+    if (!await waitForExit(child, 5_000)) child.kill("SIGKILL");
+    await this.mcp?.disconnect().catch(() => {});
+    this.mcp = null;
+    this.child = null;
+    this.baseUrl = null;
+    this.token = null;
+    this.sessions.clear();
+  }
+
+  async startKernel(
+    projectPath: string,
+    experimentId: string,
+    mode: "control" | "analysis",
+    stationSnapshotId?: string,
+  ): Promise<{ kernelId: string }> {
+    if (!this.runtimePath || !this.baseUrl || resolve(projectPath) !== this.projectPath) {
+      throw new Error("The Project-scoped JupyterLab server is not ready.");
+    }
+    let kernelName = "qdevbot-analysis";
+    if (mode === "control") {
+      if (!stationSnapshotId) throw new Error("A control kernel requires a frozen Station snapshot.");
+      if (!await portIsAvailable(this.mcpPort)) {
+        throw new Error(`InstrMCP loopback port ${this.mcpPort} is already occupied; no foreign process was stopped.`);
+      }
+      const snapshot = parseSnapshot(projectPath, stationSnapshotId);
+      const bindingNonce = randomBytes(16).toString("hex");
+      kernelName = `qdevbot-control-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}`;
+      writeKernelSpec(join(this.runtimePath, "jupyter-path"), kernelName, this.pythonPath, "control", snapshot, bindingNonce);
+      this.controlBinding = { kernelId: "pending", snapshotId: stationSnapshotId, nonce: bindingNonce };
+    }
+    const path = experimentNotebook(projectPath, experimentId);
+    const response = await this.jupyterFetch<JupyterSessionResponse>("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, name: basename(path), type: "notebook", kernel: { name: kernelName } }),
+    });
+    this.sessions.set(response.kernel.id, response.id);
+    if (mode === "control" && this.controlBinding) this.controlBinding.kernelId = response.kernel.id;
+    return { kernelId: response.kernel.id };
+  }
+
+  async stopKernel(kernelId: string): Promise<void> {
+    const sessionId = this.sessions.get(kernelId);
+    if (sessionId) {
+      await this.jupyterFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+      this.sessions.delete(kernelId);
+      if (this.controlBinding?.kernelId === kernelId) this.controlBinding = null;
+      return;
+    }
+    await this.jupyterFetch(`/api/kernels/${encodeURIComponent(kernelId)}`, { method: "DELETE" });
+  }
+
+  async bindInstrMcp(_kernelId: string, _stationSnapshotId: string): Promise<DesktopMcpEndpoint> {
+    const endpoint: DesktopMcpEndpoint = {
+      url: `http://127.0.0.1:${this.mcpPort}/mcp`, transport: "http", local: true,
+    };
+    const deadline = Date.now() + this.startTimeoutMs;
+    let lastError: unknown;
+    while (Date.now() < deadline) {
+      const adapter = new InstrMCPAdapter({ url: endpoint.url });
+      try {
+        await adapter.connect();
+        this.mcp = adapter;
+        return endpoint;
+      } catch (error) {
+        lastError = error;
+        await adapter.disconnect().catch(() => {});
+        await sleep(300);
+      }
+    }
+    throw new Error(`InstrMCP did not become ready: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+  }
+
+  async checkStation(_stationSnapshotId: string): Promise<DesktopStationHealth> {
+    const checkedAt = new Date().toISOString();
+    if (!this.mcp) return {
+      checkedAt, endpointStatus: "unreachable", instruments: [],
+      failures: ["InstrMCP is not bound to the control kernel."], safetyLock: false,
+    };
+    try {
+      const server = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_server_status", { detailed: true }));
+      const kernel = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_kernel_status", { detailed: true }));
+      const binding = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_read_variable", {
+        name: "qdevbot_binding",
+        detailed: true,
+      }));
+      const serverRecord = server && typeof server === "object" ? server as Record<string, unknown> : {};
+      const kernelRecord = kernel && typeof kernel === "object" ? kernel as Record<string, unknown> : {};
+      const bindingRecord = binding && typeof binding === "object" ? binding as Record<string, unknown> : {};
+      const expectedBinding = this.controlBinding
+        ? `${this.controlBinding.snapshotId}:${this.controlBinding.nonce}`
+        : null;
+      const readinessFailures: string[] = [];
+      if (serverRecord.status !== "running" || serverRecord.mode !== "unsafe") {
+        readinessFailures.push("InstrMCP server is not running in consent-enforcing unsafe mode.");
+      }
+      if (!Array.isArray(serverRecord.enabled_options) || !serverRecord.enabled_options.includes("measureit")) {
+        readinessFailures.push("InstrMCP MeasureIt option is not enabled.");
+      }
+      if (kernelRecord.state !== "idle") readinessFailures.push("Control kernel is not idle at the health gate.");
+      if (!expectedBinding || typeof bindingRecord.repr !== "string" || !bindingRecord.repr.includes(expectedBinding)) {
+        readinessFailures.push("Control kernel Station binding attestation does not match the frozen snapshot.");
+      }
+      if (!this.projectPath) throw new Error("Project runtime is not bound.");
+      const snapshot = parseSnapshot(this.projectPath, _stationSnapshotId);
+      const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
+      const result = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_instrument_info", {
+        name: "*", with_values: true, detailed: false,
+      }));
+      const records = result && typeof result === "object" && Array.isArray((result as { instruments?: unknown }).instruments)
+        ? (result as { instruments: Array<Record<string, unknown>> }).instruments : [];
+      const error = result && typeof result === "object" && typeof (result as { error?: unknown }).error === "string"
+        ? (result as { error: string }).error : undefined;
+      const declaredReadbacks = descriptor.health.readbacks.map((readback) => ({ ...readback, fresh: true }));
+      const readbackResult = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_get_parameter_values", {
+        queries: JSON.stringify(declaredReadbacks),
+        detailed: true,
+      }));
+      const readbacks = Array.isArray(readbackResult)
+        ? readbackResult as Array<Record<string, unknown>>
+        : [readbackResult as Record<string, unknown>];
+      const readbackFailures = readbacks.flatMap((readback) => typeof readback?.error === "string"
+        ? [`${String(readback.instrument)}.${String(readback.parameter)}: ${readback.error}`]
+        : []);
+      const readingsByInstrument = new Map<string, Record<string, string | number | boolean | null>>();
+      for (const readback of readbacks) {
+        if (typeof readback.instrument !== "string" || typeof readback.parameter !== "string" || !("value" in readback)) continue;
+        const values = readingsByInstrument.get(readback.instrument) ?? {};
+        const value = readback.value;
+        values[readback.parameter] = value === null || ["string", "number", "boolean"].includes(typeof value)
+          ? value as string | number | boolean | null
+          : JSON.stringify(value);
+        readingsByInstrument.set(readback.instrument, values);
+      }
+      return {
+        checkedAt,
+        endpointStatus: "reachable",
+        instruments: records.map((record, index) => ({
+          id: typeof record.name === "string" ? record.name : `instrument-${index + 1}`,
+          name: typeof record.name === "string" ? record.name : `Instrument ${index + 1}`,
+          status: "healthy" as const,
+          readings: readingsByInstrument.get(typeof record.name === "string" ? record.name : ""),
+        })),
+        failures: [
+          ...readinessFailures,
+          ...readbackFailures,
+          ...(error ? [error] : records.length === 0 ? ["Station exposes no instruments."] : []),
+        ],
+        safetyLock: false,
+      };
+    } catch (error) {
+      return {
+        checkedAt, endpointStatus: "unreachable", instruments: [],
+        failures: [error instanceof Error ? error.message : String(error)], safetyLock: false,
+      };
+    }
+  }
+
+  async requestGracefulStop(_experimentId: string): Promise<{ taskStatus: string }> {
+    return { taskStatus: "stop-requested" };
+  }
+
+  async runSafetyFinalization(): Promise<{ finalReadbacks: Record<string, unknown> }> {
+    throw new Error("Station safety finalization is not configured in the frozen Station manifest.");
+  }
+
+  async requestEmergencyStop(): Promise<{ finalReadbacks: Record<string, unknown> }> {
+    throw new Error("Station emergency actions are not configured in the frozen Station manifest.");
+  }
+
+  private async waitForJupyter(): Promise<void> {
+    const deadline = Date.now() + this.startTimeoutMs;
+    let lastError: unknown;
+    while (Date.now() < deadline) {
+      if (this.child && (this.child.exitCode !== null || this.child.signalCode !== null)) {
+        throw new Error(`JupyterLab exited before readiness (code=${this.child.exitCode}, signal=${this.child.signalCode}).`);
+      }
+      try {
+        await this.jupyterFetch("/api/status");
+        await this.jupyterFetch("/api/kernelspecs");
+        return;
+      } catch (error) {
+        lastError = error;
+        await sleep(200);
+      }
+    }
+    await this.stopProjectServer();
+    throw new Error(`JupyterLab did not become ready: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+  }
+
+  private async jupyterFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+    if (!this.baseUrl || !this.token) throw new Error("JupyterLab is not running.");
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers: { Authorization: `token ${this.token}`, ...(init.headers ?? {}) },
+    });
+    if (!response.ok) throw new Error(`Jupyter API ${init.method ?? "GET"} ${path} failed with HTTP ${response.status}.`);
+    if (response.status === 204) return undefined as T;
+    const text = await response.text();
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+}

@@ -22,4 +22,74 @@ export { InstrMCPAdapter } from "./mcp/instrmcp-adapter.js";
 export { InstrMCPManager } from "./mcp/manager.js";
 export { subscribeToSession, type QdevBotEventCallbacks, type SubscribeOptions } from "./events.js";
 export { startRPCServer } from "./rpc.js";
+export {
+  DESKTOP_SCHEMA_VERSION,
+  DESKTOP_REQUEST_METHODS,
+  DESKTOP_ADAPTER_CAPABILITIES,
+  isDesktopRequest,
+  type DesktopRequest,
+  type DesktopResponse,
+  type DesktopEvent,
+  type DesktopRequestMethod,
+  type DesktopEventType,
+  type DesktopProjectSummary,
+  type DesktopExperimentSummary,
+  type DesktopSessionSummary,
+  type DesktopRuntimeStatus,
+  type DesktopStationHealth,
+  type DesktopStationSummary,
+  type DesktopStationDraftValidation,
+  type DesktopStationControlDescriptorV1,
+  type DesktopStationAssistantCatalog,
+  type DesktopHarnessState,
+  type DesktopNotebookSummary,
+  type DesktopDashboardLayout,
+} from "./desktop/contract.js";
+export {
+  DesktopProjectStore,
+  type CreateExperimentInput,
+  type CreateSessionInput,
+} from "./desktop/project-store.js";
+export { DesktopAuditStore } from "./desktop/audit-store.js";
+export { DesktopConfigService } from "./desktop/config-service.js";
+export { DesktopProjectDataService } from "./desktop/project-data-service.js";
+export { DesktopRecentProjects, type DesktopRecentProject } from "./desktop/recent-projects.js";
+export {
+  DesktopOperationLedger,
+  DesktopFaultInjector,
+  type DesktopOperationLedgerEntry,
+  type DesktopOperationKind,
+  type DesktopOperationPhase,
+  type DesktopFaultWindow,
+} from "./desktop/operation-ledger.js";
+export {
+  DesktopStationRegistry,
+  type DesktopStationRecord,
+  type DesktopStationSnapshot,
+} from "./desktop/station-registry.js";
+export { DesktopStationDraftService } from "./desktop/station-draft-service.js";
+export {
+  DesktopLifecycleSupervisor,
+  type DesktopRuntimeDriver,
+  type DesktopLifecycleEventSink,
+  type StartExperimentInput,
+} from "./desktop/lifecycle-supervisor.js";
+export { LocalDesktopRuntimeDriver } from "./desktop/local-runtime-driver.js";
+export {
+  DesktopAdapter,
+  type DesktopAdapterOptions,
+  type DesktopAgentBridge,
+  type DesktopAgentBridgeFactory,
+  type DesktopAgentBridgeEvent,
+} from "./desktop/adapter.js";
+export {
+  startDesktopAdapterServer,
+  type DesktopAdapterServerOptions,
+  type DesktopRequestHandler,
+} from "./desktop/server.js";
+export {
+  DesktopHarnessCommandExecutor,
+  type DesktopHarnessCommandCallbacks,
+} from "./desktop/harness-commands.js";
 export { TraceEmitter, type TraceEvent } from "./telemetry/trace.js";
+export type { ActiveSubagentRun } from "./subagent/runner.js";

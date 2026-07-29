@@ -1,0 +1,354 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  DesktopAdapter,
+  type DesktopAgentBridge,
+  type DesktopAgentBridgeEvent,
+} from "../../src/desktop/adapter.js";
+import {
+  DESKTOP_SCHEMA_VERSION,
+  type DesktopRequest,
+  type DesktopStationControlDescriptorV1,
+  type DesktopStationHealth,
+} from "../../src/desktop/contract.js";
+import { DesktopProjectStore } from "../../src/desktop/project-store.js";
+import { DesktopConfigService } from "../../src/desktop/config-service.js";
+import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
+import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
+import type { DesktopRuntimeDriver } from "../../src/desktop/lifecycle-supervisor.js";
+
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+class FakeBridge implements DesktopAgentBridge {
+  readonly sessionRef = "/tmp/fake-session.jsonl";
+  readonly prompt = vi.fn(async (text: string) => {
+    this.publish({ eventType: "agent.message.delta", payload: { text } });
+    this.publish({ eventType: "agent.turn.completed", payload: {} });
+  });
+  readonly abort = vi.fn(async () => {});
+  readonly dispose = vi.fn(async () => {});
+  readonly continueAfterResume = vi.fn(async () => {});
+  private listeners = new Set<(event: DesktopAgentBridgeEvent) => void>();
+
+  subscribe(listener: (event: DesktopAgentBridgeEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  getHarnessState() {
+    return {
+      goal: null,
+      queue: [],
+      loop: { active: false, iteration: 0 },
+      todos: [],
+      subagents: [],
+      backgroundTasks: [],
+      model: { provider: "openai", modelId: "gpt-5.6-terra", thinkingLevel: "xhigh" },
+      context: null,
+      memory: { categories: [] },
+      mcp: { connected: true, toolNames: [] },
+      plan: null,
+      workspace: { path: "/tmp/project" },
+      approval: { pending: false },
+    };
+  }
+
+  private publish(event: DesktopAgentBridgeEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+}
+
+function request<M extends DesktopRequest["method"]>(
+  method: M,
+  payload: Extract<DesktopRequest, { method: M }> extends never ? any : any,
+): DesktopRequest<M> {
+  return {
+    schemaVersion: DESKTOP_SCHEMA_VERSION,
+    requestId: `request-${method}`,
+    sessionId: null,
+    method,
+    payload,
+  } as DesktopRequest<M>;
+}
+
+function setup() {
+  const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-adapter-"));
+  roots.push(projectPath);
+  const projectStore = DesktopProjectStore.create(projectPath, "Adapter Project");
+  const stationRegistry = new DesktopStationRegistry(join(projectPath, "test-stations"));
+  const simulatedDescriptor: DesktopStationControlDescriptorV1 = {
+    schemaVersion: "qdevbot.station-control/1",
+    health: { readbacks: [{ instrument: "demo_gate", parameter: "dac1" }], identityQueries: [] },
+    safetyProvider: {
+      providerId: "test.fake-runtime-provider",
+      providerRevision: "c".repeat(64),
+      abortSummary: "Abort fake runtime",
+      finalizationSummary: "Finalize fake runtime",
+      finalReadbacks: [{ instrument: "demo_gate", parameter: "dac1" }],
+      preserveStateSupported: false,
+    },
+  };
+  const station = stationRegistry.createSimulated(simulatedDescriptor, "ready");
+  const experiment = projectStore.createExperiment({ name: "Adapter Experiment", stationId: station.stationId });
+  projectStore.createSession({
+    experimentId: experiment.experimentId,
+    kernelMode: "control",
+    model: "gpt-5.6-terra",
+    qdevbotSessionRef: "/tmp/persistent.jsonl",
+  });
+  const bridges: FakeBridge[] = [];
+  const events: any[] = [];
+  const createAgentBridge = vi.fn(async () => {
+    const bridge = new FakeBridge();
+    bridges.push(bridge);
+    return bridge;
+  });
+  let kernelCount = 0;
+  const runtimeDriver: DesktopRuntimeDriver = {
+    getRuntimeIdentity: () => ({
+      interpreter: "/managed/python",
+      dependencies: ["instrmcp==2.4.3", "qcodes==0.56.0"],
+      endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+    }),
+    startProjectServer: vi.fn(async () => ({ url: "http://127.0.0.1:9999/lab" })),
+    stopProjectServer: vi.fn(async () => {}),
+    startKernel: vi.fn(async () => ({ kernelId: `kernel-${++kernelCount}` })),
+    stopKernel: vi.fn(async () => {}),
+    bindInstrMcp: vi.fn(async () => ({ url: "http://127.0.0.1:8123/mcp", transport: "http", local: true })),
+    checkStation: vi.fn(async () => ({
+      checkedAt: "2026-07-29T00:00:00.000Z",
+      endpointStatus: "reachable",
+      instruments: [{ id: "demo_gate", name: "demo_gate", status: "healthy", readings: { dac1: 0 } }],
+      failures: [],
+      safetyLock: false,
+    })),
+    requestGracefulStop: vi.fn(async () => ({ taskStatus: "stopped" })),
+    runSafetyFinalization: vi.fn(async () => ({ finalReadbacks: { "demo_gate.dac1": 0 } })),
+    requestEmergencyStop: vi.fn(async () => ({ finalReadbacks: { "demo_gate.dac1": 0 } })),
+  };
+  const adapter = new DesktopAdapter({
+    createAgentBridge,
+    emitEvent: (event) => events.push(event),
+    configService: new DesktopConfigService(join(projectPath, "test-config")),
+    stationRegistry,
+    recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
+    createRuntimeDriver: () => runtimeDriver,
+  });
+  return { adapter, bridges, createAgentBridge, events, experiment, projectPath, runtimeDriver, station };
+}
+
+describe("DesktopAdapter", () => {
+  it("initializes a persistent bridge and returns versioned capabilities", async () => {
+    const { adapter, createAgentBridge, projectPath } = setup();
+    const response = await adapter.handle(request("initialize", {
+      projectPath,
+      modelOverride: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+
+    expect(response.ok).toBe(true);
+    expect(response.schemaVersion).toBe(DESKTOP_SCHEMA_VERSION);
+    expect((response.payload as any).capabilities).toContain("session.resume");
+    expect(createAgentBridge).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: projectPath,
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+  });
+
+  it("forwards raw prompts and correlates streamed events", async () => {
+    const { adapter, bridges, events, projectPath } = setup();
+    await adapter.handle(request("initialize", { projectPath }));
+    const text = "/goal 测量\n保持原文";
+
+    const response = await adapter.handle(request("prompt", { text }));
+
+    expect(response.ok).toBe(true);
+    expect(bridges[0].prompt).toHaveBeenCalledWith(text);
+    expect(events.find((event) => event.eventType === "agent.message.delta")).toMatchObject({
+      requestId: "request-prompt",
+      payload: { text },
+    });
+  });
+
+  it("uses the harness command registry for cursor-aware completion", async () => {
+    const { adapter, projectPath } = setup();
+    await adapter.handle(request("initialize", { projectPath }));
+
+    const response = await adapter.handle(request("complete", { text: "/go trailing", cursor: 3 }));
+    expect((response.payload as any).candidates).toContainEqual(expect.objectContaining({ value: "/goal" }));
+  });
+
+  it("resumes by persistent reference and supplies Station health exactly once", async () => {
+    const { adapter, bridges, createAgentBridge, experiment, projectPath } = setup();
+    await adapter.handle(request("initialize", { projectPath }));
+    const stationHealth: DesktopStationHealth = {
+      checkedAt: new Date().toISOString(),
+      endpointStatus: "reachable",
+      instruments: [],
+      failures: [],
+      safetyLock: false,
+    };
+
+    const response = await adapter.handle(request("session.resume", {
+      sessionRef: "/tmp/persistent.jsonl",
+      projectPath,
+      experimentId: experiment.experimentId,
+      stationHealth,
+    }));
+
+    expect(response.ok).toBe(true);
+    expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
+      resumeSession: "/tmp/persistent.jsonl",
+    }));
+    expect(bridges[1].continueAfterResume).toHaveBeenCalledOnce();
+    expect(bridges[1].continueAfterResume).toHaveBeenCalledWith(stationHealth);
+  });
+
+  it("returns an explicit unsupported-version error", async () => {
+    const { adapter, projectPath } = setup();
+    const invalid = request("initialize", { projectPath }) as any;
+    invalid.schemaVersion = "0.9.0";
+    const response = await adapter.handle(invalid);
+
+    expect(response.ok).toBe(false);
+    expect(response.error?.code).toBe("UNSUPPORTED_SCHEMA_VERSION");
+  });
+
+  it("wires BYOK Settings through the portable config without returning the key", async () => {
+    const { adapter } = setup();
+    const saved = await adapter.handle(request("config.saveProvider", {
+      provider: "openai",
+      baseUrl: "https://provider.example/v1",
+      apiKey: "adapter-secret",
+      defaultModel: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const config = await adapter.handle(request("config.get", {}));
+    const models = await adapter.handle(request("model.list", { provider: "openai" }));
+
+    expect(saved).toMatchObject({
+      ok: true,
+      payload: { defaultModel: "openai/gpt-5.6-terra", thinkingLevel: "xhigh" },
+    });
+    expect(config).toMatchObject({
+      ok: true,
+      payload: { configuredProviders: [{ provider: "openai", hasCredential: true }] },
+    });
+    expect(JSON.stringify(config)).not.toContain("adapter-secret");
+    expect(models).toMatchObject({ ok: true, payload: { models: [{ modelId: "gpt-5.6-terra" }] } });
+  });
+
+  it("rejects remote Station credentials instead of copying them into Station metadata", async () => {
+    const { adapter } = setup();
+    const response = await adapter.handle(request("station.endpoint.add", {
+      name: "Remote Station",
+      endpoint: {
+        url: "https://station.example/mcp",
+        transport: "http",
+        local: false,
+        headers: { Authorization: "Bearer station-secret" },
+      },
+    }));
+
+    expect(response).toMatchObject({ ok: false, error: { code: "DESKTOP_OPERATION_FAILED" } });
+    expect(JSON.stringify(response)).not.toContain("station-secret");
+    expect(JSON.stringify(response)).not.toContain("Authorization");
+  });
+
+  it("serves Project files, notebook summaries, and Dashboard persistence from the open Project", async () => {
+    const { adapter, experiment, projectPath } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const files = await adapter.handle(request("project.files.list", { projectId }));
+    const notebook = await adapter.handle(request("notebook.summary", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }));
+    const layout = {
+      experimentId: experiment.experimentId,
+      name: "Live",
+      cards: [],
+      updatedAt: "old",
+    };
+    await adapter.handle(request("dashboard.layout.save", { projectId, experimentId: experiment.experimentId, layout }));
+    const restored = await adapter.handle(request("dashboard.layout.get", { projectId, experimentId: experiment.experimentId }));
+
+    expect(files.ok).toBe(true);
+    expect((files.payload as { entries: Array<{ name: string }> }).entries.map((entry) => entry.name)).toContain("experiments");
+    expect(notebook).toMatchObject({ ok: true, payload: { notebook: { path: experiment.mainNotebook } } });
+    expect(restored).toMatchObject({ ok: true, payload: { layout: { name: "Live" } } });
+  });
+
+  it("freezes Station identity, binds runtime before health, and wires the Agent to the real endpoint", async () => {
+    const { adapter, createAgentBridge, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+
+    expect(started).toMatchObject({
+      ok: true,
+      payload: {
+        session: { kernelMode: "control", status: "running", qdevbotSessionRef: "/tmp/fake-session.jsonl" },
+        runtime: { projectServer: "ready", kernel: "ready", instrMcp: "connected" },
+      },
+    });
+    expect(runtimeDriver.startKernel).toHaveBeenCalledWith(
+      projectPath,
+      experiment.experimentId,
+      "control",
+      expect.any(String),
+    );
+    expect(runtimeDriver.bindInstrMcp).toHaveBeenCalledBefore(vi.mocked(runtimeDriver.checkStation));
+    expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
+      instrMcpConfig: { url: "http://127.0.0.1:8123/mcp" },
+    }));
+    expect(DesktopProjectStore.open(projectPath).getProject().experiments[0].stationSnapshotId).toEqual(expect.any(String));
+  });
+
+  it("routes Stop and runtime recovery through the lifecycle without replay", async () => {
+    const { adapter, bridges, events, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+
+    const recovered = await adapter.handle(request("runtime.recover", {
+      projectId,
+      experimentId: experiment.experimentId,
+      component: "instrmcp",
+    }));
+    expect(recovered).toMatchObject({ ok: true, payload: { runtime: { instrMcp: "connected" } } });
+    expect(events.some((event) => event.eventType === "runtime.recovered")).toBe(true);
+    expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledOnce();
+
+    const stopped = await adapter.handle(request("experiment.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }));
+    expect(stopped).toMatchObject({
+      ok: true,
+      payload: { finalReadbacks: { "demo_gate.dac1": 0 } },
+    });
+    expect(runtimeDriver.requestGracefulStop).toHaveBeenCalledOnce();
+    expect(runtimeDriver.runSafetyFinalization).toHaveBeenCalledOnce();
+  });
+});

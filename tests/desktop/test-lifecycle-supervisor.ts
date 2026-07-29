@@ -1,0 +1,155 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DesktopProjectStore } from "../../src/desktop/project-store.js";
+import {
+  DesktopLifecycleSupervisor,
+  type DesktopRuntimeDriver,
+} from "../../src/desktop/lifecycle-supervisor.js";
+import type { DesktopStationHealth } from "../../src/desktop/contract.js";
+
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function healthy(): DesktopStationHealth {
+  return {
+    checkedAt: new Date().toISOString(),
+    endpointStatus: "reachable",
+    instruments: [{ id: "source", name: "GS210", status: "healthy" }],
+    failures: [],
+    safetyLock: false,
+  };
+}
+
+function setup(health = healthy()) {
+  const path = mkdtempSync(join(tmpdir(), "qdevbot-lifecycle-"));
+  roots.push(path);
+  const store = DesktopProjectStore.create(path, "Lifecycle");
+  const first = store.createExperiment({ name: "Control A", stationSnapshotId: "snapshot-a" });
+  const second = store.createExperiment({ name: "Control B", stationSnapshotId: "snapshot-b" });
+  const driver: DesktopRuntimeDriver = {
+    startProjectServer: vi.fn(async () => ({ url: "http://127.0.0.1:8888/lab" })),
+    stopProjectServer: vi.fn(async () => {}),
+    startKernel: vi.fn(async (_project, _experiment, mode) => ({ kernelId: `${mode}-kernel` })),
+    stopKernel: vi.fn(async () => {}),
+    bindInstrMcp: vi.fn(async () => {}),
+    checkStation: vi.fn(async () => health),
+    requestGracefulStop: vi.fn(async () => ({ taskStatus: "stopped" })),
+    runSafetyFinalization: vi.fn(async () => ({ finalReadbacks: { voltage: 0 } })),
+    requestEmergencyStop: vi.fn(async () => ({ finalReadbacks: { voltage: 0 } })),
+  };
+  const events: string[] = [];
+  const supervisor = new DesktopLifecycleSupervisor(store, driver, (event) => events.push(event.eventType));
+  return { store, first, second, driver, events, supervisor };
+}
+
+describe("DesktopLifecycleSupervisor", () => {
+  it("starts one healthy control combination and emits lifecycle events", async () => {
+    const { first, driver, events, supervisor } = setup();
+    await supervisor.openProject();
+    const result = await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+
+    expect(result.runtime.controlExperimentId).toBe(first.experimentId);
+    expect(result.session.status).toBe("running");
+    expect(driver.bindInstrMcp).toHaveBeenCalledOnce();
+    expect(events).toContain("project.server.ready");
+    expect(events).toContain("station.health");
+    expect(events).toContain("experiment.control.ready");
+  });
+
+  it("rejects a second control experiment until the active one is stopped", async () => {
+    const { first, second, supervisor } = setup();
+    await supervisor.openProject();
+    await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+
+    await expect(supervisor.startExperiment({
+      experimentId: second.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    })).rejects.toThrow(/already controls instruments/i);
+  });
+
+  it("starts confirmed analysis kernels without Station or InstrMCP binding", async () => {
+    const { first, second, driver, supervisor } = setup();
+    await supervisor.openProject();
+    await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+
+    await expect(supervisor.startExperiment({
+      experimentId: second.experimentId,
+      kernelMode: "analysis",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    })).rejects.toThrow(/confirmation/i);
+    const analysis = await supervisor.startExperiment({
+      experimentId: second.experimentId,
+      kernelMode: "analysis",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmConcurrentAnalysis: true,
+    });
+
+    expect(analysis.session.kernelMode).toBe("analysis");
+    expect(driver.bindInstrMcp).toHaveBeenCalledTimes(1);
+    expect(driver.checkStation).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks hardware execution after a failed health check", async () => {
+    const health = healthy();
+    health.endpointStatus = "unreachable";
+    health.failures = ["InstrMCP unavailable"];
+    const { first, driver, supervisor } = setup(health);
+    await supervisor.openProject();
+
+    await expect(supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    })).rejects.toThrow(/health check/i);
+    expect(driver.startKernel).toHaveBeenCalledOnce();
+    expect(driver.bindInstrMcp).toHaveBeenCalledOnce();
+    expect(driver.stopKernel).toHaveBeenCalledWith("control-kernel");
+    expect(supervisor.getStatus()).toMatchObject({
+      agent: "stopped",
+      kernel: "stopped",
+      instrMcp: "failed",
+    });
+  });
+
+  it("enters safety-state-unknown when finalization fails", async () => {
+    const { first, driver, events, supervisor } = setup();
+    vi.mocked(driver.runSafetyFinalization).mockRejectedValueOnce(new Error("source did not reach zero"));
+    await supervisor.openProject();
+    await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+
+    const result = await supervisor.stopExperiment(first.experimentId, "user");
+    expect(result.runtime.safetyLock).toBe(true);
+    expect(events).toContain("runtime.failed");
+    expect(events).toContain("experiment.stopped");
+  });
+});
