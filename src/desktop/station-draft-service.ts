@@ -15,6 +15,11 @@ import {
   SIMULATED_STATION_PROVIDER_ID,
   SIMULATED_STATION_PROVIDER_REVISION,
 } from "./simulated-station-provider.js";
+import {
+  BUNDLED_INSTRMCP_REVISION,
+  BUNDLED_INSTRMCP_STATION_PATH,
+  BUNDLED_INSTRMCP_STATION_YAML,
+} from "./instrmcp-station-reference.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -26,7 +31,19 @@ interface PythonValidationResult {
   qcodesSchemaHash: string;
 }
 
+interface StationReference {
+  repositoryPath: string;
+  revision: string;
+  stationExamplePath: string;
+  yaml: string;
+}
+
 type ProviderResolver = (providerId: string, providerRevision: string) => boolean;
+type PathResolver = string | (() => string);
+
+function resolvePath(value: PathResolver): string {
+  return typeof value === "function" ? value() : value;
+}
 
 function hasBundledProvider(providerId: string, providerRevision: string): boolean {
   return providerId === SIMULATED_STATION_PROVIDER_ID
@@ -167,19 +184,16 @@ function validateControlDescriptor(
 
 export class DesktopStationDraftService {
   constructor(
-    private readonly pythonPath = process.env.QDEVBOT_DESKTOP_PYTHON
+    private readonly pythonPathResolver: PathResolver = process.env.QDEVBOT_DESKTOP_PYTHON
       ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python"),
-    private readonly instrMcpRepository = process.env.QDEVBOT_INSTRMCP_PATH
+    private readonly instrMcpRepositoryResolver: PathResolver = process.env.QDEVBOT_INSTRMCP_PATH
       ?? join(homedir(), "instrMCP"),
     private readonly hasProvider: ProviderResolver = hasBundledProvider,
   ) {}
 
   async catalog(): Promise<DesktopStationAssistantCatalog> {
-    const stationExamplePath = join(this.instrMcpRepository, "config", "station.yaml");
-    if (!existsSync(stationExamplePath)) {
-      throw new Error(`instrMCP Station reference is missing: ${stationExamplePath}.`);
-    }
-    const canonicalExampleYaml = readFileSync(stationExamplePath, "utf8");
+    const reference = await this.stationReference();
+    const canonicalExampleYaml = reference.yaml;
     const safeStarterYaml = await this.removeInitialValues(canonicalExampleYaml);
     const checked = await this.validateQcodesYaml(safeStarterYaml);
     if (checked.errors.length > 0) {
@@ -187,7 +201,7 @@ export class DesktopStationDraftService {
     }
     const verified = await this.probeTrustedExampleDrivers(checked.instruments.map((item) => item.driverType));
     return {
-      source: await this.sourceInfo(checked),
+      source: await this.sourceInfo(checked, reference),
       canonicalExampleYaml,
       safeStarterYaml,
       verifiedExampleDrivers: checked.instruments
@@ -295,6 +309,7 @@ export class DesktopStationDraftService {
   }
 
   private async validateQcodesYaml(stationYaml: string): Promise<PythonValidationResult> {
+    const pythonPath = resolvePath(this.pythonPathResolver);
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-schema-"));
     const stationPath = join(root, "station.yaml");
     const isolatedHome = join(root, "home");
@@ -328,12 +343,12 @@ export class DesktopStationDraftService {
       "print(json.dumps(out))",
     ].join("\n");
     try {
-      const { stdout } = await execFileAsync(this.pythonPath, ["-c", script, stationPath], {
+      const { stdout } = await execFileAsync(pythonPath, ["-c", script, stationPath], {
         timeout: 15_000,
         maxBuffer: 1024 * 1024,
         env: {
           HOME: isolatedHome,
-          PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
           PYTHONNOUSERSITE: "1",
         },
       });
@@ -352,6 +367,7 @@ export class DesktopStationDraftService {
   }
 
   private async removeInitialValues(stationYaml: string): Promise<string> {
+    const pythonPath = resolvePath(this.pythonPathResolver);
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-sanitize-"));
     const sourcePath = join(root, "station.yaml");
     writeFileSync(sourcePath, stationYaml, { encoding: "utf8", mode: 0o600 });
@@ -372,10 +388,10 @@ export class DesktopStationDraftService {
       "print(output.getvalue(), end='')",
     ].join("\n");
     try {
-      const { stdout } = await execFileAsync(this.pythonPath, ["-c", script, sourcePath], {
+      const { stdout } = await execFileAsync(pythonPath, ["-c", script, sourcePath], {
         timeout: 5_000,
         maxBuffer: 1024 * 1024,
-        env: { HOME: root, PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
+        env: { HOME: root, PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
       });
       return stdout;
     } finally {
@@ -385,6 +401,7 @@ export class DesktopStationDraftService {
 
   private async probeTrustedExampleDrivers(driverTypes: string[]): Promise<Set<string>> {
     if (driverTypes.length === 0) return new Set();
+    const pythonPath = resolvePath(this.pythonPathResolver);
     const script = [
       "import importlib, json, sys",
       "verified = []",
@@ -396,24 +413,50 @@ export class DesktopStationDraftService {
       "        pass",
       "print(json.dumps(verified))",
     ].join("\n");
-    const { stdout } = await execFileAsync(this.pythonPath, ["-c", script, JSON.stringify([...new Set(driverTypes)])], {
+    const { stdout } = await execFileAsync(pythonPath, ["-c", script, JSON.stringify([...new Set(driverTypes)])], {
       timeout: 15_000,
       maxBuffer: 1024 * 1024,
-      env: { HOME: tmpdir(), PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
+      env: { HOME: tmpdir(), PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
     });
     return new Set(JSON.parse(stdout.trim()) as string[]);
   }
 
-  private async sourceInfo(qcodesEvidence?: PythonValidationResult): Promise<DesktopStationAssistantSource> {
-    const stationExamplePath = join(this.instrMcpRepository, "config", "station.yaml");
-    let revision = "unavailable";
-    try {
-      const result = await execFileAsync("git", ["-C", this.instrMcpRepository, "rev-parse", "HEAD"], { timeout: 5_000, maxBuffer: 64 * 1024 });
-      revision = result.stdout.trim();
-    } catch {}
+  private async stationReference(): Promise<StationReference> {
+    const instrMcpRepository = resolvePath(this.instrMcpRepositoryResolver);
+    const stationExamplePath = join(instrMcpRepository, "config", "station.yaml");
+    if (existsSync(stationExamplePath)) {
+      let revision = "unavailable";
+      try {
+        const result = await execFileAsync("git", ["-C", instrMcpRepository, "rev-parse", "HEAD"], {
+          timeout: 5_000,
+          maxBuffer: 64 * 1024,
+        });
+        revision = result.stdout.trim();
+      } catch {}
+      return {
+        repositoryPath: instrMcpRepository,
+        revision,
+        stationExamplePath,
+        yaml: readFileSync(stationExamplePath, "utf8"),
+      };
+    }
+    return {
+      repositoryPath: "bundled:instrMCP",
+      revision: BUNDLED_INSTRMCP_REVISION,
+      stationExamplePath: BUNDLED_INSTRMCP_STATION_PATH,
+      yaml: BUNDLED_INSTRMCP_STATION_YAML,
+    };
+  }
+
+  private async sourceInfo(
+    qcodesEvidence?: PythonValidationResult,
+    providedReference?: StationReference,
+  ): Promise<DesktopStationAssistantSource> {
+    const pythonPath = resolvePath(this.pythonPathResolver);
+    const reference = providedReference ?? await this.stationReference();
     if (!qcodesEvidence || qcodesEvidence.qcodesVersion === "unavailable") {
       try {
-        const result = await execFileAsync(this.pythonPath, ["-c", [
+        const result = await execFileAsync(pythonPath, ["-c", [
           "import hashlib, json, qcodes",
           "from qcodes.station import SCHEMA_TEMPLATE_PATH",
           "with open(SCHEMA_TEMPLATE_PATH, 'rb') as f: digest = hashlib.sha256(f.read()).hexdigest()",
@@ -425,9 +468,9 @@ export class DesktopStationDraftService {
       }
     }
     return {
-      repositoryPath: this.instrMcpRepository,
-      revision,
-      stationExamplePath,
+      repositoryPath: reference.repositoryPath,
+      revision: reference.revision,
+      stationExamplePath: reference.stationExamplePath,
       qcodesVersion: qcodesEvidence.qcodesVersion,
       qcodesSchemaPath: qcodesEvidence.qcodesSchemaPath,
       qcodesSchemaHash: qcodesEvidence.qcodesSchemaHash,

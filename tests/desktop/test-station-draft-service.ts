@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
 import { DesktopStationDraftService } from "../../src/desktop/station-draft-service.js";
+import { BUNDLED_INSTRMCP_REVISION } from "../../src/desktop/instrmcp-station-reference.js";
 
 const stationYaml = [
   "instruments:",
@@ -25,6 +28,40 @@ const descriptor: DesktopStationControlDescriptorV1 = {
 };
 
 describe("DesktopStationDraftService", () => {
+  it("resolves the selected Desktop Python at validation time", async () => {
+    const selectedPython = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    let currentPython = join(homedir(), "missing-python");
+    const service = new DesktopStationDraftService(
+      () => currentPython,
+      () => join(homedir(), "instrMCP"),
+    );
+    currentPython = selectedPython;
+
+    const result = await service.validate({ name: "Selected runtime", stationYaml });
+
+    expect(result).toMatchObject({ importable: true, source: { qcodesVersion: "0.56.0" } });
+  });
+
+  it("uses the audited instrMCP snapshot when the source checkout is unavailable", async () => {
+    const selectedPython = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const service = new DesktopStationDraftService(
+      selectedPython,
+      join(homedir(), "missing-instrmcp-checkout"),
+    );
+
+    const catalog = await service.catalog();
+
+    expect(catalog.source).toMatchObject({
+      repositoryPath: "bundled:instrMCP",
+      revision: BUNDLED_INSTRMCP_REVISION,
+      stationExamplePath: "bundled:instrMCP/config/station.yaml",
+      qcodesVersion: "0.56.0",
+    });
+    expect(catalog.canonicalExampleYaml).toContain("MockParabola");
+    expect(catalog.canonicalExampleYaml).toContain("initial_value");
+    expect(catalog.safeStarterYaml).not.toContain("initial_value");
+  });
+
   it("derives its safe starter and verified examples from the synced instrMCP example plus selected QCoDeS schema", async () => {
     const catalog = await new DesktopStationDraftService().catalog();
 

@@ -387,7 +387,9 @@ export class DesktopAdapter {
     });
     this.credentialStore = options.credentialStore ?? new DesktopCredentialStore(this.configService.configDirectory);
     this.stationHealthService = new DesktopStationHealthService({ credentialStore: this.credentialStore });
-    this.stationDraftService = options.stationDraftService ?? new DesktopStationDraftService();
+    this.stationDraftService = options.stationDraftService ?? new DesktopStationDraftService(
+      () => this.runtimeEnvironmentService.getSelectedPythonPath(),
+    );
     this.stationRegistry = options.stationRegistry ?? null;
     this.checkStation = options.checkStation ?? ((station, allowIdentityQueries) => this.stationHealthService.check(
       station,
