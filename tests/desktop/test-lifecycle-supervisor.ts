@@ -55,7 +55,7 @@ function setup(health = healthy()) {
 
 describe("DesktopLifecycleSupervisor", () => {
   it("starts one healthy control combination and emits lifecycle events", async () => {
-    const { first, driver, events, supervisor } = setup();
+    const { first, driver, events, eventEnvelopes, supervisor } = setup();
     await supervisor.openProject();
     const result = await supervisor.startExperiment({
       experimentId: first.experimentId,
@@ -79,6 +79,10 @@ describe("DesktopLifecycleSupervisor", () => {
       .toBeLessThan(events.indexOf("experiment.control.frontend.attested"));
     expect(events.indexOf("experiment.control.frontend.attested"))
       .toBeLessThan(events.indexOf("station.health"));
+    expect(eventEnvelopes.find((event) => event.eventType === "station.health")).toMatchObject({
+      experimentId: first.experimentId,
+      sessionId: result.session.sessionId,
+    });
   });
 
   it("fails closed before Station reads when the consent frontend does not attest", async () => {

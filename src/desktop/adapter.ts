@@ -565,12 +565,14 @@ export class DesktopAdapter {
       return this.failure(request, "METHOD_NOT_FOUND", `Unknown Desktop method: ${request.method}`, false);
     }
 
+    let failureContext: { experimentId: string | null; sessionId: string | null } | null = null;
     try {
       switch (request.method) {
         case "initialize":
           return await this.initialize(request as DesktopRequest<"initialize">) as DesktopResponse<M>;
         case "prompt": {
           const binding = this.requireAgentBinding(request.sessionId);
+          failureContext = { experimentId: binding.experimentId, sessionId: binding.sessionId };
           await binding.agent.prompt((request.payload as { text: string }).text);
           const text = (request.payload as { text: string }).text;
           this.appendAudit("agent", "Agent input submitted", {
@@ -591,12 +593,20 @@ export class DesktopAdapter {
             })),
           }) as DesktopResponse<M>;
         }
-        case "abort":
-          await this.requireAgentBinding(request.sessionId).agent.abort();
+        case "abort": {
+          const binding = this.requireAgentBinding(request.sessionId);
+          failureContext = { experimentId: binding.experimentId, sessionId: binding.sessionId };
+          await binding.agent.abort();
           return this.success(request, { aborted: true }) as DesktopResponse<M>;
-        case "dispose":
+        }
+        case "dispose": {
+          const binding = this.getAgentBinding(request.sessionId);
+          failureContext = binding
+            ? { experimentId: binding.experimentId, sessionId: binding.sessionId }
+            : null;
           await this.disposeAgentBinding(request.sessionId);
           return this.success(request, { disposed: true }) as DesktopResponse<M>;
+        }
         case "desktop.state.get": {
           const authoritativeSessionId = request.sessionId ?? this.sessionId;
           const binding = this.getAgentBinding(authoritativeSessionId);
@@ -645,6 +655,13 @@ export class DesktopAdapter {
           return await this.resume(request as DesktopRequest<"session.resume">) as DesktopResponse<M>;
         case "session.stop": {
           const payload = request.payload as DesktopRequest<"session.stop">["payload"];
+          const requestBinding = this.getAgentBinding(request.sessionId);
+          failureContext = requestBinding
+            ? { experimentId: requestBinding.experimentId, sessionId: requestBinding.sessionId }
+            : { experimentId: payload.experimentId, sessionId: request.sessionId };
+          if (request.sessionId !== payload.sessionId) {
+            throw new Error("Analysis stop request context does not match the requested Session.");
+          }
           const project = this.requireProject(payload.projectId);
           const experiment = project.getProject().experiments.find(
             (candidate) => candidate.experimentId === payload.experimentId,
@@ -654,12 +671,17 @@ export class DesktopAdapter {
             throw new Error(`Analysis Session ${payload.sessionId} does not belong to Experiment ${payload.experimentId}.`);
           }
           const binding = this.agentsBySession.get(payload.sessionId);
+          failureContext = { experimentId: payload.experimentId, sessionId: payload.sessionId };
           await binding?.agent.abort().catch(() => {});
-          const result = await this.requireLifecycle().stopAnalysisSession(
-            payload.sessionId,
-            payload.source ?? "user",
-          );
-          if (binding) await this.disposeBinding(binding);
+          let result;
+          try {
+            result = await this.requireLifecycle().stopAnalysisSession(
+              payload.sessionId,
+              payload.source ?? "user",
+            );
+          } finally {
+            if (binding) await this.disposeBinding(binding);
+          }
           this.appendAudit(
             "lifecycle",
             payload.source === "exit" ? "Analysis Session stopped by /exit" : "Analysis Session stopped",
@@ -804,7 +826,7 @@ export class DesktopAdapter {
             stationSnapshotId: experiment.stationSnapshotId,
             stationHealth: result.stationHealth,
             profile: result.session.profile ?? "measurement",
-          }, payload.experimentId);
+          }, payload.experimentId, result.session.sessionId);
           return this.success(request, {
             session: result.session,
             runtime: this.runtimeStatus(),
@@ -828,6 +850,11 @@ export class DesktopAdapter {
           const payload = request.payload as DesktopRequest<"experiment.stop">["payload"];
           this.requireProject(payload.projectId);
           const binding = this.getControlAgent(payload.experimentId);
+          const control = this.requireLifecycle().getControlSession();
+          failureContext = {
+            experimentId: control?.experimentId ?? payload.experimentId,
+            sessionId: control?.sessionId ?? binding?.sessionId ?? null,
+          };
           await binding?.agent.abort().catch(() => {});
           const result = await this.requireLifecycle().stopExperiment(
             payload.experimentId,
@@ -840,16 +867,21 @@ export class DesktopAdapter {
             sessionId: result.session.sessionId,
             finalReadbacks: result.finalReadbacks,
             safetyLock: result.runtime.safetyLock,
-          }, payload.experimentId);
+          }, payload.experimentId, result.session.sessionId);
           return this.success(request, {
             session: result.session,
             finalReadbacks: result.finalReadbacks,
-          }) as DesktopResponse<M>;
+          }, result.session.sessionId) as DesktopResponse<M>;
         }
         case "experiment.emergencyStop": {
           const payload = request.payload as DesktopRequest<"experiment.emergencyStop">["payload"];
           this.requireProject(payload.projectId);
           const binding = this.getControlAgent(payload.experimentId);
+          const control = this.requireLifecycle().getControlSession();
+          failureContext = {
+            experimentId: control?.experimentId ?? payload.experimentId,
+            sessionId: control?.sessionId ?? binding?.sessionId ?? null,
+          };
           await binding?.agent.abort().catch(() => {});
           let result;
           try {
@@ -862,12 +894,12 @@ export class DesktopAdapter {
             reason: payload.reason,
             finalReadbacks: result.finalReadbacks,
             safetyLock: result.runtime.safetyLock,
-          }, payload.experimentId);
+          }, payload.experimentId, result.session.sessionId);
           return this.success(request, {
             session: result.session,
             safetyLock: result.runtime.safetyLock,
             finalReadbacks: result.finalReadbacks,
-          }) as DesktopResponse<M>;
+          }, result.session.sessionId) as DesktopResponse<M>;
         }
         case "runtime.status":
           this.requireProject((request.payload as { projectId: string }).projectId);
@@ -880,6 +912,7 @@ export class DesktopAdapter {
           if (!control || control.experimentId !== payload.experimentId) {
             throw new Error(`Experiment ${payload.experimentId} is not the active control Experiment.`);
           }
+          failureContext = { experimentId: control.experimentId, sessionId: control.sessionId };
           const session = experiment?.sessions.find((item) => item.sessionId === control.sessionId);
           const binding = this.agentsBySession.get(control.sessionId);
           await binding?.agent.abort().catch(() => {});
@@ -899,11 +932,11 @@ export class DesktopAdapter {
           this.appendAudit("recovery", "Runtime recovered without replay", {
             component: payload.component,
             stationHealth: recovered.stationHealth,
-          }, payload.experimentId);
+          }, payload.experimentId, control.sessionId);
           return this.success(request, {
             runtime: recovered.runtime,
             stationHealth: recovered.stationHealth,
-          }) as DesktopResponse<M>;
+          }, control.sessionId) as DesktopResponse<M>;
         }
         case "safety.status": {
           const payload = request.payload as DesktopRequest<"safety.status">["payload"];
@@ -1256,10 +1289,15 @@ export class DesktopAdapter {
           return this.failure(request, "NOT_IMPLEMENTED", `Desktop method is not implemented yet: ${request.method}`, true);
       }
     } catch (error) {
-      this.emit("agent.error", {
+      const payload = {
         message: error instanceof Error ? error.message : String(error),
         recoverable: true,
-      });
+      };
+      if (failureContext) {
+        this.emitWithContext("agent.error", payload, failureContext, request.requestId);
+      } else {
+        this.emit("agent.error", payload, request.requestId);
+      }
       return this.failure(
         request,
         "DESKTOP_OPERATION_FAILED",
@@ -1745,6 +1783,25 @@ export class DesktopAdapter {
       sessionId: binding.sessionId,
       projectId: this.project?.getProject().projectId ?? null,
       experimentId: binding.experimentId,
+      eventType,
+      occurredAt: new Date().toISOString(),
+      payload,
+    } as DesktopEvent);
+  }
+
+  private emitWithContext<E extends DesktopEventType>(
+    eventType: E,
+    payload: DesktopEventPayloads[E],
+    context: { experimentId: string | null; sessionId: string | null },
+    requestId = this.requestContext.getStore() ?? null,
+  ): void {
+    this.eventSink({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      eventId: randomUUID(),
+      requestId,
+      sessionId: context.sessionId,
+      projectId: this.project?.getProject().projectId ?? null,
+      experimentId: context.experimentId,
       eventType,
       occurredAt: new Date().toISOString(),
       payload,

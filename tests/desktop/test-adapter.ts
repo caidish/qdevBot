@@ -364,8 +364,46 @@ describe("DesktopAdapter", () => {
     expect(firstSessionId).not.toBe(secondSessionId);
   });
 
+  it("routes aborts and prompt failures to the requested Session binding", async () => {
+    const { adapter, bridges, events, experiment, projectPath } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const first = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const firstSessionId = (first.payload as { session: { sessionId: string } }).session.sessionId;
+    const second = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const secondSessionId = (second.payload as { session: { sessionId: string } }).session.sessionId;
+
+    await adapter.handle(request("abort", {}, firstSessionId));
+    bridges[1].prompt.mockRejectedValueOnce(new Error("first analysis failed"));
+    const failed = await adapter.handle(request("prompt", { text: "fail in first" }, firstSessionId));
+
+    expect(bridges[1].abort).toHaveBeenCalledOnce();
+    expect(bridges[2].abort).not.toHaveBeenCalled();
+    expect(failed).toMatchObject({ ok: false, sessionId: firstSessionId });
+    expect(events.find((event) => (
+      event.eventType === "agent.error" && event.payload.message === "first analysis failed"
+    ))).toMatchObject({
+      experimentId: experiment.experimentId,
+      sessionId: firstSessionId,
+      requestId: "request-prompt",
+    });
+    expect(firstSessionId).not.toBe(secondSessionId);
+  });
+
   it("stops only the control Agent while a concurrent analysis remains usable", async () => {
-    const { adapter, bridges, experiment, projectPath } = setup();
+    const { adapter, bridges, events, experiment, projectPath } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
     const control = await adapter.handle(request("experiment.start", {
@@ -395,6 +433,7 @@ describe("DesktopAdapter", () => {
     const state = await adapter.handle(request("desktop.state.get", {}, analysisSessionId));
 
     expect(stopped.ok).toBe(true);
+    expect(stopped.sessionId).toBe(controlSessionId);
     expect(bridges[1].abort).toHaveBeenCalledOnce();
     expect(bridges[1].dispose).toHaveBeenCalledOnce();
     expect(bridges[2].abort).not.toHaveBeenCalled();
@@ -408,6 +447,61 @@ describe("DesktopAdapter", () => {
     expect(bridges[2].prompt).toHaveBeenCalledWith("keep analysing");
     expect(state).toMatchObject({
       payload: { runtime: { agent: "ready", kernel: "ready", instrMcp: "disconnected" } },
+    });
+    expect(events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Experiment stopped"
+    ))).toMatchObject({
+      experimentId: experiment.experimentId,
+      sessionId: controlSessionId,
+      payload: { entry: { sessionId: controlSessionId } },
+    });
+  });
+
+  it("recovers and audits the control Agent even when the request comes from selected analysis", async () => {
+    const { adapter, bridges, events, experiment, projectPath } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const control = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const controlSessionId = (control.payload as { session: { sessionId: string } }).session.sessionId;
+    const analysis = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmConcurrentAnalysis: true,
+    }, controlSessionId));
+    const analysisSessionId = (analysis.payload as { session: { sessionId: string } }).session.sessionId;
+
+    const recovered = await adapter.handle(request("runtime.recover", {
+      projectId,
+      experimentId: experiment.experimentId,
+      component: "agent",
+    }, analysisSessionId));
+
+    expect(recovered).toMatchObject({
+      ok: true,
+      sessionId: controlSessionId,
+      payload: { runtime: { controlExperimentId: experiment.experimentId, instrMcp: "connected" } },
+    });
+    expect(bridges[1].abort).toHaveBeenCalledOnce();
+    expect(bridges[1].dispose).toHaveBeenCalledOnce();
+    expect(bridges[2].abort).not.toHaveBeenCalled();
+    expect(bridges[2].dispose).not.toHaveBeenCalled();
+    expect(events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Runtime recovered without replay"
+    ))).toMatchObject({
+      experimentId: experiment.experimentId,
+      sessionId: controlSessionId,
+      payload: { entry: { sessionId: controlSessionId } },
     });
   });
 
@@ -482,6 +576,55 @@ describe("DesktopAdapter", () => {
     expect(runtimeDriver.runSafetyFinalization).not.toHaveBeenCalled();
     expect(bridges[1].abort).toHaveBeenCalledOnce();
     expect(bridges[1].dispose).toHaveBeenCalledOnce();
+  });
+
+  it("disposes a failed analysis binding and rejects a mismatched stop context", async () => {
+    const { adapter, bridges, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const first = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const firstSessionId = (first.payload as { session: { sessionId: string } }).session.sessionId;
+    const second = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const secondSessionId = (second.payload as { session: { sessionId: string } }).session.sessionId;
+
+    const mismatched = await adapter.handle(request("session.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: firstSessionId,
+    }, secondSessionId));
+    expect(mismatched).toMatchObject({ ok: false, sessionId: secondSessionId });
+    expect(runtimeDriver.stopKernel).not.toHaveBeenCalled();
+
+    vi.mocked(runtimeDriver.stopKernel).mockRejectedValueOnce(new Error("analysis kernel stuck"));
+    const failed = await adapter.handle(request("session.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: firstSessionId,
+    }, firstSessionId));
+
+    expect(failed).toMatchObject({ ok: false, sessionId: firstSessionId });
+    expect(bridges[1].abort).toHaveBeenCalledOnce();
+    expect(bridges[1].dispose).toHaveBeenCalledOnce();
+    expect(await adapter.handle(request("prompt", { text: "must not run" }, firstSessionId))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("not active") },
+    });
+    expect(await adapter.handle(request("prompt", { text: "second remains" }, secondSessionId))).toMatchObject({
+      ok: true,
+      sessionId: secondSessionId,
+    });
   });
 
   it("keeps audit request correlation isolated across concurrent protocol calls", async () => {
