@@ -835,9 +835,15 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Replace the invented Station action DSL with the explicit QDevBot-owned Station Control Descriptor v1 spec; validate Station YAML against the selected QCoDeS 0.56.0 schema without executing user driver code.
 - [x] Derive Station Assistant examples from synced `instrMCP@7f5d854` plus installed QCoDeS schema/hash; reject `drivers.yaml` as an unverified catalog and recursively block `initial_value` startup writes.
 - [x] Make Station import/store fail closed: missing descriptor is importable but incomplete, invalid descriptor is rejected, arbitrary reflection/out-of-band claims are forbidden, and endpoint credentials are not persisted.
-- [ ] Implement the separate sandboxed driver probe and low-risk VISA/USB/serial/user-TCP resource discovery with consented identity queries.
-- [ ] Implement and register the shared-state simulated safety provider; then wire real fresh health/final readbacks, idempotent Stop/Emergency Stop, persistent safety lock and failure injection.
-- [ ] Patch/verify InstrMCP kernel-mode isolation so analysis kernels never attach Station/QCoDeS/InstrMCP control.
-- [ ] Complete managed runtime install/repair/version attestation, credentials references, diagnostics export, data provenance, crash supervision and background window-close behavior.
+- [x] Implement sandboxed driver validation plus low-risk VISA/USB/serial/explicit-user-TCP resource discovery; require a separate per-resource confirmation before the fixed `*IDN?` identity query.
+- [x] Implement and register the shared-state simulated safety provider; wire fresh health/final readbacks, idempotent Stop/Emergency Stop, persistent safety lock, operation ledger and failure injection.
+- [x] Enforce kernel-mode isolation: analysis kernels never attach Station/QCoDeS/InstrMCP control, while control sessions attach only the frozen Station snapshot and health-verified endpoint.
+- [x] Complete managed runtime install/repair/version attestation, credential references, local-only diagnostics export, Experiment-scoped data provenance and persistent Unix-socket supervisor foundations.
+- [x] Gate control and recovery on a nonce-bound real Jupyter InstrMCP consent-frontend attestation before any Station health read; fail closed and reap the new kernel on timeout.
+- [x] Add measurement/coding profile persistence and real InstrMCP tool/parameter configuration RPCs with policy-locked Desktop safety blocks.
+- [x] Prove the real CLI supervisor survives one window transport closing and accepts a second client on the same daemon PID without replaying ambiguous requests.
+- [ ] Switch the built-in extension from per-window stdio ownership to the persistent supervisor and hydrate reload state through `desktop.state.get` without closing an active Project.
+- [ ] Wire the explicit consent-frontend-required event to automatic real JupyterLab attachment; never claim control readiness before the attested event.
+- [x] Add the independently reviewed fail-closed PRD test registry, 365 atomic schema cases, 85-case CLI inventory, manual plan and release verifier self-tests.
 - [ ] Complete Code OSS host, built-in extension, JupyterLab embedding, full PRD UI, macOS package and clean-machine install path.
 - [ ] Pass the fail-closed release registry, packaged-app Playwright journeys, simulated end-to-end lifecycle, and paid `gpt-5.6-terra` `xhigh` tests.
