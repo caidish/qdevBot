@@ -177,6 +177,8 @@ export interface DesktopProjectSummary {
 }
 
 export interface DesktopStationHealth {
+  /** Adapter-assigned monotonic observability revision when emitted live. */
+  revision?: number;
   checkedAt: string;
   endpointStatus: "reachable" | "unreachable" | "not-configured";
   instruments: Array<{
@@ -185,6 +187,8 @@ export interface DesktopStationHealth {
     status: "healthy" | "degraded" | "failed" | "unknown";
     readings?: Record<string, string | number | boolean | null>;
     limits?: Record<string, string | number | boolean | null>;
+    driver?: { type: string; version?: string; revision?: string };
+    logs?: Array<{ occurredAt: string; level: "info" | "warning" | "error"; message: string }>;
     error?: string;
   }>;
   failures: string[];
@@ -289,6 +293,51 @@ export interface DesktopDashboardLayout {
   updatedAt: string;
 }
 
+export interface DesktopDashboardTemplate {
+  templateId: string;
+  name: string;
+  cards: DesktopDashboardLayout["cards"];
+  updatedAt: string;
+}
+
+/** Latest authoritative live state retained by the adapter while the Code OSS window is detached. */
+export interface DesktopObservabilitySnapshot {
+  experimentId: string;
+  sessionId: string;
+  revision: number;
+  checkedAt: string;
+  stationHealth: DesktopStationHealth | null;
+  readings: Array<{
+    instrumentId: string;
+    values: Record<string, string | number | boolean | null>;
+  }>;
+  /** Older measurement identities were evicted from the 256-measurement adapter window. */
+  measurementsTruncated?: boolean;
+  measurements: Array<{
+    measurementId: string;
+    progress?: {
+      completed: number;
+      total: number;
+      unit?: string;
+      status: "queued" | "running" | "completed" | "failed" | "aborted";
+      updatedAt: string;
+    };
+    series: Record<string, Array<{ x: number; y: number }>>;
+    /** Channels whose older points were evicted from the 10k-point adapter ring buffer. */
+    truncatedSeries?: string[];
+    /** Older channels were evicted from the 512-channel adapter window. */
+    seriesRetentionTruncated?: boolean;
+    map?: {
+      xChannel: string;
+      yChannel: string;
+      valueChannel: string;
+      width: number;
+      height: number;
+      values: number[];
+    };
+  }>;
+}
+
 export interface DesktopInitializePayload {
   projectPath: string;
   experimentId?: string;
@@ -374,6 +423,14 @@ export interface DesktopRequestPayloads {
   "project.files.read": { projectId: string; relativePath: string };
   "dashboard.layout.get": { projectId: string; experimentId: string };
   "dashboard.layout.save": { projectId: string; experimentId: string; layout: DesktopDashboardLayout };
+  "dashboard.template.list": { projectId: string };
+  "dashboard.template.save": {
+    projectId: string;
+    name: string;
+    cards: DesktopDashboardLayout["cards"];
+    confirmOverwrite?: boolean;
+  };
+  "dashboard.template.apply": { projectId: string; experimentId: string; templateId: string };
   "config.get": Record<string, never>;
   "config.saveProvider": {
     provider: string;
@@ -445,6 +502,7 @@ export interface DesktopResponsePayloads {
     selection: { experimentId: string | null; sessionId: string | null };
     harness: DesktopHarnessState | null;
     safety: DesktopSafetyState | null;
+    observability: DesktopObservabilitySnapshot | null;
   };
   "session.view.get": {
     sessionId: string;
@@ -522,6 +580,9 @@ export interface DesktopResponsePayloads {
   };
   "dashboard.layout.get": { layout: DesktopDashboardLayout | null };
   "dashboard.layout.save": { layout: DesktopDashboardLayout };
+  "dashboard.template.list": { templates: DesktopDashboardTemplate[] };
+  "dashboard.template.save": { template: DesktopDashboardTemplate | null; overwriteRequired: boolean };
+  "dashboard.template.apply": { layout: DesktopDashboardLayout };
   "config.get": {
     configuredProviders: Array<{ provider: string; baseUrl?: string; hasCredential: boolean }>;
     defaultModel?: string;
@@ -701,6 +762,7 @@ export interface DesktopEventPayloads {
   };
   "audit.appended": { entry: DesktopAuditEntry };
   "measurement.progress": {
+    revision?: number;
     measurementId: string;
     completed: number;
     total: number;
@@ -708,12 +770,14 @@ export interface DesktopEventPayloads {
     status: "queued" | "running" | "completed" | "failed" | "aborted";
   };
   "measurement.series": {
+    revision?: number;
     measurementId: string;
     channel: string;
     points: Array<{ x: number; y: number }>;
     append: boolean;
   };
   "measurement.map": {
+    revision?: number;
     measurementId: string;
     xChannel: string;
     yChannel: string;
@@ -723,6 +787,7 @@ export interface DesktopEventPayloads {
     values: number[];
   };
   "instrument.readings": {
+    revision?: number;
     checkedAt: string;
     readings: Array<{ instrumentId: string; values: Record<string, string | number | boolean | null> }>;
   };
@@ -800,6 +865,9 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "project.files.read": true,
   "dashboard.layout.get": true,
   "dashboard.layout.save": true,
+  "dashboard.template.list": true,
+  "dashboard.template.save": true,
+  "dashboard.template.apply": true,
   "config.get": true,
   "config.saveProvider": true,
   "config.verifyProvider": true,

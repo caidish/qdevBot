@@ -6,8 +6,8 @@
  * templates, and the /exit guard banner.
  */
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
@@ -40,21 +40,68 @@ async function addCard(kind: string, title: string, source: string) {
 
 describe("INST: Instrument List", () => {
   it("INST-1 shows live readings with health, values, timestamps — strictly read-only", async () => {
-    await renderWorkspace();
+    const { store, transport } = await renderWorkspace();
     fireEvent.click(screen.getByTestId("toggle-instrument-window"));
     const window = await screen.findByTestId("instrument-window");
 
     // station.health provided names/health; instrument.readings ticked values.
     await within(window).findByTestId("instrument-vi-mapper");
-    expect(within(window).getByTestId("instrument-health-vi-mapper").textContent).toBe("healthy");
+    await waitFor(() => expect(within(window).getByTestId("instrument-health-vi-mapper").textContent).toContain("healthy"));
     await waitFor(() => {
       expect(within(window).getByTestId("reading-vi-mapper-field_T").textContent).toContain("T");
     });
     expect(within(window).getByTestId("instrument-updated").textContent).toContain("Updated");
+    expect(within(window).getByTestId("instrument-driver-vi-mapper").textContent).toContain("VIMapper");
+    expect(within(window).getByTestId("reading-vi-mapper-field_T").textContent).toContain("max 1.500");
+    expect(within(window).getByTestId("instrument-logs-vi-mapper").textContent).toContain("Logs (1)");
+
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find((session) => session.sessionId === store.getState().runtime?.controlSessionId)!;
+    act(() => {
+      transport.emitForSession("instrument.readings", {
+        checkedAt: new Date().toISOString(),
+        readings: [{ instrumentId: "vi-mapper", values: { field_T: 2 } }],
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+    });
+    expect(within(window).getByTestId("instrument-health-vi-mapper").textContent).toContain("degraded");
+    expect(window.textContent).toContain("Live value outside declared bounds: field_T=2");
 
     // Read-only: no input or write control exists anywhere in the window.
     expect(within(window).queryByRole("textbox")).toBeNull();
     expect(within(window).queryByRole("spinbutton")).toBeNull();
+  });
+
+  it("INST-1b keeps task ownership on the background control Experiment and becomes stale on timeout", async () => {
+    const { store, transport } = await renderWorkspace();
+    const project = store.getState().project!;
+    const control = project.experiments[0]!;
+    const controlSession = control.sessions.find((session) => session.sessionId === store.getState().runtime?.controlSessionId)!;
+    transport.emitForSession("measurement.progress", {
+      measurementId: "background-scan",
+      completed: 3,
+      total: 10,
+      status: "running",
+    }, { experimentId: control.experimentId, sessionId: controlSession.sessionId });
+    store.selectExperiment(project.experiments[1]!);
+    fireEvent.click(screen.getByTestId("toggle-instrument-window"));
+    const window = await screen.findByTestId("instrument-window");
+    expect(within(window).getByTestId("instrument-current-tasks").textContent).toContain("background-scan · 3/10");
+
+    vi.useFakeTimers();
+    try {
+      const now = new Date(Date.now()).toISOString();
+      await act(async () => {
+        transport.emitForSession("instrument.readings", {
+          checkedAt: now,
+          readings: [{ instrumentId: "vi-mapper", values: { field_T: 0.2 } }],
+        }, { experimentId: control.experimentId, sessionId: controlSession.sessionId });
+      });
+      expect(within(window).getByTestId("instrument-health-vi-mapper").textContent).toContain("healthy");
+      await act(async () => { vi.advanceTimersByTime(30_001); });
+      expect(within(window).getByTestId("instrument-health-vi-mapper").textContent).toContain("degraded · stale");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("INST-2 Project Manager shows a readings summary and opens the window", async () => {
@@ -163,6 +210,30 @@ describe("DASH: Measurement Dashboard", () => {
     });
   });
 
+  it("DASH-2b labels a bounded live series as truncated", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.kernelMode === "control" && session.status === "running",
+    )!;
+    store.selectSession(experiment, controlSession);
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+    await addCard("time-series", "Bounded trace", "measurement:bounded#current");
+
+    act(() => {
+      transport.emitForSession("measurement.series", {
+        measurementId: "bounded",
+        channel: "current",
+        points: Array.from({ length: 10_001 }, (_, index) => ({ x: index, y: index / 10 })),
+        append: false,
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+    });
+
+    const warning = await screen.findByText(/Showing latest 10,000 points/);
+    expect(warning.textContent).toContain("earlier points truncated");
+  });
+
   it("DASH-3 saves, restores, and isolates layouts per Experiment via dashboard.layout.*", async () => {
     const { store } = await renderWorkspace();
     fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
@@ -192,17 +263,50 @@ describe("DASH: Measurement Dashboard", () => {
   });
 
   it("DASH-4 saves a named template for reuse across Experiments", async () => {
-    const { store } = await renderWorkspace();
+    const { store, client } = await renderWorkspace();
     fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
     await screen.findByTestId("dashboard-empty");
 
     await addCard("progress", "Sweep", "measurement:vi-sweep");
+    fireEvent.click(screen.getByTestId("dashboard-save"));
+    await waitFor(() => expect(store.getState().dashboard.dirty).toBe(false));
+    const projectId = store.getState().project!.projectId;
+    const firstExperimentId = store.getState().selection.experimentId!;
+    const layoutA = (await client.call("dashboard.layout.get", { projectId, experimentId: firstExperimentId })).layout!;
     fireEvent.change(screen.getByTestId("dashboard-template-name"), { target: { value: "standard-sweep" } });
     fireEvent.click(screen.getByTestId("dashboard-save-template"));
     await waitFor(() => {
-      expect(store.getState().dashboard.templateName).toBe("standard-sweep");
+      expect(store.getState().dashboardTemplates[0]?.name).toBe("standard-sweep");
     });
-    expect(screen.getByText("template: standard-sweep")).toBeTruthy();
+
+    const otherExperiment = store.getState().project!.experiments.find(
+      (experiment) => experiment.experimentId === "tip-conditioning-e5f6a7b8",
+    )!;
+    store.selectExperiment(otherExperiment);
+    await waitFor(() => expect(store.getState().dashboard.loading).toBe(false));
+    fireEvent.change(screen.getByTestId("dashboard-template-select"), { target: { value: "standard-sweep" } });
+    fireEvent.click(screen.getByTestId("dashboard-apply-template"));
+    await waitFor(() => expect(store.getState().dashboard.cards).toHaveLength(1));
+    expect(store.getState().dashboard.templateName).toBe("standard-sweep");
+
+    const before = (await client.call("dashboard.template.list", { projectId })).templates[0]!;
+    await addCard("status", "Station", "station:current");
+    fireEvent.click(screen.getByTestId("dashboard-save"));
+    await waitFor(() => expect(store.getState().dashboard.dirty).toBe(false));
+    const after = (await client.call("dashboard.template.list", { projectId })).templates[0]!;
+    expect(after.cards).toEqual(before.cards);
+    await store.loadDashboardLayout(otherExperiment.experimentId);
+    expect(store.getState().dashboard.cards).toHaveLength(2);
+    expect((await client.call("dashboard.layout.get", { projectId, experimentId: firstExperimentId })).layout).toEqual(layoutA);
+
+    fireEvent.change(screen.getByTestId("dashboard-template-name"), { target: { value: "standard-sweep" } });
+    fireEvent.click(screen.getByTestId("dashboard-save-template"));
+    const overwrite = await screen.findByTestId("dashboard-template-overwrite-confirm");
+    fireEvent.click(within(overwrite).getByTestId("dashboard-template-overwrite-yes"));
+    await waitFor(async () => {
+      const replaced = (await client.call("dashboard.template.list", { projectId })).templates[0]!;
+      expect(replaced.cards).toHaveLength(2);
+    });
   });
 });
 

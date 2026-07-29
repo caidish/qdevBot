@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import type { DesktopDashboardLayout, DesktopNotebookSummary } from "./contract.js";
+import type { DesktopDashboardLayout, DesktopDashboardTemplate, DesktopNotebookSummary } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
 
 function within(root: string, candidate: string): boolean {
@@ -29,6 +29,36 @@ function isPrivateMetadataPath(relativePath: string): boolean {
 }
 
 const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_DASHBOARD_TEMPLATE_BYTES = 1024 * 1024;
+const MAX_DASHBOARD_CARDS = 100;
+
+function validateDashboardCards(cards: DesktopDashboardLayout["cards"]): void {
+  if (!Array.isArray(cards) || cards.length > MAX_DASHBOARD_CARDS) {
+    throw new Error(`Dashboard templates may contain at most ${MAX_DASHBOARD_CARDS} cards.`);
+  }
+  for (const card of cards) {
+    if (
+      !card ||
+      typeof card.cardId !== "string" || !card.cardId || card.cardId.length > 200 ||
+      !["progress", "time-series", "map-2d", "status", "reading"].includes(card.kind) ||
+      typeof card.title !== "string" || !card.title || card.title.length > 200 ||
+      typeof card.source !== "string" || !card.source || card.source.length > 500 ||
+      !card.position ||
+      ![card.position.x, card.position.y, card.position.width, card.position.height].every(Number.isFinite) ||
+      card.position.width <= 0 || card.position.height <= 0
+    ) throw new Error("Dashboard template contains an invalid card.");
+  }
+}
+
+function validateDashboardLayout(layout: DesktopDashboardLayout, experimentId: string): void {
+  if (
+    !layout ||
+    layout.experimentId !== experimentId ||
+    typeof layout.name !== "string" || !layout.name.trim() || layout.name.length > 100 ||
+    !Number.isFinite(Date.parse(layout.updatedAt))
+  ) throw new Error("Dashboard layout metadata is invalid.");
+  validateDashboardCards(layout.cards);
+}
 
 function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -153,15 +183,77 @@ export class DesktopProjectDataService {
   getDashboardLayout(experimentId: string): DesktopDashboardLayout | null {
     this.requireExperiment(experimentId);
     const path = this.dashboardPath(experimentId);
-    return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as DesktopDashboardLayout : null;
+    if (!existsSync(path)) return null;
+    const info = lstatSync(path);
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error("Dashboard layout is not a regular file.");
+    if (info.size > MAX_DASHBOARD_TEMPLATE_BYTES) throw new Error("Dashboard layout exceeds 1 MiB.");
+    const layout = JSON.parse(readFileSync(path, "utf8")) as DesktopDashboardLayout;
+    validateDashboardLayout(layout, experimentId);
+    return layout;
   }
 
   saveDashboardLayout(experimentId: string, layout: DesktopDashboardLayout): DesktopDashboardLayout {
     this.requireExperiment(experimentId);
     if (layout.experimentId !== experimentId) throw new Error("Dashboard layout Experiment does not match the request.");
     const saved = { ...structuredClone(layout), updatedAt: new Date().toISOString() };
+    validateDashboardLayout(saved, experimentId);
     writeJsonAtomic(this.dashboardPath(experimentId), saved);
     return saved;
+  }
+
+  listDashboardTemplates(): DesktopDashboardTemplate[] {
+    const directory = this.dashboardTemplateDirectory();
+    if (!existsSync(directory)) return [];
+    return readdirSync(directory)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => {
+        const path = join(directory, name);
+        const info = lstatSync(path);
+        if (!info.isFile() || info.isSymbolicLink()) throw new Error(`Dashboard template is not a regular file: ${name}`);
+        if (info.size > MAX_DASHBOARD_TEMPLATE_BYTES) throw new Error(`Dashboard template exceeds 1 MiB: ${name}`);
+        const template = JSON.parse(readFileSync(path, "utf8")) as DesktopDashboardTemplate;
+        if (
+          !/^[a-f0-9]{24}$/.test(template.templateId) ||
+          `${template.templateId}.json` !== name ||
+          !template.name || template.name.length > 100 ||
+          !Number.isFinite(Date.parse(template.updatedAt))
+        ) throw new Error(`Dashboard template metadata is invalid: ${name}`);
+        validateDashboardCards(template.cards);
+        return template;
+      })
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  applyDashboardTemplate(experimentId: string, templateId: string): DesktopDashboardLayout {
+    const template = this.listDashboardTemplates().find((candidate) => candidate.templateId === templateId);
+    if (!template) throw new Error(`Unknown Dashboard template: ${templateId}`);
+    return this.saveDashboardLayout(experimentId, {
+      experimentId,
+      name: template.name,
+      cards: structuredClone(template.cards),
+      templateName: template.name,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  saveDashboardTemplate(
+    name: string,
+    cards: DesktopDashboardLayout["cards"],
+    confirmOverwrite = false,
+  ): { template: DesktopDashboardTemplate | null; overwriteRequired: boolean } {
+    const normalized = name.trim();
+    if (!normalized || normalized.length > 100) throw new Error("Dashboard template name must contain 1–100 characters.");
+    validateDashboardCards(cards);
+    const template: DesktopDashboardTemplate = {
+      templateId: createHash("sha256").update(normalized).digest("hex").slice(0, 24),
+      name: normalized,
+      cards: structuredClone(cards),
+      updatedAt: new Date().toISOString(),
+    };
+    const path = join(this.dashboardTemplateDirectory(), `${template.templateId}.json`);
+    if (existsSync(path) && !confirmOverwrite) return { template: null, overwriteRequired: true };
+    writeJsonAtomic(path, template);
+    return { template, overwriteRequired: false };
   }
 
   private requireExperiment(experimentId: string) {
@@ -171,6 +263,20 @@ export class DesktopProjectDataService {
   }
 
   private dashboardPath(experimentId: string): string {
-    return join(this.store.projectPath, ".qdevbot", "dashboard-layouts", `${experimentId}.json`);
+    const directory = join(this.store.projectPath, ".qdevbot", "dashboard-layouts");
+    if (existsSync(directory)) {
+      const info = lstatSync(directory);
+      if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Dashboard layout directory is unsafe.");
+    }
+    return join(directory, `${experimentId}.json`);
+  }
+
+  private dashboardTemplateDirectory(): string {
+    const directory = join(this.store.projectPath, ".qdevbot", "dashboard-templates");
+    if (existsSync(directory)) {
+      const info = lstatSync(directory);
+      if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Dashboard template directory is unsafe.");
+    }
+    return directory;
   }
 }

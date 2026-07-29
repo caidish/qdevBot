@@ -20,12 +20,14 @@ const CARD_KINDS: Array<{ value: DashboardCard["kind"]; hint: string }> = [
  */
 export function DashboardWindow() {
   const store = useDesktopStore();
-  const { dashboard, selection } = useDesktopState();
+  const { dashboard, dashboardTemplates, dashboardTemplatesLoading, measurementRetention, selection } = useDesktopState();
   const [adding, setAdding] = useState(false);
   const [kind, setKind] = useState<DashboardCard["kind"]>("progress");
   const [title, setTitle] = useState("");
   const [source, setSource] = useState("");
   const [templateName, setTemplateName] = useState("");
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [overwriteTemplateName, setOverwriteTemplateName] = useState<string | null>(null);
 
   const submitCard = (event: FormEvent) => {
     event.preventDefault();
@@ -71,9 +73,11 @@ export function DashboardWindow() {
             </button>
           </div>
 
-          <form className="qdb-dash-template" onSubmit={(event) => {
+          <form className="qdb-dash-template" onSubmit={async (event) => {
             event.preventDefault();
-            if (templateName.trim()) void store.saveDashboardLayout(undefined, templateName.trim());
+            if (!templateName.trim()) return;
+            const result = await store.saveDashboardTemplate(templateName.trim());
+            if (result === "overwrite-required") setOverwriteTemplateName(templateName.trim());
           }}>
             <input
               className="qdb-input"
@@ -88,6 +92,29 @@ export function DashboardWindow() {
             </button>
             {dashboard.templateName && <span className="qdb-tag">template: {dashboard.templateName}</span>}
           </form>
+
+          <div className="qdb-dash-template" data-testid="dashboard-template-library">
+            <select
+              className="qdb-input"
+              value={selectedTemplateId}
+              onChange={(event) => setSelectedTemplateId(event.target.value)}
+              aria-label="Reusable dashboard template"
+              data-testid="dashboard-template-select"
+            >
+              <option value="">{dashboardTemplatesLoading ? "Loading templates…" : "Choose a reusable template"}</option>
+              {dashboardTemplates.map((template) => (
+                <option key={template.templateId} value={template.templateId}>{template.name} · {template.cards.length} cards</option>
+              ))}
+            </select>
+            <button
+              className="qdb-button"
+              disabled={!selectedTemplateId}
+              onClick={() => void store.applyDashboardTemplate(selectedTemplateId)}
+              data-testid="dashboard-apply-template"
+            >
+              Apply to this Experiment
+            </button>
+          </div>
 
           {adding && (
             <form className="qdb-dash-add" onSubmit={submitCard} data-testid="dashboard-add-form">
@@ -154,7 +181,28 @@ export function DashboardWindow() {
               ? "Layout is isolated to this Experiment. Templates can be applied to others."
               : "Viewing the selected Experiment's layout."}
           </div>
+          {measurementRetention.measurementsTruncated && (
+            <div className="qdb-retention-warning" role="status" data-testid="dashboard-measurements-truncated">
+              Older measurement runs are outside the live retention window. Cards show retained runs only; use the saved data artifacts for complete history.
+            </div>
+          )}
         </>
+      )}
+      {overwriteTemplateName && (
+        <div className="qdb-dialog-backdrop" role="presentation">
+          <div className="qdb-dialog" role="alertdialog" aria-label="Replace Dashboard template" data-testid="dashboard-template-overwrite-confirm">
+            <h3>Replace “{overwriteTemplateName}”?</h3>
+            <p>This changes the reusable template. Existing Experiment layouts stay unchanged until the template is applied again.</p>
+            <div className="qdb-panel-actions">
+              <button className="qdb-button qdb-button--danger" onClick={async () => {
+                const name = overwriteTemplateName;
+                setOverwriteTemplateName(null);
+                await store.saveDashboardTemplate(name, true);
+              }} data-testid="dashboard-template-overwrite-yes">Replace template</button>
+              <button className="qdb-button" onClick={() => setOverwriteTemplateName(null)} data-testid="dashboard-template-overwrite-no">Cancel</button>
+            </div>
+          </div>
+        </div>
       )}
     </FloatingWindow>
   );

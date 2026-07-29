@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LocalDesktopRuntimeDriver } from "../../src/desktop/local-runtime-driver.js";
+import {
+  classifyReadingsAgainstBounds,
+  LocalDesktopRuntimeDriver,
+  normalizeQcodesParameterBounds,
+} from "../../src/desktop/local-runtime-driver.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
@@ -11,6 +15,19 @@ const roots: string[] = [];
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe("LocalDesktopRuntimeDriver validator projection", () => {
+  it("accepts only finite QCoDeS validator bounds and classifies fresh readbacks", () => {
+    expect(normalizeQcodesParameterBounds({ vals: { type: "Numbers", min_value: -1, max_value: 1 } })).toEqual({ min: -1, max: 1 });
+    expect(normalizeQcodesParameterBounds({ vals: { type: "Anything" } })).toBeNull();
+    expect(normalizeQcodesParameterBounds({ vals: { min_value: Number.NaN, max_value: "1" } })).toBeNull();
+    expect(classifyReadingsAgainstBounds({ dac1: 0.5 }, { "dac1.min": -1, "dac1.max": 1 })).toEqual({ status: "healthy" });
+    expect(classifyReadingsAgainstBounds({ dac1: 1.5 }, { "dac1.min": -1, "dac1.max": 1 })).toEqual({
+      status: "degraded",
+      error: "Live value outside declared bounds: dac1=1.5 (expected -1…1).",
+    });
+  });
 });
 
 describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRuntimeDriver integration", () => {
@@ -61,7 +78,11 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       expect(health).toMatchObject({
         endpointStatus: "reachable",
         failures: ["InstrMCP consent frontend is not attested for the active control kernel."],
-        instruments: [expect.objectContaining({ id: "demo_gate", status: "healthy" })],
+        instruments: [expect.objectContaining({
+          id: "demo_gate",
+          status: "healthy",
+          limits: { "dac1.min": -1, "dac1.max": 1 },
+        })],
       });
       expect(health.instruments.map((instrument) => instrument.id)).toEqual(["demo_gate"]);
       expect(live).toMatchObject({

@@ -14,6 +14,8 @@ import type {
   DesktopHarnessState,
   DesktopInstrMcpConfiguration,
   DesktopManagedRuntimeSummary,
+  DesktopObservabilitySnapshot,
+  DesktopDashboardTemplate,
   DesktopProjectSummary,
   DesktopRequest,
   DesktopResponse,
@@ -69,6 +71,7 @@ export class MockTransport implements DesktopTransport {
   private readonly stations = fixtureStations();
   private recents = fixtureRecentProjects();
   private layouts = new Map<string, DesktopDashboardLayout>();
+  private templates = new Map<string, DesktopDashboardTemplate>();
   private readingsTick = 0;
   private lastValidatedHash: string | undefined;
   private safety: DesktopSafetyState = { safetyLock: false };
@@ -81,12 +84,14 @@ export class MockTransport implements DesktopTransport {
     selection: { experimentId: string | null; sessionId: string | null };
     harness: DesktopHarnessState | null;
     safety: DesktopSafetyState | null;
+    observability: DesktopObservabilitySnapshot | null;
   } = {
     project: null,
     runtime: { projectServer: "stopped", agent: "stopped", kernel: "stopped", instrMcp: "disconnected", safetyLock: false },
     selection: { experimentId: null, sessionId: null },
     harness: null,
     safety: null,
+    observability: null,
   };
   private managed: DesktopManagedRuntimeSummary = fixtureManagedRuntime("ready");
   private environments: DesktopRuntimeEnvironmentSummary[] = [
@@ -203,6 +208,7 @@ export class MockTransport implements DesktopTransport {
           selection: { experimentId: this.project.experiments[0]?.experimentId ?? null, sessionId: null },
           harness: fixtureHarnessState(),
           safety: this.safety,
+          observability: null,
         };
         const controlExperimentId = this.runtime.controlExperimentId ?? null;
         const controlSessionId = controlExperimentId
@@ -338,6 +344,7 @@ export class MockTransport implements DesktopTransport {
           selection: { experimentId: null, sessionId: null },
           harness: null,
           safety: { safetyLock: false },
+          observability: null,
         };
         return this.success(request, { closed: true });
       }
@@ -1080,6 +1087,41 @@ export class MockTransport implements DesktopTransport {
           return this.failure(request, "LAYOUT_MISMATCH", "Layout does not belong to this Experiment.", true);
         }
         const layout = { ...payload.layout, updatedAt: new Date().toISOString() };
+        this.layouts.set(payload.experimentId, structuredClone(layout));
+        return this.success(request, { layout });
+      }
+      case "dashboard.template.list":
+        return this.success(request, { templates: [...this.templates.values()].map((template) => structuredClone(template)) });
+      case "dashboard.template.save": {
+        const payload = request.payload as {
+          name: string;
+          cards: DesktopDashboardLayout["cards"];
+          confirmOverwrite?: boolean;
+        };
+        const templateId = payload.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "template";
+        if (this.templates.has(templateId) && payload.confirmOverwrite !== true) {
+          return this.success(request, { template: null, overwriteRequired: true });
+        }
+        const template: DesktopDashboardTemplate = {
+          templateId,
+          name: payload.name,
+          cards: structuredClone(payload.cards),
+          updatedAt: new Date().toISOString(),
+        };
+        this.templates.set(templateId, template);
+        return this.success(request, { template: structuredClone(template), overwriteRequired: false });
+      }
+      case "dashboard.template.apply": {
+        const payload = request.payload as { experimentId: string; templateId: string };
+        const template = this.templates.get(payload.templateId);
+        if (!template) return this.failure(request, "UNKNOWN_TEMPLATE", `Unknown Dashboard template: ${payload.templateId}`, true);
+        const layout: DesktopDashboardLayout = {
+          experimentId: payload.experimentId,
+          name: template.name,
+          cards: structuredClone(template.cards),
+          templateName: template.name,
+          updatedAt: new Date().toISOString(),
+        };
         this.layouts.set(payload.experimentId, structuredClone(layout));
         return this.success(request, { layout });
       }

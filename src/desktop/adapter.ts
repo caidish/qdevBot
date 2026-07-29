@@ -23,6 +23,7 @@ import {
   type DesktopInstrMcpParamFilter,
   type DesktopKernelMode,
   type DesktopMcpEndpoint,
+  type DesktopObservabilitySnapshot,
   type DesktopRequest,
   type DesktopRequestMethod,
   type DesktopResponse,
@@ -516,6 +517,8 @@ export class DesktopAdapter {
   private runtimeDriver: DesktopRuntimeDriver | null = null;
   private mcpEndpoint: DesktopMcpEndpoint | null = null;
   private readonly auditedMeasurementStates = new Set<string>();
+  private observabilitySnapshot: DesktopObservabilitySnapshot | null = null;
+  private observabilityRevision = 0;
 
   constructor(options: DesktopAdapterOptions = {}) {
     this.createAgentBridge = options.createAgentBridge ?? createDefaultAgentBridge;
@@ -616,6 +619,7 @@ export class DesktopAdapter {
             selection: { experimentId: this.experimentId, sessionId: this.sessionId },
             harness: binding?.agent.getHarnessState() ?? null,
             safety: this.lifecycle?.getSafetyState() ?? null,
+            observability: this.observabilitySnapshot ? structuredClone(this.observabilitySnapshot) : null,
           }, authoritativeSessionId) as DesktopResponse<M>;
         }
         case "session.view.get": {
@@ -1164,6 +1168,42 @@ export class DesktopAdapter {
           }, payload.experimentId);
           return this.success(request, { layout }) as DesktopResponse<M>;
         }
+        case "dashboard.template.list": {
+          const payload = request.payload as DesktopRequest<"dashboard.template.list">["payload"];
+          this.requireProject(payload.projectId);
+          return this.success(request, {
+            templates: this.requireProjectData().listDashboardTemplates(),
+          }) as DesktopResponse<M>;
+        }
+        case "dashboard.template.save": {
+          const payload = request.payload as DesktopRequest<"dashboard.template.save">["payload"];
+          this.requireProject(payload.projectId);
+          const result = this.requireProjectData().saveDashboardTemplate(
+            payload.name,
+            payload.cards,
+            payload.confirmOverwrite ?? false,
+          );
+          if (result.template) {
+            this.appendAudit("data", "Reusable Dashboard template saved", {
+              templateId: result.template.templateId,
+              templateName: result.template.name,
+              cardCount: result.template.cards.length,
+              overwritten: payload.confirmOverwrite === true,
+            });
+          }
+          return this.success(request, result) as DesktopResponse<M>;
+        }
+        case "dashboard.template.apply": {
+          const payload = request.payload as DesktopRequest<"dashboard.template.apply">["payload"];
+          this.requireProject(payload.projectId);
+          const layout = this.requireProjectData().applyDashboardTemplate(payload.experimentId, payload.templateId);
+          this.appendAudit("data", "Dashboard template applied", {
+            templateId: payload.templateId,
+            templateName: layout.templateName,
+            cardCount: layout.cards.length,
+          }, payload.experimentId);
+          return this.success(request, { layout }) as DesktopResponse<M>;
+        }
         case "config.get":
           return this.success(request, {
             ...this.configService.get(),
@@ -1599,11 +1639,14 @@ export class DesktopAdapter {
 
   private setProject(project: DesktopProjectStore): void {
     this.auditedMeasurementStates.clear();
+    this.observabilitySnapshot = null;
+    this.observabilityRevision = 0;
     this.project = project;
     this.projectData = new DesktopProjectDataService(project);
     this.dataProvenance = new DesktopDataProvenanceService(project);
     this.runtimeDriver = this.createRuntimeDriver(project);
-    this.lifecycle = new DesktopLifecycleSupervisor(project, this.runtimeDriver, (event) => {
+    this.lifecycle = new DesktopLifecycleSupervisor(project, this.runtimeDriver, (rawEvent) => {
+      const event = this.captureObservability(rawEvent);
       if (event.eventType === "experiment.control.ready") {
         this.mcpEndpoint = (event.payload as DesktopEventPayloads["experiment.control.ready"]).instrMcpEndpoint;
       }
@@ -1629,6 +1672,97 @@ export class DesktopAdapter {
         });
       }
     });
+  }
+
+  private captureObservability(event: DesktopEvent): DesktopEvent {
+    if (!event.experimentId || !event.sessionId) return event;
+    if (event.eventType === "experiment.stopped") {
+      if (this.observabilitySnapshot?.sessionId === event.sessionId) this.observabilitySnapshot = null;
+      return event;
+    }
+    if (![
+      "station.health",
+      "instrument.readings",
+      "measurement.progress",
+      "measurement.series",
+      "measurement.map",
+    ].includes(event.eventType)) return event;
+
+    if (
+      !this.observabilitySnapshot ||
+      this.observabilitySnapshot.experimentId !== event.experimentId ||
+      this.observabilitySnapshot.sessionId !== event.sessionId
+    ) {
+      this.observabilityRevision = 0;
+      this.observabilitySnapshot = {
+        experimentId: event.experimentId,
+        sessionId: event.sessionId,
+        revision: 0,
+        checkedAt: event.occurredAt,
+        stationHealth: null,
+        readings: [],
+        measurements: [],
+      };
+    }
+    const snapshot = this.observabilitySnapshot;
+    const revision = (this.observabilityRevision += 1);
+    snapshot.revision = revision;
+    const payload = { ...(event.payload as Record<string, unknown>), revision };
+
+    if (event.eventType === "station.health") {
+      const health = event.payload as DesktopEventPayloads["station.health"];
+      snapshot.checkedAt = health.checkedAt;
+      snapshot.stationHealth = structuredClone({ ...health, revision });
+    } else if (event.eventType === "instrument.readings") {
+      const readings = event.payload as DesktopEventPayloads["instrument.readings"];
+      snapshot.checkedAt = readings.checkedAt;
+      snapshot.readings = structuredClone(readings.readings);
+    } else {
+      const measurementId = String((event.payload as { measurementId: string }).measurementId);
+      let measurement = snapshot.measurements.find((candidate) => candidate.measurementId === measurementId);
+      if (!measurement) {
+        if (snapshot.measurements.length >= 256) {
+          snapshot.measurements.shift();
+          snapshot.measurementsTruncated = true;
+        }
+        measurement = { measurementId, series: {} };
+        snapshot.measurements.push(measurement);
+      }
+      if (event.eventType === "measurement.progress") {
+        const progress = event.payload as DesktopEventPayloads["measurement.progress"];
+        measurement.progress = {
+          completed: progress.completed,
+          total: progress.total,
+          unit: progress.unit,
+          status: progress.status,
+          updatedAt: event.occurredAt,
+        };
+      } else if (event.eventType === "measurement.series") {
+        const series = event.payload as DesktopEventPayloads["measurement.series"];
+        if (!(series.channel in measurement.series) && Object.keys(measurement.series).length >= 512) {
+          const oldestChannel = Object.keys(measurement.series)[0];
+          if (oldestChannel) delete measurement.series[oldestChannel];
+          measurement.seriesRetentionTruncated = true;
+        }
+        const previous = series.append ? (measurement.series[series.channel] ?? []) : [];
+        const combined = [...previous, ...series.points];
+        measurement.series[series.channel] = combined.slice(-10_000);
+        if (combined.length > 10_000) {
+          measurement.truncatedSeries = [...new Set([...(measurement.truncatedSeries ?? []), series.channel])];
+        }
+      } else {
+        const map = event.payload as DesktopEventPayloads["measurement.map"];
+        measurement.map = {
+          xChannel: map.xChannel,
+          yChannel: map.yChannel,
+          valueChannel: map.valueChannel,
+          width: map.width,
+          height: map.height,
+          values: [...map.values],
+        };
+      }
+    }
+    return { ...event, payload } as DesktopEvent;
   }
 
   private auditLifecycleEvent(event: DesktopEvent): void {
@@ -1737,6 +1871,8 @@ export class DesktopAdapter {
     this.lifecycle = null;
     this.runtimeDriver = null;
     this.mcpEndpoint = null;
+    this.observabilitySnapshot = null;
+    this.observabilityRevision = 0;
     this.experimentId = null;
     this.sessionId = null;
   }

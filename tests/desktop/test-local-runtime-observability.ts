@@ -70,6 +70,7 @@ describe("Local Desktop runtime observability normalization", () => {
       "notebook_read_variable",
       "notebook_execute_code",
       "qcodes_instrument_info",
+      "qcodes_get_parameter_info",
       "qcodes_get_parameter_values",
       "measureit_get_status",
     ];

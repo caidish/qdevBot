@@ -97,4 +97,43 @@ describe("DesktopProjectDataService", () => {
     expect(saved.updatedAt).not.toBe("old");
     expect(item.service.getDashboardLayout(item.experiment.experimentId)).toEqual(saved);
   });
+
+  it("reuses templates without silently mutating them from applied Experiment layouts", () => {
+    const item = fixture();
+    const second = item.store.createExperiment({ name: "Second" });
+    const cards = [{
+      cardId: "progress",
+      kind: "progress" as const,
+      title: "Sweep",
+      source: "measurement:scan",
+      position: { x: 0, y: 0, width: 1, height: 1 },
+    }];
+    const firstSave = item.service.saveDashboardTemplate("standard-sweep", cards);
+    expect(firstSave).toMatchObject({ overwriteRequired: false, template: { name: "standard-sweep" } });
+    const template = firstSave.template!;
+    const applied = item.service.applyDashboardTemplate(second.experimentId, template.templateId);
+    expect(applied.cards).toEqual(cards);
+
+    item.service.saveDashboardLayout(second.experimentId, {
+      ...applied,
+      cards: [...cards, { ...cards[0]!, cardId: "status", kind: "status", title: "Station", source: "station:current" }],
+    });
+    expect(item.service.listDashboardTemplates()[0]).toEqual(template);
+    expect(item.service.saveDashboardTemplate("standard-sweep", applied.cards)).toEqual({
+      template: null,
+      overwriteRequired: true,
+    });
+    const replaced = item.service.saveDashboardTemplate("standard-sweep", applied.cards, true);
+    expect(replaced.overwriteRequired).toBe(false);
+  });
+
+  it("fails closed on oversized or corrupt template files", () => {
+    const item = fixture();
+    const saved = item.service.saveDashboardTemplate("bounded", []);
+    const path = join(item.path, ".qdevbot", "dashboard-templates", `${saved.template!.templateId}.json`);
+    writeFileSync(path, Buffer.alloc(1024 * 1024 + 1, 0x20));
+    expect(() => item.service.listDashboardTemplates()).toThrow(/exceeds 1 MiB/);
+    writeFileSync(path, "{not-json", "utf8");
+    expect(() => item.service.listDashboardTemplates()).toThrow();
+  });
 });

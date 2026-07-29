@@ -89,6 +89,16 @@ export class DesktopStationHealthService {
           status: verification.safe ? "healthy" : "degraded",
           readings: { dac1: value },
           limits: { "dac1.min": -1, "dac1.max": 1 },
+          driver: {
+            type: "qdevbot.simulated.MockDAC",
+            version: SIMULATED_STATION_PROVIDER_REVISION,
+            revision: station.driverSources?.[0]?.sha256,
+          },
+          logs: [{
+            occurredAt: checkedAt,
+            level: verification.safe ? "info" : "warning",
+            message: verification.safe ? "Read-only simulated health check passed." : "Readback is outside the reviewed safe state.",
+          }],
         }],
         failures: verification.safe ? [] : ["demo_gate is outside the reviewed safe state."],
         safetyLock: station.safetyLock,
@@ -169,6 +179,15 @@ export class DesktopStationHealthService {
           id: typeof record.name === "string" ? record.name : `instrument-${index + 1}`,
           name: typeof record.name === "string" ? record.name : `Instrument ${index + 1}`,
           status: "healthy" as const,
+          driver: {
+            type: typeof record.type === "string"
+              ? record.type
+              : typeof record.driver_type === "string"
+                ? record.driver_type
+                : "QCoDeS instrument",
+            ...(typeof record.driver_version === "string" ? { version: record.driver_version } : {}),
+          },
+          logs: [{ occurredAt: checkedAt, level: "info" as const, message: "Read-only remote inventory query succeeded." }],
         })),
         failures,
         safetyLock: station.safetyLock,

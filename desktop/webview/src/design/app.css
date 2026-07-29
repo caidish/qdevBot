@@ -1863,6 +1863,36 @@ button:disabled {
   font-size: var(--qdb-font-size-xs);
 }
 
+.qdb-inst-tasks,
+.qdb-inst-driver,
+.qdb-inst-logs {
+  margin: var(--qdb-space-2) 0;
+  color: var(--qdb-text-secondary);
+  font-size: var(--qdb-font-size-xs);
+}
+
+.qdb-inst-tasks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--qdb-space-2);
+  padding: var(--qdb-space-2);
+  border: 1px solid var(--qdb-border);
+  border-radius: var(--qdb-radius-md);
+  background: var(--qdb-bg-subtle);
+}
+
+.qdb-inst-logs summary {
+  cursor: pointer;
+}
+
+.qdb-inst-log {
+  padding: 2px 0 2px var(--qdb-space-2);
+  font-family: var(--qdb-font-mono);
+}
+
+.qdb-inst-log--warning { color: var(--qdb-warn); }
+.qdb-inst-log--error { color: var(--qdb-danger); }
+
 /* dashboard */
 
 .qdb-dash-toolbar {
@@ -2017,6 +2047,17 @@ button:disabled {
   margin-top: var(--qdb-space-3);
   color: var(--qdb-text-tertiary);
   font-size: var(--qdb-font-size-xs);
+}
+
+.qdb-retention-warning {
+  margin-top: 8px;
+  border: 1px solid color-mix(in srgb, var(--qdb-warning) 38%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--qdb-warning) 8%, transparent);
+  color: var(--qdb-text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 7px 9px;
 }
 
 /* ---------- notifications ---------- */

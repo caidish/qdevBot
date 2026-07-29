@@ -346,6 +346,49 @@ describe("DesktopAdapter", () => {
     });
   });
 
+  it("retains an authoritative observability snapshot for window reattachment", async () => {
+    const { adapter, experiment, projectPath, runtimeDriver } = setup();
+    runtimeDriver.readLiveObservability = vi.fn(async () => ({
+      checkedAt: "2026-07-29T00:00:01.000Z",
+      readings: [{ instrumentId: "demo_gate", values: { dac1: 0.25 } }],
+      measurements: [{ measurementId: "scan-1", completed: 2, total: 10, status: "running" as const }],
+    }));
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+
+    await vi.waitFor(async () => {
+      const state = await adapter.handle(request("desktop.state.get", {}));
+      expect(state).toMatchObject({
+        ok: true,
+        payload: {
+          observability: {
+            experimentId: experiment.experimentId,
+            sessionId: expect.any(String),
+            revision: expect.any(Number),
+            stationHealth: {
+              instruments: [expect.objectContaining({ id: "demo_gate", status: "healthy" })],
+            },
+            readings: [{ instrumentId: "demo_gate", values: { dac1: 0.25 } }],
+            measurements: [expect.objectContaining({
+              measurementId: "scan-1",
+              progress: expect.objectContaining({ completed: 2, total: 10, status: "running" }),
+              series: expect.objectContaining({ "demo_gate.dac1": expect.any(Array) }),
+            })],
+          },
+        },
+      });
+    });
+    await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }));
+    await adapter.handle(request("project.close", { projectId, confirmStop: false }));
+  });
+
   it("forwards raw prompts and correlates streamed events", async () => {
     const { adapter, bridges, events, projectPath } = setup();
     await adapter.handle(request("initialize", { projectPath }));

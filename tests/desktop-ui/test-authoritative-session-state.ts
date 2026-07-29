@@ -451,6 +451,149 @@ describe("authoritative Experiment observability projection", () => {
     });
   });
 
+  it("hydrates live readings and measurement progress on reattach and fences older deltas", async () => {
+    const project = fixtureProject();
+    const experiment = project.experiments[0]!;
+    const session = experiment.sessions.find((candidate) => candidate.sessionId === "desk-session-08")!;
+    const transport = new MockTransport({ latency: 0 });
+    transport.setAuthoritativeState({
+      project,
+      runtime: fixtureRuntime(),
+      selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
+      harness: fixtureHarnessState(),
+      safety: { safetyLock: false },
+      observability: {
+        experimentId: experiment.experimentId,
+        sessionId: session.sessionId,
+        revision: 8,
+        checkedAt: "2026-07-29T01:00:08.000Z",
+        stationHealth: {
+          checkedAt: "2026-07-29T01:00:00.000Z",
+          endpointStatus: "reachable",
+          instruments: [{
+            id: "gate",
+            name: "Gate source",
+            status: "healthy",
+            readings: { voltage: 0 },
+            limits: { voltage_max: 5 },
+          }],
+          failures: [],
+          safetyLock: false,
+        },
+        readings: [{ instrumentId: "gate", values: { voltage: 1.5 } }],
+        measurementsTruncated: true,
+        measurements: [{
+          measurementId: "reattach-scan",
+          progress: {
+            completed: 8,
+            total: 10,
+            status: "running",
+            updatedAt: "2026-07-29T01:00:08.000Z",
+          },
+          series: { current: [{ x: 8, y: 1.5 }] },
+          truncatedSeries: ["current"],
+          seriesRetentionTruncated: true,
+        }],
+      },
+    });
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+    await store.bootstrap();
+
+    expect(store.getState().instruments.byId.gate).toMatchObject({
+      name: "Gate source",
+      health: "healthy",
+      values: { voltage: 1.5 },
+      limits: { voltage_max: 5 },
+    });
+    expect(store.getState().measurements["reattach-scan"]).toMatchObject({
+      progress: { completed: 8 },
+      series: { current: [{ x: 8, y: 1.5 }] },
+      truncatedSeries: ["current"],
+      seriesRetentionTruncated: true,
+    });
+    expect(store.getState().measurementRetention.measurementsTruncated).toBe(true);
+
+    transport.emitForSession("measurement.series", {
+      revision: 8,
+      measurementId: "reattach-scan",
+      channel: "current",
+      points: [{ x: 8, y: 1.5 }],
+      append: true,
+    }, { experimentId: experiment.experimentId, sessionId: session.sessionId });
+    expect(store.getState().measurements["reattach-scan"]?.series.current).toEqual([{ x: 8, y: 1.5 }]);
+
+    transport.emitForSession("instrument.readings", {
+      revision: 7,
+      checkedAt: "2026-07-29T01:00:07.000Z",
+      readings: [{ instrumentId: "gate", values: { voltage: -99 } }],
+    }, { experimentId: experiment.experimentId, sessionId: session.sessionId });
+    transport.emitForSession("measurement.progress", {
+      measurementId: "reattach-scan",
+      completed: 1,
+      total: 10,
+      status: "running",
+    }, { experimentId: experiment.experimentId, sessionId: session.sessionId });
+    expect(store.getState().instruments.byId.gate?.values.voltage).toBe(1.5);
+    expect(store.getState().measurements["reattach-scan"]?.progress?.completed).toBe(8);
+
+    transport.emitForSession("instrument.readings", {
+      revision: 9,
+      checkedAt: "2026-07-29T01:00:09.000Z",
+      readings: [{ instrumentId: "gate", values: { voltage: 2 } }],
+    }, { experimentId: experiment.experimentId, sessionId: session.sessionId });
+    expect(store.getState().instruments.byId.gate?.values.voltage).toBe(2);
+  });
+
+  it("bounds live measurement, channel, and point retention without hiding truncation", async () => {
+    const project = fixtureProject();
+    const experiment = project.experiments[0]!;
+    const session = experiment.sessions.find((candidate) => candidate.sessionId === "desk-session-08")!;
+    const transport = new MockTransport({ latency: 0 });
+    transport.setAuthoritativeState({
+      project,
+      runtime: fixtureRuntime(),
+      selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
+      harness: fixtureHarnessState(),
+      safety: { safetyLock: false },
+    });
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+    await store.bootstrap();
+
+    for (let index = 0; index < 257; index += 1) {
+      transport.emitForSession("measurement.progress", {
+        measurementId: `run-${index}`,
+        completed: index,
+        total: 256,
+        status: "running",
+      }, { experimentId: experiment.experimentId, sessionId: session.sessionId });
+    }
+    expect(Object.keys(store.getState().measurements)).toHaveLength(256);
+    expect(store.getState().measurements["run-0"]).toBeUndefined();
+    expect(store.getState().measurementRetention.measurementsTruncated).toBe(true);
+
+    for (let index = 0; index < 513; index += 1) {
+      transport.emitForSession("measurement.series", {
+        measurementId: "run-256",
+        channel: `channel-${index}`,
+        points: [{ x: index, y: index }],
+        append: true,
+      }, { experimentId: experiment.experimentId, sessionId: session.sessionId });
+    }
+    const retained = store.getState().measurements["run-256"]!;
+    expect(Object.keys(retained.series)).toHaveLength(512);
+    expect(retained.series["channel-0"]).toBeUndefined();
+    expect(retained.seriesRetentionTruncated).toBe(true);
+
+    transport.emitForSession("measurement.series", {
+      measurementId: "run-256",
+      channel: "channel-512",
+      points: Array.from({ length: 10_001 }, (_, index) => ({ x: index, y: index })),
+      append: false,
+    }, { experimentId: experiment.experimentId, sessionId: session.sessionId });
+    expect(store.getState().measurements["run-256"]?.series["channel-512"]).toHaveLength(10_000);
+    expect(store.getState().measurements["run-256"]?.truncatedSeries).toContain("channel-512");
+  });
+
   it("keeps local Dashboard edits made while a slow layout load is in flight", async () => {
     const { experiment, transport, store } = setup();
     await store.bootstrap();

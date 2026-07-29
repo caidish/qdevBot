@@ -54,6 +54,7 @@ export interface DesktopRuntimeDriver {
 
 export interface DesktopLiveObservabilitySnapshot {
   checkedAt: string;
+  stationHealth?: DesktopStationHealth;
   readings: Array<{
     instrumentId: string;
     values: Record<string, string | number | boolean | null>;
@@ -287,6 +288,7 @@ export class DesktopLifecycleSupervisor {
         if (
           stationHealth.endpointStatus !== "reachable" ||
           stationHealth.safetyLock ||
+          stationHealth.instruments.some((instrument) => instrument.status !== "healthy") ||
           stationHealth.failures.length > 0
         ) {
           throw new Error("Station health check failed; hardware execution remains blocked.");
@@ -521,6 +523,7 @@ export class DesktopLifecycleSupervisor {
       if (
         stationHealth.endpointStatus !== "reachable" ||
         stationHealth.safetyLock ||
+        stationHealth.instruments.some((instrument) => instrument.status !== "healthy") ||
         stationHealth.failures.length > 0
       ) throw new Error("Station health check failed after runtime recovery; hardware execution remains blocked.");
     } catch (error) {
@@ -580,6 +583,9 @@ export class DesktopLifecycleSupervisor {
         if (generation !== this.observabilityGeneration || this.control?.sessionId !== active.sessionId) return;
         this.validateObservabilitySnapshot(snapshot);
         this.observabilityFailureReported = false;
+        if (snapshot.stationHealth) {
+          this.emit("station.health", snapshot.stationHealth, active.experimentId, active.sessionId);
+        }
         this.emit("instrument.readings", {
           checkedAt: snapshot.checkedAt,
           readings: snapshot.readings,
@@ -630,6 +636,17 @@ export class DesktopLifecycleSupervisor {
     }
     if (!Array.isArray(snapshot.readings) || snapshot.readings.length > 512) {
       throw new Error("Live observability returned an invalid instrument collection.");
+    }
+    if (
+      snapshot.stationHealth && (
+        snapshot.stationHealth.checkedAt !== snapshot.checkedAt ||
+        snapshot.stationHealth.endpointStatus !== "reachable" ||
+        !Array.isArray(snapshot.stationHealth.instruments) ||
+        snapshot.stationHealth.instruments.length > 512 ||
+        !Array.isArray(snapshot.stationHealth.failures)
+      )
+    ) {
+      throw new Error("Live observability returned malformed Station health metadata.");
     }
     let valueCount = 0;
     for (const reading of snapshot.readings) {

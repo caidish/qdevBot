@@ -46,6 +46,7 @@ const REQUIRED_CONTROL_TOOLS = [
   "notebook_read_variable",
   "notebook_execute_code",
   "qcodes_instrument_info",
+  "qcodes_get_parameter_info",
   "qcodes_get_parameter_values",
   "measureit_get_status",
 ] as const;
@@ -262,6 +263,35 @@ export function normalizeLiveReadbacks(value: unknown): DesktopLiveObservability
   return [...grouped.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([instrumentId, values]) => ({ instrumentId, values }));
+}
+
+type NumericParameterBounds = { min?: number; max?: number };
+
+/** Accept only explicit finite bounds returned by QCoDeS' active parameter validator. */
+export function normalizeQcodesParameterBounds(value: unknown): NumericParameterBounds | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const vals = (value as { vals?: unknown }).vals;
+  if (!vals || typeof vals !== "object" || Array.isArray(vals)) return null;
+  const record = vals as Record<string, unknown>;
+  const min = typeof record.min_value === "number" && Number.isFinite(record.min_value) ? record.min_value : undefined;
+  const max = typeof record.max_value === "number" && Number.isFinite(record.max_value) ? record.max_value : undefined;
+  return min === undefined && max === undefined ? null : { ...(min !== undefined ? { min } : {}), ...(max !== undefined ? { max } : {}) };
+}
+
+export function classifyReadingsAgainstBounds(
+  readings: Record<string, string | number | boolean | null> | undefined,
+  limits: Record<string, string | number | boolean | null>,
+): { status: "healthy" | "degraded"; error?: string } {
+  for (const [parameter, value] of Object.entries(readings ?? {})) {
+    if (typeof value !== "number" || !Number.isFinite(value)) continue;
+    const min = limits[`${parameter}.min`];
+    const max = limits[`${parameter}.max`];
+    if (typeof min === "number" && value < min || typeof max === "number" && value > max) {
+      const range = `${typeof min === "number" ? min : "−∞"}…${typeof max === "number" ? max : "+∞"}`;
+      return { status: "degraded", error: `Live value outside declared bounds: ${parameter}=${value} (expected ${range}).` };
+    }
+  }
+  return { status: "healthy" };
 }
 
 export function validateFreshReadbacks(value: unknown): string[] {
@@ -493,6 +523,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     nonce: string;
     frontendAttestationNonce: string;
     startupStatusPath: string;
+    stationHealth?: DesktopStationHealth;
   } | null = null;
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
   private runtimeDependencies: string[] | null = null;
@@ -866,27 +897,80 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const error = result && typeof result === "object" && typeof (result as { error?: unknown }).error === "string"
         ? (result as { error: string }).error : undefined;
       const declaredReadbacks = descriptor.health.readbacks.map((readback) => ({ ...readback, fresh: true as const }));
+      const limitsByInstrument = new Map<string, Record<string, string | number | boolean | null>>();
+      for (const readback of descriptor.health.readbacks) {
+        try {
+          const info = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_get_parameter_info", {
+            instrument: readback.instrument,
+            parameter: readback.parameter,
+            detailed: false,
+          }));
+          if (info && typeof info === "object" && !Array.isArray(info) && typeof (info as { error?: unknown }).error === "string") {
+            readinessFailures.push(`${readback.instrument}.${readback.parameter}: validator metadata failed: ${(info as { error: string }).error}`);
+            continue;
+          }
+          const bounds = normalizeQcodesParameterBounds(info);
+          if (!bounds) continue;
+          const limits = limitsByInstrument.get(readback.instrument) ?? {};
+          if (bounds.min !== undefined) limits[`${readback.parameter}.min`] = bounds.min;
+          if (bounds.max !== undefined) limits[`${readback.parameter}.max`] = bounds.max;
+          limitsByInstrument.set(readback.instrument, limits);
+        } catch (parameterError) {
+          readinessFailures.push(
+            `${readback.instrument}.${readback.parameter}: validator metadata failed: ${parameterError instanceof Error ? parameterError.message : String(parameterError)}`,
+          );
+        }
+      }
       const { result: readbackResult, failures: readbackFailures } = await this.readFreshReadbacks(declaredReadbacks);
       const readbacks = Array.isArray(readbackResult)
         ? readbackResult as Array<Record<string, unknown>>
         : [readbackResult as Record<string, unknown>];
       const readingsByInstrument = new Map(normalizeLiveReadbacks(readbacks).map((entry) => [entry.instrumentId, entry.values]));
-      return {
+      const boundFailures: string[] = [];
+      const stationHealth: DesktopStationHealth = {
         checkedAt,
         endpointStatus: "reachable",
-        instruments: records.map((record, index) => ({
-          id: typeof record.name === "string" ? record.name : `instrument-${index + 1}`,
-          name: typeof record.name === "string" ? record.name : `Instrument ${index + 1}`,
-          status: "healthy" as const,
-          readings: readingsByInstrument.get(typeof record.name === "string" ? record.name : ""),
-        })),
+        instruments: records.map((record, index) => {
+          const instrumentId = typeof record.name === "string" ? record.name : `instrument-${index + 1}`;
+          const readings = readingsByInstrument.get(instrumentId);
+          const limits = limitsByInstrument.get(instrumentId) ?? {};
+          const health = classifyReadingsAgainstBounds(readings, limits);
+          if (health.error) boundFailures.push(`${instrumentId}: ${health.error}`);
+          return {
+            id: instrumentId,
+            name: typeof record.name === "string" ? record.name : `Instrument ${index + 1}`,
+            status: health.status,
+            readings,
+            ...(Object.keys(limits).length > 0 ? { limits } : {}),
+            ...(health.error ? { error: health.error } : {}),
+            driver: {
+              type: typeof record.type === "string"
+                ? record.type
+                : typeof record.driver_type === "string"
+                  ? record.driver_type
+                  : "QCoDeS instrument",
+              ...(typeof record.driver_version === "string" ? { version: record.driver_version } : {}),
+              ...(snapshot.driverSources[0]?.sha256 ? { revision: snapshot.driverSources[0].sha256 } : {}),
+            },
+            logs: [{
+              occurredAt: checkedAt,
+              level: health.status === "healthy" ? "info" as const : "warning" as const,
+              message: health.error ?? "Fresh Station health readbacks and active QCoDeS validators verified.",
+            }],
+          };
+        }),
         failures: [
           ...readinessFailures,
           ...readbackFailures,
+          ...boundFailures,
           ...(error ? [error] : records.length === 0 ? ["Station exposes no instruments."] : []),
         ],
         safetyLock: false,
       };
+      if (this.controlBinding?.snapshotId === _stationSnapshotId) {
+        this.controlBinding.stationHealth = structuredClone(stationHealth);
+      }
+      return stationHealth;
     } catch (error) {
       return {
         checkedAt, endpointStatus: "unreachable", instruments: [],
@@ -917,15 +1001,53 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     if (declaredReadbacks.length > 0 && readings.length === 0) {
       throw new Error("Live Station readback returned no usable declared values.");
     }
+    const checkedAt = new Date().toISOString();
+    const cachedHealth = this.controlBinding?.snapshotId === stationSnapshotId
+      ? this.controlBinding.stationHealth
+      : undefined;
+    let stationHealth: DesktopStationHealth | undefined;
+    if (cachedHealth) {
+      const readingsByInstrument = new Map(readings.map((entry) => [entry.instrumentId, entry.values]));
+      const boundFailures: string[] = [];
+      stationHealth = {
+        ...cachedHealth,
+        checkedAt,
+        instruments: cachedHealth.instruments.map((instrument) => {
+          const liveReadings = readingsByInstrument.get(instrument.id) ?? instrument.readings;
+          const classified = classifyReadingsAgainstBounds(liveReadings, instrument.limits ?? {});
+          if (classified.error) boundFailures.push(`${instrument.id}: ${classified.error}`);
+          return {
+            ...instrument,
+            readings: liveReadings,
+            status: classified.status,
+            ...(classified.error ? { error: classified.error } : { error: undefined }),
+            logs: [
+              ...(instrument.logs ?? []).slice(-9),
+              {
+                occurredAt: checkedAt,
+                level: classified.status === "healthy" ? "info" as const : "warning" as const,
+                message: classified.error ?? "Fresh live readbacks remain within active QCoDeS validator bounds.",
+              },
+            ],
+          };
+        }),
+        failures: [
+          ...cachedHealth.failures.filter((failure) => !failure.includes("Live value outside declared bounds:")),
+          ...boundFailures,
+        ],
+      };
+      this.controlBinding!.stationHealth = structuredClone(stationHealth);
+    }
     const measureItResult = unwrapMCPResult(await this.mcp.callUnfiltered("measureit_get_status", { detailed: true }));
     if (measureItResult && typeof measureItResult === "object" && !Array.isArray(measureItResult)
       && typeof (measureItResult as { error?: unknown }).error === "string") {
       throw new Error(`MeasureIt status failed: ${(measureItResult as { error: string }).error}`);
     }
     return {
-      checkedAt: new Date().toISOString(),
+      checkedAt,
       readings,
       measurements: normalizeMeasureItStatus(measureItResult),
+      ...(stationHealth ? { stationHealth } : {}),
     };
   }
 

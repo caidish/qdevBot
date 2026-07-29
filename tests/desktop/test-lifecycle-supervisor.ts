@@ -246,6 +246,31 @@ describe("DesktopLifecycleSupervisor", () => {
     });
   });
 
+  it("fails closed when a fresh declared readback is outside validator bounds", async () => {
+    const health = healthy();
+    health.instruments[0] = {
+      ...health.instruments[0]!,
+      status: "degraded",
+      readings: { voltage: 1.5 },
+      limits: { "voltage.min": -1, "voltage.max": 1 },
+      error: "Live value outside declared bounds: voltage=1.5 (expected -1…1).",
+    };
+    const { store, first, driver, events, supervisor } = setup(health);
+    await supervisor.openProject();
+
+    await expect(supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    })).rejects.toThrow(/health check/i);
+
+    expect(driver.stopKernel).toHaveBeenCalledWith("control-kernel");
+    expect(supervisor.getStatus()).toMatchObject({ agent: "stopped", kernel: "stopped", instrMcp: "failed" });
+    expect(store.getProject().experiments[0]!.sessions.at(-1)).toMatchObject({ status: "failed", endedAt: expect.any(String) });
+    expect(events).not.toContain("experiment.control.ready");
+  });
+
   it("enters safety-state-unknown when finalization fails", async () => {
     const { store, first, driver, events, supervisor } = setup();
     vi.mocked(driver.runSafetyFinalization).mockRejectedValueOnce(new Error("source did not reach zero"));
@@ -428,7 +453,21 @@ describe("DesktopLifecycleSupervisor", () => {
       expect(driver.readLiveObservability).toHaveBeenCalledOnce();
       resolveFirst({
         checkedAt: "2026-07-29T01:02:03.000Z",
-        readings: [{ instrumentId: "source", values: { voltage: 0.25 } }],
+        stationHealth: {
+          checkedAt: "2026-07-29T01:02:03.000Z",
+          endpointStatus: "reachable",
+          instruments: [{
+            id: "source",
+            name: "GS210",
+            status: "degraded",
+            readings: { voltage: 1.25 },
+            limits: { "voltage.min": -1, "voltage.max": 1 },
+            error: "Live value outside declared bounds: voltage=1.25 (expected -1…1).",
+          }],
+          failures: ["source: Live value outside declared bounds: voltage=1.25 (expected -1…1)."],
+          safetyLock: false,
+        },
+        readings: [{ instrumentId: "source", values: { voltage: 1.25 } }],
         measurements: [{ measurementId: "sweep", completed: 25, total: 100, unit: "%", status: "running" }],
       });
       await vi.advanceTimersByTimeAsync(0);
@@ -437,12 +476,20 @@ describe("DesktopLifecycleSupervisor", () => {
       expect(readings).toMatchObject({
         experimentId: first.experimentId,
         sessionId: started.session.sessionId,
-        payload: { readings: [{ instrumentId: "source", values: { voltage: 0.25 } }] },
+        payload: { readings: [{ instrumentId: "source", values: { voltage: 1.25 } }] },
       });
       expect(eventEnvelopes.find((event) => event.eventType === "measurement.progress")).toMatchObject({
         experimentId: first.experimentId,
         sessionId: started.session.sessionId,
         payload: { measurementId: "sweep", completed: 25, total: 100, status: "running" },
+      });
+      expect(eventEnvelopes.filter((event) => event.eventType === "station.health").at(-1)).toMatchObject({
+        experimentId: first.experimentId,
+        sessionId: started.session.sessionId,
+        payload: {
+          checkedAt: "2026-07-29T01:02:03.000Z",
+          instruments: [expect.objectContaining({ id: "source", status: "degraded" })],
+        },
       });
       expect(eventEnvelopes.find((event) => event.eventType === "measurement.series")).toMatchObject({
         experimentId: first.experimentId,
@@ -450,7 +497,7 @@ describe("DesktopLifecycleSupervisor", () => {
         payload: {
           measurementId: "sweep",
           channel: "source.voltage",
-          points: [{ x: Date.parse("2026-07-29T01:02:03.000Z"), y: 0.25 }],
+          points: [{ x: Date.parse("2026-07-29T01:02:03.000Z"), y: 1.25 }],
           append: true,
         },
       });

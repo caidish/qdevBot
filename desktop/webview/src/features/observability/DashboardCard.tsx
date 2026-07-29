@@ -104,10 +104,23 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
       meta = `updated ${new Date(progress.updatedAt).toLocaleTimeString()}`;
     }
   } else if (card.kind === "time-series" && source.kind === "measurement" && source.id) {
-    const channel = source.channel ?? Object.keys(measurements[source.id]?.series ?? {})[0];
-    const points = channel ? measurements[source.id]?.series[channel] : undefined;
+    const measurement = measurements[source.id];
+    const channel = source.channel ?? Object.keys(measurement?.series ?? {})[0];
+    const points = channel ? measurement?.series[channel] : undefined;
     if (points && points.length > 0) {
-      body = <Sparkline points={points} testId={`card-body-${card.cardId}`} />;
+      const channelTruncated = measurement?.truncatedSeries?.includes(channel) === true;
+      body = (
+        <>
+          <Sparkline points={points} testId={`card-body-${card.cardId}`} />
+          {(channelTruncated || measurement?.seriesRetentionTruncated) && (
+            <div className="qdb-retention-warning" role="status" data-testid={`card-history-truncated-${card.cardId}`}>
+              {channelTruncated
+                ? `Showing latest ${points.length.toLocaleString()} points · earlier points truncated`
+                : "Older channels are outside the live retention window"}
+            </div>
+          )}
+        </>
+      );
       meta = `channel ${channel} · measurement:${source.id}`;
     }
   } else if (card.kind === "map-2d" && source.kind === "measurement" && source.id) {

@@ -10,6 +10,7 @@ import type {
   DesktopExperimentSummary,
   DesktopHarnessState,
   DesktopMcpEndpoint,
+  DesktopObservabilitySnapshot,
   DesktopProjectSummary,
   DesktopResponsePayloads,
   DesktopRuntimeStatus,
@@ -18,6 +19,10 @@ import type {
   DesktopStationSummary,
 } from "../../../../src/desktop/contract";
 import { DesktopClient, DesktopRequestError } from "../transport/client";
+
+const LIVE_MEASUREMENT_LIMIT = 256;
+const LIVE_SERIES_CHANNEL_LIMIT = 512;
+const LIVE_SERIES_POINT_LIMIT = 10_000;
 
 export type Screen = "welcome" | "settings" | "workspace";
 export type StreamItem =
@@ -90,9 +95,35 @@ export interface InstrumentReadingState {
       health?: "healthy" | "degraded" | "failed" | "unknown";
       values: Record<string, string | number | boolean | null>;
       limits?: Record<string, string | number | boolean | null>;
+      driver?: { type: string; version?: string; revision?: string };
+      logs?: Array<{ occurredAt: string; level: "info" | "warning" | "error"; message: string }>;
       error?: string;
     }
   >;
+}
+
+function classifyLiveInstrumentReading(
+  instrument: InstrumentReadingState["byId"][string],
+  values: Record<string, string | number | boolean | null>,
+): InstrumentReadingState["byId"][string] {
+  for (const [parameter, value] of Object.entries(values)) {
+    if (typeof value !== "number" || !Number.isFinite(value)) continue;
+    const min = instrument.limits?.[`${parameter}.min`] ?? instrument.limits?.[`${parameter}_min`];
+    const max = instrument.limits?.[`${parameter}.max`] ?? instrument.limits?.[`${parameter}_max`];
+    if (typeof min === "number" && value < min || typeof max === "number" && value > max) {
+      const range = `${typeof min === "number" ? min : "−∞"}…${typeof max === "number" ? max : "+∞"}`;
+      return {
+        ...instrument,
+        health: "degraded",
+        error: `Live value outside declared bounds: ${parameter}=${value} (expected ${range}).`,
+      };
+    }
+  }
+  if (instrument.error?.startsWith("Live value outside declared bounds:")) {
+    const { error: _discarded, ...restored } = instrument;
+    return { ...restored, health: "healthy" };
+  }
+  return instrument;
 }
 
 export interface MeasurementState {
@@ -105,6 +136,10 @@ export interface MeasurementState {
       updatedAt: string;
     };
     series: Record<string, Array<{ x: number; y: number }>>;
+    /** Channels for which only the latest retained points are available. */
+    truncatedSeries?: string[];
+    /** True when older channel identities were evicted by the backend retention window. */
+    seriesRetentionTruncated?: boolean;
     map?: {
       xChannel: string;
       yChannel: string;
@@ -114,6 +149,20 @@ export interface MeasurementState {
       values: number[];
     };
   };
+}
+
+function retainLiveMeasurement(
+  bucket: MeasurementState,
+  measurementId: string,
+  measurement: MeasurementState[string],
+): { measurements: MeasurementState; measurementsTruncated: boolean } {
+  const measurements = { ...bucket, [measurementId]: measurement };
+  if (bucket[measurementId] !== undefined || Object.keys(measurements).length <= LIVE_MEASUREMENT_LIMIT) {
+    return { measurements, measurementsTruncated: false };
+  }
+  const oldestMeasurementId = Object.keys(measurements)[0];
+  if (oldestMeasurementId) delete measurements[oldestMeasurementId];
+  return { measurements, measurementsTruncated: true };
 }
 
 // ---------- floating windows ----------
@@ -204,8 +253,12 @@ export interface DesktopState {
   instrumentsByExperiment: Record<string, InstrumentReadingState>;
   measurements: MeasurementState;
   measurementsByExperiment: Record<string, MeasurementState>;
+  measurementRetention: { measurementsTruncated: boolean };
+  measurementRetentionByExperiment: Record<string, { measurementsTruncated: boolean }>;
   windows: Record<FloatingWindowId, FloatingWindowState>;
   dashboard: DashboardState;
+  dashboardTemplates: DesktopResponsePayloads["dashboard.template.list"]["templates"];
+  dashboardTemplatesLoading: boolean;
   exitRequested: { source: "slash-command"; experimentId: string | null; sessionId: string | null } | null;
   assistant: StationAssistantState;
   safety: DesktopSafetyState | null;
@@ -303,6 +356,8 @@ const initialState: DesktopState = {
   instrumentsByExperiment: {},
   measurements: {},
   measurementsByExperiment: {},
+  measurementRetention: { measurementsTruncated: false },
+  measurementRetentionByExperiment: {},
   windows: {
     instrument: { open: false, minimized: false, x: 80, y: 90, width: 380, height: 420 },
     dashboard: { open: false, minimized: false, x: 140, y: 120, width: 560, height: 440 },
@@ -316,6 +371,8 @@ const initialState: DesktopState = {
     loading: false,
     saving: false,
   },
+  dashboardTemplates: [],
+  dashboardTemplatesLoading: false,
   assistant: {
     catalog: null,
     catalogLoading: false,
@@ -393,11 +450,14 @@ export class DesktopStore {
   private auditLoadSequence = 0;
   private dashboardLoadSequence = 0;
   private dashboardSaveSequence = 0;
+  private dashboardTemplateLoadSequence = 0;
+  private dashboardTemplateApplySequence = 0;
   private dashboardEditGeneration = 0;
   private notebookLoadSequence = 0;
   private provenanceLoadSequence = 0;
   private externalDataSequence = 0;
   private runtimeStatusSequence = 0;
+  private readonly observabilityRevisionBySession = new Map<string, number>();
   private hydrateRequestSequence = 0;
   private pendingControlExperimentId: string | null = null;
   private pendingControlSessionId: string | null = null;
@@ -628,11 +688,13 @@ export class DesktopStore {
     });
     client.on("instrument.readings", (payload, event) => {
       if (!this.isControlOwnerEvent(event)) return;
+      if (!this.acceptObservabilityRevision(event.sessionId, payload.revision)) return;
       const bucket = this.state.instrumentsByExperiment[event.experimentId] ?? { checkedAt: null, byId: {} };
       const byId = { ...bucket.byId };
       for (const reading of payload.readings) {
         const existing = byId[reading.instrumentId] ?? { values: {} };
-        byId[reading.instrumentId] = { ...existing, values: { ...existing.values, ...reading.values } };
+        const values = { ...existing.values, ...reading.values };
+        byId[reading.instrumentId] = classifyLiveInstrumentReading({ ...existing, values }, values);
       }
       const instruments = { checkedAt: event.occurredAt, byId };
       this.set({
@@ -642,6 +704,7 @@ export class DesktopStore {
     });
     client.on("station.health", (payload, event) => {
       if (!this.isControlOwnerEvent(event)) return;
+      if (!this.acceptObservabilityRevision(event.sessionId, payload.revision)) return;
       const bucket = this.state.instrumentsByExperiment[event.experimentId] ?? { checkedAt: null, byId: {} };
       const byId = { ...bucket.byId };
       for (const instrument of payload.instruments) {
@@ -652,6 +715,8 @@ export class DesktopStore {
           health: instrument.status,
           values: { ...existing.values, ...(instrument.readings ?? {}) },
           limits: instrument.limits,
+          driver: instrument.driver,
+          logs: instrument.logs,
           error: instrument.error,
         };
       }
@@ -665,64 +730,98 @@ export class DesktopStore {
     });
     client.on("measurement.progress", (payload, event) => {
       if (!this.isControlOwnerEvent(event)) return;
+      if (!this.acceptObservabilityRevision(event.sessionId, payload.revision)) return;
       const bucket = this.state.measurementsByExperiment[event.experimentId] ?? {};
       const current = bucket[payload.measurementId] ?? { series: {} };
-      const updated = {
-        ...bucket,
-        [payload.measurementId]: {
-          ...current,
-          progress: {
-            completed: payload.completed,
-            total: payload.total,
-            unit: payload.unit,
-            status: payload.status,
-            updatedAt: event.occurredAt,
-          },
+      const retained = retainLiveMeasurement(bucket, payload.measurementId, {
+        ...current,
+        progress: {
+          completed: payload.completed,
+          total: payload.total,
+          unit: payload.unit,
+          status: payload.status,
+          updatedAt: event.occurredAt,
         },
+      });
+      const retention = {
+        measurementsTruncated:
+          retained.measurementsTruncated ||
+          this.state.measurementRetentionByExperiment[event.experimentId]?.measurementsTruncated === true,
       };
       this.set({
-        measurementsByExperiment: { ...this.state.measurementsByExperiment, [event.experimentId]: updated },
-        ...(this.state.selection.experimentId === event.experimentId ? { measurements: updated } : {}),
+        measurementsByExperiment: { ...this.state.measurementsByExperiment, [event.experimentId]: retained.measurements },
+        measurementRetentionByExperiment: { ...this.state.measurementRetentionByExperiment, [event.experimentId]: retention },
+        ...(this.state.selection.experimentId === event.experimentId
+          ? { measurements: retained.measurements, measurementRetention: retention }
+          : {}),
       });
     });
     client.on("measurement.series", (payload, event) => {
       if (!this.isControlOwnerEvent(event)) return;
+      if (!this.acceptObservabilityRevision(event.sessionId, payload.revision)) return;
       const bucket = this.state.measurementsByExperiment[event.experimentId] ?? {};
       const current = bucket[payload.measurementId] ?? { series: {} };
       const previous = payload.append ? (current.series[payload.channel] ?? []) : [];
-      const updated = {
-        ...bucket,
-        [payload.measurementId]: {
-          ...current,
-          series: { ...current.series, [payload.channel]: [...previous, ...payload.points] },
-        },
+      const combined = [...previous, ...payload.points];
+      const wasTruncated = combined.length > LIVE_SERIES_POINT_LIMIT;
+      const series = { ...current.series, [payload.channel]: combined.slice(-LIVE_SERIES_POINT_LIMIT) };
+      let seriesRetentionTruncated = current.seriesRetentionTruncated === true;
+      let truncatedSeries = current.truncatedSeries ?? [];
+      if (current.series[payload.channel] === undefined && Object.keys(series).length > LIVE_SERIES_CHANNEL_LIMIT) {
+        const oldestChannel = Object.keys(series)[0];
+        if (oldestChannel) {
+          delete series[oldestChannel];
+          truncatedSeries = truncatedSeries.filter((channel) => channel !== oldestChannel);
+        }
+        seriesRetentionTruncated = true;
+      }
+      if (wasTruncated) truncatedSeries = [...new Set([...truncatedSeries, payload.channel])];
+      const retained = retainLiveMeasurement(bucket, payload.measurementId, {
+        ...current,
+        series,
+        ...(truncatedSeries.length > 0 ? { truncatedSeries } : {}),
+        ...(seriesRetentionTruncated ? { seriesRetentionTruncated: true } : {}),
+      });
+      const retention = {
+        measurementsTruncated:
+          retained.measurementsTruncated ||
+          this.state.measurementRetentionByExperiment[event.experimentId]?.measurementsTruncated === true,
       };
       this.set({
-        measurementsByExperiment: { ...this.state.measurementsByExperiment, [event.experimentId]: updated },
-        ...(this.state.selection.experimentId === event.experimentId ? { measurements: updated } : {}),
+        measurementsByExperiment: { ...this.state.measurementsByExperiment, [event.experimentId]: retained.measurements },
+        measurementRetentionByExperiment: { ...this.state.measurementRetentionByExperiment, [event.experimentId]: retention },
+        ...(this.state.selection.experimentId === event.experimentId
+          ? { measurements: retained.measurements, measurementRetention: retention }
+          : {}),
       });
     });
     client.on("measurement.map", (payload, event) => {
       if (!this.isControlOwnerEvent(event)) return;
+      if (!this.acceptObservabilityRevision(event.sessionId, payload.revision)) return;
       const bucket = this.state.measurementsByExperiment[event.experimentId] ?? {};
       const current = bucket[payload.measurementId] ?? { series: {} };
-      const updated = {
-        ...bucket,
-        [payload.measurementId]: {
-          ...current,
-          map: {
-            xChannel: payload.xChannel,
-            yChannel: payload.yChannel,
-            valueChannel: payload.valueChannel,
-            width: payload.width,
-            height: payload.height,
-            values: payload.values,
-          },
+      const retained = retainLiveMeasurement(bucket, payload.measurementId, {
+        ...current,
+        map: {
+          xChannel: payload.xChannel,
+          yChannel: payload.yChannel,
+          valueChannel: payload.valueChannel,
+          width: payload.width,
+          height: payload.height,
+          values: payload.values,
         },
+      });
+      const retention = {
+        measurementsTruncated:
+          retained.measurementsTruncated ||
+          this.state.measurementRetentionByExperiment[event.experimentId]?.measurementsTruncated === true,
       };
       this.set({
-        measurementsByExperiment: { ...this.state.measurementsByExperiment, [event.experimentId]: updated },
-        ...(this.state.selection.experimentId === event.experimentId ? { measurements: updated } : {}),
+        measurementsByExperiment: { ...this.state.measurementsByExperiment, [event.experimentId]: retained.measurements },
+        measurementRetentionByExperiment: { ...this.state.measurementRetentionByExperiment, [event.experimentId]: retention },
+        ...(this.state.selection.experimentId === event.experimentId
+          ? { measurements: retained.measurements, measurementRetention: retention }
+          : {}),
       });
     });
     client.on("runtime.setup.progress", (payload) => {
@@ -755,6 +854,77 @@ export class DesktopStore {
 
   private contextKey(): string {
     return this.eventKey(this.client.sessionId);
+  }
+
+  private acceptObservabilityRevision(sessionId: string, revision?: number): boolean {
+    const current = this.observabilityRevisionBySession.get(sessionId);
+    // Unversioned events remain usable for the dev mock and older tests, but
+    // can never overwrite a hydrated authoritative snapshot.
+    if (revision === undefined) return current === undefined;
+    if (!Number.isInteger(revision) || revision < 1 || current !== undefined && revision <= current) return false;
+    this.observabilityRevisionBySession.set(sessionId, revision);
+    return true;
+  }
+
+  private hydrateObservability(snapshot: DesktopObservabilitySnapshot): void {
+    if (
+      this.state.runtime?.controlExperimentId !== snapshot.experimentId ||
+      this.state.runtime.controlSessionId !== snapshot.sessionId
+    ) return;
+    const currentRevision = this.observabilityRevisionBySession.get(snapshot.sessionId);
+    if (currentRevision !== undefined && snapshot.revision < currentRevision) return;
+    this.observabilityRevisionBySession.set(snapshot.sessionId, snapshot.revision);
+
+    const byId: InstrumentReadingState["byId"] = {};
+    for (const instrument of snapshot.stationHealth?.instruments ?? []) {
+      byId[instrument.id] = {
+        name: instrument.name,
+        health: instrument.status,
+        values: { ...(instrument.readings ?? {}) },
+        limits: instrument.limits,
+        driver: instrument.driver,
+        logs: instrument.logs,
+        error: instrument.error,
+      };
+    }
+    for (const reading of snapshot.readings) {
+      const existing = byId[reading.instrumentId] ?? { values: {} };
+      const values = { ...existing.values, ...reading.values };
+      byId[reading.instrumentId] = {
+        ...classifyLiveInstrumentReading({ ...existing, values }, values),
+      };
+    }
+    const instruments: InstrumentReadingState = { checkedAt: snapshot.checkedAt, byId };
+    const measurements: MeasurementState = Object.fromEntries(snapshot.measurements.map((measurement) => [
+      measurement.measurementId,
+      {
+        progress: measurement.progress ? { ...measurement.progress } : undefined,
+        series: Object.fromEntries(Object.entries(measurement.series).map(([channel, points]) => [
+          channel,
+          points.map((point) => ({ ...point })),
+        ])),
+        truncatedSeries: measurement.truncatedSeries ? [...measurement.truncatedSeries] : undefined,
+        seriesRetentionTruncated: measurement.seriesRetentionTruncated,
+        map: measurement.map ? { ...measurement.map, values: [...measurement.map.values] } : undefined,
+      },
+    ]));
+    const measurementRetention = { measurementsTruncated: snapshot.measurementsTruncated === true };
+    this.set({
+      instruments,
+      instrumentsByExperiment: {
+        ...this.state.instrumentsByExperiment,
+        [snapshot.experimentId]: instruments,
+      },
+      measurementsByExperiment: {
+        ...this.state.measurementsByExperiment,
+        [snapshot.experimentId]: measurements,
+      },
+      measurementRetentionByExperiment: {
+        ...this.state.measurementRetentionByExperiment,
+        [snapshot.experimentId]: measurementRetention,
+      },
+      ...(this.state.selection.experimentId === snapshot.experimentId ? { measurements, measurementRetention } : {}),
+    });
   }
 
   private isControlOwnerEvent(event: {
@@ -1003,7 +1173,7 @@ export class DesktopStore {
     this.set({ bootstrapped: true, bootError: null });
 
     if (authoritative.project) {
-      const { project, runtime, selection, harness, safety } = authoritative;
+      const { project, runtime, selection, harness, safety, observability } = authoritative;
       // Authoritative reattach sets the session routing context.
       this.client.setSessionContext(selection.sessionId);
       const contextKey = this.eventKey(selection.sessionId);
@@ -1022,6 +1192,7 @@ export class DesktopStore {
         screen: "workspace",
         expandedExperiments: project.experiments.map((experiment) => experiment.experimentId),
       });
+      if (observability) this.hydrateObservability(observability);
       void this.loadWelcome();
       if (selection.experimentId) {
         void this.loadDashboardLayout(selection.experimentId);
@@ -1116,6 +1287,8 @@ export class DesktopStore {
       harness: null,
       measurements: {},
       measurementsByExperiment: {},
+      measurementRetention: { measurementsTruncated: false },
+      measurementRetentionByExperiment: {},
       instruments: { checkedAt: null, byId: {} },
       instrumentsByExperiment: {},
       viewBySession: {},
@@ -1280,6 +1453,7 @@ export class DesktopStore {
     const projectId = project.projectId;
     const sequence = (this.dashboardLoadSequence += 1);
     const editGeneration = this.dashboardEditGeneration;
+    void this.loadDashboardTemplates();
     this.set({
       dashboard: {
         experimentId,
@@ -1328,7 +1502,98 @@ export class DesktopStore {
     }
   };
 
-  saveDashboardLayout = async (name?: string, templateName?: string): Promise<void> => {
+  loadDashboardTemplates = async (): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    const projectId = project.projectId;
+    const sequence = (this.dashboardTemplateLoadSequence += 1);
+    this.set({ dashboardTemplatesLoading: true });
+    try {
+      const { templates } = await this.client.call("dashboard.template.list", { projectId });
+      if (sequence !== this.dashboardTemplateLoadSequence || this.state.project?.projectId !== projectId) return;
+      this.set({ dashboardTemplates: templates, dashboardTemplatesLoading: false });
+    } catch (error) {
+      if (sequence !== this.dashboardTemplateLoadSequence || this.state.project?.projectId !== projectId) return;
+      this.set({ dashboardTemplatesLoading: false });
+      this.pushToast("error", "Dashboard templates unavailable", describeError(error));
+    }
+  };
+
+  applyDashboardTemplate = async (templateId: string): Promise<boolean> => {
+    const project = this.state.project;
+    const experimentId = this.state.dashboard.experimentId;
+    if (!project || !experimentId || !templateId) return false;
+    const projectId = project.projectId;
+    const sequence = (this.dashboardTemplateApplySequence += 1);
+    const editGeneration = this.dashboardEditGeneration;
+    try {
+      const { layout } = await this.client.call("dashboard.template.apply", {
+        projectId,
+        experimentId,
+        templateId,
+      });
+      if (
+        sequence !== this.dashboardTemplateApplySequence ||
+        editGeneration !== this.dashboardEditGeneration ||
+        this.state.project?.projectId !== projectId ||
+        this.state.dashboard.experimentId !== experimentId
+      ) return false;
+      this.dashboardEditGeneration += 1;
+      this.set({
+        dashboard: {
+          experimentId,
+          name: layout.name,
+          cards: layout.cards,
+          templateName: layout.templateName,
+          updatedAt: layout.updatedAt,
+          dirty: false,
+          loading: false,
+          saving: false,
+        },
+      });
+      this.pushToast("success", "Dashboard template applied", layout.templateName ?? layout.name);
+      return true;
+    } catch (error) {
+      if (sequence !== this.dashboardTemplateApplySequence) return false;
+      this.pushToast("error", "Applying template failed", describeError(error));
+      return false;
+    }
+  };
+
+  saveDashboardTemplate = async (
+    name: string,
+    confirmOverwrite = false,
+  ): Promise<"saved" | "overwrite-required" | "failed"> => {
+    const project = this.state.project;
+    const dashboard = this.state.dashboard;
+    if (!project || !dashboard.experimentId || !name.trim()) return "failed";
+    const projectId = project.projectId;
+    try {
+      const result = await this.client.call("dashboard.template.save", {
+        projectId,
+        name: name.trim(),
+        cards: dashboard.cards,
+        ...(confirmOverwrite ? { confirmOverwrite: true } : {}),
+      });
+      if (result.overwriteRequired) return "overwrite-required";
+      if (!result.template) return "failed";
+      if (this.state.project?.projectId === projectId) {
+        this.set({
+          dashboardTemplates: [
+            result.template,
+            ...this.state.dashboardTemplates.filter((template) => template.templateId !== result.template!.templateId),
+          ],
+        });
+      }
+      this.pushToast("success", confirmOverwrite ? "Dashboard template replaced" : "Dashboard template saved", result.template.name);
+      return "saved";
+    } catch (error) {
+      this.pushToast("error", "Saving template failed", describeError(error));
+      return "failed";
+    }
+  };
+
+  saveDashboardLayout = async (name?: string): Promise<void> => {
     const project = this.state.project;
     const dashboard = this.state.dashboard;
     if (!project || !dashboard.experimentId) return;
@@ -1345,7 +1610,7 @@ export class DesktopStore {
           experimentId: dashboard.experimentId,
           name: name ?? dashboard.name,
           cards: dashboard.cards,
-          templateName: templateName ?? dashboard.templateName,
+          templateName: dashboard.templateName,
           updatedAt: new Date().toISOString(),
         },
       });
@@ -1377,7 +1642,7 @@ export class DesktopStore {
           loading: false,
         },
       });
-      this.pushToast("success", "Dashboard layout saved", templateName ? `Template “${templateName}” stored.` : layout.name);
+      this.pushToast("success", "Dashboard layout saved", layout.name);
     } catch (error) {
       if (
         sequence !== this.dashboardSaveSequence ||
@@ -1527,6 +1792,7 @@ export class DesktopStore {
         selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
         agentSessionId: session.sessionId,
         measurements: this.state.measurementsByExperiment[experiment.experimentId] ?? {},
+        measurementRetention: this.state.measurementRetentionByExperiment[experiment.experimentId] ?? { measurementsTruncated: false },
         ...(kernelMode === "control"
           ? { instruments: this.state.instrumentsByExperiment[experiment.experimentId] ?? { checkedAt: null, byId: {} } }
           : {}),
@@ -2443,6 +2709,7 @@ export class DesktopStore {
       selection: { experimentId: experiment.experimentId, sessionId: null },
       agentSessionId: null,
       measurements: this.state.measurementsByExperiment[experiment.experimentId] ?? {},
+      measurementRetention: this.state.measurementRetentionByExperiment[experiment.experimentId] ?? { measurementsTruncated: false },
       provenance: { experimentId: experiment.experimentId, entries: [], loading: false, error: null },
       externalData: { loading: false, sourcePath: "", sourceType: null, preview: null, error: null },
     });
@@ -2464,6 +2731,7 @@ export class DesktopStore {
       selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
       agentSessionId: session.sessionId,
       measurements: this.state.measurementsByExperiment[experiment.experimentId] ?? {},
+      measurementRetention: this.state.measurementRetentionByExperiment[experiment.experimentId] ?? { measurementsTruncated: false },
       ...(experimentChanged
         ? {
             provenance: { experimentId: experiment.experimentId, entries: [], loading: false, error: null },
