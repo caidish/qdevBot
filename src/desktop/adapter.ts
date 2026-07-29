@@ -1156,9 +1156,7 @@ export class DesktopAdapter {
     binding.unsubscribe = agent.subscribe((event) => {
       this.emitForBinding(binding, event.eventType, event.payload);
       try {
-        if (event.eventType === "experiment.exit.requested") {
-          void this.stopFromExit(binding);
-        } else if (event.eventType === "approval.pending") {
+        if (event.eventType === "approval.pending") {
           const payload = event.payload as DesktopEventPayloads["approval.pending"];
           this.appendAudit("consent", "Instrument approval requested", {
             approvalId: payload.approvalId,
@@ -1421,34 +1419,6 @@ export class DesktopAdapter {
     this.mcpEndpoint = null;
     this.experimentId = null;
     this.sessionId = null;
-  }
-
-  private async stopFromExit(binding: DesktopAgentBinding): Promise<void> {
-    if (!binding.experimentId || !binding.sessionId || binding.mode === "project") {
-      await this.disposeBinding(binding);
-      return;
-    }
-    try {
-      if (binding.mode === "control") {
-        const result = await this.requireLifecycle().stopExperiment(binding.experimentId, "exit");
-        this.appendAudit("lifecycle", "Experiment stopped by /exit", {
-          finalReadbacks: result.finalReadbacks,
-          safetyLock: result.runtime.safetyLock,
-        }, binding.experimentId, binding.sessionId);
-      } else {
-        await this.requireLifecycle().stopAnalysisSession(binding.sessionId, "exit");
-        this.appendAudit(
-          "lifecycle",
-          "Analysis Session stopped by /exit",
-          {},
-          binding.experimentId,
-          binding.sessionId,
-        );
-      }
-    } finally {
-      await this.disposeBinding(binding);
-      if (binding.mode === "control") this.mcpEndpoint = null;
-    }
   }
 
   private stationSummary(station: DesktopStationRecord): DesktopStationSummary {

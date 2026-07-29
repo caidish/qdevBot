@@ -91,6 +91,10 @@ class FakeBridge implements DesktopAgentBridge {
     return this.getInstrMcpConfiguration();
   }
 
+  requestExit(): void {
+    this.publish({ eventType: "experiment.exit.requested", payload: { source: "slash-command" } });
+  }
+
   private publish(event: DesktopAgentBridgeEvent): void {
     for (const listener of this.listeners) listener(event);
   }
@@ -346,6 +350,41 @@ describe("DesktopAdapter", () => {
     expect(state).toMatchObject({
       payload: { runtime: { agent: "ready", kernel: "ready", instrMcp: "disconnected" } },
     });
+  });
+
+  it("treats slash exit as a confirmation request and stops exactly once after confirmation", async () => {
+    const { adapter, bridges, events, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+
+    bridges[1].requestExit();
+
+    expect(events.find((event) => event.eventType === "experiment.exit.requested")).toMatchObject({
+      experimentId: experiment.experimentId,
+      sessionId,
+      payload: { source: "slash-command" },
+    });
+    expect(runtimeDriver.requestGracefulStop).not.toHaveBeenCalled();
+    expect(runtimeDriver.runSafetyFinalization).not.toHaveBeenCalled();
+    expect(bridges[1].dispose).not.toHaveBeenCalled();
+
+    const confirmed = await adapter.handle(request("experiment.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }, sessionId));
+
+    expect(confirmed.ok).toBe(true);
+    expect(runtimeDriver.requestGracefulStop).toHaveBeenCalledOnce();
+    expect(runtimeDriver.runSafetyFinalization).toHaveBeenCalledOnce();
+    expect(bridges[1].dispose).toHaveBeenCalledOnce();
   });
 
   it("keeps audit request correlation isolated across concurrent protocol calls", async () => {
