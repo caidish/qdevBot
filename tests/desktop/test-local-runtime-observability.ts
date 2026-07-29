@@ -121,6 +121,7 @@ describe("Local Desktop runtime observability normalization", () => {
     const required = [
       "notebook_server_status",
       "notebook_kernel_status",
+      "notebook_read_active_cell",
       "notebook_read_variable",
       "notebook_execute_code",
       "qcodes_instrument_info",
