@@ -27,6 +27,16 @@ export interface DesktopHarnessCommandCallbacks {
   setLoopState(state: { active: boolean; iteration: number; maxIterations?: number }): void;
 }
 
+export interface DesktopHarnessStopReconciliation {
+  sessionAbortRequested: true;
+  sessionAbortError: string | null;
+  agentTurnRemaining: boolean;
+  modeAbortRequested: boolean;
+  modeRemaining: boolean;
+  background: { requestedIds: string[]; remainingIds: string[] };
+  subagents: { requestedIds: string[]; remainingIds: string[] };
+}
+
 /**
  * Executes the same local slash-command semantics as the TUI while leaving
  * ordinary prompts and mid-turn steering inside the existing AgentSession.
@@ -37,6 +47,7 @@ export class DesktopHarnessCommandExecutor {
   private modeAbort: AbortController | null = null;
   private exitPending = false;
   private exitText = "";
+  private readonly executionStateListeners = new Set<() => void>();
 
   constructor(
     private readonly bot: QdevBotSession,
@@ -45,6 +56,11 @@ export class DesktopHarnessCommandExecutor {
 
   setAgentTurnRunning(running: boolean): void {
     this.agentTurnRunning = running;
+    this.publishExecutionState();
+  }
+
+  getExecutionState(): { agentTurnRunning: boolean; modeRunning: boolean } {
+    return { agentTurnRunning: this.agentTurnRunning, modeRunning: this.modeRunning };
   }
 
   observeTextDelta(text: string): void {
@@ -57,6 +73,43 @@ export class DesktopHarnessCommandExecutor {
       return;
     }
     await this.bot.session.abort();
+  }
+
+  /**
+   * Reconcile every Agent-owned execution surface for Desktop Stop. Sending an
+   * abort is not treated as proof of exit: mode/turn state and detached work
+   * are observed until the deadline, then any remainder is returned verbatim.
+   */
+  async reconcileForStop(timeoutMs: number): Promise<DesktopHarnessStopReconciliation> {
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
+      throw new Error("Desktop Stop reconciliation timeout must be an integer between 1 and 60000 milliseconds.");
+    }
+    const modeAbortRequested = this.modeAbort !== null;
+    this.modeAbort?.abort(new Error("QDevBot Desktop Stop cancelled the active loop or goal."));
+
+    const sessionAbort = this.abortSessionWithDeadline(timeoutMs);
+    const interactive = this.waitForInteractiveSettlement(timeoutMs);
+    const background = this.bot.bgManager
+      ? this.bot.bgManager.cancelAllAndWait(timeoutMs)
+      : Promise.resolve({ requestedIds: [], remainingIds: [] });
+    const subagents = this.bot.subagentRunner
+      ? this.bot.subagentRunner.abortAll(timeoutMs)
+      : Promise.resolve({ requestedIds: [], remainingIds: [] });
+    const [sessionAbortError, _interactiveSettled, backgroundResult, subagentResult] = await Promise.all([
+      sessionAbort,
+      interactive,
+      background,
+      subagents,
+    ]);
+    return {
+      sessionAbortRequested: true,
+      sessionAbortError,
+      agentTurnRemaining: this.agentTurnRunning,
+      modeAbortRequested,
+      modeRemaining: this.modeRunning,
+      background: backgroundResult,
+      subagents: subagentResult,
+    };
   }
 
   async submit(text: string): Promise<void> {
@@ -225,6 +278,7 @@ export class DesktopHarnessCommandExecutor {
   private async runLoop(message: string, maxIterations?: number): Promise<void> {
     this.modeRunning = true;
     this.modeAbort = new AbortController();
+    this.publishExecutionState();
     this.callbacks.setLoopState({ active: true, iteration: 0, maxIterations });
     this.callbacks.emitState();
     try {
@@ -241,6 +295,7 @@ export class DesktopHarnessCommandExecutor {
     } finally {
       this.modeRunning = false;
       this.modeAbort = null;
+      this.publishExecutionState();
       this.callbacks.setLoopState({ active: false, iteration: 0, maxIterations });
       this.callbacks.emitState();
     }
@@ -307,6 +362,7 @@ export class DesktopHarnessCommandExecutor {
   private async driveGoal(resume: boolean): Promise<void> {
     this.modeRunning = true;
     this.modeAbort = new AbortController();
+    this.publishExecutionState();
     this.callbacks.emitState();
     try {
       if (resume) {
@@ -323,8 +379,56 @@ export class DesktopHarnessCommandExecutor {
     } finally {
       this.modeRunning = false;
       this.modeAbort = null;
+      this.publishExecutionState();
       this.callbacks.emitState();
       this.callbacks.emitText(formatGoalStatus(this.bot.goalController.listQueue()));
     }
+  }
+
+  private waitForInteractiveSettlement(timeoutMs: number): Promise<void> {
+    if (!this.agentTurnRunning && !this.modeRunning) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.executionStateListeners.delete(onState);
+        resolve();
+      };
+      const onState = () => {
+        if (!this.agentTurnRunning && !this.modeRunning) finish();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      timer.unref?.();
+      this.executionStateListeners.add(onState);
+      onState();
+    });
+  }
+
+  private abortSessionWithDeadline(timeoutMs: number): Promise<string | null> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (error: string | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(error);
+      };
+      const timer = setTimeout(
+        () => finish(`Agent session abort did not settle within ${timeoutMs} milliseconds.`),
+        timeoutMs,
+      );
+      void Promise.resolve()
+        .then(() => this.bot.session.abort())
+        .then(
+          () => finish(null),
+          (error: unknown) => finish(error instanceof Error ? error.message : String(error)),
+        );
+    });
+  }
+
+  private publishExecutionState(): void {
+    for (const listener of this.executionStateListeners) listener();
   }
 }
