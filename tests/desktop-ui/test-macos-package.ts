@@ -15,6 +15,14 @@ afterEach(() => {
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const sha256File = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+const expectedPatches = [
+  "0001-qdevbot-build-info.patch",
+  "0002-qdevbot-extension-policy.patch",
+  "0003-qdevbot-extension-mutation-lockdown.patch",
+  "0004-qdevbot-vscode-type-resolution.patch",
+  "0005-qdevbot-primary-workbench.patch",
+  "0006-qdevbot-background-notifications.patch",
+];
 
 function write(path: string, value: string): void {
   mkdirSync(join(path, ".."), { recursive: true });
@@ -83,13 +91,12 @@ function fixture() {
   const policyPath = new URL("../../desktop/shell/extensions.allowlist.json", import.meta.url).pathname;
   const overlayPath = join(repoRoot, "desktop", "shell", "product.qdevbot.json");
   const seriesPath = join(repoRoot, "desktop", "shell", "patches", "series");
-  const patchPath = join(repoRoot, "desktop", "shell", "patches", "0002-extension-policy.patch");
   const overlay = JSON.stringify({ applicationName: "qdevbot-desktop" });
-  const patch = "policy patch\n";
+  const patches = Object.fromEntries(expectedPatches.map((name, index) => [name, `fixture patch ${index + 1}\n`]));
   write(pinPath, JSON.stringify({ commit, tarballUrl: "fixture", tarballSha256: "b".repeat(64) }));
   write(overlayPath, overlay);
-  write(seriesPath, "0002-extension-policy.patch\n");
-  write(patchPath, patch);
+  write(seriesPath, `${expectedPatches.join("\n")}\n`);
+  for (const [name, contents] of Object.entries(patches)) write(join(repoRoot, "desktop", "shell", "patches", name), contents);
   write(join(tree, "product.json"), JSON.stringify({ applicationName: "qdevbot-desktop", nameLong: "QDevBot Desktop" }));
   write(
     join(tree, "src", "main.ts"),
@@ -123,8 +130,8 @@ function fixture() {
     commit,
     tarballSha256: "b".repeat(64),
     productOverlayHash: sha256(overlay),
-    patches: ["0002-extension-policy.patch"],
-    patchesHash: sha256(`0002-extension-policy.patch:${sha256(patch)}`),
+    patches: expectedPatches,
+    patchesHash: sha256(expectedPatches.map((name) => `${name}:${sha256(patches[name])}`).join("\n")),
     preparedSourceSha256: preparedSourceSha256(tree),
   }));
 
@@ -186,6 +193,9 @@ describe("SHELL: controlled macOS package pipeline", () => {
           join(appRoot, "out", "main.js"),
           "// qdevbot-extension-policy: user extensions disabled\n'qdevbot-extension-mutation-policy: install/uninstall disabled';\n",
         );
+        write(join(appRoot, "out", "vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.js"), "export const primaryWorkbench = true;\n");
+        write(join(appRoot, "out", "vs/code/electron-main/qdevbotSafetyMain.js"), "export const safetyMain = true;\n");
+        write(join(appRoot, "out", "vs/code/electron-main/qdevbotBackgroundNotifications.js"), "export const backgroundNotifications = true;\n");
         cpSync(join(tree, "extensions"), join(appRoot, "extensions"), { recursive: true });
         for (const extra of ["theme-defaults", "theme-seti", "github-authentication"]) {
           const identity = extra === "theme-seti"
@@ -206,6 +216,15 @@ describe("SHELL: controlled macOS package pipeline", () => {
     expect(result.manifest.managedRuntimeBuildLockSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(result.manifest.managedRuntimeConstraintsSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(result.manifest.managedRuntimeSourceRevisions).toEqual(item.runtime.manifest.buildLock.sourceRevisions);
+    expect(result.manifest.patches).toEqual(expectedPatches);
+    for (const field of [
+      "primaryWorkbenchSha256",
+      "mainSafetySha256",
+      "backgroundNotificationsSha256",
+      "webAppSha256",
+      "extensionSha256",
+      "adapterSha256",
+    ]) expect(result.manifest[field], `${field} must attest a packaged module`).toMatch(/^[a-f0-9]{64}$/);
     expect(result.manifest.cleanMachineAttested).toBe(false);
     expect(result.manifest.builtInExtensions).toEqual(["qdevbot-desktop", "theme-defaults", "theme-seti"]);
     expect(JSON.stringify(result.manifest)).not.toContain(item.root);

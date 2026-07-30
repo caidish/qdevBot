@@ -6,7 +6,7 @@ function finiteCount(value) {
 
 export function evaluateVitestReport(report) {
   const errors = [];
-  if (!report || typeof report !== "object" || Array.isArray(report)) return { tests: 0, errors: ["Vitest report is not an object"] };
+  if (!report || typeof report !== "object" || Array.isArray(report)) return { tests: 0, titles: [], errors: ["Vitest report is not an object"] };
   const total = finiteCount(report.numTotalTests);
   const passed = finiteCount(report.numPassedTests);
   const failed = finiteCount(report.numFailedTests);
@@ -19,13 +19,22 @@ export function evaluateVitestReport(report) {
   if (todo !== 0) errors.push(`Vitest reported ${todo} todo test(s)`);
   if (total !== null && passed !== null && total !== passed) errors.push(`Vitest passed ${passed}/${total} tests`);
   if (report.success !== true) errors.push("Vitest report success is not true");
-  return { tests: total ?? 0, errors };
+  const titles = [];
+  for (const result of Array.isArray(report.testResults) ? report.testResults : []) {
+    for (const assertion of Array.isArray(result.assertionResults) ? result.assertionResults : []) {
+      if (typeof assertion.title === "string" && assertion.title) titles.push(assertion.title);
+    }
+  }
+  if (total !== null && titles.length !== total) errors.push(`Vitest executable title count ${titles.length} does not equal discovered count ${total}`);
+  return { tests: total ?? 0, titles, errors };
 }
 
 function collectPlaywrightTests(suites, output) {
   for (const suite of Array.isArray(suites) ? suites : []) {
     for (const spec of Array.isArray(suite.specs) ? suite.specs : []) {
-      for (const test of Array.isArray(spec.tests) ? spec.tests : []) output.push(test);
+      for (const test of Array.isArray(spec.tests) ? spec.tests : []) {
+        output.push({ title: typeof spec.title === "string" ? spec.title : "", test });
+      }
     }
     collectPlaywrightTests(suite.suites, output);
   }
@@ -33,17 +42,19 @@ function collectPlaywrightTests(suites, output) {
 
 export function evaluatePlaywrightReport(report) {
   const errors = [];
-  if (!report || typeof report !== "object" || Array.isArray(report)) return { tests: 0, errors: ["Playwright report is not an object"] };
+  if (!report || typeof report !== "object" || Array.isArray(report)) return { tests: 0, titles: [], errors: ["Playwright report is not an object"] };
   const tests = [];
   collectPlaywrightTests(report.suites, tests);
   if (tests.length === 0) errors.push("Playwright discovered zero tests");
-  for (const test of tests) {
-    const title = [test.projectName, test.title].filter(Boolean).join(" / ");
+  for (const entry of tests) {
+    const { test, title } = entry;
+    const displayTitle = [test.projectName, title].filter(Boolean).join(" / ");
+    if (!title) errors.push("Playwright spec has no executable title");
     const results = Array.isArray(test.results) ? test.results : [];
     const final = results.at(-1);
-    if (!final) errors.push(`Playwright test has no result: ${title}`);
-    else if (final.status !== "passed") errors.push(`Playwright test did not pass (${final.status}): ${title}`);
-    if (test.status !== "expected") errors.push(`Playwright expected status is ${String(test.status)}: ${title}`);
+    if (!final) errors.push(`Playwright test has no result: ${displayTitle}`);
+    else if (final.status !== "passed") errors.push(`Playwright test did not pass (${final.status}): ${displayTitle}`);
+    if (test.status !== "expected") errors.push(`Playwright expected status is ${String(test.status)}: ${displayTitle}`);
   }
   const unexpected = finiteCount(report.stats?.unexpected);
   const skipped = finiteCount(report.stats?.skipped);
@@ -52,7 +63,9 @@ export function evaluatePlaywrightReport(report) {
   if (unexpected !== 0) errors.push(`Playwright reported ${unexpected} unexpected test(s)`);
   if (skipped !== 0) errors.push(`Playwright reported ${skipped} skipped test(s)`);
   if (expected !== null && expected !== tests.length) errors.push(`Playwright expected count ${expected} does not equal discovered count ${tests.length}`);
-  return { tests: tests.length, errors };
+  const titles = tests.map((entry) => entry.title).filter(Boolean);
+  if (titles.length !== tests.length) errors.push(`Playwright executable title count ${titles.length} does not equal discovered count ${tests.length}`);
+  return { tests: tests.length, titles, errors };
 }
 
 export function evaluateNodeTap(text) {
@@ -73,7 +86,72 @@ export function evaluateNodeTap(text) {
   if (skipped !== 0) errors.push(`Node test runner reported ${skipped} skipped test(s)`);
   if (todo !== 0) errors.push(`Node test runner reported ${todo} todo test(s)`);
   if (tests !== null && pass !== null && tests !== pass) errors.push(`Node test runner passed ${pass}/${tests} tests`);
-  return { tests: tests ?? 0, errors };
+  const titles = [...value.matchAll(/^\s*# Subtest: (.+)$/gm)].map((match) => match[1].trim());
+  if (tests !== null && titles.length !== tests) errors.push(`Node TAP executable title count ${titles.length} does not equal discovered count ${tests}`);
+  return { tests: tests ?? 0, titles, errors };
+}
+
+export function verifyRuntimeOracleTitles(oracles, titles) {
+  const errors = [];
+  const counts = new Map();
+  for (const title of Array.isArray(titles) ? titles : []) counts.set(title, (counts.get(title) ?? 0) + 1);
+  const claimed = new Set();
+  for (const oracle of Array.isArray(oracles) ? oracles : []) {
+    const count = counts.get(oracle.test) ?? 0;
+    if (count !== 1) errors.push(`${oracle.id}: runtime executable test title must be reported once; found ${count}`);
+    if (claimed.has(oracle.test)) errors.push(`${oracle.id}: runtime executable test title is claimed more than once`);
+    claimed.add(oracle.test);
+  }
+  return errors;
+}
+
+export function verifyBehavioralComponentOracleTitles(components, oracles, titles) {
+  const errors = [];
+  const counts = new Map();
+  for (const title of Array.isArray(titles) ? titles : []) counts.set(title, (counts.get(title) ?? 0) + 1);
+  for (const [component, oracleId] of Object.entries(components ?? {})) {
+    const matches = (Array.isArray(oracles) ? oracles : []).filter((oracle) => oracle?.id === oracleId);
+    if (matches.length !== 1) {
+      errors.push(`${component}: behavioral evidence oracle ${String(oracleId)} is not uniquely registered in this suite`);
+      continue;
+    }
+    const count = counts.get(matches[0].test) ?? 0;
+    if (count !== 1) errors.push(`${component}: behavioral evidence oracle ${oracleId} did not pass exactly once; found ${count}`);
+  }
+  return errors;
+}
+
+export function evaluateManualOraclePlan(markdown, oracles) {
+  const value = typeof markdown === "string" ? markdown : "";
+  const errors = [];
+  const evidence = [];
+  for (const oracle of Array.isArray(oracles) ? oracles : []) {
+    const heading = `## ${oracle.test}`;
+    const starts = [];
+    let cursor = 0;
+    while ((cursor = value.indexOf(heading, cursor)) >= 0) {
+      starts.push(cursor);
+      cursor += heading.length;
+    }
+    if (starts.length !== 1) {
+      errors.push(`${oracle.id}: manual oracle heading must occur exactly once; found ${starts.length}`);
+      evidence.push({ id: oracle.id, title: oracle.test, status: "invalid" });
+      continue;
+    }
+    const sectionStart = starts[0] + heading.length;
+    const nextHeading = value.indexOf("\n## ", sectionStart);
+    const section = value.slice(sectionStart, nextHeading >= 0 ? nextHeading : value.length);
+    const statusLines = section.match(/^\s*- \[[ xX]\] .+$/gm) ?? [];
+    if (statusLines.length !== 1) {
+      errors.push(`${oracle.id}: manual oracle must contain exactly one checklist verdict; found ${statusLines.length}`);
+      evidence.push({ id: oracle.id, title: oracle.test, status: "invalid" });
+      continue;
+    }
+    const passed = /^\s*- \[[xX]\] Pass\s*$/.test(statusLines[0]);
+    if (!passed) errors.push(`${oracle.id}: mandatory human sign-off is not passed (${statusLines[0].trim()})`);
+    evidence.push({ id: oracle.id, title: oracle.test, status: passed ? "passed" : "not-passed" });
+  }
+  return { evidence, errors };
 }
 
 export function readJsonReport(path, label) {

@@ -1,6 +1,7 @@
-import type { Frame } from "@playwright/test";
+import type { Frame, Page } from "@playwright/test";
 import { expect } from "@playwright/test";
 import { discoverNestedJupyterLabFrame } from "./frame-discovery.js";
+import { NATIVE_SAFETY_SELECTORS } from "./primary-workbench.js";
 
 async function unique(frame: Frame, testId: string) {
   const locator = frame.getByTestId(testId);
@@ -12,6 +13,34 @@ async function phase(frame: Frame, value: RegExp, timeout = 120_000) {
   await expect(await unique(frame, "tutorial-phase")).toContainText(value, { timeout });
 }
 
+export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ sessionId: string }> {
+  if (!await qdevbot.getByTestId("safety-strip").isVisible().catch(() => false)) {
+    if (await qdevbot.getByTestId("active-project-card").isVisible().catch(() => false)) {
+      await qdevbot.getByTestId("return-active-project").click();
+    }
+    if (await qdevbot.getByTestId("exp-start-control").isVisible().catch(() => false)) {
+      await qdevbot.getByTestId("exp-start-control").click();
+      const switchDialog = qdevbot.getByTestId("switch-control-confirm");
+      if (await switchDialog.isVisible().catch(() => false)) await qdevbot.getByTestId("switch-control-yes").click();
+    } else {
+      if (await qdevbot.getByTestId("action-tutorial").isVisible().catch(() => false)) {
+        await qdevbot.getByTestId("action-tutorial").click();
+      }
+      if (await qdevbot.getByTestId("run-tutorial-button").isVisible().catch(() => false)) {
+        await qdevbot.getByTestId("run-tutorial-button").click();
+      }
+      await expect(qdevbot.getByTestId("tutorial-guide")).toBeVisible({ timeout: 60_000 });
+      await phase(qdevbot, /sample Project is ready/i);
+      await qdevbot.getByTestId("tutorial-start-control").click();
+      await phase(qdevbot, /Control is ready on the simulated Station/i, 180_000);
+    }
+  }
+  await expect(qdevbot.getByTestId("safety-strip")).toBeVisible({ timeout: 180_000 });
+  const sessionId = (await qdevbot.getByTestId("session-id").innerText()).trim();
+  if (!sessionId) throw new Error("Active tutorial control did not expose a Session ID");
+  return { sessionId };
+}
+
 export async function runTutorialToResult(qdevbot: Frame) {
   await (await unique(qdevbot, "action-tutorial")).click();
   await (await unique(qdevbot, "run-tutorial-button")).click();
@@ -20,21 +49,32 @@ export async function runTutorialToResult(qdevbot: Frame) {
   await (await unique(qdevbot, "tutorial-start-control")).click();
   await phase(qdevbot, /Control is ready on the simulated Station/i, 180_000);
 
+  return ensureTutorialResult(qdevbot);
+}
+
+export async function ensureTutorialResult(qdevbot: Frame) {
+  await ensureActiveTutorialControl(qdevbot);
   const jupyter = await discoverNestedJupyterLabFrame(qdevbot, { timeoutMs: 120_000 });
   await expect(jupyter.locator("body")).toBeVisible();
-  await (await unique(qdevbot, "tutorial-send-prompt")).click();
-  await phase(qdevbot, /Agent published a plan|Consent is pending/i, 120_000);
+  const phaseText = (await (await unique(qdevbot, "tutorial-phase")).innerText()).trim();
+  if (/Control is ready on the simulated Station/i.test(phaseText)) {
+    await (await unique(qdevbot, "tutorial-send-prompt")).click();
+    await phase(qdevbot, /Agent published a plan|Consent is pending/i, 120_000);
+  }
 
-  const decline = jupyter.getByRole("button", { name: "Decline", exact: true });
-  const allow = jupyter.getByRole("button", { name: "Allow", exact: true });
-  const alwaysAllow = jupyter.getByRole("button", { name: "Always Allow", exact: true });
-  await expect(decline).toHaveCount(1, { timeout: 120_000 });
-  await expect(allow).toHaveCount(1);
-  await expect(alwaysAllow).toHaveCount(1);
-  await phase(qdevbot, /Consent is pending/i, 60_000);
-  await allow.click();
-
-  await phase(qdevbot, /scan result is recorded with provenance/i, 180_000);
+  if (/Agent published a plan|Consent is pending/i.test((await (await unique(qdevbot, "tutorial-phase")).innerText()).trim())) {
+    const decline = jupyter.getByRole("button", { name: "Decline", exact: true });
+    const allow = jupyter.getByRole("button", { name: "Allow", exact: true });
+    const alwaysAllow = jupyter.getByRole("button", { name: "Always Allow", exact: true });
+    await expect(decline).toHaveCount(1, { timeout: 120_000 });
+    await expect(allow).toHaveCount(1);
+    await expect(alwaysAllow).toHaveCount(1);
+    await phase(qdevbot, /Consent is pending/i, 60_000);
+    await allow.click();
+    await phase(qdevbot, /scan result is recorded with provenance/i, 180_000);
+  } else {
+    await phase(qdevbot, /scan result is recorded with provenance|Tutorial complete/i, 180_000);
+  }
   await (await unique(qdevbot, "tutorial-details")).click();
   await expect(await unique(qdevbot, "tutorial-detail-output-relative")).toBeVisible();
   await expect(await unique(qdevbot, "tutorial-detail-output-sha256")).toHaveText(/^[a-f0-9]{64}$/);
@@ -66,12 +106,16 @@ export async function inspectTutorialOutputs(qdevbot: Frame, measurementId: stri
   await expect(await unique(qdevbot, "data-files")).toContainText(/tutorial-.*\.csv/i);
 }
 
-export async function finishTutorialRecovery(qdevbot: Frame) {
+export async function finishTutorialRecovery(qdevbot: Frame, appWindow: Page) {
   await (await unique(qdevbot, "tutorial-demonstrate")).click();
   await phase(qdevbot, /recoverable control failure was injected/i, 60_000);
   await (await unique(qdevbot, "tutorial-recover")).click();
   await phase(qdevbot, /Runtime recovered with fresh Station evidence/i, 180_000);
   await (await unique(qdevbot, "tutorial-stop")).click();
+  await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeFocused();
+  await appWindow.locator(NATIVE_SAFETY_SELECTORS.stop).click();
+  await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog)).toBeVisible();
+  await appWindow.getByRole("button", { name: /Stop and run safety finalization/i }).click();
   await phase(qdevbot, /Tutorial complete/i, 120_000);
   await expect(qdevbot.getByTestId("safety-strip")).toHaveCount(0);
 }

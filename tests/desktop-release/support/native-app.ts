@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { _electron as electron, test as base, type ElectronApplication, type Frame, type Page } from "@playwright/test";
-import { discoverCodeOssWebviewPanelFrame, discoverNestedJupyterLabFrame } from "./frame-discovery.js";
+import { discoverNestedJupyterLabFrame, discoverPrimaryWorkbenchFrame } from "./frame-discovery.js";
 import { startReleaseModelFixture, type ReleaseModelFixture } from "./model-fixture.js";
 
 type NativeFixtures = {
@@ -38,7 +38,7 @@ function requireEnv(name: string): string {
   return value;
 }
 
-function packagedExecutable(): string {
+export function packagedExecutable(): string {
   const appPath = packagedApplicationPath();
   const macOSDirectory = realpathSync(resolve(appPath, "Contents/MacOS"));
   if (!isInside(appPath, macOSDirectory)) throw new Error(`Packaged MacOS directory escapes its .app: ${macOSDirectory}`);
@@ -55,7 +55,7 @@ function packagedExecutable(): string {
   return executable;
 }
 
-function packagedApplicationPath(): string {
+export function packagedApplicationPath(): string {
   const path = realpathSync(resolve(requireEnv("QDEVBOT_DESKTOP_APP_PATH")));
   if (!path.endsWith(".app") || !statSync(path).isDirectory()) {
     throw new Error(`QDEVBOT_DESKTOP_APP_PATH must name the real packaged .app: ${path}`);
@@ -190,7 +190,7 @@ export async function terminateIsolatedSupervisor(releaseHome: string): Promise<
   }
 }
 
-export async function launchPackagedApplication(releaseHome: string): Promise<ElectronApplication> {
+export async function launchPackagedApplication(releaseHome: string, extraArguments: string[] = []): Promise<ElectronApplication> {
   releaseHome = validatedReleaseHome(releaseHome);
   const executablePath = packagedExecutable();
   if (!existsSync(executablePath)) throw new Error(`Packaged executable does not exist: ${executablePath}`);
@@ -211,8 +211,26 @@ export async function launchPackagedApplication(releaseHome: string): Promise<El
   return electron.launch({
     executablePath,
     env: appEnvironment,
-    args: [`--user-data-dir=${userDataDirectory}`, "--disable-updates"],
+    args: [`--user-data-dir=${userDataDirectory}`, "--disable-updates", ...extraArguments],
   });
+}
+
+export async function waitForZeroWindows(nativeApp: ElectronApplication, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (nativeApp.windows().length === 0) return;
+    await delay(50);
+  }
+  throw new Error(`Packaged QDevBot still has ${nativeApp.windows().length} window(s) after Cmd+W`);
+}
+
+export async function reopenWindowThroughLaunchServices(nativeApp: ElectronApplication): Promise<Page> {
+  if (nativeApp.windows().length !== 0) throw new Error("LaunchServices reopen requires the zero-window background state");
+  const window = nativeApp.waitForEvent("window", { timeout: 30_000 });
+  execFileSync("/usr/bin/open", [packagedApplicationPath()], { stdio: "ignore" });
+  const page = await window;
+  rejectDevelopmentWindow(page);
+  return page;
 }
 
 export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
@@ -228,7 +246,9 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
   }, { scope: "worker" }],
   releaseModel: [async ({ releaseHome }, use) => {
     const suite = process.env.QDEVBOT_RELEASE_SUITE;
-    const kind = suite === "native-paid" ? "paid" : suite === "native-simulated-journey" ? "deterministic" : null;
+    const kind = suite === "native-paid" ? "paid"
+      : suite?.startsWith("native-simulated-") || suite === "native-accessibility" ? "deterministic"
+        : null;
     const fixture = kind ? await startReleaseModelFixture(kind, releaseHome) : null;
     await use(fixture);
     await fixture?.close();
@@ -249,7 +269,7 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
   },
   qdevbotWebview: async ({ appWindow }, use) => {
     rejectDevelopmentWindow(appWindow);
-    await use(await discoverCodeOssWebviewPanelFrame(appWindow));
+    await use(await discoverPrimaryWorkbenchFrame(appWindow));
   },
   jupyterLabFrame: async ({ qdevbotWebview }, use) => {
     await use(await discoverNestedJupyterLabFrame(qdevbotWebview, { timeoutMs: 90_000 }));

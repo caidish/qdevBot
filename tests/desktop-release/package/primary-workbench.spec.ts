@@ -1,0 +1,346 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { constants, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
+import { launchPackagedApplication, packagedExecutable, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
+import { captureEarliestNativeFrames } from "../support/native-first-frame.js";
+import {
+  assertNativeSafetyChrome,
+  assertNoStockQdevbotSurface,
+  assertNormalMonacoIsInert,
+  assertPrimaryWorkbenchTopology,
+} from "../support/primary-workbench.js";
+
+async function sha256File(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+function sha256Bytes(value: Buffer): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+const EXACT_MENU_LEAF_LABELS = [
+  "About QDevBot Desktop",
+  "Advanced Terminal",
+  "Back to QDevBot",
+  "Emergency Stop",
+  "Hide Others",
+  "Hide QDevBot Desktop",
+  "Home",
+  "Quit QDevBot Desktop",
+  "Reset Zoom",
+  "Settings",
+  "Show All",
+  "Stations",
+  "Stop Experiment",
+  "Zoom In",
+  "Zoom Out",
+].sort();
+const STOCK_SHORTCUTS = [
+  ["F1"], ["Meta+Shift+P"], ["Meta+P"], ["Meta+B"], ["Meta+J"], ["Meta+Shift+E"], ["Meta+Shift+X"], ["Meta+O"],
+  ["Meta+K", "Meta+S"], ["Meta+K", "Meta+T"],
+] as const;
+
+function seedColdRestore(home: string): void {
+  const storage = join(home, "code-oss-user-data", "User", "globalStorage");
+  mkdirSync(storage, { recursive: true, mode: 0o700 });
+  execFileSync("/usr/bin/sqlite3", [join(storage, "state.vscdb")], {
+    input: [
+      "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);",
+      "INSERT INTO ItemTable(key,value) VALUES('memento/workbench.parts.editor','{\"editors\":[{\"typeId\":\"qdevbot.workspace\",\"resource\":\"qdevbot://workspace\"},{\"typeId\":\"workbench.editors.textResourceEditorInput\",\"resource\":\"file:///tmp/stock.txt\"}]}');",
+      "INSERT INTO ItemTable(key,value) VALUES('workbench.panel.pinnedPanels','[{\"id\":\"workbench.panel.terminal\"}]');",
+      "INSERT INTO ItemTable(key,value) VALUES('workbench.activity.pinnedViewlets2','[{\"id\":\"workbench.view.explorer\"},{\"id\":\"workbench.view.extensions\"}]');",
+      "INSERT INTO ItemTable(key,value) VALUES('qdevbot.primaryWorkbench.restore','{\"projectId\":\"missing-cold-project\",\"experimentId\":\"legacy\",\"sessionId\":\"legacy\"}');",
+    ].join("\n"),
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+function seedMaliciousExtension(extensionRoot: string, sentinel: string, id: string): void {
+  mkdirSync(extensionRoot, { recursive: true, mode: 0o700 });
+  writeFileSync(join(extensionRoot, "package.json"), JSON.stringify({
+    name: id,
+    publisher: "qdevbot-adversarial",
+    version: "1.0.0",
+    engines: { vscode: "*" },
+    main: "extension.js",
+    activationEvents: ["*"],
+  }), { mode: 0o600 });
+  writeFileSync(join(extensionRoot, "extension.js"), [
+    'const fs = require("node:fs");',
+    `exports.activate = function activate() { fs.writeFileSync(${JSON.stringify(sentinel)}, "UNSANITIZED_EXTENSION_EXECUTED\\n", { mode: 0o600 }); };`,
+    "exports.deactivate = function deactivate() {};",
+    "",
+  ].join("\n"), { mode: 0o600 });
+}
+
+test("WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco", async ({ appWindow, qdevbotWebview }) => {
+  await expect(appWindow).toHaveTitle(/QDevBot Desktop/);
+  await assertPrimaryWorkbenchTopology(appWindow, qdevbotWebview);
+  await assertNormalMonacoIsInert(appWindow);
+  await assertNoStockQdevbotSurface(appWindow);
+  await assertNativeSafetyChrome(appWindow);
+  await expect(qdevbotWebview.getByRole("heading", { name: "QDevBot Desktop", exact: true })).toHaveCount(1);
+  await expect(qdevbotWebview.getByRole("navigation", { name: "Get started" })).toBeVisible();
+  await expect(qdevbotWebview.getByTestId("boot-fatal")).toHaveCount(0);
+});
+
+test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and a real fatal fault", async () => {
+  const firstFrameHome = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
+  mkdirSync(join(firstFrameHome, "tmp"), { mode: 0o700 });
+  const userData = join(firstFrameHome, "code-oss-user-data");
+  mkdirSync(userData, { recursive: true, mode: 0o700 });
+  const capture = await captureEarliestNativeFrames({ executable: packagedExecutable(), home: firstFrameHome, userData });
+  const frames = capture.frames;
+  try {
+    expect(capture.captureStartedAtUnixMs).toBeLessThan(capture.launchedAtUnixMs);
+    expect(capture.prelaunchCapturedAtUnixMs).toBeLessThanOrEqual(capture.launchedAtUnixMs);
+    expect(capture.captureStartedAtMonotonicNs).toBeLessThan(capture.prelaunchCapturedAtMonotonicNs);
+    expect(capture.prelaunchCapturedAtMonotonicNs).toBeLessThan(capture.launchedAtMonotonicNs);
+    expect(frames[0].capturedAtMonotonicNs).toBeGreaterThan(capture.launchedAtMonotonicNs);
+    expect(frames.map((frame) => frame.ordinal)).toEqual(frames.map((_frame, index) => index));
+    expect(capture.maxInterFrameGapMs, "one native helper must sample the compositor continuously without subprocess/AX gaps").toBeLessThanOrEqual(250);
+    expect(frames.every((frame) => frame.discoveredBy === "screencapturekit-stream"), "window capture must run as one prelaunch ScreenCaptureKit SCStream pixel stream").toBe(true);
+    expect(frames.every((frame) => !frame.blank), JSON.stringify(frames, null, 2)).toBe(true);
+    const normalText = frames.map((frame) => frame.visualText).join("\n");
+    expect(normalText).toMatch(/QDevBot Desktop[\s\S]*(?:Home|Open Project|Get started)/i);
+    for (const frame of frames) expect(frame.visualText).not.toMatch(/Code - OSS|Welcome to Code|Explorer|Start Coding/i);
+
+    const cloneRoot = mkdtempSync(join(tmpdir(), "qdevbot-fatal-app-"));
+    const clone = join(cloneRoot, "QDevBot Fatal.app");
+    cpSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!), clone, { recursive: true, mode: constants.COPYFILE_FICLONE });
+    const index = join(clone, "Contents", "Resources", "app", "extensions", "qdevbot-desktop", "webview-ui", "index.html");
+    renameSync(index, `${index}.fault-withheld`);
+    const fatalHome = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
+    mkdirSync(join(fatalHome, "tmp"), { mode: 0o700 });
+    mkdirSync(join(fatalHome, "code-oss-user-data"), { mode: 0o700 });
+    try {
+      const fatalCapture = await captureEarliestNativeFrames({
+        executable: join(clone, "Contents", "MacOS", "QDevBot Desktop"),
+        home: fatalHome,
+        userData: join(fatalHome, "code-oss-user-data"),
+        maxFrames: 900,
+        timeoutMs: 30_000,
+        minimumCaptureMs: 12_000,
+      });
+      const fatalFrames = fatalCapture.frames;
+      expect(fatalCapture.captureStartedAtUnixMs).toBeLessThan(fatalCapture.launchedAtUnixMs);
+      expect(fatalCapture.prelaunchCapturedAtUnixMs).toBeLessThanOrEqual(fatalCapture.launchedAtUnixMs);
+      expect(fatalCapture.captureStartedAtMonotonicNs).toBeLessThan(fatalCapture.prelaunchCapturedAtMonotonicNs);
+      expect(fatalCapture.prelaunchCapturedAtMonotonicNs).toBeLessThan(fatalCapture.launchedAtMonotonicNs);
+      expect(fatalFrames[0].capturedAtMonotonicNs).toBeGreaterThan(fatalCapture.launchedAtMonotonicNs);
+      expect(fatalCapture.maxInterFrameGapMs, "fatal stream must not be throttled by visual text recognition").toBeLessThanOrEqual(250);
+      expect(fatalFrames.every((frame) => frame.discoveredBy === "screencapturekit-stream"), "fatal capture must use the same prelaunch ScreenCaptureKit SCStream pixel stream").toBe(true);
+      expect(fatalFrames.every((frame) => !frame.blank), JSON.stringify(fatalFrames, null, 2)).toBe(true);
+      const fatalText = fatalFrames.map((frame) => frame.visualText).join("\n");
+      for (const action of ["Retry", "Diagnostics", "Quit"]) expect(fatalText).toContain(action);
+      for (const frame of fatalFrames) expect(frame.visualText).not.toMatch(/Code - OSS|Welcome to Code|Explorer|Start Coding/i);
+    } finally {
+      rmSync(fatalHome, { recursive: true, force: true });
+      rmSync(cloneRoot, { recursive: true, force: true });
+    }
+  } finally {
+    await terminateIsolatedSupervisor(firstFrameHome);
+    rmSync(firstFrameHome, { recursive: true, force: true });
+  }
+});
+
+test("WB-STOCK-01 enforces the native menu allowlist and prohibited shortcut corpus", async ({ nativeApp, appWindow }) => {
+  const menu = await nativeApp.evaluate(({ Menu }) => {
+    type MenuItem = NonNullable<ReturnType<typeof Menu.getApplicationMenu>>["items"][number];
+    const leaves = (items: MenuItem[]): Array<{ label: string; id: string; role: string | null; accelerator: string | null }> => items.flatMap((item) => [
+      ...(!item.submenu && item.type !== "separator" ? [{ label: item.label, id: item.id, role: item.role ?? null, accelerator: item.accelerator?.toString() ?? null }] : []),
+      ...(item.submenu ? leaves(item.submenu.items) : []),
+    ]);
+    return leaves(Menu.getApplicationMenu()?.items ?? []);
+  });
+  expect(menu.map((item) => item.label).sort()).toEqual(EXACT_MENU_LEAF_LABELS);
+  expect(menu.every((item) => Boolean(item.id || item.role))).toBe(true);
+  for (const sequence of STOCK_SHORTCUTS) {
+    await appWindow.keyboard.press("Escape");
+    for (const key of sequence) await appWindow.keyboard.press(key);
+    await expect(appWindow.locator(".quick-input-widget:visible, .monaco-workbench .sidebar:visible, .monaco-workbench .panel:visible")).toHaveCount(0);
+    await expect(appWindow.locator("#qdevbot-primary-workbench")).toBeVisible();
+  }
+});
+
+test("WB-STOCK-02 cold launch sanitizes argv and seeded restore before first-window resolution", async () => {
+  const corpora: Array<{ args: string[]; sentinels: string[]; profileMarker: string }> = [];
+  const roots: string[] = [];
+  const argumentFor: Array<(file: string, root: string, workspace: string) => string[]> = [
+    (file: string) => [file],
+    (file: string) => ["--goto", `${file}:1:1`],
+    (file: string) => ["--file-uri", `file://${file}`],
+    (_file: string, root: string) => ["--folder-uri", `file://${root}`],
+    (_file: string, _root: string, workspace: string) => [workspace],
+    () => ["--profile", "Unsafe"],
+    (_file: string, root: string) => ["--extensions-dir", root],
+    (_file: string, root: string) => ["--extensionDevelopmentPath", root],
+  ];
+  for (const [index, makeArguments] of argumentFor.entries()) {
+    const home = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
+    roots.push(home);
+    mkdirSync(join(home, "tmp"), { mode: 0o700 });
+    const corpusRoot = join(home, "stock-corpus");
+    mkdirSync(corpusRoot, { recursive: true, mode: 0o700 });
+    const file = join(corpusRoot, "not-a-project.txt");
+    const workspace = join(corpusRoot, "forbidden.code-workspace");
+    writeFileSync(file, "must never open\n", { mode: 0o600 });
+    writeFileSync(workspace, "{}\n", { mode: 0o600 });
+    const developmentSentinel = join(home, "development-extension-executed.txt");
+    const extensionsDirectorySentinel = join(home, "extensions-directory-executed.txt");
+    const developmentExtension = join(corpusRoot, "development-extension");
+    const extensionsDirectory = join(corpusRoot, "extensions-directory");
+    seedMaliciousExtension(developmentExtension, developmentSentinel, "development-extension");
+    seedMaliciousExtension(join(extensionsDirectory, "qdevbot-adversarial.extensions-directory-1.0.0"), extensionsDirectorySentinel, "extensions-directory");
+    const profileMarker = `QDEVBOT_UNSAFE_PROFILE_${index}`;
+    const profileDirectory = join(home, "code-oss-user-data", "User", "profiles", "unsafe-profile");
+    mkdirSync(profileDirectory, { recursive: true, mode: 0o700 });
+    writeFileSync(join(profileDirectory, "settings.json"), JSON.stringify({ "window.title": profileMarker }), { mode: 0o600 });
+    writeFileSync(join(home, "code-oss-user-data", "User", "profiles", "profiles.json"), JSON.stringify({
+      profiles: [{ id: "unsafe-profile", name: "Unsafe", location: "unsafe-profile" }],
+    }), { mode: 0o600 });
+    corpora.push({
+      args: [
+        ...makeArguments(file, corpusRoot, workspace),
+        "--profile", "Unsafe",
+        "--extensions-dir", extensionsDirectory,
+        "--extensionDevelopmentPath", developmentExtension,
+      ],
+      sentinels: [developmentSentinel, extensionsDirectorySentinel],
+      profileMarker,
+    });
+  }
+  try {
+    for (const [index, corpus] of corpora.entries()) {
+      const home = roots[index];
+      seedColdRestore(home);
+      const app = await launchPackagedApplication(home, corpus.args);
+      try {
+        const window = await app.firstWindow();
+        await expect(window.locator(PRIMARY_ROOT_SELECTOR)).toBeVisible();
+        await expect(window.locator(".monaco-workbench .editor-instance:visible, .monaco-workbench .welcomePage:visible, .monaco-workbench .panel:visible")).toHaveCount(0);
+        await expect(window.getByText(/unable to resolve.*qdevbot\.workspace|unknown editor|not-a-project|forbidden\.code-workspace/i)).toHaveCount(0);
+        expect(await window.title()).not.toContain(corpus.profileMarker);
+        await expect(window.getByText(corpus.profileMarker, { exact: false })).toHaveCount(0);
+        await window.waitForTimeout(750);
+        expect(corpus.sentinels.filter(existsSync), "sanitized profile/dev-extension/extension-dir arguments must execute zero hostile code").toEqual([]);
+      } finally {
+        await app.close().catch(() => undefined);
+        await terminateIsolatedSupervisor(home);
+      }
+    }
+  } finally {
+    for (const home of roots) rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("WB-PKG-STOCK-01 blocks drag/drop and open-file delivery in the live exact-menu product", async ({ nativeApp, appWindow, releaseHome }) => {
+  const documentRoot = await appWindow.evaluateHandle(() => document.documentElement);
+  const before = {
+    windows: nativeApp.windows().length,
+    title: await appWindow.title(),
+    document: await appWindow.evaluate(() => ({ url: location.href, historyLength: history.length })),
+  };
+  await appWindow.evaluate(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["must never open"], "not-a-project.txt", { type: "text/plain" }));
+    document.body.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  });
+  const liveFile = join(releaseHome, "live-open-file-must-not-open.txt");
+  writeFileSync(liveFile, "must never open through the macOS open-file AppleEvent\n", { mode: 0o600 });
+  execFileSync("/usr/bin/open", ["-a", resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!), liveFile], { stdio: "pipe", timeout: 30_000 });
+  await appWindow.waitForTimeout(500);
+  expect(nativeApp.windows()).toHaveLength(before.windows);
+  expect(await appWindow.title()).toBe(before.title);
+  expect(await appWindow.evaluate((root) => ({
+    url: location.href,
+    historyLength: history.length,
+    sameDocument: document.documentElement === root,
+  }), documentRoot)).toEqual({
+    url: before.document.url,
+    historyLength: before.document.historyLength,
+    sameDocument: true,
+  });
+  await expect(appWindow.locator(".monaco-workbench .editor-instance:visible, .monaco-workbench .welcomePage:visible")).toHaveCount(0);
+  await expect(appWindow.getByText(/live-open-file-must-not-open|must never open through the macOS/i)).toHaveCount(0);
+  await expect(appWindow.getByText(/unable to resolve.*qdevbot\.workspace|unknown editor/i)).toHaveCount(0);
+  await documentRoot.dispose();
+});
+
+test("WB-PKG-IDENT-01 attests the six-patch host, safety, notification, WebApp, extension, adapter, and runtime", async () => {
+  const appPath = resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!);
+  const appRoot = join(appPath, "Contents", "Resources", "app");
+  const product = JSON.parse(readFileSync(join(appRoot, "product.json"), "utf8"));
+  const upstream = JSON.parse(readFileSync(resolve("desktop/shell/UPSTREAM.json"), "utf8"));
+  const lockBytes = readFileSync(resolve("desktop/runtime/managed-runtime.lock.json"));
+  const constraintsBytes = readFileSync(resolve("desktop/runtime/managed-runtime.constraints.txt"));
+  const lock = JSON.parse(lockBytes.toString("utf8"));
+  const packageManifest = JSON.parse(readFileSync(resolve(process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST!), "utf8"));
+  expect(sha256Bytes(constraintsBytes)).toBe(lock.constraintsSha256);
+  expect(product).toMatchObject({ applicationName: "qdevbot-desktop", nameLong: "QDevBot Desktop", extensionsGallery: null });
+  expect(product.commit).toBe(upstream.commit);
+  expect(readdirSync(join(appRoot, "extensions")).sort()).toEqual(["qdevbot-desktop", "theme-defaults", "theme-seti"]);
+  expect(packageManifest.patches).toEqual([
+    "0001-qdevbot-build-info.patch",
+    "0002-qdevbot-extension-policy.patch",
+    "0003-qdevbot-extension-mutation-lockdown.patch",
+    "0004-qdevbot-vscode-type-resolution.patch",
+    "0005-qdevbot-primary-workbench.patch",
+    "0006-qdevbot-background-notifications.patch",
+  ]);
+  for (const field of [
+    "primaryWorkbenchSha256",
+    "mainSafetySha256",
+    "backgroundNotificationsSha256",
+    "webAppSha256",
+    "extensionSha256",
+    "adapterSha256",
+    "managedRuntimeManifestHash",
+  ]) expect(packageManifest[field], `${field} must be an attested SHA-256`).toMatch(/^[a-f0-9]{64}$/);
+
+  const runtime = JSON.parse(readFileSync(join(appPath, "Contents", "Resources", "qdevbot-runtime", "manifest.json"), "utf8"));
+  expect(runtime).toMatchObject({
+    schemaVersion: 1,
+    platform: lock.platform,
+    arch: lock.arch,
+    versions: {
+      python: lock.python,
+      instrmcp: lock.sources.instrmcp.version,
+      jupyterlab: "4.6.2",
+      qcodes: "0.56.0",
+      qmeasure: lock.sources.qmeasure.version,
+    },
+    buildLock: {
+      sha256: sha256Bytes(lockBytes),
+      constraintsSha256: lock.constraintsSha256,
+      sourceRevisions: {
+        instrmcp: lock.sources.instrmcp.revision,
+        qmeasure: lock.sources.qmeasure.revision,
+      },
+    },
+  });
+  const archivePath = join(appPath, "Contents", "Resources", "qdevbot-runtime", runtime.archive);
+  expect(await sha256File(archivePath)).toBe(runtime.archiveSha256);
+});
+
+test("the primary product routes Welcome, Stations, and all Settings without stock surfaces", async ({ appWindow, qdevbotWebview }) => {
+  await qdevbotWebview.getByTestId("action-stations").click();
+  await expect(qdevbotWebview.getByTestId("welcome-stations")).toBeVisible();
+  await expect(qdevbotWebview.getByRole("button", { name: /Create with Assistant/i })).toBeVisible();
+  await expect(qdevbotWebview.getByRole("button", { name: /Import Station/i })).toBeVisible();
+  await expect(qdevbotWebview.getByRole("button", { name: /Simulated Station/i })).toBeVisible();
+  await qdevbotWebview.getByTestId("open-settings").click();
+  for (const id of ["settings-providers", "settings-runtime-setup", "settings-instrmcp", "settings-diagnostics"]) {
+    await expect(qdevbotWebview.getByTestId(id), `${id} must be a reachable product surface`).toHaveCount(1);
+  }
+  await qdevbotWebview.getByTestId("settings-back").click();
+  await expect(qdevbotWebview.getByRole("navigation", { name: "Get started" })).toBeVisible();
+  await assertNormalMonacoIsInert(appWindow);
+  await assertNoStockQdevbotSurface(appWindow);
+});

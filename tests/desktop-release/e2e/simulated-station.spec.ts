@@ -1,12 +1,14 @@
-import { discoverCodeOssWebviewPanelFrame } from "../support/frame-discovery.js";
+import { discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
 import {
-  launchPackagedApplication,
   readIsolatedSupervisorProcess,
   rejectDevelopmentWindow,
+  reopenWindowThroughLaunchServices,
   test,
   expect,
+  waitForZeroWindows,
 } from "../support/native-app.js";
 import { finishTutorialRecovery, inspectTutorialOutputs, runTutorialToResult } from "../support/tutorial-journey.js";
+import { NATIVE_SAFETY_SELECTORS } from "../support/primary-workbench.js";
 
 test.describe.serial("packaged simulated-Station journey", () => {
   test("Skip has zero Project side effects and remains reversible", async ({ qdevbotWebview }) => {
@@ -18,28 +20,30 @@ test.describe.serial("packaged simulated-Station journey", () => {
     await expect(qdevbotWebview.getByTestId("action-tutorial")).toBeVisible();
   });
 
-  test("runs plan, real Jupyter consent, simulated measurement, data, dashboard, recovery, and Stop", async ({ qdevbotWebview, releaseModel }) => {
+  test("runs plan, real Jupyter consent, simulated measurement, data, dashboard, recovery, and Stop", async ({ appWindow, qdevbotWebview, releaseModel }) => {
     expect(releaseModel?.kind).toBe("deterministic");
     const { measurementId } = await runTutorialToResult(qdevbotWebview);
     await inspectTutorialOutputs(qdevbotWebview, measurementId);
-    await finishTutorialRecovery(qdevbotWebview);
+    await finishTutorialRecovery(qdevbotWebview, appWindow);
     await expect(qdevbotWebview.getByTestId("tutorial-keep")).toBeVisible();
     await qdevbotWebview.getByTestId("tutorial-keep").click();
     await expect(qdevbotWebview.getByTestId("active-project-card")).toBeVisible();
   });
 
-  test("the active-control safety UI binds Stop and Emergency Stop to the real owner", async ({ qdevbotWebview }) => {
+  test("the main-owned safety UI binds Stop and Emergency Stop to the real owner", async ({ appWindow, qdevbotWebview }) => {
     await qdevbotWebview.getByTestId("return-active-project").click();
     await qdevbotWebview.getByTestId("exp-start-control").click();
     const switchDialog = qdevbotWebview.getByTestId("switch-control-confirm");
     if (await switchDialog.count()) await qdevbotWebview.getByTestId("switch-control-yes").click();
     await expect(qdevbotWebview.getByTestId("safety-strip")).toBeVisible({ timeout: 180_000 });
-    await qdevbotWebview.getByTestId("exp-stop").click();
-    await expect(qdevbotWebview.getByTestId("stop-preview")).toBeVisible();
-    await qdevbotWebview.getByTestId("stop-cancel").click();
-    await qdevbotWebview.getByTestId("exp-estop").click();
-    await expect(qdevbotWebview.getByTestId("estop-confirm")).toContainText(/bypasses the Agent and the notebook/i);
-    await qdevbotWebview.getByTestId("estop-confirm-yes").click();
+    await expect(qdevbotWebview.getByTestId("exp-stop")).toHaveCount(0);
+    await expect(qdevbotWebview.getByTestId("exp-estop")).toHaveCount(0);
+    await appWindow.locator(NATIVE_SAFETY_SELECTORS.stop).click();
+    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog)).toBeVisible();
+    await appWindow.getByRole("button", { name: "Cancel", exact: true }).click();
+    await appWindow.locator(NATIVE_SAFETY_SELECTORS.estop).click();
+    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.estopDialog)).toContainText(/bypasses the Agent and the notebook/i);
+    await appWindow.getByRole("button", { name: /Emergency Stop now/i }).click();
     await expect(qdevbotWebview.getByTestId("safety-strip")).toHaveCount(0, { timeout: 120_000 });
     const safetyLock = qdevbotWebview.getByTestId("safety-lock-banner");
     await expect(safetyLock).toBeVisible();
@@ -49,8 +53,9 @@ test.describe.serial("packaged simulated-Station journey", () => {
     await expect(safetyLock).toHaveCount(0);
   });
 
-  test("reattaches the same live Session and safety state after the packaged app closes", async ({
+  test("reattaches the same live Session after Cmd+W and LaunchServices reopen in the same app process", async ({
     nativeApp,
+    appWindow,
     qdevbotWebview,
     releaseHome,
   }, testInfo) => {
@@ -60,26 +65,23 @@ test.describe.serial("packaged simulated-Station journey", () => {
     await expect(qdevbotWebview.getByTestId("safety-strip")).toBeVisible({ timeout: 180_000 });
 
     const sessionId = (await qdevbotWebview.getByTestId("session-id").innerText()).trim();
-    const safetyOwner = (await qdevbotWebview.getByTestId("safety-strip-owner").innerText()).trim();
+    const safetyOwner = (await appWindow.locator(NATIVE_SAFETY_SELECTORS.owner).innerText()).trim();
     expect(sessionId).not.toBe("");
     expect(safetyOwner).not.toBe("");
-    await qdevbotWebview.getByTestId("exp-stop").click();
-    await expect(qdevbotWebview.getByTestId("stop-preview")).toBeVisible();
-    const safetyPreview = (await qdevbotWebview.getByTestId("stop-preview").innerText()).trim();
-    await qdevbotWebview.getByTestId("stop-cancel").click();
 
     const beforeClose = readIsolatedSupervisorProcess(releaseHome);
     expect(beforeClose, "active control must be owned by the isolated persistent supervisor").not.toBeNull();
-    await nativeApp.close();
+    const applicationPid = nativeApp.process().pid;
+    await appWindow.keyboard.press("Meta+W");
+    await waitForZeroWindows(nativeApp);
     const whileClosed = readIsolatedSupervisorProcess(releaseHome);
-    expect(whileClosed?.pid, "closing the real app must leave its supervisor alive").toBe(beforeClose?.pid);
+    expect(whileClosed?.pid, "closing the window must leave its supervisor alive").toBe(beforeClose?.pid);
 
-    const relaunched = await launchPackagedApplication(releaseHome);
+    const relaunchedWindow = await reopenWindowThroughLaunchServices(nativeApp);
     try {
-      const relaunchedWindow = await relaunched.firstWindow();
       rejectDevelopmentWindow(relaunchedWindow);
       relaunchedWindow.on("domcontentloaded", () => rejectDevelopmentWindow(relaunchedWindow));
-      const reattachedWebview = await discoverCodeOssWebviewPanelFrame(relaunchedWindow, { timeoutMs: 90_000 });
+      const reattachedWebview = await discoverPrimaryWorkbenchFrame(relaunchedWindow, { timeoutMs: 90_000 });
 
       const activeProjectCard = reattachedWebview.getByTestId("active-project-card");
       const safetyStrip = reattachedWebview.getByTestId("safety-strip");
@@ -92,13 +94,13 @@ test.describe.serial("packaged simulated-Station journey", () => {
       }
       await expect(reattachedWebview.getByTestId("safety-strip")).toBeVisible({ timeout: 180_000 });
       await expect(reattachedWebview.getByTestId("session-id")).toHaveText(sessionId);
-      await expect(reattachedWebview.getByTestId("safety-strip-owner")).toHaveText(safetyOwner);
+      await expect(relaunchedWindow.locator(NATIVE_SAFETY_SELECTORS.owner)).toHaveText(safetyOwner);
       expect(readIsolatedSupervisorProcess(releaseHome)?.pid).toBe(beforeClose?.pid);
+      expect(nativeApp.process().pid).toBe(applicationPid);
 
-      await reattachedWebview.getByTestId("exp-stop").click();
-      await expect(reattachedWebview.getByTestId("stop-preview")).toBeVisible();
-      await expect(reattachedWebview.getByTestId("stop-preview")).toHaveText(safetyPreview);
-      await reattachedWebview.getByTestId("stop-confirm").click();
+      await relaunchedWindow.locator(NATIVE_SAFETY_SELECTORS.stop).click();
+      await expect(relaunchedWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog)).toBeVisible();
+      await relaunchedWindow.getByRole("button", { name: /Stop and run safety finalization/i }).click();
       await expect(reattachedWebview.getByTestId("safety-strip")).toHaveCount(0, { timeout: 120_000 });
 
       await testInfo.attach("packaged-background-survival.json", {
@@ -108,12 +110,15 @@ test.describe.serial("packaged simulated-Station journey", () => {
           supervisorPid: beforeClose?.pid,
           survivedAppClose: true,
           reattached: true,
+          sameApplicationPid: true,
           finalAction: "Stop and run safety finalization",
         }, null, 2)),
         contentType: "application/json",
       });
     } finally {
-      await relaunched.close().catch(() => undefined);
+      // Keep one packaged window available for the remaining serial native
+      // boundary specs. The worker fixture owns final application teardown.
+      expect(nativeApp.windows()).toContain(relaunchedWindow);
     }
   });
 });

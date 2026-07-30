@@ -1,21 +1,117 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { evaluateNodeTap, evaluatePlaywrightReport, evaluateVitestReport } from "./release-gate-lib.mjs";
-import { validateReleaseRegistry } from "./registry-lib.mjs";
+import { sha256File, sha256Text, sha256Tree } from "../../../desktop/shell/integrity.mjs";
+import { EXPECTED_PATCHES, verifyObservedProcessTree, verifyPackageEvidence } from "./package-evidence.mjs";
+import {
+  evaluateManualOraclePlan,
+  evaluateNodeTap,
+  evaluatePlaywrightReport,
+  evaluateVitestReport,
+  verifyBehavioralComponentOracleTitles,
+  verifyRuntimeOracleTitles,
+} from "./release-gate-lib.mjs";
+import { validateGlobalOracleTitleBindings, validateReleaseRegistry } from "./registry-lib.mjs";
+import { verifyDisposableMacOsSession } from "./disposable-session.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
 const registry = JSON.parse(readFileSync(resolve(repoRoot, "tests/desktop/release-test-registry.json"), "utf8"));
 const clone = () => structuredClone(registry);
 
-test("the checked-in release registry is valid and intentionally small", () => {
+function write(path, value, mode) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, value, { encoding: "utf8", ...(mode ? { mode } : {}) });
+}
+
+function packageFixture(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-package-evidence-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const appPath = join(root, "QDevBot Desktop.app");
+  const appRoot = join(appPath, "Contents", "Resources", "app");
+  const extension = join(appRoot, "extensions", "qdevbot-desktop");
+  const executable = join(appPath, "Contents", "MacOS", "QDevBot Desktop");
+  write(executable, "fixture executable\n", 0o700);
+  chmodSync(executable, 0o700);
+  write(join(appRoot, "product.json"), JSON.stringify({
+    applicationName: "qdevbot-desktop",
+    nameLong: "QDevBot Desktop",
+    darwinBundleIdentifier: "com.qdevbot.desktop",
+    commit: "fabdb6a30b49f79a7aba0f2ad9df9b399473380f",
+    extensionsGallery: null,
+  }));
+  for (const theme of ["theme-defaults", "theme-seti"]) write(join(appRoot, "extensions", theme, "package.json"), "{}\n");
+  const primary = join(appRoot, "out", "vs", "workbench", "contrib", "qdevbot", "electron-sandbox", "qdevbotWorkbenchHost.js");
+  const safety = join(appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js");
+  const notifications = join(appRoot, "out", "vs", "code", "electron-main", "qdevbotBackgroundNotifications.js");
+  write(primary, "primary\n");
+  write(safety, "safety\n");
+  write(notifications, "notifications\n");
+  write(join(extension, "webview-ui", "index.html"), "<!doctype html>\n");
+  write(join(extension, "dist", "extension.js"), "export {};\n");
+  write(join(extension, "adapter", "cli.js"), "export {};\n");
+  const installManifest = { schemaVersion: 1, payloadSha256: "a".repeat(64), files: [], sourceInputs: {} };
+  write(join(extension, "INSTALL-MANIFEST.json"), JSON.stringify(installManifest));
+  const runtimePath = join(appPath, "Contents", "Resources", "qdevbot-runtime");
+  const runtimeManifestPath = join(runtimePath, "manifest.json");
+  const runtimeArchivePath = join(runtimePath, "runtime.tar.gz");
+  const runtimeManifest = { schemaVersion: 1, runtimeId: "fixture-runtime", archive: "runtime.tar.gz" };
+  write(runtimeManifestPath, JSON.stringify(runtimeManifest));
+  write(runtimeArchivePath, "runtime\n");
+  const runtime = {
+    manifest: runtimeManifest,
+    manifestPath: runtimeManifestPath,
+    archivePath: runtimeArchivePath,
+    manifestHash: sha256Text(JSON.stringify(runtimeManifest)),
+    archiveSha256: sha256File(runtimeArchivePath),
+  };
+  const runtimeLockPath = join(repoRoot, "desktop", "runtime", "managed-runtime.lock.json");
+  const runtimeConstraintsPath = join(repoRoot, "desktop", "runtime", "managed-runtime.constraints.txt");
+  const runtimeLock = JSON.parse(readFileSync(runtimeLockPath, "utf8"));
+  const manifest = {
+    schemaVersion: 1,
+    kind: "qdevbot-code-oss-macos-phase-one",
+    arch: process.arch,
+    universal: false,
+    appDirectory: "QDevBot Desktop.app",
+    codeOssCommit: "fabdb6a30b49f79a7aba0f2ad9df9b399473380f",
+    patches: EXPECTED_PATCHES,
+    preparedSourceSha256: "b".repeat(64),
+    policySha256: sha256File(join(repoRoot, "desktop", "shell", "extensions.allowlist.json")),
+    builtInExtensions: ["qdevbot-desktop", "theme-defaults", "theme-seti"],
+    primaryWorkbenchSha256: sha256File(primary),
+    mainSafetySha256: sha256File(safety),
+    backgroundNotificationsSha256: sha256File(notifications),
+    webAppSha256: sha256Tree(join(extension, "webview-ui"), { rejectSymlinks: true }),
+    adapterSha256: sha256Tree(join(extension, "adapter"), { rejectSymlinks: true }),
+    extensionSha256: sha256Tree(extension),
+    extensionManifestSha256: sha256Text(JSON.stringify(installManifest)),
+    managedRuntimeBundled: true,
+    managedRuntimeId: runtimeManifest.runtimeId,
+    managedRuntimeManifestHash: runtime.manifestHash,
+    managedRuntimeManifestSha256: sha256File(runtimeManifestPath),
+    managedRuntimeArchiveSha256: runtime.archiveSha256,
+    managedRuntimeBuildLockSha256: sha256File(runtimeLockPath),
+    managedRuntimeConstraintsSha256: sha256File(runtimeConstraintsPath),
+    managedRuntimeSourceRevisions: {
+      instrmcp: runtimeLock.sources.instrmcp.revision,
+      qmeasure: runtimeLock.sources.qmeasure.revision,
+    },
+    appSha256: sha256Tree(appPath),
+  };
+  const manifestPath = join(root, `PACKAGE-macos-${process.arch}.json`);
+  write(manifestPath, JSON.stringify(manifest));
+  return { root, appPath, appRoot, executable, manifestPath, manifest, runtime };
+}
+
+test("the checked-in release registry is valid and complete", () => {
   const result = validateReleaseRegistry(registry, repoRoot);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.counts, { requirements: 50, suites: 9, files: 89 });
+  assert.deepEqual(result.counts, { requirements: 50, suites: 17, files: 104, oracles: 76 });
 });
 
 test("registry validation fails closed on a missing registered file", () => {
@@ -50,11 +146,90 @@ test("registry validation keeps package and credentials at their real boundaries
   const paidTrace = clone();
   paidTrace.suites.find((entry) => entry.id === "native-paid").trace = "retain-on-failure";
   assert.match(validateReleaseRegistry(paidTrace, repoRoot).errors.join("\n"), /credential provisioning requires trace=off/);
+
+  const missingDisposable = clone();
+  delete missingDisposable.suites.find((entry) => entry.id === "native-cold-deeplink").requiresDisposableMacosSession;
+  assert.match(validateReleaseRegistry(missingDisposable, repoRoot).errors.join("\n"), /requiresDisposableMacosSession must be true/);
+
+  const disposableLie = clone();
+  disposableLie.suites.find((entry) => entry.id === "native-package").requiresDisposableMacosSession = true;
+  assert.match(validateReleaseRegistry(disposableLie, repoRoot).errors.join("\n"), /requiresDisposableMacosSession belongs only/);
+});
+
+test("registry validation rejects false final-product evidence and undeclared fixtures", () => {
+  const unitLie = clone();
+  Object.assign(unitLie.suites.find((entry) => entry.id === "contracts"), {
+    finalProductEvidence: true,
+  });
+  assert.match(validateReleaseRegistry(unitLie, repoRoot).errors.join("\n"), /requires evidenceClass packaged-native/);
+
+  const productMock = clone();
+  productMock.suites.find((entry) => entry.id === "native-simulated-journey").allowedProductMocks = ["fake-adapter"];
+  assert.match(validateReleaseRegistry(productMock, repoRoot).errors.join("\n"), /forbids product mocks|product-authored mocks/);
+
+  const externalFixture = clone();
+  externalFixture.suites.find((entry) => entry.id === "native-security").allowedExternalBoundaryFixtures = ["deterministic-model-provider"];
+  assert.match(validateReleaseRegistry(externalFixture, repoRoot).errors.join("\n"), /allowedExternalBoundaryFixtures/);
+
+  const missingPackage = clone();
+  missingPackage.suites.find((entry) => entry.id === "native-package").requiresRealComponents = ["primary-workbench", "adapter"];
+  assert.match(validateReleaseRegistry(missingPackage, repoRoot).errors.join("\n"), /requires the real packaged-app/);
+
+  const behavioralLie = clone();
+  behavioralLie.suites.find((entry) => entry.id === "native-simulated-boundaries").requiresBehavioralComponents.instrmcp = "WB-PKG-FIRSTFRAME-01";
+  assert.match(validateReleaseRegistry(behavioralLie, repoRoot).errors.join("\n"), /must use an automated oracle in the same suite/);
+
+  const inventedBehavioralComponent = clone();
+  inventedBehavioralComponent.suites.find((entry) => entry.id === "native-simulated-boundaries").requiresBehavioralComponents.fake = "WB-PKG-JUPYTER-01";
+  assert.match(validateReleaseRegistry(inventedBehavioralComponent, repoRoot).errors.join("\n"), /unknown behavioral component fake/);
+});
+
+test("registry validation requires packaged-native closure for native PRD requirements", () => {
+  const candidate = clone();
+  const ui005 = candidate.requirements.find((entry) => entry.id === "UI-005");
+  ui005.coveredBy = ui005.coveredBy.filter((suiteId) => suiteId !== "native-picker");
+  candidate.suites.find((entry) => entry.id === "native-picker").requirements =
+    candidate.suites.find((entry) => entry.id === "native-picker").requirements.filter((id) => id !== "UI-005");
+  assert.match(validateReleaseRegistry(candidate, repoRoot).errors.join("\n"), /UI-005: requires packaged-native final-product closure/);
+});
+
+test("registry validation requires every approved oracle to map to a registered executable test", () => {
+  const missing = clone();
+  missing.oracles = missing.oracles.filter((entry) => entry.id !== "WB-SAFE-UNIT-01");
+  assert.match(validateReleaseRegistry(missing, repoRoot).errors.join("\n"), /approved oracle is missing: WB-SAFE-UNIT-01/);
+
+  const unregistered = clone();
+  unregistered.oracles.find((entry) => entry.id === "WB-BRIDGE-01").file = "tests/desktop-codeoss/workbench-fixture.spec.ts";
+  assert.match(validateReleaseRegistry(unregistered, repoRoot).errors.join("\n"), /oracle file is not registered by suite codeoss-unit/);
+
+  const inventedPass = clone();
+  inventedPass.oracles.find((entry) => entry.id === "WB-BRIDGE-01").test = "this test does not exist";
+  assert.match(validateReleaseRegistry(inventedPass, repoRoot).errors.join("\n"), /exact executable test title must be discovered once/);
+
+  const inventedManual = clone();
+  inventedManual.oracles.find((entry) => entry.id === "WB-A11Y-VO-01").test = "invented manual verdict";
+  assert.match(validateReleaseRegistry(inventedManual, repoRoot).errors.join("\n"), /exact manual oracle heading must occur once/);
+
+  const omittedManualCase = clone();
+  omittedManualCase.manualCases = omittedManualCase.manualCases.filter((entry) => entry.id !== "MANUAL-ESTOP-01");
+  assert.match(validateReleaseRegistry(omittedManualCase, repoRoot).errors.join("\n"), /manualPlan has unregistered mandatory case/);
+
+  const inventedManualCase = clone();
+  inventedManualCase.manualCases.push({ id: "MANUAL-INVENTED-01", test: "Test: invented manual pass" });
+  assert.match(validateReleaseRegistry(inventedManualCase, repoRoot).errors.join("\n"), /heading\(s\) absent from manualPlan/);
+
+  assert.match(validateGlobalOracleTitleBindings(
+    [{ id: "WB-DUP-01", file: "one.ts", test: "WB-DUP-01 canonical" }],
+    new Map([
+      ["one.ts", ["WB-DUP-01 canonical"]],
+      ["two.ts", ["second standalone occurrence (WB-DUP-01): duplicate"]],
+    ]),
+  ).join("\n"), /exactly one discovered executable title globally; found 2/);
 });
 
 test("Vitest report evaluation rejects zero discovery, skip, todo, and failure", () => {
-  const pass = { numTotalTests: 2, numPassedTests: 2, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, success: true };
-  assert.deepEqual(evaluateVitestReport(pass), { tests: 2, errors: [] });
+  const pass = { numTotalTests: 2, numPassedTests: 2, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, success: true, testResults: [{ assertionResults: [{ title: "one" }, { title: "two" }] }] };
+  assert.deepEqual(evaluateVitestReport(pass), { tests: 2, titles: ["one", "two"], errors: [] });
   for (const report of [
     { ...pass, numTotalTests: 0, numPassedTests: 0 },
     { ...pass, numPassedTests: 1, numPendingTests: 1 },
@@ -64,17 +239,47 @@ test("Vitest report evaluation rejects zero discovery, skip, todo, and failure",
 });
 
 test("Playwright report evaluation rejects zero discovery and skipped/unexpected results", () => {
-  const passedTest = { title: "journey", status: "expected", results: [{ status: "passed" }] };
-  const pass = { suites: [{ specs: [{ tests: [passedTest] }] }], stats: { expected: 1, skipped: 0, unexpected: 0 } };
-  assert.deepEqual(evaluatePlaywrightReport(pass), { tests: 1, errors: [] });
+  const passedTest = { projectName: "", status: "expected", results: [{ status: "passed" }] };
+  const pass = { suites: [{ specs: [{ title: "journey", tests: [passedTest] }] }], stats: { expected: 1, skipped: 0, unexpected: 0 } };
+  assert.deepEqual(evaluatePlaywrightReport(pass), { tests: 1, titles: ["journey"], errors: [] });
   assert.notEqual(evaluatePlaywrightReport({ suites: [], stats: { expected: 0, skipped: 0, unexpected: 0 } }).errors.length, 0);
-  assert.notEqual(evaluatePlaywrightReport({ suites: [{ specs: [{ tests: [{ ...passedTest, status: "skipped", results: [{ status: "skipped" }] }] }] }], stats: { expected: 0, skipped: 1, unexpected: 0 } }).errors.length, 0);
+  assert.notEqual(evaluatePlaywrightReport({ suites: [{ specs: [{ title: "journey", tests: [{ ...passedTest, status: "skipped", results: [{ status: "skipped" }] }] }] }], stats: { expected: 0, skipped: 1, unexpected: 0 } }).errors.length, 0);
+  assert.match(evaluatePlaywrightReport({ suites: [{ specs: [{ tests: [passedTest] }] }], stats: { expected: 1, skipped: 0, unexpected: 0 } }).errors.join("\n"), /no executable title/);
 });
 
 test("Node TAP evaluation rejects zero discovery and skips", () => {
-  assert.deepEqual(evaluateNodeTap("# tests 2\n# pass 2\n# fail 0\n# skipped 0\n# todo 0\n"), { tests: 2, errors: [] });
+  assert.deepEqual(evaluateNodeTap("# Subtest: one\n# Subtest: two\n# tests 2\n# pass 2\n# fail 0\n# skipped 0\n# todo 0\n"), { tests: 2, titles: ["one", "two"], errors: [] });
   assert.notEqual(evaluateNodeTap("# tests 0\n# pass 0\n# fail 0\n# skipped 0\n# todo 0\n").errors.length, 0);
   assert.notEqual(evaluateNodeTap("# tests 2\n# pass 1\n# fail 0\n# skipped 1\n# todo 0\n").errors.length, 0);
+});
+
+test("runtime oracle validation requires one independently reported executable title", () => {
+  const oracles = [{ id: "WB-ONE-01", test: "WB-ONE-01 exact oracle" }];
+  assert.deepEqual(verifyRuntimeOracleTitles(oracles, ["WB-ONE-01 exact oracle"]), []);
+  assert.match(verifyRuntimeOracleTitles(oracles, []).join("\n"), /found 0/);
+  assert.match(verifyRuntimeOracleTitles(oracles, ["WB-ONE-01 exact oracle", "WB-ONE-01 exact oracle"]).join("\n"), /found 2/);
+  assert.deepEqual(verifyBehavioralComponentOracleTitles({ instrmcp: "WB-ONE-01" }, oracles, ["WB-ONE-01 exact oracle"]), []);
+  assert.match(verifyBehavioralComponentOracleTitles({ instrmcp: "WB-ONE-01" }, oracles, []).join("\n"), /did not pass exactly once/);
+  assert.match(verifyBehavioralComponentOracleTitles({ instrmcp: "WB-MISSING-01" }, oracles, []).join("\n"), /not uniquely registered/);
+});
+
+test("manual oracle evaluation requires every registered exact checked human verdict", () => {
+  const oracles = [
+    { id: "MANUAL-REAL-HARDWARE-01", test: "Test: real hardware" },
+    { id: "WB-A11Y-VO-01", test: "WB-A11Y-VO-01 — packaged VoiceOver journey" },
+  ];
+  const pass = "## Test: real hardware\n\n- [x] Pass\n\n## WB-A11Y-VO-01 — packaged VoiceOver journey\n\n- [x] Pass\n";
+  assert.deepEqual(evaluateManualOraclePlan(pass, oracles), {
+    evidence: [
+      { id: "MANUAL-REAL-HARDWARE-01", title: oracles[0].test, status: "passed" },
+      { id: "WB-A11Y-VO-01", title: oracles[1].test, status: "passed" },
+    ],
+    errors: [],
+  });
+  assert.match(evaluateManualOraclePlan(pass.replace("## Test: real hardware\n\n- [x] Pass", "## Test: real hardware\n\n- [ ] Pass / Fail"), oracles).errors.join("\n"), /MANUAL-REAL-HARDWARE-01: mandatory human sign-off is not passed/);
+  assert.match(evaluateManualOraclePlan(pass.replace("[x] Pass", "[ ] Skipped (requires human)"), oracles).errors.join("\n"), /not passed/);
+  assert.match(evaluateManualOraclePlan(`${pass}${pass}`, oracles).errors.join("\n"), /exactly once/);
+  assert.match(evaluateManualOraclePlan("", oracles).errors.join("\n"), /found 0/);
 });
 
 test("L4 fails before executing any suite when the packaged app is absent", () => {
@@ -89,4 +294,111 @@ test("L4 fails before executing any suite when the packaged app is absent", () =
   assert.equal(result.status, 1);
   assert.match(result.stderr, /QDEVBOT_DESKTOP_APP_PATH is required/);
   assert.doesNotMatch(result.stdout, /\[desktop-release\]/);
+});
+
+test("package evidence verifies identity and every declared hash cryptographically", (t) => {
+  const fixture = packageFixture(t);
+  const evidence = verifyPackageEvidence({
+    appPath: fixture.appPath,
+    manifestPath: fixture.manifestPath,
+    repoRoot,
+    runtimeVerifier: () => fixture.runtime,
+  });
+  assert.equal(evidence.executable, fixture.executable);
+  assert.equal(evidence.appSha256, fixture.manifest.appSha256);
+});
+
+test("cold LaunchServices readiness proves a clean disposable GUI user before open", (t) => {
+  const fixture = packageFixture(t);
+  const username = "qdevbot-release-fixture01";
+  const home = join(fixture.root, username);
+  mkdirSync(home, { mode: 0o700 });
+  chmodSync(home, 0o700);
+  const marker = join(home, ".qdevbot-disposable-session.json");
+  write(marker, `${JSON.stringify({
+    schemaVersion: 1,
+    kind: "qdevbot-disposable-macos-gui-session",
+    purpose: "qdevbot-native-cold-launch",
+    username,
+    uid: process.getuid(),
+    home,
+    nonce: "a".repeat(64),
+    bootSessionUuid: "fixture-boot-session",
+    createdAt: new Date().toISOString(),
+  })}\n`, 0o600);
+  const observed = {
+    platform: "darwin",
+    uid: process.getuid(),
+    username,
+    passwdHome: home,
+    effectiveHome: home,
+    consoleUser: username,
+    bootSessionUuid: "fixture-boot-session",
+    processes: [],
+  };
+  const evidence = verifyDisposableMacOsSession({ attestationPath: marker, executable: fixture.executable, observed });
+  assert.equal(evidence.home, home);
+  assert.deepEqual(evidence.initialPackageProcessPids, []);
+  assert.throws(() => verifyDisposableMacOsSession({
+    attestationPath: marker,
+    executable: fixture.executable,
+    observed: { ...observed, processes: [{ pid: 91, ppid: 1, uid: observed.uid, command: fixture.executable }] },
+  }), /zero existing packaged-app processes/);
+  assert.throws(() => verifyDisposableMacOsSession({
+    attestationPath: marker,
+    executable: fixture.executable,
+    observed: { ...observed, consoleUser: "somebody-else" },
+  }), /active GUI console session/);
+});
+
+test("package evidence fails closed on a tampered module, app hash, or manifest alias", (t) => {
+  const moduleTamper = packageFixture(t);
+  write(join(moduleTamper.appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js"), "tampered\n");
+  assert.throws(() => verifyPackageEvidence({ appPath: moduleTamper.appPath, manifestPath: moduleTamper.manifestPath, repoRoot, runtimeVerifier: () => moduleTamper.runtime }), /mainSafetySha256/);
+
+  const appTamper = packageFixture(t);
+  write(join(appTamper.appRoot, "unexpected.js"), "tampered\n");
+  assert.throws(() => verifyPackageEvidence({ appPath: appTamper.appPath, manifestPath: appTamper.manifestPath, repoRoot, runtimeVerifier: () => appTamper.runtime }), /appSha256/);
+
+  const alias = packageFixture(t);
+  alias.manifest.appDirectory = "Different.app";
+  write(alias.manifestPath, JSON.stringify(alias.manifest));
+  assert.throws(() => verifyPackageEvidence({ appPath: alias.appPath, manifestPath: alias.manifestPath, repoRoot, runtimeVerifier: () => alias.runtime }), /appDirectory/);
+
+  const productMock = packageFixture(t);
+  write(join(productMock.appRoot, "extensions", "qdevbot-desktop", "dist", "fixture-pass.js"), "export const pass = true;\n");
+  assert.throws(() => verifyPackageEvidence({ appPath: productMock.appPath, manifestPath: productMock.manifestPath, repoRoot, runtimeVerifier: () => productMock.runtime }), /mock\/fixture artifact/);
+
+  const buildInputTamper = packageFixture(t);
+  buildInputTamper.manifest.policySha256 = "0".repeat(64);
+  write(buildInputTamper.manifestPath, JSON.stringify(buildInputTamper.manifest));
+  assert.throws(() => verifyPackageEvidence({ appPath: buildInputTamper.appPath, manifestPath: buildInputTamper.manifestPath, repoRoot, runtimeVerifier: () => buildInputTamper.runtime }), /policySha256/);
+});
+
+test("process evidence requires the actual executable and named real components", (t) => {
+  const fixture = packageFixture(t);
+  const evidence = { schemaVersion: 1, expectedPackageExecutable: fixture.executable, observedPackageRootPids: [41], observedPackageOwnedPids: [41, 42, 43, 44], samples: [{ processes: [
+    { pid: 41, command: fixture.executable, packageOwned: true, packageExecutableRoot: true },
+    { pid: 42, command: `${fixture.appPath}/Contents/Frameworks/QDevBot Desktop Helper (Renderer)`, packageOwned: true, packageExecutableRoot: false },
+    { pid: 43, command: `${fixture.appPath}/Contents/MacOS/QDevBot Desktop --mode desktop-supervisor`, packageOwned: true, packageExecutableRoot: false },
+    { pid: 44, command: "/private/tmp/qdevbot-runtime/bin/python -I -S -c import runpy; runpy.run_module(\"jupyter\", run_name=\"__main__\") lab --no-browser", packageOwned: true, packageExecutableRoot: false },
+  ] }] };
+  assert.equal(verifyObservedProcessTree(evidence, { executable: fixture.executable }, ["codeoss-process-model", "adapter", "jupyterlab"]).observedPids, 4);
+  const withoutJupyter = structuredClone(evidence);
+  withoutJupyter.samples[0].processes = withoutJupyter.samples[0].processes.filter((row) => row.pid !== 44);
+  assert.throws(() => verifyObservedProcessTree(withoutJupyter, { executable: fixture.executable }, ["jupyterlab"]), /jupyterlab/);
+  const spoofedJupyter = structuredClone(evidence);
+  spoofedJupyter.samples[0].processes.find((row) => row.pid === 44).packageOwned = false;
+  assert.throws(() => verifyObservedProcessTree(spoofedJupyter, { executable: fixture.executable }, ["jupyterlab"]), /jupyterlab/);
+  assert.throws(() => verifyObservedProcessTree(evidence, { executable: fixture.executable }, ["invented-component"]), /classification is unknown/);
+  assert.throws(() => verifyObservedProcessTree(evidence, { executable: fixture.executable }, ["instrmcp"]), /classification is unknown/);
+  assert.throws(() => verifyObservedProcessTree(evidence, { executable: fixture.executable }, ["qcodes"]), /classification is unknown/);
+  assert.throws(() => verifyObservedProcessTree({ schemaVersion: 1, samples: [] }, { executable: fixture.executable }, []), /missing or empty/);
+  assert.throws(() => verifyObservedProcessTree({
+    schemaVersion: 1,
+    expectedPackageExecutable: fixture.executable,
+    observedPackageRootPids: [],
+    observedPackageOwnedPids: [],
+    samples: [{ processes: [] }],
+  }, { executable: fixture.executable }, []), /application executable/);
 });

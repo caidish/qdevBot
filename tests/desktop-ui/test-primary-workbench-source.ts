@@ -1,0 +1,465 @@
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+const repositoryRoot = resolve(new URL("../..", import.meta.url).pathname);
+const pin = JSON.parse(readFileSync(join(repositoryRoot, "desktop/shell/UPSTREAM.json"), "utf8")) as { commit: string };
+const preparedRoot = realpathSync(resolve(
+  process.env.QDEVBOT_SHELL_CACHE ?? join(repositoryRoot, ".cache/qdevbot-desktop-shell"),
+  `vscode-${pin.commit}`,
+));
+const hostPath = join(preparedRoot, "src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts");
+const desktopStartupPath = join(preparedRoot, "src/vs/workbench/electron-sandbox/desktop.main.ts");
+const webviewElementPath = join(preparedRoot, "src/vs/workbench/contrib/webview/browser/webviewElement.ts");
+const extensionManifestPath = join(repositoryRoot, "desktop/extension/package.json");
+const extensionEntryPath = join(repositoryRoot, "desktop/extension/src/extension.ts");
+
+function sourceFile(path: string): ts.SourceFile {
+  if (!existsSync(path)) throw new Error(`Required production source is missing: ${path}`);
+  return ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+}
+
+function walk(root: ts.Node): ts.Node[] {
+  const nodes: ts.Node[] = [];
+  const visit = (node: ts.Node): void => {
+    nodes.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return nodes;
+}
+
+function expressionName(node: ts.Expression): string {
+  if (ts.isIdentifier(node)) return node.text;
+  if (ts.isPropertyAccessExpression(node)) return `${expressionName(node.expression)}.${node.name.text}`;
+  if (ts.isElementAccessExpression(node) && node.argumentExpression && ts.isStringLiteral(node.argumentExpression)) {
+    return `${expressionName(node.expression)}.${node.argumentExpression.text}`;
+  }
+  return node.getText();
+}
+
+function calls(root: ts.Node, terminalName: string): ts.CallExpression[] {
+  return walk(root).filter((node): node is ts.CallExpression => (
+    ts.isCallExpression(node) && expressionName(node.expression).split(".").at(-1) === terminalName
+  ));
+}
+
+function literalStrings(file: ts.SourceFile): string[] {
+  return walk(file).flatMap((node) => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text];
+    if (ts.isTemplateExpression(node)) return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)];
+    return [];
+  });
+}
+
+function importGraph(entryPaths: string[]): Map<string, ts.SourceFile> {
+  const graph = new Map<string, ts.SourceFile>();
+  const pending = [...entryPaths];
+  while (pending.length > 0) {
+    const path = pending.pop()!;
+    if (graph.has(path)) continue;
+    const file = sourceFile(path);
+    graph.set(path, file);
+    for (const declaration of file.statements) {
+      if (!ts.isImportDeclaration(declaration) || !ts.isStringLiteral(declaration.moduleSpecifier)) continue;
+      const specifier = declaration.moduleSpecifier.text;
+      if (!specifier.startsWith(".")) continue;
+      const base = resolve(dirname(path), specifier.replace(/\.js$/, ""));
+      const candidate = [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts")].find(existsSync);
+      if (candidate) pending.push(candidate);
+    }
+  }
+  return graph;
+}
+
+function objectBoolean(object: ts.ObjectLiteralExpression, name: string): boolean | undefined {
+  const property = object.properties.find((entry): entry is ts.PropertyAssignment => (
+    ts.isPropertyAssignment(entry) && entry.name.getText().replace(/["']/g, "") === name
+  ));
+  if (!property) return undefined;
+  if (property.initializer.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (property.initializer.kind === ts.SyntaxKind.FalseKeyword) return false;
+  return undefined;
+}
+
+interface StableBinding {
+  declaration: ts.VariableDeclaration;
+  identifier: ts.Identifier;
+  name: string;
+}
+
+function identifierDeclarations(file: ts.SourceFile, name: string): ts.Identifier[] {
+  return walk(file).flatMap((node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name) return [node.name];
+    if (ts.isParameter(node) && ts.isIdentifier(node.name) && node.name.text === name) return [node.name];
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name) return [node.name];
+    if (ts.isClassDeclaration(node) && node.name?.text === name) return [node.name];
+    if (ts.isImportSpecifier(node) && node.name.text === name) return [node.name];
+    if (ts.isImportClause(node) && node.name?.text === name) return [node.name];
+    return [];
+  });
+}
+
+function isIdentifierWrite(identifier: ts.Identifier): boolean {
+  const parent = identifier.parent;
+  if (ts.isBinaryExpression(parent) && parent.left === identifier) {
+    return parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+      && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+  }
+  return (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent))
+    && (parent.operator === ts.SyntaxKind.PlusPlusToken || parent.operator === ts.SyntaxKind.MinusMinusToken);
+}
+
+function stableConstBinding(call: ts.CallExpression, file: ts.SourceFile, label: string): StableBinding {
+  const declaration = call.parent;
+  expect(ts.isVariableDeclaration(declaration) && declaration.initializer === call && ts.isIdentifier(declaration.name), `${label} must be assigned directly to one named value`).toBe(true);
+  const variable = declaration as ts.VariableDeclaration;
+  const list = variable.parent;
+  expect(ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const) !== 0, `${label} must be an immutable const binding`).toBe(true);
+  const identifier = variable.name as ts.Identifier;
+  const name = identifier.text;
+  expect(identifierDeclarations(file, name), `${label} binding name must not be shadowed or redeclared anywhere in the module`).toEqual([identifier]);
+  expect(walk(file).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === name && isIdentifierWrite(node)), `${label} binding must never be reassigned`).toEqual([]);
+  const aliases = walk(file).filter((node): node is ts.VariableDeclaration => (
+    ts.isVariableDeclaration(node)
+    && node !== variable
+    && node.initializer !== undefined
+    && walk(node.initializer).some((candidate) => ts.isIdentifier(candidate) && candidate.text === name)
+  ));
+  expect(aliases, `${label} binding must not escape through a variable alias`).toEqual([]);
+  return { declaration: variable, identifier, name };
+}
+
+function containingFunction(node: ts.Node): ts.FunctionLikeDeclaration | undefined {
+  for (let current = node.parent; current; current = current.parent) {
+    if (ts.isFunctionDeclaration(current) || ts.isMethodDeclaration(current) || ts.isConstructorDeclaration(current)
+      || ts.isGetAccessorDeclaration(current) || ts.isSetAccessorDeclaration(current)
+      || ts.isFunctionExpression(current) || ts.isArrowFunction(current)) return current;
+  }
+  return undefined;
+}
+
+function markerOwner(file: ts.SourceFile, marker: string): string {
+  const owners = walk(file).flatMap((node) => {
+    if (ts.isCallExpression(node) && expressionName(node.expression).endsWith(".setAttribute")
+      && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === marker
+      && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression)) {
+      return [node.expression.expression.text];
+    }
+    if (ts.isBinaryExpression(node) && ts.isStringLiteral(node.right)) {
+      const left = expressionName(node.left as ts.Expression);
+      if (marker === "data-qdevbot-primary-workbench" && left.endsWith(".dataset.qdevbotPrimaryWorkbench")) return [left.split(".")[0]];
+      if (marker === "data-qdevbot-webview-mount" && left.endsWith(".dataset.qdevbotWebviewMount")) return [left.split(".")[0]];
+    }
+    return [];
+  });
+  expect(owners, `${marker} must be assigned to exactly one named element`).toHaveLength(1);
+  const name = owners[0];
+  const declarations = walk(file).filter((node): node is ts.VariableDeclaration => (
+    ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
+  ));
+  expect(declarations, `${marker} owner must have one unshadowed declaration`).toHaveLength(1);
+  const declaration = declarations[0];
+  expect(ts.isVariableDeclarationList(declaration.parent) && (declaration.parent.flags & ts.NodeFlags.Const) !== 0, `${marker} owner must be const`).toBe(true);
+  expect(declaration.initializer && ts.isCallExpression(declaration.initializer), `${marker} owner must be created directly`).toBe(true);
+  const initializer = declaration.initializer as ts.CallExpression;
+  expect(expressionName(initializer.expression)).toBe("document.createElement");
+  expect(initializer.arguments).toHaveLength(1);
+  expect(ts.isStringLiteral(initializer.arguments[0]) && initializer.arguments[0].text === "div").toBe(true);
+  expect(identifierDeclarations(file, name), `${marker} owner must not be shadowed or redeclared`).toEqual([declaration.name as ts.Identifier]);
+  expect(walk(file).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === name && isIdentifierWrite(node)), `${marker} owner must never be reassigned`).toEqual([]);
+  return name;
+}
+
+function explicitContentOptions(file: ts.SourceFile, webviewIdentifier: string): ts.ObjectLiteralExpression {
+  const candidates = walk(file).flatMap((node) => (
+    ts.isBinaryExpression(node)
+    && expressionName(node.left as ts.Expression) === `${webviewIdentifier}.contentOptions`
+    && ts.isObjectLiteralExpression(node.right)
+      ? [node.right]
+      : []
+  ));
+  expect(candidates, "the mounted IWebviewElement must receive one explicit contentOptions object").toHaveLength(1);
+  return candidates[0];
+}
+
+function assignedTemplate(file: ts.SourceFile, webviewIdentifier: string): ts.TemplateExpression {
+  const htmlAssignments = walk(file).filter((node): node is ts.BinaryExpression => (
+    ts.isBinaryExpression(node) && expressionName(node.left as ts.Expression) === `${webviewIdentifier}.html`
+  ));
+  expect(htmlAssignments, "the mounted IWebviewElement must receive exactly one HTML value").toHaveLength(1);
+  const right = htmlAssignments[0].right;
+  if (ts.isTemplateExpression(right)) return right;
+  expect(ts.isIdentifier(right), "IWebviewElement.html must receive the CSP template directly or through one named value").toBe(true);
+  const templateIdentifier = right.getText(file);
+  const declarations = walk(file).filter((node): node is ts.VariableDeclaration => (
+    ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === templateIdentifier
+  ));
+  expect(declarations, "the exact HTML value assigned to IWebviewElement must have one unshadowed declaration").toHaveLength(1);
+  const declaration = declarations[0];
+  expect(ts.isVariableDeclarationList(declaration.parent) && (declaration.parent.flags & ts.NodeFlags.Const) !== 0, "the HTML template binding must be const").toBe(true);
+  expect(declaration.initializer && ts.isTemplateExpression(declaration.initializer), "the exact HTML value assigned to IWebviewElement must be an AST-visible CSP template").toBe(true);
+  expect(walk(file).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === templateIdentifier && isIdentifierWrite(node)), "the HTML template binding must never be reassigned").toEqual([]);
+  return declaration.initializer as ts.TemplateExpression;
+}
+
+function directTopLevelInvocation(file: ts.SourceFile, functionNode: ts.FunctionLikeDeclaration): ts.CallExpression {
+  let bindingName: string | undefined;
+  if (ts.isFunctionDeclaration(functionNode)) bindingName = functionNode.name?.text;
+  else if ((ts.isArrowFunction(functionNode) || ts.isFunctionExpression(functionNode))
+    && ts.isVariableDeclaration(functionNode.parent) && ts.isIdentifier(functionNode.parent.name)) {
+    bindingName = functionNode.parent.name.text;
+    expect(ts.isVariableDeclarationList(functionNode.parent.parent) && (functionNode.parent.parent.flags & ts.NodeFlags.Const) !== 0, "startup function expression must be const").toBe(true);
+  }
+  expect(bindingName, "the QDevBot startup function must have one statically traceable name").toBeDefined();
+  expect(identifierDeclarations(file, bindingName!), "the startup function name must not be shadowed or redeclared").toHaveLength(1);
+  const invocations = calls(file, bindingName!).filter((call) => {
+    if (!ts.isIdentifier(call.expression) || call.expression.text !== bindingName || containingFunction(call)) return false;
+    let current: ts.Node = call;
+    while (current.parent && !ts.isSourceFile(current.parent)) {
+      if (ts.isIfStatement(current.parent) || ts.isConditionalExpression(current.parent)
+        || ts.isForStatement(current.parent) || ts.isForInStatement(current.parent)
+        || ts.isForOfStatement(current.parent) || ts.isWhileStatement(current.parent)
+        || ts.isDoStatement(current.parent) || ts.isSwitchStatement(current.parent)
+        || ts.isTryStatement(current.parent)) return false;
+      current = current.parent;
+    }
+    return ts.isExpressionStatement(current.parent ? current : call.parent);
+  });
+  expect(invocations, "the startup function must be invoked exactly once by an unconditional top-level expression").toHaveLength(1);
+  return invocations[0];
+}
+
+function requireStartupSideEffectImport(): void {
+  const startup = sourceFile(desktopStartupPath);
+  const imports = startup.statements.filter(ts.isImportDeclaration).filter((entry) => (
+    ts.isStringLiteral(entry.moduleSpecifier) && /(?:^|\/)qdevbotWorkbenchHost\.js$/.test(entry.moduleSpecifier.text)
+  ));
+  expect(imports, "desktop.main.ts must load the QDevBot host exactly once on the real startup path").toHaveLength(1);
+  expect(imports[0].importClause, "the startup edge must be a side-effect import so host initialization cannot remain an unused decoy").toBeUndefined();
+}
+
+function normalizedCspFromTemplate(
+  template: ts.TemplateExpression,
+  file: ts.SourceFile,
+  webviewIdentifier: string,
+): Array<[string, string[]]> {
+  let rendered = template.head.text;
+  for (const span of template.templateSpans) {
+    const expression = span.expression.getText(file);
+    const marker = expression === "nonce"
+      ? "__QDB_NONCE__"
+      : expression === `${webviewIdentifier}.cspSource`
+        ? "__QDB_CSP_SOURCE__"
+        : `__QDB_OTHER_EXPRESSION_${span.expression.pos}__`;
+    rendered += marker + span.literal.text;
+  }
+  const matches = [...rendered.matchAll(/<meta\s+http-equiv=["']Content-Security-Policy["']\s+content="([^"]*)"\s*\/?>/gi)];
+  expect(matches, "the mounted HTML must contain exactly one statically inspectable CSP meta element").toHaveLength(1);
+  expect(matches[0][1]).not.toContain("__QDB_OTHER_EXPRESSION_");
+  const directives = matches[0][1].split(";").map((part) => part.trim()).filter(Boolean).map((part): [string, string[]] => {
+    const [name, ...sources] = part.split(/\s+/);
+    return [name.toLowerCase(), sources];
+  });
+  expect(new Set(directives.map(([name]) => name)).size, "CSP directive names must be unique after normalization").toBe(directives.length);
+  return directives.sort(([left], [right]) => left.localeCompare(right));
+}
+
+describe("primary Workbench executable source architecture", () => {
+  it("WB-MOUNT-01 constructs one body-direct primary root and one distinct descendant mount slot", () => {
+    const host = sourceFile(hostPath);
+    const strings = literalStrings(host);
+    expect(strings.filter((value) => value === "qdevbot-primary-workbench")).toHaveLength(1);
+    expect(strings.filter((value) => value === "data-qdevbot-primary-workbench")).toHaveLength(1);
+    expect(strings.filter((value) => value === "data-qdevbot-webview-mount")).toHaveLength(1);
+    const root = markerOwner(host, "data-qdevbot-primary-workbench");
+    const slot = markerOwner(host, "data-qdevbot-webview-mount");
+    expect(slot).not.toBe(root);
+    const bodyRoot = calls(host, "appendChild").filter((call) => expressionName(call.expression) === "document.body.appendChild" && call.arguments[0]?.getText(host) === root);
+    const rootSlot = calls(host, "appendChild").filter((call) => expressionName(call.expression) === `${root}.appendChild` && call.arguments[0]?.getText(host) === slot);
+    expect(bodyRoot, "document.body must append the exact branded root once").toHaveLength(1);
+    expect(rootSlot, "the exact branded root must append the distinct mount slot once").toHaveLength(1);
+    expect(containingFunction(bodyRoot[0])).toBe(containingFunction(rootSlot[0]));
+    expect(bodyRoot[0].getStart(host)).toBeLessThan(rootSlot[0].getStart(host));
+  });
+
+  it("WB-MOUNT-02 passes only the distinct slot to upstream mountTo before its ID overwrite", () => {
+    const host = sourceFile(hostPath);
+    const mountCalls = calls(host, "mountTo");
+    expect(mountCalls).toHaveLength(1);
+    expect(mountCalls[0].arguments).toHaveLength(2);
+    expect(ts.isIdentifier(mountCalls[0].arguments[0])).toBe(true);
+    const mountIdentifier = mountCalls[0].arguments[0].getText(host);
+    const rootIdentifier = markerOwner(host, "data-qdevbot-primary-workbench");
+    const slotIdentifier = markerOwner(host, "data-qdevbot-webview-mount");
+    expect(mountIdentifier).toBe(slotIdentifier);
+    expect(mountIdentifier).not.toBe(rootIdentifier);
+
+    const upstream = sourceFile(webviewElementPath);
+    const mountMethod = walk(upstream).find((node): node is ts.MethodDeclaration => (
+      ts.isMethodDeclaration(node) && node.name.getText(upstream) === "mountTo" && Boolean(node.body)
+    ));
+    expect(mountMethod, "audited upstream WebviewElement.mountTo must exist").toBeDefined();
+    const assignments = walk(mountMethod!).filter((node): node is ts.BinaryExpression => ts.isBinaryExpression(node));
+    const overwrite = assignments.find((node) => expressionName(node.left as ts.Expression) === "element.id" && expressionName(node.right as ts.Expression) === "this.id");
+    const append = calls(mountMethod!.body!, "appendChild").find((call) => expressionName(call.expression) === "element.appendChild" && call.arguments[0]?.getText(upstream) === "this.element");
+    expect(overwrite).toBeDefined();
+    expect(append).toBeDefined();
+    expect(overwrite!.getStart(upstream)).toBeLessThan(append!.getStart(upstream));
+  });
+
+  it("WB-IVW-01 calls createWebviewElement exactly once and createWebviewOverlay zero times", () => {
+    const graph = importGraph([hostPath]);
+    const all = [...graph.values()];
+    expect(all.flatMap((file) => calls(file, "createWebviewElement"))).toHaveLength(1);
+    expect(all.flatMap((file) => calls(file, "createWebviewOverlay"))).toHaveLength(0);
+  });
+
+  it("WB-IVW-02 has no WebviewPanel, editor, pane, serializer, view, or overlay dependency in the QDevBot import graph", () => {
+    const graph = importGraph([hostPath, extensionEntryPath]);
+    const forbidden = new Set([
+      "WebviewInput", "LazilyResolvedWebviewEditorInput", "IWebviewWorkbenchService", "openWebview",
+      "createWebviewPanel", "registerWebviewPanelSerializer", "WebviewPanel", "TreeDataProvider",
+      "registerTreeDataProvider", "createWebviewOverlay",
+    ]);
+    const observed = new Set<string>();
+    for (const file of graph.values()) {
+      for (const node of walk(file)) {
+        if (ts.isIdentifier(node) && forbidden.has(node.text)) observed.add(node.text);
+        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+          const value = node.moduleSpecifier.text;
+          const normalized = value.toLowerCase();
+          if (["webviewpanel", "webvieweditor", "editorpane", "views/browser"].some((fragment) => normalized.includes(fragment))) observed.add(value);
+        }
+      }
+    }
+    expect([...observed].sort()).toEqual([]);
+  });
+
+  it("WB-IVW-03 exposes only the three internal command-router activations in the built-in extension manifest", () => {
+    const manifest = JSON.parse(readFileSync(extensionManifestPath, "utf8")) as Record<string, any>;
+    const commands = manifest.contributes?.commands?.map((entry: { command: string }) => entry.command).sort();
+    expect(manifest.activationEvents?.sort()).toEqual([
+      "onCommand:qdevbot.internal.attach",
+      "onCommand:qdevbot.internal.detach",
+      "onCommand:qdevbot.internal.request",
+    ]);
+    expect(commands).toEqual(["qdevbot.internal.attach", "qdevbot.internal.detach", "qdevbot.internal.request"]);
+    for (const key of ["views", "viewsContainers", "webviewPanels", "customEditors"]) expect(manifest.contributes?.[key]).toBeUndefined();
+  });
+
+  it("WB-HOST-01 synchronously creates skeleton before async startup and fatal exposes only Retry, Diagnostics, and Quit", () => {
+    const host = sourceFile(hostPath);
+    const root = markerOwner(host, "data-qdevbot-primary-workbench");
+    const bodyAppend = calls(host, "appendChild").filter((call) => expressionName(call.expression) === "document.body.appendChild" && call.arguments[0]?.getText(host) === root);
+    expect(bodyAppend).toHaveLength(1);
+    const startup = containingFunction(bodyAppend[0]);
+    expect(startup?.body, "root/skeleton creation must occur inside one startup function").toBeDefined();
+    directTopLevelInvocation(host, startup!);
+    requireStartupSideEffectImport();
+    const boundaries = walk(startup!.body!).filter((node) => ts.isAwaitExpression(node) || (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword));
+    expect(boundaries.length).toBeGreaterThan(0);
+    const firstBoundary = boundaries.sort((left, right) => left.getStart(host) - right.getStart(host))[0];
+    const skeletonStates = walk(startup!.body!).filter((node): node is ts.CallExpression => (
+      ts.isCallExpression(node)
+      && expressionName(node.expression) === `${root}.setAttribute`
+      && node.arguments[0]?.getText(host) === '"data-qdevbot-state"'
+      && node.arguments[1]?.getText(host) === '"skeleton"'
+    ));
+    const firstFrameMarks = walk(startup!.body!).filter((node): node is ts.CallExpression => (
+      ts.isCallExpression(node)
+      && expressionName(node.expression) === "performance.mark"
+      && node.arguments[0]?.getText(host) === '"qdevbot-skeleton-painted"'
+    ));
+    expect(skeletonStates, "the exact root must enter skeleton state once").toHaveLength(1);
+    expect(firstFrameMarks, "the startup function must emit one exact first-frame mark").toHaveLength(1);
+    expect(bodyAppend[0].getStart(host)).toBeLessThan(firstBoundary.getStart(host));
+    expect(skeletonStates[0].getStart(host)).toBeLessThan(firstBoundary.getStart(host));
+    expect(firstFrameMarks[0].getStart(host)).toBeLessThan(firstBoundary.getStart(host));
+    expect(bodyAppend[0].getStart(host)).toBeLessThan(firstFrameMarks[0].getStart(host));
+    const fatalActions = walk(host).flatMap((node) => {
+      if (!ts.isVariableDeclaration(node) || !ts.isIdentifier(node.name) || node.name.text !== "fatalActions" || !node.initializer || !ts.isArrayLiteralExpression(node.initializer)) return [];
+      return node.initializer.elements.flatMap((element) => ts.isStringLiteral(element) ? [element.text] : []);
+    });
+    expect(fatalActions).toEqual(["Retry", "Diagnostics", "Quit"]);
+  });
+
+  it("WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work", () => {
+    const host = sourceFile(hostPath);
+    const imports = host.statements.filter(ts.isImportDeclaration).map((node) => ({
+      module: ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : "",
+      names: node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)
+        ? node.importClause.namedBindings.elements.map((entry) => entry.name.text)
+        : [],
+    }));
+    const safetyImports = imports.filter((entry) => entry.names.some((name) => name.toLowerCase().includes("safety")));
+    expect(safetyImports).toHaveLength(1);
+    expect(safetyImports[0].module).toContain("qdevbotSafetyClient");
+    const clients = calls(host, "createQdevbotSafetyClient");
+    expect(clients).toHaveLength(1);
+    const clientBinding = stableConstBinding(clients[0], host, "typed safety client");
+    const safety = calls(host, "createQdevbotSafetyChrome");
+    const webview = calls(host, "createWebviewElement");
+    expect(safety).toHaveLength(1);
+    expect(webview).toHaveLength(1);
+    expect(safety[0].arguments.filter((argument) => ts.isIdentifier(argument) && argument.text === clientBinding.name), "the exact typed safety-client binding must flow directly into native chrome once").toHaveLength(1);
+    const clientReferences = walk(host).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === clientBinding.name);
+    expect(clientReferences, "the typed safety client may exist only at its definition and direct native-chrome use; aliases or decoy flows are rejected").toHaveLength(2);
+    expect(containingFunction(clients[0])).toBe(containingFunction(safety[0]));
+    expect(containingFunction(safety[0])).toBe(containingFunction(webview[0]));
+    expect(clients[0].getStart(host)).toBeLessThan(safety[0].getStart(host));
+    expect(safety[0].getStart(host)).toBeLessThan(webview[0].getStart(host));
+  });
+
+  it("WB-CSP-SRC-01 emits the exact nonce policy and explicit scripts-without-forms content options", () => {
+    const host = sourceFile(hostPath);
+    const webviewCalls = calls(host, "createWebviewElement");
+    expect(webviewCalls).toHaveLength(1);
+    const webviewBinding = stableConstBinding(webviewCalls[0], host, "IWebviewElement");
+    const webviewIdentifier = webviewBinding.name;
+    const mountCalls = calls(host, "mountTo").filter((call) => expressionName(call.expression) === `${webviewIdentifier}.mountTo`);
+    expect(mountCalls, "the exact createWebviewElement value must be the sole mounted IWebviewElement").toHaveLength(1);
+    const options = explicitContentOptions(host, webviewIdentifier);
+    expect(objectBoolean(options, "allowScripts")).toBe(true);
+    expect(objectBoolean(options, "allowForms")).toBe(false);
+    expect(objectBoolean(options, "enableCommandUris")).toBe(false);
+    const policyTemplate = assignedTemplate(host, webviewIdentifier);
+    const htmlAssignments = walk(host).filter((node): node is ts.BinaryExpression => (
+      ts.isBinaryExpression(node) && expressionName(node.left as ts.Expression) === `${webviewIdentifier}.html`
+    ));
+    expect(htmlAssignments).toHaveLength(1);
+    expect(containingFunction(webviewCalls[0])).toBe(containingFunction(options.parent));
+    expect(containingFunction(options.parent)).toBe(containingFunction(htmlAssignments[0]));
+    expect(containingFunction(htmlAssignments[0])).toBe(containingFunction(mountCalls[0]));
+    expect(options.parent.getStart(host)).toBeLessThan(mountCalls[0].getStart(host));
+    expect(htmlAssignments[0].getStart(host)).toBeLessThan(mountCalls[0].getStart(host));
+    expect(normalizedCspFromTemplate(policyTemplate, host, webviewIdentifier)).toEqual([
+      ["base-uri", ["'none'"]],
+      ["connect-src", ["'none'"]],
+      ["default-src", ["'none'"]],
+      ["font-src", ["__QDB_CSP_SOURCE__"]],
+      ["form-action", ["'none'"]],
+      ["frame-src", ["http://127.0.0.1:*"]],
+      ["img-src", ["__QDB_CSP_SOURCE__", "data:"]],
+      ["object-src", ["'none'"]],
+      ["script-src", ["'nonce-__QDB_NONCE__'"]],
+      ["style-src-attr", ["'unsafe-inline'"]],
+      ["style-src-elem", ["__QDB_CSP_SOURCE__", "'nonce-__QDB_NONCE__'"]],
+    ]);
+    const nonceExpressions = policyTemplate.templateSpans.map((span) => span.expression.getText(host)).filter((value) => value === "nonce");
+    expect(nonceExpressions).toHaveLength(2);
+    const nonceDeclarations = walk(host).filter((node): node is ts.VariableDeclaration => (
+      ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "nonce"
+    ));
+    expect(nonceDeclarations, "the CSP nonce must have one unshadowed binding").toHaveLength(1);
+    expect(ts.isVariableDeclarationList(nonceDeclarations[0].parent) && (nonceDeclarations[0].parent.flags & ts.NodeFlags.Const) !== 0, "the CSP nonce must be immutable").toBe(true);
+    expect(walk(host).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === "nonce" && isIdentifierWrite(node)), "the CSP nonce must never be reassigned").toEqual([]);
+    const webviewReferences = walk(host).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === webviewIdentifier);
+    const allowedWebviewUses = new Set(["contentOptions", "html", "mountTo", "cspSource"]);
+    for (const reference of webviewReferences) {
+      if (reference === webviewBinding.identifier) continue;
+      expect(ts.isPropertyAccessExpression(reference.parent) && reference.parent.expression === reference && allowedWebviewUses.has(reference.parent.name.text), `IWebviewElement has an untraceable alias/escape at ${reference.getStart(host)}`).toBe(true);
+    }
+  });
+});

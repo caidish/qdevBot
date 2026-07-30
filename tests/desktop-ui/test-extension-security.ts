@@ -4,12 +4,11 @@
  * smoke gates are independently gated.
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   isDevLaunchSmoke,
   resolveAdapterCommandFor,
-  shouldOpenPrimaryWorkspaceOnActivation,
 } from "../../desktop/extension/src/commands";
 
 describe("EXTSEC: adapter command resolution", () => {
@@ -55,25 +54,46 @@ describe("EXTSEC: development activation gate", () => {
 });
 
 describe("EXTSEC: production contains no packaged test-report channel", () => {
-  it("ships only the normal workspace command and no environment-triggered report writer", () => {
+  it("ships only host-internal bridge commands and no environment-triggered report writer", () => {
     const extension = readFileSync(new URL("../../desktop/extension/src/extension.ts", import.meta.url), "utf8");
     const commands = readFileSync(new URL("../../desktop/extension/src/commands.ts", import.meta.url), "utf8");
     const transport = readFileSync(new URL("../../desktop/webview/src/transport/vscode.ts", import.meta.url), "utf8");
     const source = `${extension}\n${commands}\n${transport}`;
-    expect(source).toContain('registerCommand("qdevbot.openWorkspace"');
+    for (const command of ["qdevbot.internal.attach", "qdevbot.internal.request", "qdevbot.internal.detach"]) {
+      expect(source).toContain(`registerCommand("${command}"`);
+    }
     for (const forbidden of ["qdevbot._smoke", "QDEVBOT_SMOKE_REPORT", "QDEVBOT_SMOKE_NONCE", "smoke-report-request"]) {
       expect(source).not.toContain(forbidden);
     }
   });
 });
 
-describe("EXTSEC: primary product surface", () => {
-  it("opens the QDevBot workspace automatically for a normal Production activation", () => {
-    expect(shouldOpenPrimaryWorkspaceOnActivation({ extensionMode: 1 }, {} as never)).toBe(true);
+describe("EXTSEC: command-only primary-host boundary", () => {
+  it("has no panel, view, serializer, launcher, picker, or notification ownership", () => {
+    const extension = readFileSync(new URL("../../desktop/extension/src/extension.ts", import.meta.url), "utf8");
+    for (const forbidden of [
+      "createWebviewPanel",
+      "registerWebviewPanelSerializer",
+      "registerTreeDataProvider",
+      "showOpenDialog",
+      "showInformationMessage",
+      "showWarningMessage",
+      "showErrorMessage",
+      "QdevbotLauncherProvider",
+      "WebviewRouter",
+    ]) expect(extension, forbidden).not.toContain(forbidden);
   });
 
-  it("does not turn generic Development or Test extension hosts into product launches", () => {
-    expect(shouldOpenPrimaryWorkspaceOnActivation({ extensionMode: 2 }, {} as never)).toBe(false);
-    expect(shouldOpenPrimaryWorkspaceOnActivation({ extensionMode: 3 }, {} as never)).toBe(false);
+  it("statically denies iframe access to all three host-authoritative safety methods", () => {
+    const routerUrl = new URL("../../desktop/extension/src/workbench-command-router.ts", import.meta.url);
+    expect(existsSync(routerUrl), "command-only Workbench router is required").toBe(true);
+    const router = readFileSync(routerUrl, "utf8");
+    for (const method of [
+      "experiment.stop.preview",
+      "experiment.stop",
+      "experiment.emergencyStop",
+    ]) expect(router).toContain(method);
+    expect(router).toContain("HOST_SAFETY_AUTHORITY");
+    expect(router).toContain("session.stop");
   });
 });

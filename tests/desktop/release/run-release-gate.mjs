@@ -5,7 +5,17 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { evaluateNodeTap, evaluatePlaywrightReport, evaluateVitestReport, readJsonReport } from "./release-gate-lib.mjs";
+import {
+  evaluateManualOraclePlan,
+  evaluateNodeTap,
+  evaluatePlaywrightReport,
+  evaluateVitestReport,
+  readJsonReport,
+  verifyBehavioralComponentOracleTitles,
+  verifyRuntimeOracleTitles,
+} from "./release-gate-lib.mjs";
+import { verifyDisposableMacOsSession } from "./disposable-session.mjs";
+import { verifyObservedProcessTree, verifyPackageEvidence } from "./package-evidence.mjs";
 import { LEVELS, readReleaseRegistry } from "./registry-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -27,9 +37,20 @@ if (requested !== "RELEASE" && !LEVELS.includes(requested)) {
 const requestedIndex = requested === "RELEASE" ? LEVELS.length - 1 : LEVELS.indexOf(requested);
 const suites = registry.suites.filter((suite) => LEVELS.indexOf(suite.level) <= requestedIndex);
 const appPath = process.env.QDEVBOT_DESKTOP_APP_PATH ? resolve(process.env.QDEVBOT_DESKTOP_APP_PATH) : null;
+const packageManifestPath = process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST
+  ? resolve(process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST)
+  : appPath
+    ? resolve(appPath, "../..", `PACKAGE-macos-${process.arch}.json`)
+    : null;
 const runId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
 const artifactDirectory = resolve(repoRoot, registry.artifactRoot, runId);
 mkdirSync(artifactDirectory, { recursive: true });
+const manualEvidence = requestedIndex >= LEVELS.indexOf("L6")
+  ? evaluateManualOraclePlan(
+    readFileSync(resolve(repoRoot, registry.manualPlan), "utf8"),
+    registry.manualCases,
+  )
+  : null;
 
 function loadDotEnvValue(name) {
   const path = resolve(repoRoot, ".env");
@@ -47,15 +68,55 @@ function credentialValue(name) {
   return process.env[name] ?? loadDotEnvValue(name);
 }
 
+let verifiedPackage = null;
+let packageVerificationError = null;
+let verifiedDisposableSession = null;
+let disposableSessionVerificationError = null;
+function packageEvidence() {
+  if (verifiedPackage || packageVerificationError) return verifiedPackage;
+  if (!appPath || !packageManifestPath || !existsSync(appPath) || !existsSync(packageManifestPath)) return null;
+  try {
+    verifiedPackage = verifyPackageEvidence({ appPath, manifestPath: packageManifestPath, repoRoot });
+    writeFileSync(resolve(artifactDirectory, "package-evidence.json"), `${JSON.stringify(verifiedPackage, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  } catch (error) {
+    packageVerificationError = error instanceof Error ? error.message : String(error);
+  }
+  return verifiedPackage;
+}
+
+function disposableSessionEvidence(suite) {
+  if (verifiedDisposableSession || disposableSessionVerificationError) return verifiedDisposableSession;
+  const attestationPath = process.env[suite.disposableSessionAttestationEnvironment];
+  if (!attestationPath) return null;
+  const pkg = packageEvidence();
+  if (!pkg) return null;
+  try {
+    verifiedDisposableSession = verifyDisposableMacOsSession({ attestationPath, executable: pkg.executable });
+    writeFileSync(resolve(artifactDirectory, "disposable-session-evidence.json"), `${JSON.stringify(verifiedDisposableSession, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  } catch (error) {
+    disposableSessionVerificationError = error instanceof Error ? error.message : String(error);
+  }
+  return verifiedDisposableSession;
+}
+
 function suiteReadiness(suite) {
   const errors = [];
   if (suite.packageRequired) {
     if (!appPath) errors.push("QDEVBOT_DESKTOP_APP_PATH is required");
     else if (!appPath.endsWith(".app") || !existsSync(appPath)) errors.push(`packaged .app does not exist: ${appPath}`);
+    if (!packageManifestPath || !existsSync(packageManifestPath)) errors.push("the package integrity manifest is required");
+    if (errors.length === 0 && !packageEvidence()) errors.push(packageVerificationError ?? "package cryptographic evidence is unavailable");
   }
   if (suite.paid) {
     if (process.env[suite.optInEnvironment] !== "1") errors.push(`${suite.optInEnvironment}=1 is required for the paid suite`);
     for (const name of suite.requiredCredentials) if (!credentialValue(name)) errors.push(`${name} is required for the paid suite`);
+  }
+  if (suite.requiresDisposableMacosSession) {
+    const name = suite.disposableSessionAttestationEnvironment;
+    if (!process.env[name]) errors.push(`${name} is required for the exact cold LaunchServices suite`);
+    else if (errors.length === 0 && !disposableSessionEvidence(suite)) {
+      errors.push(disposableSessionVerificationError ?? "disposable macOS GUI-session evidence is unavailable");
+    }
   }
   return errors;
 }
@@ -67,11 +128,12 @@ if (preflight) {
     mode: "preflight",
     requested,
     suites: suites.map((suite) => ({ id: suite.id, level: suite.level, ready: suiteReadiness(suite).length === 0 })),
-    errors: readiness,
+    manualEvidence,
+    errors: [...readiness, ...(manualEvidence?.errors ?? [])],
   };
   writeFileSync(resolve(artifactDirectory, "preflight.json"), `${JSON.stringify(result, null, 2)}\n`, "utf8");
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  if (readiness.length > 0) process.exitCode = 1;
+  if (result.errors.length > 0) process.exitCode = 1;
   process.exit();
 }
 if (readiness.length > 0) {
@@ -97,6 +159,8 @@ function environmentFor(suite, reportPath) {
     QDEVBOT_RELEASE_ARTIFACT_DIRECTORY: artifactDirectory,
   });
   if (appPath) environment.QDEVBOT_DESKTOP_APP_PATH = appPath;
+  if (packageManifestPath) environment.QDEVBOT_DESKTOP_PACKAGE_MANIFEST = packageManifestPath;
+  if (suite.packageRequired) environment.QDEVBOT_EXPECTED_PACKAGE_EXECUTABLE = packageEvidence().executable;
   if (reportPath) environment.QDEVBOT_NATIVE_REPORT_PATH = reportPath;
   if (suite.paid) {
     environment[suite.optInEnvironment] = "1";
@@ -115,8 +179,13 @@ function redact(value, suite) {
   return output;
 }
 
-function spawnSuite(suite, command, args, reportPath) {
-  const result = spawnSync(command, args, {
+function spawnSuite(suite, command, args, reportPath, processEvidencePath) {
+  const observed = suite.packageRequired && suite.runner === "playwright";
+  const launchedCommand = observed ? process.execPath : command;
+  const launchedArgs = observed
+    ? [resolve(here, "run-and-observe.mjs"), processEvidencePath, "--", command, ...args]
+    : args;
+  const result = spawnSync(launchedCommand, launchedArgs, {
     cwd: repoRoot,
     env: environmentFor(suite, reportPath),
     encoding: "utf8",
@@ -127,6 +196,7 @@ function spawnSuite(suite, command, args, reportPath) {
     signal: result.signal,
     error: result.error?.message ?? null,
     output: redact(`${result.stdout ?? ""}${result.stderr ?? ""}`, suite),
+    processEvidencePath: observed ? processEvidencePath : null,
   };
 }
 
@@ -134,12 +204,27 @@ function executeSuite(suite) {
   const reportPath = resolve(artifactDirectory, `${suite.id}-runner.json`);
   const logPath = resolve(artifactDirectory, `${suite.id}.log`);
   let tests = 0;
+  let titles = [];
   const errors = [];
   const logs = [];
   const results = [];
+  let invocation = 0;
   const run = (command, args) => {
-    const result = spawnSuite(suite, command, args, reportPath);
-    results.push({ command: [command, ...args], status: result.status, signal: result.signal, error: result.error });
+    const processEvidencePath = resolve(artifactDirectory, `${suite.id}-process-${invocation++}.json`);
+    const result = spawnSuite(suite, command, args, reportPath, processEvidencePath);
+    let processEvidence = null;
+    if (result.processEvidencePath) {
+      const evidence = readJsonReport(result.processEvidencePath, "runner-owned process tree");
+      if (evidence.error) errors.push(evidence.error);
+      else {
+        try {
+          processEvidence = verifyObservedProcessTree(evidence.value, packageEvidence(), suite.requiresRealComponents);
+        } catch (error) {
+          errors.push(error instanceof Error ? error.message : String(error));
+        }
+      }
+    }
+    results.push({ command: [command, ...args], status: result.status, signal: result.signal, error: result.error, processEvidence });
     logs.push(`$ ${[command, ...args].join(" ")}\n${result.output}`);
     if (result.error) errors.push(result.error);
     if (result.status !== 0) errors.push(`${command} exited ${String(result.status)}${result.signal ? ` (${result.signal})` : ""}`);
@@ -155,6 +240,7 @@ function executeSuite(suite) {
     const result = run(process.execPath, ["--test", "--test-reporter=tap", ...suite.files]);
     const evaluation = evaluateNodeTap(result.output);
     tests = evaluation.tests;
+    titles = evaluation.titles;
     errors.push(...evaluation.errors);
   } else if (suite.runner === "vitest") {
     run("npx", ["vitest", "run", ...suite.files, "--reporter=json", `--outputFile=${reportPath}`]);
@@ -163,20 +249,43 @@ function executeSuite(suite) {
     else {
       const evaluation = evaluateVitestReport(report.value);
       tests = evaluation.tests;
+      titles = evaluation.titles;
       errors.push(...evaluation.errors);
     }
   } else if (suite.runner === "playwright") {
-    run("npx", ["playwright", "test", ...suite.files, "--config=tests/desktop-release/playwright.config.ts"]);
+    run("npx", ["playwright", "test", ...suite.files, `--config=${suite.playwrightConfig ?? "tests/desktop-release/playwright.config.ts"}`]);
     const report = readJsonReport(reportPath, "Playwright report");
     if (report.error) errors.push(report.error);
     else {
       const evaluation = evaluatePlaywrightReport(report.value);
       tests = evaluation.tests;
+      titles = evaluation.titles;
       errors.push(...evaluation.errors);
     }
   }
+  if (suite.runner !== "commands") {
+    const suiteOracles = registry.oracles.filter((oracle) => oracle.suite === suite.id);
+    errors.push(...verifyRuntimeOracleTitles(suiteOracles, titles));
+    errors.push(...verifyBehavioralComponentOracleTitles(suite.requiresBehavioralComponents, suiteOracles, titles));
+  }
   writeFileSync(logPath, `${logs.join("\n")}\n`, "utf8");
-  const summary = { id: suite.id, level: suite.level, runner: suite.runner, tests, passed: errors.length === 0, errors: [...new Set(errors)], commands: results };
+  const summary = {
+    id: suite.id,
+    level: suite.level,
+    runner: suite.runner,
+    evidenceClass: suite.evidenceClass,
+    finalProductEvidence: suite.finalProductEvidence,
+    packageRequired: suite.packageRequired,
+    allowedProductMocks: suite.allowedProductMocks,
+    allowedExternalBoundaryFixtures: suite.allowedExternalBoundaryFixtures,
+    requiresRealComponents: suite.requiresRealComponents,
+    requiresBehavioralComponents: suite.requiresBehavioralComponents ?? {},
+    tests,
+    executableTestTitles: titles,
+    passed: errors.length === 0,
+    errors: [...new Set(errors)],
+    commands: results,
+  };
   writeFileSync(resolve(artifactDirectory, `${suite.id}.json`), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
   return summary;
 }
@@ -192,9 +301,13 @@ const summary = {
   schemaVersion: 1,
   runId,
   requested,
-  registry: { requirements: loaded.counts.requirements, suites: loaded.counts.suites, files: loaded.counts.files },
+  registry: { requirements: loaded.counts.requirements, suites: loaded.counts.suites, files: loaded.counts.files, oracles: loaded.counts.oracles },
+  packageEvidence: verifiedPackage,
+  disposableSessionEvidence: verifiedDisposableSession,
+  manualEvidence,
+  errors: manualEvidence?.errors ?? [],
   results,
-  passed: results.length === suites.length && results.every((result) => result.passed),
+  passed: results.length === suites.length && results.every((result) => result.passed) && (manualEvidence?.errors.length ?? 0) === 0,
 };
 writeFileSync(resolve(artifactDirectory, "result.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
 process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);

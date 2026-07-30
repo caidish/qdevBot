@@ -12,6 +12,7 @@ if (paid && tracePolicy !== "off") throw new Error("Paid credential provisioning
 export default defineConfig({
   testDir: ".",
   testMatch: [
+    "a11y/**/*.spec.ts",
     "ui/**/*.spec.ts",
     "e2e/**/*.spec.ts",
     "package/**/*.spec.ts",

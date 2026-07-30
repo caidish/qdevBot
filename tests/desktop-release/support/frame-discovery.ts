@@ -8,7 +8,12 @@ export type FrameDiscoveryOptions = {
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_POLL_INTERVAL_MS = 100;
 
-export function isCodeOssWebviewPanelUrl(value: string): boolean {
+export const PRIMARY_ROOT_SELECTOR = 'body > main#qdevbot-primary-workbench[data-qdevbot-primary-workbench="true"]';
+export const PRIMARY_MOUNT_SELECTOR = ':scope > [data-qdevbot-webview-mount]';
+export const PRIMARY_FRAME_SELECTOR = `${PRIMARY_MOUNT_SELECTOR} > iframe.webview`;
+export const WEBAPP_CONTENT_FRAME_SELECTOR = "iframe#active-frame";
+
+export function isQdevbotInternalWebviewUrl(value: string): boolean {
   try {
     return new URL(value).protocol === "vscode-webview:";
   } catch {
@@ -40,40 +45,63 @@ async function pause(milliseconds: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-export async function discoverCodeOssWebviewPanelFrame(
+/**
+ * Discovers the single body-owned internal webview through DOM ancestry.
+ * A vscode-webview URL alone is insufficient because stock editor/panel
+ * webviews use the same scheme.
+ */
+export async function discoverPrimaryWorkbenchFrame(
   page: Page,
   options: FrameDiscoveryOptions = {},
 ): Promise<Frame> {
   const deadline = Date.now() + timeout(options);
-  let observedUrls: string[] = [];
+  let diagnostic = "primary root absent";
   do {
-    const mainFrame = page.mainFrame();
-    const candidates: Frame[] = [];
-    observedUrls = page.frames().map((frame) => frame.url());
-    for (const frame of page.frames()) {
-      if (frame === mainFrame || frame.parentFrame() !== mainFrame || !isCodeOssWebviewPanelUrl(frame.url())) continue;
-      try {
-        if (!frame.isDetached() && await frame.title() === "QDevBot Desktop") {
-          candidates.push(frame);
-        }
-      } catch {
-        // Code OSS may replace a WebviewPanel frame while it is loading. Retry it.
-      }
+    const roots = page.locator(PRIMARY_ROOT_SELECTOR);
+    const rootCount = await roots.count();
+    if (rootCount > 1) throw new Error(`Expected one body-direct QDevBot primary root, found ${rootCount}`);
+    if (rootCount === 1) {
+      const root = roots.first();
+      const slots = root.locator(PRIMARY_MOUNT_SELECTOR);
+      const slotCount = await slots.count();
+      if (slotCount > 1) throw new Error(`Expected one QDevBot internal-webview mount slot, found ${slotCount}`);
+      if (slotCount === 1) {
+        const frames = root.locator(PRIMARY_FRAME_SELECTOR);
+        const frameCount = await frames.count();
+        if (frameCount > 1) throw new Error(`Expected one QDevBot internal webview iframe, found ${frameCount}`);
+        if (frameCount === 1) {
+          const handle = await frames.elementHandle();
+          const internalFrame = await handle?.contentFrame();
+          diagnostic = internalFrame?.url() ?? "iframe is unattached";
+          if (internalFrame && !internalFrame.isDetached() && internalFrame.parentFrame() === page.mainFrame() && isQdevbotInternalWebviewUrl(internalFrame.url())) {
+            const editorOwned = await page.locator('.monaco-workbench [data-qdevbot-primary-workbench], .monaco-workbench [data-qdevbot-webview-mount]').count();
+            if (editorOwned !== 0) throw new Error("QDevBot primary host is nested inside the Monaco Workbench");
+            const contents = internalFrame.locator(WEBAPP_CONTENT_FRAME_SELECTOR);
+            const contentCount = await contents.count();
+            if (contentCount > 1) throw new Error(`Expected one QDevBot WebApp content frame, found ${contentCount}`);
+            if (contentCount === 1) {
+              const webApp = await (await contents.elementHandle())?.contentFrame();
+              diagnostic = webApp?.url() ?? "WebApp content iframe is unattached";
+              if (webApp && !webApp.isDetached() && webApp.parentFrame() === internalFrame && isQdevbotInternalWebviewUrl(webApp.url())) {
+                return webApp;
+              }
+            } else diagnostic = `internal webview contains ${contentCount} active WebApp frames`;
+          }
+        } else diagnostic = `mount slot contains ${frameCount} direct internal webview iframes`;
+      } else diagnostic = `primary root contains ${slotCount} mount slots`;
     }
-    if (candidates.length === 1) return candidates[0];
-    if (candidates.length > 1) throw new Error(`Expected one QDevBot WebviewPanel frame, found ${candidates.length}`);
     if (Date.now() >= deadline) break;
     await pause(Math.min(pollInterval(options), Math.max(0, deadline - Date.now())));
   } while (Date.now() <= deadline);
-  throw new Error(`QDevBot WebviewPanel frame not found; observed frame URLs: ${observedUrls.join(", ")}`);
+  throw new Error(`QDevBot body-level primary Workbench frame not found: ${diagnostic}`);
 }
 
 export async function discoverNestedJupyterLabFrame(
   qdevbotWebviewFrame: Frame,
   options: FrameDiscoveryOptions = {},
 ): Promise<Frame> {
-  if (!isCodeOssWebviewPanelUrl(qdevbotWebviewFrame.url())) {
-    throw new Error(`Expected a Code OSS WebviewPanel frame, received ${qdevbotWebviewFrame.url()}`);
+  if (!isQdevbotInternalWebviewUrl(qdevbotWebviewFrame.url())) {
+    throw new Error(`Expected a QDevBot internal webview frame, received ${qdevbotWebviewFrame.url()}`);
   }
   const deadline = Date.now() + timeout(options);
   let observedUrl = "unavailable";

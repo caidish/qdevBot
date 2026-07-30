@@ -108,3 +108,19 @@ This plan covers only clean-Mac and real-laboratory behavior that the simulated 
   3. Inspect focus order/visibility, labels, live announcements, contrast, clipping, resizing, and Emergency Stop reachability.
 - **Expected**: All required surfaces are understandable and operable; focus and semantic roles are correct; status is not color-only; content does not clip; reduced motion is respected; Emergency Stop remains reachable.
 - [ ] Pass / Fail
+
+## WB-A11Y-VO-01 — packaged VoiceOver journey
+
+Precondition: Launch the cryptographically verified packaged `QDevBot Desktop.app` with a fresh isolated HOME. Enable macOS VoiceOver. Start the real simulated Tutorial control Session.
+
+Steps:
+
+1. Traverse Welcome from the native safety region through navigation and the primary WebApp.
+2. With active control, traverse the owner/status, Stop, and Emergency Stop controls.
+3. Open and cancel one WebApp confirmation dialog, then confirm one native Stop dialog.
+4. Trigger the branded fatal recovery state and traverse Retry, Diagnostics, and Quit.
+5. Enter Advanced Terminal, traverse its Project-named input and Back action, then return to normal mode.
+
+Expected: VoiceOver announces unambiguous names, roles, active control owner, live state changes, dialog entry/exit, errors, terminal entry/exit, and final safety result exactly once in safety → navigation → main → status order. Hidden Monaco and dead frame content are never announced. Focus returns to each invoking control.
+
+- [ ] Skipped (requires human)

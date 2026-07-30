@@ -1,29 +1,45 @@
 import type { Frame, Page } from "@playwright/test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  discoverCodeOssWebviewPanelFrame,
   discoverNestedJupyterLabFrame,
-  isCodeOssWebviewPanelUrl,
+  discoverPrimaryWorkbenchFrame,
   isJupyterLabFrameUrl,
+  isQdevbotInternalWebviewUrl,
+  PRIMARY_FRAME_SELECTOR,
+  PRIMARY_MOUNT_SELECTOR,
+  PRIMARY_ROOT_SELECTOR,
+  WEBAPP_CONTENT_FRAME_SELECTOR,
 } from "../../desktop-release/support/frame-discovery.js";
-import {
-  normalizePaidUpstreamUrl,
-  startReleaseModelFixture,
-} from "../../desktop-release/support/model-fixture.js";
+import { normalizePaidUpstreamUrl, startReleaseModelFixture } from "../../desktop-release/support/model-fixture.js";
+import { terminalSafetyOperationsSince, type OperationLedgerEntry } from "../../desktop-release/support/native-faults.js";
+import { scanBoundedCorpus } from "../../desktop-release/support/bounded-corpus-scan.js";
 
 type FakeFrame = {
   url: () => string;
   title: () => Promise<string>;
   parentFrame: () => FakeFrame | null;
   isDetached: () => boolean;
-  locator: () => {
-    count: () => Promise<number>;
-    elementHandle: () => Promise<{ contentFrame: () => Promise<FakeFrame | null> } | null>;
-  };
+  locator: (selector: string) => FakeLocator;
 };
+
+type FakeLocator = {
+  count: () => Promise<number>;
+  first: () => FakeLocator;
+  locator: (selector: string) => FakeLocator;
+  elementHandle: () => Promise<{ contentFrame: () => Promise<FakeFrame | null> } | null>;
+};
+
+function emptyLocator(): FakeLocator {
+  return {
+    count: async () => 0,
+    first() { return this; },
+    locator: () => emptyLocator(),
+    elementHandle: async () => null,
+  };
+}
 
 function fakeFrame(value: string, parent: FakeFrame | null, title = ""): FakeFrame {
   return {
@@ -31,8 +47,134 @@ function fakeFrame(value: string, parent: FakeFrame | null, title = ""): FakeFra
     title: async () => title,
     parentFrame: () => parent,
     isDetached: () => false,
-    locator: () => ({ count: async () => 0, elementHandle: async () => null }),
+    locator: () => emptyLocator(),
   };
+}
+
+function primaryPage(main: FakeFrame, internal: FakeFrame, webview: FakeFrame, options: { roots?: number; slots?: number; frames?: number; contents?: number; inMonaco?: number } = {}): Page {
+  internal.locator = (selector) => selector === WEBAPP_CONTENT_FRAME_SELECTOR ? {
+    ...emptyLocator(),
+    count: async () => options.contents ?? 1,
+    elementHandle: async () => ({ contentFrame: async () => webview }),
+  } : emptyLocator();
+  const frameLocator: FakeLocator = {
+    count: async () => options.frames ?? 1,
+    first() { return this; },
+    locator: () => emptyLocator(),
+    elementHandle: async () => ({ contentFrame: async () => internal }),
+  };
+  const slotLocator: FakeLocator = {
+    count: async () => options.slots ?? 1,
+    first() { return this; },
+    locator: (selector) => selector === PRIMARY_FRAME_SELECTOR ? frameLocator : emptyLocator(),
+    elementHandle: async () => null,
+  };
+  const rootLocator: FakeLocator = {
+    count: async () => options.roots ?? 1,
+    first() { return this; },
+    locator: (selector) => selector === PRIMARY_MOUNT_SELECTOR ? slotLocator : selector === PRIMARY_FRAME_SELECTOR ? frameLocator : emptyLocator(),
+    elementHandle: async () => null,
+  };
+  return {
+    mainFrame: () => main,
+    locator: (selector: string) => selector === PRIMARY_ROOT_SELECTOR
+      ? rootLocator
+      : selector.includes(".monaco-workbench")
+        ? { ...emptyLocator(), count: async () => options.inMonaco ?? 0 }
+        : emptyLocator(),
+  } as unknown as Page;
+}
+
+const FIXTURE_CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, byte) => {
+  let value = byte;
+  for (let bit = 0; bit < 8; bit += 1) value = (value & 1) !== 0 ? (value >>> 1) ^ 0xedb88320 : value >>> 1;
+  return value >>> 0;
+});
+
+function fixtureCrc32(bytes: Buffer): number {
+  let value = 0xffffffff;
+  for (const byte of bytes) value = FIXTURE_CRC32_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8);
+  return (value ^ 0xffffffff) >>> 0;
+}
+
+function storedZipFixture(name: string, payload: Buffer): { bytes: Buffer; centralOffset: number; payloadOffset: number } {
+  const nameBytes = Buffer.from(name);
+  const checksum = fixtureCrc32(payload);
+  const flags = 0x800;
+  const local = Buffer.alloc(30 + nameBytes.length);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(flags, 6);
+  local.writeUInt16LE(0, 8);
+  local.writeUInt32LE(checksum, 14);
+  local.writeUInt32LE(payload.length, 18);
+  local.writeUInt32LE(payload.length, 22);
+  local.writeUInt16LE(nameBytes.length, 26);
+  nameBytes.copy(local, 30);
+
+  const centralOffset = local.length + payload.length;
+  const central = Buffer.alloc(46 + nameBytes.length);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(flags, 8);
+  central.writeUInt16LE(0, 10);
+  central.writeUInt32LE(checksum, 16);
+  central.writeUInt32LE(payload.length, 20);
+  central.writeUInt32LE(payload.length, 24);
+  central.writeUInt16LE(nameBytes.length, 28);
+  nameBytes.copy(central, 46);
+
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length, 12);
+  end.writeUInt32LE(centralOffset, 16);
+  return { bytes: Buffer.concat([local, payload, central, end]), centralOffset, payloadOffset: local.length };
+}
+
+function writeTarText(header: Buffer, offset: number, length: number, value: string): void {
+  Buffer.from(value).copy(header, offset, 0, length);
+}
+
+function writeTarOctal(header: Buffer, offset: number, length: number, value: number): void {
+  writeTarText(header, offset, length, `${value.toString(8).padStart(length - 1, "0")}\0`);
+}
+
+function tarEntry(name: string, type: string, payload: Uint8Array = Buffer.alloc(0), linkName = ""): Buffer {
+  const payloadBytes = Buffer.from(payload);
+  const header = Buffer.alloc(512);
+  writeTarText(header, 0, 100, name);
+  writeTarOctal(header, 100, 8, 0o600);
+  writeTarOctal(header, 108, 8, 0);
+  writeTarOctal(header, 116, 8, 0);
+  writeTarOctal(header, 124, 12, payloadBytes.length);
+  writeTarOctal(header, 136, 12, 0);
+  header.fill(0x20, 148, 156);
+  header[156] = type.charCodeAt(0);
+  writeTarText(header, 157, 100, linkName);
+  writeTarText(header, 257, 6, "ustar\0");
+  writeTarText(header, 263, 2, "00");
+  let checksum = 0;
+  for (const value of header) checksum += value;
+  writeTarText(header, 148, 8, `${checksum.toString(8).padStart(6, "0")}\0 `);
+  const padding = Buffer.alloc((512 - (payloadBytes.length % 512)) % 512);
+  return Buffer.concat([header, payloadBytes, padding]);
+}
+
+function tarFixture(...entries: Buffer[]): Buffer {
+  return Buffer.concat([...entries, Buffer.alloc(1024)]);
+}
+
+function paxRecord(key: string, value: string): Buffer {
+  const body = ` ${key}=${value}\n`;
+  let length = Buffer.byteLength(body) + 1;
+  for (;;) {
+    const next = Buffer.byteLength(body) + String(length).length;
+    if (next === length) return Buffer.from(`${length}${body}`);
+    length = next;
+  }
 }
 
 describe("native Code OSS release support", () => {
@@ -44,46 +186,167 @@ describe("native Code OSS release support", () => {
     expect(() => normalizePaidUpstreamUrl("https://api.example.test/v1?token=secret")).toThrow(/query/i);
   });
 
-  it("launches a real packaged host without replacing its extension directory or inheriting credentials", () => {
+  it("launches a real packaged host without replacing extensions or inheriting credentials", () => {
     const fixtureSource = readFileSync(new URL("../../desktop-release/support/native-app.ts", import.meta.url), "utf8");
     expect(fixtureSource).toContain("--user-data-dir=");
     expect(fixtureSource).not.toContain("--extensions-dir");
-    expect(fixtureSource).toContain("discoverCodeOssWebviewPanelFrame(appWindow)");
+    expect(fixtureSource).toContain("discoverPrimaryWorkbenchFrame(appWindow)");
     expect(fixtureSource).toContain("discoverNestedJupyterLabFrame(qdevbotWebview");
     expect(fixtureSource).toContain("API[_-]?KEY");
     expect(fixtureSource).toContain("HOME: releaseHome");
   });
 
-  it("accepts only Code OSS WebviewPanel URLs and loopback JupyterLab URLs", () => {
-    expect(isCodeOssWebviewPanelUrl("vscode-webview://abc/index.html?id=qdevbot")).toBe(true);
-    expect(isCodeOssWebviewPanelUrl("file:///Applications/QDevBot.app/workbench.html")).toBe(false);
+  it("recognizes only internal-webview and loopback JupyterLab URL families", () => {
+    expect(isQdevbotInternalWebviewUrl("vscode-webview://abc/index.html?id=qdevbot")).toBe(true);
+    expect(isQdevbotInternalWebviewUrl("file:///Applications/QDevBot.app/workbench.html")).toBe(false);
     expect(isJupyterLabFrameUrl("http://127.0.0.1:8888/lab/tree/control.ipynb?token=secret")).toBe(true);
     expect(isJupyterLabFrameUrl("https://localhost:8888/user/qdevbot/lab/tree/control.ipynb")).toBe(true);
     expect(isJupyterLabFrameUrl("https://example.com/lab/tree/control.ipynb")).toBe(false);
   });
 
-  it("never treats the Code OSS top-level DOM as the QDevBot WebviewPanel", async () => {
-    const main = fakeFrame("file:///Applications/QDevBot.app/workbench.html", null, "QDevBot Desktop");
-    const panel = fakeFrame("vscode-webview://qdevbot/index.html", main, "QDevBot Desktop");
-    const page = { mainFrame: () => main, frames: () => [main, panel] } as unknown as Page;
-    await expect(discoverCodeOssWebviewPanelFrame(page, { timeoutMs: 0 })).resolves.toBe(panel as unknown as Frame);
+  it("fails closed on ZIP CRC32 corruption and every local-versus-central identity mismatch", () => {
+    const home = mkdtempSync(join(tmpdir(), "qdevbot-corpus-zip-test-"));
+    try {
+      const payload = Buffer.from("zip-integrity-sentinel");
+      const fixture = storedZipFixture("diagnostics/result.txt", payload);
+      const archive = join(home, "diagnostics.zip");
+      writeFileSync(archive, fixture.bytes);
+      const valid = scanBoundedCorpus(archive, [{ id: "sentinel", value: "zip-integrity-sentinel" }]);
+      expect(valid.matches.filter(({ virtualPath }) => virtualPath.includes("!zip/"))).toHaveLength(1);
+
+      const mutations: Array<{ label: string; expected: RegExp; mutate: (bytes: Buffer) => void }> = [
+        {
+          label: "payload CRC32",
+          expected: /CRC32 mismatch/,
+          mutate: (bytes) => { bytes[fixture.payloadOffset] ^= 0xff; },
+        },
+        {
+          label: "local flags",
+          expected: /local flags differ/,
+          mutate: (bytes) => { bytes.writeUInt16LE(0, 6); },
+        },
+        {
+          label: "local method",
+          expected: /local method differs/,
+          mutate: (bytes) => { bytes.writeUInt16LE(8, 8); },
+        },
+        {
+          label: "local CRC32",
+          expected: /local CRC32 differs/,
+          mutate: (bytes) => { bytes.writeUInt32LE((bytes.readUInt32LE(14) ^ 1) >>> 0, 14); },
+        },
+        {
+          label: "local compressed size",
+          expected: /local sizes differ/,
+          mutate: (bytes) => { bytes.writeUInt32LE(bytes.readUInt32LE(18) + 1, 18); },
+        },
+        {
+          label: "local uncompressed size",
+          expected: /local sizes differ/,
+          mutate: (bytes) => { bytes.writeUInt32LE(bytes.readUInt32LE(22) + 1, 22); },
+        },
+        {
+          label: "local name",
+          expected: /local name differs/,
+          mutate: (bytes) => { bytes[30] ^= 1; },
+        },
+        {
+          label: "central CRC32",
+          expected: /local CRC32 differs/,
+          mutate: (bytes) => { bytes.writeUInt32LE((bytes.readUInt32LE(fixture.centralOffset + 16) ^ 1) >>> 0, fixture.centralOffset + 16); },
+        },
+      ];
+      for (const mutation of mutations) {
+        const damaged = Buffer.from(fixture.bytes);
+        mutation.mutate(damaged);
+        writeFileSync(archive, damaged);
+        expect(
+          () => scanBoundedCorpus(archive, [{ id: "sentinel", value: "zip-integrity-sentinel" }]),
+          mutation.label,
+        ).toThrow(mutation.expected);
+      }
+      const unaccounted = Buffer.concat([
+        fixture.bytes.subarray(0, fixture.centralOffset),
+        Buffer.from([0]),
+        fixture.bytes.subarray(fixture.centralOffset),
+      ]);
+      unaccounted.writeUInt32LE(fixture.centralOffset + 1, unaccounted.length - 22 + 16);
+      writeFileSync(archive, unaccounted);
+      expect(() => scanBoundedCorpus(archive, [{ id: "sentinel", value: "zip-integrity-sentinel" }])).toThrow(/unaccounted bytes/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
-  it("fails closed when more than one QDevBot WebviewPanel matches", async () => {
+  it("handles bounded PAX and GNU long-name TAR metadata and rejects links or malformed PAX", () => {
+    const home = mkdtempSync(join(tmpdir(), "qdevbot-corpus-tar-test-"));
+    try {
+      const sentinel = Buffer.from("tar-metadata-sentinel");
+      const paxPath = `diagnostics/${"pax-segment/".repeat(10)}result.txt`;
+      const paxArchive = join(home, "pax.tar");
+      writeFileSync(paxArchive, tarFixture(
+        tarEntry("PaxHeader/result.txt", "x", paxRecord("path", paxPath)),
+        tarEntry("result.txt", "0", sentinel),
+      ));
+      const paxScan = scanBoundedCorpus(paxArchive, [{ id: "sentinel", value: sentinel }]);
+      expect(paxScan.matches.some(({ virtualPath }) => virtualPath.endsWith(`!tar/${paxPath}`))).toBe(true);
+
+      const gnuPath = `crash/${"gnu-segment/".repeat(10)}report.txt`;
+      const gnuArchive = join(home, "gnu.tar");
+      writeFileSync(gnuArchive, tarFixture(
+        tarEntry("././@LongLink", "L", Buffer.from(`${gnuPath}\0`)),
+        tarEntry("report.txt", "0", sentinel),
+      ));
+      const gnuScan = scanBoundedCorpus(gnuArchive, [{ id: "sentinel", value: sentinel }]);
+      expect(gnuScan.matches.some(({ virtualPath }) => virtualPath.endsWith(`!tar/${gnuPath}`))).toBe(true);
+
+      for (const [name, type] of [["symlink", "2"], ["hardlink", "1"], ["GNU long-link", "K"]] as const) {
+        const archive = join(home, `${name.replaceAll(" ", "-")}.tar`);
+        writeFileSync(archive, tarFixture(tarEntry(`${name}-entry`, type, Buffer.alloc(0), "outside-target")));
+        expect(() => scanBoundedCorpus(archive, [{ id: "absent", value: "never-present" }]), name).toThrow(/unsupported|not followed/);
+      }
+
+      const malformedPax = join(home, "malformed-pax.tar");
+      writeFileSync(malformedPax, tarFixture(tarEntry("PaxHeader/bad", "x", Buffer.from("99 path=short\n"))));
+      expect(() => scanBoundedCorpus(malformedPax, [{ id: "absent", value: "never-present" }])).toThrow(/PAX record escapes/);
+
+      const structuralPax = join(home, "structural-pax.tar");
+      writeFileSync(structuralPax, tarFixture(
+        tarEntry("PaxHeader/size", "x", paxRecord("size", "999999")),
+        tarEntry("result.txt", "0", sentinel),
+      ));
+      expect(() => scanBoundedCorpus(structuralPax, [{ id: "absent", value: "never-present" }])).toThrow(/PAX structural attribute size/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers the internal webview only through body-root and mount-slot ancestry", async () => {
+    const main = fakeFrame("file:///Applications/QDevBot.app/workbench.html", null, "QDevBot Desktop");
+    const internal = fakeFrame("vscode-webview://qdevbot/index.html", main, "QDevBot Desktop");
+    const webview = fakeFrame("vscode-webview://qdevbot/fake.html", internal, "QDevBot Desktop");
+    await expect(discoverPrimaryWorkbenchFrame(primaryPage(main, internal, webview), { timeoutMs: 0 }))
+      .resolves.toBe(webview as unknown as Frame);
+  });
+
+  it("fails closed on duplicate roots, slots, frames, or Monaco ownership", async () => {
     const main = fakeFrame("file:///Applications/QDevBot.app/workbench.html", null);
-    const first = fakeFrame("vscode-webview://first/index.html", main, "QDevBot Desktop");
-    const second = fakeFrame("vscode-webview://second/index.html", main, "QDevBot Desktop");
-    const page = { mainFrame: () => main, frames: () => [main, first, second] } as unknown as Page;
-    await expect(discoverCodeOssWebviewPanelFrame(page, { timeoutMs: 0 })).rejects.toThrow("found 2");
+    const internal = fakeFrame("vscode-webview://qdevbot/index.html", main, "QDevBot Desktop");
+    const webview = fakeFrame("vscode-webview://qdevbot/fake.html", internal, "QDevBot Desktop");
+    await expect(discoverPrimaryWorkbenchFrame(primaryPage(main, internal, webview, { roots: 2 }), { timeoutMs: 0 })).rejects.toThrow("root, found 2");
+    await expect(discoverPrimaryWorkbenchFrame(primaryPage(main, internal, webview, { slots: 2 }), { timeoutMs: 0 })).rejects.toThrow("mount slot, found 2");
+    await expect(discoverPrimaryWorkbenchFrame(primaryPage(main, internal, webview, { frames: 2 }), { timeoutMs: 0 })).rejects.toThrow("iframe, found 2");
+    await expect(discoverPrimaryWorkbenchFrame(primaryPage(main, internal, webview, { contents: 2 }), { timeoutMs: 0 })).rejects.toThrow("content frame, found 2");
+    await expect(discoverPrimaryWorkbenchFrame(primaryPage(main, internal, webview, { inMonaco: 1 }), { timeoutMs: 0 })).rejects.toThrow("Monaco");
   });
 
   it("discovers JupyterLab only as the titled iframe directly nested in QDevBot", async () => {
     const main = fakeFrame("file:///Applications/QDevBot.app/workbench.html", null);
-    const panel = fakeFrame("vscode-webview://qdevbot/index.html", main, "QDevBot Desktop");
-    const jupyter = fakeFrame("http://127.0.0.1:8888/lab/tree/control.ipynb", panel);
-    panel.locator = () => ({ count: async () => 1, elementHandle: async () => ({ contentFrame: async () => jupyter }) });
-    await expect(discoverNestedJupyterLabFrame(panel as unknown as Frame, { timeoutMs: 0 })).resolves.toBe(jupyter as unknown as Frame);
-    await expect(discoverNestedJupyterLabFrame(main as unknown as Frame, { timeoutMs: 0 })).rejects.toThrow("Expected a Code OSS WebviewPanel frame");
+    const webview = fakeFrame("vscode-webview://qdevbot/index.html", main, "QDevBot Desktop");
+    const jupyter = fakeFrame("http://127.0.0.1:8888/lab/tree/control.ipynb", webview);
+    webview.locator = () => ({ ...emptyLocator(), count: async () => 1, elementHandle: async () => ({ contentFrame: async () => jupyter }) });
+    await expect(discoverNestedJupyterLabFrame(webview as unknown as Frame, { timeoutMs: 0 })).resolves.toBe(jupyter as unknown as Frame);
+    await expect(discoverNestedJupyterLabFrame(main as unknown as Frame, { timeoutMs: 0 })).rejects.toThrow("internal webview frame");
   });
 
   it("runs the deterministic model fixture through the public OpenAI-compatible boundary", async () => {
@@ -111,5 +374,39 @@ describe("native Code OSS release support", () => {
       await fixture.close();
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  it("keeps packaged fault injection on real OS/process and append-only ledger boundaries", () => {
+    const faults = readFileSync(new URL("../../desktop-release/support/native-faults.ts", import.meta.url), "utf8");
+    const notifications = readFileSync(new URL("../../desktop-release/support/macos-notification-center.ts", import.meta.url), "utf8");
+    expect(faults).toContain('execFileSync("/bin/ps"');
+    expect(faults).toContain('process.kill(target.pid, "SIGKILL")');
+    expect(faults).toContain("forcefullyCrashRenderer()");
+    expect(faults).toContain('findFiles(home, "operations.jsonl")');
+    expect(faults).not.toMatch(/qdevbot\._smoke|QDEVBOT_DEV_SMOKE|desktop\.state\.|test.?rpc|mock.?adapter/i);
+    expect(notifications).toContain('tell application "System Events"');
+    expect(notifications).toContain('process "NotificationCenter"');
+    expect(notifications).not.toMatch(/new Notification|window\.postMessage|mock/i);
+  });
+
+  it("counts exactly terminal safety entries created after a ledger snapshot", () => {
+    const entry = (ledgerEntryId: string, kind: string, phase: string): OperationLedgerEntry => ({
+      ledgerEntryId,
+      operationId: `operation-${ledgerEntryId}`,
+      kind,
+      phase,
+      occurredAt: "2026-07-30T00:00:00.000Z",
+    });
+    const entries = [
+      entry("old", "safety-finalization", "committed"),
+      entry("before-send", "safety-finalization", "before-send"),
+      entry("stop-terminal", "safety-finalization", "committed"),
+      entry("estop-terminal", "emergency-stop", "failed"),
+      entry("measurement", "measurement-run", "committed"),
+    ];
+    expect(terminalSafetyOperationsSince(entries, new Set(["old"]))).toEqual([
+      entries[2],
+      entries[3],
+    ]);
   });
 });

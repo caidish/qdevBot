@@ -1,0 +1,549 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Frame, Locator, Page } from "@playwright/test";
+import { discoverNestedJupyterLabFrame, discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
+import { test, expect } from "../support/native-app.js";
+import { ensureActiveTutorialControl, ensureTutorialResult, inspectTutorialOutputs } from "../support/tutorial-journey.js";
+
+const EXPECTED_FORMS = [
+  "experiment-create", "model-add-form", "driver-stage-form", "assistant-create-form", "assistant-resume-form",
+  "record-output-form", "builder-form", "open-project-form", "new-project-form", "import-station-form",
+  "endpoint-form", "dashboard-template-form", "dashboard-add-form", "save-provider-form", "diagnostics-export-form",
+] as const;
+
+const EXPECTED_METHOD: Record<(typeof EXPECTED_FORMS)[number], string | null> = {
+  "open-project-form": "project.open",
+  "new-project-form": null,
+  "import-station-form": "station.import",
+  "endpoint-form": "station.endpoint.add",
+  "builder-form": "station.draft.validate",
+  "assistant-create-form": "station.assistant.draft.save",
+  "assistant-resume-form": "station.assistant.draft.get",
+  "driver-stage-form": "station.assistant.driver.attachment.stage",
+  "model-add-form": null,
+  "save-provider-form": "config.saveProvider",
+  "diagnostics-export-form": "diagnostics.export",
+  "experiment-create": "experiment.create",
+  "record-output-form": "data.output.record",
+  "dashboard-template-form": "dashboard.template.save",
+  "dashboard-add-form": null,
+};
+
+async function installNavigationRecorder(page: Page, frame: Frame): Promise<Frame> {
+  await page.addInitScript(() => {
+    const scope = globalThis as typeof globalThis & {
+      acquireVsCodeApi?: () => { postMessage(message: unknown): void };
+      __qdevbotCspMessages?: unknown[];
+      __qdevbotCspResponses?: unknown[];
+      __qdevbotCspViolations?: Array<Record<string, string>>;
+      __qdevbotCspStyles?: Record<string, Array<{ before: string | null; after: string | null }>>;
+    };
+    scope.__qdevbotCspViolations = [];
+    scope.__qdevbotCspResponses = [];
+    addEventListener("message", (event) => {
+      const message = event.data as { channel?: unknown };
+      if (message?.channel === "desktop-response") scope.__qdevbotCspResponses!.push(message);
+    });
+    addEventListener("securitypolicyviolation", (event) => scope.__qdevbotCspViolations!.push({
+      effectiveDirective: event.effectiveDirective,
+      blockedURI: event.blockedURI,
+      disposition: event.disposition,
+      sourceFile: event.sourceFile,
+    }));
+    scope.__qdevbotCspStyles = {};
+    const styleKind = (element: Element): string | null => {
+      if (element.classList.contains("qdb-split-left")) return "split-left";
+      if (element.classList.contains("qdb-split-right")) return "split-right";
+      if (element.classList.contains("qdb-float")) return "floating-window";
+      if (element.classList.contains("qdb-heatmap")) return "dashboard-heatmap-grid";
+      if (element.classList.contains("qdb-heatmap-cell")) return "dashboard-heatmap-cell";
+      if (element.classList.contains("qdb-progress-fill")) {
+        return element.closest('[data-testid="setup-progress"]') ? "runtime-setup-progress" : "dashboard-progress";
+      }
+      return null;
+    };
+    const record = (element: Element, before: string | null) => {
+      const kind = styleKind(element);
+      if (!kind) return;
+      (scope.__qdevbotCspStyles![kind] ??= []).push({ before, after: element.getAttribute("style") });
+    };
+    addEventListener("DOMContentLoaded", () => {
+      const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          if (mutation.type === "attributes" && mutation.target instanceof Element) record(mutation.target, mutation.oldValue);
+          for (const added of mutation.addedNodes) {
+            if (!(added instanceof Element)) continue;
+            if (added.hasAttribute("style")) record(added, null);
+            for (const element of added.querySelectorAll("[style]")) record(element, null);
+          }
+        }
+      });
+      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+    }, { once: true });
+    const acquire = scope.acquireVsCodeApi;
+    if (!acquire) return;
+    scope.acquireVsCodeApi = () => {
+      const api = acquire();
+      const original = api.postMessage.bind(api);
+      scope.__qdevbotCspMessages = [];
+      api.postMessage = (message) => { scope.__qdevbotCspMessages!.push(message); original(message); };
+      return api;
+    };
+  });
+  await frame.evaluate(() => { setTimeout(() => location.reload(), 0); });
+  return discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
+}
+
+type FormValues = {
+  releaseHome: string;
+  stationPath: string;
+  draftId: string | null;
+  measurementId: string | null;
+  provider: { name: string; baseUrl: string; apiKey: string; defaultModel: string; effort: string };
+  openPaths: Record<"button" | "enter", string>;
+  newParent: string;
+  diagnosticsPaths: Record<"button" | "enter", string>;
+};
+
+async function fillForm(
+  form: Locator,
+  formId: (typeof EXPECTED_FORMS)[number],
+  values: FormValues,
+  activation: "button" | "enter",
+): Promise<void> {
+  for (const input of await form.locator("input:not([type=hidden]):not([type=file]):not([disabled]),textarea:not([disabled])").all()) {
+    const type = await input.getAttribute("type");
+    if (type === "checkbox" || type === "radio") {
+      if (!await input.isChecked()) await input.check();
+    }
+    else {
+      const testId = await input.getAttribute("data-testid");
+      const label = `${await input.getAttribute("aria-label") ?? ""} ${await input.getAttribute("placeholder") ?? ""}`;
+      const suffix = `${activation}-${Date.now().toString(36)}`;
+      const value = formId === "save-provider-form" && /^Provider$/i.test(label.trim()) ? values.provider.name
+        : formId === "save-provider-form" && /Base URL/i.test(label) ? values.provider.baseUrl
+          : formId === "save-provider-form" && /API key/i.test(label) ? values.provider.apiKey
+      : formId === "experiment-create" ? `CSP Experiment ${suffix}`
+        : formId === "assistant-resume-form" ? values.draftId ?? "missing-draft-id"
+          : formId === "open-project-form" ? values.openPaths[activation]
+            : formId === "new-project-form" && /directory/i.test(label) ? values.newParent
+              : formId === "import-station-form" && /path/i.test(label) ? values.stationPath
+                : formId === "record-output-form" ? `data/csp-${suffix}.csv`
+                  : formId === "diagnostics-export-form" ? values.diagnosticsPaths[activation]
+                    : formId === "dashboard-add-form" && /source/i.test(label) ? `measurement:${values.measurementId ?? "missing"}`
+        : testId === "stage-source" ? [
+        "from qcodes.instrument import Instrument",
+        "",
+        "class CspInstrument(Instrument):",
+        "    def __init__(self, name, address=None):",
+        "        super().__init__(name)",
+        "        self.address = address",
+        "        self.add_parameter('reading')",
+        "",
+      ].join("\n")
+        : testId === "stage-dependencies" ? "qcodes==0.56.0"
+          : testId === "stage-firmware" ? "1.0"
+            : testId === "stage-protocol" ? "SCPI"
+              : testId === "stage-manual" ? "https://example.invalid/csp-1"
+                : testId === "stage-sdk-distribution" ? "qcodes"
+                  : testId === "stage-sdk-module" ? "qcodes"
+                    : testId === "stage-sdk-version" ? "0.56.0"
+                      : testId === "stage-sdk-docrefs" ? "https://example.invalid/qcodes"
+                        : /module name/i.test(label) ? "csp_driver"
+          : /class name/i.test(label) ? "CspInstrument"
+            : /manufacturer/i.test(label) ? "QDevBot"
+              : /device model/i.test(label) ? "CSP-1"
+                : /url/i.test(label) ? "http://127.0.0.1:43123"
+                : /path|directory/i.test(label) ? join(values.releaseHome, "csp-form-paths", suffix)
+                  : /output/i.test(label) ? "data/tutorial.csv"
+                    : /yaml/i.test(label) ? "instruments: {}"
+                      : `QDevBot CSP ${suffix}`;
+      await input.fill(value);
+    }
+  }
+  for (const select of await form.locator("select:not([disabled])").all()) {
+    const options = await select.locator("option:not([disabled])").evaluateAll((nodes) => nodes.map((node) => (node as HTMLOptionElement).value).filter(Boolean));
+    if (options.length === 0) throw new Error(`${formId}/${activation} rendered a required select without a selectable value`);
+    const testId = await select.getAttribute("data-testid");
+    const desired = formId === "save-provider-form" && testId === "settings-model-select" ? values.provider.defaultModel
+      : formId === "save-provider-form" && testId === "settings-effort-select" ? values.provider.effort
+        : options[0]!;
+    if (!options.includes(desired)) throw new Error(`${formId}/${activation} cannot select required value ${desired}`);
+    await select.selectOption(desired);
+  }
+}
+
+function messageMethod(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.method === "string") return record.method;
+  return messageMethod(record.request) ?? messageMethod(record.payload) ?? messageMethod(record.message);
+}
+
+function messageRequestId(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.requestId === "string") return record.requestId;
+  return messageRequestId(record.request) ?? messageRequestId(record.response) ?? messageRequestId(record.payload) ?? messageRequestId(record.message);
+}
+
+function successfulResponse(value: unknown, requestId: string): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const response = record.response;
+  return record.channel === "desktop-response" && Boolean(response && typeof response === "object"
+    && (response as Record<string, unknown>).requestId === requestId
+    && (response as Record<string, unknown>).ok === true
+    && (response as Record<string, unknown>).payload !== undefined);
+}
+
+type LocalMutationSnapshot = {
+  newProjectReviews: number;
+  modelInstruments: number;
+  dashboardCards: number;
+};
+
+async function localMutationSnapshot(frame: Frame): Promise<LocalMutationSnapshot> {
+  return {
+    newProjectReviews: await frame.getByTestId("new-project-review").count(),
+    modelInstruments: await frame.getByTestId("model-instruments").locator(":scope > li").count(),
+    dashboardCards: await frame.getByTestId("dashboard-grid").locator(":scope > *").count(),
+  };
+}
+
+function expectedLocalDelta(
+  id: (typeof EXPECTED_FORMS)[number],
+  before: LocalMutationSnapshot,
+): LocalMutationSnapshot {
+  return {
+    newProjectReviews: before.newProjectReviews + (id === "new-project-form" ? 1 : 0),
+    modelInstruments: before.modelInstruments + (id === "model-add-form" ? 1 : 0),
+    dashboardCards: before.dashboardCards + (id === "dashboard-add-form" ? 1 : 0),
+  };
+}
+
+async function exerciseForm(
+  page: Page,
+  frame: Frame,
+  id: (typeof EXPECTED_FORMS)[number],
+  locate: (activation: "button" | "enter") => Promise<Locator>,
+  values: FormValues,
+  restore: (activation: "button" | "enter") => Promise<void> = async () => undefined,
+): Promise<void> {
+  for (const activation of ["button", "enter"] as const) {
+    const form = await locate(activation);
+    await expect(form, `${id} must be a real rendered form for ${activation}`).toHaveCount(1);
+    await expect(form).toHaveAttribute("data-qdevbot-form-id", id);
+    await expect(form).toBeVisible();
+    await fillForm(form, id, values, activation);
+    const beforeMutation = await localMutationSnapshot(frame);
+    const topBefore = await page.evaluate(() => ({ url: location.href, history: history.length }));
+    const before = await frame.evaluate(() => {
+    const scope = globalThis as typeof globalThis & { __qdevbotCspMessages?: unknown[]; __qdevbotCspResponses?: unknown[]; __qdevbotCspUnload?: number };
+    const sentinel = crypto.randomUUID();
+    document.documentElement.dataset.qdevbotFormSentinel = sentinel;
+    scope.__qdevbotCspUnload = 0;
+    addEventListener("beforeunload", () => { scope.__qdevbotCspUnload = (scope.__qdevbotCspUnload ?? 0) + 1; }, { once: true });
+    return {
+      url: location.href,
+      history: history.length,
+      sentinel,
+      messages: scope.__qdevbotCspMessages?.length ?? 0,
+      responses: scope.__qdevbotCspResponses?.length ?? 0,
+    };
+    });
+    const submit = form.locator('button[type="submit"],input[type="submit"]').first();
+    await expect(submit).toBeVisible();
+    if (activation === "button") await submit.click();
+    else {
+      const input = form.locator("input:not([type=hidden]):not([type=file]):not([disabled]),textarea:not([disabled])").first();
+      await expect(input, `${id} must expose an implicit-submit field`).toBeVisible();
+      await input.press("Enter");
+    }
+    const expectedMethod = EXPECTED_METHOD[id];
+    let requestId: string | null = null;
+    if (expectedMethod) {
+      await expect.poll(async () => frame.evaluate(({ messageBaseline, expected }) => {
+        const messages = (globalThis as typeof globalThis & { __qdevbotCspMessages?: unknown[] }).__qdevbotCspMessages ?? [];
+        const methodOf = (value: unknown): string | null => {
+          if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+          const record = value as Record<string, unknown>;
+          if (typeof record.method === "string") return record.method;
+          return methodOf(record.request) ?? methodOf(record.payload) ?? methodOf(record.message);
+        };
+        return messages.slice(messageBaseline).filter((message) => methodOf(message) === expected).length;
+      }, { messageBaseline: before.messages, expected: expectedMethod }), `${id}/${activation} expected exactly one RPC`).toBe(1);
+      requestId = await frame.evaluate(({ messageBaseline, expected }) => {
+        const messages = (globalThis as typeof globalThis & { __qdevbotCspMessages?: unknown[] }).__qdevbotCspMessages ?? [];
+        const methodOf = (value: unknown): string | null => {
+          if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+          const record = value as Record<string, unknown>;
+          if (typeof record.method === "string") return record.method;
+          return methodOf(record.request) ?? methodOf(record.payload) ?? methodOf(record.message);
+        };
+        const requestIdOf = (value: unknown): string | null => {
+          if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+          const record = value as Record<string, unknown>;
+          if (typeof record.requestId === "string") return record.requestId;
+          return requestIdOf(record.request) ?? requestIdOf(record.payload) ?? requestIdOf(record.message);
+        };
+        return requestIdOf(messages.slice(messageBaseline).find((message) => methodOf(message) === expected));
+      }, { messageBaseline: before.messages, expected: expectedMethod });
+      if (!requestId) throw new Error(`${id}/${activation} emitted no identified request`);
+      await expect.poll(async () => frame.evaluate(({ responseBaseline, expectedRequestId }) => {
+        const responses = (globalThis as typeof globalThis & { __qdevbotCspResponses?: unknown[] }).__qdevbotCspResponses ?? [];
+        return responses.slice(responseBaseline).filter((value) => {
+          if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+          const response = (value as Record<string, unknown>).response;
+          return (value as Record<string, unknown>).channel === "desktop-response" && Boolean(response && typeof response === "object"
+            && (response as Record<string, unknown>).requestId === expectedRequestId
+            && (response as Record<string, unknown>).ok === true
+            && (response as Record<string, unknown>).payload !== undefined);
+        }).length;
+      }, { responseBaseline: before.responses, expectedRequestId: requestId }), `${id}/${activation} backend success response`).toBe(1);
+    } else {
+      await expect.poll(async () => await localMutationSnapshot(frame), `${id}/${activation} expected one exact local mutation and no unrelated local side effect`).toEqual(expectedLocalDelta(id, beforeMutation));
+    }
+    await frame.waitForTimeout(300);
+    const after = await frame.evaluate(({ messageBaseline, responseBaseline }) => {
+      const scope = globalThis as typeof globalThis & { __qdevbotCspMessages?: unknown[]; __qdevbotCspResponses?: unknown[]; __qdevbotCspUnload?: number };
+      return {
+        url: location.href,
+        history: history.length,
+        sentinel: document.documentElement.dataset.qdevbotFormSentinel,
+        messages: (scope.__qdevbotCspMessages ?? []).slice(messageBaseline),
+        responses: (scope.__qdevbotCspResponses ?? []).slice(responseBaseline),
+        unloads: scope.__qdevbotCspUnload ?? 0,
+      };
+    }, { messageBaseline: before.messages, responseBaseline: before.responses });
+    const topAfter = await page.evaluate(() => ({ url: location.href, history: history.length }));
+    expect(after).toMatchObject({ url: before.url, history: before.history, sentinel: before.sentinel, unloads: 0 });
+    expect(topAfter).toEqual(topBefore);
+    if (expectedMethod) {
+      expect(after.messages, `${id}/${activation} must emit exactly one total WebApp→host message, never one expected RPC plus an extra RPC/local action`).toHaveLength(1);
+      expect(after.responses, `${id}/${activation} must receive exactly one total host→WebApp response`).toHaveLength(1);
+      expect(after.messages.map(messageMethod).filter((method) => method === expectedMethod), `${id}/${activation} expected RPC count`).toHaveLength(1);
+      expect(after.messages.map(messageRequestId).filter((id) => id === requestId), `${id}/${activation} exact request identity`).toHaveLength(1);
+      expect(after.responses.filter((message) => successfulResponse(message, requestId!)), `${id}/${activation} exact successful response`).toHaveLength(1);
+      expect(await localMutationSnapshot(frame), `${id}/${activation} RPC form must not also perform any tracked local-only mutation`).toEqual(beforeMutation);
+      await expect(frame.getByTestId("settings-error")).toHaveCount(0);
+      await expect(frame.getByTestId("settings-form-error")).toHaveCount(0);
+    } else {
+      expect(after.messages, `${id}/${activation} local form must emit zero RPC or host messages`).toEqual([]);
+      expect(after.responses, `${id}/${activation} local form must receive zero host responses`).toEqual([]);
+      expect(await localMutationSnapshot(frame), `${id}/${activation} expected one exact local mutation and no unrelated local side effect`).toEqual(expectedLocalDelta(id, beforeMutation));
+    }
+    await restore(activation);
+  }
+}
+
+test.describe.serial("shipped CSP product journeys", () => {
+  test("WB-CSP-PKG-01 updates all seven shipped dynamic style attributes with zero violations", async ({ appWindow, qdevbotWebview }) => {
+    const violations: string[] = [];
+    appWindow.on("console", (message) => { if (/Content Security Policy|Refused to apply|Refused to execute/i.test(message.text())) violations.push(message.text()); });
+    qdevbotWebview = await installNavigationRecorder(appWindow, qdevbotWebview);
+
+    await qdevbotWebview.getByTestId("open-settings").click();
+    const repair = qdevbotWebview.getByTestId("managed-repair");
+    if (await repair.isVisible()) {
+      await repair.click();
+      await qdevbotWebview.getByTestId("managed-repair-confirm").click();
+    } else {
+      await qdevbotWebview.getByTestId("managed-install").click();
+    }
+    await expect(qdevbotWebview.getByTestId("setup-progress").locator(".qdb-progress-fill[style]")).toBeVisible({ timeout: 60_000 });
+    await expect(qdevbotWebview.getByTestId("managed-state")).toHaveText(/ready/i, { timeout: 180_000 });
+    await qdevbotWebview.getByTestId("settings-back").click();
+
+    const { measurementId } = await ensureTutorialResult(qdevbotWebview);
+    await inspectTutorialOutputs(qdevbotWebview, measurementId);
+
+    const splitLeft = qdevbotWebview.locator(".qdb-split-left");
+    const splitRight = qdevbotWebview.locator(".qdb-split-right");
+    const beforeSplit = [await splitLeft.getAttribute("style"), await splitRight.getAttribute("style")];
+    await qdevbotWebview.getByTestId("split-divider").press("ArrowRight");
+    expect([await splitLeft.getAttribute("style"), await splitRight.getAttribute("style")]).not.toEqual(beforeSplit);
+
+    const floating = qdevbotWebview.getByTestId("dashboard-window");
+    const beforeFloat = await floating.getAttribute("style");
+    const head = qdevbotWebview.getByTestId("dashboard-window-head");
+    const box = await head.boundingBox();
+    if (!box) throw new Error("Dashboard header has no layout box");
+    await head.dispatchEvent("pointerdown", { pointerId: 1, clientX: box.x + 20, clientY: box.y + 10 });
+    await head.dispatchEvent("pointermove", { pointerId: 1, clientX: box.x + 60, clientY: box.y + 30 });
+    await head.dispatchEvent("pointerup", { pointerId: 1, clientX: box.x + 60, clientY: box.y + 30 });
+    expect(await floating.getAttribute("style")).not.toBe(beforeFloat);
+
+    await qdevbotWebview.getByTestId("dashboard-add-toggle").click();
+    await qdevbotWebview.getByTestId("dashboard-add-kind").selectOption("map-2d");
+    await qdevbotWebview.getByTestId("dashboard-add-title").fill("CSP map");
+    await qdevbotWebview.getByTestId("dashboard-add-source").fill(`measurement:${measurementId}`);
+    await qdevbotWebview.getByTestId("dashboard-add-form").getByRole("button", { name: "Add", exact: true }).click();
+    await qdevbotWebview.getByTestId("dashboard-add-toggle").click();
+    await qdevbotWebview.getByTestId("dashboard-add-kind").selectOption("progress");
+    await qdevbotWebview.getByTestId("dashboard-add-title").fill("CSP progress");
+    await qdevbotWebview.getByTestId("dashboard-add-source").fill(`measurement:${measurementId}`);
+    await qdevbotWebview.getByTestId("dashboard-add-form").getByRole("button", { name: "Add", exact: true }).click();
+    await expect(qdevbotWebview.locator(".qdb-heatmap[style]")).toBeVisible();
+    await expect(qdevbotWebview.locator(".qdb-heatmap-cell[style]").first()).toBeVisible();
+    await expect(qdevbotWebview.locator(".qdb-progress-fill[style]").first()).toBeVisible();
+
+    expect(violations).toEqual([]);
+    const dynamicStyles = await qdevbotWebview.evaluate(() => {
+      const scope = globalThis as typeof globalThis & {
+        __qdevbotCspStyles?: Record<string, Array<{ before: string | null; after: string | null }>>;
+        __qdevbotCspViolations?: unknown[];
+      };
+      return { styles: scope.__qdevbotCspStyles ?? {}, violations: scope.__qdevbotCspViolations ?? [] };
+    });
+    expect(Object.keys(dynamicStyles.styles).sort()).toEqual([
+      "dashboard-heatmap-cell", "dashboard-heatmap-grid", "dashboard-progress", "floating-window",
+      "runtime-setup-progress", "split-left", "split-right",
+    ].sort());
+    for (const [kind, mutations] of Object.entries(dynamicStyles.styles)) {
+      expect(mutations.length, `${kind} must update under the shipped policy`).toBeGreaterThan(0);
+      expect(mutations.some((entry) => entry.before !== entry.after), `${kind} mutation must change the style value`).toBe(true);
+    }
+    expect(dynamicStyles.violations).toEqual([]);
+    await qdevbotWebview.getByTestId("nav-close-project").click();
+    await qdevbotWebview.getByTestId("close-stop-close").click();
+    await expect(qdevbotWebview.getByTestId("action-open")).toBeEnabled({ timeout: 180_000 });
+  });
+
+  test("WB-CSP-PKG-02 exercises all fifteen valid forms by button and Enter with exactly one mutation or RPC", async ({ appWindow, qdevbotWebview, releaseHome, releaseModel }) => {
+    expect(releaseModel?.kind).toBe("deterministic");
+    const formPaths = join(releaseHome, "csp-form-paths");
+    mkdirSync(formPaths, { recursive: true, mode: 0o700 });
+    const openPaths = {
+      button: join(formPaths, "open-button"),
+      enter: join(formPaths, "open-enter"),
+    };
+    mkdirSync(openPaths.button, { mode: 0o700 });
+    mkdirSync(openPaths.enter, { mode: 0o700 });
+    const stationPath = join(formPaths, "station.yaml");
+    writeFileSync(stationPath, [
+      "instruments:",
+      "  dmm:",
+      "    type: qcodes.instrument_drivers.mock_instruments.DummyInstrument",
+      "    init:",
+      "      gates: [gate]",
+      "      name: dmm",
+      "",
+    ].join("\n"), { mode: 0o600 });
+    const modelConfigPath = join(releaseHome, ".qdevbot", "config", "model.json");
+    const modelConfig = JSON.parse(readFileSync(modelConfigPath, "utf8")) as {
+      defaultModel: string;
+      thinkingLevel: string;
+      providers: Record<string, { baseUrl?: string; apiKey: string }>;
+    };
+    const providerName = modelConfig.defaultModel.split("/", 1)[0]!;
+    const provider = modelConfig.providers[providerName];
+    if (!provider?.baseUrl || !provider.apiKey || modelConfig.defaultModel !== `openai/${releaseModel!.model}`) {
+      throw new Error("native-simulated-csp did not provision a complete reversible deterministic provider");
+    }
+    qdevbotWebview = await installNavigationRecorder(appWindow, qdevbotWebview);
+    const observed = new Set<string>();
+    const values: FormValues = {
+      releaseHome,
+      stationPath,
+      draftId: null,
+      measurementId: null,
+      provider: {
+        name: providerName,
+        baseUrl: provider.baseUrl,
+        apiKey: provider.apiKey,
+        defaultModel: modelConfig.defaultModel,
+        effort: modelConfig.thinkingLevel,
+      },
+      openPaths,
+      newParent: formPaths,
+      diagnosticsPaths: {
+        button: join(formPaths, "diagnostics-button.json.gz"),
+        enter: join(formPaths, "diagnostics-enter.json.gz"),
+      },
+    };
+    const exercise = async (
+      id: (typeof EXPECTED_FORMS)[number],
+      locate: (activation: "button" | "enter") => Promise<Locator> = async () => qdevbotWebview.locator(`[data-qdevbot-form-id="${id}"]`),
+      restore?: (activation: "button" | "enter") => Promise<void>,
+    ) => {
+      await exerciseForm(appWindow, qdevbotWebview, id, locate, values, restore);
+      observed.add(id);
+    };
+
+    await qdevbotWebview.getByTestId("action-open").click();
+    await exercise("open-project-form", async () => qdevbotWebview.getByTestId("open-project-form"), async () => {
+      const cancel = qdevbotWebview.getByTestId("init-confirm-no");
+      if (await cancel.isVisible()) await cancel.click();
+    });
+    await qdevbotWebview.getByTestId("action-new").click();
+    await exercise("new-project-form", async () => qdevbotWebview.getByTestId("new-project-form"), async () => {
+      await qdevbotWebview.getByTestId("new-project-back").click();
+    });
+    await qdevbotWebview.getByTestId("action-stations").click();
+    await qdevbotWebview.getByTestId("station-peer-import").click(); await exercise("import-station-form", async () => qdevbotWebview.getByTestId("import-station-form"));
+    await exercise("endpoint-form", async () => qdevbotWebview.getByTestId("endpoint-form"));
+    await qdevbotWebview.getByTestId("advanced-builder").click(); await exercise("builder-form", async () => qdevbotWebview.getByTestId("builder-form"));
+    await qdevbotWebview.getByTestId("station-peer-assistant").click();
+    await exercise("assistant-create-form");
+    values.draftId = (await qdevbotWebview.getByTestId("assistant-draft-identity").locator("code").innerText()).trim();
+    await qdevbotWebview.locator("details").filter({ hasText: /resume by exact draft ID/i }).click();
+    await exercise("assistant-resume-form");
+    await expect(qdevbotWebview.getByTestId("assistant-continue")).toBeEnabled();
+    await qdevbotWebview.getByTestId("assistant-continue").click();
+    await exercise("driver-stage-form", async () => {
+      const opener = qdevbotWebview.getByTestId("stage-open");
+      if (await opener.isVisible()) await opener.click();
+      return qdevbotWebview.getByTestId("driver-stage-form");
+    });
+    for (const review of await qdevbotWebview.getByTestId("review-confirm").all()) await review.click();
+    await expect(qdevbotWebview.getByTestId("assistant-continue")).toBeEnabled();
+    await qdevbotWebview.getByTestId("assistant-continue").click();
+    await exercise("model-add-form");
+    await qdevbotWebview.getByTestId("assistant-exit").click();
+    await qdevbotWebview.getByTestId("open-settings").click();
+    await exercise("save-provider-form", async () => qdevbotWebview.getByTestId("save-provider-form"), async () => {
+      const persisted = JSON.parse(readFileSync(modelConfigPath, "utf8")) as typeof modelConfig;
+      expect(persisted.defaultModel).toBe(values.provider.defaultModel);
+      expect(persisted.thinkingLevel).toBe(values.provider.effort);
+      expect(persisted.providers[providerName]).toMatchObject({ baseUrl: values.provider.baseUrl, apiKey: values.provider.apiKey });
+      await expect(qdevbotWebview.getByTestId("settings-current")).toContainText(values.provider.defaultModel);
+      await expect(qdevbotWebview.getByTestId("settings-current")).toContainText(values.provider.effort);
+    });
+    await exercise("diagnostics-export-form", async () => qdevbotWebview.getByTestId("diagnostics-export-form"), async (activation) => {
+      expect(readFileSync(values.diagnosticsPaths[activation]).length).toBeGreaterThan(0);
+    });
+    await qdevbotWebview.getByTestId("settings-back").click();
+    const tutorial = await ensureTutorialResult(qdevbotWebview);
+    values.measurementId = tutorial.measurementId;
+    await exercise("experiment-create", async () => {
+      await qdevbotWebview.getByTestId("exp-new").click();
+      return qdevbotWebview.getByTestId("experiment-create");
+    });
+    await qdevbotWebview.getByTestId("tab-audit").click(); await exercise("record-output-form", async () => qdevbotWebview.getByTestId("record-output-form"));
+    await qdevbotWebview.getByTestId("tutorial-open-dashboard").click();
+    await exercise("dashboard-template-form");
+    await exercise("dashboard-add-form", async () => {
+      await qdevbotWebview.getByTestId("dashboard-add-toggle").click();
+      return qdevbotWebview.getByTestId("dashboard-add-form");
+    });
+
+    expect([...observed].sort()).toEqual([...EXPECTED_FORMS].sort());
+    expect(await qdevbotWebview.evaluate(() => (globalThis as typeof globalThis & { __qdevbotCspViolations?: unknown[] }).__qdevbotCspViolations ?? [])).toEqual([]);
+  });
+
+  test("WB-CSP-PKG-05 keeps allowForms false while real Jupyter and Terminal execute", async ({ appWindow, qdevbotWebview }) => {
+    await ensureActiveTutorialControl(qdevbotWebview);
+    const jupyter = await discoverNestedJupyterLabFrame(qdevbotWebview, { timeoutMs: 120_000 });
+    const sandbox = (await (await qdevbotWebview.frameElement()).getAttribute("sandbox"))?.split(/\s+/) ?? [];
+    expect(sandbox).not.toContain("allow-forms");
+    await expect(jupyter.locator(".jp-Notebook, [data-jp-kernel-user]:visible").first()).toBeVisible();
+    await qdevbotWebview.getByTestId("tutorial-open-notebook").click();
+    await expect(qdevbotWebview.locator('[data-testid^="cell-output-"]').last()).not.toBeEmpty();
+    await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
+    const terminal = appWindow.locator(".terminal-outer-container .xterm textarea");
+    await terminal.pressSequentially("echo QDB_CSP_TERMINAL_OK"); await terminal.press("Enter");
+    await expect(appWindow.locator(".xterm-rows")).toContainText("QDB_CSP_TERMINAL_OK");
+    expect(sandbox).not.toContain("allow-forms");
+  });
+});

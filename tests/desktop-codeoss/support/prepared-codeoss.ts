@@ -1,0 +1,220 @@
+import { execFileSync } from "node:child_process";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { _electron as electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
+// Packaging utilities are intentionally plain ESM and do not emit declarations.
+// @ts-expect-error verified production ESM helper
+import { preparedSourceSha256, sha256File, sha256Text } from "../../../desktop/shell/integrity.mjs";
+import { type PreparedStamp, verifyPreparedCompiledOutputs } from "./prepared-integrity.js";
+
+const EXPECTED_PATCHES = [
+  "0001-qdevbot-build-info.patch",
+  "0002-qdevbot-extension-policy.patch",
+  "0003-qdevbot-extension-mutation-lockdown.patch",
+  "0004-qdevbot-vscode-type-resolution.patch",
+  "0005-qdevbot-primary-workbench.patch",
+  "0006-qdevbot-background-notifications.patch",
+] as const;
+
+const AUDITED_PRE_0005 = {
+  "src/main.ts": "6468f63146351beeef5b77d77f04fc80aa99c3dc540dc7e39b532407af4a1c10",
+  "src/vs/code/electron-main/app.ts": "ffd3836513ccba4858380e45ab96cf9cc4b34756e5349b981eef1b990b03c166",
+  "src/vs/code/electron-sandbox/workbench/workbench.ts": "d214378a2603814a4bc5374e103a85e48589e83ab936ee367fe2b667162c85f4",
+  "src/vs/workbench/electron-sandbox/desktop.main.ts": "993c8116eedc9159d1e2af251b8372f6529efa65c4da15596b6968b0150bf1fe",
+  "src/vs/workbench/electron-sandbox/window.ts": "b4dbc20694e8f6f81454298dd83ccb55a9a986d908a5d075a380e68e1a240ad3",
+  "src/vs/workbench/browser/workbench.ts": "6a393f9f7b66145c8259b150c31b4968a0ff032fd95098f39e2677eb0b4a64cb",
+  "src/vs/workbench/contrib/webview/browser/webview.ts": "7f5317613d3d594ce2e78cb4a7aa9aa287b77281232acd4192af58ccf92bdddb",
+  "src/vs/workbench/contrib/webview/browser/webviewElement.ts": "1e65f73471e55b58887f1f47f0ae36dfd30ac7fd0d78bc0c5ac4f51da945f9d4",
+  "src/vs/platform/dialogs/common/dialogs.ts": "ae977d55f73758c52e4cba2350c1d174972590f7597a72944c274fe3121a5617",
+  "src/vs/workbench/services/dialogs/electron-sandbox/fileDialogService.ts": "1ee803c8c043eae860055f6af0326474b88cdbe4b2bc23d8daf534161cf9ff27",
+  "src/vs/platform/url/common/url.ts": "b4a5fa113eceefe1c4049df70f0390776622178c17fac6dfd216f3b0308d0616",
+} as const;
+
+type WorkerFixtures = {
+  preparedTree: string;
+  codeossHome: string;
+  codeossApp: ElectronApplication;
+};
+
+type Fixtures = {
+  codeossWindow: Page;
+};
+
+function repositoryRoot(): string {
+  return resolve(new URL("../../..", import.meta.url).pathname);
+}
+
+function sameRecord(left: Record<string, string> | undefined, right: Record<string, string>): boolean {
+  if (!left) return false;
+  const keys = Object.keys(right).sort();
+  return JSON.stringify(Object.keys(left).sort()) === JSON.stringify(keys) && keys.every((key) => left[key] === right[key]);
+}
+
+export function realPreparedTree(): string {
+  const root = repositoryRoot();
+  const shell = join(root, "desktop", "shell");
+  const pin = JSON.parse(readFileSync(join(shell, "UPSTREAM.json"), "utf8")) as {
+    tag: string;
+    commit: string;
+    tarballSha256: string;
+    electron: string;
+    chromiumFamily: number;
+    auditedAnchors: Record<string, string>;
+  };
+  const cache = resolve(process.env.QDEVBOT_SHELL_CACHE ?? join(root, ".cache", "qdevbot-desktop-shell"));
+  const tree = realpathSync(join(cache, `vscode-${pin.commit}`));
+  const stamp = JSON.parse(readFileSync(join(cache, "PREPARED.json"), "utf8")) as PreparedStamp;
+  const seriesPath = join(shell, "patches", "series");
+  const patches = readFileSync(seriesPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+  if (JSON.stringify(patches) !== JSON.stringify(EXPECTED_PATCHES) || JSON.stringify(stamp.patches) !== JSON.stringify(EXPECTED_PATCHES)) {
+    throw new Error("Prepared Code OSS patch queue must be the exact ordered six-patch release queue");
+  }
+  const patchHash = sha256Text(patches.map((patch) => `${patch}:${sha256File(join(dirname(seriesPath), patch))}`).join("\n"));
+  if (patchHash !== stamp.patchesHash) throw new Error("Prepared Code OSS patch bytes do not match PREPARED.json");
+  const individualPatchHashes = Object.fromEntries(patches.map((patch) => [patch, sha256File(join(dirname(seriesPath), patch))]));
+  if (!sameRecord(stamp.patchHashes, individualPatchHashes)) throw new Error("Prepared Code OSS per-patch hashes do not match PREPARED.json");
+  if (!sameRecord(stamp.auditedPre0005Anchors, AUDITED_PRE_0005)) throw new Error("Prepared Code OSS audited pre-0005 anchors are stale");
+  for (const [path, expected] of Object.entries(AUDITED_PRE_0005)) {
+    const evidence = stamp.patchFileHashes?.["0005-qdevbot-primary-workbench.patch"]?.[path];
+    if (evidence?.kind !== "modified" || evidence.preimageSha256 !== expected) {
+      throw new Error(`Prepared Code OSS pre-0005 hash is missing or stale: ${path}`);
+    }
+  }
+  if (pin.tag !== "1.96.2" || stamp.tag !== pin.tag || stamp.commit !== pin.commit || stamp.tarballSha256 !== pin.tarballSha256) {
+    throw new Error("Prepared Code OSS pin does not match the immutable upstream release");
+  }
+  if (pin.electron !== "32.2.6" || pin.chromiumFamily !== 128 || !sameRecord(pin.auditedAnchors, {
+    "src/main.ts:pristine": "9e45fbaa19280f73025937f8a7a7ba2816842322d83b31c56bb98dbd98307ef0",
+    "src/main.ts:after-0004": AUDITED_PRE_0005["src/main.ts"],
+    ...Object.fromEntries(Object.entries(AUDITED_PRE_0005).filter(([path]) => path !== "src/main.ts")),
+  })) throw new Error("Prepared Code OSS audited pin metadata is stale");
+  if (sha256File(join(shell, "product.qdevbot.json")) !== stamp.productOverlayHash) {
+    throw new Error("Prepared Code OSS product overlay does not match PREPARED.json");
+  }
+  if (preparedSourceSha256(tree) !== stamp.preparedSourceSha256) {
+    throw new Error("Prepared Code OSS source bytes do not match PREPARED.json");
+  }
+  const packageJson = JSON.parse(readFileSync(join(tree, "package.json"), "utf8")) as { main?: string; devDependencies?: { electron?: string } };
+  if (packageJson.main !== "./out/main.js" || packageJson.devDependencies?.electron !== "32.2.6") {
+    throw new Error("Prepared Code OSS tree is not the pinned Electron 32.2.6 application root");
+  }
+  verifyPreparedCompiledOutputs(tree, stamp);
+  return tree;
+}
+
+export function killPreparedExtensionHost(app: ElectronApplication): number {
+  const rootPid = app.process().pid;
+  if (!rootPid) throw new Error("Prepared Code OSS application PID is unavailable");
+  const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,uid=,command="], { encoding: "utf8" }).split("\n").flatMap((line) => {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\s\S]+)$/);
+    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), uid: Number(match[3]), command: match[4] }] : [];
+  });
+  const descendants = new Set([rootPid]);
+  for (;;) {
+    const next = rows.filter((row) => descendants.has(row.ppid) && !descendants.has(row.pid));
+    if (next.length === 0) break;
+    for (const row of next) descendants.add(row.pid);
+  }
+  const uid = typeof process.getuid === "function" ? process.getuid() : -1;
+  const targets = rows.filter((row) => descendants.has(row.pid) && row.uid === uid && /Helper \(Plugin\)|extensionHostProcess/i.test(row.command));
+  if (targets.length !== 1) throw new Error(`Expected one prepared Code OSS extension host, found ${targets.length}`);
+  process.kill(targets[0].pid, "SIGKILL");
+  return targets[0].pid;
+}
+
+export async function crashPreparedWebviewRenderer(app: ElectronApplication): Promise<number> {
+  return await app.evaluate(({ webContents }) => {
+    const candidates = webContents.getAllWebContents().filter((contents: { getURL(): string; id: number; forcefullyCrashRenderer(): void }) => {
+      try { return new URL(contents.getURL()).protocol === "vscode-webview:"; }
+      catch { return false; }
+    });
+    if (candidates.length !== 1) throw new Error(`Expected one prepared QDevBot webview renderer, found ${candidates.length}`);
+    const id = candidates[0].id;
+    candidates[0].forcefullyCrashRenderer();
+    return id;
+  });
+}
+
+function electronExecutable(tree: string): string {
+  const executable = realpathSync(join(tree, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron"));
+  accessSync(executable, constants.X_OK);
+  return executable;
+}
+
+function seedPreparedRestoreAndArgvCorpus(home: string): void {
+  const userData = join(home, "user-data");
+  const globalStorage = join(userData, "User", "globalStorage");
+  mkdirSync(globalStorage, { recursive: true, mode: 0o700 });
+  const database = join(globalStorage, "state.vscdb");
+  execFileSync("/usr/bin/sqlite3", [database], {
+    input: [
+      "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);",
+      "INSERT INTO ItemTable(key,value) VALUES('memento/workbench.parts.editor','{\"editors\":[{\"typeId\":\"qdevbot.workspace\",\"resource\":\"qdevbot://workspace\"},{\"typeId\":\"workbench.editors.textResourceEditorInput\",\"resource\":\"file:///tmp/qdevbot-stock.txt\"}]}');",
+      "INSERT INTO ItemTable(key,value) VALUES('workbench.panel.pinnedPanels','[{\"id\":\"workbench.panel.terminal\"}]');",
+      "INSERT INTO ItemTable(key,value) VALUES('workbench.activity.pinnedViewlets2','[{\"id\":\"workbench.view.explorer\"},{\"id\":\"workbench.view.extensions\"}]');",
+      "INSERT INTO ItemTable(key,value) VALUES('qdevbot.primaryWorkbench.restore','{\"projectId\":\"missing-project\",\"experimentId\":\"legacy-experiment\",\"sessionId\":\"legacy-session\"}');",
+    ].join("\n"),
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const corpus = join(home, "argv-corpus");
+  mkdirSync(corpus, { recursive: true, mode: 0o700 });
+  writeFileSync(join(corpus, "forbidden.txt"), "stock argv must not open\n", { mode: 0o600 });
+  writeFileSync(join(corpus, "forbidden.code-workspace"), "{}\n", { mode: 0o600 });
+}
+
+export const test = base.extend<Fixtures, WorkerFixtures>({
+  preparedTree: [async ({}, use) => use(realPreparedTree()), { scope: "worker" }],
+  codeossHome: [async ({}, use) => {
+    const home = mkdtempSync(join(tmpdir(), "qdevbot-codeoss-fixture-"));
+    mkdirSync(join(home, "tmp"), { mode: 0o700 });
+    seedPreparedRestoreAndArgvCorpus(home);
+    try {
+      await use(home);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, { scope: "worker" }],
+  codeossApp: [async ({ preparedTree, codeossHome }, use) => {
+    const environment = Object.fromEntries(Object.entries(process.env).filter(([name, value]) => (
+      value !== undefined
+      && !/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name)
+      && !/^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE)$/.test(name)
+    ))) as Record<string, string>;
+    Object.assign(environment, {
+      HOME: codeossHome,
+      TMPDIR: join(codeossHome, "tmp"),
+      VSCODE_DEV: "1",
+      VSCODE_CWD: preparedTree,
+      QDEVBOT_HOME: join(codeossHome, ".qdevbot"),
+    });
+    const app = await electron.launch({
+      executablePath: electronExecutable(preparedTree),
+      args: [
+        preparedTree,
+        `--user-data-dir=${join(codeossHome, "user-data")}`,
+        "--disable-updates",
+        join(codeossHome, "argv-corpus", "forbidden.txt"),
+        join(codeossHome, "argv-corpus", "forbidden.code-workspace"),
+        "--goto", `${join(codeossHome, "argv-corpus", "forbidden.txt")}:1:1`,
+        "--profile", "Forbidden",
+        "--extensions-dir", join(codeossHome, "argv-corpus", "extensions"),
+        "--extensionDevelopmentPath", join(codeossHome, "argv-corpus", "dev-extension"),
+      ],
+      env: environment,
+    });
+    expect(await app.evaluate(() => process.versions.electron)).toBe("32.2.6");
+    try {
+      await use(app);
+    } finally {
+      await app.close().catch(() => undefined);
+    }
+  }, { scope: "worker" }],
+  codeossWindow: async ({ codeossApp }, use) => {
+    const window = await codeossApp.firstWindow();
+    await use(window);
+  },
+});
+
+export { expect } from "@playwright/test";

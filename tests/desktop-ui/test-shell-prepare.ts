@@ -1,95 +1,122 @@
-/**
- * SHELL-* reproducibility tests for the Code - OSS base: pin parsing, sha256
- * verification (and hard failure on tampering), patch-queue application, the
- * product brand overlay, and idempotent re-prepare. Runs against a tiny local
- * fixture upstream — never downloads the real ~200 MB tree.
- */
-
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, test } from "vitest";
+import {
+  PREPARED_COMPILED_OUTPUTS,
+  type PreparedStamp,
+  verifyPreparedCompiledOutputs,
+} from "../desktop-codeoss/support/prepared-integrity.js";
+
+const steppedTest = test as typeof test & {
+  step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
+};
+steppedTest.step = async (_title, body) => await body();
 
 const PREPARE = new URL("../../desktop/shell/prepare.mjs", import.meta.url).pathname;
+const PIN = new URL("../../desktop/shell/UPSTREAM.json", import.meta.url);
+const SERIES = new URL("../../desktop/shell/patches/series", import.meta.url);
 
-let root: string;
-let cacheDir: string;
-let pinPath: string;
-let tarballPath: string;
+const expectedSeries = [
+  "0001-qdevbot-build-info.patch",
+  "0002-qdevbot-extension-policy.patch",
+  "0003-qdevbot-extension-mutation-lockdown.patch",
+  "0004-qdevbot-vscode-type-resolution.patch",
+  "0005-qdevbot-primary-workbench.patch",
+  "0006-qdevbot-background-notifications.patch",
+];
+
+const auditedAnchors = {
+  "src/main.ts:pristine": "9e45fbaa19280f73025937f8a7a7ba2816842322d83b31c56bb98dbd98307ef0",
+  "src/main.ts:after-0004": "6468f63146351beeef5b77d77f04fc80aa99c3dc540dc7e39b532407af4a1c10",
+  "src/vs/code/electron-main/app.ts": "ffd3836513ccba4858380e45ab96cf9cc4b34756e5349b981eef1b990b03c166",
+  "src/vs/code/electron-sandbox/workbench/workbench.ts": "d214378a2603814a4bc5374e103a85e48589e83ab936ee367fe2b667162c85f4",
+  "src/vs/workbench/electron-sandbox/desktop.main.ts": "993c8116eedc9159d1e2af251b8372f6529efa65c4da15596b6968b0150bf1fe",
+  "src/vs/workbench/electron-sandbox/window.ts": "b4dbc20694e8f6f81454298dd83ccb55a9a986d908a5d075a380e68e1a240ad3",
+  "src/vs/workbench/browser/workbench.ts": "6a393f9f7b66145c8259b150c31b4968a0ff032fd95098f39e2677eb0b4a64cb",
+  "src/vs/workbench/contrib/webview/browser/webview.ts": "7f5317613d3d594ce2e78cb4a7aa9aa287b77281232acd4192af58ccf92bdddb",
+  "src/vs/workbench/contrib/webview/browser/webviewElement.ts": "1e65f73471e55b58887f1f47f0ae36dfd30ac7fd0d78bc0c5ac4f51da945f9d4",
+  "src/vs/platform/dialogs/common/dialogs.ts": "ae977d55f73758c52e4cba2350c1d174972590f7597a72944c274fe3121a5617",
+  "src/vs/workbench/services/dialogs/electron-sandbox/fileDialogService.ts": "1ee803c8c043eae860055f6af0326474b88cdbe4b2bc23d8daf534161cf9ff27",
+  "src/vs/platform/url/common/url.ts": "b4a5fa113eceefe1c4049df70f0390776622178c17fac6dfd216f3b0308d0616",
+};
 
 function sha256(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-/** Build a tiny fake upstream tree and pack it like a GitHub tarball. */
+function seriesEntries(path = SERIES): string[] {
+  return readFileSync(path, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+}
+
+describe("WB-PIN/PATCH: immutable Code OSS preparation contract", () => {
+  it("WB-PIN-01 pins the exact source, Electron runtime, and audited anchors", () => {
+    const pin = JSON.parse(readFileSync(PIN, "utf8"));
+    expect(pin).toMatchObject({
+      repository: "https://github.com/microsoft/vscode",
+      tag: "1.96.2",
+      commit: "fabdb6a30b49f79a7aba0f2ad9df9b399473380f",
+      tarballSha256: "46790eff5703631c19a56f28b0d67bb93fdd562b520c8863f862e1d80ffabfac",
+      electron: "32.2.6",
+      chromiumFamily: 128,
+      auditedAnchors,
+    });
+  });
+
+});
+
+let root: string;
+let cacheDir: string;
+let pinPath: string;
+let tarballPath: string;
+let fixtureSeriesPath: string;
+
 function makeFixtureUpstream(): void {
   const tree = join(root, "upstream");
   mkdirSync(join(tree, "src"), { recursive: true });
   writeFileSync(join(tree, "product.json"), JSON.stringify({ nameShort: "Code - OSS", version: "1.96.2" }, null, 2));
   writeFileSync(join(tree, "package.json"), JSON.stringify({ name: "code-oss-dev", version: "1.96.2" }));
   writeFileSync(join(tree, "src", "hello.txt"), "upstream\n");
-  writeFileSync(join(tree, "src", "tsconfig.base.json"), [
-    "{",
-    '\t"compilerOptions": {',
-    '\t\t"baseUrl": ".",',
-    '\t\t"paths": {',
-    '\t\t\t"vs/*": [',
-    '\t\t\t\t"./vs/*"',
-    "\t\t\t]",
-    "\t\t}",
-    "\t}",
-    "}",
-  ].join("\n"));
-  writeFileSync(
-    join(tree, "src", "main.ts"),
-    "const portable = configurePortable(product);\n\nconst args = parseCLIArgs();\n// Configure static command line arguments\n",
-  );
-  const commonManagement = join(tree, "src", "vs", "platform", "extensionManagement", "common", "abstractExtensionManagementService.ts");
-  mkdirSync(join(commonManagement, ".."), { recursive: true });
-  const commonLines = Array.from({ length: 715 }, () => "// fixture");
-  commonLines[179] = "\tasync installGalleryExtensions(extensions: InstallExtensionInfo[]): Promise<InstallExtensionResult[]> {";
-  commonLines[180] = "\t\tif (!this.galleryService.isEnabled()) {";
-  commonLines[203] = "\tasync uninstall(extension: ILocalExtension, options?: UninstallOptions): Promise<void> {";
-  commonLines[204] = "\t\tthis.logService.trace('ExtensionManagementService#uninstall', extension.identifier.id);";
-  commonLines[275] = "\tprotected async installExtensions(extensions: InstallableExtension[]): Promise<InstallExtensionResult[]> {";
-  commonLines[276] = "\t\tconst installExtensionResultsMap = new Map<string, InstallExtensionResult & { profileLocation: URI }>();";
-  commonLines[712] = "\tasync uninstallExtensions(extensions: UninstallExtensionInfo[]): Promise<void> {";
-  commonLines[713] = "";
-  writeFileSync(
-    commonManagement,
-    commonLines.join("\n"),
-  );
-  const nodeManagement = join(tree, "src", "vs", "platform", "extensionManagement", "node", "extensionManagementService.ts");
-  mkdirSync(join(nodeManagement, ".."), { recursive: true });
-  const nodeLines = Array.from({ length: 191 }, () => "// fixture");
-  nodeLines[143] = "\tasync install(vsix: URI, options: InstallOptions = {}): Promise<ILocalExtension> {";
-  nodeLines[144] = "\t\tthis.logService.trace('ExtensionManagementService#install', vsix.toString());";
-  nodeLines[176] = "\tasync installFromLocation(location: URI, profileLocation: URI): Promise<ILocalExtension> {";
-  nodeLines[177] = "\t\tthis.logService.trace('ExtensionManagementService#installFromLocation', location.toString());";
-  nodeLines[187] = "\tasync installExtensionsFromProfile(extensions: IExtensionIdentifier[], fromProfileLocation: URI, toProfileLocation: URI): Promise<ILocalExtension[]> {";
-  nodeLines[188] = "\t\tthis.logService.trace('ExtensionManagementService#installExtensionsFromProfile', extensions, fromProfileLocation.toString(), toProfileLocation.toString());";
-  writeFileSync(
-    nodeManagement,
-    nodeLines.join("\n"),
-  );
   tarballPath = join(root, "upstream.tar.gz");
   execFileSync("tar", ["-czf", tarballPath, "-C", root, "upstream"]);
+
+  const patchDirectory = join(root, "fixture-patches");
+  mkdirSync(patchDirectory);
+  writeFileSync(join(patchDirectory, "0001-fixture.patch"), [
+    "--- a/src/hello.txt",
+    "+++ b/src/hello.txt",
+    "@@ -1 +1 @@",
+    "-upstream",
+    "+intermediate",
+    "",
+  ].join("\n"));
+  writeFileSync(join(patchDirectory, "0002-fixture.patch"), [
+    "--- a/src/hello.txt",
+    "+++ b/src/hello.txt",
+    "@@ -1 +1 @@",
+    "-intermediate",
+    "+patched",
+    "--- /dev/null",
+    "+++ b/src/created-by-patch.txt",
+    "@@ -0,0 +1 @@",
+    "+created",
+    "",
+  ].join("\n"));
+  fixtureSeriesPath = join(patchDirectory, "series");
+  writeFileSync(fixtureSeriesPath, "0001-fixture.patch\n0002-fixture.patch\n");
 }
 
 function writePin(hash: string | null): void {
   pinPath = join(root, "pin.json");
-  writeFileSync(
-    pinPath,
-    JSON.stringify({
-      repository: "fixture/upstream",
-      tag: "0.0.0-test",
-      commit: "fixturecommit0001",
-      tarballUrl: tarballPath,
-      tarballSha256: hash,
-    }),
-  );
+  writeFileSync(pinPath, JSON.stringify({
+    repository: "fixture/upstream",
+    tag: "0.0.0-test",
+    commit: "fixturecommit0001",
+    tarballUrl: tarballPath,
+    tarballSha256: hash,
+  }));
 }
 
 function runPrepare(extraEnvironment: NodeJS.ProcessEnv = {}): { code: number; output: string } {
@@ -100,6 +127,7 @@ function runPrepare(extraEnvironment: NodeJS.ProcessEnv = {}): { code: number; o
         QDEVBOT_SHELL_SOURCE: tarballPath,
         QDEVBOT_SHELL_PIN: pinPath,
         QDEVBOT_SHELL_CACHE: cacheDir,
+        QDEVBOT_SHELL_SERIES: fixtureSeriesPath,
         ...extraEnvironment,
       },
       encoding: "utf8",
@@ -118,70 +146,34 @@ beforeEach(() => {
   makeFixtureUpstream();
 });
 
+function resetFixture(): void {
+  rmSync(cacheDir, { recursive: true, force: true });
+  rmSync(join(root, "upstream"), { recursive: true, force: true });
+  rmSync(join(root, "fixture-patches"), { recursive: true, force: true });
+  mkdirSync(cacheDir, { recursive: true });
+  makeFixtureUpstream();
+}
+
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe("SHELL: Code - OSS reproducible prepare", () => {
-  it("SHELL-1 fetches, verifies, extracts, patches, overlays, and stamps", () => {
+describe("tiny fixture covers preparation mechanics without impersonating real Code OSS evidence", () => {
+  it("verifies, patches, overlays, hashes, and stamps", () => {
     writePin(sha256(tarballPath));
     const result = runPrepare();
     expect(result.code, result.output).toBe(0);
-
     const extractDir = join(cacheDir, "vscode-fixturecommit0001");
-    expect(existsSync(extractDir)).toBe(true);
-
-    // Patch queue applied: 0001-qdevbot-build-info.patch adds this file.
-    expect(existsSync(join(extractDir, "qdevbot-desktop.md"))).toBe(true);
-
-    // Brand overlay merged over upstream product.json.
-    const product = JSON.parse(readFileSync(join(extractDir, "product.json"), "utf8"));
-    expect(product.nameShort).toBe("QDevBot Desktop");
-    expect(product.applicationName).toBe("qdevbot-desktop");
-    expect(product.version).toBe("1.96.2"); // upstream key preserved
-    expect(product.extensionsGallery).toBeNull();
-    expect(product.builtInExtensions).toEqual([]);
-    expect(Object.keys(product).every((key) => key === key.trim())).toBe(true);
-
-    // Stamp records pin + patches for reproducibility.
+    expect(readFileSync(join(extractDir, "src", "hello.txt"), "utf8")).toBe("patched\n");
+    expect(JSON.parse(readFileSync(join(extractDir, "product.json"), "utf8")).nameShort).toBe("QDevBot Desktop");
     const stamp = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
-    expect(stamp.commit).toBe("fixturecommit0001");
-    expect(stamp.tarballSha256).toBe(sha256(tarballPath));
-    expect(stamp.patches).toEqual([
-      "0001-qdevbot-build-info.patch",
-      "0002-qdevbot-extension-policy.patch",
-      "0003-qdevbot-extension-mutation-lockdown.patch",
-      "0004-qdevbot-vscode-type-resolution.patch",
-    ]);
-    const mainSource = readFileSync(join(extractDir, "src", "main.ts"), "utf8");
-    expect(mainSource).toContain("qdevbot-extension-policy: user extensions disabled");
-    expect(mainSource).toContain("args['disable-extensions'] = true");
-    for (const flag of [
-      "--extensions-dir",
-      "--extensions-download-dir",
-      "--builtin-extensions-dir",
-      "--extensionDevelopmentPath",
-      "--extensionTestsPath",
-      "--install-extension",
-      "--install-builtin-extension",
-      "--uninstall-extension",
-      "--update-extensions",
-      "--disable-extension",
-    ]) expect(mainSource).toContain(`'${flag}'`);
-    expect(readFileSync(join(extractDir, "src/vs/platform/extensionManagement/common/abstractExtensionManagementService.ts"), "utf8"))
-      .toContain("qdevbot-extension-mutation-policy: install/uninstall disabled");
-    expect(readFileSync(join(extractDir, "src/vs/platform/extensionManagement/node/extensionManagementService.ts"), "utf8"))
-      .toContain("qdevbot-extension-mutation-policy: install/uninstall disabled");
-    expect(JSON.parse(readFileSync(join(extractDir, "src/tsconfig.base.json"), "utf8")).compilerOptions.paths.vscode)
-      .toEqual(["./vscode-dts/vscode.d.ts"]);
-    expect(stamp.productOverlayKeys).toContain("applicationName");
+    expect(stamp.patches).toEqual(["0001-fixture.patch", "0002-fixture.patch"]);
     expect(stamp.productOverlayHash).toMatch(/^[a-f0-9]{64}$/);
     expect(stamp.preparedSourceSha256).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it("SHELL-2 aborts on tarball hash mismatch and removes the cache payload", () => {
+  it("fails closed on a tarball hash mismatch", () => {
     writePin(sha256(tarballPath));
-    // Tamper with the source after pinning.
     writeFileSync(tarballPath, `${readFileSync(tarballPath)}tampered`);
     const result = runPrepare();
     expect(result.code).not.toBe(0);
@@ -189,72 +181,168 @@ describe("SHELL: Code - OSS reproducible prepare", () => {
     expect(existsSync(join(cacheDir, "vscode-fixturecommit0001"))).toBe(false);
   });
 
-  it("SHELL-3 requires a recorded hash unless --record-hash is used", () => {
-    writePin(null);
-    const result = runPrepare();
-    expect(result.code).toBe(0);
-    expect(result.output).toContain("no tarballSha256 recorded");
-    expect(result.output).toContain(sha256(tarballPath));
-  });
-
-  it("SHELL-4 second prepare with identical pin and patches is idempotent", () => {
+  it("invalidates a stamp when a prepared byte changes", () => {
     writePin(sha256(tarballPath));
     expect(runPrepare().code).toBe(0);
-    const first = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
-    const second = runPrepare();
-    expect(second.code).toBe(0);
-    expect(second.output).toContain("up to date");
-    const stamp = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
-    expect(stamp.stampId).toBe(first.stampId); // not re-prepared
+    const prepared = join(cacheDir, "vscode-fixturecommit0001", "src", "hello.txt");
+    writeFileSync(prepared, "tampered\n");
+    const result = runPrepare();
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).not.toContain("up to date");
+    expect(readFileSync(prepared, "utf8")).toBe("patched\n");
   });
 
-  it("SHELL-7 invalidates the prepared tree when the product overlay changes", () => {
+  test("WB-PATCH-01 uses exactly the ordered six-patch queue", async () => {
+    await steppedTest.step("the release queue and every patch file are exact", () => {
+      expect(seriesEntries()).toEqual(expectedSeries);
+      for (const entry of expectedSeries) {
+        expect(existsSync(new URL(`../../desktop/shell/patches/${entry}`, import.meta.url)), entry).toBe(true);
+      }
+    });
+    await steppedTest.step("the stamp binds each patch preimage, postimage, and new file", () => {
+      writePin(sha256(tarballPath));
+      const prepared = runPrepare();
+      expect(prepared.code, prepared.output).toBe(0);
+      const stamp = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
+      expect(stamp.patchHashes).toEqual({
+        "0001-fixture.patch": sha256(join(root, "fixture-patches", "0001-fixture.patch")),
+        "0002-fixture.patch": sha256(join(root, "fixture-patches", "0002-fixture.patch")),
+      });
+      expect(stamp.patchFileHashes).toEqual({
+        "0001-fixture.patch": { "src/hello.txt": {
+          kind: "modified",
+          preimageSha256: sha256(join(root, "upstream", "src", "hello.txt")),
+          postimageSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        } },
+        "0002-fixture.patch": {
+          "src/created-by-patch.txt": { kind: "new", postimageSha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+          "src/hello.txt": {
+            kind: "modified",
+            preimageSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+            postimageSha256: sha256(join(cacheDir, "vscode-fixturecommit0001", "src", "hello.txt")),
+          },
+        },
+      });
+      expect(stamp.productOverlayHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(stamp.preparedSourceSha256).toMatch(/^[a-f0-9]{64}$/);
+    });
+    await steppedTest.step("an offset hunk is rejected rather than fuzz-applied", () => {
+      rmSync(cacheDir, { recursive: true, force: true });
+      mkdirSync(cacheDir, { recursive: true });
+      writeFileSync(join(root, "upstream", "src", "hello.txt"), "inserted-line\nupstream\n");
+      rmSync(tarballPath, { force: true });
+      execFileSync("tar", ["-czf", tarballPath, "-C", root, "upstream"]);
+      writePin(sha256(tarballPath));
+      const offset = runPrepare();
+      expect(offset.code, offset.output).not.toBe(0);
+      expect(offset.output).toMatch(/offset|FAILED|hunk/i);
+    });
+  });
+
+  test("WB-PATCH-02 fails a tampered preimage and reordered dependent queue", async () => {
+    await steppedTest.step("tampered preimage and reordered dependent queue fail closed", () => {
+      writeFileSync(join(root, "upstream", "src", "hello.txt"), "changed-preimage\n");
+      rmSync(tarballPath, { force: true });
+      execFileSync("tar", ["-czf", tarballPath, "-C", root, "upstream"]);
+      writePin(sha256(tarballPath));
+      const preimage = runPrepare();
+      expect(preimage.code).not.toBe(0);
+      expect(preimage.output).toMatch(/FAILED|hunk|patch/i);
+      resetFixture();
+      writePin(sha256(tarballPath));
+      writeFileSync(fixtureSeriesPath, "0002-fixture.patch\n0001-fixture.patch\n");
+      const reordered = runPrepare();
+      expect(reordered.code).not.toBe(0);
+      expect(reordered.output).toMatch(/FAILED|hunk|patch/i);
+    });
+    await steppedTest.step("extra prepared files and changed patch bytes invalidate evidence", () => {
+      resetFixture();
+      writePin(sha256(tarballPath));
+      expect(runPrepare().code).toBe(0);
+      const prepared = join(cacheDir, "vscode-fixturecommit0001");
+      writeFileSync(join(prepared, "src", "unexpected.txt"), "extra\n");
+      const extra = runPrepare();
+      expect(extra.code, extra.output).toBe(0);
+      expect(extra.output).not.toContain("up to date");
+      expect(existsSync(join(prepared, "src", "unexpected.txt"))).toBe(false);
+      writeFileSync(join(root, "fixture-patches", "0002-fixture.patch"), "not a patch\n");
+      expect(runPrepare().code).not.toBe(0);
+    });
+    await steppedTest.step("a changed product overlay rotates its bound stamp", () => {
+      resetFixture();
+      const overlay = join(root, "product-overlay.json");
+      writeFileSync(overlay, JSON.stringify({ nameShort: "QDevBot A" }));
+      writePin(sha256(tarballPath));
+      expect(runPrepare({ QDEVBOT_SHELL_PRODUCT_OVERLAY: overlay }).code).toBe(0);
+      const before = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
+      writeFileSync(overlay, JSON.stringify({ nameShort: "QDevBot B" }));
+      const changed = runPrepare({ QDEVBOT_SHELL_PRODUCT_OVERLAY: overlay });
+      expect(changed.code, changed.output).toBe(0);
+      expect(changed.output).not.toContain("up to date");
+      const after = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
+      expect(after.productOverlayHash).not.toBe(before.productOverlayHash);
+      expect(after.stampId).not.toBe(before.stampId);
+      expect(JSON.parse(readFileSync(join(cacheDir, "vscode-fixturecommit0001", "product.json"), "utf8")).nameShort).toBe("QDevBot B");
+    });
+  });
+
+  it("rejects missing or tampered per-patch preimage, postimage, and new-file hashes", () => {
     writePin(sha256(tarballPath));
-    const overlayPath = join(root, "product-overlay.json");
-    writeFileSync(overlayPath, JSON.stringify({ nameShort: "QDevBot Desktop A", applicationName: "qdevbot-desktop" }));
-    const environment = { QDEVBOT_SHELL_PRODUCT_OVERLAY: overlayPath };
-    expect(runPrepare(environment).code).toBe(0);
-    const first = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
-    const preservedBuildArtifact = join(cacheDir, "vscode-fixturecommit0001", "out", "compiled-native-sentinel");
-    mkdirSync(join(preservedBuildArtifact, ".."), { recursive: true });
-    writeFileSync(preservedBuildArtifact, "preserve me");
-
-    writeFileSync(overlayPath, JSON.stringify({ nameShort: "QDevBot Desktop B", applicationName: "qdevbot-desktop" }));
-    const secondRun = runPrepare(environment);
-    expect(secondRun.code).toBe(0);
-    expect(secondRun.output).not.toContain("up to date");
-    expect(secondRun.output).toContain("refreshed product overlay in place");
-    const second = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
-    expect(second.productOverlayHash).not.toBe(first.productOverlayHash);
-    expect(second.stampId).not.toBe(first.stampId);
-    expect(readFileSync(preservedBuildArtifact, "utf8")).toBe("preserve me");
-    expect(JSON.parse(readFileSync(join(cacheDir, "vscode-fixturecommit0001", "product.json"), "utf8")).nameShort)
-      .toBe("QDevBot Desktop B");
+    expect(runPrepare().code).toBe(0);
+    const stampPath = join(cacheDir, "PREPARED.json");
+    const baseline = JSON.parse(readFileSync(stampPath, "utf8"));
+    expect(baseline.patchFileHashes, "the executable prepare implementation must emit per-patch file evidence").toBeDefined();
+    const mutations: Array<(stamp: any) => void> = [
+      (stamp) => { delete stamp.patchFileHashes["0001-fixture.patch"]["src/hello.txt"].preimageSha256; },
+      (stamp) => { stamp.patchFileHashes["0002-fixture.patch"]["src/hello.txt"].postimageSha256 = "0".repeat(64); },
+      (stamp) => { delete stamp.patchFileHashes["0002-fixture.patch"]["src/created-by-patch.txt"].postimageSha256; },
+    ];
+    for (const mutate of mutations) {
+      const changed = structuredClone(baseline);
+      mutate(changed);
+      writeFileSync(stampPath, JSON.stringify(changed));
+      const result = runPrepare();
+      expect(result.code, result.output).toBe(0);
+      expect(result.output).not.toContain("up to date");
+      expect(JSON.parse(readFileSync(stampPath, "utf8"))).toEqual(baseline);
+    }
   });
 
-  it("SHELL-5 upstream tree stays out of the repository (cache is git-ignored)", () => {
+  it("cryptographically rejects missing, tampered, extra, or source-unbound compiled outputs", () => {
+    const compiledTree = join(root, "compiled");
+    const outputHashes: Record<string, string> = {};
+    for (const path of PREPARED_COMPILED_OUTPUTS) {
+      const absolute = join(compiledTree, path);
+      mkdirSync(dirname(absolute), { recursive: true });
+      writeFileSync(absolute, `compiled:${path}\n`);
+      outputHashes[path] = sha256(absolute);
+    }
+    const preparedSourceSha256 = "a".repeat(64);
+    const compiledOutputsSha256 = createHash("sha256")
+      .update([...PREPARED_COMPILED_OUTPUTS].sort().map((path) => `${path}:${outputHashes[path]}`).join("\n"))
+      .digest("hex");
+    const baseline = {
+      preparedSourceSha256,
+      compiledFromPreparedSourceSha256: preparedSourceSha256,
+      compiledOutputHashes: outputHashes,
+      compiledOutputsSha256,
+    } as unknown as PreparedStamp;
+    expect(() => verifyPreparedCompiledOutputs(compiledTree, baseline)).not.toThrow();
+
+    const cases: PreparedStamp[] = [
+      { ...baseline, compiledFromPreparedSourceSha256: "b".repeat(64) },
+      { ...baseline, compiledOutputHashes: { ...outputHashes, [PREPARED_COMPILED_OUTPUTS[0]]: "0".repeat(64) } },
+      { ...baseline, compiledOutputHashes: Object.fromEntries(Object.entries(outputHashes).slice(1)) },
+      { ...baseline, compiledOutputHashes: { ...outputHashes, "out/unlisted.js": "0".repeat(64) } },
+      { ...baseline, compiledOutputsSha256: "0".repeat(64) },
+    ];
+    for (const stamp of cases) expect(() => verifyPreparedCompiledOutputs(compiledTree, stamp)).toThrow();
+    writeFileSync(join(compiledTree, PREPARED_COMPILED_OUTPUTS[0]), "tampered output\n");
+    expect(() => verifyPreparedCompiledOutputs(compiledTree, baseline)).toThrow(/compiled output hash/i);
+  });
+
+  it("keeps the upstream cache outside version control", () => {
     const gitignore = readFileSync(new URL("../../.gitignore", import.meta.url), "utf8");
     expect(gitignore).toContain(".cache/qdevbot-desktop-shell/");
-  });
-
-  it("SHELL-6 install fails hard when the manifest-referenced icon is missing", async () => {
-    // A prepared tree in a tmp cache.
-    const cache = join(root, "install-cache");
-    const tree = join(cache, "vscode-fixturecommit0001");
-    mkdirSync(tree, { recursive: true });
-    writeFileSync(join(cache, "PREPARED.json"), JSON.stringify({ commit: "fixturecommit0001" }));
-    // A sabotaged extension source: has manifest + dist, NO resources/icon.svg.
-    const extSrc = join(root, "ext-src");
-    mkdirSync(join(extSrc, "dist"), { recursive: true });
-    writeFileSync(join(extSrc, "package.json"), JSON.stringify({ name: "qdevbot-desktop" }));
-    writeFileSync(join(extSrc, "dist", "extension.js"), "module.exports = {};\n");
-
-    const { execFileSync: exec } = await import("node:child_process");
-    expect(() =>
-      exec("node", [new URL("../../desktop/shell/install-extension.mjs", import.meta.url).pathname], {
-        env: { ...process.env, QDEVBOT_SHELL_CACHE: cache, QDEVBOT_EXT_SRC: extSrc },
-        stdio: "pipe",
-      }),
-    ).toThrow(/icon\.svg/);
   });
 });

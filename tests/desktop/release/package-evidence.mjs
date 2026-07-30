@@ -1,0 +1,233 @@
+import { createHash } from "node:crypto";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { verifyManagedRuntimeBundle } from "../../../desktop/runtime/runtime-bundle.mjs";
+import { sha256File, sha256Text, sha256Tree, treeEntries } from "../../../desktop/shell/integrity.mjs";
+
+const SHA256 = /^[a-f0-9]{64}$/;
+export const EXPECTED_PATCHES = [
+  "0001-qdevbot-build-info.patch",
+  "0002-qdevbot-extension-policy.patch",
+  "0003-qdevbot-extension-mutation-lockdown.patch",
+  "0004-qdevbot-vscode-type-resolution.patch",
+  "0005-qdevbot-primary-workbench.patch",
+  "0006-qdevbot-background-notifications.patch",
+];
+
+function fail(message) {
+  throw new Error(`Package evidence rejected: ${message}`);
+}
+
+function json(path, label) {
+  let bytes;
+  try {
+    bytes = readFileSync(path, "utf8");
+  } catch (error) {
+    fail(`${label} is unreadable: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    return JSON.parse(bytes);
+  } catch (error) {
+    fail(`${label} is invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function realDirectory(path, label) {
+  let info;
+  try {
+    info = lstatSync(path);
+  } catch (error) {
+    fail(`${label} is unreadable: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (info.isSymbolicLink() || !info.isDirectory()) fail(`${label} must be a real directory`);
+  return realpathSync(path);
+}
+
+function regularFile(path, label, executable = false) {
+  let info;
+  try {
+    info = lstatSync(path);
+  } catch (error) {
+    fail(`${label} is unreadable: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (info.isSymbolicLink() || !info.isFile()) fail(`${label} must be a regular non-symlink file`);
+  if (executable) {
+    try {
+      accessSync(path, constants.X_OK);
+    } catch {
+      fail(`${label} is not executable`);
+    }
+  }
+  return realpathSync(path);
+}
+
+function inside(root, candidate) {
+  const back = relative(root, candidate);
+  return back !== "" && back !== ".." && !back.startsWith(`..${sep}`) && !back.startsWith(sep);
+}
+
+function exactSha(manifest, field, actual) {
+  if (!SHA256.test(manifest[field] ?? "")) fail(`${field} is not a SHA-256`);
+  if (manifest[field] !== actual) fail(`${field} does not match packaged bytes`);
+}
+
+function packagedExecutable(appPath) {
+  const macos = realDirectory(join(appPath, "Contents", "MacOS"), "Contents/MacOS");
+  const candidates = readdirSync(macos).map((name) => join(macos, name)).filter((path) => {
+    const info = lstatSync(path);
+    return info.isFile() && !info.isSymbolicLink() && !/helper/i.test(basename(path));
+  });
+  if (candidates.length !== 1) fail(`expected one application executable, found ${candidates.length}`);
+  const executable = regularFile(candidates[0], "application executable", true);
+  if (!inside(appPath, executable)) fail("application executable escapes the bundle");
+  return executable;
+}
+
+export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtimeVerifier = verifyManagedRuntimeBundle }) {
+  const requestedApp = resolve(appPath);
+  const app = realDirectory(requestedApp, "packaged .app");
+  if (app !== requestedApp || !app.endsWith(".app")) fail("QDEVBOT_DESKTOP_APP_PATH must be a canonical .app path, not an alias");
+  const manifestFile = regularFile(resolve(manifestPath), "package manifest");
+  const manifest = json(manifestFile, "package manifest");
+  if (manifest.schemaVersion !== 1 || manifest.kind !== "qdevbot-code-oss-macos-phase-one") fail("manifest identity is invalid");
+  if (manifest.arch !== process.arch || manifest.universal !== false) fail("manifest architecture is not the running host architecture");
+  if (manifest.appDirectory !== basename(app)) fail("manifest appDirectory does not name the supplied app");
+  let manifestApp;
+  try {
+    manifestApp = realpathSync(join(dirname(manifestFile), manifest.appDirectory));
+  } catch {
+    fail("manifest appDirectory does not resolve beside the manifest");
+  }
+  if (manifestApp !== app) fail("manifest and QDEVBOT_DESKTOP_APP_PATH identify different bundles");
+
+  const upstream = json(join(repoRoot, "desktop", "shell", "UPSTREAM.json"), "Code OSS pin");
+  if (manifest.codeOssCommit !== upstream.commit || upstream.commit !== "fabdb6a30b49f79a7aba0f2ad9df9b399473380f") {
+    fail("Code OSS commit does not match the immutable release pin");
+  }
+  if (JSON.stringify(manifest.patches) !== JSON.stringify(EXPECTED_PATCHES)) fail("manifest does not attest the exact ordered six-patch queue");
+  if (!SHA256.test(manifest.preparedSourceSha256 ?? "")) fail("preparedSourceSha256 is not a SHA-256");
+  exactSha(manifest, "policySha256", sha256File(regularFile(join(repoRoot, "desktop", "shell", "extensions.allowlist.json"), "extension policy")));
+  const runtimeLockPath = regularFile(join(repoRoot, "desktop", "runtime", "managed-runtime.lock.json"), "managed runtime build lock");
+  const runtimeConstraintsPath = regularFile(join(repoRoot, "desktop", "runtime", "managed-runtime.constraints.txt"), "managed runtime constraints");
+  const runtimeLock = json(runtimeLockPath, "managed runtime build lock");
+  exactSha(manifest, "managedRuntimeBuildLockSha256", sha256File(runtimeLockPath));
+  exactSha(manifest, "managedRuntimeConstraintsSha256", sha256File(runtimeConstraintsPath));
+  if (runtimeLock.constraintsSha256 !== manifest.managedRuntimeConstraintsSha256) fail("managed runtime constraints lock is stale");
+  const sourceRevisions = { instrmcp: runtimeLock.sources?.instrmcp?.revision, qmeasure: runtimeLock.sources?.qmeasure?.revision };
+  if (JSON.stringify(manifest.managedRuntimeSourceRevisions) !== JSON.stringify(sourceRevisions)) fail("managed runtime source revisions do not match the build lock");
+
+  const appRoot = realDirectory(join(app, "Contents", "Resources", "app"), "packaged Code OSS app root");
+  const product = json(join(appRoot, "product.json"), "packaged product.json");
+  if (
+    product.applicationName !== "qdevbot-desktop"
+    || product.nameLong !== "QDevBot Desktop"
+    || product.commit !== upstream.commit
+    || product.extensionsGallery !== null
+    || product.darwinBundleIdentifier !== "com.qdevbot.desktop"
+  ) fail("packaged product identity does not match QDevBot Desktop");
+
+  const extensionsRoot = realDirectory(join(appRoot, "extensions"), "built-in extensions");
+  const builtIns = readdirSync(extensionsRoot).sort();
+  if (JSON.stringify(builtIns) !== JSON.stringify(["qdevbot-desktop", "theme-defaults", "theme-seti"])) fail("built-in extension allowlist is not exact");
+  if (JSON.stringify(manifest.builtInExtensions) !== JSON.stringify(builtIns)) fail("manifest built-in extension inventory is stale");
+
+  const extension = realDirectory(join(extensionsRoot, "qdevbot-desktop"), "QDevBot built-in extension");
+  for (const authoredDirectory of ["dist", "webview-ui"]) {
+    const directory = realDirectory(join(extension, authoredDirectory), `QDevBot ${authoredDirectory}`);
+    const entries = treeEntries(directory, { rejectSymlinks: true });
+    const forbiddenPath = entries.find((entry) => /(?:^|\/)(?:__mocks__|fixtures?|mocks?|dev\.html|test-rpc)(?:[./_-]|$)/i.test(entry.path));
+    if (forbiddenPath) fail(`product-authored mock/fixture artifact is packaged: ${authoredDirectory}/${forbiddenPath.path}`);
+    for (const entry of entries) {
+      if (!("sha256" in entry) || !/\.(?:js|mjs|cjs|json|html)$/i.test(entry.path)) continue;
+      const bytes = readFileSync(join(directory, entry.path), "utf8");
+      if (/qdevbot\._smoke|QDEVBOT_SMOKE_REPORT|smoke-report-request|product-authored-pass/i.test(bytes)) {
+        fail(`product-authored release-oracle hook is packaged: ${authoredDirectory}/${entry.path}`);
+      }
+    }
+  }
+  const modulePaths = {
+    primaryWorkbenchSha256: join(appRoot, "out", "vs", "workbench", "contrib", "qdevbot", "electron-sandbox", "qdevbotWorkbenchHost.js"),
+    mainSafetySha256: join(appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js"),
+    backgroundNotificationsSha256: join(appRoot, "out", "vs", "code", "electron-main", "qdevbotBackgroundNotifications.js"),
+  };
+  for (const [field, path] of Object.entries(modulePaths)) exactSha(manifest, field, sha256File(regularFile(path, field)));
+  exactSha(manifest, "webAppSha256", sha256Tree(realDirectory(join(extension, "webview-ui"), "packaged WebApp"), { rejectSymlinks: true }));
+  exactSha(manifest, "adapterSha256", sha256Tree(realDirectory(join(extension, "adapter"), "packaged adapter"), { rejectSymlinks: true }));
+  exactSha(manifest, "extensionSha256", sha256Tree(extension));
+
+  const installManifestPath = regularFile(join(extension, "INSTALL-MANIFEST.json"), "installed extension manifest");
+  const installManifest = json(installManifestPath, "installed extension manifest");
+  exactSha(manifest, "extensionManifestSha256", sha256Text(JSON.stringify(installManifest)));
+
+  const runtimePath = realDirectory(join(app, "Contents", "Resources", "qdevbot-runtime"), "managed runtime bundle");
+  const runtime = runtimeVerifier(runtimePath, { platform: process.platform, arch: process.arch });
+  exactSha(manifest, "managedRuntimeManifestSha256", sha256File(runtime.manifestPath));
+  if (manifest.managedRuntimeManifestHash !== runtime.manifestHash) fail("managedRuntimeManifestHash does not match the runtime manifest");
+  if (manifest.managedRuntimeArchiveSha256 !== runtime.archiveSha256) fail("managedRuntimeArchiveSha256 does not match the runtime archive");
+  if (manifest.managedRuntimeId !== runtime.manifest.runtimeId || manifest.managedRuntimeBundled !== true) fail("managed runtime identity is invalid");
+
+  exactSha(manifest, "appSha256", sha256Tree(app));
+  const executable = packagedExecutable(app);
+  return {
+    appPath: app,
+    manifestPath: manifestFile,
+    executable,
+    appSha256: manifest.appSha256,
+    manifestSha256: sha256File(manifestFile),
+    moduleHashes: Object.fromEntries([
+      "primaryWorkbenchSha256", "mainSafetySha256", "backgroundNotificationsSha256",
+      "webAppSha256", "extensionSha256", "adapterSha256", "managedRuntimeManifestSha256",
+      "preparedSourceSha256", "policySha256", "managedRuntimeBuildLockSha256", "managedRuntimeConstraintsSha256",
+    ].map((field) => [field, manifest[field]])),
+  };
+}
+
+export function verifyObservedProcessTree(evidence, packageEvidence, requiredComponents) {
+  if (!evidence || evidence.schemaVersion !== 1 || !Array.isArray(evidence.samples) || evidence.samples.length === 0) {
+    fail("runner-owned process tree evidence is missing or empty");
+  }
+  const rows = evidence.samples.flatMap((sample) => Array.isArray(sample.processes) ? sample.processes : []);
+  const executable = packageEvidence.executable;
+  if (evidence.expectedPackageExecutable !== executable) fail("runner process observer was not bound to the attested packaged executable");
+  const packageRoots = rows.filter((row) => row.packageExecutableRoot === true && (row.command === executable || row.command?.startsWith(`${executable} `)));
+  if (packageRoots.length === 0) {
+    fail("the packaged application executable was not observed in the runner-owned process tree");
+  }
+  if (!Array.isArray(evidence.observedPackageRootPids) || evidence.observedPackageRootPids.length === 0) fail("package root PID lineage is missing");
+  const probes = {
+    "codeoss-process-model": /QDevBot Desktop Helper(?: \((?:Renderer|GPU|Plugin)\))?/,
+    adapter: /--mode desktop-supervisor|qdevbot-desktop-supervisor/,
+    jupyterlab: /(?:^|\/)python(?:3(?:\.\d+)?)?\s+-I\s+-S\s+-c\s+[^\n]*(?:run_module\(["']jupyter["']|jupyter(?:-lab|\s+lab))[^\n]*\s+lab(?:\s|$)/i,
+  };
+  const embedded = new Set([
+    "packaged-app", "primary-workbench", "macos-native-dialog", "native-safety",
+    "background-notifications", "advanced-terminal", "launchservices-url-handler", "real-component-fault-injection",
+  ]);
+  const required = [...new Set(requiredComponents ?? [])];
+  const unknown = required.filter((component) => !probes[component] && !embedded.has(component));
+  if (unknown.length > 0) fail(`required component evidence classification is unknown: ${unknown.join(", ")}`);
+  const packageOwnedRows = rows.filter((row) => row.packageOwned === true);
+  const missing = required.filter((component) => probes[component] && !packageOwnedRows.some((row) => probes[component].test(row.command ?? "")));
+  if (missing.length > 0) fail(`required real processes were not observed: ${missing.join(", ")}`);
+  const spoofed = required.filter((component) => probes[component]
+    && rows.some((row) => probes[component].test(row.command ?? ""))
+    && !packageOwnedRows.some((row) => probes[component].test(row.command ?? "")));
+  if (spoofed.length > 0) fail(`required process evidence was not descended from the packaged executable: ${spoofed.join(", ")}`);
+  return {
+    samples: evidence.samples.length,
+    observedPids: [...new Set(packageOwnedRows.map((row) => row.pid))].length,
+    packagedExecutablePids: [...new Set(packageRoots.map((row) => row.pid))],
+    processComponents: required.filter((component) => probes[component]),
+    embeddedComponents: required.filter((component) => embedded.has(component)),
+    sha256: createHash("sha256").update(JSON.stringify(evidence)).digest("hex"),
+  };
+}

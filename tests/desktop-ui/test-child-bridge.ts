@@ -1,6 +1,7 @@
 /**
  * BRIDGE-* tests for the real stdio child transport: spawn/handshake/request
- * routing/crash diagnostics/precise reaping, plus EXT-* webview host routing.
+ * routing/crash diagnostics/precise reaping. Workbench-host routing has a
+ * separate capability-isolated contract in test-workbench-command-router.ts.
  * The happy-path test spawns the REAL `dist/cli.js --mode desktop` child —
  * no in-process adapter import anywhere in this file.
  */
@@ -10,8 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesktopChildBridge, desktopRequestTimeout, type BridgeDiagnostics } from "../../desktop/extension/src/child-bridge";
-import { AdapterHub, activateWithHandshake, buildSuccessMarker } from "../../desktop/extension/src/activation";
-import { WebviewRouter } from "../../desktop/extension/src/webview-router";
+import { activateWithHandshake, buildSuccessMarker } from "../../desktop/extension/src/activation";
 
 const CLI = resolve(__dirname, "../../dist/cli.js");
 const SCHEMA = "1.0.0";
@@ -141,60 +141,6 @@ describe("BRIDGE: real stdio child (dist/cli.js --mode desktop)", () => {
   });
 });
 
-describe("ACT: activation wiring", () => {
-  it("ACT-1 fans bridge events and diagnostics out to every attached webview", async () => {
-    const postedA: unknown[] = [];
-    const postedB: unknown[] = [];
-    const hostDiagnostics: unknown[] = [];
-    const makeWebview = (posted: unknown[]) => ({
-      postMessage: (message: unknown) => (posted.push(message), true),
-      onDidReceiveMessage: () => {},
-    });
-    let sinks: { onEvent: (e: Record<string, unknown>) => void; onDiagnostics: (d: BridgeDiagnostics) => void } | null = null;
-    const hub = new AdapterHub({
-      spawnBridge: (injected) => {
-        sinks = injected;
-        return {} as DesktopChildBridge;
-      },
-      onHostDiagnostics: (d) => hostDiagnostics.push(d),
-    });
-    const routerA = new WebviewRouter({ bridge: hub.bridge, webview: makeWebview(postedA) });
-    const routerB = new WebviewRouter({ bridge: hub.bridge, webview: makeWebview(postedB) });
-    hub.attach(routerA);
-    hub.attach(routerB);
-
-    sinks!.onEvent({ eventType: "notification", payload: { severity: "info", title: "t", body: "b" } });
-    expect(postedA[0]).toMatchObject({ channel: "desktop-event" });
-    expect(postedB[0]).toMatchObject({ channel: "desktop-event" });
-
-    sinks!.onDiagnostics({ phase: "running", exitCode: 1, exitSignal: null, stderrTail: ["boom"] });
-    expect(postedA[1]).toMatchObject({ channel: "adapter-diagnostics" });
-    expect(postedB[1]).toMatchObject({ channel: "adapter-diagnostics" });
-    expect(hostDiagnostics).toHaveLength(1);
-  });
-
-  it("ACT-2 detached routers stop receiving; dispose clears all", async () => {
-    const posted: unknown[] = [];
-    let sinks: { onEvent: (e: Record<string, unknown>) => void; onDiagnostics: (d: BridgeDiagnostics) => void } | null = null;
-    const hub = new AdapterHub({
-      spawnBridge: (injected) => {
-        sinks = injected;
-        return { dispose: async () => {} } as unknown as DesktopChildBridge;
-      },
-    });
-    const router = new WebviewRouter({
-      bridge: hub.bridge,
-      webview: { postMessage: (m: unknown) => (posted.push(m), true), onDidReceiveMessage: () => {} },
-    });
-    const detach = hub.attach(router);
-    detach();
-    sinks!.onEvent({ eventType: "notification", payload: { severity: "info", title: "t", body: "b" } });
-    expect(posted).toHaveLength(0);
-    await hub.dispose();
-    expect(hub.routerCount).toBe(0);
-  });
-});
-
 describe("BRIDGE hardening", () => {
   function liveBridge(options: Partial<ConstructorParameters<typeof DesktopChildBridge>[0]> = {}) {
     const diagnostics: BridgeDiagnostics[] = [];
@@ -306,109 +252,5 @@ describe("BRIDGE hardening", () => {
     const rejectedOnDispose = expect(pending).rejects.toThrow("closing");
     await bridge.dispose();
     await rejectedOnDispose;
-  });
-});
-
-describe("EXT: webview host routing", () => {
-  it("EXT-1 forwards requests, fans out events, and envelopes host failures", async () => {
-    const posted: unknown[] = [];
-    let messageHandler: ((message: unknown) => void) | null = null;
-    const webview = {
-      postMessage(message: unknown) {
-        posted.push(message);
-        return true;
-      },
-      onDidReceiveMessage(listener: (message: unknown) => void) {
-        messageHandler = listener;
-      },
-    };
-    const fakeBridge = {
-      async request(request: Record<string, unknown>) {
-        if ((request.method as string) === "explode") throw new Error("child gone");
-        return { schemaVersion: SCHEMA, requestId: request.requestId, sessionId: null, ok: true, payload: { accepted: true } };
-      },
-    } as unknown as DesktopChildBridge;
-
-    const router = new WebviewRouter({ bridge: fakeBridge, webview });
-    router.onBridgeEvent({ eventType: "notification", payload: { severity: "info", title: "t", body: "b" } });
-    expect(posted[0]).toMatchObject({ channel: "desktop-event" });
-
-    messageHandler!({ channel: "desktop-request", request: { schemaVersion: SCHEMA, requestId: "r1", sessionId: null, method: "abort", payload: {} } });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(posted[1]).toMatchObject({ channel: "desktop-response", response: { ok: true, requestId: "r1" } });
-
-    messageHandler!({ channel: "desktop-request", request: { schemaVersion: SCHEMA, requestId: "r2", sessionId: null, method: "explode", payload: {} } });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(posted[2]).toMatchObject({
-      channel: "desktop-response",
-      response: { ok: false, requestId: "r2", error: { code: "HOST_TRANSPORT_FAILURE", recoverable: true } },
-    });
-  });
-
-  it("EXT-2 routes native directory picking through the host", async () => {
-    const posted: unknown[] = [];
-    let messageHandler: ((message: unknown) => void) | null = null;
-    const webview = {
-      postMessage(message: unknown) {
-        posted.push(message);
-        return true;
-      },
-      onDidReceiveMessage(listener: (message: unknown) => void) {
-        messageHandler = listener;
-      },
-    };
-    const router = new WebviewRouter({
-      bridge: {} as DesktopChildBridge,
-      webview,
-      pickDirectory: async () => "/Users/scientist/Projects/picked",
-    });
-    expect(router).toBeTruthy();
-    messageHandler!({ channel: "pick-directory", title: "Choose", nonce: "pick-1" });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(posted[0]).toEqual({ channel: "pick-result", nonce: "pick-1", path: "/Users/scientist/Projects/picked", kind: "directory" });
-  });
-
-  it("EXT-3 pick-file carries filters, never webview-supplied paths, and null on cancel", async () => {
-    const posted: unknown[] = [];
-    let messageHandler: ((message: unknown) => void) | null = null;
-    const calls: Array<{ title: string; filters?: unknown }> = [];
-    const webview = {
-      postMessage(message: unknown) {
-        posted.push(message);
-        return true;
-      },
-      onDidReceiveMessage(listener: (message: unknown) => void) {
-        messageHandler = listener;
-      },
-    };
-    let answer: string | undefined = "/Users/scientist/stations/squid-lab/station.yaml";
-    new WebviewRouter({
-      bridge: {} as DesktopChildBridge,
-      webview,
-      pickFile: async (title, filters) => {
-        calls.push({ title, filters });
-        return answer;
-      },
-    });
-    messageHandler!({
-      channel: "pick-file",
-      title: "Choose a station.yaml",
-      filters: [{ name: "Station config", extensions: ["yaml"] }],
-      nonce: "pick-f1",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(calls[0]).toEqual({ title: "Choose a station.yaml", filters: [{ name: "Station config", extensions: ["yaml"] }] });
-    expect(posted[0]).toEqual({
-      channel: "pick-result",
-      nonce: "pick-f1",
-      path: "/Users/scientist/stations/squid-lab/station.yaml",
-      kind: "file",
-    });
-
-    // Cancellation maps to null, never an exception or an invented path.
-    answer = undefined;
-    messageHandler!({ channel: "pick-file", title: "Choose", nonce: "pick-f2" });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(posted[1]).toEqual({ channel: "pick-result", nonce: "pick-f2", path: null, kind: "file" });
   });
 });

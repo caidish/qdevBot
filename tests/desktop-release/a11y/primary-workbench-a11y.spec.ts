@@ -1,0 +1,607 @@
+import type { Frame, Locator, Page } from "@playwright/test";
+import { discoverPrimaryWorkbenchFrame, PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
+import { qdevbotMacOsAxSnapshot } from "../support/macos-native-dialog.js";
+import {
+  crashPackagedWebviewRenderer,
+  hangPackagedWebview,
+  killPackagedExtensionHost,
+} from "../support/native-faults.js";
+import { NATIVE_SAFETY_SELECTORS, assertNormalMonacoIsInert } from "../support/primary-workbench.js";
+import { test, expect } from "../support/native-app.js";
+import { ensureActiveTutorialControl, ensureTutorialResult } from "../support/tutorial-journey.js";
+
+type BrowserContext = Page | Frame;
+
+const INTERACTIVE = [
+  "a[href]", "button:not([disabled])", "input:not([disabled])", "select:not([disabled])", "textarea:not([disabled])",
+  "summary", "[contenteditable=true]", "[tabindex=\"0\"]", "[onclick]",
+  "[role=button]:not([aria-disabled=true])", "[role=link]:not([aria-disabled=true])",
+  "[role=checkbox]:not([aria-disabled=true])", "[role=radio]:not([aria-disabled=true])",
+  "[role=switch]:not([aria-disabled=true])", "[role=menuitem]:not([aria-disabled=true])",
+  "[role=tab]:not([aria-disabled=true])", "[role=option]:not([aria-disabled=true])",
+].join(",");
+const AXE_STATE_MATRIX = [
+  "Welcome", "Station library", "Station Assistant draft loading", "Station Assistant draft empty",
+  "Station Assistant drivers empty", "Station Assistant driver form", "Station Assistant model empty",
+  "Station Assistant capability empty", "Station Assistant preview empty", "Project", "Experiment dialog",
+  "Agent", "Notebook", "Instruments", "Dashboard", "Audit", "Settings", "Outer safety dialog", "Terminal", "Extension error",
+] as const;
+const INTERACTION_STATE_MATRIX = [
+  "Welcome", "Station library", "Settings", "Project", "Agent", "Notebook", "Audit", "Instruments", "Dashboard", "Outer safety dialog", "Terminal",
+] as const;
+const REFLOW_SIZE_MATRIX = [
+  [1280, 800], [1240, 800], [1200, 800], [1160, 780], [1120, 760], [1080, 760], [1040, 740],
+  [1000, 740], [960, 720], [920, 720], [880, 700], [840, 700], [800, 680], [760, 660], [720, 640],
+  [680, 620], [640, 600], [600, 580], [560, 560], [520, 540], [480, 520], [440, 500], [400, 480],
+  [360, 460], [320, 440],
+] as const;
+const REFLOW_ZOOM_MATRIX = [1, 2, 4] as const;
+
+async function axeViolations(context: BrowserContext): Promise<Array<{ id: string; impact: string | null }>> {
+  const loaded = await import("axe-core") as unknown as { source?: string; default?: { source?: string } };
+  const source = loaded.source ?? loaded.default?.source;
+  if (!source) throw new Error("axe-core did not expose its browser injection source");
+  await context.evaluate(source);
+  return context.evaluate(async () => {
+    const runtime = (globalThis as typeof globalThis & { axe?: { run(): Promise<{ violations: Array<{ id: string; impact: string | null }> }> } }).axe;
+    if (!runtime) throw new Error("axe-core did not initialize in the tested document");
+    return (await runtime.run()).violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious");
+  });
+}
+
+async function assertAccessibleState(appWindow: Page, frame: Frame, state: string): Promise<void> {
+  expect(await axeViolations(appWindow), `${state}: outer document`).toEqual([]);
+  expect(await axeViolations(frame), `${state}: WebApp document`).toEqual([]);
+}
+
+async function prepareAssistantStages(frame: Frame, inspect: (state: string) => Promise<void>): Promise<void> {
+  await frame.getByTestId("action-stations").click();
+  await inspect("Station library");
+  await frame.getByTestId("station-peer-assistant").click();
+  await expect(frame.getByTestId("assistant-drafts-loading")).toBeVisible();
+  await inspect("Station Assistant draft loading");
+  await expect(frame.getByTestId("assistant-drafts-empty")).toBeVisible();
+  await inspect("Station Assistant draft empty");
+  await frame.getByTestId("assistant-name").fill("Accessibility Station");
+  await frame.getByTestId("assistant-create-draft").click();
+  await expect(frame.getByTestId("assistant-draft-identity")).toBeVisible();
+  await inspect("Station Assistant draft ready");
+
+  await frame.getByTestId("assistant-continue").click();
+  await expect(frame.getByTestId("stage-open")).toBeVisible();
+  await inspect("Station Assistant drivers empty");
+  await frame.getByTestId("stage-open").click();
+  const stage = frame.getByTestId("driver-stage-form");
+  await stage.getByTestId("stage-module").fill("a11y_driver");
+  await stage.getByTestId("stage-class").fill("AccessibilityInstrument");
+  await stage.getByTestId("stage-manufacturer").fill("QDevBot");
+  await stage.getByTestId("stage-model").fill("AX-1");
+  await stage.getByTestId("stage-source").fill([
+    "from qcodes.instrument import Instrument",
+    "",
+    "class AccessibilityInstrument(Instrument):",
+    "    def __init__(self, name, address=None):",
+    "        super().__init__(name)",
+    "        self.address = address",
+    "        self.add_parameter('voltage')",
+    "",
+  ].join("\n"));
+  await inspect("Station Assistant driver form");
+  await stage.getByTestId("stage-submit").click();
+  await expect(frame.getByTestId("attachment-list")).toBeVisible();
+  const reviewOpen = frame.locator('[data-testid^="attachment-review-open-"]').first();
+  if (await reviewOpen.isVisible().catch(() => false)) await reviewOpen.click();
+  await frame.getByTestId("review-confirm").click();
+  await expect(frame.getByTestId("review-confirmed-note")).toBeVisible();
+  await inspect("Station Assistant driver reviewed");
+
+  await frame.getByTestId("assistant-continue").click();
+  await expect(frame.getByTestId("model-editor")).toBeVisible();
+  await inspect("Station Assistant model empty");
+  await frame.getByTestId("model-inst-name").fill("dmm");
+  await frame.getByTestId("model-inst-address").fill("GPIB::1::INSTR");
+  await frame.getByTestId("model-inst-add").click();
+  await expect(frame.getByTestId("model-inst-dmm")).toBeVisible();
+  await inspect("Station Assistant model populated");
+
+  await frame.getByTestId("assistant-continue").click();
+  await expect(frame.getByTestId("capability-panel")).toBeVisible();
+  await inspect("Station Assistant capability empty");
+  await frame.getByTestId("capability-inspect-dmm").click();
+  await expect(frame.getByTestId("capability-inventory-dmm")).toBeVisible({ timeout: 180_000 });
+  await inspect("Station Assistant capability inventory");
+  await frame.getByTestId("capability-check-dmm").check();
+  await frame.getByTestId("capability-confirm-dmm").click();
+  await expect(frame.getByTestId("capability-reviewed-dmm")).toBeVisible();
+  await inspect("Station Assistant capability reviewed");
+
+  await frame.getByTestId("assistant-continue").click();
+  await expect(frame.getByTestId("preview-panel")).toBeVisible();
+  await inspect("Station Assistant preview empty");
+  await frame.getByTestId("preview-generate").click();
+  await expect(frame.getByTestId("preview-result")).toBeVisible({ timeout: 180_000 });
+  await inspect("Station Assistant preview result");
+  if (await frame.getByTestId("preview-commit").isEnabled().catch(() => false)) {
+    await frame.getByTestId("preview-commit").click();
+    await inspect("Station Assistant commit dialog");
+    await frame.getByTestId("preview-commit-no").click();
+  }
+}
+
+async function visibleOrdinals(context: BrowserContext, prefix: string): Promise<string[]> {
+  return context.locator(INTERACTIVE).evaluateAll((nodes, value) => nodes.filter((node) => {
+    const element = node as HTMLElement;
+    const style = getComputedStyle(element);
+    return element.tagName !== "IFRAME" && !element.closest("[inert],[aria-hidden=true]")
+      && style.display !== "none" && style.visibility !== "hidden" && element.getClientRects().length > 0;
+  }).map((node, index) => {
+    const ordinal = `${value}-${index}`;
+    (node as HTMLElement).dataset.qdevbotA11yOrdinal = ordinal;
+    return ordinal;
+  }), prefix);
+}
+
+type ActionableInventory = {
+  identities: string[];
+  offenders: Array<{ identity: string; tag: string; role: string; name: string; semantic: boolean; focusable: boolean }>;
+};
+
+async function captureActionableInventory(context: BrowserContext, prefix: string): Promise<ActionableInventory> {
+  return context.locator("body *").evaluateAll((nodes, inventoryPrefix) => {
+    const actionRoles = new Set(["button", "link", "checkbox", "radio", "switch", "menuitem", "tab", "option"]);
+    const output: ActionableInventory = { identities: [], offenders: [] };
+    let ordinal = 0;
+    for (const node of nodes) {
+      if (!(node instanceof HTMLElement) || node instanceof HTMLIFrameElement || node.tagName === "LABEL") continue;
+      const tag = node.tagName.toLowerCase();
+      const role = (node.getAttribute("role") ?? "").toLowerCase();
+      const style = getComputedStyle(node);
+      const nativeAction = tag === "button" || tag === "summary" || tag === "select" || tag === "textarea"
+        || (tag === "a" && node.hasAttribute("href"))
+        || (tag === "input" && (node as HTMLInputElement).type !== "hidden")
+        || node.isContentEditable;
+      const semantic = nativeAction || actionRoles.has(role);
+      const pointerBound = node.hasAttribute("onclick") || typeof node.onclick === "function"
+        || (node.hasAttribute("data-testid") && style.cursor === "pointer");
+      if (!semantic && !pointerBound && node.tabIndex < 0) continue;
+      const visible = style.display !== "none" && style.visibility !== "hidden" && node.getClientRects().length > 0
+        && !node.closest("[inert],[aria-hidden=true]");
+      const enabled = !node.hasAttribute("disabled") && node.getAttribute("aria-disabled") !== "true";
+      if (!visible || !enabled) continue;
+      const identity = `${inventoryPrefix}-${ordinal}`;
+      ordinal += 1;
+      node.dataset.qdevbotA11yInventory = identity;
+      output.identities.push(identity);
+      const focusable = node.tabIndex >= 0;
+      if (!semantic || !focusable) output.offenders.push({
+        identity,
+        tag,
+        role,
+        name: (node.getAttribute("aria-label") ?? node.getAttribute("data-testid") ?? node.textContent ?? "").trim().slice(0, 120),
+        semantic,
+        focusable,
+      });
+    }
+    return output;
+  }, prefix);
+}
+
+async function assertActionableInventoryPreserved(
+  context: BrowserContext,
+  inventory: ActionableInventory,
+  label: string,
+): Promise<void> {
+  expect(inventory.identities.length, `${label}: baseline actionable inventory`).toBeGreaterThan(0);
+  expect(inventory.offenders, `${label}: pointer/semantic actions must have an actionable role and keyboard focus`).toEqual([]);
+  const result = await context.evaluate((identities) => {
+    const actionRoles = new Set(["button", "link", "checkbox", "radio", "switch", "menuitem", "tab", "option"]);
+    return identities.flatMap((identity) => {
+      const matches = [...document.querySelectorAll(`[data-qdevbot-a11y-inventory="${CSS.escape(identity)}"]`)];
+      if (matches.length !== 1 || !(matches[0] instanceof HTMLElement)) return [{ identity, problem: `count:${matches.length}` }];
+      const node = matches[0];
+      const tag = node.tagName.toLowerCase();
+      const role = (node.getAttribute("role") ?? "").toLowerCase();
+      const style = getComputedStyle(node);
+      const semantic = tag === "button" || tag === "summary" || tag === "select" || tag === "textarea"
+        || (tag === "a" && node.hasAttribute("href"))
+        || (tag === "input" && (node as HTMLInputElement).type !== "hidden")
+        || node.isContentEditable || actionRoles.has(role);
+      const visible = style.display !== "none" && style.visibility !== "hidden" && node.getClientRects().length > 0
+        && !node.closest("[inert],[aria-hidden=true]");
+      const enabled = !node.hasAttribute("disabled") && node.getAttribute("aria-disabled") !== "true";
+      return semantic && visible && enabled && node.tabIndex >= 0 ? [] : [{ identity, problem: JSON.stringify({ semantic, visible, enabled, tabIndex: node.tabIndex }) }];
+    });
+  }, inventory.identities);
+  expect(result, `${label}: baseline action identities must remain present, visible, enabled, semantic, and keyboard-reachable`).toEqual([]);
+}
+
+async function activeOrdinal(page: Page, frame: Frame): Promise<string> {
+  const outer = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    return { ordinal: active?.dataset.qdevbotA11yOrdinal ?? "", iframe: active?.tagName === "IFRAME", body: active === document.body };
+  });
+  expect(outer.body, "focus must never fall into the outer body").toBe(false);
+  if (!outer.iframe) return outer.ordinal;
+  return frame.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || active === document.body) throw new Error("focus fell into the WebApp body");
+    return active.dataset.qdevbotA11yOrdinal ?? "";
+  });
+}
+
+function boxesOverlap(left: DOMRect, right: DOMRect): boolean {
+  return Math.min(left.right, right.right) - Math.max(left.left, right.left) > 1
+    && Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top) > 1;
+}
+
+async function visitInteractionStateMatrix(
+  appWindow: Page,
+  frame: Frame,
+  inspect: (state: (typeof INTERACTION_STATE_MATRIX)[number]) => Promise<void>,
+): Promise<void> {
+  const home = frame.getByTestId("nav-home");
+  if (await home.isVisible()) await home.click();
+  const settingsBack = frame.getByTestId("settings-back");
+  if (await settingsBack.isVisible()) await settingsBack.click();
+  await inspect("Welcome");
+  await frame.getByTestId("action-stations").click();
+  await inspect("Station library");
+  await frame.getByTestId("nav-home").click();
+  await frame.getByTestId("open-settings").click();
+  await inspect("Settings");
+  await frame.getByTestId("settings-back").click();
+  await ensureActiveTutorialControl(frame);
+  await inspect("Project");
+  for (const [state, selector] of [["Agent", "tab-agent"], ["Notebook", "tab-notebook"], ["Audit", "tab-audit"]] as const) {
+    await frame.getByTestId(selector).click();
+    await inspect(state);
+  }
+  for (const [state, selector] of [["Instruments", "open-instruments"], ["Dashboard", "open-dashboard"]] as const) {
+    await frame.getByTestId(selector).click();
+    await inspect(state);
+  }
+  await appWindow.locator(NATIVE_SAFETY_SELECTORS.stop).click();
+  await inspect("Outer safety dialog");
+  await appWindow.keyboard.press("Escape");
+  await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
+  await inspect("Terminal");
+  await appWindow.locator("[data-qdevbot-terminal-back]").click();
+}
+
+async function traverseVisibleControls(appWindow: Page, frame: Frame, state: string): Promise<void> {
+  await expect(appWindow.locator('[tabindex]:not([tabindex="0"]):not([tabindex="-1"])'), `${state}: outer tabindex`).toHaveCount(0);
+  await expect(frame.locator('[tabindex]:not([tabindex="0"]):not([tabindex="-1"])'), `${state}: WebApp tabindex`).toHaveCount(0);
+  const frameElement = appWindow.locator(PRIMARY_FRAME_SELECTOR);
+  const frameAvailable = await frameElement.isVisible() && await frameElement.getAttribute("inert") === null;
+  const outerInventory = await captureActionableInventory(appWindow, `${state}-kbd-outer`);
+  await assertActionableInventoryPreserved(appWindow, outerInventory, `${state}: outer actionable inventory`);
+  if (frameAvailable) {
+    const innerInventory = await captureActionableInventory(frame, `${state}-kbd-inner`);
+    await assertActionableInventoryPreserved(frame, innerInventory, `${state}: WebApp actionable inventory`);
+  }
+  const outer = await visibleOrdinals(appWindow, `${state}-outer`);
+  const inner = frameAvailable ? await visibleOrdinals(frame, `${state}-inner`) : [];
+  const iframePosition = await frameElement.evaluate((iframe, selector) => {
+    const controls = [...document.querySelectorAll(selector)];
+    return controls.filter((node) => {
+      const element = node as HTMLElement;
+      const style = getComputedStyle(element);
+      return element.tagName !== "IFRAME" && !element.closest("[inert],[aria-hidden=true]")
+        && style.display !== "none" && style.visibility !== "hidden" && element.getClientRects().length > 0
+        && Boolean(node.compareDocumentPosition(iframe) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }).length;
+  }, INTERACTIVE);
+  const expected = frameAvailable ? [...outer.slice(0, iframePosition), ...inner, ...outer.slice(iframePosition)] : outer;
+  expect(expected.length, `${state}: visible keyboard controls`).toBeGreaterThan(0);
+  const first = expected[0]!;
+  if (first.includes("-outer-")) await appWindow.locator(`[data-qdevbot-a11y-ordinal="${first}"]`).focus();
+  else await frame.locator(`[data-qdevbot-a11y-ordinal="${first}"]`).focus();
+  const observed: string[] = [];
+  for (let index = 0; index < expected.length; index += 1) {
+    observed.push(await activeOrdinal(appWindow, frame));
+    await appWindow.keyboard.press("Tab");
+  }
+  expect(observed, `${state}: exact DOM-order traversal`).toEqual(expected);
+  expect(new Set(observed).size, `${state}: no duplicate focus stops`).toBe(observed.length);
+}
+
+async function assertVisibleControlsUnclipped(context: BrowserContext, label: string): Promise<void> {
+  const result = await context.locator(INTERACTIVE).evaluateAll((nodes) => {
+    const visible = nodes.filter((node) => {
+      const style = getComputedStyle(node);
+      return style.display !== "none" && style.visibility !== "hidden" && node.getClientRects().length > 0 && !node.closest("[inert],[aria-hidden=true]");
+    });
+    const viewport = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    const rectangles = visible.map((node) => ({ node, rect: node.getBoundingClientRect() }));
+    const clipped = rectangles.filter(({ rect }) => rect.left < viewport.left - 1 || rect.top < viewport.top - 1 || rect.right > viewport.right + 1 || rect.bottom > viewport.bottom + 1)
+      .map(({ node }) => (node as HTMLElement).dataset.testid ?? (node as HTMLElement).getAttribute("aria-label") ?? node.tagName);
+    const overlaps: string[] = [];
+    for (let left = 0; left < rectangles.length; left += 1) {
+      for (let right = left + 1; right < rectangles.length; right += 1) {
+        const a = rectangles[left]!;
+        const b = rectangles[right]!;
+        if (a.node.contains(b.node) || b.node.contains(a.node)) continue;
+        const intersects = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left) > 1
+          && Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top) > 1;
+        if (intersects) overlaps.push(`${(a.node as HTMLElement).dataset.testid ?? a.node.tagName}/${(b.node as HTMLElement).dataset.testid ?? b.node.tagName}`);
+      }
+    }
+    return { clipped, overlaps, pageScroll: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+  });
+  expect(result.clipped, `${label}: clipped controls`).toEqual([]);
+  expect(result.overlaps, `${label}: overlapping controls`).toEqual([]);
+  expect(result.pageScroll, `${label}: page horizontal scroll`).toBeLessThanOrEqual(1);
+}
+
+test("WB-A11Y-AXE-01 has zero serious/critical axe findings across every required product state", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+  const states = new Set<string>();
+  const inspect = async (state: string) => {
+    await assertAccessibleState(appWindow, qdevbotWebview, state);
+    states.add(state);
+  };
+  await inspect("Welcome");
+  await prepareAssistantStages(qdevbotWebview, inspect);
+  await qdevbotWebview.getByTestId("assistant-exit").click();
+  await qdevbotWebview.getByTestId("open-settings").click();
+  await inspect("Settings");
+  await qdevbotWebview.getByTestId("settings-back").click();
+  await ensureTutorialResult(qdevbotWebview);
+  await inspect("Project");
+  await qdevbotWebview.getByTestId("exp-new").click();
+  await inspect("Experiment dialog");
+  await qdevbotWebview.getByRole("button", { name: /Cancel/i }).click();
+  for (const [state, selector] of [["Agent", "tab-agent"], ["Notebook", "tab-notebook"], ["Audit", "tab-audit"]] as const) {
+    await qdevbotWebview.getByTestId(selector).click();
+    await inspect(state);
+  }
+  for (const [state, selector] of [["Instruments", "open-instruments"], ["Dashboard", "open-dashboard"]] as const) {
+    await qdevbotWebview.getByTestId(selector).click();
+    await inspect(state);
+  }
+  await appWindow.locator(NATIVE_SAFETY_SELECTORS.stop).click();
+  await inspect("Outer safety dialog");
+  await appWindow.keyboard.press("Escape");
+  await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
+  await inspect("Terminal");
+  await appWindow.locator("[data-qdevbot-terminal-back]").click();
+  killPackagedExtensionHost(nativeApp);
+  await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-bridge-state", "degraded");
+  await inspect("Extension error");
+  await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-bridge-state", "attached", { timeout: 90_000 });
+  for (const required of AXE_STATE_MATRIX) {
+    expect(states.has(required), `missing axe state: ${required}`).toBe(true);
+  }
+});
+
+test("WB-A11Y-KBD-01 traverses every visible enabled control exactly once in DOM order", async ({ appWindow, qdevbotWebview }) => {
+  const observed: string[] = [];
+  await visitInteractionStateMatrix(appWindow, qdevbotWebview, async (state) => {
+    await traverseVisibleControls(appWindow, qdevbotWebview, state);
+    observed.push(state);
+  });
+  expect(observed).toEqual(INTERACTION_STATE_MATRIX);
+});
+
+test("WB-A11Y-FOCUS-01 implements frame handoff, F6 regions, heading focus, and close-to-invoker restore", async ({ appWindow, qdevbotWebview }) => {
+  const firstInner = qdevbotWebview.locator(INTERACTIVE).filter({ visible: true }).first();
+  await firstInner.focus();
+  await appWindow.keyboard.press("Shift+Tab");
+  expect(await appWindow.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+  await appWindow.keyboard.press("Tab");
+  await expect(firstInner).toBeFocused();
+  await qdevbotWebview.getByTestId("action-stations").click();
+  await expect(qdevbotWebview.getByRole("heading", { name: /Stations/i }).first()).toBeFocused();
+  await ensureActiveTutorialControl(qdevbotWebview);
+  const dashboardLauncher = qdevbotWebview.getByTestId("open-dashboard");
+  await dashboardLauncher.click();
+  await qdevbotWebview.getByTestId("dashboard-window-close").click();
+  await expect(dashboardLauncher).toBeFocused();
+  await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
+  const regions: string[] = [];
+  for (let index = 0; index < 4; index += 1) {
+    await appWindow.keyboard.press("F6");
+    regions.push((await appWindow.locator(PRIMARY_ROOT_SELECTOR).getAttribute("data-qdevbot-focus-region")) ?? "");
+  }
+  expect(regions).toEqual(["outer", "webapp", "terminal", "outer"]);
+  await appWindow.locator("[data-qdevbot-terminal-back]").click();
+});
+
+test("WB-A11Y-MODAL-01 traps outer and iframe dialogs, chooses initial focus, cancels, and restores both triggers", async ({ appWindow, qdevbotWebview }) => {
+  const assertModal = async (dialog: Locator, trigger: Locator) => {
+    await expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(await dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+    const controls = dialog.locator("button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])");
+    await controls.last().focus();
+    await appWindow.keyboard.press("Tab");
+    await expect(controls.first()).toBeFocused();
+    await appWindow.keyboard.press("Shift+Tab");
+    await expect(controls.last()).toBeFocused();
+    await appWindow.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+  };
+  const stop = appWindow.locator(NATIVE_SAFETY_SELECTORS.stop);
+  await stop.focus(); await stop.press("Enter");
+  await expect(appWindow.locator(PRIMARY_FRAME_SELECTOR)).toHaveAttribute("inert", "");
+  await assertModal(appWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog), stop);
+  await ensureActiveTutorialControl(qdevbotWebview);
+  const experiment = qdevbotWebview.getByTestId("exp-new");
+  await experiment.focus(); await experiment.press("Enter");
+  await assertModal(qdevbotWebview.getByTestId("experiment-create"), experiment);
+});
+
+test("WB-A11Y-AX-01 validates complete macOS AX naming and safety → navigation → main → status order", async ({ nativeApp }) => {
+  const nodes = qdevbotMacOsAxSnapshot(nativeApp.process().pid);
+  const actionable = nodes.filter((node) => ["AXButton", "AXLink", "AXTextField", "AXPopUpButton"].some((role) => node.role.includes(role)) && node.enabled);
+  expect(actionable.length).toBeGreaterThan(0);
+  expect(actionable.every((node) => Boolean(node.name.trim() || node.description.trim()))).toBe(true);
+  const names = nodes.map((node) => `${node.name} ${node.description}`.trim());
+  const indices = {
+    safety: names.findIndex((name) => name.includes("Stop Experiment")),
+    navigation: names.findIndex((name) => name.includes("Home") || name.includes("Navigation")),
+    main: names.findIndex((name) => name.includes("Open Project") || name.includes("Get started")),
+    status: names.findIndex((name) => name.includes("Status") || name.includes("Runtime")),
+  };
+  expect(Object.values(indices).every((index) => index >= 0)).toBe(true);
+  expect([indices.safety, indices.navigation, indices.main, indices.status]).toEqual([...Object.values(indices)].sort((left, right) => left - right));
+  expect(names.join("\n")).not.toMatch(/Explorer|Extensions|Command Palette|Monaco/);
+  expect(nodes.filter((node) => /AXHeading|AXLandmark/.test(node.role)).length).toBeGreaterThan(0);
+});
+
+test("WB-A11Y-ZOOM-01 preserves every control, boundary, and local-only overflow at 100/200/400 percent", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+  await appWindow.setViewportSize({ width: 1280, height: 800 });
+  for (const factor of [1, 2, 4]) {
+    await nativeApp.evaluate(({ BrowserWindow }, zoom) => BrowserWindow.getAllWindows()[0]?.webContents.setZoomFactor(zoom), factor);
+    await assertVisibleControlsUnclipped(appWindow, `${factor * 100}% outer`);
+    await assertVisibleControlsUnclipped(qdevbotWebview, `${factor * 100}% WebApp`);
+    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeVisible();
+    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeVisible();
+  }
+  await nativeApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.setZoomFactor(1));
+});
+
+test("WB-A11Y-MOTION-01 eliminates cosmetic motion and smooth scrolling in both documents", async ({ appWindow, qdevbotWebview }) => {
+  await appWindow.emulateMedia({ reducedMotion: "reduce" });
+  for (const context of [appWindow.mainFrame(), qdevbotWebview]) {
+    expect(await context.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(true);
+    const offenders = await context.locator("*").evaluateAll((nodes) => nodes.flatMap((node) => {
+      const style = getComputedStyle(node);
+      const durations = `${style.animationDuration},${style.transitionDuration}`.split(",").map((value) => {
+        const number = Number.parseFloat(value);
+        return value.trim().endsWith("ms") ? number : number * 1000;
+      });
+      return durations.some((duration) => Number.isFinite(duration) && duration > 0.01) || style.scrollBehavior === "smooth"
+        ? [`${node.tagName.toLowerCase()}.${(node as HTMLElement).className}`] : [];
+    }).slice(0, 50));
+    expect(offenders).toEqual([]);
+  }
+});
+
+test("WB-A11Y-CONTRAST-01 preserves measured contrast, focus boundaries, and non-color safety meaning", async ({ appWindow, qdevbotWebview }) => {
+  for (const context of [appWindow.mainFrame(), qdevbotWebview]) {
+    expect((await axeViolations(context)).filter((violation) => violation.id === "color-contrast")).toEqual([]);
+  }
+  await appWindow.emulateMedia({ forcedColors: "active" });
+  const estop = appWindow.locator(NATIVE_SAFETY_SELECTORS.estop);
+  await expect(estop).toContainText(/Emergency Stop/i);
+  await expect(estop.locator("svg,[aria-hidden=true]")).toHaveCount(1);
+  await estop.focus();
+  expect(await estop.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0;
+  })).toBe(true);
+});
+
+test("WB-A11Y-MONACO-01 keeps normal Monaco hidden, inert, aria-hidden, absent from AX/tab order, and unfocusable", async ({ nativeApp, appWindow }) => {
+  await assertNormalMonacoIsInert(appWindow);
+  const monaco = appWindow.locator(".monaco-workbench");
+  const focused = await monaco.evaluate((node) => {
+    const candidate = node.querySelector("button,input,textarea,[tabindex]") as HTMLElement | null;
+    candidate?.focus();
+    return node.contains(document.activeElement);
+  });
+  expect(focused).toBe(false);
+  const names = qdevbotMacOsAxSnapshot(nativeApp.process().pid).map((node) => `${node.name} ${node.description}`).join("\n");
+  expect(names).not.toMatch(/Explorer|Extensions|Command Palette|Monaco|Editor Group/);
+  const root = appWindow.locator(PRIMARY_ROOT_SELECTOR);
+  expect(await root.evaluate((node, selectors) => {
+    const safety = node.querySelector(selectors.safety)!;
+    const mount = node.querySelector(selectors.mount)!;
+    return Boolean(safety.compareDocumentPosition(mount) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }, { safety: NATIVE_SAFETY_SELECTORS.chrome, mount: PRIMARY_MOUNT_SELECTOR.replace(/^:scope\s*>\s*/, "") })).toBe(true);
+});
+
+test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of all four focus black holes", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+  let frame = qdevbotWebview;
+  for (const fault of ["missing", "hung", "crashed", "extension"] as const) {
+    await ensureActiveTutorialControl(frame);
+    if (fault === "missing") await appWindow.locator(PRIMARY_FRAME_SELECTOR).evaluate((iframe) => iframe.remove());
+    if (fault === "hung") await hangPackagedWebview(appWindow);
+    if (fault === "crashed") await crashPackagedWebviewRenderer(nativeApp);
+    if (fault === "extension") killPackagedExtensionHost(nativeApp);
+    for (const selector of [NATIVE_SAFETY_SELECTORS.stop, NATIVE_SAFETY_SELECTORS.estop]) {
+      await expect(appWindow.locator(selector)).toBeEnabled();
+      await appWindow.locator(selector).focus();
+      expect(await appWindow.evaluate(() => document.activeElement !== document.body)).toBe(true);
+    }
+    const ax = qdevbotMacOsAxSnapshot(nativeApp.process().pid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`).join("\n");
+    expect(ax).toMatch(/Stop Experiment/); expect(ax).toMatch(/Emergency Stop/);
+    for (const name of ["Retry", "Diagnostics", "Quit"]) await expect(appWindow.getByRole("button", { name, exact: false })).toBeVisible();
+    if (fault === "hung") await appWindow.waitForTimeout(30_500);
+    const retry = appWindow.getByRole("button", { name: "Retry", exact: false });
+    if (await retry.isVisible().catch(() => false)) await retry.click();
+    frame = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
+  }
+});
+
+test("WB-A11Y-TERM-01 focuses a Project-named PTY, reaches Back/safety, preserves it, and restores launcher", async ({ appWindow, qdevbotWebview }) => {
+  await ensureActiveTutorialControl(qdevbotWebview);
+  const launcher = appWindow.locator("[data-qdevbot-advanced-terminal]");
+  await launcher.click();
+  const terminal = appWindow.locator(".terminal-outer-container .xterm textarea");
+  await expect(terminal).toBeFocused();
+  await expect(terminal).toHaveAccessibleName(/Project.*Terminal|Terminal.*Project/i);
+  await terminal.pressSequentially("QDB_A11Y_PTY=preserved; echo QDB_A11Y_SET"); await terminal.press("Enter");
+  await appWindow.keyboard.press("F6");
+  await expect(appWindow.locator("[data-qdevbot-terminal-back]")).toBeFocused();
+  await appWindow.keyboard.press("Shift+Tab");
+  await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeFocused();
+  await appWindow.locator("[data-qdevbot-terminal-back]").click();
+  await expect(launcher).toBeFocused();
+  await assertNormalMonacoIsInert(appWindow);
+  await launcher.click();
+  await terminal.pressSequentially("echo $QDB_A11Y_PTY"); await terminal.press("Enter");
+  await expect(appWindow.locator(".xterm-rows")).toContainText("preserved");
+  await appWindow.locator("[data-qdevbot-terminal-back]").click();
+});
+
+test("WB-A11Y-REFLOW-01 continuously resizes without clipped safety, obscured focus, lost controls, or slot divergence", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+  const observed: string[] = [];
+  await visitInteractionStateMatrix(appWindow, qdevbotWebview, async (state) => {
+    await nativeApp.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      window?.webContents.setZoomFactor(1);
+      window?.setContentSize(1280, 800, false);
+    });
+    const frameElement = appWindow.locator(PRIMARY_FRAME_SELECTOR);
+    const frameAvailable = await frameElement.isVisible() && await frameElement.getAttribute("inert") === null;
+    const outerInventory = await captureActionableInventory(appWindow, `${state}-reflow-outer`);
+    const innerInventory = frameAvailable ? await captureActionableInventory(qdevbotWebview, `${state}-reflow-inner`) : null;
+    const assertSample = async (label: string, expectedCssWidth?: number) => {
+      const root = appWindow.locator(PRIMARY_ROOT_SELECTOR);
+      await expect(root.locator(PRIMARY_MOUNT_SELECTOR)).toHaveCount(1);
+      await expect(root.locator(PRIMARY_FRAME_SELECTOR)).toHaveCount(1);
+      const geometry = await root.evaluate((node) => {
+        const slot = node.querySelector("[data-qdevbot-webview-mount]")!.getBoundingClientRect();
+        const frame = node.querySelector("iframe.webview")!.getBoundingClientRect();
+        const safety = node.querySelector("[data-qdevbot-safety-chrome]")!.getBoundingClientRect();
+        return { slot: [slot.x, slot.y, slot.width, slot.height], frame: [frame.x, frame.y, frame.width, frame.height], safetyBottom: safety.bottom, viewport: [innerWidth, innerHeight] };
+      });
+      expect(geometry.frame, `${label}: slot convergence`).toEqual(geometry.slot);
+      expect(geometry.safetyBottom, `${label}: visible safety`).toBeLessThanOrEqual(geometry.viewport[1]);
+      if (expectedCssWidth !== undefined) expect(Math.abs(geometry.viewport[0] - expectedCssWidth), `${label}: requested CSS viewport width`).toBeLessThanOrEqual(1);
+      await assertActionableInventoryPreserved(appWindow, outerInventory, `${label}: outer inventory`);
+      await assertVisibleControlsUnclipped(appWindow, `${label} outer`);
+      if (frameAvailable && innerInventory) {
+        await assertActionableInventoryPreserved(qdevbotWebview, innerInventory, `${label}: WebApp inventory`);
+        await assertVisibleControlsUnclipped(qdevbotWebview, `${label} WebApp`);
+      }
+      const focusTarget = appWindow.locator(INTERACTIVE).filter({ visible: true }).first();
+      await focusTarget.focus();
+      await expect(focusTarget).toBeFocused();
+    };
+    for (const [width, height] of REFLOW_SIZE_MATRIX) {
+      await nativeApp.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size[0], size[1], false), [width, height]);
+      await assertSample(`${state}/${width}x${height}`, width);
+    }
+    await nativeApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800, false));
+    for (const zoom of REFLOW_ZOOM_MATRIX) {
+      await nativeApp.evaluate(({ BrowserWindow }, factor) => BrowserWindow.getAllWindows()[0]?.webContents.setZoomFactor(factor), zoom);
+      await assertSample(`${state}/${zoom * 100}% zoom`, Math.round(1280 / zoom));
+    }
+    await nativeApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.setZoomFactor(1));
+    observed.push(state);
+  });
+  expect(observed).toEqual(INTERACTION_STATE_MATRIX);
+  await nativeApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800, false));
+});

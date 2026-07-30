@@ -1,0 +1,405 @@
+import { describe, expect, it, vi } from "vitest";
+import { importPreparedModule } from "./support/compiled-modules.js";
+
+type BridgeHandle = {
+  generation: number;
+  request(envelope: unknown): Promise<unknown>;
+  detach(): void;
+};
+type BridgeRouter = {
+  attach(input: { windowId: string; deliver(event: unknown): void }): BridgeHandle;
+  rotate(windowId: string, reason: "reload" | "webview-crash" | "extension-host-recovery"): void;
+  publish(input: { windowId: string; type: string; payload: unknown }): void;
+  flush(windowId: string): void;
+};
+type BridgeModule = {
+  createQdevbotBridgeRouter(options: {
+    randomBytes(size: number): Uint8Array;
+    dispatch(input: unknown): Promise<unknown>;
+    log(record: unknown): void;
+  }): BridgeRouter;
+};
+
+async function bridgeModule(): Promise<BridgeModule> {
+  return importPreparedModule("vs/workbench/contrib/qdevbot/common/qdevbotBridgeRouter.js");
+}
+
+function envelope(correlationId: string, payload: unknown = {}): Record<string, unknown> {
+  return { correlationId, method: "session.status", payload };
+}
+
+describe("prepared Code OSS executable bridge contracts", () => {
+  it("WB-BRIDGE-01 rotates a 256-bit host-only capability on reload, crash, and extension recovery", async () => {
+    const generatedCapabilities = [0x11, 0x42, 0x73, 0xa4].map((value) => new Uint8Array(32).fill(value));
+    let capabilityIndex = 0;
+    const randomBytes = vi.fn((size: number) => {
+      expect(size).toBe(32);
+      const value = generatedCapabilities[capabilityIndex];
+      if (!value) throw new Error(`unexpected capability generation ${capabilityIndex + 1}`);
+      capabilityIndex += 1;
+      return value;
+    });
+    const dispatched: unknown[] = [];
+    const module = await bridgeModule();
+    const router = module.createQdevbotBridgeRouter({
+      randomBytes,
+      dispatch: async (request: unknown) => {
+        dispatched.push(request);
+        if (String((request as { correlationId?: unknown }).correlationId).startsWith("pending-")) return await new Promise(() => {});
+        return { ok: true };
+      },
+      log: () => {},
+    });
+    let old = router.attach({ windowId: "window-a", deliver: () => {} });
+    expect(randomBytes).toHaveBeenCalledTimes(1);
+    await expect(old.request(envelope("before"))).resolves.toEqual({ ok: true });
+    for (const cause of ["reload", "webview-crash", "extension-host-recovery"] as const) {
+      const pending = old.request(envelope(`pending-${cause}`));
+      router.rotate("window-a", cause);
+      await expect(pending).rejects.toMatchObject({ code: "STALE_BRIDGE_GENERATION" });
+      await expect(old.request(envelope(`stale-${cause}`))).rejects.toMatchObject({ code: "STALE_BRIDGE_GENERATION" });
+      const fresh = router.attach({ windowId: "window-a", deliver: () => {} });
+      expect(fresh.generation).toBeGreaterThan(old.generation);
+      old = fresh;
+    }
+    await expect(old.request(envelope("after"))).resolves.toEqual({ ok: true });
+    expect(dispatched.at(-1)).toMatchObject({ correlationId: "after" });
+    expect(randomBytes).toHaveBeenCalledTimes(4);
+    expect(capabilityIndex).toBe(4);
+    const exposed = JSON.stringify({ old, dispatched });
+    for (const capability of generatedCapabilities) {
+      expect(exposed).not.toContain(Buffer.from(capability).toString("hex"));
+      expect(exposed).not.toContain(Buffer.from(capability).toString("base64"));
+    }
+  });
+
+  it("WB-BRIDGE-02 executes size, ID, JSON-shape, duplicate, and 64-in-flight guards", async () => {
+    const module = await bridgeModule();
+    const pending: Array<() => void> = [];
+    const router = module.createQdevbotBridgeRouter({
+      randomBytes: () => new Uint8Array(32),
+      dispatch: () => new Promise((resolve) => pending.push(() => resolve({ ok: true }))),
+      log: () => {},
+    });
+    const handle = router.attach({ windowId: "window-a", deliver: () => {} });
+    let deep: Record<string, unknown> = {};
+    for (let index = 0; index < 1_000; index += 1) deep = { child: deep };
+    for (const invalid of [
+      envelope(""),
+      envelope("x".repeat(129)),
+      envelope("non-ascii-λ"),
+      envelope("oversize", "x".repeat(1_048_577)),
+      envelope("depth", deep),
+      envelope("node-count", Array.from({ length: 100_000 }, (_, index) => index)),
+      envelope("prototype", Object.assign(Object.create({ polluted: true }), { safe: true })),
+    ]) await expect(handle.request(invalid)).rejects.toMatchObject({ code: "INVALID_BRIDGE_ENVELOPE" });
+    const cyclic: { self?: unknown } = {};
+    cyclic.self = cyclic;
+    await expect(handle.request(envelope("cycle", cyclic))).rejects.toMatchObject({ code: "INVALID_BRIDGE_ENVELOPE" });
+    const inflight = Array.from({ length: 64 }, (_, index) => handle.request(envelope(`request-${index}`)));
+    await expect(handle.request(envelope("request-65"))).rejects.toMatchObject({ code: "BRIDGE_IN_FLIGHT_LIMIT" });
+    await expect(handle.request(envelope("request-0"))).rejects.toMatchObject({ code: "DUPLICATE_CORRELATION_ID" });
+    pending.splice(0).forEach((resolve) => resolve());
+    await Promise.all(inflight);
+
+    const oversizedEvents: unknown[] = [];
+    const oversized = module.createQdevbotBridgeRouter({
+      randomBytes: () => new Uint8Array(32),
+      dispatch: async () => ({ value: "x".repeat(8 * 1024 * 1024 + 1) }),
+      log: () => {},
+    });
+    const oversizedHandle = oversized.attach({ windowId: "window-size", deliver: (event) => oversizedEvents.push(event) });
+    await expect(oversizedHandle.request(envelope("oversized-response"))).rejects.toBeDefined();
+    try {
+      oversized.publish({ windowId: "window-size", type: "completion", payload: { value: "x".repeat(8 * 1024 * 1024 + 1) } });
+    } catch {
+      // A synchronous size rejection and a fail-closed drop are both valid.
+    }
+    oversized.flush("window-size");
+    expect(oversizedEvents).toEqual([]);
+  });
+
+  it("WB-BRIDGE-03 prioritizes critical events over bounded observation batches", async () => {
+    const module = await bridgeModule();
+    const eventsA: unknown[] = [];
+    const router = module.createQdevbotBridgeRouter({ randomBytes: () => crypto.getRandomValues(new Uint8Array(32)), dispatch: async () => ({}), log: () => {} });
+    router.attach({ windowId: "window-a", deliver: (event) => eventsA.push(event) });
+    for (let index = 0; index < 1_000; index += 1) router.publish({ windowId: "window-a", type: "observation", payload: { index } });
+    router.publish({ windowId: "window-a", type: "runtime.failed", payload: { code: "lost" } });
+    router.publish({ windowId: "window-a", type: "approval", payload: { approvalId: "a" } });
+    router.publish({ windowId: "window-a", type: "safety", payload: { state: "degraded" } });
+    router.flush("window-a");
+    expect(eventsA.slice(0, 3).map((event) => (event as { type: string }).type)).toEqual(["runtime.failed", "approval", "safety"]);
+    expect(eventsA.length).toBeLessThan(1_004);
+
+    const latency: number[] = [];
+    for (let sample = 0; sample < 100; sample += 1) {
+      const delivered: unknown[] = [];
+      const candidate = module.createQdevbotBridgeRouter({ randomBytes: () => new Uint8Array(32), dispatch: async () => ({}), log: () => {} });
+      candidate.attach({ windowId: `latency-${sample}`, deliver: (event) => delivered.push(event) });
+      for (let index = 0; index < 1_000; index += 1) candidate.publish({ windowId: `latency-${sample}`, type: "observation", payload: { index } });
+      const started = performance.now();
+      candidate.publish({ windowId: `latency-${sample}`, type: "runtime.failed", payload: { sample } });
+      candidate.flush(`latency-${sample}`);
+      latency.push(performance.now() - started);
+      expect((delivered[0] as { type: string }).type).toBe("runtime.failed");
+    }
+    const sorted = [...latency].sort((left, right) => left - right);
+    expect(sorted[Math.ceil(sorted.length * 0.95) - 1]).toBeLessThanOrEqual(250);
+    expect(sorted.at(-1)).toBeLessThanOrEqual(500);
+  });
+
+  it("WB-BRIDGE-04 isolates tokens, requests, responses, events, and deep links by window and generation", async () => {
+    const module = await bridgeModule();
+    const dispatch = vi.fn(async (request: Record<string, unknown>) => ({
+      windowId: request.windowId,
+      correlationId: request.correlationId,
+      method: request.method,
+    }));
+    const eventsA: unknown[] = [];
+    const eventsB: unknown[] = [];
+    const router = module.createQdevbotBridgeRouter({ randomBytes: () => crypto.getRandomValues(new Uint8Array(32)), dispatch, log: () => {} });
+    const handleA = router.attach({ windowId: "window-a", deliver: (event) => eventsA.push(event) });
+    const handleB = router.attach({ windowId: "window-b", deliver: (event) => eventsB.push(event) });
+    const [responseA, responseB] = await Promise.all([
+      handleA.request({ correlationId: "same-id", method: "session.status", payload: { projectId: "a" } }),
+      handleB.request({ correlationId: "same-id", method: "runtime.status", payload: { projectId: "b" } }),
+    ]);
+    expect(responseA).toEqual({ windowId: "window-a", correlationId: "same-id", method: "session.status" });
+    expect(responseB).toEqual({ windowId: "window-b", correlationId: "same-id", method: "runtime.status" });
+    expect(dispatch).toHaveBeenNthCalledWith(1, expect.objectContaining({ windowId: "window-a", correlationId: "same-id", method: "session.status" }));
+    expect(dispatch).toHaveBeenNthCalledWith(2, expect.objectContaining({ windowId: "window-b", correlationId: "same-id", method: "runtime.status" }));
+    router.publish({ windowId: "window-a", type: "deep-link", payload: { projectId: "a" } });
+    router.publish({ windowId: "window-b", type: "completion", payload: { projectId: "b" } });
+    router.flush("window-a");
+    router.flush("window-b");
+    expect(eventsA).toEqual([{ windowId: "window-a", type: "deep-link", payload: { projectId: "a" } }]);
+    expect(eventsB).toEqual([{ windowId: "window-b", type: "completion", payload: { projectId: "b" } }]);
+    router.rotate("window-a", "reload");
+    await expect(handleA.request(envelope("stale-window-a"))).rejects.toMatchObject({ code: "STALE_BRIDGE_GENERATION" });
+    await expect(handleB.request(envelope("window-b-still-live"))).resolves.toBeDefined();
+    expect(JSON.stringify({ handleA, handleB, responseA, responseB, eventsA, eventsB })).not.toMatch(/capability|token/i);
+  });
+
+  it("keeps the compiled router capability out of its direct handle, event, result, and log interface", async () => {
+    const logs: unknown[] = [];
+    const events: unknown[] = [];
+    const capabilityBytes = new Uint8Array(32).fill(0xab);
+    const module = await bridgeModule();
+    const router = module.createQdevbotBridgeRouter({
+      randomBytes: () => capabilityBytes,
+      dispatch: async () => ({
+        status: "ok",
+        diagnostic: { phase: "running", detail: "redacted" },
+        audit: { action: "config.get", outcome: "ok" },
+        artifact: { path: "diagnostics/export.json.gz", sha256: "a".repeat(64) },
+        url: "qdevbot-desktop://open?projectId=p1",
+      }),
+      log: (record) => logs.push(record),
+    });
+    const handle = router.attach({ windowId: "window-a", deliver: (event) => events.push(event) });
+    const result = await handle.request(envelope("secret-scan"));
+    for (const [type, payload] of [
+      ["completion", { message: "done" }],
+      ["diagnostic", { phase: "running" }],
+      ["crash", { component: "webview", recovered: true }],
+      ["notification", { family: "completion", notificationId: "n1" }],
+      ["deep-link", { url: "qdevbot-desktop://open?projectId=p1" }],
+      ["audit", { action: "config.get", outcome: "ok" }],
+      ["artifact", { path: "diagnostics/export.json.gz", sha256: "a".repeat(64) }],
+    ] as const) router.publish({ windowId: "window-a", type, payload });
+    router.flush("window-a");
+    const corpus = JSON.stringify({
+      handle,
+      result,
+      events,
+      logs,
+    });
+    expect(corpus).not.toContain(Buffer.from(capabilityBytes).toString("hex"));
+    expect(corpus).not.toContain(Buffer.from(capabilityBytes).toString("base64"));
+  });
+
+  it("WB-SAFE-SRC-02 rejects raw safety methods while preserving analysis session.stop", async () => {
+    const module = await bridgeModule();
+    const dispatch = vi.fn(async () => ({ ok: true }));
+    const handle = module.createQdevbotBridgeRouter({ randomBytes: () => new Uint8Array(32), dispatch, log: () => {} })
+      .attach({ windowId: "window-a", deliver: () => {} });
+    for (const method of ["experiment.stop.preview", "experiment.stop", "experiment.emergencyStop"]) {
+      await expect(handle.request({ correlationId: method, method, payload: {} })).rejects.toMatchObject({ code: "HOST_SAFETY_AUTHORITY" });
+    }
+    await expect(handle.request({ correlationId: "analysis-stop", method: "session.stop", payload: {} })).resolves.toEqual({ ok: true });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+});
+
+type PolicyResult<T> = { ok: true; value: T } | { ok: false; code: string };
+
+describe("prepared Code OSS executable URL, path, restore, and lifecycle policies", () => {
+  it("WB-DEEP-01 accepts exact entity links and rejects the malicious corpus", async () => {
+    const { parseQdevbotDeepLink } = await importPreparedModule<{ parseQdevbotDeepLink(url: string): PolicyResult<Record<string, unknown>> }>(
+      "vs/workbench/contrib/qdevbot/common/qdevbotDeepLink.js",
+    );
+    expect(parseQdevbotDeepLink("qdevbot-desktop://open?projectId=p%2D1&experimentId=e1&sessionId=s1")).toEqual({
+      ok: true,
+      value: { route: "open", projectId: "p-1", experimentId: "e1", sessionId: "s1" },
+    });
+    for (const input of [
+      "https://example.invalid/open?projectId=p1",
+      "qdevbot-desktop://open/../../etc/passwd",
+      "qdevbot-desktop://user:password@open?projectId=p1",
+      "qdevbot-desktop://open?projectId=a&projectId=b",
+      "qdevbot-desktop://open?projectId=%252Ftmp",
+      "qdevbot-desktop://open?projectId=x#fragment",
+      "qdevbot-desktop://open?command=workbench.action.terminal.new",
+      `qdevbot-desktop://open?projectId=${"a".repeat(4_097)}`,
+    ]) expect(parseQdevbotDeepLink(input)).toMatchObject({ ok: false });
+  });
+
+  it("WB-PICK-01 canonicalizes every path kind and rejects cancellation, roots, HOME, state, and symlink escapes", async () => {
+    const { validateQdevbotSelectedPath } = await importPreparedModule<{
+      validateQdevbotSelectedPath(input: Record<string, unknown>): PolicyResult<string>;
+    }>("vs/workbench/contrib/qdevbot/common/qdevbotPathPolicy.js");
+    const base = { home: "/Users/tester", productState: "/Users/tester/.qdevbot", legacyWorkspace: "/Users/tester/.qdevbot/workspace" };
+    for (const kind of ["open-project", "new-project", "station", "driver", "runtime", "diagnostics-export", "output", "import"]) {
+      expect(validateQdevbotSelectedPath({ ...base, kind, selected: `/Users/tester/work/${kind}`, canonical: `/Users/tester/work/${kind}` })).toEqual({ ok: true, value: `/Users/tester/work/${kind}` });
+    }
+    for (const candidate of [
+      { selected: null, canonical: null },
+      { selected: "/", canonical: "/" },
+      { selected: "/Users/tester", canonical: "/Users/tester" },
+      { selected: "/Users/tester/.qdevbot", canonical: "/Users/tester/.qdevbot" },
+      { selected: "/Users/tester/.qdevbot/workspace", canonical: "/Users/tester/.qdevbot/workspace" },
+      { selected: "/Users/tester/work/link", canonical: "/private/etc" },
+    ]) expect(validateQdevbotSelectedPath({ ...base, kind: "open-project", ...candidate })).toMatchObject({ ok: false });
+  });
+
+  it("WB-RESTORE-01 consumes legacy/stock state without an editor or placeholder", async () => {
+    const { sanitizeQdevbotRestore } = await importPreparedModule<{
+      sanitizeQdevbotRestore(input: Record<string, unknown>): Record<string, unknown>;
+    }>("vs/workbench/contrib/qdevbot/common/qdevbotRestorePolicy.js");
+    const result = sanitizeQdevbotRestore({
+      editors: [{ typeId: "qdevbot.workspace", resource: "qdevbot://workspace" }, { typeId: "workbench.editors.textResourceEditorInput", resource: "file:///tmp/secret" }],
+      panels: ["workbench.panel.terminal"],
+      views: ["workbench.view.explorer"],
+      qdevbot: { projectId: "p1", experimentId: "e1", sessionId: "s1" },
+    });
+    expect(result).toEqual({ qdevbot: { projectId: "p1", experimentId: "e1", sessionId: "s1" }, editors: [], panels: [], views: [] });
+    expect(JSON.stringify(result)).not.toMatch(/qdevbot\.workspace|file:\/\/|placeholder|unknown editor/i);
+  });
+
+  it("WB-LIFE-01 closes/reopens/recovers without replaying uncertain work", async () => {
+    const { reduceQdevbotLifecycle } = await importPreparedModule<{
+      reduceQdevbotLifecycle(state: Record<string, unknown>, event: Record<string, unknown>): { state: Record<string, unknown>; effects: string[] };
+    }>("vs/workbench/contrib/qdevbot/common/qdevbotLifecycleState.js");
+    let current: Record<string, unknown> = { windows: 1, sessionId: "s1", ownerRevision: 9, uncertainOperationIds: ["op-1"], bridgeGeneration: 1 };
+    for (const event of [{ type: "window.closed" }, { type: "application.reopen" }, { type: "webview.crashed" }, { type: "extensionHost.recovered" }]) {
+      const transition = reduceQdevbotLifecycle(current, event);
+      expect(transition.effects).not.toContain("replay-operation");
+      current = transition.state;
+    }
+    expect(current).toMatchObject({ windows: 1, sessionId: "s1", ownerRevision: 9 });
+    expect(current.bridgeGeneration).toBe(3);
+    expect(current.uncertainOperationIds).toEqual(["op-1"]);
+  });
+});
+
+describe("prepared Code OSS native safety authority", () => {
+  it("WB-SAFE-UNIT-01 binds sender/owner/revision/expiry and deduplicates operation IDs", async () => {
+    const { QdevbotSafetyAuthority } = await importPreparedModule<{
+      QdevbotSafetyAuthority: new (input: Record<string, unknown>) => {
+        previewStop(input: Record<string, unknown>): Promise<PolicyResult<{ token: string }>>;
+        executeStop(input: Record<string, unknown>): Promise<PolicyResult<Record<string, unknown>>>;
+        executeEmergencyStop(input: Record<string, unknown>): Promise<PolicyResult<Record<string, unknown>>>;
+      };
+    }>("vs/code/electron-main/qdevbotSafetyMain.js");
+    let now = 1_000;
+    const dispatch = vi.fn(async () => ({ terminal: true }));
+    const authority = new QdevbotSafetyAuthority({
+      now: () => now,
+      attestSender: (senderId: number) => senderId === 7,
+      currentOwner: () => ({ ownerId: "owner-1", revision: 11 }),
+      dispatch,
+    });
+    await expect(authority.previewStop({ senderId: 8, ownerId: "owner-1", revision: 11 })).resolves.toMatchObject({ ok: false });
+    const preview = await authority.previewStop({ senderId: 7, ownerId: "owner-1", revision: 11 });
+    expect(preview.ok).toBe(true);
+    if (!preview.ok) throw new Error("valid preview was rejected");
+    await expect(authority.executeStop({ senderId: 7, ownerId: "owner-2", revision: 11, previewToken: preview.value.token, operationId: "op-stale-owner" })).resolves.toMatchObject({ ok: false });
+    await expect(authority.executeStop({ senderId: 7, ownerId: "owner-1", revision: 10, previewToken: preview.value.token, operationId: "op-stale-revision" })).resolves.toMatchObject({ ok: false });
+    now = 1_000_000;
+    await expect(authority.executeStop({ senderId: 7, ownerId: "owner-1", revision: 11, previewToken: preview.value.token, operationId: "op-expired" })).resolves.toMatchObject({ ok: false });
+    expect(dispatch).not.toHaveBeenCalled();
+
+    now = 2_000;
+    const validPreview = await authority.previewStop({ senderId: 7, ownerId: "owner-1", revision: 11 });
+    if (!validPreview.ok) throw new Error("valid preview was rejected");
+    const operation = { senderId: 7, ownerId: "owner-1", revision: 11, previewToken: validPreview.value.token, operationId: "op-once" };
+    const [first, retry] = await Promise.all([authority.executeStop(operation), authority.executeStop(operation)]);
+    expect(first).toEqual(retry);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    await expect(authority.executeEmergencyStop({ senderId: 8, ownerId: "owner-1", revision: 11, operationId: "estop-bad-sender" })).resolves.toMatchObject({ ok: false });
+    await expect(authority.executeEmergencyStop({ senderId: 7, ownerId: "owner-1", revision: 10, operationId: "estop-stale-owner" })).resolves.toMatchObject({ ok: false });
+    await authority.executeEmergencyStop({ senderId: 7, ownerId: "owner-1", revision: 11, operationId: "estop-once" });
+    await authority.executeEmergencyStop({ senderId: 7, ownerId: "owner-1", revision: 11, operationId: "estop-once" });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () => {
+  it("WB-NOTIFY-01 maps and deduplicates redacted supervisor events without a WebApp dependency", async () => {
+    const { QdevbotBackgroundNotifications } = await importPreparedModule<{
+      QdevbotBackgroundNotifications: new (input: Record<string, unknown>) => {
+        handleSupervisorEvent(event: Record<string, unknown>): void;
+        activate(notificationId: string): void;
+      };
+    }>("vs/code/electron-main/qdevbotBackgroundNotifications.js");
+    const shown: Array<Record<string, unknown>> = [];
+    const links: string[] = [];
+    const notifications = new QdevbotBackgroundNotifications({
+      show: (notification: Record<string, unknown>) => shown.push(notification),
+      openDeepLink: (link: string) => links.push(link),
+      hasWindows: () => false,
+    });
+    for (const family of ["approval", "completion", "failure", "safety"]) {
+      const event = { family, operationId: `op-${family}`, title: `Title ${family}`, body: `Bearer secret-token ${"x".repeat(2_000)}`, projectId: "p1", sessionId: "s1" };
+      notifications.handleSupervisorEvent(event);
+      notifications.handleSupervisorEvent(event);
+    }
+    expect(shown).toHaveLength(4);
+    expect(JSON.stringify(shown)).not.toMatch(/secret-token|Bearer/i);
+    expect(shown.every((item) => String(item.title).length <= 128 && String(item.body).length <= 512)).toBe(true);
+    for (const item of shown) notifications.activate(String(item.id));
+    expect(links).toHaveLength(4);
+    expect(links.every((link) => link.startsWith("qdevbot-desktop://"))).toBe(true);
+  });
+
+  it("WB-JUPYTER-01 accepts only the attested active loopback process and exact token digest", async () => {
+    const { validateQdevbotJupyterFrame } = await importPreparedModule<{
+      validateQdevbotJupyterFrame(input: Record<string, unknown>): PolicyResult<string>;
+    }>("vs/workbench/contrib/qdevbot/common/qdevbotJupyterPolicy.js");
+    const valid = {
+      projectId: "p1", sessionId: "s1", activeProjectId: "p1", activeSessionId: "s1",
+      url: "http://127.0.0.1:43123/lab/tree/run.ipynb?token=secret", pid: 444, attestedPid: 444,
+      attestedOrigin: "http://127.0.0.1:43123", tokenDigest: "digest", attestedTokenDigest: "digest",
+    };
+    expect(validateQdevbotJupyterFrame(valid)).toEqual({ ok: true, value: valid.url });
+    for (const change of [
+      { activeProjectId: "p2" }, { activeSessionId: "s2" }, { attestedPid: 445 },
+      { attestedOrigin: "http://127.0.0.1:43124" }, { attestedTokenDigest: "other" },
+      { url: "http://localhost:43123/lab?token=secret" }, { url: "http://0.0.0.0:43123/lab?token=secret" },
+      { url: "http://127.0.0.1:43123/../api?token=secret" },
+    ]) expect(validateQdevbotJupyterFrame({ ...valid, ...change })).toMatchObject({ ok: false });
+  });
+
+  it("WB-TERM-01 permits only an active canonical Project cwd and strips secrets/loaders", async () => {
+    const { createQdevbotTerminalLaunch } = await importPreparedModule<{
+      createQdevbotTerminalLaunch(input: Record<string, unknown>): PolicyResult<{ cwd: string; env: Record<string, string> }>;
+    }>("vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.js");
+    const environment = { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8", OPENAI_API_KEY: "secret", TOKEN: "secret", QDEVBOT_CAPABILITY: "secret", NODE_OPTIONS: "--require bad", PYTHONPATH: "/tmp/bad" };
+    const valid = createQdevbotTerminalLaunch({ projectPath: "/Users/tester/work/p1", canonicalProjectPath: "/Users/tester/work/p1", home: "/Users/tester", productState: "/Users/tester/.qdevbot", environment });
+    expect(valid).toEqual({ ok: true, value: { cwd: "/Users/tester/work/p1", env: { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" } } });
+    for (const path of ["/", "/Users/tester", "/Users/tester/.qdevbot", "/Users/tester/.qdevbot/workspace", "/private/etc"]) {
+      expect(createQdevbotTerminalLaunch({ projectPath: "/Users/tester/work/link", canonicalProjectPath: path, home: "/Users/tester", productState: "/Users/tester/.qdevbot", environment })).toMatchObject({ ok: false });
+    }
+  });
+});

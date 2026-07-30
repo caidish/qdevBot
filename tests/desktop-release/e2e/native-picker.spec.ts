@@ -1,0 +1,125 @@
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { test, expect } from "../support/native-app.js";
+import { cancelQdevbotNativePanel, saveInQdevbotNativePanel, selectInQdevbotNativePanel } from "../support/macos-native-dialog.js";
+
+test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagnostics, and output paths", async ({
+  nativeApp,
+  qdevbotWebview,
+  releaseHome,
+}) => {
+  const pid = nativeApp.process().pid;
+
+  await test.step("cancelling a real macOS panel preserves the exact prior state", async () => {
+    await qdevbotWebview.getByTestId("action-open").click();
+    const path = qdevbotWebview.getByRole("textbox", { name: "Project directory" });
+    await expect(path).toHaveValue("");
+    await qdevbotWebview.getByTestId("open-browse").click();
+    cancelQdevbotNativePanel(pid);
+    await expect(path).toHaveValue("");
+    await expect(qdevbotWebview.getByTestId("active-project-card")).toHaveCount(0);
+  });
+
+  await test.step("a real macOS panel returns the canonical Station file", async () => {
+    const stationDirectory = join(releaseHome, "picker-fixtures");
+    mkdirSync(stationDirectory, { recursive: true, mode: 0o700 });
+    const stationPath = join(stationDirectory, "station.yaml");
+    writeFileSync(stationPath, "instruments: {}\n", { mode: 0o600 });
+    await qdevbotWebview.getByTestId("action-stations").click();
+    await qdevbotWebview.getByTestId("station-peer-import").click();
+    await qdevbotWebview.getByTestId("import-browse").click();
+    selectInQdevbotNativePanel(pid, stationPath);
+    await expect(qdevbotWebview.getByRole("textbox", { name: "Station file path" })).toHaveValue(stationPath);
+  });
+
+  await test.step("every product-owned path family exposes a native browse action", async () => {
+    await qdevbotWebview.getByTestId("action-stations").click();
+    await qdevbotWebview.getByTestId("action-new").click();
+    await expect(qdevbotWebview.getByTestId("new-project-browse")).toHaveRole("button");
+    await qdevbotWebview.getByTestId("open-settings").click();
+    for (const id of ["runtime-location-browse", "diagnostics-export-browse"]) {
+      await expect(qdevbotWebview.getByTestId(id), `${id} must launch IFileDialogService`).toHaveRole("button");
+    }
+    await qdevbotWebview.getByTestId("settings-back").click();
+  });
+
+  await test.step("Open/New Project, driver, runtime, diagnostics, and output all use genuine selection", async () => {
+    const fixtures = join(releaseHome, "native-picker-all-families");
+    const openProject = join(fixtures, "open-project");
+    const newProject = join(fixtures, "new-project");
+    const runtime = join(fixtures, "runtime.tar.gz");
+    const diagnostics = join(fixtures, "diagnostics.json.gz");
+    const output = join(fixtures, "external.csv");
+    const driver = join(fixtures, "driver.py");
+    for (const directory of [fixtures, openProject, newProject]) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    for (const [path, contents] of [[runtime, "runtime"], [output, "x,y\n1,2\n"], [driver, "from qcodes import Instrument\n"]]) {
+      writeFileSync(path, contents, { mode: 0o600 });
+    }
+
+    const choose = async (buttonId: string, fieldId: string, path: string, mode: "open" | "save" = "open") => {
+      const field = qdevbotWebview.getByTestId(fieldId);
+      const before = await field.inputValue();
+      await qdevbotWebview.getByTestId(buttonId).click();
+      cancelQdevbotNativePanel(pid);
+      await expect(field).toHaveValue(before);
+      await qdevbotWebview.getByTestId(buttonId).click();
+      if (mode === "save") saveInQdevbotNativePanel(pid, path);
+      else selectInQdevbotNativePanel(pid, path);
+      await expect(field).toHaveValue(path);
+    };
+
+    await qdevbotWebview.getByTestId("action-open").click();
+    await choose("open-browse", "open-project-path", openProject);
+    await qdevbotWebview.getByTestId("action-new").click();
+    await choose("new-project-browse", "new-project-path", newProject);
+    await qdevbotWebview.getByTestId("action-stations").click();
+    await qdevbotWebview.getByTestId("station-peer-assistant").click();
+    await qdevbotWebview.getByTestId("assistant-name").fill("Native picker Station");
+    await qdevbotWebview.getByTestId("assistant-create-draft").click();
+    await expect(qdevbotWebview.getByTestId("assistant-draft-identity")).toBeVisible();
+    await qdevbotWebview.getByTestId("stage-open").click();
+    await choose("driver-source-browse", "driver-source-path", driver);
+    await qdevbotWebview.getByTestId("open-settings").click();
+    await choose("runtime-location-browse", "runtime-location-path", runtime);
+    await choose("diagnostics-export-browse", "diagnostics-export-path", diagnostics, "save");
+    await qdevbotWebview.getByTestId("settings-back").click();
+
+    await qdevbotWebview.getByTestId("action-tutorial").click();
+    await qdevbotWebview.getByTestId("run-tutorial-button").click();
+    await expect(qdevbotWebview.getByTestId("tutorial-phase")).toContainText(/sample Project is ready/i, { timeout: 60_000 });
+    await qdevbotWebview.getByTestId("tab-audit").click();
+    await choose("external-data-browse", "external-data-path", output);
+    const crumb = (await qdevbotWebview.getByTestId("topbar-crumb").innerText()).trim();
+    const separator = crumb.lastIndexOf(" — ");
+    if (separator < 0) throw new Error(`Tutorial Project crumb does not expose its canonical path: ${crumb}`);
+    const projectPath = crumb.slice(separator + 3);
+    const projectOutput = join(projectPath, "data", "native-picker-output.csv");
+    mkdirSync(join(projectPath, "data"), { recursive: true, mode: 0o700 });
+    writeFileSync(projectOutput, "x,y\n1,2\n", { mode: 0o600 });
+    const outputField = qdevbotWebview.getByTestId("output-path");
+    await qdevbotWebview.getByTestId("record-output-browse").click();
+    cancelQdevbotNativePanel(pid);
+    await expect(outputField).toHaveValue("");
+    await qdevbotWebview.getByTestId("record-output-browse").click();
+    selectInQdevbotNativePanel(pid, projectOutput);
+    await expect(outputField).toHaveValue(relative(projectPath, projectOutput));
+    await qdevbotWebview.getByTestId("nav-close-project").click();
+    await expect(qdevbotWebview.getByTestId("action-open")).toBeEnabled();
+  });
+
+  await test.step("root, HOME, private state, legacy workspace, and escaped symlinks are rejected without mutation", async () => {
+    const escaped = join(releaseHome, "escaped-link");
+    mkdirSync(join(releaseHome, ".qdevbot", "workspace"), { recursive: true, mode: 0o700 });
+    symlinkSync("/private/etc", escaped);
+    await qdevbotWebview.getByTestId("action-open").click();
+    const field = qdevbotWebview.getByTestId("open-project-path");
+    for (const candidate of ["/", releaseHome, join(releaseHome, ".qdevbot"), join(releaseHome, ".qdevbot", "workspace"), escaped]) {
+      await qdevbotWebview.getByTestId("open-browse").click();
+      selectInQdevbotNativePanel(pid, candidate);
+      await qdevbotWebview.getByTestId("open-project-submit").click();
+      await expect(qdevbotWebview.getByTestId("native-path-error")).toBeVisible();
+      await expect(qdevbotWebview.getByTestId("active-project-card")).toHaveCount(0);
+      await expect(field).not.toHaveValue(candidate);
+    }
+  });
+});
