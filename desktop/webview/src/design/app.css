@@ -829,6 +829,10 @@ button:disabled {
   background: var(--qdb-bg);
 }
 
+.qdb-jupyter--keepalive {
+  display: none;
+}
+
 .qdb-notebook--expanded .qdb-cellflow,
 .qdb-notebook--expanded .qdb-filelist {
   display: none;

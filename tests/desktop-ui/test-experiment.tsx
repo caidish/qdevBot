@@ -181,7 +181,8 @@ describe("NB: notebook cell flow, JupyterLab expand, and file tabs", () => {
   });
 
   it("NB-3 file tabs read real content previews via project.files.read and open in JupyterLab with the token preserved", async () => {
-    await renderWorkspace();
+    const { store } = await renderWorkspace();
+    await store.stopExperiment("squid-tip-vi-sweep-a1b2c3d4");
     fireEvent.click(screen.getByTestId("tab-files"));
     const list = await screen.findByTestId("file-list");
     fireEvent.click(within(list).getByTestId("file-readme.md"));

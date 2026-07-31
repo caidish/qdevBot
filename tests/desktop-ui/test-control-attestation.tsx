@@ -105,6 +105,7 @@ describe("ATT: control attestation honesty", () => {
 
     // required → attested softens the notice (still no control claim).
     const notice = await screen.findByTestId("control-frontend-notice", undefined, { timeout: 3000 });
+    const consentFrontend = await screen.findByTestId("jupyter-iframe");
     expect(notice.textContent).toContain("Waiting for the JupyterLab consent frontend");
     await waitFor(
       () => {
@@ -127,6 +128,13 @@ describe("ATT: control attestation honesty", () => {
     expect(screen.getByTestId("safety-strip-owner").textContent).toContain("Control: SQUID tip V-I sweep");
     const controlSessionId = store.getState().runtime?.controlSessionId;
     expect(controlSessionId).toBeTruthy();
+
+    // Readiness hides but never replaces the consent frontend. The same DOM
+    // node and exact notebook remain alive for later write approvals.
+    const keptAliveFrontend = screen.getByTestId("jupyter-iframe");
+    expect(keptAliveFrontend).toBe(consentFrontend);
+    expect((keptAliveFrontend as HTMLIFrameElement).src).toBe(buildLabFileUrl(LAB_URL, CONTROL_NOTEBOOK));
+    expect(keptAliveFrontend.getAttribute("aria-hidden")).toBe("true");
 
     fireEvent.click(screen.getByTestId("toggle-instrument-window"));
     const instrumentWindow = await screen.findByTestId("instrument-window");

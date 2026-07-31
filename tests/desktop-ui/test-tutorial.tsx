@@ -180,6 +180,8 @@ describe("TUT: Tutorial journey", () => {
     await renderWelcome(new MockTransport({ latency: 80 }));
     await createTutorial();
     await startTutorialControl();
+    const keptAliveFrontend = screen.getByTestId("jupyter-iframe");
+    expect(keptAliveFrontend.getAttribute("aria-hidden")).toBe("true");
     await sendPromptAndAwait("Consent is pending");
 
     const guide = screen.getByTestId("tutorial-guide");
@@ -190,6 +192,8 @@ describe("TUT: Tutorial journey", () => {
 
     // The exact control notebook auto-opened for the consent dialog.
     const iframe = (await screen.findByTestId("jupyter-iframe")) as HTMLIFrameElement;
+    expect(iframe).toBe(keptAliveFrontend);
+    expect(iframe.getAttribute("aria-hidden")).toBe("false");
     expect(iframe.src).toContain("/lab/tree/experiment.ipynb");
   });
 

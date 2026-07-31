@@ -20,7 +20,18 @@ const CELL_STATUS_DOT: Record<string, string> = {
  */
 export function NotebookPane() {
   const store = useDesktopStore();
-  const { notebook, notebookLoading, files, filesLoading, runtime, selection, controlFrontend, tutorial, notebookTab: tab } = useDesktopState();
+  const {
+    project,
+    notebook,
+    notebookLoading,
+    files,
+    filesLoading,
+    runtime,
+    selection,
+    controlFrontend,
+    tutorial,
+    notebookTab: tab,
+  } = useDesktopState();
   const [expanded, setExpanded] = useState(false);
   const [labPath, setLabPath] = useState<string | null>(null);
   const [preview, setPreview] = useState<{
@@ -38,23 +49,37 @@ export function NotebookPane() {
   // attestation, the durable projection (or the live required/attested event)
   // pins the exact control notebook open so the consent UI is never hidden.
   // An iframe load here is never itself attestation or control readiness.
-  const attach =
+  const pendingAttach =
     controlFrontend &&
     controlFrontend.experimentId === selection.experimentId &&
     (controlFrontend.phase === "required" ||
       controlFrontend.phase === "attested" ||
       controlFrontend.phase === "safety-only")
       ? { jupyterLabUrl: controlFrontend.jupyterLabUrl, notebookPath: controlFrontend.notebookPath }
-      : // Tutorial consent mirror: while the guided approval pends, the exact
-        // control notebook opens so the JupyterLab consent dialog stays visible.
-        tutorial &&
-        tutorial.phase === "approval-pending" &&
-        tutorial.experimentId === selection.experimentId &&
-        labUrl
-        ? { jupyterLabUrl: labUrl, notebookPath: tutorial.notebookPath }
-        : null;
+      : null;
+  const activeControlExperiment = project?.experiments.find(
+    (experiment) => experiment.experimentId === runtime?.controlExperimentId,
+  );
+  // Keep the exact control notebook frontend alive for the whole control
+  // Session. Hiding it preserves the comm/provider and any pending dialog;
+  // unmounting it at control.ready would silently destroy consent authority.
+  const activeControlAttach =
+    runtime?.controlSessionId && activeControlExperiment && labUrl
+      ? { jupyterLabUrl: labUrl, notebookPath: activeControlExperiment.mainNotebook }
+      : null;
+  // Tutorial consent mirror: while the guided approval pends, the exact
+  // control notebook opens so the JupyterLab consent dialog stays visible.
+  const tutorialAttach =
+    tutorial &&
+    tutorial.phase === "approval-pending" &&
+    tutorial.experimentId === selection.experimentId &&
+    labUrl
+      ? { jupyterLabUrl: labUrl, notebookPath: tutorial.notebookPath }
+      : null;
+  const attach = pendingAttach ?? activeControlAttach ?? tutorialAttach;
   const attachSrc = attach ? buildLabFileUrl(attach.jupyterLabUrl, attach.notebookPath) : null;
-  const showLab = expanded || attachSrc !== null;
+  const consentVisible = pendingAttach !== null || tutorialAttach !== null;
+  const showLab = expanded || consentVisible;
   const iframeSrc = attachSrc ?? (expanded ? (labPath ? fileSrc : rootSrc) : null);
   const labUrlInvalid = labUrl !== null && rootSrc === null;
 
@@ -102,7 +127,7 @@ export function NotebookPane() {
           </button>
         </div>
         <div className="qdb-topbar-spacer" />
-        {rootSrc && !attach && (
+        {rootSrc && !consentVisible && (
           <button
             className="qdb-button"
             onClick={() => {
@@ -112,7 +137,11 @@ export function NotebookPane() {
             data-testid="notebook-expand"
             aria-expanded={expanded}
           >
-            {expanded ? "Compact cell flow ↙" : "Expand JupyterLab ↗"}
+            {expanded
+              ? "Compact cell flow ↙"
+              : activeControlAttach
+                ? "Show control notebook ↗"
+                : "Expand JupyterLab ↗"}
           </button>
         )}
       </div>
@@ -191,8 +220,10 @@ export function NotebookPane() {
                       setExpanded(true);
                     }}
                     data-testid="file-open-lab"
+                    disabled={activeControlAttach !== null}
+                    title={activeControlAttach ? "Stop the control Session before navigating JupyterLab." : undefined}
                   >
-                    Open in JupyterLab ↗
+                    {activeControlAttach ? "Control notebook pinned" : "Open in JupyterLab ↗"}
                   </button>
                 )}
               </div>
@@ -206,12 +237,13 @@ export function NotebookPane() {
 
       {tab === "audit" && !showLab && <AuditDataPane />}
 
-      {showLab && iframeSrc && (
+      {iframeSrc && (
         <iframe
-          className="qdb-jupyter"
+          className={`qdb-jupyter${showLab ? "" : " qdb-jupyter--keepalive"}`}
           src={iframeSrc}
           title="Embedded JupyterLab"
           data-testid="jupyter-iframe"
+          aria-hidden={!showLab}
         />
       )}
     </section>
