@@ -24,6 +24,7 @@ import { computeInstallSourceInputs, install, verifyInstalledExtension } from ".
 import { preparedSourceSha256, sha256File, sha256Text, sha256Tree } from "./integrity.mjs";
 import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
 import { readManagedRuntimeBuildLock } from "../runtime/build-managed-runtime.mjs";
+import { prepareNativeRuntime, verifyNativeRuntime } from "./prepare-native.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -164,6 +165,9 @@ export function packageMacOS(options = {}) {
   if (!existsSync(gulpPath)) {
     throw new Error(`Upstream Code - OSS gulp prerequisite is missing: ${gulpPath}. Install the pinned upstream dependencies first.`);
   }
+  const nativeRuntime = options.runBuild === undefined
+    ? prepareNativeRuntime({ tree: prepared.tree })
+    : null;
 
   const installOptions = { repoRoot: prepared.repoRoot, cacheDir: prepared.cacheDir, ...(options.installOptions ?? {}) };
   const sourceInputs = computeInstallSourceInputs(installOptions);
@@ -180,6 +184,12 @@ export function packageMacOS(options = {}) {
   const appPath = join(outputDirectory, `${prepared.product.nameLong}.app`);
   if (!existsSync(appPath)) throw new Error(`Code - OSS build did not produce the expected app: ${appPath}`);
   const appRoot = join(appPath, "Contents", "Resources", "app");
+  const packagedNativeRuntime = options.runBuild === undefined
+    ? verifyNativeRuntime({
+        tree: appRoot,
+        electronExecutable: join(appPath, "Contents", "MacOS", "Electron"),
+      })
+    : null;
   const packagedProduct = json(join(appRoot, "product.json"), "Packaged product.json");
   if (packagedProduct.applicationName !== prepared.product.applicationName) {
     throw new Error("Packaged product identity does not match the prepared QDevBot product.");
@@ -220,10 +230,17 @@ export function packageMacOS(options = {}) {
     codeOssCommit: prepared.pin.commit,
     appDirectory: `${prepared.product.nameLong}.app`,
     appSha256: sha256Tree(appPath),
+    patches: prepared.stamp.patches,
     preparedSourceSha256: prepared.preparedSourceSha256,
     extensionManifestSha256: sha256Text(JSON.stringify(packagedExtensionManifest)),
     policySha256: sha256File(prepared.policyPath),
     builtInExtensions: inventory.retained,
+    primaryWorkbenchSha256: sha256File(join(appRoot, "out", "vs", "workbench", "contrib", "qdevbot", "electron-sandbox", "qdevbotWorkbenchHost.js")),
+    mainSafetySha256: sha256File(join(appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js")),
+    backgroundNotificationsSha256: sha256File(join(appRoot, "out", "vs", "code", "electron-main", "qdevbotBackgroundNotifications.js")),
+    webAppSha256: sha256Tree(join(packagedQdevbot, "webview-ui"), { rejectSymlinks: true }),
+    adapterSha256: sha256Tree(join(packagedQdevbot, "adapter"), { rejectSymlinks: true }),
+    extensionSha256: sha256Tree(packagedQdevbot),
     universal: false,
     managedRuntimeBundled: true,
     managedRuntimeId: verifiedPackagedRuntime.manifest.runtimeId,
@@ -233,6 +250,10 @@ export function packageMacOS(options = {}) {
     managedRuntimeBuildLockSha256: runtimeBuildLock.lockSha256,
     managedRuntimeConstraintsSha256: runtimeBuildLock.lock.constraintsSha256,
     managedRuntimeSourceRevisions: runtimeBuildEvidence.sourceRevisions,
+    ...(nativeRuntime && packagedNativeRuntime ? {
+      nativeRuntimeSourceSha256: nativeRuntime.sha256,
+      nativeRuntimePackagedSha256: packagedNativeRuntime.sha256,
+    } : {}),
     cleanMachineAttested: false,
     limitations: [
       "Current-host architecture only; no universal binary attestation.",

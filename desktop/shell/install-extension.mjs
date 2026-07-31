@@ -15,7 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Entries, sha256File, sha256Text, sha256Tree, treeEntries } from "./integrity.mjs";
 import { stageAdapterDeps } from "./stage-adapter.mjs";
@@ -61,6 +61,7 @@ export function computeInstallSourceInputs(options = {}) {
   const nodeModules = adapterNodeModules(options);
   if (!existsSync(nodeModules)) throw new Error(`Adapter production dependencies are missing: ${nodeModules}`);
   const excludeSourceMap = (path) => path.endsWith(".map");
+  const excludeAdapterDependency = (path) => excludeSourceMap(path) || path === ".bin" || path.startsWith(".bin/");
   return {
     extensionPackageSha256: sha256File(join(resolved.extensionSrc, "package.json")),
     extensionDistSha256: sha256Tree(join(resolved.extensionSrc, "dist"), { rejectSymlinks: true }),
@@ -68,7 +69,7 @@ export function computeInstallSourceInputs(options = {}) {
     webviewDistSha256: sha256Tree(resolved.webviewDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
     adapterDistSha256: sha256Tree(resolved.adapterDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
     adapterModulePackageSha256: sha256Text(ADAPTER_MODULE_PACKAGE),
-    adapterDependenciesSha256: sha256Tree(nodeModules, { exclude: excludeSourceMap }),
+    adapterDependenciesSha256: sha256Tree(nodeModules, { exclude: excludeAdapterDependency }),
     packageLockSha256: existsSync(resolved.packageLockPath) ? sha256File(resolved.packageLockPath) : null,
   };
 }
@@ -99,18 +100,21 @@ function copyPayload(staging, resolved, nodeModules) {
   cpSync(join(resolved.extensionSrc, "package.json"), join(staging, "package.json"));
   cpSync(join(resolved.extensionSrc, "dist"), join(staging, "dist"), { recursive: true });
   cpSync(join(resolved.extensionSrc, "resources"), join(staging, "resources"), { recursive: true });
-  const filter = (source) => !source.endsWith(".map");
-  cpSync(resolved.webviewDist, join(staging, "webview-ui"), { recursive: true, filter });
-  cpSync(resolved.adapterDist, join(staging, "adapter"), { recursive: true, filter });
+  const excludeSourceMap = (source) => !source.endsWith(".map");
+  cpSync(resolved.webviewDist, join(staging, "webview-ui"), { recursive: true, filter: excludeSourceMap });
+  cpSync(resolved.adapterDist, join(staging, "adapter"), { recursive: true, filter: excludeSourceMap });
   rmSync(join(staging, "adapter", "node_modules"), { recursive: true, force: true });
   writeFileSync(join(staging, "adapter", "package.json"), ADAPTER_MODULE_PACKAGE, "utf8");
-  // npm's .bin entries are relative symlinks into the same node_modules tree.
-  // Preserve their literal targets; cpSync's default rebases them to the
-  // source stage, which both leaks a machine-local path and fails containment.
+  // The adapter imports libraries directly and never executes npm shims.
+  // Omit node_modules/.bin so the packaged extension is symlink-free.
+  const includeAdapterDependency = (source) => {
+    const path = relative(nodeModules, source);
+    return !source.endsWith(".map") && path !== ".bin" && !path.startsWith(`.bin${sep}`);
+  };
   cpSync(nodeModules, join(staging, "adapter", "node_modules"), {
     recursive: true,
     verbatimSymlinks: true,
-    filter,
+    filter: includeAdapterDependency,
   });
   for (const entry of treeEntries(staging)) {
     if (entry.path.endsWith(".map")) throw new Error(`source map leaked into the packaged extension: ${entry.path}`);

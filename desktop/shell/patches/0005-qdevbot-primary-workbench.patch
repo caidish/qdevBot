@@ -669,7 +669,7 @@
 +}
 --- /dev/null
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,253 @@
 +import { createQdevbotBridgeRouter } from '../common/qdevbotBridgeRouter.js';
 +import { createQdevbotSafetyChrome, createQdevbotSafetyClient, getQdevbotSafetyChrome } from './qdevbotSafetyClient.js';
 +import { resolveQdevbotWorkbenchServices } from './qdevbotWorkbenchServices.js';
@@ -733,6 +733,81 @@
 +	const safetyClient = createQdevbotSafetyClient(request);
 +	createQdevbotSafetyChrome(root, safetyClient);
 +	const safetyChrome = getQdevbotSafetyChrome(root);
++	const nativeChrome = root.querySelector<HTMLElement>('[data-qdevbot-safety-chrome]');
++	if (!nativeChrome) throw new Error('QDevBot native chrome is unavailable.');
++	const terminalLauncher = document.createElement('button');
++	terminalLauncher.setAttribute('data-qdevbot-advanced-terminal', 'true');
++	terminalLauncher.textContent = 'Advanced Terminal';
++	terminalLauncher.disabled = true;
++	terminalLauncher.style.cssText = 'background:transparent;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:6px 10px';
++	const terminalBack = document.createElement('button');
++	terminalBack.setAttribute('data-qdevbot-terminal-back', 'true');
++	terminalBack.textContent = 'Back to QDevBot';
++	terminalBack.hidden = true;
++	terminalBack.style.cssText = terminalLauncher.style.cssText;
++	nativeChrome.insertBefore(terminalLauncher, nativeChrome.querySelector('[data-qdevbot-native-stop]'));
++	nativeChrome.insertBefore(terminalBack, terminalLauncher);
++	const terminalStyle = document.createElement('style');
++	terminalStyle.textContent = `
++		body.qdevbot-terminal-mode .monaco-workbench .part.titlebar,
++		body.qdevbot-terminal-mode .monaco-workbench .part.activitybar,
++		body.qdevbot-terminal-mode .monaco-workbench .part.sidebar,
++		body.qdevbot-terminal-mode .monaco-workbench .part.editor,
++		body.qdevbot-terminal-mode .monaco-workbench .part.auxiliarybar,
++		body.qdevbot-terminal-mode .monaco-workbench .part.statusbar { display:none !important; }
++		body.qdevbot-terminal-mode .monaco-workbench .part.panel { display:flex !important; flex-direction:column !important; position:fixed !important; inset:44px 0 0 !important; width:auto !important; height:auto !important; }
++		body.qdevbot-terminal-mode .monaco-workbench .part.panel > .composite.title { display:none !important; }
++		body.qdevbot-terminal-mode .monaco-workbench .part.panel > .content { position:absolute !important; inset:0 !important; width:auto !important; height:auto !important; }
++	`;
++	document.head.appendChild(terminalStyle);
++	let terminalProjectPath: string | undefined;
++	terminalLauncher.addEventListener('click', () => {
++		void (async () => {
++			terminalLauncher.disabled = true;
++			try {
++				const state = await request('desktop.state.get', {});
++				const project = (state.payload as { project?: { path?: unknown } | null } | undefined)?.project;
++				if (typeof project?.path !== 'string' || !project.path) throw new Error('Open a Project before launching Advanced Terminal.');
++				document.body.classList.add('qdevbot-terminal-mode');
++				stock?.removeAttribute('aria-hidden');
++				if (stock) { stock.inert = false; stock.style.display = ''; }
++				slot.style.display = 'none';
++				root.style.background = 'transparent';
++				root.style.pointerEvents = 'none';
++				nativeChrome.style.pointerEvents = 'auto';
++				terminalLauncher.hidden = true;
++				terminalBack.hidden = false;
++				root.setAttribute('data-qdevbot-state', 'terminal');
++				if (terminalProjectPath === project.path) await services.executeCommand('workbench.action.terminal.focus', {});
++				else {
++					await services.executeCommand('workbench.action.terminal.newWithCwd', { cwd: project.path });
++					terminalProjectPath = project.path;
++				}
++			} catch (error) {
++				root.setAttribute('data-qdevbot-terminal-error', String((error as Error).message ?? error));
++				terminalLauncher.title = String((error as Error).message ?? error);
++				terminalLauncher.disabled = false;
++				terminalLauncher.focus();
++			}
++		})();
++	});
++	terminalBack.addEventListener('click', () => {
++		void services.executeCommand('workbench.action.closePanel', {});
++		document.body.classList.remove('qdevbot-terminal-mode');
++		if (stock) {
++			stock.inert = true;
++			stock.setAttribute('aria-hidden', 'true');
++			stock.style.display = 'none';
++		}
++		slot.style.display = '';
++		root.style.background = '#0b1018';
++		root.style.pointerEvents = '';
++		terminalBack.hidden = true;
++		terminalLauncher.hidden = false;
++		terminalLauncher.disabled = false;
++		root.setAttribute('data-qdevbot-state', 'live');
++		terminalLauncher.focus();
++	});
 +	const router = createQdevbotBridgeRouter({
 +		randomBytes: (size) => crypto.getRandomValues(new Uint8Array(size)),
 +		dispatch: async (input) => await services.executeCommand('qdevbot.internal.request', {
@@ -789,6 +864,7 @@
 +					await attachmentReady;
 +					root.setAttribute('data-qdevbot-state', 'live');
 +					root.querySelector('[data-qdevbot-skeleton]')?.remove();
++					terminalLauncher.disabled = false;
 +					return;
 +				}
 +				if (inbound.channel === 'desktop-request' && inbound.request) {

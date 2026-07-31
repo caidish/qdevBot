@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+/** Build and smoke-load the native modules used by the pinned Code OSS host. */
+
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { sha256File, sha256Text } from "./integrity.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(HERE, "../..");
+
+const NATIVE_PACKAGES = [
+  "@vscode/spdlog",
+  "@vscode/sqlite3",
+  "native-keymap",
+  "native-watchdog",
+  "node-pty",
+];
+
+const NATIVE_ARTIFACTS = [
+  "node_modules/@vscode/spdlog/build/Release/spdlog.node",
+  "node_modules/@vscode/sqlite3/build/Release/vscode-sqlite3.node",
+  "node_modules/native-keymap/build/Release/keymapping.node",
+  "node_modules/native-watchdog/build/Release/watchdog.node",
+  "node_modules/node-pty/build/Release/pty.node",
+  "node_modules/node-pty/build/Release/spawn-helper",
+  "node_modules/@vscode/ripgrep/bin/rg",
+];
+
+function preparedTree(cacheDir) {
+  const stampPath = join(cacheDir, "PREPARED.json");
+  if (!existsSync(stampPath)) throw new Error("No prepared Code OSS stamp. Run desktop:prepare first.");
+  const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
+  return join(cacheDir, `vscode-${stamp.commit}`);
+}
+
+function electronExecutable(tree) {
+  return join(tree, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron");
+}
+
+function assertArtifact(path, executable = false) {
+  if (!existsSync(path) || !lstatSync(path).isFile() || lstatSync(path).isSymbolicLink()) {
+    throw new Error(`Code OSS native artifact is missing or unsafe: ${path}`);
+  }
+  if (executable && (lstatSync(path).mode & 0o111) === 0) {
+    throw new Error(`Code OSS native executable is not executable: ${path}`);
+  }
+}
+
+export function verifyNativeRuntime(options = {}) {
+  const tree = resolve(options.tree);
+  const electron = resolve(options.electronExecutable ?? electronExecutable(tree));
+  assertArtifact(electron, true);
+  for (const relativePath of NATIVE_ARTIFACTS) {
+    assertArtifact(join(tree, relativePath), relativePath.endsWith("/spawn-helper") || relativePath.endsWith("/rg"));
+  }
+  execFileSync(electron, ["-e", `for (const name of ${JSON.stringify(NATIVE_PACKAGES)}) require(name);`], {
+    cwd: tree,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    stdio: "pipe",
+    timeout: 30_000,
+  });
+  execFileSync(join(tree, "node_modules", "@vscode", "ripgrep", "bin", "rg"), ["--version"], {
+    cwd: tree,
+    stdio: "pipe",
+    timeout: 10_000,
+  });
+  const hashes = Object.fromEntries(NATIVE_ARTIFACTS.map((path) => [path, sha256File(join(tree, path))]));
+  return {
+    tree,
+    hashes,
+    sha256: sha256Text(NATIVE_ARTIFACTS.map((path) => `${path}:${hashes[path]}`).join("\n")),
+  };
+}
+
+export function prepareNativeRuntime(options = {}) {
+  const cacheDir = options.cacheDir ?? process.env.QDEVBOT_SHELL_CACHE ?? join(REPO_ROOT, ".cache", "qdevbot-desktop-shell");
+  const tree = resolve(options.tree ?? preparedTree(cacheDir));
+  if (!options.force) {
+    try {
+      return { ...verifyNativeRuntime({ tree }), rebuilt: false };
+    } catch {
+      // Rebuild the exact production modules below, then verify through Electron.
+    }
+  }
+  const existingCxxFlags = process.env.CXXFLAGS?.trim();
+  execFileSync("npm", ["rebuild", ...NATIVE_PACKAGES, "@vscode/ripgrep", "--build-from-source"], {
+    cwd: tree,
+    env: {
+      ...process.env,
+      // The fmt revision bundled by Code OSS 1.96.2 triggers an Apple Clang 21
+      // consteval regression. Runtime formatting remains intact when this old
+      // optional compile-time check is disabled.
+      CXXFLAGS: [existingCxxFlags, "-DFMT_CONSTEVAL="].filter(Boolean).join(" "),
+    },
+    stdio: "inherit",
+    timeout: 15 * 60 * 1000,
+  });
+  return { ...verifyNativeRuntime({ tree }), rebuilt: true };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  try {
+    const result = prepareNativeRuntime({ force: process.argv.includes("--force") });
+    console.log(`[prepare-native] ${result.rebuilt ? "rebuilt" : "verified"}: ${result.sha256}`);
+  } catch (error) {
+    console.error(`[prepare-native] FAILED: ${error.message}`);
+    process.exit(1);
+  }
+}
+
+export const __nativeRuntime = { NATIVE_ARTIFACTS, NATIVE_PACKAGES };
