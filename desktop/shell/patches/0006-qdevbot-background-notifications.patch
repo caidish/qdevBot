@@ -85,7 +85,7 @@
  
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -49,6 +49,7 @@
+@@ -55,6 +55,7 @@
  		else queuedDeliveries.push(message);
  	};
  	services.registerDeepLinkHandler((target) => sendToWebview({ channel: 'deep-link', target }));
