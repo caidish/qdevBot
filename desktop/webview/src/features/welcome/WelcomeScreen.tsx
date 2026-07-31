@@ -423,7 +423,10 @@ function NewProjectPanel({ onDone }: { onDone: () => void }) {
 
 function TutorialPanel({ onDone }: { onDone: () => void }) {
   const store = useDesktopStore();
-  const { tutorialBusy, tutorialAction } = useDesktopState();
+  const { tutorialBusy, tutorialAction, runtimeSetup } = useDesktopState();
+  const busyLabel = runtimeSetup.installing
+    ? runtimeSetup.progress?.summary ?? "Preparing verified runtime…"
+    : "Opening Tutorial…";
   return (
     <section className="qdb-panel" data-testid="run-tutorial">
       <p className="qdb-panel-text">
@@ -444,7 +447,7 @@ function TutorialPanel({ onDone }: { onDone: () => void }) {
           disabled={tutorialBusy}
           data-testid="run-tutorial-button"
         >
-          {tutorialBusy ? "Creating…" : "Run Tutorial"}
+          {tutorialBusy ? busyLabel : "Run Tutorial"}
         </button>
         <button className="qdb-button" onClick={store.tutorialDismiss} data-testid="tutorial-skip">
           Skip

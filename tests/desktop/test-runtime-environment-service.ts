@@ -118,7 +118,7 @@ function compatibleFingerprint(pythonPath: string, dependencies: string[] = []) 
 }
 
 function makeFingerprintService(root: string, conda: string, overrides: ConstructorParameters<typeof DesktopRuntimeEnvironmentService>[0] = {}) {
-  return new DesktopRuntimeEnvironmentService({
+  const service = new DesktopRuntimeEnvironmentService({
     configDirectory: join(root, "config"),
     managedEnvironmentPath: join(root, "managed"),
     processEnvironment: { CONDA_PREFIX: conda },
@@ -128,6 +128,8 @@ function makeFingerprintService(root: string, conda: string, overrides: Construc
     fingerprintRunner: (pythonPath, dependencies) => compatibleFingerprint(pythonPath, dependencies),
     ...overrides,
   });
+  service.select("conda", conda);
+  return service;
 }
 
 describe("DesktopRuntimeEnvironmentService", () => {
@@ -168,6 +170,23 @@ describe("DesktopRuntimeEnvironmentService", () => {
       selected: { kind: "conda", path: conda },
     });
     expect(service.getSelectedPythonPath()).toBe(join(conda, "bin", "python"));
+  });
+
+  it("defaults to the managed runtime instead of silently selecting a discovered environment", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
+    const conda = makeEnvironment(root, "conda-env");
+    const managed = join(root, "managed-missing");
+    const service = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(root, "config"),
+      managedEnvironmentPath: managed,
+      processEnvironment: { CONDA_PREFIX: conda },
+      condaEnvironmentRunner: () => [conda],
+      probeRunner: compatibleProbe,
+    });
+
+    expect(service.list()).toContainEqual(expect.objectContaining({ path: conda, status: "ready", selected: false }));
+    expect(service.getSelected()).toMatchObject({ kind: "managed", path: managed, status: "missing", selected: true });
+    expect(() => service.getSelectedPythonPath()).toThrow(/no compatible Desktop Python runtime is selected/i);
   });
 
   it("blocks incompatible selection and surfaces all missing runtime packages", () => {
@@ -226,6 +245,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
       fingerprintRunner: runner,
       dependencyNormalizer: (_pythonPath, dependencies) => normalizedDependencies(dependencies),
     });
+    service.select("conda", conda);
 
     const first = service.fingerprint(["pyvisa>=1.14", "qcodes==0.56.0"]);
     const reordered = service.fingerprint(["qcodes==0.56.0", "pyvisa>=1.14", "qcodes==0.56.0"]);
@@ -257,6 +277,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
       probeRunner: compatibleProbe,
       fingerprintRunner: (pythonPath) => ({ ...compatibleFingerprint(pythonPath), packages: { qcodes: "0.56.0" } }),
     });
+    service.select("conda", conda);
 
     expect(() => service.fingerprint()).toThrow(/package identity/i);
   });

@@ -348,8 +348,7 @@ export class DesktopRuntimeEnvironmentService {
   getSelected(): DesktopRuntimeEnvironment {
     const selection = this.readSelection();
     if (selection) return this.probe(selection.kind, selection.path, true);
-    const ready = this.list().find((environment) => environment.status === "ready");
-    return ready ?? this.probe("managed", this.managedEnvironmentPath, true);
+    return this.probe("managed", this.managedEnvironmentPath, true);
   }
 
   getSelectedPythonPath(): string {

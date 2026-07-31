@@ -12,6 +12,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   readlinkSync,
   readdirSync,
   realpathSync,
@@ -70,16 +71,21 @@ function within(root: string, candidate: string): boolean {
   return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !path.startsWith(sep));
 }
 
+const FILE_HASH_BUFFER = Buffer.allocUnsafe(1024 * 1024);
+
 function sha256File(path: string): string {
-  const output = execFileSync("/usr/bin/shasum", ["-a", "256", path], {
-    encoding: "utf8",
-    timeout: 10 * 60_000,
-    maxBuffer: 1024,
-    env: { PATH: "/usr/bin:/bin" },
-  });
-  const digest = output.slice(0, 64);
-  if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("Unable to verify managed runtime file hash.");
-  return digest;
+  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    if (!fstatSync(descriptor).isFile()) throw new Error("Managed runtime hash target is not a regular file.");
+    const hash = createHash("sha256");
+    for (;;) {
+      const bytes = readSync(descriptor, FILE_HASH_BUFFER, 0, FILE_HASH_BUFFER.length, null);
+      if (bytes === 0) return hash.digest("hex");
+      hash.update(FILE_HASH_BUFFER.subarray(0, bytes));
+    }
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 function manifestHash(manifest: DesktopManagedRuntimeManifest): string {

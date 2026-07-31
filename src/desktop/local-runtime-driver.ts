@@ -1616,6 +1616,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
   private runtimeDependencies: string[] | null = null;
   private readonly kernelImportPaths = new Map<string, string[]>();
+  private pythonScriptsPath: string | null = null;
   private deviceWriteBroker: DesktopDeviceWriteBroker | null;
 
   constructor(options: LocalDesktopRuntimeDriverOptions = {}) {
@@ -1858,12 +1859,17 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     if (cached) return [...cached];
     if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
     const script = [
-      "import importlib.metadata as metadata, json, os, pathlib, sys, sysconfig, urllib.parse",
-      "paths = sorted(set(filter(None, (sysconfig.get_path('purelib'), sysconfig.get_path('platlib')))))",
+      "import importlib.metadata as metadata, json, os, pathlib, sys, urllib.parse",
+      "environment_root = pathlib.Path(sys.executable).parent.parent.resolve(strict=True)",
+      "python_directory = 'python' + str(sys.version_info.major) + '.' + str(sys.version_info.minor)",
+      "paths = sorted(set(str(path.resolve(strict=True)) for path in (environment_root / 'lib' / python_directory / 'site-packages', environment_root / 'lib64' / python_directory / 'site-packages', environment_root / 'Lib' / 'site-packages') if path.is_dir()))",
+      "if not paths: raise ValueError('selected environment has no isolated package root')",
       "sys.path.extend(paths)",
       "external = []",
       "for name in json.loads(sys.argv[1]):",
-      "    distribution = metadata.distribution(name)",
+      "    matches = list(metadata.distributions(name=name, path=paths))",
+      "    if len(matches) != 1: raise ValueError('selected environment distribution is missing or ambiguous')",
+      "    distribution = matches[0]",
       "    direct_text = distribution.read_text('direct_url.json')",
       "    if not direct_text: continue",
       "    direct = json.loads(direct_text)",
@@ -1879,7 +1885,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "        if len(parents) != 1: raise ValueError('editable distribution source root is missing or ambiguous')",
       "        candidates.append(parents[0].resolve(strict=True))",
       "    external.extend(str(candidate) for candidate in candidates)",
-      "print(json.dumps({'prefix': os.path.realpath(sys.prefix), 'paths': [os.path.realpath(path) for path in paths], 'external': sorted(set(external))}))",
+      "print(json.dumps({'prefix': str(environment_root), 'scripts': str(pathlib.Path(sys.executable).parent.resolve(strict=True)), 'paths': [os.path.realpath(path) for path in paths], 'external': sorted(set(external))}))",
     ].join("\n");
     const output = execFileSync(this.pythonPath, ["-I", "-S", "-c", script, JSON.stringify(distributionNames)], {
       encoding: "utf8",
@@ -1889,7 +1895,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
       },
     });
-    const result = JSON.parse(output.trim()) as { prefix?: unknown; paths?: unknown; external?: unknown };
+    const result = JSON.parse(output.trim()) as { prefix?: unknown; scripts?: unknown; paths?: unknown; external?: unknown };
     if (
       typeof result.prefix !== "string" || !Array.isArray(result.paths) || result.paths.length < 1 ||
       result.paths.some((path) => typeof path !== "string") || !Array.isArray(result.external) ||
@@ -1899,6 +1905,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const paths = (result.paths as string[]).map((path) => realpathSync(path));
     if (paths.some((path) => path !== prefix && !path.startsWith(`${prefix}/`))) {
       throw new Error("Managed Desktop Python import roots escape the selected environment.");
+    }
+    if (result.scripts !== undefined) {
+      if (typeof result.scripts !== "string") throw new Error("Managed Desktop Python scripts root is invalid.");
+      const scripts = realpathSync(result.scripts);
+      if (scripts !== prefix && !scripts.startsWith(`${prefix}/`)) {
+        throw new Error("Managed Desktop Python scripts root escapes the selected environment.");
+      }
+      this.pythonScriptsPath = scripts;
+    } else {
+      this.pythonScriptsPath = dirname(this.pythonPath);
     }
     const external = (result.external as string[]).map((path) => realpathSync(path));
     const importPaths = [...new Set([...paths, ...external])].sort();
@@ -2079,7 +2095,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         SHELL: process.env.SHELL,
         TMPDIR: process.env.TMPDIR,
         LANG: process.env.LANG ?? "en_US.UTF-8",
-        PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+        PATH: `${this.pythonScriptsPath ?? dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
         PYTHONNOUSERSITE: "1",
         MPLBACKEND: "Agg",
         JUPYTER_PATH: requestedJupyterPath,

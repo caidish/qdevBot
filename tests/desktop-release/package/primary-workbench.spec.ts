@@ -80,7 +80,7 @@ function seedMaliciousExtension(extensionRoot: string, sentinel: string, id: str
 }
 
 test("WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco", async ({ appWindow, qdevbotWebview }) => {
-  await expect(appWindow).toHaveTitle(/QDevBot Desktop/);
+  await expect(appWindow).toHaveTitle("QDevBot Desktop");
   await assertPrimaryWorkbenchTopology(appWindow, qdevbotWebview);
   await assertNormalMonacoIsInert(appWindow);
   await assertNoStockQdevbotSurface(appWindow);

@@ -403,6 +403,11 @@ export class MockTransport implements DesktopTransport {
     this.managed = fixtureManagedRuntime(state);
   }
 
+  /** Test hook: model a clean profile before any explicit runtime choice. */
+  clearEnvironmentSelection(): void {
+    this.environments = this.environments.map((environment) => ({ ...environment, selected: false }));
+  }
+
   /** Test hook: stage the authoritative daemon state for bootstrap tests. */
   setAuthoritativeState(patch: Partial<MockTransport["authoritative"]>): void {
     const next = { ...this.authoritative, ...patch };

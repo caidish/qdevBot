@@ -2931,6 +2931,35 @@ export class DesktopStore {
     }
   };
 
+  /** Prepare the default isolated runtime on a clean profile. An advanced
+   * user's explicit ready Conda/venv selection remains authoritative. */
+  private async ensureRuntimeReady(): Promise<void> {
+    const [{ runtime }, { environments }] = await Promise.all([
+      this.client.call("runtime.managed.status", {}),
+      this.client.call("runtime.environment.list", {}),
+    ]);
+    this.set({ runtimeSetup: { ...this.state.runtimeSetup, managed: runtime, environments, loading: false, error: null } });
+
+    const selected = environments.find((environment) => environment.selected);
+    if (selected) {
+      if (selected.status !== "ready") {
+        throw new Error(`The selected Desktop runtime is not ready: ${selected.issues.join(" ")}`);
+      }
+      return;
+    }
+
+    if (runtime.state === "not-installed") {
+      if (await this.installManagedRuntime({ repair: false })) return;
+      throw new Error(this.state.runtimeSetup.error ?? "The managed Desktop runtime could not be installed.");
+    }
+    if (runtime.state === "ready") {
+      if (await this.selectEnvironment("managed", runtime.managedPath)) return;
+      throw new Error(this.state.runtimeSetup.error ?? "The managed Desktop runtime could not be selected.");
+    }
+    const detail = runtime.issues.join(" ") || "The packaged runtime is unavailable.";
+    throw new Error(`${detail} Open Settings → Runtime setup for repair details.`);
+  }
+
   discoverResources = async (explicitTcp?: { host: string; port: number }): Promise<void> => {
     this.set({ discovery: { ...this.state.discovery, loading: true } });
     try {
@@ -3068,6 +3097,7 @@ export class DesktopStore {
     if (this.state.project) throw new Error("Close the active Project before opening another one.");
     this.set({ busy: true });
     try {
+      await this.ensureRuntimeReady();
       const { project } = await this.client.call("project.open", {
         path,
         ...(options.initializeIfNeeded ? { initializeIfNeeded: true } : {}),
@@ -3083,6 +3113,7 @@ export class DesktopStore {
     if (this.state.project) throw new Error("Close the active Project before creating another one.");
     this.set({ busy: true });
     try {
+      await this.ensureRuntimeReady();
       const { project } = await this.client.call("project.create", { path, name });
       await this.enterWorkspace(project);
     } finally {
@@ -3286,6 +3317,7 @@ export class DesktopStore {
     }
     this.set({ tutorialBusy: true, tutorialAction: { busy: false, error: null } });
     try {
+      await this.ensureRuntimeReady();
       const { project, journey } = await this.client.call("tutorial.create", {});
       this.set({ tutorial: journey, tutorialDeleted: null });
       await this.enterWorkspace(project);
