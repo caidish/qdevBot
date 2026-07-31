@@ -5,7 +5,7 @@
  * existing-directory initialization confirmation, Home/Close navigation.
  */
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
@@ -68,6 +68,30 @@ describe("NAV: launch restore and navigation", () => {
     await screen.findByTestId("save-provider-form");
     fireEvent.click(screen.getByTestId("settings-back"));
     await screen.findByTestId("agent-pane");
+  });
+
+  it("NAV-4 native product menu routes Home, Stations, and Settings through the real store", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    let navigate: ((target: "home" | "stations" | "settings") => void) | undefined;
+    Object.assign(transport, {
+      pickDirectory: async () => null,
+      onNavigation(listener: typeof navigate) { navigate = listener; },
+    });
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+    render(
+      <StoreProvider value={store}>
+        <App />
+      </StoreProvider>,
+    );
+    await screen.findByTestId("agent-pane");
+
+    act(() => navigate?.("stations"));
+    await waitFor(() => expect(screen.getByTestId("action-stations").getAttribute("aria-expanded")).toBe("true"));
+    act(() => navigate?.("settings"));
+    await screen.findByRole("heading", { name: "Settings" });
+    act(() => navigate?.("home"));
+    await screen.findByRole("heading", { name: "QDevBot Desktop" });
+    expect(store.getState().welcomeSection).toBeNull();
   });
 });
 

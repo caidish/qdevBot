@@ -45,6 +45,7 @@ const LIVE_SERIES_CHANNEL_LIMIT = 512;
 const LIVE_SERIES_POINT_LIMIT = 10_000;
 
 export type Screen = "welcome" | "settings" | "workspace";
+export type WelcomeSection = "open" | "new" | "tutorial" | "stations" | null;
 export type StreamItem =
   | { kind: "user"; id: number; sourceId?: string; text: string }
   | { kind: "assistant"; id: number; sourceId?: string; text: string }
@@ -341,6 +342,7 @@ export interface StationAssistantState {
 export interface DesktopState {
   screen: Screen;
   history: Screen[];
+  welcomeSection: WelcomeSection;
   bootstrapped: boolean;
   restoreNotice: string | null;
   busy: boolean;
@@ -506,6 +508,7 @@ const initialSettings: SettingsState = {
 const initialState: DesktopState = {
   screen: "welcome",
   history: [],
+  welcomeSection: null,
   bootstrapped: false,
   restoreNotice: null,
   busy: false,
@@ -695,6 +698,14 @@ export class DesktopStore {
       onDeepLink?: (listener: (target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }) => void) => void;
     } | null)?.onDeepLink;
     deepLinker?.((target) => this.applyDeepLink(target));
+    const nativeNavigation = (client.transportWithPicker as unknown as {
+      onNavigation?: (listener: (target: "home" | "stations" | "settings") => void) => void;
+    } | null)?.onNavigation;
+    nativeNavigation?.((target) => {
+      if (target === "settings") this.showSettings();
+      else if (target === "stations") this.showStations();
+      else this.goHome();
+    });
 
     client.on("agent.turn.started", (payload, event) => {
       if (!this.forCurrent(event, "agent.turn.started", payload)) return;
@@ -1652,8 +1663,17 @@ export class DesktopStore {
   };
 
   goHome = (): void => {
-    this.set({ screen: "welcome", history: [], restoreNotice: null });
+    this.set({ screen: "welcome", history: [], welcomeSection: null, restoreNotice: null });
     void this.loadWelcome();
+  };
+
+  showStations = (): void => {
+    this.set({ screen: "welcome", history: [], welcomeSection: "stations", restoreNotice: null });
+    void this.loadWelcome();
+  };
+
+  setWelcomeSection = (section: WelcomeSection): void => {
+    this.set({ welcomeSection: section });
   };
 
   returnToWorkspace = (): void => {
@@ -1711,6 +1731,7 @@ export class DesktopStore {
       viewBySession: {},
       screen: "welcome",
       history: [],
+      welcomeSection: null,
     });
     void this.loadWelcome();
   };
@@ -1722,7 +1743,7 @@ export class DesktopStore {
   /** Keep running: zero requests. Navigate Home while the Project and its
    * control ownership (and the global safety strip) stay fully alive. */
   keepRunningAndGoHome = (): void => {
-    this.set({ closeDialog: false, screen: "welcome", history: [] });
+    this.set({ closeDialog: false, screen: "welcome", history: [], welcomeSection: null });
     void this.loadWelcome();
   };
 
@@ -3255,6 +3276,7 @@ export class DesktopStore {
         viewBySession: {},
         screen: "welcome",
         history: [],
+        welcomeSection: null,
       });
       void this.loadWelcome();
       return true;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { DesktopStationSummary } from "../../../../../src/desktop/contract";
-import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
+import { useDesktopState, useDesktopStore, type WelcomeSection } from "../../state/desktop-store";
 import { ExecutionTrustDialog } from "../station/ExecutionTrustDialog";
 import { StationAssistant } from "../station/StationAssistant";
 import { StationBuilder } from "./StationBuilder";
@@ -28,8 +28,6 @@ function executionTrustCopy(station: DesktopStationSummary): string {
   }
 }
 
-type Section = "open" | "new" | "tutorial" | "stations" | null;
-
 /**
  * Welcome / Home. Recent Projects is the primary fast path (keyboard
  * navigable list); Open/New/Tutorial/Station are progressive-disclosure
@@ -38,8 +36,8 @@ type Section = "open" | "new" | "tutorial" | "stations" | null;
  */
 export function WelcomeScreen() {
   const store = useDesktopStore();
-  const { busy, recents, recentsLoading, restoreNotice, bootError, project, runtime, tutorialSkipped } = useDesktopState();
-  const [section, setSection] = useState<Section>(null);
+  const { busy, recents, recentsLoading, restoreNotice, bootError, project, runtime, tutorialSkipped, welcomeSection: section } = useDesktopState();
+  const setSection = store.setWelcomeSection;
   const [activeRecent, setActiveRecent] = useState(0);
   const activeRecentRef = useRef(0);
   const recentRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -214,9 +212,9 @@ function ActionRow({
   disabled,
 }: {
   label: string;
-  section: Exclude<Section, null>;
-  current: Section;
-  onToggle: (section: Section) => void;
+  section: Exclude<WelcomeSection, null>;
+  current: WelcomeSection;
+  onToggle: (section: WelcomeSection) => void;
   testId: string;
   disabled: boolean;
 }) {

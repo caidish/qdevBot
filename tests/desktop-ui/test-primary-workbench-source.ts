@@ -166,7 +166,8 @@ function markerOwner(file: ts.SourceFile, marker: string): string {
   const initializer = declaration.initializer as ts.CallExpression;
   expect(expressionName(initializer.expression)).toBe("document.createElement");
   expect(initializer.arguments).toHaveLength(1);
-  expect(ts.isStringLiteral(initializer.arguments[0]) && initializer.arguments[0].text === "div").toBe(true);
+  const expectedElement = marker === "data-qdevbot-primary-workbench" ? "main" : "div";
+  expect(ts.isStringLiteral(initializer.arguments[0]) && initializer.arguments[0].text === expectedElement).toBe(true);
   expect(identifierDeclarations(file, name), `${marker} owner must not be shadowed or redeclared`).toEqual([declaration.name as ts.Identifier]);
   expect(walk(file).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === name && isIdentifierWrite(node)), `${marker} owner must never be reassigned`).toEqual([]);
   return name;

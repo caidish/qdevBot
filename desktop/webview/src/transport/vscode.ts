@@ -20,6 +20,8 @@ export interface VsCodeTransport extends DesktopTransport {
   pickFile(title: string, filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
   /** Deep-link targets pushed by host-native notification clicks. */
   onDeepLink(listener: (target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }) => void): void;
+  /** Product navigation selected from the native application menu. */
+  onNavigation(listener: (target: "home" | "stations" | "settings") => void): void;
 }
 
 export function createVsCodeTransport(): VsCodeTransport {
@@ -27,6 +29,7 @@ export function createVsCodeTransport(): VsCodeTransport {
   if (!api) throw new Error("VS Code webview API is unavailable outside the extension host.");
   const listeners = new Set<(event: DesktopEvent) => void>();
   const deepLinkListeners = new Set<(target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }) => void>();
+  const navigationListeners = new Set<(target: "home" | "stations" | "settings") => void>();
   const pending = new Map<string, (response: DesktopResponse) => void>();
   const pickPending = new Map<string, (path: string | null) => void>();
   let pickSeq = 0;
@@ -38,7 +41,8 @@ export function createVsCodeTransport(): VsCodeTransport {
       | { channel: "desktop-event"; event: DesktopEvent }
       | { channel: "adapter-diagnostics"; diagnostics: { phase: string; detail?: string } }
       | { channel: "pick-result"; nonce: string; path: string | null }
-      | { channel: "deep-link"; target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null } };
+      | { channel: "deep-link"; target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null } }
+      | { channel: "native-navigation"; target: "home" | "stations" | "settings" };
     if (!message || typeof message !== "object" || !("channel" in message)) return;
     if (message.channel === "desktop-response") {
       const resolve = pending.get(message.response.requestId);
@@ -84,6 +88,10 @@ export function createVsCodeTransport(): VsCodeTransport {
       for (const listener of deepLinkListeners) listener(message.target);
       return;
     }
+    if (message.channel === "native-navigation") {
+      for (const listener of navigationListeners) listener(message.target);
+      return;
+    }
   });
   api.postMessage({ channel: "webview-ready" });
 
@@ -116,6 +124,9 @@ export function createVsCodeTransport(): VsCodeTransport {
     },
     onDeepLink(listener) {
       deepLinkListeners.add(listener);
+    },
+    onNavigation(listener) {
+      navigationListeners.add(listener);
     },
   };
 }
