@@ -42,12 +42,14 @@ function fixture() {
   const extensionSrc = join(root, "extension");
   const webviewDist = join(root, "webview-dist");
   const adapterDist = join(root, "adapter-dist");
+  const workspaceTemplate = join(root, "workspace");
   const adapterNodeModulesPath = join(root, "adapter-node-modules");
   mkdirSync(join(tree, "extensions"), { recursive: true });
   mkdirSync(join(extensionSrc, "dist"), { recursive: true });
   mkdirSync(join(extensionSrc, "resources"), { recursive: true });
   mkdirSync(join(webviewDist, "assets"), { recursive: true });
   mkdirSync(adapterDist, { recursive: true });
+  mkdirSync(workspaceTemplate, { recursive: true });
   mkdirSync(join(adapterNodeModulesPath, "dependency"), { recursive: true });
   writeFileSync(join(cacheDir, "PREPARED.json"), JSON.stringify({ commit: "fixturecommit" }));
   writeFileSync(join(extensionSrc, "package.json"), JSON.stringify({ name: "qdevbot-desktop" }));
@@ -56,13 +58,14 @@ function fixture() {
   writeFileSync(join(webviewDist, "index.html"), "<main>QDevBot</main>\n");
   writeFileSync(join(webviewDist, "assets", "index.js"), "export {};\n");
   writeFileSync(join(adapterDist, "cli.js"), "console.log('adapter');\n");
+  writeFileSync(join(workspaceTemplate, "AGENTS.md"), "# Packaged workspace\n");
   writeFileSync(join(adapterNodeModulesPath, "dependency", "index.js"), "module.exports = 1;\n");
   mkdirSync(join(adapterNodeModulesPath, "nested", "node_modules", "tool"), { recursive: true });
   mkdirSync(join(adapterNodeModulesPath, "nested", "node_modules", ".bin"), { recursive: true });
   writeFileSync(join(adapterNodeModulesPath, "nested", "node_modules", "tool", "index.js"), "module.exports = 2;\n");
   symlinkSync("../tool/index.js", join(adapterNodeModulesPath, "nested", "node_modules", ".bin", "tool"));
-  const options = { cacheDir, extensionSrc, webviewDist, adapterDist, adapterNodeModulesPath };
-  return { root, tree, extensionSrc, options };
+  const options = { cacheDir, extensionSrc, webviewDist, adapterDist, workspaceTemplate, adapterNodeModulesPath };
+  return { root, tree, extensionSrc, workspaceTemplate, options };
 }
 
 describe("SHELL: atomic built-in extension staging", () => {
@@ -74,8 +77,10 @@ describe("SHELL: atomic built-in extension staging", () => {
     expect(first.manifest).not.toHaveProperty("tree");
     expect(verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).toEqual(first.manifest);
     expect(existsSync(join(first.target, "adapter", "node_modules", "nested", "node_modules", ".bin"))).toBe(false);
+    expect(fileHash(join(first.target, "workspace", "AGENTS.md"))).toBe(fileHash(join(item.workspaceTemplate, "AGENTS.md")));
 
     writeFileSync(join(item.extensionSrc, "dist", "extension.js"), "export const build = 2;\n");
+    writeFileSync(join(item.workspaceTemplate, "AGENTS.md"), "# Updated packaged workspace\n");
     expect(() => verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).toThrow(/stale/i);
 
     const second = install(item.options);

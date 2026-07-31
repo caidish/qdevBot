@@ -3,8 +3,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-agent";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
+import { initializeUserDir, isInitialized, type MCPServerConfig } from "../config.js";
 import { subscribeToSession } from "../events.js";
 import { matchCommandsWithInfo } from "../tui/commands.js";
 import {
@@ -87,7 +89,6 @@ import {
   DesktopTutorialJourneyService,
   type DesktopTutorialAuthorityEvent,
 } from "./tutorial-journey-service.js";
-import type { MCPServerConfig } from "../config.js";
 import { DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS } from "../mcp/instrmcp-adapter.js";
 
 function validateInstrMcpToolName(value: string): string {
@@ -561,6 +562,13 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
 async function createDefaultAgentBridge(
   options: CreateDesktopAgentBridgeOptions,
 ): Promise<DesktopAgentBridge> {
+  if (!isInitialized()) {
+    const templateDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "workspace");
+    if (!existsSync(templateDirectory)) {
+      throw new Error("QDevBot Desktop workspace template is missing from the application package.");
+    }
+    initializeUserDir(templateDirectory);
+  }
   const bot = await createQdevBotSession({
     cwd: options.cwd,
     model: options.model,

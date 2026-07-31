@@ -30,8 +30,9 @@ function paths(options = {}) {
   const extensionSrc = options.extensionSrc ?? process.env.QDEVBOT_EXT_SRC ?? join(repoRoot, "desktop", "extension");
   const webviewDist = options.webviewDist ?? join(repoRoot, "desktop", "webview", "dist");
   const adapterDist = options.adapterDist ?? join(repoRoot, "dist");
+  const workspaceTemplate = options.workspaceTemplate ?? join(repoRoot, "workspace");
   const packageLockPath = options.packageLockPath ?? join(repoRoot, "package-lock.json");
-  return { repoRoot, cacheDir, extensionSrc, webviewDist, adapterDist, packageLockPath };
+  return { repoRoot, cacheDir, extensionSrc, webviewDist, adapterDist, workspaceTemplate, packageLockPath };
 }
 
 function requireArtifacts(resolved) {
@@ -41,6 +42,7 @@ function requireArtifacts(resolved) {
     join(resolved.extensionSrc, "resources", "icon.svg"),
     join(resolved.webviewDist, "index.html"),
     join(resolved.adapterDist, "cli.js"),
+    resolved.workspaceTemplate,
   ]) {
     if (!existsSync(required)) {
       throw new Error(`Build artifact missing: ${required} — run desktop:build, desktop:ext:build and npm run build first.`);
@@ -68,6 +70,7 @@ export function computeInstallSourceInputs(options = {}) {
     extensionResourcesSha256: sha256Tree(join(resolved.extensionSrc, "resources"), { rejectSymlinks: true }),
     webviewDistSha256: sha256Tree(resolved.webviewDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
     adapterDistSha256: sha256Tree(resolved.adapterDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
+    workspaceTemplateSha256: sha256Tree(resolved.workspaceTemplate, { rejectSymlinks: true }),
     adapterModulePackageSha256: sha256Text(ADAPTER_MODULE_PACKAGE),
     adapterDependenciesSha256: sha256Tree(nodeModules, { exclude: excludeAdapterDependency }),
     packageLockSha256: existsSync(resolved.packageLockPath) ? sha256File(resolved.packageLockPath) : null,
@@ -103,6 +106,7 @@ function copyPayload(staging, resolved, nodeModules) {
   const excludeSourceMap = (source) => !source.endsWith(".map");
   cpSync(resolved.webviewDist, join(staging, "webview-ui"), { recursive: true, filter: excludeSourceMap });
   cpSync(resolved.adapterDist, join(staging, "adapter"), { recursive: true, filter: excludeSourceMap });
+  cpSync(resolved.workspaceTemplate, join(staging, "workspace"), { recursive: true });
   rmSync(join(staging, "adapter", "node_modules"), { recursive: true, force: true });
   writeFileSync(join(staging, "adapter", "package.json"), ADAPTER_MODULE_PACKAGE, "utf8");
   // The adapter imports libraries directly and never executes npm shims.
