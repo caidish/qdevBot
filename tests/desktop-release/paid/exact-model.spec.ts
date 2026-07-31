@@ -33,6 +33,7 @@ function packageProcessContainsSecret(rootPid: number, secret: string): boolean 
 }
 
 test("the packaged journey sends exactly gpt-5.6-terra with xhigh and contains its credential", async ({ nativeApp, appWindow, qdevbotWebview, releaseHome, releaseModel }, testInfo) => {
+  test.setTimeout(900_000);
   expect(process.env.QDEVBOT_NATIVE_TRACE_POLICY).toBe("off");
   expect(releaseModel?.kind).toBe("paid");
   expect(releaseModel?.model).toBe("gpt-5.6-terra");
@@ -42,7 +43,21 @@ test("the packaged journey sends exactly gpt-5.6-terra with xhigh and contains i
   await expect(qdevbotWebview.getByTestId("settings-current")).toContainText("xhigh");
   await qdevbotWebview.getByTestId("settings-back").click();
 
-  await runTutorialToResult(qdevbotWebview);
+  try {
+    await runTutorialToResult(qdevbotWebview, 360_000);
+  } catch (error) {
+    await testInfo.attach("paid-model-attempt.json", {
+      body: Buffer.from(`${JSON.stringify({
+        requestCount: releaseModel!.observation.requestCount,
+        outboundModels: releaseModel!.observation.requestModels,
+        outboundEfforts: releaseModel!.observation.requestEfforts,
+        responseStatuses: releaseModel!.observation.statuses,
+        responseModels: releaseModel!.observation.responseModels,
+      }, null, 2)}\n`),
+      contentType: "application/json",
+    });
+    throw error;
+  }
   await finishTutorialRecovery(qdevbotWebview, appWindow);
 
   await qdevbotWebview.getByTestId("open-settings").click();

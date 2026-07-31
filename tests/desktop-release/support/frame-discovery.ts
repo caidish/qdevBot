@@ -106,7 +106,7 @@ export async function discoverNestedJupyterLabFrame(
   const deadline = Date.now() + timeout(options);
   let observedUrl = "unavailable";
   do {
-    const iframe = qdevbotWebviewFrame.locator('iframe[title="JupyterLab"]');
+    const iframe = qdevbotWebviewFrame.locator('iframe[data-testid="jupyter-iframe"]');
     const count = await iframe.count();
     if (count > 1) throw new Error(`Expected one nested JupyterLab iframe, found ${count}`);
     if (count === 1) {

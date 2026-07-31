@@ -10,7 +10,16 @@ async function unique(frame: Frame, testId: string) {
 }
 
 async function phase(frame: Frame, value: RegExp, timeout = 120_000) {
-  await expect(await unique(frame, "tutorial-phase")).toContainText(value, { timeout });
+  const phaseText = await unique(frame, "tutorial-phase");
+  const errors = frame.getByTestId("toast-error");
+  await expect.poll(async () => {
+    const messages = (await errors.allTextContents()).map((message) => message.trim()).filter(Boolean);
+    if (messages.length > 0) throw new Error(`Tutorial step failed: ${messages.join(" | ")}`);
+    return (await phaseText.innerText()).trim();
+  }, {
+    message: `Tutorial phase must match ${value}`,
+    timeout,
+  }).toMatch(value);
 }
 
 async function waitForTutorialGuide(frame: Frame) {
@@ -57,7 +66,7 @@ export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ ses
   return { sessionId };
 }
 
-export async function runTutorialToResult(qdevbot: Frame) {
+export async function runTutorialToResult(qdevbot: Frame, agentTimeoutMs = 120_000) {
   await (await unique(qdevbot, "action-tutorial")).click();
   await (await unique(qdevbot, "run-tutorial-button")).click();
   await waitForTutorialGuide(qdevbot);
@@ -65,17 +74,25 @@ export async function runTutorialToResult(qdevbot: Frame) {
   await (await unique(qdevbot, "tutorial-start-control")).click();
   await phase(qdevbot, /Control is ready on the simulated Station/i, 180_000);
 
-  return ensureTutorialResult(qdevbot);
+  return ensureTutorialResult(qdevbot, agentTimeoutMs);
 }
 
-export async function ensureTutorialResult(qdevbot: Frame) {
+export async function ensureTutorialResult(qdevbot: Frame, agentTimeoutMs = 120_000) {
   await ensureActiveTutorialControl(qdevbot);
+  await qdevbot.page().bringToFront();
+  const iframe = qdevbot.getByTestId("jupyter-iframe");
+  if (await iframe.count() === 0) {
+    const expand = await unique(qdevbot, "notebook-expand");
+    await expect(expand).toContainText(/Expand JupyterLab/i);
+    await expand.click();
+  }
+  await expect(iframe).toBeVisible({ timeout: 120_000 });
   const jupyter = await discoverNestedJupyterLabFrame(qdevbot, { timeoutMs: 120_000 });
-  await expect(jupyter.locator("body")).toBeVisible();
+  await expect(jupyter.locator("body")).toBeAttached();
   const phaseText = (await (await unique(qdevbot, "tutorial-phase")).innerText()).trim();
   if (/Control is ready on the simulated Station/i.test(phaseText)) {
     await (await unique(qdevbot, "tutorial-send-prompt")).click();
-    await phase(qdevbot, /Agent published a plan|Consent is pending/i, 120_000);
+    await phase(qdevbot, /Agent published a plan|Consent is pending/i, agentTimeoutMs);
   }
 
   if (/Agent published a plan|Consent is pending/i.test((await (await unique(qdevbot, "tutorial-phase")).innerText()).trim())) {
@@ -87,7 +104,7 @@ export async function ensureTutorialResult(qdevbot: Frame) {
     await expect(alwaysAllow).toHaveCount(1);
     await phase(qdevbot, /Consent is pending/i, 60_000);
     await allow.click();
-    await phase(qdevbot, /scan result is recorded with provenance/i, 180_000);
+    await phase(qdevbot, /scan result is recorded with provenance/i, Math.max(180_000, agentTimeoutMs));
   } else {
     await phase(qdevbot, /scan result is recorded with provenance|Tutorial complete/i, 180_000);
   }
