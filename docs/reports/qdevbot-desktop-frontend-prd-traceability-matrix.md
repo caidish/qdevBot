@@ -65,7 +65,7 @@ product implementation. **Blocked**: needs a contract/backend change (listed at 
 | UI-034 | Project close/switch consequences | WorkspaceScreen CloseProjectDialog | `project.close` (`confirmStop`) | `experiment.stopped` | NAV-2 | Wired | — |
 | UI-035 | Runtime recovery (component banners, recover, fresh health, no-replay) | `features/safety/SafetyBanners.tsx` | `runtime.recover`, `runtime.status` | `runtime.failed`, `runtime.recovered` | REC-1 | Wired | — |
 | UI-036 | Background survival + reattach hydration | store boot hydration | `desktop.state.get` | (snapshot) observability revision fencing | PERSIST-*, authoritative-session-state, ATT-5; packaged background-survival L5 spec (execution pending) | **Wired; native evidence pending** | ATT-5 proves reload mid-attestation rehydrates the exact waiting state + notebook attach. The packaged close/relaunch journey is implemented but cannot be marked passed until the `.app` exists and L5 runs. |
-| UI-037 | Structured audit timeline + raw logs | `features/audit/AuditDataPane.tsx` | `audit.list`; no raw-log contract | `audit.appended` | AUD-1, AUD-2, AUD-3, AUD-5, AUD-INT | **Partial / Blocked** | Structured audit is wired. Experiment-scoped Agent/Jupyter/InstrMCP raw-log persistence, list/read and diagnostics export are absent from the backend contract, so the frontend cannot honestly expose them (B-9). |
+| UI-037 | Structured audit timeline + raw logs | `features/audit/AuditDataPane.tsx` | `audit.list`, `rawLog.list/read` | `audit.appended` | AUD-1, AUD-2, AUD-3, AUD-5, AUD-7, AUD-INT, AUD-INT-RAW, raw-log-store | **Wired** | Experiment-scoped Agent, InstrMCP, Jupyter, runtime and safety-provider streams are captured at adapter/runtime boundaries, redacted before persistence, bounded, paged in the UI and included in diagnostics export (B-9 resolved). |
 | UI-038 | Data/artifact browsing + provenance | AuditDataPane | `data.provenance.list`, `data.external.discover/read/copy`, `data.output.record`, `project.files.list/read` | `data.output.created` | AUD-4, AUD-6 | Wired | — |
 | UI-039 | Tutorial journey (guided plan→approval→scan→result→recovery→stop) | WelcomeScreen tutorial row + `features/tutorial/TutorialGuide.tsx` | `tutorial.create`, `tutorial.status`, `tutorial.prompt`, `tutorial.recovery.demonstrate`, `tutorial.delete`, `experiment.start/stop`, `session.resume`, `runtime.recover` | `tutorial.updated`, `desktop.state.get.tutorial`, `experiment.control.ready`, `runtime.failed/recovered`, `experiment.stopped` | TUT-1..TUT-11, WEL-7 | **Wired** | Full authoritative journey: create-or-reopen dedicated sample Project (Skip = zero calls/files); control start gated guided prompt; every step driven by `journey.phase` + `tutorial.updated` + `desktop.state.get` hydration (no local advancement); consent MIRROR-ONLY (no Approve/Allow — user executes `notebook_add_cell`/`notebook_execute_active_cell` in embedded JupyterLab); result-recorded evidence + real Dashboard/Data/Audit/Notebook entries; recovery demonstrate → `runtime.recover` → authoritative recovered → `experiment.stop` → completed; reload/reattach + `session.resume` lineage with stale-segment fencing; Keep sample vs byte-exact-path Delete (`confirmProjectPath`, recoverable `recoveryPath`, verbatim blocking errors). |
 | UI-040 | Offline/degraded mode (named failures, local browsing survives) | WorkspaceScreen + store availability | `desktop.state.get` (errors) | `agent.error`, `runtime.failed` | OFF-1, OFF-2, OFF-3 | Wired | — |
@@ -134,11 +134,12 @@ product implementation. **Blocked**: needs a contract/backend change (listed at 
   The UI keeps it visually and semantically separate from live `station.health`,
   which still requires a Project and is invoked with exact Project context
   (WEL-12..15, STA-HEALTH-1).
-- **B-9 Experiment raw logs — OPEN (backend contract/storage).** Structured
-  audit and data provenance are present, but there is no experiment-scoped
-  manifest/list/read/export surface for Agent, JupyterLab, and InstrMCP raw
-  logs. UI-037 remains Partial until that backend capability is implemented;
-  diagnostics export must include the same redacted, bounded evidence.
+- **B-9 Experiment raw logs — RESOLVED (backend + frontend).** Project-owned,
+  Experiment-scoped Agent, InstrMCP, Jupyter, runtime and safety-provider JSONL
+  streams are redacted before durable append, bounded and protected against
+  path/link escape. `rawLog.list/read` exposes validated pagination to the
+  selected Experiment, the Audit & Data UI renders the same redacted evidence,
+  and diagnostics export includes those streams.
 
 Out-of-scope this round (explicit PRD-backed exclusions): UI-043 clean-machine
 packaging gate (L6), actual packaged L4/L5 execution, and real

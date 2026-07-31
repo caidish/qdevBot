@@ -17,6 +17,7 @@ import type {
   DesktopMcpEndpoint,
   DesktopObservabilitySnapshot,
   DesktopProjectSummary,
+  DesktopRawLogSource,
   DesktopResponsePayloads,
   DesktopRuntimeStatus,
   DesktopSafetyState,
@@ -476,6 +477,15 @@ export interface DesktopState {
     error: string | null;
     next?: string;
   };
+  rawLogs: {
+    experimentId: string | null;
+    logs: DesktopResponsePayloads["rawLog.list"]["logs"];
+    selectedSource: DesktopRawLogSource | null;
+    records: DesktopResponsePayloads["rawLog.read"]["records"];
+    loading: boolean;
+    error: string | null;
+    next?: string;
+  };
   provenance: {
     experimentId: string | null;
     entries: DesktopResponsePayloads["data.provenance.list"]["entries"];
@@ -600,6 +610,7 @@ const initialState: DesktopState = {
     error: null,
   },
   audit: { experimentId: null, entries: [], loading: false, error: null },
+  rawLogs: { experimentId: null, logs: [], selectedSource: null, records: [], loading: false, error: null },
   provenance: { experimentId: null, entries: [], loading: false, error: null },
   externalData: { loading: false, sourcePath: "", sourceType: null, preview: null, error: null },
   agentUnavailable: false,
@@ -650,6 +661,7 @@ export class DesktopStore {
   private state: DesktopState = initialState;
   private readonly listeners = new Set<() => void>();
   private auditLoadSequence = 0;
+  private rawLogLoadSequence = 0;
   private dashboardLoadSequence = 0;
   private dashboardSaveSequence = 0;
   private dashboardTemplateLoadSequence = 0;
@@ -2499,6 +2511,82 @@ export class DesktopStore {
     } catch (error) {
       if (sequence !== this.auditLoadSequence || this.state.audit.experimentId !== experimentId) return;
       this.set({ audit: { ...this.state.audit, loading: false, error: describeError(error) } });
+    }
+  };
+
+  loadRawLogs = async (experimentId: string): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    const projectId = project.projectId;
+    const sequence = (this.rawLogLoadSequence += 1);
+    this.set({
+      rawLogs: { experimentId, logs: [], selectedSource: null, records: [], loading: true, error: null },
+    });
+    try {
+      const { logs } = await this.client.call("rawLog.list", { projectId, experimentId });
+      if (
+        sequence !== this.rawLogLoadSequence
+        || this.state.project?.projectId !== projectId
+        || this.state.selection.experimentId !== experimentId
+      ) return;
+      this.set({ rawLogs: { experimentId, logs, selectedSource: null, records: [], loading: false, error: null } });
+    } catch (error) {
+      if (
+        sequence !== this.rawLogLoadSequence
+        || this.state.project?.projectId !== projectId
+        || this.state.selection.experimentId !== experimentId
+      ) return;
+      this.set({ rawLogs: { experimentId, logs: [], selectedSource: null, records: [], loading: false, error: describeError(error) } });
+    }
+  };
+
+  loadRawLog = async (experimentId: string, source: DesktopRawLogSource, options: { append?: boolean } = {}): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    const projectId = project.projectId;
+    const append = options.append === true
+      && this.state.rawLogs.experimentId === experimentId
+      && this.state.rawLogs.selectedSource === source;
+    const after = append ? this.state.rawLogs.next : undefined;
+    const sequence = (this.rawLogLoadSequence += 1);
+    this.set({
+      rawLogs: append
+        ? { ...this.state.rawLogs, loading: true, error: null }
+        : { ...this.state.rawLogs, experimentId, selectedSource: source, records: [], loading: true, error: null, next: undefined },
+    });
+    try {
+      const { records, next } = await this.client.call("rawLog.read", {
+        projectId,
+        experimentId,
+        source,
+        ...(after ? { after } : {}),
+        limit: 100,
+      });
+      if (
+        sequence !== this.rawLogLoadSequence
+        || this.state.project?.projectId !== projectId
+        || this.state.selection.experimentId !== experimentId
+        || this.state.rawLogs.selectedSource !== source
+      ) return;
+      const combined = append ? [...this.state.rawLogs.records, ...records] : records;
+      const seen = new Set<string>();
+      this.set({
+        rawLogs: {
+          ...this.state.rawLogs,
+          records: combined.filter((record) => !seen.has(record.recordId) && Boolean(seen.add(record.recordId))),
+          loading: false,
+          error: null,
+          next,
+        },
+      });
+    } catch (error) {
+      if (
+        sequence !== this.rawLogLoadSequence
+        || this.state.project?.projectId !== projectId
+        || this.state.selection.experimentId !== experimentId
+        || this.state.rawLogs.selectedSource !== source
+      ) return;
+      this.set({ rawLogs: { ...this.state.rawLogs, loading: false, error: describeError(error) } });
     }
   };
 

@@ -107,6 +107,24 @@ describe("AUD: audit timeline and data browsing", () => {
     fireEvent.click(screen.getByTestId("output-record"));
     await waitFor(() => expect(screen.getByTestId("provenance-list").textContent).toContain("run-42.db"));
   });
+
+  it("AUD-7 browses redacted per-component raw logs for the selected Experiment", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("tab-audit"));
+
+    const sources = await screen.findByTestId("raw-log-sources");
+    expect(sources.textContent).toContain("agent");
+    expect(sources.textContent).toContain("jupyter");
+    expect(sources.textContent).toContain("runtime");
+
+    fireEvent.click(within(sources).getByTestId("raw-log-source-agent"));
+    const records = await screen.findByTestId("raw-log-records");
+    await waitFor(() => expect(records.textContent).toContain("agent.turn.started"));
+    expect(records.textContent).toContain("agent.turn.completed");
+    expect(records.textContent).toContain("•••");
+    expect(records.textContent).not.toContain("Bearer");
+    expect(records.textContent).not.toContain("redacted-fixture");
+  });
 });
 
 describe("OFF: offline / degraded UX", () => {

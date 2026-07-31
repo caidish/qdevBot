@@ -42,11 +42,20 @@ class FakeBridge implements DesktopAgentBridge {
     this.publish({ eventType: "agent.message.delta", payload: { text: `Fake reply to: ${text}` } });
     this.publish({
       eventType: "agent.tool.started",
-      payload: { toolCallId: "fake-tool-1", name: "read_station", input: { keys: ["field"] } },
+      payload: {
+        toolCallId: "fake-tool-1",
+        name: "instrmcp",
+        input: { tool: "qcodes_get_parameter_values", args: { keys: ["field"] }, apiKey: "sk-hidden-input" },
+      },
     });
     this.publish({
       eventType: "agent.tool.completed",
-      payload: { toolCallId: "fake-tool-1", name: "read_station", output: { field_T: 0 }, isError: false },
+      payload: {
+        toolCallId: "fake-tool-1",
+        name: "instrmcp",
+        output: { field_T: 0, authorization: "Bearer hidden-output" },
+        isError: false,
+      },
     });
     this.publish({ eventType: "agent.turn.completed", payload: { usage: { totalTokens: 10 } } });
   }
@@ -391,6 +400,90 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
     });
     expect(page.entries).toHaveLength(1);
     expect(page.next).toBeUndefined();
+  });
+
+  it("AUD-INT-RAW: captures, lists, and pages redacted component logs through the real adapter", async () => {
+    const tutorialPath = join(root, "tutorial-raw-logs");
+    const { project, experiment } = await client.call("tutorial.create", { path: tutorialPath });
+    const { session } = await client.call("experiment.start", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "analysis",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+    client.setSessionContext(session.sessionId);
+    await client.call("prompt", { text: "read the simulated field" });
+
+    const { logs } = await client.call("rawLog.list", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+    });
+    expect(logs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ source: "agent", recordCount: 4 }),
+      expect.objectContaining({ source: "instrmcp", recordCount: 2 }),
+      expect.objectContaining({ source: "jupyter" }),
+    ]));
+
+    const agentLog = await client.call("rawLog.read", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      source: "agent",
+    });
+    expect(agentLog.records.map((record) => record.event)).toEqual([
+      "agent.turn.started",
+      "agent.tool.started",
+      "agent.tool.completed",
+      "agent.turn.completed",
+    ]);
+    expect(agentLog.records.every((record) => record.sessionId === session.sessionId)).toBe(true);
+    const serializedAgentLog = JSON.stringify(agentLog.records);
+    expect(serializedAgentLog).not.toContain("sk-hidden-input");
+    expect(serializedAgentLog).not.toContain("hidden-output");
+    expect(serializedAgentLog).toContain("[REDACTED]");
+
+    const first = await client.call("rawLog.read", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      source: "agent",
+      limit: 1,
+    });
+    expect(first.records).toHaveLength(1);
+    expect(first.records[0]).toMatchObject({
+      event: "agent.turn.started",
+      sessionId: session.sessionId,
+    });
+    expect(first.next).toBe(first.records[0]!.recordId);
+
+    const second = await client.call("rawLog.read", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      source: "agent",
+      after: first.next,
+      limit: 1,
+    });
+    expect(second.records).toHaveLength(1);
+    expect(second.records[0]).toMatchObject({
+      event: "agent.tool.started",
+      payload: { input: { apiKey: "[REDACTED]" } },
+    });
+    expect(second.next).toBe(second.records[0]!.recordId);
+
+    const instrMcp = await client.call("rawLog.read", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      source: "instrmcp",
+    });
+    expect(instrMcp.records.map((record) => record.event)).toEqual([
+      "agent.tool.started",
+      "agent.tool.completed",
+    ]);
+    expect(JSON.stringify(instrMcp.records)).not.toMatch(/sk-hidden-input|hidden-output/);
+
+    await expect(client.call("rawLog.list", {
+      projectId: project.projectId,
+      experimentId: "other-experiment",
+    })).rejects.toMatchObject({ name: "DesktopRequestError" });
   });
 
   it("AST-INT: assistant draft → stage → review → preview → commit → revision discovery → promote, all through the real adapter", async () => {

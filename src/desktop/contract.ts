@@ -18,6 +18,21 @@ export const QDEVBOT_CODE_OSS_REVISION = "fabdb6a30b49f79a7aba0f2ad9df9b39947338
 
 export type DesktopKernelMode = "control" | "analysis";
 export type DesktopAgentProfile = "measurement" | "coding";
+export type DesktopRawLogSource = "agent" | "instrmcp" | "jupyter" | "runtime" | "safety-provider";
+export interface DesktopRawLogDescriptor {
+  source: DesktopRawLogSource;
+  size: number;
+  recordCount: number;
+  updatedAt: string;
+}
+export interface DesktopRawLogRecord {
+  recordId: string;
+  occurredAt: string;
+  source: DesktopRawLogSource;
+  event: string;
+  sessionId?: string;
+  payload: unknown;
+}
 export interface DesktopInstrMcpParamFilter {
   enabled: boolean;
   drivers: Record<string, { hidden: string[] }>;
@@ -1188,6 +1203,14 @@ export interface DesktopRequestPayloads {
     sessionId?: string;
     query?: string;
   };
+  "rawLog.list": { projectId: string; experimentId: string };
+  "rawLog.read": {
+    projectId: string;
+    experimentId: string;
+    source: DesktopRawLogSource;
+    after?: string;
+    limit?: number;
+  };
   "data.external.discover": {
     projectId: string;
     experimentId: string;
@@ -1400,6 +1423,8 @@ export interface DesktopResponsePayloads {
     models: Array<{ provider: string; modelId: string; name: string; reasoning: boolean }>;
   };
   "audit.list": { entries: DesktopAuditEntry[]; next?: string };
+  "rawLog.list": { logs: DesktopRawLogDescriptor[] };
+  "rawLog.read": { records: DesktopRawLogRecord[]; next?: string };
   "data.external.discover": {
     provenance: DesktopDataProvenanceEntry;
     sourceType: "file" | "directory";
@@ -1751,6 +1776,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "instrmcp.paramFilter.save": true,
   "model.list": true,
   "audit.list": true,
+  "rawLog.list": true,
+  "rawLog.read": true,
   "data.external.discover": true,
   "data.external.read": true,
   "data.external.copy": true,

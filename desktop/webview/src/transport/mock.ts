@@ -1467,6 +1467,40 @@ export class MockTransport implements DesktopTransport {
         const next = Math.max(0, start) + limit < all.length ? slice.at(-1)?.auditId : undefined;
         return this.success(request, { entries: structuredClone(slice), next });
       }
+      case "rawLog.list":
+        return this.success(request, {
+          logs: [
+            { source: "agent", size: 864, recordCount: 3, updatedAt: "2026-07-29T10:04:00.000Z" },
+            { source: "jupyter", size: 512, recordCount: 2, updatedAt: "2026-07-29T10:05:00.000Z" },
+            { source: "runtime", size: 256, recordCount: 1, updatedAt: "2026-07-29T10:06:00.000Z" },
+          ],
+        });
+      case "rawLog.read": {
+        const payload = request.payload as { source: "agent" | "instrmcp" | "jupyter" | "runtime" | "safety-provider"; after?: string; limit?: number };
+        const all = [
+          {
+            recordId: "00000000-0000-4000-8000-000000000001",
+            occurredAt: "2026-07-29T10:03:00.000Z",
+            source: payload.source,
+            event: payload.source === "agent" ? "agent.turn.started" : `${payload.source}.started`,
+            sessionId: "desk-session-08",
+            payload: { phase: "started", apiKey: "[REDACTED]" },
+          },
+          {
+            recordId: "00000000-0000-4000-8000-000000000002",
+            occurredAt: "2026-07-29T10:04:00.000Z",
+            source: payload.source,
+            event: payload.source === "agent" ? "agent.turn.completed" : `${payload.source}.completed`,
+            sessionId: "desk-session-08",
+            payload: { phase: "completed" },
+          },
+        ];
+        const start = payload.after ? all.findIndex((record) => record.recordId === payload.after) + 1 : 0;
+        const limit = payload.limit ?? 50;
+        const records = all.slice(Math.max(0, start), Math.max(0, start) + limit);
+        const next = Math.max(0, start) + limit < all.length ? records.at(-1)?.recordId : undefined;
+        return this.success(request, { records, next });
+      }
       case "data.external.discover":
       case "data.external.read":
       case "data.external.copy": {

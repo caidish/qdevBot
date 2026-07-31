@@ -19,6 +19,12 @@ function formatTime(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleTimeString();
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
 /**
  * Audit & Data tab. The audit timeline calls the real audit.list for the
  * selected Experiment (loading/empty/error/pagination via `next`), renders
@@ -29,7 +35,7 @@ function formatTime(iso: string): string {
  */
 export function AuditDataPane() {
   const store = useDesktopStore();
-  const { audit, selection, runtime, provenance, externalData } = useDesktopState();
+  const { audit, rawLogs, project, selection, runtime, provenance, externalData } = useDesktopState();
   const [openDetails, setOpenDetails] = useState<Set<string>>(new Set());
   const [dataFiles, setDataFiles] = useState<Array<{ name: string; path: string }>>([]);
   const [preview, setPreview] = useState<{ path: string; content: string; note?: string } | null>(null);
@@ -44,6 +50,7 @@ export function AuditDataPane() {
     setOpenDetails(new Set());
     if (!experimentId) return () => { current = false; };
     void store.loadAudit(experimentId);
+    void store.loadRawLogs(experimentId);
     void store.loadProvenance(experimentId);
     void (async () => {
       const files: Array<{ name: string; path: string }> = [];
@@ -66,7 +73,7 @@ export function AuditDataPane() {
     });
     return () => { current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selection.experimentId]);
+  }, [project?.projectId, selection.experimentId]);
 
   const toggleDetails = (auditId: string) => {
     setOpenDetails((previous) => {
@@ -130,6 +137,77 @@ export function AuditDataPane() {
         >
           {audit.loading ? "Loading…" : "Load more"}
         </button>
+      )}
+
+      <h3 className="qdb-settings-subhead">Raw component logs</h3>
+      <p className="qdb-panel-note">
+        Local, redacted component evidence for this Experiment. Streams are bounded on disk and included in diagnostics exports.
+      </p>
+      {rawLogs.loading && rawLogs.logs.length === 0 && <p className="qdb-empty-hint">Loading raw logs…</p>}
+      {rawLogs.error && (
+        <p className="qdb-error-text" role="alert" data-testid="raw-log-error">
+          {rawLogs.error}
+        </p>
+      )}
+      {!rawLogs.loading && !rawLogs.error && rawLogs.logs.length === 0 && (
+        <p className="qdb-empty-hint" data-testid="raw-log-empty">
+          No component logs for this Experiment yet.
+        </p>
+      )}
+      <ul className="qdb-audit-list" data-testid="raw-log-sources">
+        {rawLogs.logs.map((log) => (
+          <li key={log.source} className="qdb-audit-row">
+            <button
+              className="qdb-audit-main"
+              aria-pressed={rawLogs.selectedSource === log.source}
+              onClick={() => selection.experimentId && void store.loadRawLog(selection.experimentId, log.source)}
+              data-testid={`raw-log-source-${log.source}`}
+            >
+              <span className="qdb-tag">{log.source}</span>
+              <span className="qdb-audit-summary">{log.recordCount} records</span>
+              <span className="qdb-tree-meta">{formatBytes(log.size)}</span>
+              <span className="qdb-tree-meta">updated {formatTime(log.updatedAt)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {rawLogs.selectedSource && (
+        <div className="qdb-filepreview" data-testid="raw-log-viewer">
+          <div className="qdb-filepreview-head">
+            <b>{rawLogs.selectedSource}</b>
+            <span>{rawLogs.records.length} loaded</span>
+          </div>
+          {rawLogs.loading && rawLogs.records.length === 0 && <p className="qdb-empty-hint">Loading stream…</p>}
+          {!rawLogs.loading && !rawLogs.error && rawLogs.records.length === 0 && (
+            <p className="qdb-empty-hint">This stream is empty.</p>
+          )}
+          <ul className="qdb-audit-list" data-testid="raw-log-records">
+            {rawLogs.records.map((record) => (
+              <li key={record.recordId} className="qdb-audit-row">
+                <div className="qdb-audit-main">
+                  <span className="qdb-audit-time">{formatTime(record.occurredAt)}</span>
+                  <span className="qdb-audit-summary">{record.event}</span>
+                  {record.sessionId && <span className="qdb-tree-meta">Session {record.sessionId}</span>}
+                </div>
+                <pre className="qdb-audit-details">
+                  {JSON.stringify(redactDetails({ payload: record.payload })?.payload, null, 2)}
+                </pre>
+              </li>
+            ))}
+          </ul>
+          {rawLogs.next && (
+            <button
+              className="qdb-button"
+              disabled={rawLogs.loading}
+              onClick={() => selection.experimentId
+                && rawLogs.selectedSource
+                && void store.loadRawLog(selection.experimentId, rawLogs.selectedSource, { append: true })}
+              data-testid="raw-log-more"
+            >
+              {rawLogs.loading ? "Loading…" : "Load more"}
+            </button>
+          )}
+        </div>
       )}
 
       <h3 className="qdb-settings-subhead">Data &amp; artifacts</h3>

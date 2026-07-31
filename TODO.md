@@ -853,6 +853,7 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Switch the built-in extension from per-window stdio ownership to the persistent supervisor and hydrate reload state through `desktop.state.get` without closing an active Project.
 - [x] Retain bounded authoritative observability across webview detach/reattach (256 measurements, 512 channels, 10k points/channel), fence stale revisions, and disclose every retention truncation in the Dashboard.
 - [x] Bridge real control-kernel series, 2D maps and output artifacts into authoritative Desktop events with binding checks, bounded payloads, content hashing and immutable Session provenance.
+- [x] Capture bounded, redacted Experiment-scoped Agent, InstrMCP, Jupyter, runtime and safety-provider raw logs; expose validated list/read pagination in Audit & Data and include the same evidence in diagnostics exports.
 - [x] Complete the read-only Instrument List truth path: control-owner task attribution, stale/disconnected semantics, driver identity/revision/logs, active QCoDeS validator bounds, and fail-closed out-of-range health gates; prove the real JupyterLab + instrMCP + QCoDeS simulator stack.
 - [x] Separate Experiment dashboard layouts from reusable templates, including explicit save/apply and confirmed overwrite without silently mutating either artifact.
 - [ ] Wire the explicit consent-frontend-required event to automatic real JupyterLab attachment; never claim control readiness before the attested event.

@@ -30,6 +30,7 @@ import {
   type DesktopObservabilitySnapshot,
   type DesktopRequest,
   type DesktopRequestMethod,
+  type DesktopRawLogSource,
   type DesktopResponse,
   type DesktopSessionViewItem,
   type DesktopStationControlDescriptorV1,
@@ -63,6 +64,7 @@ import {
   type DesktopDriverProbeSandbox,
 } from "./macos-driver-probe-sandbox.js";
 import { DesktopAuditStore } from "./audit-store.js";
+import { DesktopRawLogStore } from "./raw-log-store.js";
 import { DesktopRecentProjects } from "./recent-projects.js";
 import {
   DesktopLifecycleSupervisor,
@@ -95,6 +97,19 @@ function validateInstrMcpToolName(value: string): string {
   }
   return name;
 }
+
+const AGENT_RAW_LOG_EVENTS = new Set<DesktopEventType>([
+  "agent.turn.started",
+  "agent.turn.completed",
+  "agent.tool.started",
+  "agent.tool.completed",
+  "agent.error",
+  "agent.view.clear",
+  "approval.pending",
+  "approval.resolved",
+  "experiment.exit.requested",
+  "desktop.settings.requested",
+]);
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
@@ -2089,6 +2104,24 @@ export class DesktopAdapter {
             new DesktopAuditStore(project.projectPath, payload.experimentId).page(payload),
           ) as DesktopResponse<M>;
         }
+        case "rawLog.list": {
+          const payload = request.payload as DesktopRequest<"rawLog.list">["payload"];
+          const project = this.requireProject(payload.projectId);
+          this.requireExperiment(project, payload.experimentId);
+          return this.success(request, {
+            logs: new DesktopRawLogStore(project.projectPath, payload.experimentId).list(),
+          }) as DesktopResponse<M>;
+        }
+        case "rawLog.read": {
+          const payload = request.payload as DesktopRequest<"rawLog.read">["payload"];
+          const project = this.requireProject(payload.projectId);
+          this.requireExperiment(project, payload.experimentId);
+          return this.success(request, new DesktopRawLogStore(project.projectPath, payload.experimentId).page({
+            source: payload.source,
+            ...(payload.after ? { after: payload.after } : {}),
+            ...(payload.limit !== undefined ? { limit: payload.limit } : {}),
+          })) as DesktopResponse<M>;
+        }
         case "data.external.discover": {
           const payload = request.payload as DesktopRequest<"data.external.discover">["payload"];
           this.requireProject(payload.projectId);
@@ -2368,6 +2401,22 @@ export class DesktopAdapter {
       unsubscribe: () => {},
     };
     binding.unsubscribe = agent.subscribe((event) => {
+      try {
+        if (AGENT_RAW_LOG_EVENTS.has(event.eventType)) {
+          this.appendRawLog("agent", event.eventType, event.payload, binding.experimentId, binding.sessionId);
+        }
+        if (
+          (event.eventType === "agent.tool.started" || event.eventType === "agent.tool.completed")
+          && (event.payload as { name?: unknown }).name === "instrmcp"
+        ) {
+          this.appendRawLog("instrmcp", event.eventType, event.payload, binding.experimentId, binding.sessionId);
+        }
+      } catch (error) {
+        this.emitForBinding(binding, "agent.error", {
+          message: `Raw log record failed: ${error instanceof Error ? error.message : String(error)}`,
+          recoverable: true,
+        });
+      }
       if (binding.sessionId && event.eventType === "approval.pending") {
         const payload = event.payload as DesktopEventPayloads["approval.pending"];
         this.approvalsBySession.set(binding.sessionId, { pending: true, ...payload });
@@ -2584,6 +2633,12 @@ export class DesktopAdapter {
     return this.project;
   }
 
+  private requireExperiment(project: DesktopProjectStore, experimentId: string): DesktopExperimentSummary {
+    const experiment = project.getProject().experiments.find((candidate) => candidate.experimentId === experimentId);
+    if (!experiment) throw new Error(`Unknown Desktop Experiment: ${experimentId}`);
+    return experiment;
+  }
+
   private requireProjectData(): DesktopProjectDataService {
     if (!this.projectData) throw new Error("No Desktop Project is open.");
     return this.projectData;
@@ -2778,6 +2833,26 @@ export class DesktopAdapter {
           projectId: event.projectId ?? "",
           experimentId: event.experimentId ?? "",
           sessionId: event.sessionId ?? "",
+        });
+      }
+      try {
+        this.appendLifecycleRawLog(event);
+      } catch (error) {
+        this.eventSink({
+          schemaVersion: DESKTOP_SCHEMA_VERSION,
+          eventId: randomUUID(),
+          requestId: event.requestId,
+          sessionId: event.sessionId,
+          projectId: event.projectId,
+          experimentId: event.experimentId,
+          eventType: "runtime.failed",
+          occurredAt: new Date().toISOString(),
+          payload: {
+            component: "raw-log-store",
+            summary: error instanceof Error ? error.message : String(error),
+            recoverable: true,
+            affectedSessionId: event.sessionId ?? undefined,
+          },
         });
       }
       this.eventSink(event);
@@ -3209,6 +3284,51 @@ export class DesktopAdapter {
       occurredAt: new Date().toISOString(),
       payload: { entry },
     });
+  }
+
+  private appendRawLog(
+    source: DesktopRawLogSource,
+    event: string,
+    payload: unknown,
+    experimentId = this.experimentId,
+    sessionId = this.sessionId,
+  ): void {
+    if (!this.project || !experimentId) return;
+    new DesktopRawLogStore(this.project.projectPath, experimentId).append({
+      source,
+      event,
+      ...(sessionId ? { sessionId } : {}),
+      payload,
+    });
+  }
+
+  private appendLifecycleRawLog(event: DesktopEvent): void {
+    if (!event.experimentId) return;
+    let source: DesktopRawLogSource | undefined;
+    if ([
+      "approval.pending",
+      "approval.resolved",
+      "experiment.control.frontend.required",
+      "experiment.control.frontend.attested",
+      "experiment.control.frontend.safety-only",
+      "experiment.control.ready",
+      "experiment.control.safety-only.ready",
+      "experiment.analysis.ready",
+      "notebook.evidence",
+      "data.output.created",
+    ].includes(event.eventType)) source = "jupyter";
+    else if (event.eventType === "measurement.progress") {
+      const status = (event.payload as DesktopEventPayloads["measurement.progress"]).status;
+      if (["completed", "failed", "aborted"].includes(status)) source = "jupyter";
+    } else if (event.eventType === "station.health") source = "instrmcp";
+    else if (event.eventType === "safety.locked" || event.eventType === "safety.resolved") source = "safety-provider";
+    else if (
+      event.eventType === "project.server.ready"
+      || event.eventType === "runtime.failed"
+      || event.eventType === "runtime.recovered"
+      || event.eventType === "experiment.stopped"
+    ) source = "runtime";
+    if (source) this.appendRawLog(source, event.eventType, event.payload, event.experimentId, event.sessionId);
   }
 
   private emitHarnessState(
