@@ -175,8 +175,13 @@ describe("NB: notebook cell flow, JupyterLab expand, and file tabs", () => {
 
   it("NB-2 expanding embeds JupyterLab at the runtime URL", async () => {
     await renderWorkspace();
-    fireEvent.click(screen.getByTestId("notebook-expand"));
     const iframe = await screen.findByTestId("jupyter-iframe");
+    expect(iframe.getAttribute("aria-hidden")).toBe("true");
+    const expand = screen.getByTestId("notebook-expand");
+    expect(expand.textContent).toContain("Show control notebook");
+    fireEvent.click(expand);
+    expect(screen.getByTestId("jupyter-iframe")).toBe(iframe);
+    expect(iframe.getAttribute("aria-hidden")).toBe("false");
     expect((iframe as HTMLIFrameElement).src).toContain("http://127.0.0.1:8888/lab");
   });
 

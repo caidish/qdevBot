@@ -81,9 +81,9 @@ export async function ensureTutorialResult(qdevbot: Frame, agentTimeoutMs = 120_
   await ensureActiveTutorialControl(qdevbot);
   await qdevbot.page().bringToFront();
   const iframe = qdevbot.getByTestId("jupyter-iframe");
-  if (await iframe.count() === 0) {
+  if (!await iframe.isVisible().catch(() => false)) {
     const expand = await unique(qdevbot, "notebook-expand");
-    await expect(expand).toContainText(/Expand JupyterLab/i);
+    await expect(expand).toContainText(/Expand JupyterLab|Show control notebook/i);
     await expand.click();
   }
   await expect(iframe).toBeVisible({ timeout: 120_000 });
