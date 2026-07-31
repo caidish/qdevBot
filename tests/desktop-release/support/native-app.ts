@@ -194,7 +194,10 @@ export async function launchPackagedApplication(releaseHome: string, extraArgume
   releaseHome = validatedReleaseHome(releaseHome);
   const executablePath = packagedExecutable();
   if (!existsSync(executablePath)) throw new Error(`Packaged executable does not exist: ${executablePath}`);
-  const userDataDirectory = resolve(releaseHome, "code-oss-user-data");
+  // Code OSS includes this path in its macOS IPC socket name, which is capped
+  // at 103 bytes. Keep the release-HOME boundary while leaving room for the
+  // randomized parent path and socket suffix.
+  const userDataDirectory = resolve(releaseHome, "u");
   mkdirSync(userDataDirectory, { recursive: true, mode: 0o700 });
   const appEnvironment = Object.fromEntries(
     Object.entries(process.env).filter(([name, value]) => value !== undefined

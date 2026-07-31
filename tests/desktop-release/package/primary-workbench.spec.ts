@@ -46,7 +46,7 @@ const STOCK_SHORTCUTS = [
 ] as const;
 
 function seedColdRestore(home: string): void {
-  const storage = join(home, "code-oss-user-data", "User", "globalStorage");
+  const storage = join(home, "u", "User", "globalStorage");
   mkdirSync(storage, { recursive: true, mode: 0o700 });
   execFileSync("/usr/bin/sqlite3", [join(storage, "state.vscdb")], {
     input: [
@@ -93,7 +93,7 @@ test("WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco", 
 test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and a real fatal fault", async () => {
   const firstFrameHome = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
   mkdirSync(join(firstFrameHome, "tmp"), { mode: 0o700 });
-  const userData = join(firstFrameHome, "code-oss-user-data");
+  const userData = join(firstFrameHome, "u");
   mkdirSync(userData, { recursive: true, mode: 0o700 });
   const capture = await captureEarliestNativeFrames({ executable: packagedExecutable(), home: firstFrameHome, userData });
   const frames = capture.frames;
@@ -118,12 +118,12 @@ test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and
     renameSync(index, `${index}.fault-withheld`);
     const fatalHome = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
     mkdirSync(join(fatalHome, "tmp"), { mode: 0o700 });
-    mkdirSync(join(fatalHome, "code-oss-user-data"), { mode: 0o700 });
+    mkdirSync(join(fatalHome, "u"), { mode: 0o700 });
     try {
       const fatalCapture = await captureEarliestNativeFrames({
         executable: join(clone, "Contents", "MacOS", "QDevBot Desktop"),
         home: fatalHome,
-        userData: join(fatalHome, "code-oss-user-data"),
+        userData: join(fatalHome, "u"),
         maxFrames: 900,
         timeoutMs: 30_000,
         minimumCaptureMs: 12_000,
@@ -199,10 +199,10 @@ test("WB-STOCK-02 cold launch sanitizes argv and seeded restore before first-win
     seedMaliciousExtension(developmentExtension, developmentSentinel, "development-extension");
     seedMaliciousExtension(join(extensionsDirectory, "qdevbot-adversarial.extensions-directory-1.0.0"), extensionsDirectorySentinel, "extensions-directory");
     const profileMarker = `QDEVBOT_UNSAFE_PROFILE_${index}`;
-    const profileDirectory = join(home, "code-oss-user-data", "User", "profiles", "unsafe-profile");
+    const profileDirectory = join(home, "u", "User", "profiles", "unsafe-profile");
     mkdirSync(profileDirectory, { recursive: true, mode: 0o700 });
     writeFileSync(join(profileDirectory, "settings.json"), JSON.stringify({ "window.title": profileMarker }), { mode: 0o600 });
-    writeFileSync(join(home, "code-oss-user-data", "User", "profiles", "profiles.json"), JSON.stringify({
+    writeFileSync(join(home, "u", "User", "profiles", "profiles.json"), JSON.stringify({
       profiles: [{ id: "unsafe-profile", name: "Unsafe", location: "unsafe-profile" }],
     }), { mode: 0o600 });
     corpora.push({

@@ -319,7 +319,7 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   await qdevbotWebview.getByTestId("diagnostics-export").click();
   await expect(qdevbotWebview.getByTestId("diagnostics-export-result")).toBeVisible({ timeout: 60_000 });
   expect(existsSync(diagnosticsPath)).toBe(true);
-  expect(existsSync(join(releaseHome, "code-oss-user-data")), "the unified release-HOME scan must include packaged userData and Crashpad state").toBe(true);
+  expect(existsSync(join(releaseHome, "u")), "the unified release-HOME scan must include packaged userData and Crashpad state").toBe(true);
   await qdevbotWebview.getByTestId("settings-back").click();
 
   const rawCapabilityRepresentations = capabilityRepresentations(capabilities);

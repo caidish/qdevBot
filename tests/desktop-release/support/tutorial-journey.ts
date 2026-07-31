@@ -13,6 +13,22 @@ async function phase(frame: Frame, value: RegExp, timeout = 120_000) {
   await expect(await unique(frame, "tutorial-phase")).toContainText(value, { timeout });
 }
 
+async function waitForTutorialGuide(frame: Frame) {
+  const guide = frame.getByTestId("tutorial-guide");
+  const error = frame.getByTestId("tutorial-error");
+  await expect.poll(async () => {
+    if (await error.isVisible().catch(() => false)) {
+      throw new Error(`Tutorial creation failed: ${(await error.innerText()).trim()}`);
+    }
+    return guide.count();
+  }, {
+    message: "Tutorial guide must appear after the packaged runtime is ready",
+    timeout: 180_000,
+  }).toBe(1);
+  await expect(guide).toBeVisible();
+  return guide;
+}
+
 export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ sessionId: string }> {
   if (!await qdevbot.getByTestId("safety-strip").isVisible().catch(() => false)) {
     if (await qdevbot.getByTestId("active-project-card").isVisible().catch(() => false)) {
@@ -29,7 +45,7 @@ export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ ses
       if (await qdevbot.getByTestId("run-tutorial-button").isVisible().catch(() => false)) {
         await qdevbot.getByTestId("run-tutorial-button").click();
       }
-      await expect(qdevbot.getByTestId("tutorial-guide")).toBeVisible({ timeout: 60_000 });
+      await waitForTutorialGuide(qdevbot);
       await phase(qdevbot, /sample Project is ready/i);
       await qdevbot.getByTestId("tutorial-start-control").click();
       await phase(qdevbot, /Control is ready on the simulated Station/i, 180_000);
@@ -44,7 +60,7 @@ export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ ses
 export async function runTutorialToResult(qdevbot: Frame) {
   await (await unique(qdevbot, "action-tutorial")).click();
   await (await unique(qdevbot, "run-tutorial-button")).click();
-  await expect(await unique(qdevbot, "tutorial-guide")).toBeVisible({ timeout: 60_000 });
+  await waitForTutorialGuide(qdevbot);
   await phase(qdevbot, /sample Project is ready/i);
   await (await unique(qdevbot, "tutorial-start-control")).click();
   await phase(qdevbot, /Control is ready on the simulated Station/i, 180_000);
