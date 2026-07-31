@@ -125,13 +125,70 @@ function pathIsWithin(path: string, root: string): boolean {
   return relation === "" || (!relation.startsWith("..") && !isAbsolute(relation));
 }
 
+const MANAGED_RUNTIME_PYTHON_LAUNCHER =
+  "#!/bin/sh\nRUNTIME_ROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd -P)\nexec \"$RUNTIME_ROOT/venv/bin/python\" \"$@\"\n";
+
+export interface SelectedPythonLayout {
+  declaredRootRealPath: string;
+  prefixRealPath: string;
+  invocationPath: string;
+  executableRealPath: string;
+  managedBasePrefixRealPath?: string;
+  managedRelocatable: boolean;
+}
+
+/** Resolve the one packaged managed-runtime launcher layout without treating
+ * arbitrary shell launchers or relocated virtualenvs as trusted prefixes. */
+export function resolveSelectedPythonLayout(pythonPath: string): SelectedPythonLayout {
+  const declaredRoot = resolve(dirname(dirname(pythonPath)));
+  const declaredRootRealPath = realpathSync(declaredRoot);
+  const launcherPath = join(declaredRootRealPath, "bin", "python");
+  const venvPath = join(declaredRootRealPath, "venv");
+  const basePath = join(declaredRootRealPath, "python");
+  const isDeclaredLauncher = resolve(pythonPath) === join(declaredRoot, "bin", "python");
+  if (
+    isDeclaredLauncher && existsSync(launcherPath) && lstatSync(launcherPath).isFile() &&
+    !lstatSync(launcherPath).isSymbolicLink() && readFileSync(launcherPath, "utf8") === MANAGED_RUNTIME_PYTHON_LAUNCHER &&
+    existsSync(venvPath) && lstatSync(venvPath).isDirectory() && !lstatSync(venvPath).isSymbolicLink() &&
+    existsSync(basePath) && lstatSync(basePath).isDirectory() && !lstatSync(basePath).isSymbolicLink() &&
+    existsSync(join(venvPath, "pyvenv.cfg")) && existsSync(join(venvPath, "bin", "python"))
+  ) {
+    const prefixRealPath = realpathSync(venvPath);
+    const managedBasePrefixRealPath = realpathSync(basePath);
+    const executableRealPath = realpathSync(join(prefixRealPath, "bin", "python"));
+    if (
+      !pathIsWithin(prefixRealPath, declaredRootRealPath) ||
+      !pathIsWithin(managedBasePrefixRealPath, declaredRootRealPath) ||
+      !pathIsWithin(executableRealPath, managedBasePrefixRealPath)
+    ) throw new Error("Managed runtime Python layout escapes its verified release.");
+    return {
+      declaredRootRealPath,
+      prefixRealPath,
+      invocationPath: join(prefixRealPath, "bin", "python"),
+      executableRealPath,
+      managedBasePrefixRealPath,
+      managedRelocatable: true,
+    };
+  }
+  return {
+    declaredRootRealPath,
+    prefixRealPath: declaredRootRealPath,
+    invocationPath: pythonPath,
+    executableRealPath: realpathSync(pythonPath),
+    managedRelocatable: false,
+  };
+}
+
 function hashRegularFile(path: string, maxBytes: number): string {
   const stats = statSync(path);
   if (!stats.isFile() || stats.size > maxBytes) throw new Error("Runtime fingerprint file is invalid.");
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-export function isolatedPythonEnvironmentBootstrap(environmentArgumentIndex: number): string[] {
+export function isolatedPythonEnvironmentBootstrap(
+  environmentArgumentIndex: number,
+  allowManagedRelocatable = false,
+): string[] {
   return [
     "import hashlib, importlib.metadata as metadata, pathlib, platform, re, sys, sysconfig",
     `environment_root = pathlib.Path(sys.argv[${environmentArgumentIndex}]).resolve()`,
@@ -146,8 +203,12 @@ export function isolatedPythonEnvironmentBootstrap(environmentArgumentIndex: num
     "    environment_marker_sha256 = hashlib.sha256(marker_bytes).hexdigest()",
     "    marker_values = {key.strip().lower(): value.strip() for key, value in (line.split('=', 1) for line in marker_bytes.decode('utf-8', errors='strict').splitlines() if '=' in line)}",
     "    marker_home = pathlib.Path(marker_values.get('home', '')).resolve()",
-    "    if marker_home not in (base_environment_root, base_environment_root / 'bin', base_environment_root / 'Scripts'): raise ValueError('selected environment base prefix is invalid')",
-    "    if marker_values.get('version', '') != platform.python_version(): raise ValueError('selected environment Python version is invalid')",
+    `    managed_relocatable = ${allowManagedRelocatable ? "True" : "False"}`,
+    "    normal_home = marker_home in (base_environment_root, base_environment_root / 'bin', base_environment_root / 'Scripts')",
+    "    verified_relocatable = managed_relocatable and marker_values.get('relocatable', '').lower() == 'true' and environment_root.name == 'venv' and base_environment_root.name == 'python' and environment_root.parent == base_environment_root.parent",
+    "    if not normal_home and not verified_relocatable: raise ValueError('selected environment base prefix is invalid')",
+    "    marker_version = marker_values.get('version', marker_values.get('version_info', ''))",
+    "    if marker_version != platform.python_version(): raise ValueError('selected environment Python version is invalid')",
     "    include_base_packages = marker_values.get('include-system-site-packages', '').lower() == 'true'",
     "elif runtime_prefix != environment_root:",
     "    raise ValueError('selected environment is not a verified Python prefix')",
@@ -440,9 +501,10 @@ export class DesktopRuntimeEnvironmentService {
   }
 
   private runProbe(pythonPath: string): RuntimeProbeResult {
+    const layout = resolveSelectedPythonLayout(pythonPath);
     const script = [
       "import json, platform",
-      ...isolatedPythonEnvironmentBootstrap(1),
+      ...isolatedPythonEnvironmentBootstrap(1, layout.managedRelocatable),
       `names = ${JSON.stringify([...DESKTOP_CORE_RUNTIME_DISTRIBUTIONS])}`,
       "packages = {}",
       "for name in names:",
@@ -450,8 +512,7 @@ export class DesktopRuntimeEnvironmentService {
       "    except metadata.PackageNotFoundError: packages[name] = None",
       "print(json.dumps({'pythonVersion': platform.python_version(), 'packages': packages}))",
     ].join("\n");
-    const environmentPath = resolve(dirname(dirname(pythonPath)));
-    const output = this.runIsolatedPython(pythonPath, ["-I", "-S", "-B", "-c", script, environmentPath], {
+    const output = this.runIsolatedPython(layout.invocationPath, ["-I", "-S", "-B", "-c", script, layout.prefixRealPath], {
       timeout: 10_000,
       maxBuffer: 128 * 1024,
     });
@@ -459,9 +520,10 @@ export class DesktopRuntimeEnvironmentService {
   }
 
   private runFingerprintProbe(pythonPath: string, dependencies: string[]): RuntimeFingerprintProbeResult {
+    const layout = resolveSelectedPythonLayout(pythonPath);
     const script = [
       "import base64, binascii, csv, hashlib, io, json, os, platform, stat, urllib.parse",
-      ...isolatedPythonEnvironmentBootstrap(1),
+      ...isolatedPythonEnvironmentBootstrap(1, layout.managedRelocatable),
       "from packaging.requirements import Requirement",
       "MAX_FILE_BYTES = 128 * 1024 * 1024",
       "MAX_PACKAGE_BYTES = 512 * 1024 * 1024",
@@ -645,8 +707,7 @@ export class DesktopRuntimeEnvironmentService {
       "    'dependencies': dependencies,",
       "}, sort_keys=True))",
     ].join("\n");
-    const environmentPath = resolve(dirname(dirname(pythonPath)));
-    const output = this.runIsolatedPython(pythonPath, ["-I", "-S", "-B", "-c", script, environmentPath, JSON.stringify(dependencies)], {
+    const output = this.runIsolatedPython(layout.invocationPath, ["-I", "-S", "-B", "-c", script, layout.prefixRealPath, JSON.stringify(dependencies)], {
       timeout: 15_000,
       maxBuffer: 1024 * 1024,
     });
@@ -654,9 +715,10 @@ export class DesktopRuntimeEnvironmentService {
   }
 
   private normalizeDependencies(pythonPath: string, dependencies: string[]): NormalizedRuntimeDependency[] {
+    const layout = resolveSelectedPythonLayout(pythonPath);
     const script = [
       "import json",
-      ...isolatedPythonEnvironmentBootstrap(1),
+      ...isolatedPythonEnvironmentBootstrap(1, layout.managedRelocatable),
       "from packaging.requirements import Requirement",
       "from packaging.utils import canonicalize_name",
       "normalized = []",
@@ -676,8 +738,7 @@ export class DesktopRuntimeEnvironmentService {
       "    normalized.append(item)",
       "print(json.dumps(normalized))",
     ].join("\n");
-    const environmentPath = resolve(dirname(dirname(pythonPath)));
-    const output = this.runIsolatedPython(pythonPath, ["-I", "-S", "-B", "-c", script, environmentPath, JSON.stringify(dependencies)], {
+    const output = this.runIsolatedPython(layout.invocationPath, ["-I", "-S", "-B", "-c", script, layout.prefixRealPath, JSON.stringify(dependencies)], {
       timeout: 10_000,
       maxBuffer: 128 * 1024,
     });
@@ -693,8 +754,13 @@ export class DesktopRuntimeEnvironmentService {
       throw new Error("Runtime fingerprint probe returned an invalid result.");
     }
     const python = result.python;
-    const expectedPythonRealPath = realpathSync(environment.pythonPath);
-    const environmentRealPath = realpathSync(environment.path);
+    const layout = resolveSelectedPythonLayout(environment.pythonPath);
+    const expectedPythonRealPath = layout.executableRealPath;
+    const declaredEnvironmentRealPath = realpathSync(environment.path);
+    if (layout.declaredRootRealPath !== declaredEnvironmentRealPath) {
+      throw new Error("Runtime fingerprint Python environment layout is invalid.");
+    }
+    const environmentRealPath = layout.prefixRealPath;
     const environmentMarkerPath = join(environmentRealPath, "pyvenv.cfg");
     let expectedEnvironmentMarkerSha256: string | undefined;
     let expectedBasePrefixRealPath = environmentRealPath;
@@ -710,13 +776,21 @@ export class DesktopRuntimeEnvironmentService {
         return separator < 0 ? [] : [[line.slice(0, separator).trim().toLowerCase(), line.slice(separator + 1).trim()]];
       }));
       const markerHome = markerValues.home;
-      if (!markerHome || !isAbsolute(markerHome) || markerValues.version !== python.version) {
+      const markerVersion = markerValues.version ?? markerValues.version_info;
+      if (!markerHome || !isAbsolute(markerHome) || markerVersion !== python.version) {
         throw new Error("Runtime fingerprint Python environment marker is invalid.");
       }
-      const homeRealPath = realpathSync(markerHome);
-      expectedBasePrefixRealPath = ["bin", "Scripts"].includes(basename(homeRealPath))
-        ? dirname(homeRealPath)
-        : homeRealPath;
+      if (layout.managedRelocatable) {
+        if (markerValues.relocatable?.toLowerCase() !== "true" || !layout.managedBasePrefixRealPath) {
+          throw new Error("Runtime fingerprint Python environment marker is invalid.");
+        }
+        expectedBasePrefixRealPath = layout.managedBasePrefixRealPath;
+      } else {
+        const homeRealPath = realpathSync(markerHome);
+        expectedBasePrefixRealPath = ["bin", "Scripts"].includes(basename(homeRealPath))
+          ? dirname(homeRealPath)
+          : homeRealPath;
+      }
       expectedBasePackagesIncluded = markerValues["include-system-site-packages"]?.toLowerCase() === "true";
     }
     const expectedSitePackagesRealPaths = expectedSitePackagePaths(

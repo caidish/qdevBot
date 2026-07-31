@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
+import { DesktopRuntimeEnvironmentService, resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
 
 function makeEnvironment(root: string, name: string): string {
   const path = join(root, name);
@@ -133,6 +133,39 @@ function makeFingerprintService(root: string, conda: string, overrides: Construc
 }
 
 describe("DesktopRuntimeEnvironmentService", () => {
+  it("recognizes only the exact packaged managed-runtime launcher layout", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-layout-"));
+    const release = join(root, "release");
+    mkdirSync(join(release, "bin"), { recursive: true });
+    mkdirSync(join(release, "venv", "bin"), { recursive: true });
+    mkdirSync(join(release, "python", "bin"), { recursive: true });
+    writeFileSync(
+      join(release, "bin", "python"),
+      "#!/bin/sh\nRUNTIME_ROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd -P)\nexec \"$RUNTIME_ROOT/venv/bin/python\" \"$@\"\n",
+      { mode: 0o700 },
+    );
+    writeFileSync(join(release, "venv", "pyvenv.cfg"), "relocatable = true\nversion_info = 3.12.12\n", "utf8");
+    writeFileSync(join(release, "python", "bin", "python3.12"), "python\n", { mode: 0o700 });
+    symlinkSync("../../python/bin/python3.12", join(release, "venv", "bin", "python"));
+    symlinkSync(release, join(root, "managed"));
+
+    expect(resolveSelectedPythonLayout(join(root, "managed", "bin", "python"))).toEqual({
+      declaredRootRealPath: realpathSync(release),
+      prefixRealPath: realpathSync(join(release, "venv")),
+      invocationPath: join(realpathSync(join(release, "venv")), "bin", "python"),
+      executableRealPath: realpathSync(join(release, "python", "bin", "python3.12")),
+      managedBasePrefixRealPath: realpathSync(join(release, "python")),
+      managedRelocatable: true,
+    });
+
+    writeFileSync(join(release, "bin", "python"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    expect(resolveSelectedPythonLayout(join(root, "managed", "bin", "python"))).toMatchObject({
+      declaredRootRealPath: realpathSync(release),
+      prefixRealPath: realpathSync(release),
+      managedRelocatable: false,
+    });
+  });
+
   it("discovers managed, Conda, and venv candidates and reports exact compatibility", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
     const conda = makeEnvironment(root, "conda-env");
@@ -520,6 +553,7 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
           processEnvironment: { VIRTUAL_ENV: environmentPath },
           condaEnvironmentRunner: () => [],
         });
+        service.select("venv", environmentPath);
         const dependencies = copy ? ["editpkg==1.0", "mutationpkg==1.0"] : ["qcodes==0.56.0"];
         const first = service.fingerprint(dependencies);
         expect(first.python.prefixRealPath).toBe(realpathSync(environmentPath));
