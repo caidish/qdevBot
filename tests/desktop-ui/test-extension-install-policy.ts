@@ -57,6 +57,10 @@ function fixture() {
   writeFileSync(join(webviewDist, "assets", "index.js"), "export {};\n");
   writeFileSync(join(adapterDist, "cli.js"), "console.log('adapter');\n");
   writeFileSync(join(adapterNodeModulesPath, "dependency", "index.js"), "module.exports = 1;\n");
+  mkdirSync(join(adapterNodeModulesPath, "nested", "node_modules", "tool"), { recursive: true });
+  mkdirSync(join(adapterNodeModulesPath, "nested", "node_modules", ".bin"), { recursive: true });
+  writeFileSync(join(adapterNodeModulesPath, "nested", "node_modules", "tool", "index.js"), "module.exports = 2;\n");
+  symlinkSync("../tool/index.js", join(adapterNodeModulesPath, "nested", "node_modules", ".bin", "tool"));
   const options = { cacheDir, extensionSrc, webviewDist, adapterDist, adapterNodeModulesPath };
   return { root, tree, extensionSrc, options };
 }
@@ -69,6 +73,7 @@ describe("SHELL: atomic built-in extension staging", () => {
     expect(first.manifest).not.toHaveProperty("installedAt");
     expect(first.manifest).not.toHaveProperty("tree");
     expect(verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).toEqual(first.manifest);
+    expect(existsSync(join(first.target, "adapter", "node_modules", "nested", "node_modules", ".bin"))).toBe(false);
 
     writeFileSync(join(item.extensionSrc, "dist", "extension.js"), "export const build = 2;\n");
     expect(() => verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).toThrow(/stale/i);

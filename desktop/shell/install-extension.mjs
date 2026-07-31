@@ -61,7 +61,7 @@ export function computeInstallSourceInputs(options = {}) {
   const nodeModules = adapterNodeModules(options);
   if (!existsSync(nodeModules)) throw new Error(`Adapter production dependencies are missing: ${nodeModules}`);
   const excludeSourceMap = (path) => path.endsWith(".map");
-  const excludeAdapterDependency = (path) => excludeSourceMap(path) || path === ".bin" || path.startsWith(".bin/");
+  const excludeAdapterDependency = (path) => excludeSourceMap(path) || path.split("/").includes(".bin");
   return {
     extensionPackageSha256: sha256File(join(resolved.extensionSrc, "package.json")),
     extensionDistSha256: sha256Tree(join(resolved.extensionSrc, "dist"), { rejectSymlinks: true }),
@@ -106,10 +106,11 @@ function copyPayload(staging, resolved, nodeModules) {
   rmSync(join(staging, "adapter", "node_modules"), { recursive: true, force: true });
   writeFileSync(join(staging, "adapter", "package.json"), ADAPTER_MODULE_PACKAGE, "utf8");
   // The adapter imports libraries directly and never executes npm shims.
-  // Omit node_modules/.bin so the packaged extension is symlink-free.
+  // Omit every nested node_modules/.bin directory so the packaged extension
+  // is symlink-free even when a production dependency has its own lockfile.
   const includeAdapterDependency = (source) => {
     const path = relative(nodeModules, source);
-    return !source.endsWith(".map") && path !== ".bin" && !path.startsWith(`.bin${sep}`);
+    return !source.endsWith(".map") && !path.split(sep).includes(".bin");
   };
   cpSync(nodeModules, join(staging, "adapter", "node_modules"), {
     recursive: true,
