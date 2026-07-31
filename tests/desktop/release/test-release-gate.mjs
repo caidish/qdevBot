@@ -45,14 +45,14 @@ function packageFixture(t) {
     extensionsGallery: null,
   }));
   for (const theme of ["theme-defaults", "theme-seti"]) write(join(appRoot, "extensions", theme, "package.json"), "{}\n");
-  const primary = join(appRoot, "out", "vs", "workbench", "contrib", "qdevbot", "electron-sandbox", "qdevbotWorkbenchHost.js");
-  const safety = join(appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js");
-  const supervisorClient = join(appRoot, "out", "vs", "code", "electron-main", "qdevbotMainSupervisorClient.js");
-  const notifications = join(appRoot, "out", "vs", "code", "electron-main", "qdevbotBackgroundNotifications.js");
-  write(primary, "primary\n");
-  write(safety, "safety\n");
-  write(supervisorClient, "supervisor-client\n");
-  write(notifications, "notifications\n");
+  const primary = join(appRoot, "out", "vs", "workbench", "workbench.desktop.main.js");
+  const main = join(appRoot, "out", "main.js");
+  write(primary, "QDevBot Desktop supervisor attachment has not started.\n");
+  write(main, [
+    "QDevBot supervisor socket is unavailable.",
+    "Unknown QDevBot safety dispatch.",
+    "QDevBot: approval needed",
+  ].join("\n"));
   write(join(extension, "webview-ui", "index.html"), "<!doctype html>\n");
   write(join(extension, "dist", "extension.js"), "export {};\n");
   write(join(extension, "adapter", "cli.js"), "export {};\n");
@@ -86,9 +86,9 @@ function packageFixture(t) {
     policySha256: sha256File(join(repoRoot, "desktop", "shell", "extensions.allowlist.json")),
     builtInExtensions: ["qdevbot-desktop", "theme-defaults", "theme-seti"],
     primaryWorkbenchSha256: sha256File(primary),
-    mainSafetySha256: sha256File(safety),
-    mainSupervisorClientSha256: sha256File(supervisorClient),
-    backgroundNotificationsSha256: sha256File(notifications),
+    mainSafetySha256: sha256File(main),
+    mainSupervisorClientSha256: sha256File(main),
+    backgroundNotificationsSha256: sha256File(main),
     webAppSha256: sha256Tree(join(extension, "webview-ui"), { rejectSymlinks: true }),
     adapterSha256: sha256Tree(join(extension, "adapter"), { rejectSymlinks: true }),
     extensionSha256: sha256Tree(extension),
@@ -356,8 +356,8 @@ test("cold LaunchServices readiness proves a clean disposable GUI user before op
 
 test("package evidence fails closed on a tampered module, app hash, or manifest alias", (t) => {
   const moduleTamper = packageFixture(t);
-  write(join(moduleTamper.appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js"), "tampered\n");
-  assert.throws(() => verifyPackageEvidence({ appPath: moduleTamper.appPath, manifestPath: moduleTamper.manifestPath, repoRoot, runtimeVerifier: () => moduleTamper.runtime }), /mainSafetySha256/);
+  write(join(moduleTamper.appRoot, "out", "main.js"), "tampered\n");
+  assert.throws(() => verifyPackageEvidence({ appPath: moduleTamper.appPath, manifestPath: moduleTamper.manifestPath, repoRoot, runtimeVerifier: () => moduleTamper.runtime }), /main process bundle.*missing compiled behavior/i);
 
   const appTamper = packageFixture(t);
   write(join(appTamper.appRoot, "unexpected.js"), "tampered\n");

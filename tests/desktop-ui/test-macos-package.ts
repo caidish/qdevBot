@@ -195,12 +195,15 @@ describe("SHELL: controlled macOS package pipeline", () => {
             "const message = `QDevBot Desktop does not permit extension injection or mutation: ${argument}`;",
             "args[\"disable-extensions\"] = true;",
             "'qdevbot-extension-mutation-policy: install/uninstall disabled';",
+            "'QDevBot supervisor socket is unavailable.';",
+            "'Unknown QDevBot safety dispatch.';",
+            "'QDevBot: approval needed';",
           ].join("\n"),
         );
-        write(join(appRoot, "out", "vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.js"), "export const primaryWorkbench = true;\n");
-        write(join(appRoot, "out", "vs/code/electron-main/qdevbotSafetyMain.js"), "export const safetyMain = true;\n");
-        write(join(appRoot, "out", "vs/code/electron-main/qdevbotMainSupervisorClient.js"), "export const mainSupervisorClient = true;\n");
-        write(join(appRoot, "out", "vs/code/electron-main/qdevbotBackgroundNotifications.js"), "export const backgroundNotifications = true;\n");
+        write(
+          join(appRoot, "out", "vs/workbench/workbench.desktop.main.js"),
+          "'QDevBot Desktop supervisor attachment has not started.';\n",
+        );
         cpSync(join(tree, "extensions"), join(appRoot, "extensions"), { recursive: true });
         for (const extra of ["theme-defaults", "theme-seti", "github-authentication"]) {
           const identity = extra === "theme-seti"

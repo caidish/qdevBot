@@ -211,8 +211,8 @@ test("WB-PKG-SEC-01 cryptographically attests the package, process, frame, and p
     "__QDEVBOT_TEST__",
   ].map((value) => ({ id: value, value }));
   const preparedHostModules = [
-    join(appRoot, "out", "vs", "workbench", "contrib", "qdevbot", "electron-sandbox", "qdevbotWorkbenchHost.js"),
-    join(appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js"),
+    join(appRoot, "out", "vs", "workbench", "workbench.desktop.main.js"),
+    join(appRoot, "out", "main.js"),
   ];
   for (const modulePath of preparedHostModules) expect(existsSync(modulePath), `missing prepared packaged module ${modulePath}`).toBe(true);
   const forbiddenHookFindings = [extensionRoot, ...preparedHostModules].flatMap((root) => (

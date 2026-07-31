@@ -18,6 +18,7 @@ import {
   enforceBuiltInAllowlist,
   loadExtensionPolicy,
   verifyBuiltHostPolicy,
+  verifyPackagedQdevbotBundles,
   verifyPreparedHostPolicy,
 } from "./extension-policy.mjs";
 import { computeInstallSourceInputs, install, verifyInstalledExtension } from "./install-extension.mjs";
@@ -223,6 +224,7 @@ export function packageMacOS(options = {}) {
     throw new Error(`Packaged Code - OSS commit mismatch: expected ${prepared.pin.commit}, observed ${packagedProduct.commit}.`);
   }
   verifyBuiltHostPolicy(appRoot);
+  const qdevbotBundles = verifyPackagedQdevbotBundles(appRoot);
 
   const packagedExtensions = join(appRoot, "extensions");
   const packagedQdevbot = join(packagedExtensions, "qdevbot-desktop");
@@ -260,10 +262,10 @@ export function packageMacOS(options = {}) {
     extensionManifestSha256: sha256Text(JSON.stringify(packagedExtensionManifest)),
     policySha256: sha256File(prepared.policyPath),
     builtInExtensions: inventory.retained,
-    primaryWorkbenchSha256: sha256File(join(appRoot, "out", "vs", "workbench", "contrib", "qdevbot", "electron-sandbox", "qdevbotWorkbenchHost.js")),
-    mainSafetySha256: sha256File(join(appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js")),
-    mainSupervisorClientSha256: sha256File(join(appRoot, "out", "vs", "code", "electron-main", "qdevbotMainSupervisorClient.js")),
-    backgroundNotificationsSha256: sha256File(join(appRoot, "out", "vs", "code", "electron-main", "qdevbotBackgroundNotifications.js")),
+    primaryWorkbenchSha256: sha256File(qdevbotBundles.workbench),
+    mainSafetySha256: sha256File(qdevbotBundles.main),
+    mainSupervisorClientSha256: sha256File(qdevbotBundles.main),
+    backgroundNotificationsSha256: sha256File(qdevbotBundles.main),
     webAppSha256: sha256Tree(join(packagedQdevbot, "webview-ui"), { rejectSymlinks: true }),
     adapterSha256: sha256Tree(join(packagedQdevbot, "adapter"), { rejectSymlinks: true }),
     extensionSha256: sha256Tree(packagedQdevbot),

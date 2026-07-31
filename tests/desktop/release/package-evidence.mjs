@@ -12,6 +12,7 @@ import {
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { verifyManagedRuntimeBundle } from "../../../desktop/runtime/runtime-bundle.mjs";
 import { sha256File, sha256Text, sha256Tree, treeEntries } from "../../../desktop/shell/integrity.mjs";
+import { verifyPackagedQdevbotBundles } from "../../../desktop/shell/extension-policy.mjs";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 export const EXPECTED_PATCHES = [
@@ -154,11 +155,17 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
       }
     }
   }
+  let qdevbotBundles;
+  try {
+    qdevbotBundles = verifyPackagedQdevbotBundles(appRoot);
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
   const modulePaths = {
-    primaryWorkbenchSha256: join(appRoot, "out", "vs", "workbench", "contrib", "qdevbot", "electron-sandbox", "qdevbotWorkbenchHost.js"),
-    mainSafetySha256: join(appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js"),
-    mainSupervisorClientSha256: join(appRoot, "out", "vs", "code", "electron-main", "qdevbotMainSupervisorClient.js"),
-    backgroundNotificationsSha256: join(appRoot, "out", "vs", "code", "electron-main", "qdevbotBackgroundNotifications.js"),
+    primaryWorkbenchSha256: qdevbotBundles.workbench,
+    mainSafetySha256: qdevbotBundles.main,
+    mainSupervisorClientSha256: qdevbotBundles.main,
+    backgroundNotificationsSha256: qdevbotBundles.main,
   };
   for (const [field, path] of Object.entries(modulePaths)) exactSha(manifest, field, sha256File(regularFile(path, field)));
   exactSha(manifest, "webAppSha256", sha256Tree(realDirectory(join(extension, "webview-ui"), "packaged WebApp"), { rejectSymlinks: true }));

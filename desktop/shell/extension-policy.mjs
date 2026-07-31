@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 function exactKeys(value, expected, label) {
@@ -142,4 +142,37 @@ export function verifyBuiltHostPolicy(appRoot) {
   if (!containsCompiledMarker(outPath, "qdevbot-extension-mutation-policy: install/uninstall disabled")) {
     throw new Error("Packaged Code-OSS host does not contain the compiled extension mutation lockdown.");
   }
+}
+
+export function verifyPackagedQdevbotBundles(appRoot) {
+  const workbench = join(appRoot, "out", "vs", "workbench", "workbench.desktop.main.js");
+  const main = join(appRoot, "out", "main.js");
+  const bundles = [
+    {
+      path: workbench,
+      label: "workbench",
+      markers: ["QDevBot Desktop supervisor attachment has not started."],
+    },
+    {
+      path: main,
+      label: "main process",
+      markers: [
+        "QDevBot supervisor socket is unavailable.",
+        "Unknown QDevBot safety dispatch.",
+        "QDevBot: approval needed",
+      ],
+    },
+  ];
+  for (const bundle of bundles) {
+    if (!existsSync(bundle.path)) throw new Error(`Packaged QDevBot ${bundle.label} bundle is missing.`);
+    const info = lstatSync(bundle.path);
+    if (!info.isFile() || info.isSymbolicLink()) {
+      throw new Error(`Packaged QDevBot ${bundle.label} bundle is not a regular file.`);
+    }
+    const bytes = readFileSync(bundle.path, "utf8");
+    for (const marker of bundle.markers) {
+      if (!bytes.includes(marker)) throw new Error(`Packaged QDevBot ${bundle.label} bundle is missing compiled behavior.`);
+    }
+  }
+  return { workbench, main };
 }
