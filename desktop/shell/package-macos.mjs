@@ -125,6 +125,17 @@ function verifyBuildNodeVersion(tree) {
   }
 }
 
+function signMacOSApplication(appPath) {
+  execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", appPath], {
+    stdio: "inherit",
+    timeout: 5 * 60 * 1000,
+  });
+  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath], {
+    stdio: "inherit",
+    timeout: 5 * 60 * 1000,
+  });
+}
+
 function atomicJson(path, value) {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.tmp-${randomUUID()}`;
@@ -250,12 +261,16 @@ export function packageMacOS(options = {}) {
     throw new Error("Packaged managed runtime does not match the verified source bundle.");
   }
 
+  const signApplication = options.signApplication
+    ?? (options.runBuild === undefined ? signMacOSApplication : null);
+  if (signApplication) signApplication(appPath);
+
   const manifest = {
     schemaVersion: 1,
     kind: "qdevbot-code-oss-macos-phase-one",
     arch: requestedArch,
     codeOssCommit: prepared.pin.commit,
-    appDirectory: `${prepared.product.nameLong}.app`,
+    appDirectory: relative(prepared.cacheDir, appPath),
     appSha256: sha256Tree(appPath),
     patches: prepared.stamp.patches,
     preparedSourceSha256: prepared.preparedSourceSha256,

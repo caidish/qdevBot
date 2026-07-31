@@ -175,6 +175,7 @@ describe("SHELL: controlled macOS package pipeline", () => {
     // subprojects. They are lockfile outputs, not prepared-source drift.
     write(join(item.tree, "extensions", "theme-defaults", "node_modules", "nested-dependency", "index.js"), "module.exports = {};\n");
     let observedEnvironment: NodeJS.ProcessEnv | undefined;
+    let signedApp: string | undefined;
     const result = packageMacOS({
       ...item,
       platform: "darwin",
@@ -212,10 +213,13 @@ describe("SHELL: controlled macOS package pipeline", () => {
           write(join(appRoot, "extensions", extra, "package.json"), JSON.stringify(identity));
         }
       },
+      signApplication: (appPath) => { signedApp = appPath; },
     });
 
     expect(observedEnvironment?.BUILD_SOURCEVERSION).toBe(item.commit);
+    expect(signedApp).toBe(result.appPath);
     expect(result.manifest.codeOssCommit).toBe(item.commit);
+    expect(result.manifest.appDirectory).toBe("VSCode-darwin-arm64/QDevBot Desktop.app");
     expect(result.manifest.universal).toBe(false);
     expect(result.manifest.managedRuntimeBundled).toBe(true);
     expect(result.manifest.managedRuntimeId).toBe(item.runtime.manifest.runtimeId);

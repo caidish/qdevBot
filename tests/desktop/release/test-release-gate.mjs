@@ -368,6 +368,11 @@ test("package evidence fails closed on a tampered module, app hash, or manifest 
   write(alias.manifestPath, JSON.stringify(alias.manifest));
   assert.throws(() => verifyPackageEvidence({ appPath: alias.appPath, manifestPath: alias.manifestPath, repoRoot, runtimeVerifier: () => alias.runtime }), /appDirectory/);
 
+  const escape = packageFixture(t);
+  escape.manifest.appDirectory = `../${escape.manifest.appDirectory}`;
+  write(escape.manifestPath, JSON.stringify(escape.manifest));
+  assert.throws(() => verifyPackageEvidence({ appPath: escape.appPath, manifestPath: escape.manifestPath, repoRoot, runtimeVerifier: () => escape.runtime }), /appDirectory/);
+
   const productMock = packageFixture(t);
   write(join(productMock.appRoot, "extensions", "qdevbot-desktop", "dist", "fixture-pass.js"), "export const pass = true;\n");
   assert.throws(() => verifyPackageEvidence({ appPath: productMock.appPath, manifestPath: productMock.manifestPath, repoRoot, runtimeVerifier: () => productMock.runtime }), /mock\/fixture artifact/);

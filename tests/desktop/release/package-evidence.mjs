@@ -101,10 +101,17 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
   const manifest = json(manifestFile, "package manifest");
   if (manifest.schemaVersion !== 1 || manifest.kind !== "qdevbot-code-oss-macos-phase-one") fail("manifest identity is invalid");
   if (manifest.arch !== process.arch || manifest.universal !== false) fail("manifest architecture is not the running host architecture");
-  if (manifest.appDirectory !== basename(app)) fail("manifest appDirectory does not name the supplied app");
+  if (
+    typeof manifest.appDirectory !== "string"
+    || basename(manifest.appDirectory) !== basename(app)
+    || !manifest.appDirectory.endsWith(".app")
+  ) fail("manifest appDirectory does not name the supplied app");
   let manifestApp;
   try {
-    manifestApp = realpathSync(join(dirname(manifestFile), manifest.appDirectory));
+    const manifestRoot = dirname(manifestFile);
+    const candidate = resolve(manifestRoot, manifest.appDirectory);
+    if (!inside(manifestRoot, candidate)) fail("manifest appDirectory escapes the manifest directory");
+    manifestApp = realpathSync(candidate);
   } catch {
     fail("manifest appDirectory does not resolve beside the manifest");
   }
