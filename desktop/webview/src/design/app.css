@@ -37,6 +37,35 @@ body,
   background: var(--qdb-bg-subtle);
 }
 
+.qdb-deep-link-safe-state {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  place-items: center;
+  padding: 32px;
+  background: var(--qdb-bg-subtle);
+}
+
+.qdb-deep-link-safe-card {
+  width: min(520px, 100%);
+  padding: 36px;
+  border: 1px solid var(--qdb-border);
+  border-radius: var(--qdb-radius-lg);
+  background: var(--qdb-bg);
+}
+
+.qdb-deep-link-safe-card h1 {
+  margin: 10px 0 12px;
+  font-size: 28px;
+  letter-spacing: -0.025em;
+}
+
+.qdb-deep-link-safe-card p {
+  margin: 0 0 24px;
+  color: var(--qdb-text-secondary);
+  line-height: 1.65;
+}
+
 body {
   margin: 0;
   overflow: hidden;

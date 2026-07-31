@@ -46,6 +46,12 @@ const LIVE_SERIES_POINT_LIMIT = 10_000;
 
 export type Screen = "welcome" | "settings" | "workspace";
 export type WelcomeSection = "open" | "new" | "tutorial" | "stations" | null;
+export type DeepLinkTarget = {
+  projectId?: string | null;
+  experimentId?: string | null;
+  sessionId?: string | null;
+  safeState?: "invalid-link";
+};
 export type StreamItem =
   | { kind: "user"; id: number; sourceId?: string; text: string }
   | { kind: "assistant"; id: number; sourceId?: string; text: string }
@@ -343,6 +349,7 @@ export interface DesktopState {
   screen: Screen;
   history: Screen[];
   welcomeSection: WelcomeSection;
+  deepLinkSafeState: "invalid-link" | "not-found" | null;
   bootstrapped: boolean;
   restoreNotice: string | null;
   busy: boolean;
@@ -509,6 +516,7 @@ const initialState: DesktopState = {
   screen: "welcome",
   history: [],
   welcomeSection: null,
+  deepLinkSafeState: null,
   bootstrapped: false,
   restoreNotice: null,
   busy: false,
@@ -660,6 +668,8 @@ export class DesktopStore {
   private pendingControlExperimentId: string | null = null;
   private pendingControlSessionId: string | null = null;
   private pendingAnalysisExperimentId: string | null = null;
+  private pendingDeepLink: DeepLinkTarget | null = null;
+  private bootstrapSettled = false;
   private readonly latestHydrateBySession = new Map<string, number>();
   private readonly prefs: PrefsStore;
 
@@ -695,7 +705,7 @@ export class DesktopStore {
         : this.state.windows,
     };
     const deepLinker = (client.transportWithPicker as unknown as {
-      onDeepLink?: (listener: (target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }) => void) => void;
+      onDeepLink?: (listener: (target: DeepLinkTarget) => void) => void;
     } | null)?.onDeepLink;
     deepLinker?.((target) => this.applyDeepLink(target));
     const nativeNavigation = (client.transportWithPicker as unknown as {
@@ -1629,6 +1639,8 @@ export class DesktopStore {
           if (experiment && session) void this.hydrateSessionView(experiment, session);
         }
       }
+      this.bootstrapSettled = true;
+      this.consumePendingDeepLink();
       return;
     }
 
@@ -1642,11 +1654,19 @@ export class DesktopStore {
     } catch (error) {
       this.set({ recentsLoading: false, restoreNotice: "Recent Projects are unavailable; open a Project manually." });
       this.pushToast("error", "Launch restore failed", describeError(error));
+      this.bootstrapSettled = true;
+      this.consumePendingDeepLink();
       return;
     }
     void this.loadStations();
-    const last = recents.find((entry) => entry.available);
-    if (!last) return; // nothing to restore — stay on Welcome
+    const requestedProjectId = this.pendingDeepLink?.projectId;
+    const last = recents.find((entry) => entry.available && entry.projectId === requestedProjectId)
+      ?? recents.find((entry) => entry.available);
+    if (!last) {
+      this.bootstrapSettled = true;
+      this.consumePendingDeepLink();
+      return; // nothing to restore — stay on Welcome
+    }
     try {
       await this.openProject(last.path);
     } catch {
@@ -1654,10 +1674,13 @@ export class DesktopStore {
         restoreNotice: `Could not reopen “${last.name}” (${last.path}). It may have moved — pick another Project below.`,
       });
     }
+    this.bootstrapSettled = true;
+    this.consumePendingDeepLink();
   };
 
   /** Retry after an authoritative-state recovery failure. */
   retryBootstrap = async (): Promise<void> => {
+    this.bootstrapSettled = false;
     this.set({ bootstrapped: false, bootError: null });
     await this.bootstrap();
   };
@@ -2120,20 +2143,58 @@ export class DesktopStore {
 
   // ---------- deep link (native notification click) ----------
 
-  /** Select the Experiment/Session a native notification pointed at. */
-  applyDeepLink = (target: { projectId?: string | null; experimentId?: string | null; sessionId?: string | null }): void => {
+  /** Select the Project/Experiment/Session a native or LaunchServices URL pointed at. */
+  applyDeepLink = (target: DeepLinkTarget): void => {
+    if (target.safeState === "invalid-link") {
+      this.pendingDeepLink = null;
+      this.showDeepLinkSafeState("invalid-link");
+      return;
+    }
+    if (!this.bootstrapSettled) {
+      this.pendingDeepLink = target;
+      return;
+    }
     const project = this.state.project;
-    if (!project || !target.experimentId) return;
-    if (target.projectId && target.projectId !== project.projectId) return;
+    if (!project || (target.projectId && target.projectId !== project.projectId)) {
+      this.showDeepLinkSafeState("not-found");
+      return;
+    }
+    if (!target.experimentId) {
+      if (target.sessionId) this.showDeepLinkSafeState("not-found");
+      else this.set({ deepLinkSafeState: null, screen: "workspace" });
+      return;
+    }
     const experiment = project.experiments.find((candidate) => candidate.experimentId === target.experimentId);
-    if (!experiment) return;
+    if (!experiment) {
+      this.showDeepLinkSafeState("not-found");
+      return;
+    }
     const session = target.sessionId
       ? experiment.sessions.find((candidate) => candidate.sessionId === target.sessionId)
       : undefined;
+    if (target.sessionId && !session) {
+      this.showDeepLinkSafeState("not-found");
+      return;
+    }
     if (session) this.selectSession(experiment, session);
     else this.selectExperiment(experiment);
-    this.set({ screen: "workspace" });
+    this.set({ deepLinkSafeState: null, screen: "workspace" });
   };
+
+  dismissDeepLinkSafeState = (): void => {
+    this.set({ deepLinkSafeState: null, screen: this.state.project ? "workspace" : "welcome" });
+  };
+
+  private consumePendingDeepLink(): void {
+    const target = this.pendingDeepLink;
+    if (!target) return;
+    this.pendingDeepLink = null;
+    this.applyDeepLink(target);
+  }
+
+  private showDeepLinkSafeState(reason: "invalid-link" | "not-found"): void {
+    this.set({ deepLinkSafeState: reason, screen: "welcome", history: [], welcomeSection: null });
+  }
 
   // ---------- experiment lifecycle ----------
 

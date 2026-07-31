@@ -33,7 +33,7 @@
  
  		const activeWindowManager = this._register(new ActiveWindowManager({
  			onDidOpenMainWindow: nativeHostMainService.onDidOpenMainWindow,
-@@ -779,6 +782,31 @@
+@@ -779,8 +782,33 @@
  		this._register(new ElectronURLListener(initialProtocolUrls?.urls, urlService, windowsMainService, this.environmentMainService, this.productService, this.logService));
  
  		return initialProtocolUrls;
@@ -65,6 +65,56 @@
  	}
  
  	private setupManagedRemoteResourceUrlHandler(mainProcessElectronServer: ElectronIPCServer) {
+ 		const notFound = (): Electron.ProtocolResponse => ({ statusCode: 404, data: 'Not found' });
+ 		const remoteResourceChannel = new Lazy(() => mainProcessElectronServer.getChannel(
+@@ -994,6 +1022,15 @@
+ 		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
+ 		if (this.productService.applicationName === 'qdevbot-desktop' && !isQdevbotDesktopURL(uri)) {
+ 			this.logService.warn('QDevBot rejected an invalid or unauthorized protocol URL.');
++			if (windowsMainService.getWindowCount() === 0) {
++				await windowsMainService.open({
++					context: OpenContext.LINK,
++					cli: { ...this.environmentMainService.args },
++					forceNewWindow: true,
++					forceEmpty: true,
++				});
++			}
++			windowsMainService.sendToFocused('vscode:qdevbotDeepLinkSafeState');
+ 			return true;
+ 		}
+ 
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -49,6 +49,7 @@
+ 		else queuedDeliveries.push(message);
+ 	};
+ 	services.registerDeepLinkHandler((target) => sendToWebview({ channel: 'deep-link', target }));
++	services.registerDeepLinkSafeStateHandler(() => sendToWebview({ channel: 'deep-link-safe-state' }));
+ 	const request = async (method: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> => {
+ 		if (!attachmentReady) throw new Error('QDevBot Desktop supervisor attachment has not started.');
+ 		await attachmentReady;
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
+@@ -26,6 +26,7 @@
+ 	invokeMainSafety(action: 'refresh' | 'stop' | 'emergencyStop', input: Record<string, unknown>): Promise<unknown>;
+ 	registerCommand(command: string, handler: () => void | Promise<void>): { dispose(): void };
+ 	registerDeepLinkHandler(listener: (target: { projectId?: string; experimentId?: string; sessionId?: string }) => void): { dispose(): void };
++	registerDeepLinkSafeStateHandler(listener: () => void): { dispose(): void };
+ 	registerDelivery(listener: (input: unknown) => void): { dispose(): void };
+ 	pickDirectory(title: string): Promise<string | null>;
+ 	pickFile(title: string, filters: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
+@@ -83,6 +84,11 @@
+ 					return true;
+ 				},
+ 			}),
++			registerDeepLinkSafeStateHandler: (listener) => {
++				const handler = () => listener();
++				sandboxApi.ipcRenderer.on('vscode:qdevbotDeepLinkSafeState', handler);
++				return { dispose: () => sandboxApi.ipcRenderer.removeListener('vscode:qdevbotDeepLinkSafeState', handler) };
++			},
+ 			registerDelivery: (listener) => commandApi.CommandsRegistry.registerCommand('qdevbot.internal.deliver', (_accessor: unknown, input: unknown) => listener(input)),
+ 			async pickDirectory(title) {
+ 				const selected = await fileDialogService.showOpenDialog({ title, qdevbotPurpose: 'project', canSelectFiles: false, canSelectFolders: true, canSelectMany: false });
 --- /dev/null
 +++ b/src/vs/code/electron-main/qdevbotBackgroundNotifications.ts
 @@ -0,0 +1,99 @@

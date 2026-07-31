@@ -75,6 +75,26 @@ function setup() {
 }
 
 describe("authoritative per-Session view projection", () => {
+  it("queues cold deep links until restore, resolves exact entities, and fails closed to a branded safe state", async () => {
+    const { project, experiment, first, second, store } = setup();
+    store.applyDeepLink({ projectId: project.projectId, experimentId: experiment.experimentId, sessionId: second.sessionId });
+    await store.bootstrap();
+    await vi.waitFor(() => expect(store.getState().selection.sessionId).toBe(second.sessionId));
+    expect(store.getState().deepLinkSafeState).toBeNull();
+
+    store.applyDeepLink({ safeState: "invalid-link" });
+    expect(store.getState()).toMatchObject({ deepLinkSafeState: "invalid-link", screen: "welcome" });
+    expect(store.getState().selection.sessionId).toBe(second.sessionId);
+
+    store.applyDeepLink({ projectId: project.projectId, experimentId: experiment.experimentId, sessionId: first.sessionId });
+    expect(store.getState()).toMatchObject({ deepLinkSafeState: null, screen: "workspace" });
+    expect(store.getState().selection.sessionId).toBe(first.sessionId);
+
+    store.applyDeepLink({ projectId: project.projectId, experimentId: "missing-experiment", sessionId: "missing-session" });
+    expect(store.getState()).toMatchObject({ deepLinkSafeState: "not-found", screen: "welcome" });
+    expect(store.getState().selection.sessionId).toBe(first.sessionId);
+  });
+
   it("keeps A/B hydration and live events isolated when responses arrive out of order", async () => {
     const { experiment, first, second, transport, client, store, enqueueView } = setup();
     const firstHydrate = enqueueView(first.sessionId);

@@ -471,6 +471,20 @@ describe("primary Workbench executable source architecture", () => {
     expect(walk(application).filter((node): node is ts.NewExpression => ts.isNewExpression(node) && node.expression.getText(application) === "Notification")).toHaveLength(1);
   });
 
+  it("WB-DEEP-SRC-02 sends rejected OS URLs only to the fixed branded safe-state channel", () => {
+    const application = sourceFile(applicationPath);
+    const host = sourceFile(hostPath);
+    const services = sourceFile(join(preparedRoot, "src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts"));
+    const sends = calls(application, "sendToFocused").filter((call) => (
+      expressionName(call.expression) === "windowsMainService.sendToFocused"
+      && ts.isStringLiteral(call.arguments[0])
+      && call.arguments[0].text === "vscode:qdevbotDeepLinkSafeState"
+    ));
+    expect(sends, "Electron main must emit one payload-free safe-state signal for invalid URLs").toHaveLength(1);
+    expect(literalStrings(services).filter((value) => value === "vscode:qdevbotDeepLinkSafeState")).toHaveLength(2);
+    expect(literalStrings(host).filter((value) => value === "deep-link-safe-state")).toHaveLength(1);
+  });
+
   it("WB-CSP-SRC-01 emits the exact nonce policy and explicit scripts-without-forms content options", () => {
     const host = sourceFile(hostPath);
     const webviewCalls = calls(host, "createWebviewElement");
