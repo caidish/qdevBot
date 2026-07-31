@@ -370,6 +370,8 @@ export class DesktopSimulatedStationSafetyProvider implements DesktopStationSafe
     const result = await this.service.verifySafetyState(operationId);
     return {
       operationId,
+      safe: true as const,
+      ruleId: "simulated-safe-v1",
       readbacks: [{
         instrument: "demo_gate",
         parameter: "dac1",

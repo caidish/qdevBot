@@ -145,7 +145,11 @@ export {
   type DesktopLifecycleEventSink,
   type StartExperimentInput,
 } from "./desktop/lifecycle-supervisor.js";
-export { LocalDesktopRuntimeDriver } from "./desktop/local-runtime-driver.js";
+export {
+  LocalDesktopRuntimeDriver,
+  type DesktopInstrMcpClient,
+  type LocalDesktopRuntimeDriverOptions,
+} from "./desktop/local-runtime-driver.js";
 export {
   DesktopAdapter,
   type DesktopAdapterOptions,

@@ -7,7 +7,10 @@ import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
 import { subscribeToSession } from "../events.js";
 import { matchCommandsWithInfo } from "../tui/commands.js";
-import { DesktopHarnessCommandExecutor } from "./harness-commands.js";
+import {
+  DesktopHarnessCommandExecutor,
+  type DesktopHarnessStopReconciliation,
+} from "./harness-commands.js";
 import {
   DESKTOP_REQUEST_METHODS,
   DESKTOP_ADAPTER_CAPABILITIES,
@@ -29,6 +32,7 @@ import {
   type DesktopRequestMethod,
   type DesktopResponse,
   type DesktopSessionViewItem,
+  type DesktopStationControlDescriptorV1,
   type DesktopStationHealth,
   type DesktopStationSummary,
   type DesktopTutorialJourneyState,
@@ -295,6 +299,7 @@ export interface DesktopAgentBridge {
   readonly sessionRef?: string;
   prompt(text: string): Promise<void>;
   abort(): Promise<void>;
+  reconcileForStop(timeoutMs: number): Promise<DesktopHarnessStopReconciliation>;
   dispose(): Promise<void>;
   continueAfterResume(health?: DesktopStationHealth): Promise<void>;
   subscribe(listener: (event: DesktopAgentBridgeEvent) => void): () => void;
@@ -345,6 +350,7 @@ export interface DesktopAdapterOptions {
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
   recentProjects?: DesktopRecentProjects;
   createRuntimeDriver?: (project: DesktopProjectStore) => DesktopRuntimeDriver;
+  allowHeadlessSafetyProviderOnlyControl?: boolean;
   adapterVersion?: string;
   codeOssRevision?: string;
 }
@@ -419,6 +425,10 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
     await this.commands.abort();
   }
 
+  async reconcileForStop(timeoutMs: number): Promise<DesktopHarnessStopReconciliation> {
+    return this.commands.reconcileForStop(timeoutMs);
+  }
+
   async dispose(): Promise<void> {
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
     await this.bot.dispose();
@@ -472,6 +482,7 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
         status: task.status,
         startedAt: task.startedAt,
       })) ?? [],
+      execution: this.commands.getExecutionState(),
       model: {
         provider: model?.provider ?? "unknown",
         modelId: model?.id ?? "unknown",
@@ -650,14 +661,22 @@ export class DesktopAdapter {
     this.stationDriverProbeService = options.stationDriverProbeService ?? null;
     this.driverProbeSandbox = options.driverProbeSandbox ?? null;
     this.stationRegistry = options.stationRegistry ?? null;
-    this.stationRegistry?.configureDriverProbeReceiptVerifier(this.stationDriverProbeReceiptVerifier);
-    this.stationRegistry?.configureDriverProbeRuntimeVerifier(this.stationDriverProbeRuntimeVerifier);
-    this.stationRegistry?.configureDriverExecutionAuthorizationReceiptVerifier(
-      this.stationDriverExecutionAuthorizationReceiptVerifier,
-    );
-    this.stationRegistry?.configureDriverExecutionAuthorizationRuntimeVerifier(
-      this.stationDriverExecutionAuthorizationRuntimeVerifier,
-    );
+    if (this.stationRegistry && !this.stationRegistry.hasDriverProbeReceiptVerifier()) {
+      this.stationRegistry.configureDriverProbeReceiptVerifier(this.stationDriverProbeReceiptVerifier);
+    }
+    if (this.stationRegistry && !this.stationRegistry.hasDriverProbeRuntimeVerifier()) {
+      this.stationRegistry.configureDriverProbeRuntimeVerifier(this.stationDriverProbeRuntimeVerifier);
+    }
+    if (this.stationRegistry && !this.stationRegistry.hasDriverExecutionAuthorizationReceiptVerifier()) {
+      this.stationRegistry.configureDriverExecutionAuthorizationReceiptVerifier(
+        this.stationDriverExecutionAuthorizationReceiptVerifier,
+      );
+    }
+    if (this.stationRegistry && !this.stationRegistry.hasDriverExecutionAuthorizationRuntimeVerifier()) {
+      this.stationRegistry.configureDriverExecutionAuthorizationRuntimeVerifier(
+        this.stationDriverExecutionAuthorizationRuntimeVerifier,
+      );
+    }
     this.checkStation = options.checkStation ?? ((station, allowIdentityQueries) => this.stationHealthService.check(
       station,
       this.requireProject().projectPath,
@@ -667,6 +686,8 @@ export class DesktopAdapter {
     this.createRuntimeDriver = options.createRuntimeDriver
       ?? ((project) => new LocalDesktopRuntimeDriver({
         projectPath: project.projectPath,
+        configDirectory: this.configService.configDirectory,
+        allowHeadlessSafetyProviderOnlyControl: options.allowHeadlessSafetyProviderOnlyControl,
         pythonPath: this.runtimeEnvironmentService.getSelectedPythonPath(),
         stationSnapshotExecutionAuthorizationVerifier: (authorization, receipt, snapshot) => {
           if (!this.stationDriverExecutionAuthorizationReceiptVerifier(authorization, receipt)) return false;
@@ -713,6 +734,9 @@ export class DesktopAdapter {
         case "initialize":
           return await this.initialize(request as DesktopRequest<"initialize">) as DesktopResponse<M>;
         case "prompt": {
+          if (this.lifecycle?.getStatus().safetyLock) {
+            throw new Error("Hardware writes are blocked by the safety lock until cleanup and Station state are explicitly verified.");
+          }
           const binding = this.requireAgentBinding(request.sessionId);
           failureContext = { experimentId: binding.experimentId, sessionId: binding.sessionId };
           await binding.agent.prompt((request.payload as { text: string }).text);
@@ -1101,40 +1125,44 @@ export class DesktopAdapter {
             this.mcpEndpoint = result.mcpEndpoint ?? null;
           }
           let binding: DesktopAgentBinding | null = null;
-          try {
-            binding = await this.createSessionAgent({
-              cwd: project.projectPath,
-              model: payload.model,
-              thinkingLevel: payload.thinkingLevel,
-              profile: payload.profile ?? "measurement",
-              instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
-              instrumentAccess: payload.kernelMode === "control" ? "required" : "disabled",
-            }, payload.experimentId, result.session.sessionId, payload.kernelMode);
-            if (binding.agent.sessionRef) {
-              result.session = project.updateSession(result.session.sessionId, {
-                qdevbotSessionRef: binding.agent.sessionRef,
-              });
+          const safetyOnly = payload.kernelMode === "control"
+            && result.runtime.controlFrontend?.phase === "safety-only";
+          if (!safetyOnly) {
+            try {
+              binding = await this.createSessionAgent({
+                cwd: project.projectPath,
+                model: payload.model,
+                thinkingLevel: payload.thinkingLevel,
+                profile: payload.profile ?? "measurement",
+                instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
+                instrumentAccess: payload.kernelMode === "control" ? "required" : "disabled",
+              }, payload.experimentId, result.session.sessionId, payload.kernelMode);
+              if (binding.agent.sessionRef) {
+                result.session = project.updateSession(result.session.sessionId, {
+                  qdevbotSessionRef: binding.agent.sessionRef,
+                });
+              }
+              if (result.stationHealth) {
+                await binding.agent.continueAfterResume(result.stationHealth);
+              }
+              if (payload.kernelMode === "control") {
+                this.observeTutorialAuthority({
+                  type: "control-ready",
+                  projectId: project.getProject().projectId,
+                  experimentId: payload.experimentId,
+                  sessionId: result.session.sessionId,
+                });
+              }
+            } catch (error) {
+              if (binding) await this.disposeBinding(binding).catch(() => {});
+              if (payload.kernelMode === "control") {
+                await lifecycle.stopExperiment(payload.experimentId, "user").catch(() => {});
+              } else {
+                await lifecycle.stopAnalysisSession(result.session.sessionId, "user").catch(() => {});
+              }
+              emitAuthoritativeProject(result.session.sessionId);
+              throw error;
             }
-            if (result.stationHealth) {
-              await binding.agent.continueAfterResume(result.stationHealth);
-            }
-            if (payload.kernelMode === "control") {
-              this.observeTutorialAuthority({
-                type: "control-ready",
-                projectId: project.getProject().projectId,
-                experimentId: payload.experimentId,
-                sessionId: result.session.sessionId,
-              });
-            }
-          } catch (error) {
-            if (binding) await this.disposeBinding(binding).catch(() => {});
-            if (payload.kernelMode === "control") {
-              await lifecycle.stopExperiment(payload.experimentId, "user").catch(() => {});
-            } else {
-              await lifecycle.stopAnalysisSession(result.session.sessionId, "user").catch(() => {});
-            }
-            emitAuthoritativeProject(result.session.sessionId);
-            throw error;
           }
           this.appendAudit("lifecycle", "Experiment Session started", {
             sessionId: result.session.sessionId,
@@ -1158,16 +1186,62 @@ export class DesktopAdapter {
         }
         case "experiment.stop.preview": {
           const payload = request.payload as DesktopRequest<"experiment.stop.preview">["payload"];
-          this.requireProject(payload.projectId);
+          const project = this.requireProject(payload.projectId);
+          const experiment = project.getProject().experiments.find(
+            (candidate) => candidate.experimentId === payload.experimentId,
+          );
+          if (!experiment?.stationSnapshotId) throw new Error("The Experiment has no frozen Station snapshot to preview.");
+          const declaredPreserveAllowed = this.preserveDeclaredStateAllowed(payload.experimentId);
+          const frozenProvider = this.frozenSafetyProviderTuple(payload.experimentId);
+          const runtimeSafetyProvider = await this.runtimeDriver?.previewSafetyFinalization?.(
+            experiment.stationSnapshotId,
+            { preserveDeclaredState: false },
+          );
+          const safetyProvider = runtimeSafetyProvider ?? {
+            preserveDeclaredStateAllowed: declaredPreserveAllowed,
+            authoritySha256: "unavailable",
+            ...frozenProvider,
+          };
           const harness = this.getControlAgent(payload.experimentId)?.agent.getHarnessState();
           const affectedTasks = [
-            ...(harness?.backgroundTasks ?? []).map((task) => ({ id: task.id, label: task.toolName, status: task.status })),
+            ...(harness?.execution.agentTurnRunning
+              ? [{ id: "agent-turn", label: "Agent turn", status: "running" }]
+              : []),
+            ...(harness?.goal
+              ? [{ id: harness.goal.id, label: harness.goal.objective, status: harness.goal.status }]
+              : []),
+            ...(harness?.loop.active
+              ? [{ id: "agent-loop", label: `Loop iteration ${harness.loop.iteration}`, status: "running" }]
+              : []),
+            ...(harness?.backgroundTasks ?? [])
+              .filter((task) => task.status === "running")
+              .map((task) => ({ id: task.id, label: task.toolName, status: task.status })),
             ...(harness?.subagents ?? []).map((task) => ({ id: task.id, label: task.task, status: task.status })),
+            ...(this.observabilitySnapshot?.experimentId === payload.experimentId
+              ? this.observabilitySnapshot.measurements.flatMap((measurement) => (
+                measurement.progress && ["queued", "running"].includes(measurement.progress.status)
+                  ? [{
+                      id: measurement.measurementId,
+                      label: measurement.measurementId,
+                      status: measurement.progress.status,
+                    }]
+                  : []
+              ))
+              : []),
           ];
           return this.success(request, {
             affectedTasks,
-            preserveDeclaredStateAllowed: false,
+            preserveDeclaredStateAllowed: safetyProvider.preserveDeclaredStateAllowed,
             safetyFinalizationSummary: "Stop active work, run the frozen Station safety-finalization plan, verify fresh readbacks, then tear down control runtime.",
+            ...(runtimeSafetyProvider ? {
+              safetyProvider: {
+                providerId: safetyProvider.providerId,
+                providerRevision: safetyProvider.providerRevision,
+                authorization: "verified",
+                packageIntegrity: "verified",
+              },
+            } : {}),
+            finalReadbacks: this.frozenFinalReadbacks(payload.experimentId),
           }) as DesktopResponse<M>;
         }
         case "experiment.stop": {
@@ -1179,14 +1253,34 @@ export class DesktopAdapter {
             experimentId: control?.experimentId ?? payload.experimentId,
             sessionId: control?.sessionId ?? binding?.sessionId ?? null,
           };
-          await binding?.agent.abort().catch(() => {});
+          const preserveDeclaredState = payload.preserveDeclaredState ?? false;
+          if (preserveDeclaredState && !this.preserveDeclaredStateAllowed(payload.experimentId)) {
+            throw new Error("preserveDeclaredState is unsupported by the frozen Station safety provider.");
+          }
+          let reconciliationError: Error | undefined;
+          if (binding) {
+            const reconciliation = await binding.agent.reconcileForStop(30_000);
+            if (reconciliation.sessionAbortError) {
+              reconciliationError = new Error(`Agent session abort failed during Stop reconciliation: ${reconciliation.sessionAbortError}`);
+            } else if (reconciliation.agentTurnRemaining) {
+              reconciliationError = new Error("Agent turn remains active after Stop reconciliation.");
+            } else if (reconciliation.modeRemaining) {
+              reconciliationError = new Error("Agent goal or loop mode remains active after Stop reconciliation.");
+            } else if (reconciliation.background.remainingIds.length > 0) {
+              reconciliationError = new Error(`Background work remains after Stop reconciliation: ${reconciliation.background.remainingIds.join(", ")}.`);
+            } else if (reconciliation.subagents.remainingIds.length > 0) {
+              reconciliationError = new Error(`Subagent work remains after Stop reconciliation: ${reconciliation.subagents.remainingIds.join(", ")}.`);
+            }
+          }
           const result = await this.requireLifecycle().stopExperiment(
             payload.experimentId,
             "user",
-            payload.preserveDeclaredState ?? false,
+            preserveDeclaredState,
+            reconciliationError,
           );
           if (binding) await this.disposeBinding(binding);
           this.mcpEndpoint = null;
+          if (reconciliationError) throw reconciliationError;
           this.appendAudit("lifecycle", "Experiment stopped", {
             sessionId: result.session.sessionId,
             finalReadbacks: result.finalReadbacks,
@@ -1207,12 +1301,27 @@ export class DesktopAdapter {
             experimentId: control?.experimentId ?? payload.experimentId,
             sessionId: control?.sessionId ?? binding?.sessionId ?? null,
           };
-          await binding?.agent.abort().catch(() => {});
           let result;
           try {
-            result = await this.requireLifecycle().emergencyStop(payload.experimentId, payload.reason);
+            result = await this.requireLifecycle().emergencyStop(
+              payload.experimentId,
+              payload.reason,
+              binding
+                ? async () => {
+                    let abort: Promise<void>;
+                    try {
+                      abort = binding.agent.abort();
+                    } catch (error) {
+                      abort = Promise.reject(error);
+                    }
+                    const dispose = this.disposeBinding(binding);
+                    const results = await Promise.allSettled([abort, dispose]);
+                    const failure = results.find((candidate) => candidate.status === "rejected");
+                    if (failure?.status === "rejected") throw failure.reason;
+                  }
+                : undefined,
+            );
           } finally {
-            if (binding) await this.disposeBinding(binding);
             this.mcpEndpoint = null;
           }
           this.appendAudit("safety", "Emergency Stop requested", {
@@ -1221,10 +1330,18 @@ export class DesktopAdapter {
             safetyLock: result.runtime.safetyLock,
           }, payload.experimentId, result.session.sessionId);
           return this.success(request, {
+            operationId: result.operationId,
             session: result.session,
             runtime: result.runtime,
             safetyLock: result.runtime.safetyLock,
+            ...(result.safetyRuleId ? { safetyRuleId: result.safetyRuleId } : {}),
             finalReadbacks: result.finalReadbacks,
+            ...(result.finalReadbackEvidence
+              ? { finalReadbackEvidence: result.finalReadbackEvidence }
+              : {}),
+            ...(result.stepResults
+              ? { stepResults: result.stepResults.filter((step) => step.phase !== "cleanup") }
+              : {}),
           }, result.session.sessionId) as DesktopResponse<M>;
         }
         case "runtime.status":
@@ -1289,9 +1406,14 @@ export class DesktopAdapter {
             payload.experimentId,
             payload.confirmVerifiedRecovery,
           );
-          this.appendAudit("safety", "Safety-state-unknown lock resolved after provider verification", {
-            verificationReadbacks: result.verificationReadbacks,
-          }, payload.experimentId);
+          const recoveryEvidence = this.requireLifecycle().getLastRecoveryEvidence();
+          if (!recoveryEvidence) throw new Error("Verified safety recovery evidence is unavailable.");
+          this.appendAudit(
+            "safety",
+            "Safety-state-unknown lock resolved after provider verification",
+            recoveryEvidence,
+            payload.experimentId,
+          );
           this.emit("notification", {
             severity: "success",
             title: "Station safety state verified",
@@ -1801,6 +1923,12 @@ export class DesktopAdapter {
           this.requireProject(payload.projectId);
           const station = this.requireStationRegistry().get(payload.stationId);
           const health = await this.checkStation(station, payload.allowIdentityQueries);
+          const frozenExperiment = this.requireProject().getProject().experiments.find(
+            (candidate) => candidate.stationId === station.stationId && candidate.stationSnapshotId,
+          );
+          const providerVerification = frozenExperiment?.stationSnapshotId
+            ? await this.runtimeDriver?.verifySafetyState(frozenExperiment.stationSnapshotId)
+            : undefined;
           const status = health.endpointStatus !== "reachable" || health.failures.length > 0
             ? "failed" as const
             : health.instruments.some((instrument) => instrument.status === "degraded")
@@ -1814,7 +1942,13 @@ export class DesktopAdapter {
             failures: health.failures,
             safetyLock: health.safetyLock,
           });
-          return this.success(request, { station: this.stationSummary(updated), health }) as DesktopResponse<M>;
+          return this.success(request, {
+            station: this.stationSummary(updated),
+            health,
+            ...(providerVerification?.provider
+              ? { safetyProvider: providerVerification.provider }
+              : {}),
+          }) as DesktopResponse<M>;
         }
         case "project.files.list": {
           const payload = request.payload as { projectId: string; relativePath?: string };
@@ -2040,12 +2174,19 @@ export class DesktopAdapter {
       } else {
         this.emit("agent.error", payload, request.requestId);
       }
-      return this.failure(
+      const failure = this.failure(
         request,
         "DESKTOP_OPERATION_FAILED",
         error instanceof Error ? error.message : String(error),
         true,
+        error && typeof error === "object" && "details" in error
+          ? (error as { details?: unknown }).details
+          : undefined,
       );
+      if (failure.sessionId === null && failureContext?.sessionId) {
+        failure.sessionId = failureContext.sessionId;
+      }
+      return failure;
     }
   }
 
@@ -2078,6 +2219,7 @@ export class DesktopAdapter {
       capabilities: [...DESKTOP_ADAPTER_CAPABILITIES],
       project: this.requireProject().getProject(),
       runtime: this.runtimeStatus(),
+      safety: this.requireLifecycle().getSafetyState(),
     });
   }
 
@@ -2346,6 +2488,92 @@ export class DesktopAdapter {
     const control = this.lifecycle?.getControlSession();
     if (!control || experimentId && control.experimentId !== experimentId) return null;
     return this.agentsBySession.get(control.sessionId) ?? null;
+  }
+
+  private preserveDeclaredStateAllowed(experimentId: string): boolean {
+    const project = this.requireProject();
+    const experiment = project.getProject().experiments.find(
+      (candidate) => candidate.experimentId === experimentId,
+    );
+    if (!experiment?.stationSnapshotId) return false;
+    const snapshotRoot = resolve(
+      project.projectPath,
+      ".qdevbot",
+      "station-snapshots",
+      experiment.stationSnapshotId,
+    );
+    const manifestPath = join(snapshotRoot, "snapshot.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      snapshotId?: unknown;
+      controlDescriptorPath?: unknown;
+      controlDescriptorHash?: unknown;
+      safetyProvider?: { providerId?: unknown; providerRevision?: unknown };
+      executionTrustStatus?: unknown;
+    };
+    if (
+      manifest.snapshotId !== experiment.stationSnapshotId
+      || typeof manifest.controlDescriptorPath !== "string"
+      || typeof manifest.controlDescriptorHash !== "string"
+    ) throw new Error("Frozen Station safety authority is invalid.");
+    const descriptorPath = resolve(manifest.controlDescriptorPath);
+    if (!descriptorPath.startsWith(`${snapshotRoot}/`)) {
+      throw new Error("Frozen Station safety descriptor escaped its snapshot authority.");
+    }
+    const descriptorBytes = readFileSync(descriptorPath);
+    if (createHash("sha256").update(descriptorBytes).digest("hex") !== manifest.controlDescriptorHash) {
+      throw new Error("Frozen Station safety descriptor no longer matches its authority hash.");
+    }
+    const descriptor = JSON.parse(descriptorBytes.toString("utf8")) as DesktopStationControlDescriptorV1;
+    if (
+      descriptor.schemaVersion !== "qdevbot.station-control/1"
+      || descriptor.safetyProvider.providerId !== manifest.safetyProvider?.providerId
+      || descriptor.safetyProvider.providerRevision !== manifest.safetyProvider?.providerRevision
+      || typeof descriptor.safetyProvider.preserveStateSupported !== "boolean"
+    ) throw new Error("Frozen Station safety provider authority is invalid.");
+    if (
+      descriptor.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
+      && (
+        descriptor.safetyProvider.providerRevision !== SIMULATED_STATION_PROVIDER_REVISION
+        || manifest.executionTrustStatus !== "bundled-pinned"
+        || canonicalJson(descriptor) !== canonicalJson(simulatedStationControlDescriptor())
+      )
+    ) {
+      throw new Error("Frozen simulated Station authority does not match the exact bundled provider revision.");
+    }
+    return descriptor.safetyProvider.preserveStateSupported;
+  }
+
+  private frozenFinalReadbacks(experimentId: string): Array<{ instrument: string; parameter: string }> {
+    this.preserveDeclaredStateAllowed(experimentId);
+    const project = this.requireProject();
+    const experiment = project.getProject().experiments.find(
+      (candidate) => candidate.experimentId === experimentId,
+    );
+    if (!experiment?.stationSnapshotId) return [];
+    const snapshotRoot = resolve(project.projectPath, ".qdevbot", "station-snapshots", experiment.stationSnapshotId);
+    const manifest = JSON.parse(readFileSync(join(snapshotRoot, "snapshot.json"), "utf8")) as {
+      controlDescriptorPath: string;
+    };
+    const descriptor = JSON.parse(readFileSync(manifest.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
+    return structuredClone(descriptor.safetyProvider.finalReadbacks);
+  }
+
+  private frozenSafetyProviderTuple(experimentId: string): { providerId: string; providerRevision: string } {
+    this.preserveDeclaredStateAllowed(experimentId);
+    const project = this.requireProject();
+    const experiment = project.getProject().experiments.find(
+      (candidate) => candidate.experimentId === experimentId,
+    );
+    if (!experiment?.stationSnapshotId) throw new Error("The Experiment has no frozen Station snapshot.");
+    const snapshotRoot = resolve(project.projectPath, ".qdevbot", "station-snapshots", experiment.stationSnapshotId);
+    const manifest = JSON.parse(readFileSync(join(snapshotRoot, "snapshot.json"), "utf8")) as {
+      controlDescriptorPath: string;
+    };
+    const descriptor = JSON.parse(readFileSync(manifest.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
+    return {
+      providerId: descriptor.safetyProvider.providerId,
+      providerRevision: descriptor.safetyProvider.providerRevision,
+    };
   }
 
   private requireProject(projectId?: string): DesktopProjectStore {
@@ -2725,6 +2953,9 @@ export class DesktopAdapter {
           summary: payload.summary,
           recoverable: payload.recoverable,
           affectedSessionId: payload.affectedSessionId,
+          operationId: payload.operationId,
+          timeoutMs: payload.timeoutMs,
+          detail: payload.detail,
         }, ...context);
         break;
       }
@@ -2748,10 +2979,8 @@ export class DesktopAdapter {
         break;
       }
       case "safety.resolved": {
-        const payload = event.payload as DesktopEventPayloads["safety.resolved"];
-        this.appendAudit("safety", "Safety lock resolved after explicit fresh verification", {
-          verificationReadbacks: payload.verificationReadbacks,
-        }, ...context);
+        // The request handler appends the single durable recovery audit with
+        // the original operation, provider verification, and final evidence.
         break;
       }
       case "experiment.stopped": {
@@ -3063,7 +3292,11 @@ export class DesktopAdapter {
     };
     return {
       ...lifecycle,
-      agent: hasAgent ? lifecycle.agent === "busy" ? "busy" as const : "ready" as const : lifecycle.agent,
+      agent: lifecycle.safetyLock
+        ? lifecycle.agent
+        : lifecycle.agent === "failed"
+        ? "failed" as const
+        : hasAgent ? lifecycle.agent === "busy" ? "busy" as const : "ready" as const : lifecycle.agent,
     };
   }
 
@@ -3086,13 +3319,14 @@ export class DesktopAdapter {
     code: string,
     message: string,
     recoverable: boolean,
+    details?: unknown,
   ): DesktopResponse<M> {
     return {
       schemaVersion: DESKTOP_SCHEMA_VERSION,
       requestId: request.requestId,
       sessionId: request.sessionId,
       ok: false,
-      error: { code, message, recoverable },
+      error: { code, message, recoverable, ...(details === undefined ? {} : { details }) },
     };
   }
 }

@@ -364,12 +364,20 @@ export class DesktopStationRegistry {
     this.driverExecutionAuthorizationReceiptVerifier = verifier;
   }
 
+  hasDriverExecutionAuthorizationReceiptVerifier(): boolean {
+    return this.driverExecutionAuthorizationReceiptVerifier !== null;
+  }
+
   configureDriverExecutionAuthorizationRuntimeVerifier(verifier: DesktopStationDriverExecutionAuthorizationRuntimeVerifier): void {
     if (typeof verifier !== "function") throw new Error("Station driver execution authorization runtime verifier is invalid.");
     if (this.driverExecutionAuthorizationRuntimeVerifier && this.driverExecutionAuthorizationRuntimeVerifier !== verifier) {
       throw new Error("Station driver execution authorization runtime verifier is already configured.");
     }
     this.driverExecutionAuthorizationRuntimeVerifier = verifier;
+  }
+
+  hasDriverExecutionAuthorizationRuntimeVerifier(): boolean {
+    return this.driverExecutionAuthorizationRuntimeVerifier !== null;
   }
 
   revalidateDriverProbeEvidence(): string[] {

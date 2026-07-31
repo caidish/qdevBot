@@ -30,6 +30,7 @@ export interface DesktopStationSafetyProvider {
   checkHealth(snapshotId: string, allowIdentityQueries: boolean): Promise<{
     healthy: boolean;
     readbacks: DesktopStationSafetyReadback[];
+    verificationEvidence?: unknown;
   }>;
   abort(operationId: string): Promise<{ operationId: string; steps: DesktopStationSafetyStep[] }>;
   finalize(operationId: string, preserveDeclaredState: boolean): Promise<{
@@ -38,6 +39,8 @@ export interface DesktopStationSafetyProvider {
   }>;
   readFinal(operationId: string): Promise<{
     operationId: string;
+    safe?: boolean;
+    ruleId?: string;
     readbacks: DesktopStationSafetyReadback[];
   }>;
 }

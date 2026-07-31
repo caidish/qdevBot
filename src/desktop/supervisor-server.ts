@@ -163,6 +163,19 @@ export async function startDesktopSupervisorServer(
     checkStation: options.checkStation,
     recentProjects: options.recentProjects,
     createRuntimeDriver: options.createRuntimeDriver,
+    // Supplying the complete service/bridge set is an explicit embedded
+    // safety composition. A partial override is not enough to enable it.
+    // The normal CLI/Code OSS supervisor keeps the interactive frontend gate
+    // mandatory. Even embedded compositions can fall back only for an exact
+    // reviewed external safety provider, and the runtime keeps normal writes
+    // fenced at the persisted lowest-level broker boundary.
+    allowHeadlessSafetyProviderOnlyControl: options.allowHeadlessSafetyProviderOnlyControl
+      ?? (
+        options.createAgentBridge !== undefined
+        && options.configService !== undefined
+        && options.runtimeEnvironmentService !== undefined
+        && options.stationRegistry !== undefined
+      ),
     adapterVersion: options.adapterVersion,
     codeOssRevision: options.codeOssRevision,
   });

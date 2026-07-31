@@ -14,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   canonicalStationSafetyAuthorizationHash,
   canonicalStationSafetyAuthorityHash,
@@ -38,6 +38,11 @@ export interface IssueDesktopStationSafetyAuthorizationInput {
 }
 
 interface StoredAuthorizationEnvelope extends DesktopStationSafetyAuthorizationEvidence {}
+
+export interface DesktopStationSafetyProviderAuthorizationStorage {
+  configDirectory: string;
+  projectPath: string;
+}
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
@@ -177,15 +182,44 @@ function writePrivateNoReplaceAtomic(path: string, content: string): void {
 }
 
 export class DesktopStationSafetyProviderAuthorizationService {
+  readonly storagePath: string;
   private readonly keyPath: string;
+  private readonly keyStoragePath: string;
   private readonly authorizationsPath: string;
   private readonly hostKey: Buffer;
 
-  constructor(readonly storagePath: string) {
-    const root = resolve(storagePath);
-    ensurePrivateDirectory(root);
-    this.keyPath = join(root, KEY_FILE);
-    this.authorizationsPath = join(root, "authorizations");
+  constructor(storage: string | DesktopStationSafetyProviderAuthorizationStorage) {
+    if (typeof storage === "string") {
+      this.storagePath = resolve(storage);
+      this.keyStoragePath = this.storagePath;
+    } else {
+      const projectPath = resolve(storage.projectPath);
+      const configDirectory = resolve(storage.configDirectory);
+      const configRelativeToProject = relative(projectPath, configDirectory);
+      if (
+        configRelativeToProject === ""
+        || (configRelativeToProject !== ".." && !configRelativeToProject.startsWith(`..${sep}`) && !isAbsolute(configRelativeToProject))
+      ) {
+        throw new Error("Trusted QDevBot config for the Station safety key must be outside the Project.");
+      }
+      this.keyStoragePath = join(configDirectory, "station-safety");
+      this.storagePath = join(projectPath, ".qdevbot", "station-safety-authorizations");
+    }
+    ensurePrivateDirectory(this.keyStoragePath);
+    ensurePrivateDirectory(this.storagePath);
+    if (typeof storage !== "string") {
+      const canonicalProjectPath = realpathSync(resolve(storage.projectPath));
+      const canonicalKeyStoragePath = realpathSync(this.keyStoragePath);
+      const canonicalRelative = relative(canonicalProjectPath, canonicalKeyStoragePath);
+      if (
+        canonicalRelative === ""
+        || (canonicalRelative !== ".." && !canonicalRelative.startsWith(`..${sep}`) && !isAbsolute(canonicalRelative))
+      ) {
+        throw new Error("Trusted QDevBot config for the Station safety key must be outside the Project.");
+      }
+    }
+    this.keyPath = join(this.keyStoragePath, KEY_FILE);
+    this.authorizationsPath = join(this.storagePath, "authorizations");
     ensurePrivateDirectory(this.authorizationsPath);
     if (!existsSync(this.keyPath)) {
       const descriptor = openSync(
@@ -322,6 +356,7 @@ export class DesktopStationSafetyProviderAuthorizationService {
   }
 
   private requireSafeStorage(): void {
+    ensurePrivateDirectory(this.keyStoragePath);
     ensurePrivateDirectory(resolve(this.storagePath));
     ensurePrivateDirectory(this.authorizationsPath);
     requirePrivateFile(this.keyPath, "Station safety host key");

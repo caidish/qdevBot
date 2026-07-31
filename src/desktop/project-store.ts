@@ -90,6 +90,13 @@ function requireNonEmptyName(value: string, label: string): string {
   return name;
 }
 
+function requireSafeStationSnapshotId(value: string): string {
+  if (!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(value)) {
+    throw new Error("Unsafe or invalid stationSnapshotId in QDevBot Desktop Project metadata.");
+  }
+  return value;
+}
+
 function parseMetadata(path: string): ProjectMetadata {
   if (lstatSync(path).isSymbolicLink()) throw new Error("Project metadata cannot be a symbolic link.");
   const metadata = JSON.parse(readFileSync(path, "utf8")) as Partial<ProjectMetadata>;
@@ -127,6 +134,12 @@ function parseMetadata(path: string): ProjectMetadata {
       ) {
         throw new Error("Unsupported or invalid QDevBot Desktop Session metadata.");
       }
+    }
+    if (experiment.stationSnapshotId !== undefined) {
+      if (typeof experiment.stationSnapshotId !== "string") {
+        throw new Error("Unsafe or invalid stationSnapshotId in QDevBot Desktop Project metadata.");
+      }
+      requireSafeStationSnapshotId(experiment.stationSnapshotId);
     }
   }
   return metadata as ProjectMetadata;
@@ -270,12 +283,13 @@ export class DesktopProjectStore {
   }
 
   freezeExperimentStation(experimentId: string, stationSnapshotId: string): DesktopExperimentSummary {
+    const safeStationSnapshotId = requireSafeStationSnapshotId(stationSnapshotId);
     return this.mutate(() => {
       const experiment = this.requireExperiment(experimentId);
-      if (experiment.stationSnapshotId && experiment.stationSnapshotId !== stationSnapshotId) {
+      if (experiment.stationSnapshotId && experiment.stationSnapshotId !== safeStationSnapshotId) {
         throw new Error("An Experiment's frozen Station snapshot cannot be replaced.");
       }
-      experiment.stationSnapshotId = stationSnapshotId;
+      experiment.stationSnapshotId = safeStationSnapshotId;
       return structuredClone(experiment);
     });
   }

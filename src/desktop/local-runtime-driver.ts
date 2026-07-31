@@ -5,6 +5,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -12,11 +13,12 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  rmdirSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { InstrMCPAdapter, unwrapMCPResult } from "../mcp/instrmcp-adapter.js";
 import type {
   DesktopMcpEndpoint,
@@ -43,7 +45,26 @@ import {
   SIMULATED_STATION_PROFILE_YAML,
   SimulatedStationProviderService,
   simulatedStationControlDescriptor,
+  DesktopSimulatedStationSafetyProvider,
 } from "./simulated-station-provider.js";
+import {
+  canonicalStationSafetyAuthorityHash,
+  createBundledSimulatorSafetyAuthority,
+  DesktopStationSafetyProviderRegistry,
+  type DesktopStationSafetyProvider,
+  type DesktopStationSafetyProviderAuthority,
+  type DesktopStationSafetyAuthorization,
+  type DesktopStationSafetyAuthorizationReceipt,
+  type DesktopStationSafetyReadback,
+  type DesktopStationSafetyStep,
+} from "./station-safety-provider-registry.js";
+import { DesktopStationSafetyProviderAuthorizationService } from "./station-safety-provider-authorization-service.js";
+import { loadReviewedStationSafetyProviderPackage } from "./station-safety-provider-package-loader.js";
+import {
+  DesktopDeviceWriteBroker,
+  type DesktopDeviceWriteBrokerStatus,
+  type DesktopPrivilegedSafetyWriteAuthority,
+} from "./device-write-broker.js";
 import {
   readPublishedObservability,
   RUNTIME_MAP_MAX_CELLS,
@@ -63,6 +84,11 @@ const CODE_OSS_WEBVIEW_FRAME_ANCESTOR = "https://*.vscode-cdn.net";
 const CONTROL_STARTUP_STATUS_MAX_BYTES = 64 * 1024;
 const FRESH_READBACK_TIMEOUT_MS = 3_000;
 const FRESH_READBACK_RETRY_MS = 100;
+const MEASUREIT_STOP_POLL_MS = 500;
+const MEASUREIT_STOP_STATUS_CALL_LIMIT = 10;
+const MEASUREIT_STOP_CALL_TIMEOUT_MS = 5_000;
+const SAFETY_PROVIDER_PHASE_TIMEOUT_MS = 5_000;
+const SAFE_SNAPSHOT_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const INSTRMCP_EXTENSION_MODULE = "instrmcp.servers.jupyter_qcodes.jupyter_mcp_extension";
 const REQUIRED_CONTROL_TOOLS = [
   "notebook_server_status",
@@ -76,12 +102,16 @@ const REQUIRED_CONTROL_TOOLS = [
   "measureit_get_status",
 ] as const;
 
-export function matchesActiveCellFrontendSnapshot(value: unknown): boolean {
+export function matchesActiveCellFrontendSnapshot(
+  value: unknown,
+  expectedNotebookPath?: string,
+): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   return typeof record.cell_type === "string"
     && Number.isInteger(record.cell_index)
-    && typeof record.cell_content === "string";
+    && typeof record.cell_content === "string"
+    && (expectedNotebookPath === undefined || record.notebook_path === expectedNotebookPath);
 }
 
 type ControlStartupPhase =
@@ -151,10 +181,15 @@ interface JupyterSessionResponse {
   kernel: { id: string; name: string };
 }
 
-interface LocalRuntimeDriverOptions {
+export interface DesktopInstrMcpClient {
+  callUnfiltered(toolName: string, input: Record<string, unknown>): Promise<unknown>;
+}
+
+export interface LocalDesktopRuntimeDriverOptions {
   pythonPath?: string;
   runtimeRoot?: string;
   projectPath?: string;
+  configDirectory?: string;
   parentOrigin?: string;
   mcpPort?: number;
   startTimeoutMs?: number;
@@ -163,6 +198,10 @@ interface LocalRuntimeDriverOptions {
     receipt: DesktopStationDriverExecutionAuthorizationReceipt,
     snapshot: DesktopStationSnapshot,
   ) => boolean;
+  instrMcpClient?: DesktopInstrMcpClient;
+  stationSafetyProviderRegistry?: DesktopStationSafetyProviderRegistry;
+  deviceWriteBroker?: DesktopDeviceWriteBroker;
+  allowHeadlessSafetyProviderOnlyControl?: boolean;
 }
 
 function sleep(milliseconds: number): Promise<void> {
@@ -210,7 +249,111 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
 }
 
 function projectHash(projectPath: string): string {
-  return createHash("sha256").update(resolve(projectPath)).digest("hex").slice(0, 16);
+  return createHash("sha256").update(projectPath).digest("hex").slice(0, 16);
+}
+
+function lstatIfPresent(path: string): ReturnType<typeof lstatSync> | null {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+function assertDirectoryOrAbsent(path: string, label: string): void {
+  const entry = lstatIfPresent(path);
+  if (!entry) return;
+  if (entry.isSymbolicLink() || !entry.isDirectory()) {
+    throw new Error(`${label} must be a non-symbolic-link directory.`);
+  }
+}
+
+function assertRegularFileOrAbsent(path: string, label: string): void {
+  const entry = lstatIfPresent(path);
+  if (!entry) return;
+  if (entry.isSymbolicLink() || !entry.isFile()) {
+    throw new Error(`${label} must be a regular non-symbolic-link file.`);
+  }
+}
+
+interface RuntimeFilesystemIdentity {
+  canonicalPath: string;
+  dev: string;
+  ino: string;
+}
+
+function runtimeFilesystemIdentity(path: string, label: string): RuntimeFilesystemIdentity {
+  const entry = lstatSync(path, { bigint: true });
+  if (entry.isSymbolicLink()) throw new Error(`${label} must not be a symbolic link.`);
+  return {
+    canonicalPath: realpathSync(path),
+    dev: entry.dev.toString(),
+    ino: entry.ino.toString(),
+  };
+}
+
+function sameRuntimeFilesystemIdentity(
+  left: RuntimeFilesystemIdentity,
+  right: RuntimeFilesystemIdentity,
+): boolean {
+  return left.canonicalPath === right.canonicalPath && left.dev === right.dev && left.ino === right.ino;
+}
+
+function isStrictlyContained(parentPath: string, childPath: string): boolean {
+  const childRelativePath = relative(parentPath, childPath);
+  return childRelativePath !== ""
+    && childRelativePath !== ".."
+    && !childRelativePath.startsWith(`..${sep}`)
+    && !isAbsolute(childRelativePath);
+}
+
+function canonicalProspectiveDirectory(
+  path: string,
+  label: string,
+  rejectSymlinkAtNearestAncestor: boolean,
+): string {
+  let existingAncestor = resolve(path);
+  const missingSuffix: string[] = [];
+  while (true) {
+    const entry = lstatIfPresent(existingAncestor);
+    if (entry) {
+      if (entry.isSymbolicLink() && rejectSymlinkAtNearestAncestor) {
+        throw new Error(`${label} is contained through a symbolic-link directory.`);
+      }
+      const canonicalAncestor = realpathSync(existingAncestor);
+      if (!lstatSync(canonicalAncestor).isDirectory()) {
+        throw new Error(`${label} must resolve from a directory ancestor.`);
+      }
+      return resolve(canonicalAncestor, ...missingSuffix);
+    }
+    const parent = dirname(existingAncestor);
+    if (parent === existingAncestor) {
+      throw new Error(`${label} has no existing directory ancestor.`);
+    }
+    missingSuffix.unshift(basename(existingAncestor));
+    existingAncestor = parent;
+  }
+}
+
+function assertRuntimeRootOutsideGlobalWorkspace(runtimeRoot: string): string {
+  const canonicalRuntimeRoot = canonicalProspectiveDirectory(
+    runtimeRoot,
+    "Desktop runtime root",
+    true,
+  );
+  const canonicalGlobalWorkspace = canonicalProspectiveDirectory(
+    join(homedir(), ".jupyter", "lab", "workspaces"),
+    "HOME-global Jupyter workspace",
+    false,
+  );
+  if (
+    canonicalRuntimeRoot === canonicalGlobalWorkspace
+    || isStrictlyContained(canonicalGlobalWorkspace, canonicalRuntimeRoot)
+  ) {
+    throw new Error("Desktop runtime root cannot equal or be contained in the HOME-global Jupyter workspace.");
+  }
+  return canonicalRuntimeRoot;
 }
 
 function normalizeParentOrigin(value: string | undefined): string | undefined {
@@ -301,6 +444,34 @@ function readPinnedRegularFile(path: string, expectedSha256: string, label: stri
   }
 }
 
+function readStableRegularFile(path: string, label: string): string {
+  const before = lstatSync(path, { bigint: true });
+  if (!before.isFile() || before.isSymbolicLink()) {
+    throw new Error(`${label} is not a regular non-symbolic-link file.`);
+  }
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fstatSync(descriptor, { bigint: true });
+    const bytes = readFileSync(descriptor);
+    const finished = fstatSync(descriptor, { bigint: true });
+    const after = lstatSync(path, { bigint: true });
+    if (
+      !opened.isFile() || !finished.isFile() || after.isSymbolicLink() || !after.isFile()
+      || opened.dev !== before.dev || opened.ino !== before.ino
+      || opened.dev !== finished.dev || opened.ino !== finished.ino
+      || opened.dev !== after.dev || opened.ino !== after.ino
+      || opened.size !== finished.size || opened.mtimeNs !== finished.mtimeNs || opened.ctimeNs !== finished.ctimeNs
+    ) {
+      throw new Error(`${label} changed while its authorized bytes were captured.`);
+    }
+    const text = bytes.toString("utf8");
+    if (!Buffer.from(text, "utf8").equals(bytes)) throw new Error(`${label} is not valid UTF-8.`);
+    return text;
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 /** Capture the exact Station bytes that the kernel is authorized to execute. */
 export function captureFrozenStationExecutionPayload(
   snapshot: DesktopStationSnapshot,
@@ -339,23 +510,43 @@ export function captureFrozenStationExecutionPayload(
 function parseSnapshotAuthority(
   projectPath: string,
   snapshotId: string,
-  executionAuthorizationVerifier?: LocalRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"],
+  executionAuthorizationVerifier?: LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"],
 ): { snapshot: DesktopStationSnapshot; descriptor: DesktopStationControlDescriptorV1 } {
-  const path = join(projectPath, ".qdevbot", "station-snapshots", snapshotId, "snapshot.json");
+  if (!SAFE_SNAPSHOT_ID.test(snapshotId)) {
+    throw new Error("Unsafe Station snapshot identity is invalid.");
+  }
+  const snapshotsRoot = resolve(projectPath, ".qdevbot", "station-snapshots");
+  const snapshotRoot = join(snapshotsRoot, snapshotId);
+  const path = join(snapshotRoot, "snapshot.json");
   if (!existsSync(path)) throw new Error(`Frozen Station snapshot is missing: ${snapshotId}`);
-  const snapshot = JSON.parse(readFileSync(path, "utf8")) as DesktopStationSnapshot;
-  const snapshotRoot = resolve(dirname(path));
-  const isInsideSnapshot = (candidate: string) => {
-    const absolute = resolve(candidate);
-    return absolute === snapshotRoot || absolute.startsWith(`${snapshotRoot}/`);
+  const rootInfo = lstatSync(snapshotRoot);
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
+    throw new Error("Frozen Station snapshot directory component is symbolic or outside canonical containment.");
+  }
+  const canonicalSnapshotRoot = realpathSync(snapshotRoot);
+  const snapshot = JSON.parse(readStableRegularFile(path, "Frozen Station manifest")) as DesktopStationSnapshot;
+  const isInsideSnapshot = (candidate: string, label: string) => {
+    if (!isAbsolute(candidate)) throw new Error(`Frozen Station snapshot ${label} path escapes canonical containment.`);
+    let absolute: string;
+    try {
+      absolute = realpathSync(resolve(candidate));
+    } catch {
+      throw new Error(`Frozen Station snapshot ${label} path escapes canonical containment.`);
+    }
+    const contained = relative(canonicalSnapshotRoot, absolute);
+    if (contained === "" || contained === ".." || contained.startsWith(`..${sep}`) || isAbsolute(contained)) {
+      throw new Error(`Frozen Station snapshot ${label} path escapes canonical containment.`);
+    }
+    return true;
   };
   if (
     snapshot.snapshotId !== snapshotId
-    || resolve(snapshot.manifestPath) !== resolve(path)
-    || !isInsideSnapshot(snapshot.profilePath)
-    || !isInsideSnapshot(snapshot.controlDescriptorPath)
+    || !isInsideSnapshot(snapshot.manifestPath, "manifest")
+    || realpathSync(resolve(snapshot.manifestPath)) !== realpathSync(path)
+    || !isInsideSnapshot(snapshot.profilePath, "profile")
+    || !isInsideSnapshot(snapshot.controlDescriptorPath, "descriptor")
     || !Array.isArray(snapshot.driverSources)
-    || snapshot.driverSources.some((driver) => !isInsideSnapshot(driver.path))
+    || snapshot.driverSources.some((driver) => !isInsideSnapshot(driver.path, "driver"))
   ) {
     throw new Error(`Frozen Station snapshot is invalid: ${snapshotId}`);
   }
@@ -365,16 +556,9 @@ function parseSnapshotAuthority(
     "Frozen Station control descriptor",
   );
   const descriptor = JSON.parse(descriptorText) as DesktopStationControlDescriptorV1;
-  const fileHash = (candidate: string) => createHash("sha256").update(readFileSync(candidate)).digest("hex");
-  if (
-    !existsSync(snapshot.profilePath)
-    || fileHash(snapshot.profilePath) !== snapshot.profileHash
-    || snapshot.driverSources.some((driver) => (
-      !existsSync(driver.path)
-      || fileHash(driver.path) !== driver.sha256
-    ))
-  ) {
-    throw new Error(`Frozen Station snapshot is invalid: ${snapshotId}`);
+  readPinnedRegularFile(snapshot.profilePath, snapshot.profileHash, "Frozen Station profile");
+  for (const driver of snapshot.driverSources) {
+    readPinnedRegularFile(driver.path, driver.sha256, `Frozen Station driver ${driver.relativePath}`);
   }
   if (snapshot.executionTrustStatus === "authorized") {
     const authorization = snapshot.driverExecutionAuthorization;
@@ -392,7 +576,7 @@ function parseSnapshotAuthority(
       trustedDrivers.size !== authorization.authority.drivers.length || trustedDrivers.size !== snapshot.driverSources.length ||
       [...trustedDrivers.values()].some((driver) => {
         const source = snapshotSources.get(`${driver.moduleName}.py`);
-        return !source || source.sha256 !== driver.sourceSha256 || fileHash(source.path) !== driver.sourceSha256;
+        return !source || source.sha256 !== driver.sourceSha256;
       })
     ) throw new Error(`Frozen Station execution authorization is invalid: ${snapshotId}`);
   } else if (snapshot.executionTrustStatus !== "bundled-pinned") {
@@ -403,7 +587,7 @@ function parseSnapshotAuthority(
     snapshot.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
     && (
       snapshot.safetyProvider.providerRevision !== SIMULATED_STATION_PROVIDER_REVISION
-      || readFileSync(snapshot.profilePath, "utf8") !== SIMULATED_STATION_PROFILE_YAML
+      || readPinnedRegularFile(snapshot.profilePath, snapshot.profileHash, "Frozen Station profile") !== SIMULATED_STATION_PROFILE_YAML
       || JSON.stringify(descriptor) !== JSON.stringify(simulatedStationControlDescriptor())
       || snapshot.driverSources.length !== 1
       || snapshot.driverSources[0].relativePath !== SIMULATED_STATION_DRIVER_FILENAME
@@ -418,7 +602,7 @@ function parseSnapshotAuthority(
 function parseSnapshot(
   projectPath: string,
   snapshotId: string,
-  executionAuthorizationVerifier?: LocalRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"],
+  executionAuthorizationVerifier?: LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"],
 ): DesktopStationSnapshot {
   return parseSnapshotAuthority(projectPath, snapshotId, executionAuthorizationVerifier).snapshot;
 }
@@ -535,6 +719,110 @@ function hasExactKeys(
   const allowed = new Set([...required, ...optional]);
   return required.every((key) => Object.prototype.hasOwnProperty.call(value, key))
     && Object.keys(value).every((key) => allowed.has(key));
+}
+
+class MalformedSafetyProviderEnvelopeError extends Error {}
+class SafetyProviderPhaseTimeoutError extends Error {
+  constructor(readonly phase: "abort" | "finalize" | "read-final" | "checkHealth") {
+    super(`Station safety provider ${phase} timed out after ${SAFETY_PROVIDER_PHASE_TIMEOUT_MS}ms.`);
+  }
+}
+
+function requireSafetyStepEnvelope(
+  value: unknown,
+  phase: "abort" | "finalize",
+): { operationId: string; steps: DesktopStationSafetyStep[] } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new MalformedSafetyProviderEnvelopeError(`Station safety provider ${phase} result envelope is malformed.`);
+  }
+  const record = value as Record<string, unknown>;
+  if (!hasExactKeys(record, ["operationId", "steps"]) || typeof record.operationId !== "string" || !Array.isArray(record.steps)) {
+    throw new MalformedSafetyProviderEnvelopeError(`Station safety provider ${phase} result envelope is malformed or has unexpected fields.`);
+  }
+  for (const step of record.steps) {
+    if (!step || typeof step !== "object" || Array.isArray(step)) {
+      throw new MalformedSafetyProviderEnvelopeError(`Station safety provider ${phase} step response is malformed.`);
+    }
+    const candidate = step as Record<string, unknown>;
+    if (
+      !hasExactKeys(candidate, ["stepId", "status"], ["detail"])
+      || typeof candidate.stepId !== "string" || !candidate.stepId
+      || !["completed", "failed", "timed-out"].includes(String(candidate.status))
+      || (candidate.detail !== undefined && typeof candidate.detail !== "string")
+    ) {
+      throw new MalformedSafetyProviderEnvelopeError(`Station safety provider ${phase} step response is malformed or invalid.`);
+    }
+  }
+  return record as unknown as { operationId: string; steps: DesktopStationSafetyStep[] };
+}
+
+function requireFinalReadbackEnvelope(
+  value: unknown,
+  expected: Array<{ instrument: string; parameter: string }>,
+  phaseStartedAt: number,
+  allowBundledLegacyReadback = false,
+): {
+  operationId: string;
+  safe: true;
+  ruleId: string;
+  readbacks: DesktopStationSafetyReadback[];
+} {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new MalformedSafetyProviderEnvelopeError("Station safety provider read-final result envelope is malformed.");
+  }
+  const record = value as Record<string, unknown>;
+  if (!hasExactKeys(record, ["operationId", "readbacks"], ["safe", "ruleId"])) {
+    throw new MalformedSafetyProviderEnvelopeError("Station safety provider read-final result envelope has unexpected or missing fields.");
+  }
+  if (typeof record.operationId !== "string" || !Array.isArray(record.readbacks)) {
+    throw new MalformedSafetyProviderEnvelopeError("Station safety provider read-final response or readback collection is malformed.");
+  }
+  if (record.safe !== true) throw new Error("Station safety provider final safe verdict is missing or negative.");
+  if (typeof record.ruleId !== "string" || !record.ruleId.trim()) {
+    throw new Error("Station safety provider final rule identity is missing or invalid.");
+  }
+  const actualNames: string[] = [];
+  for (const item of record.readbacks) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new MalformedSafetyProviderEnvelopeError("Station safety provider final readback response is malformed.");
+    }
+    const readback = item as Record<string, unknown>;
+    if (!hasExactKeys(readback, ["instrument", "parameter", "value", "observedAt"])) {
+      throw new MalformedSafetyProviderEnvelopeError("Station safety provider final readback has unexpected, missing, or malformed fields.");
+    }
+    if (typeof readback.instrument !== "string" || typeof readback.parameter !== "string") {
+      throw new Error("Station safety provider final readback omitted its exact declared identity.");
+    }
+    actualNames.push(`${readback.instrument}.${readback.parameter}`);
+    const primitive = readback.value === null || ["string", "number", "boolean"].includes(typeof readback.value);
+    if (!primitive || (typeof readback.value === "number" && !Number.isFinite(readback.value))) {
+      throw new Error("Station safety provider final readback value must be a finite primitive.");
+    }
+    if (typeof readback.observedAt !== "string" || !Number.isFinite(Date.parse(readback.observedAt))) {
+      throw new Error("Station safety provider final readback observedAt is missing or invalid.");
+    }
+    const observedAt = Date.parse(readback.observedAt);
+    if (observedAt < Math.floor(phaseStartedAt / 1_000) * 1_000 || observedAt > Date.now()) {
+      throw new Error("Station safety provider final readback observedAt is stale, future-dated, or before the current read-final phase.");
+    }
+  }
+  const expectedNames = expected.map((item) => `${item.instrument}.${item.parameter}`);
+  const exactAuthority = (
+    actualNames.length !== expectedNames.length
+    || new Set(actualNames).size !== actualNames.length
+    || actualNames.some((name, index) => name !== expectedNames[index])
+  );
+  const exactBundledLegacyAuthority = allowBundledLegacyReadback
+    && actualNames.length === 1 && actualNames[0] === "source.voltage";
+  if (exactAuthority && !exactBundledLegacyAuthority) {
+    throw new Error("Station safety provider final readbacks must exactly match the ordered declared authority; missing, extra, duplicate, or substituted readbacks are forbidden.");
+  }
+  return record as unknown as {
+    operationId: string;
+    safe: true;
+    ruleId: string;
+    readbacks: DesktopStationSafetyReadback[];
+  };
 }
 
 export function validateFreshReadbacks(
@@ -732,6 +1020,32 @@ function isolatedPythonModuleLauncher(moduleName: string, importPaths: readonly 
   ].join("; ");
 }
 
+function isolatedJupyterModuleLauncher(importPaths: readonly string[]): string {
+  return [
+    "import hashlib, json, os, re, runpy, sys",
+    `sys.path.extend(${JSON.stringify(importPaths)})`,
+    "config_arg = next((arg for arg in sys.argv if arg.startswith('--config=')), None)",
+    "challenge = os.environ.get('QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE')",
+    "attestation_fd = os.environ.get('QDEVBOT_RUNTIME_ATTESTATION_FD')",
+    "if config_arg and challenge and attestation_fd:",
+    "    config_path = os.path.realpath(config_arg.split('=', 1)[1])",
+    "    config_bytes = open(config_path, 'rb').read()",
+    "    config_text = config_bytes.decode('utf-8')",
+    "    workspace_match = re.search(r'^c\\.LabApp\\.workspaces_dir = (.+)$', config_text, re.MULTILINE)",
+    "    workspace_path = json.loads(workspace_match.group(1)) if workspace_match else None",
+    "    runtime_path = os.path.dirname(config_path)",
+    "    kernels_path = os.path.join(runtime_path, 'jupyter-path', 'kernels')",
+    "    jupyter_runtime_path = os.path.join(runtime_path, 'jupyter-runtime')",
+    "    kernel_json_path = os.path.join(kernels_path, 'qdevbot-analysis', 'kernel.json')",
+    "    def identity(path):",
+    "        stat = os.stat(path)",
+    "        return {'canonicalPath': os.path.realpath(path), 'dev': str(stat.st_dev), 'ino': str(stat.st_ino)}",
+    "    attestation = {'schemaVersion': 1, 'challenge': challenge, 'pid': os.getpid(), 'configSha256': hashlib.sha256(config_bytes).hexdigest(), 'runtimeIdentity': identity(runtime_path), 'configIdentity': identity(config_path), 'workspaceIdentity': identity(workspace_path), 'kernelsIdentity': identity(kernels_path), 'jupyterRuntimeIdentity': identity(jupyter_runtime_path), 'analysisKernelJsonSha256': hashlib.sha256(open(kernel_json_path, 'rb').read()).hexdigest()}",
+    "    os.write(int(attestation_fd), (json.dumps(attestation, sort_keys=True) + '\\n').encode('utf-8'))",
+    "runpy.run_module('jupyter', run_name='__main__', alter_sys=True)",
+  ].join("\n");
+}
+
 function writeKernelSpec(
   kernelsRoot: string,
   kernelName: string,
@@ -776,6 +1090,8 @@ function writeKernelSpec(
     "from IPython import get_ipython",
     "import hashlib",
     "import importlib",
+    "import functools",
+    "import inspect",
     "from datetime import datetime, timezone",
     "import json",
     "import math",
@@ -783,18 +1099,27 @@ function writeKernelSpec(
     "import secrets",
     "import stat",
     "import sys",
+    "import threading",
+    "import time",
     "import types",
     `__qdb_status_path = ${JSON.stringify(startupStatusPath)}`,
     `__qdb_snapshot_id = ${JSON.stringify(snapshot.snapshotId)}`,
     `__qdb_binding = ${JSON.stringify(binding)}`,
     `__qdb_observability_path = ${JSON.stringify(observabilityPath)}`,
     `__qdb_consent_path = ${JSON.stringify(consentPath)}`,
+    "__qdb_device_write_state_path = os.environ['QDEVBOT_DEVICE_WRITE_STATE_PATH']",
+    "__qdb_device_write_ledger_path = os.environ['QDEVBOT_DEVICE_WRITE_LEDGER_PATH']",
+    "__qdb_device_write_lock_path = os.environ['QDEVBOT_DEVICE_WRITE_LOCK_PATH']",
+    "__qdb_device_write_kernel_epoch = int(os.environ['QDEVBOT_DEVICE_WRITE_KERNEL_EPOCH'])",
     `__qdb_station_yaml = ${JSON.stringify(executionPayload.stationYaml)}`,
     `__qdb_driver_payloads = ${JSON.stringify(executionPayload.drivers)}`,
     `__qdb_project_path = os.path.realpath(${JSON.stringify(resolve(databasePath, "..", "..", ".."))})`,
     `__qdb_output_roots = tuple(os.path.realpath(path) for path in (${JSON.stringify(dirname(databasePath))}, ${JSON.stringify(join(resolve(databasePath, "..", "..", ".."), "artifacts", basename(dirname(databasePath))))}))`,
     "__qdb_station = None",
     "__qdb_consent_events = []",
+    "__qdb_execution_source = None",
+    "__qdb_pending_execution_sources = []",
+    "__qdb_pending_execution_lock = threading.Lock()",
     "__qdb_phase = 'database-load'",
     "def __qdb_write_status(state, phase, exc=None):",
     "    payload = {'schemaVersion': 1, 'state': state, 'phase': phase, 'snapshotId': __qdb_snapshot_id, 'binding': __qdb_binding}",
@@ -824,6 +1149,139 @@ function writeKernelSpec(
     "def __qdb_number(value, label):",
     "    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):",
     "        raise ValueError(f'{label} must be finite')",
+    "def __qdb_device_write_source():",
+    "    frames = inspect.stack(context=0)",
+    "    try:",
+    "        for frame_info in frames:",
+    "            frame = frame_info.frame",
+    "            module_name = str(frame.f_globals.get('__name__', '')).lower()",
+    "            filename = str(frame_info.filename).lower()",
+    "            local_self = frame.f_locals.get('self')",
+    "            self_type = str(local_self.__class__.__name__).lower() if local_self is not None else ''",
+    "            if 'measureit' in module_name or 'measureit' in filename or 'sweep' in self_type:",
+    "                return 'measureit-thread'",
+    "            if 'notebookexecutecode' in self_type:",
+    "                return 'instrmcp-execute-code'",
+    "    finally:",
+    "        del frames",
+    "    if __qdb_execution_source in ('instrmcp-active-cell', 'instrmcp-execute-code'):",
+    "        return __qdb_execution_source",
+    "    return 'human-jupyter'",
+    "def __qdb_read_device_write_state():",
+    "    with open(__qdb_device_write_state_path, 'r', encoding='utf-8') as handle:",
+    "        state = json.load(handle)",
+    "    if state.get('schemaVersion') != 1 or not isinstance(state.get('epoch'), int) or not isinstance(state.get('writesRevoked'), bool) or not isinstance(state.get('normalWritesAuthorized'), bool):",
+    "        raise RuntimeError('Device-write broker state is malformed; hardware writes are fenced')",
+    "    return state",
+    "def __qdb_normal_write_authority_failure(state):",
+    "    if state['writesRevoked']:",
+    "        operation_id = state.get('operationId')",
+    "        owner = f' by safety operation {operation_id}' if isinstance(operation_id, str) and operation_id else ' by an unidentified safety operation'",
+    "        return f\"Normal device writes are revoked or fenced{owner} in epoch {state['epoch']}.\"",
+    "    if not state['normalWritesAuthorized']:",
+    "        return f\"Normal device writes are unauthorized because no fresh attested control frontend owns epoch {state['epoch']}.\"",
+    "    return f\"Normal device writes are stale or fenced in epoch {state['epoch']}.\"",
+    "def __qdb_append_device_write(kind, source, state, detail=None):",
+    "    record = {'recordId': secrets.token_hex(16), 'occurredAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'), 'kind': kind, 'channel': 'normal', 'source': source, 'epoch': state['epoch']}",
+    "    if state.get('operationId'):",
+    "        record['operationId'] = state['operationId']",
+    "    if detail:",
+    "        record['detail'] = str(detail)[:4000]",
+    "    encoded = (json.dumps(record, separators=(',', ':'), sort_keys=True) + '\\n').encode('utf-8')",
+    "    descriptor = os.open(__qdb_device_write_ledger_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)",
+    "    try:",
+    "        os.write(descriptor, encoded)",
+    "    finally:",
+    "        os.close(descriptor)",
+    "def __qdb_fsync_parent(path):",
+    "    descriptor = os.open(os.path.dirname(path), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))",
+    "    try:",
+    "        os.fsync(descriptor)",
+    "    finally:",
+    "        os.close(descriptor)",
+    "def __qdb_read_device_write_lock_owner():",
+    "    try:",
+    "        before = os.lstat(__qdb_device_write_lock_path)",
+    "        if not stat.S_ISREG(before.st_mode) or stat.S_ISLNK(before.st_mode):",
+    "            return None",
+    "        descriptor = os.open(__qdb_device_write_lock_path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))",
+    "        try:",
+    "            opened = os.fstat(descriptor)",
+    "            if opened.st_dev != before.st_dev or opened.st_ino != before.st_ino:",
+    "                return None",
+    "            with os.fdopen(descriptor, 'r', encoding='utf-8', closefd=False) as handle:",
+    "                owner = json.load(handle)",
+    "            after = os.fstat(descriptor)",
+    "            if after.st_size != opened.st_size or after.st_mtime_ns != opened.st_mtime_ns:",
+    "                return None",
+    "        finally:",
+    "            os.close(descriptor)",
+    "        if set(owner) != {'schemaVersion', 'token', 'ownerPid', 'operationId', 'acquiredAt'} or owner.get('schemaVersion') != 1 or not isinstance(owner.get('token'), str) or not isinstance(owner.get('ownerPid'), int) or owner['ownerPid'] < 1 or not isinstance(owner.get('operationId'), str) or not owner['operationId'] or not isinstance(owner.get('acquiredAt'), str):",
+    "            return None",
+    "        return owner",
+    "    except (FileNotFoundError, OSError, ValueError, TypeError, json.JSONDecodeError):",
+    "        return None",
+    "def __qdb_acquire_device_write_lock(source):",
+    "    deadline = time.monotonic() + 30",
+    "    token = secrets.token_hex(18)",
+    "    owner = {'schemaVersion': 1, 'token': token, 'ownerPid': os.getpid(), 'operationId': 'qcodes-set:' + source, 'acquiredAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')}",
+    "    encoded = (json.dumps(owner, separators=(',', ':'), sort_keys=True) + '\\n').encode('utf-8')",
+    "    candidate = f'{__qdb_device_write_lock_path}.{os.getpid()}.{token}.candidate'",
+    "    while True:",
+    "        try:",
+    "            descriptor = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)",
+    "            try:",
+    "                offset = 0",
+    "                while offset < len(encoded):",
+    "                    offset += os.write(descriptor, encoded[offset:])",
+    "                os.fsync(descriptor)",
+    "            finally:",
+    "                os.close(descriptor)",
+    "            try:",
+    "                os.link(candidate, __qdb_device_write_lock_path)",
+    "            finally:",
+    "                os.unlink(candidate)",
+    "            __qdb_fsync_parent(__qdb_device_write_lock_path)",
+    "            return token",
+    "        except FileExistsError:",
+    "            try:",
+    "                if os.path.exists(candidate):",
+    "                    os.unlink(candidate)",
+    "            except OSError:",
+    "                pass",
+    "            if time.monotonic() >= deadline:",
+    "                raise RuntimeError('Device-write epoch lock timed out; hardware write rejected')",
+    "            time.sleep(0.01)",
+    "def __qdb_release_device_write_lock(token):",
+    "    owner = __qdb_read_device_write_lock_owner()",
+    "    if owner is None or owner.get('token') != token or owner.get('ownerPid') != os.getpid():",
+    "        raise RuntimeError('Device-write epoch lock ownership changed; hardware state is uncertain')",
+    "    os.unlink(__qdb_device_write_lock_path)",
+    "    __qdb_fsync_parent(__qdb_device_write_lock_path)",
+    "def __qdb_guard_parameter(parameter):",
+    "    original = getattr(parameter, 'set', None)",
+    "    if original is None or getattr(original, '__qdevbot_device_write_guard__', False):",
+    "        return",
+    "    @functools.wraps(original)",
+    "    def guarded(value, **kwargs):",
+    "        source = __qdb_device_write_source()",
+    "        lock_token = __qdb_acquire_device_write_lock(source)",
+    "        try:",
+    "            state = __qdb_read_device_write_state()",
+    "            if not state['normalWritesAuthorized'] or state['writesRevoked'] or state['epoch'] != __qdb_device_write_kernel_epoch:",
+    "                authority_failure = __qdb_normal_write_authority_failure(state)",
+    "                __qdb_append_device_write('normal-write-rejected', source, state, authority_failure)",
+    "                raise RuntimeError(authority_failure)",
+    "            try:",
+    "                result = original(value, **kwargs)",
+    "            except BaseException as exc:",
+    "                raise",
+    "            __qdb_append_device_write('normal-write-accepted', source, state)",
+    "            return result",
+    "        finally:",
+    "            __qdb_release_device_write_lock(lock_token)",
+    "    guarded.__qdevbot_device_write_guard__ = True",
+    "    parameter.set = guarded",
     "def __qdb_write_consent_event(event):",
     "    __qdb_consent_events.append(event)",
     "    while len(__qdb_consent_events) > 512:",
@@ -988,13 +1446,78 @@ function writeKernelSpec(
     "    __qdb_ip.user_ns['station'] = __qdb_station",
     "    for __qdb_name, __qdb_instrument in __qdb_station.components.items():",
     "        __qdb_ip.user_ns[__qdb_name] = __qdb_instrument",
+    "        for __qdb_parameter in tuple(getattr(__qdb_instrument, 'parameters', {}).values()):",
+    "            __qdb_guard_parameter(__qdb_parameter)",
     "    if __qdb_station.components:",
     "        del __qdb_name, __qdb_instrument",
     "    __qdb_ip.user_ns['qdevbot_binding'] = __qdb_binding",
     "    __qdb_phase = 'extension-load'",
     "    __qdb_write_status('starting', __qdb_phase)",
+    "    __qdb_notebook_tools_module = importlib.import_module('instrmcp.servers.jupyter_qcodes.core.notebook_tools')",
+    "    __qdb_notebook_tools_class = __qdb_notebook_tools_module.NotebookToolRegistrar",
+    "    __qdb_original_to_detailed_editing_cell = __qdb_notebook_tools_class._to_detailed_editing_cell",
+    "    def __qdb_to_detailed_editing_cell(self, result):",
+    "        detailed = __qdb_original_to_detailed_editing_cell(self, result)",
+    "        notebook_path = result.get('notebook_path') if isinstance(result, dict) else None",
+    "        if isinstance(detailed, dict) and isinstance(notebook_path, str):",
+    "            detailed = {**detailed, 'notebook_path': notebook_path}",
+    "        return detailed",
+    "    __qdb_notebook_tools_class._to_detailed_editing_cell = __qdb_to_detailed_editing_cell",
     `    __qdb_ip.run_line_magic('load_ext', ${JSON.stringify(INSTRMCP_EXTENSION_MODULE)})`,
     `    __qdb_extension = importlib.import_module(${JSON.stringify(INSTRMCP_EXTENSION_MODULE)})`,
+    "    def __qdb_queue_execution_source(source, code=None):",
+    "        token = secrets.token_hex(16)",
+    "        code_sha256 = hashlib.sha256(code.encode('utf-8')).hexdigest() if isinstance(code, str) else None",
+    "        with __qdb_pending_execution_lock:",
+    "            __qdb_pending_execution_sources.append({'token': token, 'source': source, 'codeSha256': code_sha256, 'expiresAt': time.monotonic() + 10})",
+    "        return token",
+    "    def __qdb_cancel_execution_source(token):",
+    "        with __qdb_pending_execution_lock:",
+    "            __qdb_pending_execution_sources[:] = [item for item in __qdb_pending_execution_sources if item['token'] != token]",
+    "    __qdb_active_cell_bridge = importlib.import_module('instrmcp.servers.jupyter_qcodes.active_cell_bridge')",
+    "    __qdb_original_execute_active_cell = __qdb_active_cell_bridge.execute_active_cell",
+    "    def __qdb_execute_active_cell(*args, **kwargs):",
+    "        snapshot = getattr(__qdb_active_cell_bridge, '_LAST_SNAPSHOT', None)",
+    "        code = snapshot.get('text') if isinstance(snapshot, dict) and isinstance(snapshot.get('text'), str) else None",
+    "        token = __qdb_queue_execution_source('instrmcp-active-cell', code)",
+    "        try:",
+    "            return __qdb_original_execute_active_cell(*args, **kwargs)",
+    "        except BaseException:",
+    "            __qdb_cancel_execution_source(token)",
+    "            raise",
+    "    __qdb_notebook_unsafe_module = importlib.import_module('instrmcp.servers.jupyter_qcodes.backend.notebook_unsafe')",
+    "    __qdb_notebook_unsafe_class = __qdb_notebook_unsafe_module.NotebookUnsafeBackend",
+    "    __qdb_original_exec_via_kernel_client = __qdb_notebook_unsafe_class._exec_via_kernel_client",
+    "    def __qdb_exec_via_kernel_client(self, code, timeout):",
+    "        token = __qdb_queue_execution_source('instrmcp-execute-code', code)",
+    "        try:",
+    "            return __qdb_original_exec_via_kernel_client(self, code, timeout)",
+    "        finally:",
+    "            __qdb_cancel_execution_source(token)",
+    "    def __qdb_pre_run_cell(info):",
+    "        global __qdb_execution_source",
+    "        raw_cell = getattr(info, 'raw_cell', '')",
+    "        code_sha256 = hashlib.sha256(raw_cell.encode('utf-8')).hexdigest() if isinstance(raw_cell, str) else None",
+    "        now = time.monotonic()",
+    "        claimed = None",
+    "        with __qdb_pending_execution_lock:",
+    "            __qdb_pending_execution_sources[:] = [item for item in __qdb_pending_execution_sources if item['expiresAt'] >= now]",
+    "            for item in __qdb_pending_execution_sources:",
+    "                if item['codeSha256'] is not None and item['codeSha256'] == code_sha256:",
+    "                    claimed = item",
+    "                    break",
+    "            if claimed is None:",
+    "                claimed = next((item for item in __qdb_pending_execution_sources if item['codeSha256'] is None), None)",
+    "            if claimed is not None:",
+    "                __qdb_pending_execution_sources.remove(claimed)",
+    "        __qdb_execution_source = claimed['source'] if claimed is not None else None",
+    "    def __qdb_post_run_cell(_result):",
+    "        global __qdb_execution_source",
+    "        __qdb_execution_source = None",
+    "    __qdb_active_cell_bridge.execute_active_cell = __qdb_execute_active_cell",
+    "    __qdb_notebook_unsafe_class._exec_via_kernel_client = __qdb_exec_via_kernel_client",
+    "    __qdb_ip.events.register('pre_run_cell', __qdb_pre_run_cell)",
+    "    __qdb_ip.events.register('post_run_cell', __qdb_post_run_cell)",
     "    __qdb_consent_module = importlib.import_module('instrmcp.servers.jupyter_qcodes.security.consent')",
     "    __qdb_consent_class = __qdb_consent_module.ConsentManager",
     "    __qdb_original_request_consent = __qdb_consent_class.request_consent",
@@ -1059,12 +1582,19 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly identityQueryConsentSecret = randomBytes(32);
   private readonly pythonPath: string;
   private readonly runtimeRoot: string;
+  private readonly runtimeRootValidationError: string | null;
   private readonly parentOrigin?: string;
   private readonly mcpPort: number;
   private readonly startTimeoutMs: number;
-  private readonly stationSnapshotExecutionAuthorizationVerifier?: LocalRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"];
+  private readonly stationSnapshotExecutionAuthorizationVerifier?: LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"];
+  private readonly instrMcpClient?: DesktopInstrMcpClient;
+  private readonly stationSafetyProviderRegistry: DesktopStationSafetyProviderRegistry;
+  private readonly ownsStationSafetyProviderRegistry: boolean;
+  private readonly configDirectory: string | null;
+  private readonly allowHeadlessSafetyProviderOnlyControl: boolean;
   private projectPath: string | null = null;
   private runtimePath: string | null = null;
+  private startingServer: { requestedProjectPath?: string } | null = null;
   private child: ChildProcess | null = null;
   private baseUrl: string | null = null;
   private token: string | null = null;
@@ -1080,17 +1610,25 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     observabilityPath: string;
     consentPath: string;
     notebookPath: string;
+    frontendMode?: "attested" | "safety-only";
     stationHealth?: DesktopStationHealth;
   } | null = null;
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
   private runtimeDependencies: string[] | null = null;
   private readonly kernelImportPaths = new Map<string, string[]>();
+  private deviceWriteBroker: DesktopDeviceWriteBroker | null;
 
-  constructor(options: LocalRuntimeDriverOptions = {}) {
+  constructor(options: LocalDesktopRuntimeDriverOptions = {}) {
     this.pythonPath = options.pythonPath
       ?? process.env.QDEVBOT_DESKTOP_PYTHON
       ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
     this.runtimeRoot = options.runtimeRoot ?? join(homedir(), ".qdevbot", "runtime", "desktop");
+    try {
+      assertRuntimeRootOutsideGlobalWorkspace(this.runtimeRoot);
+      this.runtimeRootValidationError = null;
+    } catch (error) {
+      this.runtimeRootValidationError = error instanceof Error ? error.message : String(error);
+    }
     this.parentOrigin = normalizeParentOrigin(options.parentOrigin);
     this.mcpPort = options.mcpPort ?? LOCAL_MCP_PORT;
     if (this.mcpPort !== LOCAL_MCP_PORT) {
@@ -1098,7 +1636,46 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
     this.stationSnapshotExecutionAuthorizationVerifier = options.stationSnapshotExecutionAuthorizationVerifier;
-    this.projectPath = options.projectPath ? resolve(options.projectPath) : null;
+    this.instrMcpClient = options.instrMcpClient;
+    this.projectPath = options.projectPath ? realpathSync(resolve(options.projectPath)) : null;
+    this.configDirectory = options.configDirectory ? realpathSync(resolve(options.configDirectory)) : null;
+    this.allowHeadlessSafetyProviderOnlyControl = options.allowHeadlessSafetyProviderOnlyControl === true;
+    this.stationSafetyProviderRegistry = options.stationSafetyProviderRegistry
+      ?? new DesktopStationSafetyProviderRegistry({
+        verifyAuthorization: (authority, authorization, receipt) => (
+          this.verifyStationSafetyAuthorization(authority, authorization, receipt)
+        ),
+      });
+    this.ownsStationSafetyProviderRegistry = options.stationSafetyProviderRegistry === undefined;
+    this.deviceWriteBroker = options.deviceWriteBroker
+      ?? (this.projectPath && !this.runtimeRootValidationError
+        ? this.createProjectDeviceWriteBroker(this.projectPath)
+        : null);
+  }
+
+  getDeviceWriteBroker(): DesktopDeviceWriteBroker {
+    if (!this.deviceWriteBroker) {
+      throw new Error("Device-write broker is unavailable until the Desktop runtime is bound to a Project.");
+    }
+    return this.deviceWriteBroker;
+  }
+
+  getDeviceWriteBrokerStatus(): DesktopDeviceWriteBrokerStatus {
+    return this.getDeviceWriteBroker().getStatus();
+  }
+
+  async recoverDeviceWrites(operationId: string): Promise<DesktopDeviceWriteBrokerStatus> {
+    return this.getDeviceWriteBroker().recoverNormalWrites(operationId);
+  }
+
+  async revokeDeviceWrites(operationId: string): Promise<DesktopPrivilegedSafetyWriteAuthority> {
+    return (await this.getDeviceWriteBroker().revokeNormalWrites(operationId)).safetyWriteAuthority;
+  }
+
+  private createProjectDeviceWriteBroker(projectPath: string): DesktopDeviceWriteBroker {
+    return new DesktopDeviceWriteBroker({
+      ledgerPath: join(projectPath, ".qdevbot", "device-write-ledger.jsonl"),
+    });
   }
 
   getRuntimeIdentity() {
@@ -1330,84 +1907,302 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   }
 
   async startProjectServer(projectPath: string): Promise<{ url: string }> {
-    if (this.child && this.baseUrl && this.token) return { url: `${this.baseUrl}/lab?token=${this.token}` };
-    if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
-    const requestedProjectPath = resolve(projectPath);
-    if (this.projectPath && this.projectPath !== requestedProjectPath) {
-      throw new Error("One Desktop runtime driver cannot cross Project boundaries.");
-    }
-    this.projectPath = requestedProjectPath;
-    this.runtimePath = join(this.runtimeRoot, projectHash(this.projectPath));
-    mkdirSync(this.runtimePath, { recursive: true, mode: 0o700 });
-    chmodSync(this.runtimePath, 0o700);
-    const kernelsRoot = join(this.runtimePath, "jupyter-path");
-    const jupyterRuntime = join(this.runtimePath, "jupyter-runtime");
-    mkdirSync(kernelsRoot, { recursive: true, mode: 0o700 });
-    mkdirSync(jupyterRuntime, { recursive: true, mode: 0o700 });
-    const kernelImportPaths = this.getKernelImportPaths();
-    writeKernelSpec(kernelsRoot, "qdevbot-analysis", this.pythonPath, "analysis", kernelImportPaths);
-
-    const port = await reserveEphemeralPort();
-    const token = randomBytes(32).toString("hex");
-    const configPath = join(this.runtimePath, "jupyter_server_config.py");
-    const lines = [
-      "c = get_config()  # noqa: F821",
-      "c.ServerApp.open_browser = False",
-      "c.ServerApp.ip = '127.0.0.1'",
-      `c.ServerApp.port = ${port}`,
-      "c.ServerApp.port_retries = 0",
-      `c.ServerApp.root_dir = ${JSON.stringify(this.projectPath)}`,
-      `c.IdentityProvider.token = ${JSON.stringify(token)}`,
-    ];
-    if (this.parentOrigin) lines.push(`c.ServerApp.allow_origin = ${JSON.stringify(this.parentOrigin)}`);
-    const frameAncestors = ["'self'", CODE_OSS_WEBVIEW_FRAME_ANCESTOR, this.parentOrigin].filter(Boolean).join(" ");
-    lines.push(`c.ServerApp.tornado_settings = {'headers': {'Content-Security-Policy': ${JSON.stringify(`frame-ancestors ${frameAncestors}`)}}}`);
-    writeFileSync(configPath, `${lines.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
-    chmodSync(configPath, 0o600);
-
-    const logFd = openSync(join(this.runtimePath, "jupyter.log"), "a", 0o600);
-    const childEnvironment: NodeJS.ProcessEnv = {
-      HOME: process.env.HOME,
-      USER: process.env.USER,
-      LOGNAME: process.env.LOGNAME,
-      SHELL: process.env.SHELL,
-      TMPDIR: process.env.TMPDIR,
-      LANG: process.env.LANG ?? "en_US.UTF-8",
-      PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
-      PYTHONNOUSERSITE: "1",
-      MPLBACKEND: "Agg",
-      JUPYTER_PATH: kernelsRoot,
-      JUPYTER_RUNTIME_DIR: jupyterRuntime,
-    };
-    for (const [name, value] of Object.entries(process.env)) {
-      if (name.startsWith("LC_") && value) childEnvironment[name] = value;
-    }
-    const child = spawn(this.pythonPath, [
-      "-I",
-      "-S",
-      "-c",
-      isolatedPythonModuleLauncher("jupyter", kernelImportPaths),
-      "lab",
-      "--no-browser",
-      `--config=${configPath}`,
-    ], {
-      cwd: this.projectPath,
-      env: childEnvironment,
-      stdio: ["ignore", logFd, logFd],
-    });
-    closeSync(logFd);
-    this.child = child;
-    this.baseUrl = `http://127.0.0.1:${port}`;
-    this.token = token;
-    child.once("exit", () => {
-      if (this.child === child) {
-        this.child = null;
-        this.baseUrl = null;
-        this.token = null;
+    if (this.startingServer) throw new Error("A Project server start is already in progress for this runtime driver.");
+    this.startingServer = {};
+    let candidateChild: ChildProcess | null = null;
+    let startupPending = true;
+    const createdPaths: Array<{ path: string; identity: RuntimeFilesystemIdentity; directory: boolean }> = [];
+    const replacedFiles: Array<{
+      path: string;
+      bytes: Buffer;
+      mode: number;
+      identity: RuntimeFilesystemIdentity;
+    }> = [];
+    try {
+      const requestedProjectPath = realpathSync(resolve(projectPath));
+      this.startingServer.requestedProjectPath = requestedProjectPath;
+      if (this.projectPath && this.projectPath !== requestedProjectPath) {
+        throw new Error("One Desktop runtime driver cannot cross Project boundaries.");
       }
-    });
-    await this.waitForJupyter();
-    return { url: `${this.baseUrl}/lab?token=${token}` };
+      if (this.child && this.baseUrl && this.token) return { url: `${this.baseUrl}/lab?token=${this.token}` };
+      if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
+
+      const configuredRuntimeRoot = resolve(this.runtimeRoot);
+      assertRuntimeRootOutsideGlobalWorkspace(configuredRuntimeRoot);
+      const requestedRuntimePath = join(configuredRuntimeRoot, projectHash(requestedProjectPath));
+      const requestedWorkspacePath = join(requestedRuntimePath, "jupyter-workspaces");
+      const requestedJupyterPath = join(requestedRuntimePath, "jupyter-path");
+      const requestedKernelsPath = join(requestedJupyterPath, "kernels");
+      const requestedAnalysisPath = join(requestedKernelsPath, "qdevbot-analysis");
+      const requestedKernelJsonPath = join(requestedAnalysisPath, "kernel.json");
+      const requestedJupyterRuntime = join(requestedRuntimePath, "jupyter-runtime");
+      const requestedConfigPath = join(requestedRuntimePath, "jupyter_server_config.py");
+      const requestedLogPath = join(requestedRuntimePath, "jupyter.log");
+      const validateCandidatePaths = (): void => {
+        assertRuntimeRootOutsideGlobalWorkspace(configuredRuntimeRoot);
+        assertDirectoryOrAbsent(configuredRuntimeRoot, "Desktop runtime root");
+        assertDirectoryOrAbsent(requestedRuntimePath, "Project runtime directory");
+        assertDirectoryOrAbsent(requestedWorkspacePath, "Project Jupyter workspace directory");
+        assertDirectoryOrAbsent(requestedJupyterPath, "Project Jupyter path directory");
+        assertDirectoryOrAbsent(requestedKernelsPath, "Project Jupyter kernels directory");
+        assertDirectoryOrAbsent(requestedAnalysisPath, "Project analysis kernelspec directory");
+        assertRegularFileOrAbsent(requestedKernelJsonPath, "Project analysis kernelspec kernel.json");
+        assertDirectoryOrAbsent(requestedJupyterRuntime, "Project Jupyter runtime directory");
+        assertRegularFileOrAbsent(requestedConfigPath, "Project Jupyter configuration");
+        assertRegularFileOrAbsent(requestedLogPath, "Project Jupyter log");
+      };
+      validateCandidatePaths();
+      const port = await reserveEphemeralPort();
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+      validateCandidatePaths();
+
+      const createDirectory = (path: string, recursive = false): void => {
+        if (lstatIfPresent(path)) return;
+        mkdirSync(path, { recursive, mode: 0o700 });
+        createdPaths.push({
+          path,
+          identity: runtimeFilesystemIdentity(path, path),
+          directory: true,
+        });
+      };
+      const rememberFile = (path: string): boolean => {
+        const entry = lstatIfPresent(path);
+        if (!entry) return false;
+        replacedFiles.push({
+          path,
+          bytes: readFileSync(path),
+          mode: Number(entry.mode) & 0o777,
+          identity: runtimeFilesystemIdentity(path, path),
+        });
+        return true;
+      };
+      const rememberCreatedFile = (path: string, existed: boolean): void => {
+        if (existed) return;
+        createdPaths.push({
+          path,
+          identity: runtimeFilesystemIdentity(path, path),
+          directory: false,
+        });
+      };
+
+      createDirectory(configuredRuntimeRoot, true);
+      const canonicalRuntimeRoot = realpathSync(configuredRuntimeRoot);
+      const runtimeCreationDeadline = Date.now() + this.startTimeoutMs;
+      while (!lstatIfPresent(requestedRuntimePath)) {
+        try {
+          createDirectory(requestedRuntimePath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EACCES" || Date.now() >= runtimeCreationDeadline) throw error;
+          await sleep(10);
+          validateCandidatePaths();
+        }
+      }
+      const canonicalRuntimePath = realpathSync(requestedRuntimePath);
+      if (!isStrictlyContained(canonicalRuntimeRoot, canonicalRuntimePath)) {
+        throw new Error("Project runtime directory escapes the configured Desktop runtime root.");
+      }
+      createDirectory(requestedWorkspacePath);
+      createDirectory(requestedJupyterPath);
+      createDirectory(requestedKernelsPath);
+      createDirectory(requestedAnalysisPath);
+      createDirectory(requestedJupyterRuntime);
+      validateCandidatePaths();
+      const canonicalWorkspacePath = realpathSync(requestedWorkspacePath);
+      if (!isStrictlyContained(canonicalRuntimePath, canonicalWorkspacePath)) {
+        throw new Error("Project Jupyter workspace directory escapes its canonical Project runtime.");
+      }
+      const canonicalGlobalWorkspacePath = canonicalProspectiveDirectory(
+        join(homedir(), ".jupyter", "lab", "workspaces"),
+        "HOME-global Jupyter workspace",
+        false,
+      );
+      if (
+        canonicalWorkspacePath === canonicalGlobalWorkspacePath
+        || isStrictlyContained(canonicalGlobalWorkspacePath, canonicalWorkspacePath)
+      ) {
+        throw new Error("Project Jupyter workspace directory cannot use the HOME-global Jupyter workspace.");
+      }
+
+      const kernelImportPaths = this.getKernelImportPaths();
+      const kernelJsonExisted = rememberFile(requestedKernelJsonPath);
+      writeKernelSpec(requestedJupyterPath, "qdevbot-analysis", this.pythonPath, "analysis", kernelImportPaths);
+      rememberCreatedFile(requestedKernelJsonPath, kernelJsonExisted);
+
+      const token = randomBytes(32).toString("hex");
+      const challenge = randomBytes(32).toString("hex");
+      const lines = [
+        "c = get_config()  # noqa: F821",
+        "c.ServerApp.open_browser = False",
+        "c.ServerApp.ip = '127.0.0.1'",
+        `c.ServerApp.port = ${port}`,
+        "c.ServerApp.port_retries = 0",
+        `c.ServerApp.root_dir = ${JSON.stringify(requestedProjectPath)}`,
+        `c.LabApp.workspaces_dir = ${JSON.stringify(requestedWorkspacePath)}`,
+        `c.IdentityProvider.token = ${JSON.stringify(token)}`,
+      ];
+      if (this.parentOrigin) lines.push(`c.ServerApp.allow_origin = ${JSON.stringify(this.parentOrigin)}`);
+      const frameAncestors = ["'self'", CODE_OSS_WEBVIEW_FRAME_ANCESTOR, this.parentOrigin].filter(Boolean).join(" ");
+      lines.push(`c.ServerApp.tornado_settings = {'headers': {'Content-Security-Policy': ${JSON.stringify(`frame-ancestors ${frameAncestors}`)}}}`);
+      const configExisted = rememberFile(requestedConfigPath);
+      const configFd = openSync(
+        requestedConfigPath,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
+        0o600,
+      );
+      try {
+        fchmodSync(configFd, 0o600);
+        writeFileSync(configFd, `${lines.join("\n")}\n`, { encoding: "utf8" });
+      } finally {
+        closeSync(configFd);
+      }
+      rememberCreatedFile(requestedConfigPath, configExisted);
+      const configSha256 = createHash("sha256").update(readFileSync(requestedConfigPath)).digest("hex");
+      const analysisKernelJsonSha256 = createHash("sha256").update(readFileSync(requestedKernelJsonPath)).digest("hex");
+      const expectedRuntimeIdentity = runtimeFilesystemIdentity(requestedRuntimePath, "Project runtime directory");
+      const expectedConfigIdentity = runtimeFilesystemIdentity(requestedConfigPath, "Project Jupyter configuration");
+      const expectedWorkspaceIdentity = runtimeFilesystemIdentity(requestedWorkspacePath, "Project Jupyter workspace directory");
+      const expectedKernelsIdentity = runtimeFilesystemIdentity(requestedKernelsPath, "Project Jupyter kernels directory");
+      const expectedJupyterRuntimeIdentity = runtimeFilesystemIdentity(requestedJupyterRuntime, "Project Jupyter runtime directory");
+
+      const logExisted = rememberFile(requestedLogPath);
+      const logFd = openSync(
+        requestedLogPath,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0),
+        0o600,
+      );
+      fchmodSync(logFd, 0o600);
+      rememberCreatedFile(requestedLogPath, logExisted);
+      const childEnvironment: NodeJS.ProcessEnv = {
+        HOME: process.env.HOME,
+        USER: process.env.USER,
+        LOGNAME: process.env.LOGNAME,
+        SHELL: process.env.SHELL,
+        TMPDIR: process.env.TMPDIR,
+        LANG: process.env.LANG ?? "en_US.UTF-8",
+        PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+        PYTHONNOUSERSITE: "1",
+        MPLBACKEND: "Agg",
+        JUPYTER_PATH: requestedJupyterPath,
+        JUPYTER_RUNTIME_DIR: requestedJupyterRuntime,
+        QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE: challenge,
+        QDEVBOT_RUNTIME_ATTESTATION_FD: "3",
+      };
+      const child = spawn(this.pythonPath, [
+        "-I",
+        "-S",
+        "-c",
+        isolatedJupyterModuleLauncher(kernelImportPaths),
+        "lab",
+        "--no-browser",
+        `--config=${requestedConfigPath}`,
+      ], {
+        cwd: requestedProjectPath,
+        env: childEnvironment,
+        stdio: ["ignore", logFd, logFd, "pipe"],
+      });
+      candidateChild = child;
+      closeSync(logFd);
+      const launchFailure = new Promise<never>((_resolve, reject) => {
+        child.once("error", (error) => {
+          if (startupPending) reject(new Error(`Could not launch JupyterLab: ${error.message}`, { cause: error }));
+        });
+        child.once("exit", (code, signal) => {
+          if (startupPending) reject(new Error(`JupyterLab exited before readiness (code=${String(code)}, signal=${String(signal)}).`));
+        });
+      });
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const attestationPromise = this.readRuntimeAttestation(child);
+      const readyAndAttested = Promise.all([
+        this.waitForJupyter(baseUrl, token, child),
+        attestationPromise,
+      ]);
+      const [, attestation] = await Promise.race([readyAndAttested, launchFailure]);
+      validateCandidatePaths();
+      const expectedAttestation = {
+        schemaVersion: 1,
+        challenge,
+        pid: child.pid,
+        configSha256,
+        runtimeIdentity: expectedRuntimeIdentity,
+        configIdentity: expectedConfigIdentity,
+        workspaceIdentity: expectedWorkspaceIdentity,
+        kernelsIdentity: expectedKernelsIdentity,
+        jupyterRuntimeIdentity: expectedJupyterRuntimeIdentity,
+        analysisKernelJsonSha256,
+      };
+      if (canonicalJson(attestation) !== canonicalJson(expectedAttestation)) {
+        throw new Error("Jupyter child runtime attestation did not match the exact challenge and consumed runtime identities.");
+      }
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+      for (const [path, expectedIdentity, label] of [
+        [requestedRuntimePath, expectedRuntimeIdentity, "Project runtime directory"],
+        [requestedConfigPath, expectedConfigIdentity, "Project Jupyter configuration"],
+        [requestedWorkspacePath, expectedWorkspaceIdentity, "Project Jupyter workspace directory"],
+        [requestedKernelsPath, expectedKernelsIdentity, "Project Jupyter kernels directory"],
+        [requestedJupyterRuntime, expectedJupyterRuntimeIdentity, "Project Jupyter runtime directory"],
+      ] as const) {
+        if (!sameRuntimeFilesystemIdentity(runtimeFilesystemIdentity(path, label), expectedIdentity)) {
+          throw new Error(`${label} identity changed before startup commit.`);
+        }
+      }
+      if (createHash("sha256").update(readFileSync(requestedConfigPath)).digest("hex") !== configSha256) {
+        throw new Error("Project Jupyter configuration changed before startup commit.");
+      }
+      if (createHash("sha256").update(readFileSync(requestedKernelJsonPath)).digest("hex") !== analysisKernelJsonSha256) {
+        throw new Error("Project analysis kernelspec changed before startup commit.");
+      }
+      validateCandidatePaths();
+
+      startupPending = false;
+      this.projectPath = requestedProjectPath;
+      this.runtimePath = requestedRuntimePath;
+      this.child = child;
+      this.baseUrl = baseUrl;
+      this.token = token;
+      this.deviceWriteBroker ??= this.createProjectDeviceWriteBroker(requestedProjectPath);
+      child.once("exit", () => {
+        if (this.child === child) {
+          this.child = null;
+          this.baseUrl = null;
+          this.token = null;
+        }
+      });
+      return { url: `${baseUrl}/lab?token=${token}` };
+    } catch (error) {
+      startupPending = false;
+      if (candidateChild) await this.terminateCandidateChild(candidateChild);
+      for (const replacement of replacedFiles.reverse()) {
+        const entry = lstatIfPresent(replacement.path);
+        if (!entry || entry.isSymbolicLink() || !entry.isFile()) continue;
+        let currentIdentity: RuntimeFilesystemIdentity;
+        try {
+          currentIdentity = runtimeFilesystemIdentity(replacement.path, replacement.path);
+        } catch {
+          continue;
+        }
+        if (!sameRuntimeFilesystemIdentity(currentIdentity, replacement.identity)) continue;
+        writeFileSync(replacement.path, replacement.bytes, { mode: replacement.mode });
+        chmodSync(replacement.path, replacement.mode);
+      }
+      for (const created of createdPaths.reverse()) {
+        const entry = lstatIfPresent(created.path);
+        if (!entry || entry.isSymbolicLink()) continue;
+        let currentIdentity: RuntimeFilesystemIdentity;
+        try {
+          currentIdentity = runtimeFilesystemIdentity(created.path, created.path);
+        } catch {
+          continue;
+        }
+        if (!sameRuntimeFilesystemIdentity(currentIdentity, created.identity)) continue;
+        try {
+          if (created.directory) rmdirSync(created.path);
+          else rmSync(created.path, { force: true });
+        } catch {}
+      }
+      throw error;
+    } finally {
+      this.startingServer = null;
+    }
   }
 
   async stopProjectServer(): Promise<void> {
@@ -1435,7 +2230,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     stationSnapshotId?: string,
     sessionScope?: DesktopKernelSessionScope,
   ): Promise<{ kernelId: string }> {
-    if (!this.runtimePath || !this.baseUrl || resolve(projectPath) !== this.projectPath) {
+    if (!this.runtimePath || !this.baseUrl || realpathSync(resolve(projectPath)) !== this.projectPath) {
       throw new Error("The Project-scoped JupyterLab server is not ready.");
     }
     const notebookPath = experimentNotebook(projectPath, experimentId);
@@ -1485,6 +2280,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         throw new Error(`InstrMCP loopback port ${this.mcpPort} is already occupied; no foreign process was stopped.`);
       }
       const snapshot = this.parseStationSnapshot(projectPath, stationSnapshotId);
+      await this.providerForSnapshotId(stationSnapshotId);
       controlProvider = await this.requireSimulatedProvider(snapshot);
       const providerEndpoint = await controlProvider.start();
       // Re-open and authenticate every executable input after the asynchronous
@@ -1493,6 +2289,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const executionPayload = captureFrozenStationExecutionPayload(snapshot);
       const bindingNonce = randomBytes(16).toString("hex");
       const frontendAttestationNonce = randomBytes(16).toString("hex");
+      await this.getDeviceWriteBroker().setNormalWritesAuthorized(false);
       const startupStatusPath = join(
         this.runtimePath,
         `control-startup-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${bindingNonce}.json`,
@@ -1526,6 +2323,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           QDEVBOT_SIMULATOR_URL: providerEndpoint.url,
           QDEVBOT_SIMULATOR_TOKEN: providerEndpoint.token,
           QDEVBOT_FRONTEND_ATTESTATION_NONCE: frontendAttestationNonce,
+          QDEVBOT_DEVICE_WRITE_STATE_PATH: this.getDeviceWriteBroker().statePath,
+          QDEVBOT_DEVICE_WRITE_LEDGER_PATH: this.getDeviceWriteBroker().ledgerPath,
+          QDEVBOT_DEVICE_WRITE_LOCK_PATH: this.getDeviceWriteBroker().lockPath,
+          QDEVBOT_DEVICE_WRITE_KERNEL_EPOCH: String(this.getDeviceWriteBrokerStatus().epoch),
         },
       );
       if (!startupSha256) throw new Error("Control bootstrap source was not generated.");
@@ -1556,6 +2357,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (mode === "control" && this.controlBinding) {
         if (!controlStartup) throw new Error("Control bootstrap source is unavailable.");
         this.controlBinding.kernelId = response.kernel.id;
+        const brokerStatus = this.getDeviceWriteBrokerStatus();
+        if (!brokerStatus.writesRevoked) {
+          await this.getDeviceWriteBroker().bindRuntime({
+            kernelId: response.kernel.id,
+            mcpEndpoint: brokerStatus.boundMcpEndpoint,
+          });
+        }
         await this.executeControlBootstrap(
           response.kernel.id,
           controlStartup.path,
@@ -1567,7 +2375,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     } catch (error) {
       if (mode === "control") {
         const binding = this.controlBinding;
-        if (binding && binding.kernelId !== "pending") await this.stopKernel(binding.kernelId).catch(() => {});
+        if (binding && binding.kernelId !== "pending") {
+          await this.stopKernel(binding.kernelId, { preserveSessionAuthority: true }).catch(() => {});
+        }
         this.controlBinding = null;
         if (controlProvider) await controlProvider.stop().catch(() => {});
         if (stationSnapshotId) this.simulatedProviders.delete(stationSnapshotId);
@@ -1576,9 +2386,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
   }
 
-  async stopKernel(kernelId: string): Promise<void> {
+  async stopKernel(
+    kernelId: string,
+    options: { preserveSessionAuthority?: boolean } = {},
+  ): Promise<void> {
     const isControl = this.controlBinding?.kernelId === kernelId;
+    const stoppedControlScope = isControl
+      ? structuredClone(this.controlBinding!.identityQueryConsentScope)
+      : null;
     if (isControl) {
+      await this.getDeviceWriteBroker().setNormalWritesAuthorized(false);
       await this.mcp?.disconnect().catch(() => {});
       this.mcp = null;
     }
@@ -1590,12 +2407,28 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         this.sessions.delete(kernelId);
         if (isControl) this.controlBinding = null;
       }
-      return;
+    } else {
+      try {
+        await this.jupyterFetch(`/api/kernels/${encodeURIComponent(kernelId)}`, { method: "DELETE" });
+      } finally {
+        if (isControl) this.controlBinding = null;
+      }
     }
-    try {
-      await this.jupyterFetch(`/api/kernels/${encodeURIComponent(kernelId)}`, { method: "DELETE" });
-    } finally {
-      if (isControl) this.controlBinding = null;
+    if (stoppedControlScope) {
+      await this.getDeviceWriteBroker().bindRuntime({});
+      if (!options.preserveSessionAuthority) {
+        const store = DesktopProjectStore.open(this.projectPath!);
+        const project = store.getProject();
+        const session = project.experiments
+          .find((experiment) => experiment.experimentId === stoppedControlScope.experimentId)
+          ?.sessions.find((candidate) => candidate.sessionId === stoppedControlScope.sessionId);
+        if (session && (session.status === "starting" || session.status === "running")) {
+          store.updateSession(stoppedControlScope.sessionId, {
+            status: "stopped",
+            endedAt: new Date().toISOString(),
+          });
+        }
+      }
     }
   }
 
@@ -1615,7 +2448,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     while (Date.now() < deadline) {
       const adapter = new InstrMCPAdapter(
         { url: endpoint.url },
-        { ignoreConfiguredDisabledTools: true },
+        {
+          ignoreConfiguredDisabledTools: true,
+          deviceWriteBroker: this.getDeviceWriteBroker(),
+          normalWriteLease: this.getDeviceWriteBroker().acquireNormalWriteLease("instrmcp"),
+        },
       );
       try {
         // Before the nonce-bound JupyterLab consent frontend attests, only
@@ -1627,6 +2464,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         if (toolFailures.length > 0) throw new Error(toolFailures.join(" "));
         await this.mcp?.disconnect().catch(() => {});
         this.mcp = adapter;
+        await this.getDeviceWriteBroker().bindRuntime({
+          kernelId,
+          mcpEndpoint: endpoint.url,
+        });
         return endpoint;
       } catch (error) {
         lastError = error;
@@ -1637,7 +2478,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     throw new Error(`InstrMCP did not become ready: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
   }
 
-  async waitForControlFrontend(kernelId: string, stationSnapshotId: string): Promise<void> {
+  async waitForControlFrontend(
+    kernelId: string,
+    stationSnapshotId: string,
+  ): Promise<"attested" | "safety-only"> {
     if (
       !this.controlBinding
       || this.controlBinding.kernelId !== kernelId
@@ -1646,7 +2490,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     ) {
       throw new Error("Consent frontend attestation does not match the active control kernel and frozen Station snapshot.");
     }
-    const deadline = Date.now() + this.startTimeoutMs;
+    const { descriptor } = this.parseStationSnapshotAuthority(this.projectPath!, stationSnapshotId);
+    const reviewedExternalSafetyProvider = (
+      descriptor.safetyProvider.providerId !== SIMULATED_STATION_PROVIDER_ID
+      || descriptor.safetyProvider.providerRevision !== SIMULATED_STATION_PROVIDER_REVISION
+    );
+    const mayUseSafetyOnlyControl = this.allowHeadlessSafetyProviderOnlyControl
+      && reviewedExternalSafetyProvider;
+    const deadline = Date.now() + (mayUseSafetyOnlyControl
+      ? Math.min(this.startTimeoutMs, 2_000)
+      : this.startTimeoutMs);
     let lastError: unknown;
     while (Date.now() < deadline) {
       try {
@@ -1661,13 +2514,28 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
             fresh_ms: 2_000,
             detailed: true,
           }));
-          if (matchesActiveCellFrontendSnapshot(activeCell)) return;
+          if (matchesActiveCellFrontendSnapshot(activeCell, this.controlBinding.notebookPath)) {
+            const authority = this.getDeviceWriteBrokerStatus();
+            await this.getDeviceWriteBroker().setNormalWritesAuthorized(true, {
+              expectedEpoch: authority.epoch,
+              expectedKernelId: kernelId,
+            });
+            this.controlBinding.frontendMode = "attested";
+            return "attested";
+          }
           lastError = new Error("JupyterLab attested, but its active-cell bridge has not attached to the control notebook.");
         }
       } catch (error) {
         lastError = error;
       }
       await sleep(250);
+    }
+    if (mayUseSafetyOnlyControl) {
+      if (this.getDeviceWriteBrokerStatus().normalWritesAuthorized) {
+        throw new Error("Safety-only control cannot begin while normal device writes are authorized.");
+      }
+      this.controlBinding.frontendMode = "safety-only";
+      return "safety-only";
     }
     throw new Error(
       `InstrMCP consent frontend attestation timed out; hardware execution remains blocked: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
@@ -1739,10 +2607,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (!expectedBinding || typeof bindingRecord.repr !== "string" || !bindingRecord.repr.includes(expectedBinding)) {
         readinessFailures.push("Control kernel Station binding attestation does not match the frozen snapshot.");
       }
-      if (
-        !this.controlBinding
-        || !matchesFrontendAttestation(frontendRecord, this.controlBinding.frontendAttestationNonce)
-      ) {
+      if (activeControlBinding.frontendMode === "safety-only") {
+        if (this.getDeviceWriteBrokerStatus().normalWritesAuthorized) {
+          readinessFailures.push("Safety-only control has an invalid normal-write authorization.");
+        }
+      } else if (!matchesFrontendAttestation(frontendRecord, activeControlBinding.frontendAttestationNonce)) {
         readinessFailures.push("InstrMCP consent frontend is not attested for the active control kernel.");
       }
       const result = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_instrument_info", {
@@ -1783,12 +2652,29 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         : [readbackResult as Record<string, unknown>];
       const readingsByInstrument = new Map(normalizeLiveReadbacks(readbacks).map((entry) => [entry.instrumentId, entry.values]));
       const inventoryFailures = error ? [error] : records.length === 0 ? ["Station exposes no instruments."] : [];
+      const providerFailures: string[] = [];
+      if (
+        descriptor.safetyProvider.providerId !== SIMULATED_STATION_PROVIDER_ID
+        || descriptor.safetyProvider.providerRevision !== SIMULATED_STATION_PROVIDER_REVISION
+      ) {
+        const provider = await this.providerForSnapshotId(scope.stationSnapshotId);
+        const providerHealth = await this.callSafetyProviderWithDeadline(
+          "checkHealth",
+          () => provider.checkHealth(scope.stationSnapshotId, false),
+        );
+        if (!providerHealth || typeof providerHealth.healthy !== "boolean" || !Array.isArray(providerHealth.readbacks)) {
+          providerFailures.push("Reviewed Station safety provider returned a malformed health result.");
+        } else if (!providerHealth.healthy) {
+          providerFailures.push("Reviewed Station safety provider did not verify its safe health rule.");
+        }
+      }
       const identityFailures: string[] = [];
       if (
         receiptIsValid
         && readinessFailures.length === 0
         && readbackFailures.length === 0
         && inventoryFailures.length === 0
+        && providerFailures.length === 0
       ) {
         if (this.mcp !== activeMcp || this.controlBinding !== activeControlBinding) {
           throw new Error("Identity query control runtime authority changed during the Station health gate.");
@@ -1859,6 +2745,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           ...identityFailures,
           ...boundFailures,
           ...inventoryFailures,
+          ...providerFailures,
           ...(receiptWasSupplied && !receiptIsValid
             ? ["Identity query consent receipt is invalid."]
             : []),
@@ -1967,52 +2854,616 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     };
   }
 
-  async requestGracefulStop(_experimentId: string): Promise<{ taskStatus: string }> {
-    return { taskStatus: "stop-requested" };
+  requestGracefulStop(_experimentId: string): Promise<{ taskStatus: string }> {
+    const operation = (async () => {
+      const client = this.instrMcpClient ?? this.mcp;
+      if (!client) throw new Error("InstrMCP is not bound to the control runtime.");
+      const readStatus = async (): Promise<unknown> => {
+        const status = unwrapMCPResult(await this.callMeasureItWithDeadline(
+          client,
+          "measureit_get_status",
+          { detailed: true },
+          "status",
+        ));
+        this.assertSuccessfulMeasureItResult(status, "status");
+        return status;
+      };
+      let status = await readStatus();
+      if (!this.activeMeasureItWork(status).length) return { taskStatus: "stopped" };
+
+      const kill = unwrapMCPResult(await this.callMeasureItWithDeadline(
+        client,
+        "measureit_kill_sweep",
+        { all: true, detailed: true },
+        "kill",
+      ));
+      this.assertSuccessfulMeasureItResult(kill, "kill");
+      for (let statusCall = 2; statusCall <= MEASUREIT_STOP_STATUS_CALL_LIMIT; statusCall += 1) {
+        await sleep(MEASUREIT_STOP_POLL_MS);
+        status = await readStatus();
+        if (!this.activeMeasureItWork(status).length) return { taskStatus: "stopped" };
+      }
+      const remaining = this.activeMeasureItWork(status);
+      throw new Error(`MeasureIt did not become quiescent; active work remains: ${remaining.join(", ")}.`);
+    })();
+    // The caller still receives the original rejecting Promise. Installing a
+    // handler immediately prevents timer-driven bounded polling from becoming
+    // an unhandled rejection before a caller attaches its own observer.
+    void operation.catch(() => {});
+    return operation;
   }
 
   async runSafetyFinalization(
     stationSnapshotId: string,
     options: { preserveDeclaredState: boolean; operationId: string },
-  ): Promise<{ finalReadbacks: Record<string, unknown> }> {
+  ): Promise<{
+    operationId: string;
+    safe: true;
+    safetyRuleId: string;
+    finalReadbacks: Record<string, unknown>;
+    finalReadbackEvidence: DesktopStationSafetyReadback[];
+    stepResults: Array<DesktopStationSafetyStep & { phase: "finalize" | "read-final"; detail: string }>;
+  }> {
+    const safetyOperationStartedAt = Date.now();
+    if (!this.projectPath) throw new Error("Project runtime is not bound.");
+    const { descriptor } = this.parseStationSnapshotAuthority(this.projectPath, stationSnapshotId);
+    if (options.preserveDeclaredState && descriptor.safetyProvider.preserveStateSupported !== true) {
+      throw new Error("preserveDeclaredState is unsupported by the exact frozen Station safety authority.");
+    }
+    const safetyWriteAuthority = await this.revokeDeviceWrites(options.operationId);
     const provider = await this.providerForSnapshotId(stationSnapshotId);
-    const result = await provider.requestSafety("finalize", options.operationId, options.preserveDeclaredState);
-    return { finalReadbacks: result.finalReadbacks };
+    const finalized = requireSafetyStepEnvelope(await this.callSafetyProviderWithDeadline(
+      "finalize",
+      () => safetyWriteAuthority.dispatch(
+        () => provider.finalize(options.operationId, options.preserveDeclaredState),
+        "station-safety-provider",
+      ),
+    ), "finalize");
+    this.assertProviderOperationId(finalized.operationId, options.operationId, "finalize");
+    this.throwForFailedSafetySteps(
+      finalized.steps,
+      "finalize",
+      "Station safety finalization",
+      options.operationId,
+    );
+    const stepResults: Array<DesktopStationSafetyStep & { phase: "finalize" | "read-final"; detail: string }> = finalized.steps.map((step) => ({
+      phase: "finalize" as const,
+      stepId: step.stepId,
+      status: step.status,
+      detail: step.detail ?? `finalize ${step.status}`,
+    }));
+    const final = requireFinalReadbackEnvelope(await this.callSafetyProviderWithDeadline(
+      "read-final",
+      () => provider.readFinal(options.operationId),
+    ), descriptor.safetyProvider.finalReadbacks, safetyOperationStartedAt,
+    descriptor.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
+      && descriptor.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION);
+    this.assertProviderOperationId(final.operationId, options.operationId, "read-final");
+    stepResults.push({
+      phase: "read-final",
+      stepId: "read-final",
+      status: "completed",
+      detail: `Captured ${final.readbacks.length} final readback${final.readbacks.length === 1 ? "" : "s"}.`,
+    });
+    return {
+      operationId: options.operationId,
+      safe: true,
+      safetyRuleId: final.ruleId,
+      finalReadbacks: this.readbackRecord(final.readbacks),
+      finalReadbackEvidence: structuredClone(final.readbacks),
+      stepResults,
+    };
+  }
+
+  async previewSafetyFinalization(
+    stationSnapshotId: string,
+    options: { preserveDeclaredState: boolean },
+  ): Promise<{
+    preserveDeclaredStateAllowed: boolean;
+    authoritySha256: string;
+    providerId: string;
+    providerRevision: string;
+  }> {
+    if (!this.projectPath) throw new Error("Project runtime is not bound.");
+    const { snapshot, descriptor } = this.parseStationSnapshotAuthority(this.projectPath, stationSnapshotId);
+    if (options.preserveDeclaredState && descriptor.safetyProvider.preserveStateSupported !== true) {
+      throw new Error("preserveDeclaredState is unsupported by the exact frozen Station safety authority.");
+    }
+    await this.providerForSnapshotId(stationSnapshotId);
+    const authority = descriptor.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
+      && descriptor.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION
+      ? createBundledSimulatorSafetyAuthority({
+          stationId: snapshot.stationId,
+          stationRevisionId: snapshot.stationRevisionId ?? snapshot.snapshotId,
+          snapshotId: snapshot.snapshotId,
+          manifestSha256: createHash("sha256").update(readStableRegularFile(snapshot.manifestPath, "Frozen Station manifest")).digest("hex"),
+          runtimeFingerprintHash: snapshot.runtimeFingerprintHash
+            ?? createHash("sha256").update(JSON.stringify({ interpreter: snapshot.interpreter, dependencies: snapshot.dependencies })).digest("hex"),
+          endpointIdentitySha256: createHash("sha256").update(JSON.stringify(snapshot.endpoint)).digest("hex"),
+        })
+      : this.stationSafetyAuthority(snapshot, descriptor);
+    return {
+      preserveDeclaredStateAllowed: descriptor.safetyProvider.preserveStateSupported === true,
+      authoritySha256: canonicalStationSafetyAuthorityHash(authority),
+      providerId: descriptor.safetyProvider.providerId,
+      providerRevision: descriptor.safetyProvider.providerRevision,
+    };
   }
 
   async requestEmergencyStop(
     stationSnapshotId: string,
     options: { operationId: string; reason?: string },
-  ): Promise<{ finalReadbacks: Record<string, unknown> }> {
+  ): Promise<{
+    operationId: string;
+    safe: true;
+    safetyRuleId: string;
+    finalReadbacks: Record<string, unknown>;
+    finalReadbackEvidence: DesktopStationSafetyReadback[];
+    stepResults: Array<DesktopStationSafetyStep & { phase: "abort" | "finalize" | "read-final"; detail: string }>;
+  }> {
     void options.reason;
+    const safetyOperationStartedAt = Date.now();
+    if (!this.projectPath) throw new Error("Project runtime is not bound.");
+    const safetyWriteAuthority = await this.revokeDeviceWrites(options.operationId);
+    const { descriptor } = this.parseStationSnapshotAuthority(this.projectPath, stationSnapshotId);
     const provider = await this.providerForSnapshotId(stationSnapshotId);
-    const result = await provider.requestSafety("abort", options.operationId);
-    return { finalReadbacks: result.finalReadbacks };
+    type Phase = "abort" | "finalize" | "read-final";
+    type StepEvidence = DesktopStationSafetyStep & { phase: Phase; detail: string };
+    const stepResults: StepEvidence[] = [];
+    let firstFailure: string | null = null;
+    const recordSteps = (phase: Phase, steps: DesktopStationSafetyStep[]) => {
+      for (const step of steps) {
+        const evidence: StepEvidence = {
+          phase,
+          stepId: step.stepId,
+          status: step.status,
+          detail: step.detail ?? `${phase} ${step.status}`,
+        };
+        stepResults.push(evidence);
+        if (step.status !== "completed" && firstFailure === null) firstFailure = evidence.detail;
+      }
+    };
+    const recordException = (phase: Phase, error: unknown) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      const timedOut = error instanceof SafetyProviderPhaseTimeoutError;
+      stepResults.push({
+        phase,
+        stepId: timedOut ? `${phase}.timeout` : `${phase}.exception`,
+        status: timedOut ? "timed-out" : "failed",
+        detail,
+      });
+      if (firstFailure === null) firstFailure = detail;
+    };
+    const throwWithEvidence = (message: string): never => {
+      const error = new Error(message) as Error & { operationId: string; stepResults: StepEvidence[] };
+      error.operationId = options.operationId;
+      error.stepResults = structuredClone(stepResults);
+      throw error;
+    };
+
+    try {
+      const result = requireSafetyStepEnvelope(await this.callSafetyProviderWithDeadline(
+        "abort",
+        () => provider.abort(options.operationId),
+      ), "abort");
+      this.assertProviderOperationId(result.operationId, options.operationId, "abort");
+      recordSteps("abort", result.steps);
+    } catch (error) {
+      recordException("abort", error);
+      if (error instanceof MalformedSafetyProviderEnvelopeError) throwWithEvidence(error.message);
+    }
+    try {
+      const result = requireSafetyStepEnvelope(await this.callSafetyProviderWithDeadline(
+        "finalize",
+        () => safetyWriteAuthority.dispatch(
+          () => provider.finalize(options.operationId, false),
+          "station-safety-provider",
+        ),
+      ), "finalize");
+      this.assertProviderOperationId(result.operationId, options.operationId, "finalize");
+      recordSteps("finalize", result.steps);
+    } catch (error) {
+      recordException("finalize", error);
+      if (error instanceof MalformedSafetyProviderEnvelopeError) throwWithEvidence(error.message);
+    }
+
+    let finalReadbacks: Record<string, unknown> = {};
+    let finalReadbackEvidence: DesktopStationSafetyReadback[] = [];
+    let safetyRuleId = "";
+    try {
+      const result = requireFinalReadbackEnvelope(await this.callSafetyProviderWithDeadline(
+        "read-final",
+        () => provider.readFinal(options.operationId),
+      ), descriptor.safetyProvider.finalReadbacks, safetyOperationStartedAt,
+      descriptor.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
+        && descriptor.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION);
+      this.assertProviderOperationId(result.operationId, options.operationId, "read-final");
+      finalReadbacks = this.readbackRecord(result.readbacks);
+      finalReadbackEvidence = structuredClone(result.readbacks);
+      safetyRuleId = result.ruleId;
+      stepResults.push({
+        phase: "read-final",
+        stepId: "read-final",
+        status: "completed",
+        detail: `Captured ${result.readbacks.length} final readback${result.readbacks.length === 1 ? "" : "s"}.`,
+      });
+    } catch (error) {
+      recordException("read-final", error);
+      if (error instanceof MalformedSafetyProviderEnvelopeError) throwWithEvidence(error.message);
+    }
+
+    if (firstFailure !== null) {
+      throwWithEvidence(`Emergency Stop provider failed: ${firstFailure}`);
+    }
+    return {
+      operationId: options.operationId,
+      safe: true,
+      safetyRuleId,
+      finalReadbacks,
+      finalReadbackEvidence,
+      stepResults,
+    };
   }
 
   async verifySafetyState(stationSnapshotId: string): Promise<{
     safe: boolean;
     failedInstruments: string[];
     readbacks: Record<string, unknown>;
+    verificationEvidence?: unknown;
+    provider?: {
+      providerId: string;
+      providerRevision: string;
+      authorization: "verified";
+      packageIntegrity: "verified";
+    };
   }> {
+    if (!this.projectPath) throw new Error("Project runtime is not bound.");
+    const snapshot = this.parseStationSnapshot(this.projectPath, stationSnapshotId);
+    if (this.ownsStationSafetyProviderRegistry
+      && snapshot.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
+      && snapshot.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION) {
+      return this.requireSimulatedProvider(snapshot).then((provider) => provider.verifySafetyState());
+    }
     const provider = await this.providerForSnapshotId(stationSnapshotId);
-    return provider.verifySafetyState();
+    const health = await this.callSafetyProviderWithDeadline(
+      "checkHealth",
+      () => provider.checkHealth(stationSnapshotId, false),
+    );
+    if (!health || typeof health.healthy !== "boolean" || !Array.isArray(health.readbacks)) {
+      throw new Error("Reviewed Station safety provider returned a malformed health result.");
+    }
+    if (health.verificationEvidence !== undefined) {
+      if (!health.verificationEvidence || typeof health.verificationEvidence !== "object" || Array.isArray(health.verificationEvidence)) {
+        throw new Error("Reviewed Station safety provider returned malformed verification evidence.");
+      }
+      const evidence = health.verificationEvidence as Record<string, unknown>;
+      if (
+        evidence.providerId !== provider.providerId
+        || evidence.providerRevision !== provider.providerRevision
+        || evidence.healthy !== health.healthy
+        || canonicalJson(evidence.readbacks) !== canonicalJson(health.readbacks)
+      ) throw new Error("Reviewed Station safety provider verification evidence does not bind its health result.");
+    }
+    return {
+      safe: health.healthy,
+      failedInstruments: health.healthy
+        ? []
+        : [...new Set(health.readbacks.map((readback) => readback.instrument))],
+      readbacks: this.readbackRecord(health.readbacks),
+      ...(health.verificationEvidence === undefined
+        ? {}
+        : { verificationEvidence: structuredClone(health.verificationEvidence) }),
+      provider: {
+        providerId: provider.providerId,
+        providerRevision: provider.providerRevision,
+        authorization: "verified",
+        packageIntegrity: "verified",
+      },
+    };
   }
 
-  private async providerForSnapshotId(stationSnapshotId: string): Promise<SimulatedStationProviderService> {
+  private callSafetyProviderWithDeadline<T>(
+    phase: "abort" | "finalize" | "read-final" | "checkHealth",
+    action: () => Promise<T>,
+  ): Promise<T> {
+    return new Promise<T>((resolveCall, rejectCall) => {
+      const timer = setTimeout(
+        () => rejectCall(new SafetyProviderPhaseTimeoutError(phase)),
+        SAFETY_PROVIDER_PHASE_TIMEOUT_MS,
+      );
+      let operation: Promise<T>;
+      try {
+        operation = action();
+      } catch (error) {
+        clearTimeout(timer);
+        rejectCall(error);
+        return;
+      }
+      void operation.then(
+        (value) => {
+          clearTimeout(timer);
+          resolveCall(value);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          rejectCall(error);
+        },
+      );
+    });
+  }
+
+  private async providerForSnapshotId(stationSnapshotId: string): Promise<DesktopStationSafetyProvider> {
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
-    return this.requireSimulatedProvider(this.parseStationSnapshot(this.projectPath, stationSnapshotId));
+    const { snapshot, descriptor } = this.parseStationSnapshotAuthority(this.projectPath, stationSnapshotId);
+    if (
+      snapshot.safetyProvider.providerId !== descriptor.safetyProvider.providerId
+      || snapshot.safetyProvider.providerRevision !== descriptor.safetyProvider.providerRevision
+    ) {
+      throw new Error("The frozen Station safety provider tuple does not match its exact control descriptor authority.");
+    }
+    if (
+      snapshot.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
+      && snapshot.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION
+    ) {
+      if (!this.stationSafetyProviderRegistry.isInstalled(
+        snapshot.safetyProvider.providerId,
+        snapshot.safetyProvider.providerRevision,
+      ) && this.ownsStationSafetyProviderRegistry) {
+        this.stationSafetyProviderRegistry.registerBundledSimulator(
+          new DesktopSimulatedStationSafetyProvider(await this.requireSimulatedProvider(snapshot)),
+        );
+      }
+      const authority = createBundledSimulatorSafetyAuthority({
+        stationId: snapshot.stationId,
+        stationRevisionId: snapshot.stationRevisionId ?? snapshot.snapshotId,
+        snapshotId: snapshot.snapshotId,
+        manifestSha256: createHash("sha256").update(readFileSync(snapshot.manifestPath)).digest("hex"),
+        runtimeFingerprintHash: snapshot.runtimeFingerprintHash
+          ?? createHash("sha256").update(JSON.stringify({ interpreter: snapshot.interpreter, dependencies: snapshot.dependencies })).digest("hex"),
+        endpointIdentitySha256: createHash("sha256").update(JSON.stringify(snapshot.endpoint)).digest("hex"),
+      });
+      const provider = this.stationSafetyProviderRegistry.resolve(authority);
+      if (provider) return provider;
+      throw new Error(
+        `The frozen simulated Station authority does not resolve to the exact bundled provider revision ${snapshot.safetyProvider.providerRevision}.`,
+      );
+    }
+
+    const authority = this.stationSafetyAuthority(snapshot, descriptor);
+    const evidence = this.findStationSafetyAuthorization(authority);
+    if (!evidence) {
+      throw new Error(`No exact audited Desktop safety authorization exists for ${snapshot.safetyProvider.providerId}@${snapshot.safetyProvider.providerRevision}.`);
+    }
+    if (
+      !this.stationSafetyProviderRegistry.isInstalled(authority.providerId, authority.providerRevision)
+      && this.ownsStationSafetyProviderRegistry
+    ) {
+      if (!this.configDirectory) {
+        throw new Error("Trusted QDevBot config is required to load a reviewed Station safety provider package.");
+      }
+      const loaded = await loadReviewedStationSafetyProviderPackage({
+        configDirectory: this.configDirectory,
+        providerId: authority.providerId,
+        providerRevision: authority.providerRevision,
+        implementationSha256: authority.providerImplementationSha256,
+      });
+      this.stationSafetyProviderRegistry.register({
+        provider: loaded.provider,
+        implementationSha256: loaded.implementationSha256,
+        provenance: loaded.provenance,
+      });
+    }
+    const provider = this.stationSafetyProviderRegistry.resolve(authority, evidence);
+    if (provider) return provider;
+    throw new Error(
+      `No exact audited Desktop safety provider is registered for ${snapshot.safetyProvider.providerId}@${snapshot.safetyProvider.providerRevision}.`,
+    );
+  }
+
+  private findStationSafetyAuthorization(authority: DesktopStationSafetyProviderAuthority) {
+    if (!this.projectPath) return null;
+    if (this.configDirectory) {
+      const scoped = new DesktopStationSafetyProviderAuthorizationService({
+        configDirectory: this.configDirectory,
+        projectPath: this.projectPath,
+      });
+      const projectEvidence = scoped.find(authority);
+      if (projectEvidence) return projectEvidence;
+      const trustedEvidence = new DesktopStationSafetyProviderAuthorizationService(
+        join(this.configDirectory, "station-safety"),
+      ).find(authority);
+      if (trustedEvidence) return trustedEvidence;
+    }
+    // Explicitly supplied registries may own an independent verifier. Read a
+    // legacy Project-scoped evidence record only when it already exists; the
+    // registry's verifier still decides whether that evidence is authoritative.
+    const legacyStorage = join(this.projectPath, ".qdevbot", "station-safety-authorizations");
+    if (
+      !this.ownsStationSafetyProviderRegistry
+      && existsSync(join(legacyStorage, ".station-safety-host-key"))
+      && existsSync(join(legacyStorage, "authorizations"))
+    ) {
+      return new DesktopStationSafetyProviderAuthorizationService(legacyStorage).find(authority);
+    }
+    return null;
+  }
+
+  private verifyStationSafetyAuthorization(
+    authority: DesktopStationSafetyProviderAuthority,
+    authorization: DesktopStationSafetyAuthorization,
+    receipt: DesktopStationSafetyAuthorizationReceipt,
+  ): boolean {
+    if (!this.projectPath || !this.configDirectory) return false;
+    const scoped = new DesktopStationSafetyProviderAuthorizationService({
+      configDirectory: this.configDirectory,
+      projectPath: this.projectPath,
+    });
+    if (scoped.verify(authority, authorization, receipt)) return true;
+    return new DesktopStationSafetyProviderAuthorizationService(
+      join(this.configDirectory, "station-safety"),
+    ).verify(authority, authorization, receipt);
+  }
+
+  private stationSafetyAuthority(
+    snapshot: DesktopStationSnapshot,
+    descriptor: DesktopStationControlDescriptorV1,
+  ): DesktopStationSafetyProviderAuthority {
+    if (!snapshot.stationRevisionId || !snapshot.runtimeFingerprintHash) {
+      throw new Error("The frozen Station snapshot is missing reviewed safety authority bindings.");
+    }
+    return {
+      schemaVersion: "qdevbot.station-safety-authority/1",
+      stationId: snapshot.stationId,
+      stationRevisionId: snapshot.stationRevisionId,
+      snapshotId: snapshot.snapshotId,
+      manifestSha256: createHash("sha256").update(readFileSync(snapshot.manifestPath)).digest("hex"),
+      stationYamlSha256: snapshot.profileHash,
+      controlDescriptorSha256: snapshot.controlDescriptorHash,
+      runtimeFingerprintHash: snapshot.runtimeFingerprintHash,
+      endpointIdentitySha256: createHash("sha256").update(JSON.stringify(snapshot.endpoint)).digest("hex"),
+      credentialRef: snapshot.endpoint.credentialRef ?? null,
+      providerId: descriptor.safetyProvider.providerId,
+      providerRevision: descriptor.safetyProvider.providerRevision,
+      providerImplementationSha256: descriptor.safetyProvider.providerRevision,
+      driverSourceSha256s: snapshot.driverSources.map((source) => source.sha256).sort(),
+      healthReadbacks: structuredClone(descriptor.health.readbacks),
+      identityQueries: structuredClone(descriptor.health.identityQueries),
+      finalReadbacks: structuredClone(descriptor.safetyProvider.finalReadbacks),
+      preserveStateSupported: descriptor.safetyProvider.preserveStateSupported,
+    };
+  }
+
+  private callMeasureItWithDeadline(
+    client: DesktopInstrMcpClient,
+    toolName: "measureit_get_status" | "measureit_kill_sweep",
+    input: Record<string, unknown>,
+    operation: "status" | "kill",
+  ): Promise<unknown> {
+    return new Promise((resolveCall, rejectCall) => {
+      const timer = setTimeout(() => {
+        rejectCall(new Error(
+          `MeasureIt ${operation} call timed out after ${MEASUREIT_STOP_CALL_TIMEOUT_MS}ms.`,
+        ));
+      }, MEASUREIT_STOP_CALL_TIMEOUT_MS);
+      let call: Promise<unknown>;
+      try {
+        call = client.callUnfiltered(toolName, input);
+      } catch (error) {
+        clearTimeout(timer);
+        rejectCall(error);
+        return;
+      }
+      void call.then(
+        (value) => {
+          clearTimeout(timer);
+          resolveCall(value);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          rejectCall(error);
+        },
+      );
+    });
+  }
+
+  private assertSuccessfulMeasureItResult(value: unknown, operation: "status" | "kill"): void {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const result = value as {
+        success?: unknown;
+        error?: unknown;
+        errors?: unknown;
+        results?: unknown;
+      };
+      const error = result.error;
+      if (typeof error === "string" && error) throw new Error(`MeasureIt ${operation} failed: ${error}`);
+      if (result.success === false) {
+        const details: string[] = [];
+        if (Array.isArray(result.errors)) {
+          details.push(...result.errors.filter((item): item is string => typeof item === "string" && item.length > 0));
+        }
+        if (result.results && typeof result.results === "object" && !Array.isArray(result.results)) {
+          for (const [sweepName, raw] of Object.entries(result.results as Record<string, unknown>)) {
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+            const record = raw as { success?: unknown; error?: unknown; sweep_name?: unknown };
+            if (record.success === false || typeof record.error === "string") {
+              const name = typeof record.sweep_name === "string" ? record.sweep_name : sweepName;
+              details.push(`${name}: ${typeof record.error === "string" ? record.error : "operation failed"}`);
+            }
+          }
+        }
+        throw new Error(`MeasureIt ${operation} failed${details.length > 0 ? `: ${[...new Set(details)].join("; ")}` : "."}`);
+      }
+    }
+  }
+
+  private activeMeasureItWork(value: unknown): string[] {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error("MeasureIt status response is malformed.");
+    }
+    const record = value as Record<string, unknown>;
+    if (typeof record.active !== "boolean") throw new Error("MeasureIt status response has malformed or missing active state.");
+    const sweeps = record.sweeps;
+    if (!sweeps || typeof sweeps !== "object" || Array.isArray(sweeps)) {
+      throw new Error("MeasureIt status response has malformed or missing sweeps.");
+    }
+    const activeStates = new Set(["ramping", "running", "pending", "paused"]);
+    const knownStates = new Set([
+      ...activeStates,
+      "completed", "done", "idle", "stopped", "failed", "error", "killed", "aborted", "cancelled", "canceled",
+    ]);
+    let hasActiveSweep = false;
+    const resources = Object.entries(sweeps as Record<string, unknown>).map(([id, raw]) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error(`MeasureIt status response has a malformed sweep entry: ${id}.`);
+      }
+      const state = (raw as { state?: unknown }).state;
+      if (typeof state !== "string" || !knownStates.has(state.toLowerCase())) {
+        throw new Error(`MeasureIt status response has a malformed sweep state: ${id}.`);
+      }
+      if (activeStates.has(state.toLowerCase())) hasActiveSweep = true;
+      return `${id} (${state.toLowerCase()})`;
+    });
+    if (record.active !== hasActiveSweep) {
+      throw new Error("MeasureIt status response is ambiguous: active does not match its sweep states.");
+    }
+    return resources;
+  }
+
+  private assertProviderOperationId(actual: string, expected: string, phase: string): void {
+    if (actual !== expected) throw new Error(`Station safety provider ${phase} returned a mismatched operationId.`);
+  }
+
+  private throwForFailedSafetySteps(
+    steps: DesktopStationSafetyStep[],
+    phase: "abort" | "finalize" | "read-final",
+    label: string,
+    operationId: string,
+  ): void {
+    const failure = steps.find((step) => step.status !== "completed");
+    if (!failure) return;
+    const stepResults = steps.map((step) => ({
+      phase,
+      stepId: step.stepId,
+      status: step.status,
+      detail: step.detail ?? `${phase} ${step.status}`,
+    }));
+    const error = new Error(`${label} failed at ${failure.stepId}: ${failure.detail ?? failure.status}.`) as Error & {
+      operationId: string;
+      stepResults: typeof stepResults;
+    };
+    error.operationId = operationId;
+    error.stepResults = stepResults;
+    throw error;
+  }
+
+  private readbackRecord(readbacks: Array<{ instrument: string; parameter: string; value?: unknown }>): Record<string, unknown> {
+    return Object.fromEntries(readbacks.map((readback) => [
+      `${readback.instrument}.${readback.parameter}`,
+      readback.value,
+    ]));
   }
 
   private async requireSimulatedProvider(snapshot: DesktopStationSnapshot): Promise<SimulatedStationProviderService> {
-    if (
-      snapshot.safetyProvider.providerId !== SIMULATED_STATION_PROVIDER_ID
-      || snapshot.safetyProvider.providerRevision !== SIMULATED_STATION_PROVIDER_REVISION
-    ) {
-      throw new Error(
-        `No audited Desktop safety provider is registered for ${snapshot.safetyProvider.providerId}@${snapshot.safetyProvider.providerRevision}.`,
-      );
-    }
     const existing = this.simulatedProviders.get(snapshot.snapshotId);
     if (existing) return existing;
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
@@ -2198,35 +3649,100 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     });
   }
 
-  private async waitForJupyter(): Promise<void> {
+  private async readRuntimeAttestation(child: ChildProcess): Promise<unknown> {
+    const output = child.stdio[3];
+    if (!output || typeof output.on !== "function") {
+      throw new Error("Jupyter child runtime attestation channel is unavailable.");
+    }
+    return new Promise((resolvePromise, reject) => {
+      let settled = false;
+      let bytes = "";
+      const finish = (callback: () => void): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        output.off("data", onData);
+        output.off("error", onError);
+        callback();
+      };
+      const onError = (error: Error): void => finish(() => reject(new Error(
+        `Jupyter child runtime attestation channel failed: ${error.message}`,
+        { cause: error },
+      )));
+      const onData = (chunk: Buffer | string): void => {
+        bytes += chunk.toString();
+        if (Buffer.byteLength(bytes) > 64 * 1024) {
+          finish(() => reject(new Error("Jupyter child runtime attestation exceeded its bounded channel.")));
+          return;
+        }
+        const newline = bytes.indexOf("\n");
+        if (newline < 0) return;
+        const encoded = bytes.slice(0, newline).trim();
+        finish(() => {
+          try {
+            resolvePromise(JSON.parse(encoded));
+          } catch (error) {
+            reject(new Error("Jupyter child runtime attestation was not valid JSON.", { cause: error }));
+          }
+        });
+      };
+      const timer = setTimeout(() => {
+        finish(() => reject(new Error("Jupyter child runtime attestation timed out.")));
+      }, Math.max(100, this.startTimeoutMs - 50));
+      output.on("data", onData);
+      output.on("error", onError);
+    });
+  }
+
+  private async terminateCandidateChild(child: ChildProcess): Promise<void> {
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGTERM");
+    if (!await waitForExit(child, 1_000)) child.kill("SIGKILL");
+    await waitForExit(child, 1_000);
+  }
+
+  private async waitForJupyter(
+    baseUrl: string | null = this.baseUrl,
+    token: string | null = this.token,
+    child: ChildProcess | null = this.child,
+  ): Promise<void> {
+    if (!baseUrl || !token) throw new Error("JupyterLab startup candidate is missing its endpoint authority.");
     const deadline = Date.now() + this.startTimeoutMs;
     let lastError: unknown;
     while (Date.now() < deadline) {
-      if (this.child && (this.child.exitCode !== null || this.child.signalCode !== null)) {
-        throw new Error(`JupyterLab exited before readiness (code=${this.child.exitCode}, signal=${this.child.signalCode}).`);
+      if (child && (child.exitCode !== null || child.signalCode !== null)) {
+        throw new Error(`JupyterLab exited before readiness (code=${child.exitCode}, signal=${child.signalCode}).`);
       }
       try {
-        await this.jupyterFetch("/api/status");
-        await this.jupyterFetch("/api/kernelspecs");
+        await this.jupyterFetchAt(baseUrl, token, "/api/status");
+        await this.jupyterFetchAt(baseUrl, token, "/api/kernelspecs");
         return;
       } catch (error) {
         lastError = error;
         await sleep(200);
       }
     }
-    await this.stopProjectServer();
     throw new Error(`JupyterLab did not become ready: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
   }
 
-  private async jupyterFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
-    if (!this.baseUrl || !this.token) throw new Error("JupyterLab is not running.");
-    const response = await fetch(`${this.baseUrl}${path}`, {
+  private async jupyterFetchAt<T = unknown>(
+    baseUrl: string,
+    token: string,
+    path: string,
+    init: RequestInit = {},
+  ): Promise<T> {
+    const response = await fetch(`${baseUrl}${path}`, {
       ...init,
-      headers: { Authorization: `token ${this.token}`, ...(init.headers ?? {}) },
+      headers: { Authorization: `token ${token}`, ...(init.headers ?? {}) },
     });
     if (!response.ok) throw new Error(`Jupyter API ${init.method ?? "GET"} ${path} failed with HTTP ${response.status}.`);
     if (response.status === 204) return undefined as T;
     const text = await response.text();
     return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  private async jupyterFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+    if (!this.baseUrl || !this.token) throw new Error("JupyterLab is not running.");
+    return this.jupyterFetchAt<T>(this.baseUrl, this.token, path, init);
   }
 }

@@ -742,7 +742,7 @@ export interface DesktopRuntimeStatus {
    * JupyterLab attestation. It is never itself proof that control is ready.
    */
   controlFrontend?: {
-    phase: "required" | "attested" | "failed";
+    phase: "required" | "attested" | "safety-only" | "failed";
     experimentId: string;
     sessionId: string;
     controlKernelId: string;
@@ -768,6 +768,25 @@ export interface DesktopSafetyState {
     kind?: "safety-finalization" | "emergency-stop";
     failedInstruments: string[];
     lastReadings: Record<string, unknown>;
+    safetyRuleId?: string;
+    finalReadbackEvidence?: Array<{
+      instrument: string;
+      parameter: string;
+      value?: unknown;
+      observedAt?: string;
+    }>;
+    stepResults?: Array<{
+      phase: "graceful-stop" | "abort" | "finalize" | "read-final" | "cleanup";
+      stepId: string;
+      status: "completed" | "failed" | "timed-out";
+      detail: string;
+    }>;
+    verification?: {
+      status: "completed" | "failed" | "timed-out";
+      timeoutMs: number;
+      detail: string;
+    };
+    verificationEvidence?: unknown;
   };
 }
 
@@ -855,6 +874,7 @@ export interface DesktopHarnessState {
   todos: Array<{ content: string; status: string }>;
   subagents: Array<{ id: string; role: string; task: string; status: string }>;
   backgroundTasks: Array<{ id: string; toolName: string; status: string; startedAt: number }>;
+  execution: { agentTurnRunning: boolean; modeRunning: boolean };
   model: { provider: string; modelId: string; thinkingLevel: string };
   context: { tokens: number; contextWindow: number; percent: number } | null;
   memory: { categories: string[]; updatedAt?: string };
@@ -1260,15 +1280,33 @@ export interface DesktopResponsePayloads {
     safetyFinalizationSummary: string;
   };
   "experiment.emergencyStop": {
+    operationId: string;
     session: DesktopSessionSummary;
     runtime: DesktopRuntimeStatus;
     safetyLock: boolean;
+    safetyRuleId?: string;
     finalReadbacks: Record<string, unknown>;
+    finalReadbackEvidence?: Array<{
+      instrument: string;
+      parameter: string;
+      value?: unknown;
+      observedAt?: string;
+    }>;
+    stepResults?: Array<{
+      phase: "abort" | "finalize" | "read-final";
+      stepId: string;
+      status: "completed" | "failed" | "timed-out";
+      detail: string;
+    }>;
   };
   "runtime.status": { runtime: DesktopRuntimeStatus };
   "runtime.recover": { runtime: DesktopRuntimeStatus; stationHealth: DesktopStationHealth };
   "safety.status": { safety: DesktopSafetyState };
-  "safety.resolve": { safety: DesktopSafetyState; verificationReadbacks: Record<string, unknown> };
+  "safety.resolve": {
+    safety: DesktopSafetyState;
+    verificationReadbacks: Record<string, unknown>;
+    verificationEvidence?: unknown;
+  };
   "runtime.environment.list": { environments: DesktopRuntimeEnvironmentSummary[] };
   "runtime.environment.probe": { environment: DesktopRuntimeEnvironmentSummary };
   "runtime.environment.select": { environment: DesktopRuntimeEnvironmentSummary };
@@ -1495,12 +1533,27 @@ export interface DesktopEventPayloads {
     sessionId: string;
     controlKernelId: string;
   };
+  "experiment.control.frontend.safety-only": {
+    experimentId: string;
+    sessionId: string;
+    controlKernelId: string;
+    normalWritesAllowed: false;
+  };
   "experiment.control.ready": {
     experimentId: string;
     sessionId: string;
     controlKernelId: string;
     instrMcpEndpoint: DesktopMcpEndpoint;
     stationSnapshotId: string;
+  };
+  "experiment.control.safety-only.ready": {
+    experimentId: string;
+    sessionId: string;
+    controlKernelId: string;
+    instrMcpEndpoint: DesktopMcpEndpoint;
+    stationSnapshotId: string;
+    normalWritesAllowed: false;
+    agentAvailable: false;
   };
   "experiment.analysis.ready": {
     experimentId: string;
@@ -1509,7 +1562,15 @@ export interface DesktopEventPayloads {
     instrumentControl: false;
   };
   "station.health": DesktopStationHealth;
-  "runtime.failed": { component: string; summary: string; recoverable: boolean; affectedSessionId?: string };
+  "runtime.failed": {
+    component: string;
+    summary: string;
+    recoverable: boolean;
+    affectedSessionId?: string;
+    operationId?: string;
+    timeoutMs?: number;
+    detail?: string;
+  };
   "runtime.recovered": { component: string; stationHealth: DesktopStationHealth; sessionId?: string };
   "runtime.setup.progress": {
     phase: "verify" | "extract" | "probe" | "activate" | "complete";

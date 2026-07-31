@@ -115,9 +115,9 @@ export async function startDesktopAdapterServer(options: DesktopAdapterServerOpt
 /** Serves one transport connection against an already-owned adapter instance. */
 export async function runDesktopProtocolConnection(options: DesktopProtocolConnectionOptions): Promise<void> {
   const { input, output, errorOutput, handler } = options;
-  const writeMessage = (message: DesktopResponse | DesktopEvent): void => {
-    output.write(`${JSON.stringify(message)}\n`);
-  };
+  const writeMessage = (message: DesktopResponse | DesktopEvent): Promise<void> => new Promise((resolve, reject) => {
+    output.write(`${JSON.stringify(message)}\n`, (error) => error ? reject(error) : resolve());
+  });
   const lines = createInterface({ input, crlfDelay: Infinity, terminal: false });
   const pending = new Set<Promise<void>>();
 
@@ -127,7 +127,7 @@ export async function runDesktopProtocolConnection(options: DesktopProtocolConne
     try {
       decoded = JSON.parse(line);
     } catch (error) {
-      writeMessage(protocolFailure(
+      await writeMessage(protocolFailure(
         "__invalid__",
         null,
         "INVALID_JSON",
@@ -139,7 +139,7 @@ export async function runDesktopProtocolConnection(options: DesktopProtocolConne
     const identity = requestIdentity(decoded);
     const validationError = validateRequestEnvelope(decoded);
     if (validationError) {
-      writeMessage(protocolFailure(
+      await writeMessage(protocolFailure(
         identity.requestId,
         identity.sessionId,
         "INVALID_REQUEST",
@@ -152,7 +152,7 @@ export async function runDesktopProtocolConnection(options: DesktopProtocolConne
       .then(writeMessage)
       .catch((error: unknown) => {
         errorOutput.write(`[qdevbot-desktop] ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-        writeMessage(protocolFailure(
+        return writeMessage(protocolFailure(
           identity.requestId,
           identity.sessionId,
           "INTERNAL_ERROR",

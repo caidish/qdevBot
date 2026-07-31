@@ -18,6 +18,10 @@ import {
 } from "./param-filter.js";
 import type { MCPToolInfo, MCPResource, ToolAnnotations, InstrumentInventoryEntry } from "./types.js";
 import { loadInstrMCPConfig, saveInstrMCPConfig, type MCPServerConfig } from "../config.js";
+import type {
+  DesktopDeviceWriteBroker,
+  DesktopDeviceWriteLease,
+} from "../desktop/device-write-broker.js";
 
 export interface AdapterStatus {
   connected: boolean;
@@ -53,6 +57,10 @@ export interface InstrMCPAdapterOptions {
   additionalDisabledTools?: Iterable<string>;
   /** Lifecycle probes must inspect the real server, independent of user filters. */
   ignoreConfiguredDisabledTools?: boolean;
+  /** Project-scoped device-write epoch used by every hardware-capable call. */
+  deviceWriteBroker?: DesktopDeviceWriteBroker;
+  /** A caller-issued lease permits composition without silently minting one. */
+  normalWriteLease?: DesktopDeviceWriteLease;
 }
 
 /**
@@ -81,6 +89,7 @@ export class InstrMCPAdapter {
   private instrumentDriverMap: Map<string, string> = new Map(); // "dac1" → "MockDAC"
   private instrumentInventory: InstrumentInventoryEntry[] = [];
   private discoveryPromise: Promise<void> | null = null;
+  private readonly normalWriteLease?: DesktopDeviceWriteLease;
 
   constructor(config: MCPServerConfig, options: InstrMCPAdapterOptions = {}) {
     this.config = config;
@@ -96,6 +105,8 @@ export class InstrMCPAdapter {
       ...configuredDisabledTools,
       ...this.mandatoryDisabledTools,
     ]);
+    this.normalWriteLease = options.normalWriteLease
+      ?? options.deviceWriteBroker?.acquireNormalWriteLease("instrmcp");
   }
 
   /**
@@ -265,7 +276,7 @@ export class InstrMCPAdapter {
       }) }] };
     }
     await this.ensureConnected();
-    const result = await this.manager.callTool(toolName, args);
+    const result = await this.dispatchToolCall(toolName, args);
 
     if (this.paramFilter.enabled) {
       // Ensure driver map is populated before filtering
@@ -307,7 +318,16 @@ export class InstrMCPAdapter {
    */
   async callUnfiltered(toolName: string, args: Record<string, unknown> = {}): Promise<unknown> {
     await this.ensureConnected();
-    return this.manager.callTool(toolName, args);
+    return this.dispatchToolCall(toolName, args);
+  }
+
+  private dispatchToolCall(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    const source = instrMcpDeviceWriteSource(toolName);
+    if (!source || !this.normalWriteLease) return this.manager.callTool(toolName, args);
+    return this.normalWriteLease.dispatch(
+      () => this.manager.callTool(toolName, args),
+      source,
+    );
   }
 
   /**
@@ -537,4 +557,12 @@ function extractParameterNames(instr: Record<string, unknown>): string[] {
     return Object.keys(instr.parameters as Record<string, unknown>);
   }
   return [];
+}
+
+function instrMcpDeviceWriteSource(toolName: string): string | null {
+  if (toolName === "notebook_execute_active_cell") return "instrmcp-active-cell";
+  if (toolName === "notebook_execute_code" || toolName === "notebook_execute_cell") {
+    return "instrmcp-execute-code";
+  }
+  return null;
 }
