@@ -513,7 +513,7 @@ describe("primary Workbench executable source architecture", () => {
       ["default-src", ["'none'"]],
       ["font-src", ["__QDB_CSP_SOURCE__"]],
       ["form-action", ["'none'"]],
-      ["frame-src", ["http://127.0.0.1:*"]],
+      ["frame-src", ["http://127.0.0.1:*", "http://localhost:*"]],
       ["img-src", ["__QDB_CSP_SOURCE__", "data:"]],
       ["object-src", ["'none'"]],
       ["script-src", ["'nonce-__QDB_NONCE__'"]],

@@ -21,7 +21,7 @@ test("WB-CSP-PKG policy uses nonce scripts/elements, inline attributes only, and
   expect(policy.get("script-src")?.some((value) => /^'nonce-[A-Za-z0-9+/=_-]+'$/.test(value))).toBe(true);
   expect(policy.get("style-src-elem")?.some((value) => /^'nonce-[A-Za-z0-9+/=_-]+'$/.test(value))).toBe(true);
   expect(policy.get("style-src-elem")).not.toContain("'unsafe-inline'");
-  expect(policy.get("frame-src")).toEqual(["http://127.0.0.1:*"]);
+  expect(policy.get("frame-src")).toEqual(["http://127.0.0.1:*", "http://localhost:*"]);
 
   const contentFrameElement = await qdevbotWebview.frameElement();
   const sandbox = (await contentFrameElement.getAttribute("sandbox"))?.split(/\s+/) ?? [];

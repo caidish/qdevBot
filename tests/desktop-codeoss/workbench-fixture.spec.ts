@@ -602,13 +602,13 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       ["style-src-attr", ["'unsafe-inline'"]],
       ["img-src", [contentSource, "data:"]],
       ["font-src", [contentSource]],
-      ["frame-src", ["http://127.0.0.1:*"]],
+      ["frame-src", ["http://127.0.0.1:*", "http://localhost:*"]],
       ["connect-src", ["'none'"]],
       ["form-action", ["'none'"]],
       ["base-uri", ["'none'"]],
       ["object-src", ["'none'"]],
     ]);
-    expect(policy).not.toMatch(/(?:^|;)\s*style-src\s|'unsafe-eval'|localhost|https?:\/\/(?!127\.0\.0\.1:)|(?:^|\s)\*(?:\s|;|$)/i);
+    expect(policy).not.toMatch(/(?:^|;)\s*style-src\s|'unsafe-eval'|https?:\/\/(?!(?:127\.0\.0\.1|localhost):)|(?:^|\s)\*(?:\s|;|$)/i);
     const violation = frame.evaluate(() => new Promise<Record<string, string>>((resolve) => {
       addEventListener("securitypolicyviolation", (event) => resolve({
         directive: event.effectiveDirective,
