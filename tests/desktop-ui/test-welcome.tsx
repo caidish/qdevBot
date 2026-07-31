@@ -201,6 +201,8 @@ describe("WEL: Welcome information architecture", () => {
     expect(methods).toContain("runtime.managed.status");
     expect(methods).toContain("runtime.managed.install");
     expect(methods.indexOf("runtime.managed.install")).toBeLessThan(methods.indexOf("tutorial.create"));
+    const installRequest = requests.mock.calls.find(([request]) => request.method === "runtime.managed.install")?.[0];
+    expect(installRequest?.payload).toEqual({});
   });
 
   it("WEL-8 station panel lists Stations and imports/adds endpoints via contract", async () => {

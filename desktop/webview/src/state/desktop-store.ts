@@ -2888,8 +2888,8 @@ export class DesktopStore {
     this.set({ runtimeSetup: { ...this.state.runtimeSetup, installing: true, error: null } });
     try {
       const { runtime, environment } = await this.client.call("runtime.managed.install", {
-        repair: options.repair || undefined,
-        confirmRepair: options.confirmRepair || undefined,
+        ...(options.repair ? { repair: true } : {}),
+        ...(options.confirmRepair ? { confirmRepair: true } : {}),
       });
       this.set({
         runtimeSetup: {
