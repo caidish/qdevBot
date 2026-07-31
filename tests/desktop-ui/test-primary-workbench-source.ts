@@ -452,6 +452,25 @@ describe("primary Workbench executable source architecture", () => {
     expect(calls(client, "write")).toHaveLength(1);
   });
 
+  it("WB-NOTIFY-SRC-01 subscribes Electron main directly and opens notification clicks through the URL service", () => {
+    const application = sourceFile(applicationPath);
+    const imports = application.statements.filter(ts.isImportDeclaration).map((node) => (
+      ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : ""
+    ));
+    expect(imports.filter((value) => value === "./qdevbotBackgroundNotifications.js")).toHaveLength(1);
+    const notifications = walk(application).filter((node): node is ts.NewExpression => (
+      ts.isNewExpression(node) && node.expression.getText(application) === "QdevbotBackgroundNotifications"
+    ));
+    expect(notifications, "Electron main must construct one background event mapper").toHaveLength(1);
+    expect(calls(application, "onEvent").filter((call) => expressionName(call.expression) === "client.onEvent"), "the mapper must subscribe to the direct supervisor client").toHaveLength(1);
+    expect(calls(application, "open").filter((call) => (
+      expressionName(call.expression) === "urlService.open"
+      && ts.isCallExpression(call.arguments[0])
+      && expressionName(call.arguments[0].expression) === "URI.parse"
+    )), "notification activation must use the registered URL service with its fixed deep link").toHaveLength(1);
+    expect(walk(application).filter((node): node is ts.NewExpression => ts.isNewExpression(node) && node.expression.getText(application) === "Notification")).toHaveLength(1);
+  });
+
   it("WB-CSP-SRC-01 emits the exact nonce policy and explicit scripts-without-forms content options", () => {
     const host = sourceFile(hostPath);
     const webviewCalls = calls(host, "createWebviewElement");

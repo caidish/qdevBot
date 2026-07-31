@@ -1,14 +1,134 @@
+--- a/src/vs/code/electron-main/app.ts
++++ b/src/vs/code/electron-main/app.ts
+@@ -3,7 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
+-import { app, BrowserWindow, protocol, session, Session, systemPreferences, WebFrameMain } from 'electron';
++import { app, BrowserWindow, Notification, protocol, session, Session, systemPreferences, WebFrameMain } from 'electron';
+ import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
+ import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
+ import { hostname, release } from 'os';
+@@ -120,6 +120,7 @@
+ import { ICSSDevelopmentService, CSSDevelopmentService } from '../../platform/cssDev/node/cssDevService.js';
+ import { QdevbotMainSupervisorClient } from './qdevbotMainSupervisorClient.js';
+ import { QdevbotSafetyAuthority } from './qdevbotSafetyMain.js';
++import { QdevbotBackgroundNotifications } from './qdevbotBackgroundNotifications.js';
+ 
+ type QdevbotSafetyOwner = { ownerId: string; revision: number };
+ type QdevbotSafetyTarget = { projectId: string; experimentId: string };
+@@ -152,6 +153,7 @@
+ 	private qdevbotSafetyRevision = 0;
+ 	private readonly qdevbotSafetyTargets = new Map<string, QdevbotSafetyTarget>();
+ 	private readonly qdevbotSafetyOperations = new Map<string, Promise<QdevbotSafetySnapshot>>();
++	private readonly qdevbotNativeNotifications = new Map<string, Notification>();
+ 
+ 	constructor(
+ 		private readonly mainProcessNodeIpcServer: NodeIPCServer,
+@@ -764,6 +766,7 @@
+ 				return app.handleProtocolUrl(windowsMainService, dialogMainService, urlService, uri, options);
+ 			}
+ 		});
++		if (this.productService.applicationName === 'qdevbot-desktop') this.setupQdevbotBackgroundNotifications(urlService);
+ 
+ 		const activeWindowManager = this._register(new ActiveWindowManager({
+ 			onDidOpenMainWindow: nativeHostMainService.onDidOpenMainWindow,
+@@ -779,6 +782,31 @@
+ 		this._register(new ElectronURLListener(initialProtocolUrls?.urls, urlService, windowsMainService, this.environmentMainService, this.productService, this.logService));
+ 
+ 		return initialProtocolUrls;
++	}
++
++	private setupQdevbotBackgroundNotifications(urlService: IURLService): void {
++		const client = this.qdevbotSupervisorClient;
++		if (!client) return;
++		const notifications = new QdevbotBackgroundNotifications({
++			hasVisibleWindow: () => BrowserWindow.getAllWindows().some(window => window.isVisible() && !window.isMinimized()),
++			openDeepLink: link => {
++				void urlService.open(URI.parse(link), { trusted: true }).catch(error => this.logService.error('QDevBot failed to open a notification deep link.', error));
++			},
++			show: specification => {
++				if (!Notification.isSupported()) return;
++				const notification = new Notification({ title: specification.title, body: specification.body });
++				this.qdevbotNativeNotifications.set(specification.id, notification);
++				notification.once('click', () => notifications.activate(specification.id));
++				notification.once('close', () => this.qdevbotNativeNotifications.delete(specification.id));
++				notification.once('failed', () => this.qdevbotNativeNotifications.delete(specification.id));
++				notification.show();
++			},
++		});
++		this._register(client.onEvent(event => notifications.handleSupervisorEvent(event)));
++		this._register({ dispose: () => {
++			for (const notification of this.qdevbotNativeNotifications.values()) notification.close();
++			this.qdevbotNativeNotifications.clear();
++		} });
+ 	}
+ 
+ 	private setupManagedRemoteResourceUrlHandler(mainProcessElectronServer: ElectronIPCServer) {
 --- /dev/null
 +++ b/src/vs/code/electron-main/qdevbotBackgroundNotifications.ts
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,99 @@
 +export interface QdevbotBackgroundNotificationsOptions {
-+	show(notification: Record<string, unknown>): void;
++	show(notification: QdevbotBackgroundNotification): void;
 +	openDeepLink(link: string): void;
-+	hasWindows(): boolean;
++	hasVisibleWindow(): boolean;
 +}
 +
-+function bounded(value: unknown, limit: number): string {
-+	return String(value ?? '').replace(/Bearer\s+\S+|(?:api[_-]?key|token|secret|authorization)\s*[:=]\s*\S+/gi, '[redacted]').slice(0, limit);
++export interface QdevbotBackgroundNotification {
++	id: string;
++	family: 'approval' | 'completion' | 'failure' | 'safety';
++	title: string;
++	body: string;
++	deepLink: string;
++}
++
++type NotificationCopy = Omit<QdevbotBackgroundNotification, 'id' | 'deepLink'>;
++
++function payloadOf(event: Record<string, unknown>): Record<string, unknown> {
++	return event.payload && typeof event.payload === 'object' ? event.payload as Record<string, unknown> : {};
++}
++
++function finiteCount(value: unknown): number | undefined {
++	return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
++}
++
++function measurementBody(payload: Record<string, unknown>, verb: string): string {
++	const completed = finiteCount(payload.completed);
++	const total = finiteCount(payload.total);
++	return completed !== undefined && total !== undefined ? `Measurement ${verb} at ${completed}/${total}.` : `Measurement ${verb}.`;
++}
++
++function notificationCopy(event: Record<string, unknown>): NotificationCopy | undefined {
++	const payload = payloadOf(event);
++	switch (event.eventType) {
++		case 'approval.pending':
++			return { family: 'approval', title: 'QDevBot: approval needed', body: 'Open QDevBot to review the pending instrument-control approval.' };
++		case 'measurement.progress':
++			if (payload.status === 'completed') return { family: 'completion', title: 'QDevBot: measurement completed', body: measurementBody(payload, 'finished') };
++			if (payload.status === 'failed') return { family: 'failure', title: 'QDevBot: measurement failed', body: measurementBody(payload, 'failed') };
++			if (payload.status === 'aborted') return { family: 'failure', title: 'QDevBot: measurement aborted', body: measurementBody(payload, 'stopped') };
++			return undefined;
++		case 'runtime.failed':
++			return { family: 'failure', title: 'QDevBot: runtime failed', body: 'A runtime component failed. Open QDevBot for details.' };
++		case 'runtime.recovered':
++			return { family: 'completion', title: 'QDevBot: runtime recovered', body: 'The runtime recovered. Open QDevBot to verify Station health.' };
++		case 'safety.locked': {
++			const failed = Array.isArray(payload.failedInstruments) ? payload.failedInstruments.length : undefined;
++			return {
++				family: 'safety',
++				title: 'QDevBot: safety lock — state unknown',
++				body: failed === undefined
++					? 'Hardware writes are blocked because final state is unknown.'
++					: `Hardware writes are blocked; ${failed} instrument${failed === 1 ? '' : 's'} could not be verified.`,
++			};
++		}
++		default:
++			return undefined;
++	}
++}
++
++function safeIdentityPart(value: unknown): string {
++	return typeof value === 'string' && /^[A-Za-z0-9._-]{1,256}$/.test(value) ? value : '';
 +}
 +
 +export class QdevbotBackgroundNotifications {
@@ -18,13 +138,20 @@
 +	constructor(private readonly options: QdevbotBackgroundNotificationsOptions) {}
 +
 +	handleSupervisorEvent(event: Record<string, unknown>): void {
-+		const family = String(event.family ?? '');
-+		if (!['approval', 'completion', 'failure', 'safety'].includes(family) || this.options.hasWindows()) return;
-+		const operationId = bounded(event.operationId, 128);
-+		const identity = `${family}:${operationId}`;
++		const copy = notificationCopy(event);
++		if (!copy || this.options.hasVisibleWindow()) return;
++		const payload = payloadOf(event);
++		const identity = safeIdentityPart(event.eventId) || [
++			safeIdentityPart(event.eventType),
++			safeIdentityPart(event.projectId),
++			safeIdentityPart(event.experimentId),
++			safeIdentityPart(event.sessionId),
++			safeIdentityPart(payload.operationId ?? payload.approvalId ?? payload.measurementId ?? payload.component),
++			safeIdentityPart(payload.status),
++		].join(':');
 +		if (this.observed.has(identity)) return;
 +		this.observed.add(identity);
-+		const id = `qdevbot-${this.observed.size}-${family}`;
++		const id = `qdevbot-${this.observed.size}-${copy.family}`;
 +		const parameters = new URLSearchParams();
 +		for (const name of ['projectId', 'experimentId', 'sessionId']) {
 +			const value = event[name];
@@ -32,7 +159,7 @@
 +		}
 +		const link = `qdevbot-desktop://open?${parameters.toString()}`;
 +		this.links.set(id, link);
-+		this.options.show({ id, family, title: bounded(event.title, 128), body: bounded(event.body, 512), deepLink: link });
++		this.options.show({ id, ...copy, deepLink: link });
 +	}
 +
 +	activate(notificationId: string): void {

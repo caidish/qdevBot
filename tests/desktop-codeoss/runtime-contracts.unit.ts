@@ -417,21 +417,40 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
     }>("vs/code/electron-main/qdevbotBackgroundNotifications.js");
     const shown: Array<Record<string, unknown>> = [];
     const links: string[] = [];
+    let visible = false;
     const notifications = new QdevbotBackgroundNotifications({
       show: (notification: Record<string, unknown>) => shown.push(notification),
       openDeepLink: (link: string) => links.push(link),
-      hasWindows: () => false,
+      hasVisibleWindow: () => visible,
     });
-    for (const family of ["approval", "completion", "failure", "safety"]) {
-      const event = { family, operationId: `op-${family}`, title: `Title ${family}`, body: `Bearer secret-token ${"x".repeat(2_000)}`, projectId: "p1", sessionId: "s1" };
+    const events = [
+      { eventId: "event-approval", eventType: "approval.pending", payload: { approvalId: "a1", summary: "Bearer secret-token" } },
+      { eventId: "event-completed", eventType: "measurement.progress", payload: { measurementId: "m1", status: "completed", completed: 10, total: 10 } },
+      { eventId: "event-failed", eventType: "measurement.progress", payload: { measurementId: "m2", status: "failed", completed: 3, total: 10 } },
+      { eventId: "event-runtime-failed", eventType: "runtime.failed", payload: { component: "kernel", detail: "api_key=secret-token" } },
+      { eventId: "event-runtime-recovered", eventType: "runtime.recovered", payload: { component: "kernel" } },
+      { eventId: "event-safety", eventType: "safety.locked", payload: { operationId: "op1", failedInstruments: ["dac", "lockin"], summary: "token: secret-token" } },
+    ].map((event) => ({ ...event, projectId: "p1", experimentId: "e1", sessionId: "s1", title: "Bearer secret-token", body: "authorization=secret-token" }));
+    for (const event of events) {
       notifications.handleSupervisorEvent(event);
       notifications.handleSupervisorEvent(event);
     }
-    expect(shown).toHaveLength(4);
+    expect(shown).toHaveLength(6);
     expect(JSON.stringify(shown)).not.toMatch(/secret-token|Bearer/i);
     expect(shown.every((item) => String(item.title).length <= 128 && String(item.body).length <= 512)).toBe(true);
+    expect(shown.map((item) => item.title)).toEqual([
+      "QDevBot: approval needed",
+      "QDevBot: measurement completed",
+      "QDevBot: measurement failed",
+      "QDevBot: runtime failed",
+      "QDevBot: runtime recovered",
+      "QDevBot: safety lock — state unknown",
+    ]);
+    visible = true;
+    notifications.handleSupervisorEvent({ eventId: "event-hidden", eventType: "approval.pending", payload: { approvalId: "a2" }, projectId: "p1" });
+    expect(shown).toHaveLength(6);
     for (const item of shown) notifications.activate(String(item.id));
-    expect(links).toHaveLength(4);
+    expect(links).toHaveLength(6);
     expect(links.every((link) => link.startsWith("qdevbot-desktop://"))).toBe(true);
   });
 
