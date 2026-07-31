@@ -145,6 +145,7 @@ function fixture() {
   write(join(webviewDist, "index.html"), "<main/>\n");
   write(join(webviewDist, "assets", "index.js"), "export {};\n");
   write(join(adapterDist, "cli.js"), "console.log('adapter');\n");
+  write(join(repoRoot, "workspace", "AGENTS.md"), "# Fixture workspace\n");
   write(join(adapterNodeModulesPath, "dependency", "index.js"), "module.exports = {};\n");
   write(join(adapterNodeModulesPath, "dependency", "index.js.map"), "{}\n");
   mkdirSync(join(adapterNodeModulesPath, ".bin"), { recursive: true });
@@ -260,6 +261,33 @@ describe("SHELL: controlled macOS package pipeline", () => {
     const packagedRuntime = join(result.appPath, "Contents", "Resources", "qdevbot-runtime");
     expect(JSON.parse(readFileSync(join(packagedRuntime, "manifest.json"), "utf8"))).toEqual(item.runtime.manifest);
     expect(sha256File(join(packagedRuntime, "runtime.tar.gz"))).toBe(item.runtime.manifest.archiveSha256);
+
+    // A previously attested host may be reused for a QDevBot-only refresh,
+    // but only while its entire App tree still matches the prior manifest.
+    write(join(item.installOptions.webviewDist, "assets", "index.js"), "export const refreshed = true;\n");
+    const refreshed = packageMacOS({
+      ...item,
+      platform: "darwin",
+      hostArch: "arm64",
+      reuseBuiltHost: true,
+      runBuild: () => { throw new Error("reuse must not rebuild Code OSS"); },
+      signApplication: () => {},
+    });
+    expect(refreshed.manifest.webAppSha256).not.toBe(result.manifest.webAppSha256);
+    expect(readFileSync(join(
+      refreshed.appPath,
+      "Contents/Resources/app/extensions/qdevbot-desktop/webview-ui/assets/index.js",
+    ), "utf8")).toContain("refreshed");
+
+    write(join(refreshed.appPath, "Contents", "Resources", "app", "tampered.txt"), "drift\n");
+    expect(() => packageMacOS({
+      ...item,
+      platform: "darwin",
+      hostArch: "arm64",
+      reuseBuiltHost: true,
+      runBuild: () => {},
+      signApplication: () => {},
+    })).toThrow(/bytes.*previous package manifest/i);
   });
 
   it("fails closed before the host build when the managed runtime is missing or tampered", () => {

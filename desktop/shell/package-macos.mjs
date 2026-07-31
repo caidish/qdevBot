@@ -147,6 +147,20 @@ function atomicJson(path, value) {
   }
 }
 
+function verifyReusableBuiltHost({ appPath, cacheDir, manifestPath, prepared }) {
+  const previous = json(manifestPath, "Previous package manifest");
+  if (
+    previous.codeOssCommit !== prepared.pin.commit
+    || previous.preparedSourceSha256 !== prepared.preparedSourceSha256
+    || previous.appDirectory !== relative(cacheDir, appPath)
+  ) {
+    throw new Error("Reusable packaged host does not match the current prepared Code - OSS source.");
+  }
+  if (previous.appSha256 !== sha256Tree(appPath)) {
+    throw new Error("Reusable packaged host bytes do not match the previous package manifest.");
+  }
+}
+
 export function packageMacOS(options = {}) {
   const platform = options.platform ?? process.platform;
   const hostArch = options.hostArch ?? process.arch;
@@ -213,12 +227,18 @@ export function packageMacOS(options = {}) {
 
   const outputDirectory = join(prepared.cacheDir, `VSCode-darwin-${requestedArch}`);
   if (!within(prepared.cacheDir, outputDirectory)) throw new Error("Refusing to clean an uncontrolled package output path.");
-  rmSync(outputDirectory, { recursive: true, force: true });
-  const environment = { ...process.env, BUILD_SOURCEVERSION: prepared.pin.commit };
-  const task = `vscode-darwin-${requestedArch}`;
-  (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, task, gulpPath });
-
   const appPath = join(outputDirectory, `${prepared.product.nameLong}.app`);
+  const manifestPath = join(prepared.cacheDir, `PACKAGE-macos-${requestedArch}.json`);
+  if (options.reuseBuiltHost) {
+    if (!existsSync(appPath)) throw new Error(`Reusable packaged host is missing: ${appPath}`);
+    verifyReusableBuiltHost({ appPath, cacheDir: prepared.cacheDir, manifestPath, prepared });
+  } else {
+    rmSync(outputDirectory, { recursive: true, force: true });
+    const environment = { ...process.env, BUILD_SOURCEVERSION: prepared.pin.commit };
+    const task = `vscode-darwin-${requestedArch}`;
+    (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, task, gulpPath });
+  }
+
   if (!existsSync(appPath)) throw new Error(`Code - OSS build did not produce the expected app: ${appPath}`);
   const appRoot = join(appPath, "Contents", "Resources", "app");
   const packagedNativeRuntime = options.runBuild === undefined
@@ -303,14 +323,17 @@ export function packageMacOS(options = {}) {
       "Clean-machine launch has not been attested by this build step.",
     ],
   };
-  const manifestPath = join(prepared.cacheDir, `PACKAGE-macos-${requestedArch}.json`);
   atomicJson(manifestPath, manifest);
   return { appPath, manifestPath, manifest };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
-    const result = packageMacOS();
+    const args = process.argv.slice(2);
+    if (args.some((argument) => argument !== "--reuse-built-host")) {
+      throw new Error(`Unknown argument: ${args.find((argument) => argument !== "--reuse-built-host")}`);
+    }
+    const result = packageMacOS({ reuseBuiltHost: args.includes("--reuse-built-host") });
     console.log(`[package-macos] app: ${result.appPath}`);
     console.log(`[package-macos] manifest: ${result.manifestPath}`);
   } catch (error) {
