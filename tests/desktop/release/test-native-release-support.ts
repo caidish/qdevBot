@@ -2,6 +2,7 @@ import type { Frame, Page } from "@playwright/test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Type, stream, type Context, type Model } from "@mariozechner/pi-ai";
 import { describe, expect, it } from "vitest";
 import {
   discoverNestedJupyterLabFrame,
@@ -363,13 +364,61 @@ describe("native Code OSS release support", () => {
           stream: true,
           messages: [{
             role: "user",
-            content: "QDevBot Desktop guided Tutorial run: 12345678-1234-1234-1234-123456789abc\nUse measurementId tutorial-12345678-1234-1234-1234-123456789abc. Save the CSV result at the Project-relative path data/exp/tutorial.csv.",
+            content: [{
+              type: "input_text",
+              text: "QDevBot Desktop guided Tutorial run: 12345678-1234-1234-1234-123456789abc\nUse measurementId tutorial-12345678-1234-1234-1234-123456789abc. Save the CSV result at the Project-relative path data/exp/tutorial.csv.",
+            }],
           }],
         }),
       });
       expect(response.ok).toBe(true);
       expect(await response.text()).toContain('"name":"todo_write"');
       expect(fixture.observation).toMatchObject({ requestCount: 1, requestModels: ["qdevbot-deterministic"], requestEfforts: ["medium"], statuses: [200] });
+    } finally {
+      await fixture.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("streams deterministic todo_write through the real Pi SDK parser", async () => {
+    const home = mkdtempSync(join(tmpdir(), "qdevbot-model-sdk-test-"));
+    const fixture = await startReleaseModelFixture("deterministic", home);
+    try {
+      const config = JSON.parse(readFileSync(join(home, ".qdevbot", "config", "model.json"), "utf8"));
+      const model: Model<"openai-completions"> = {
+        id: "qdevbot-deterministic",
+        name: "qdevbot-deterministic",
+        api: "openai-completions",
+        provider: "openai",
+        baseUrl: config.providers.openai.baseUrl,
+        reasoning: true,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 200000,
+        maxTokens: 32768,
+      };
+      const context: Context = {
+        messages: [{
+          role: "user",
+          content: "QDevBot Desktop guided Tutorial run: 12345678-1234-1234-1234-123456789abc\nUse measurementId tutorial-12345678-1234-1234-1234-123456789abc. Save the CSV result at the Project-relative path data/exp/tutorial.csv.",
+          timestamp: Date.now(),
+        }],
+        tools: [{
+          name: "todo_write",
+          description: "Publish the plan",
+          parameters: Type.Object({
+            todos: Type.Array(Type.Object({ content: Type.String(), status: Type.String() })),
+          }),
+        }],
+      };
+      const modelStream = stream(model, context, { apiKey: "qdevbot-local-fixture" });
+      const events: string[] = [];
+      for await (const event of modelStream) events.push(event.type);
+      const result = await modelStream.result();
+      expect(events).toEqual(["start", "toolcall_start", "toolcall_delta", "toolcall_end", "done"]);
+      expect(result.stopReason).toBe("toolUse");
+      expect(result.content).toContainEqual(expect.objectContaining({ type: "toolCall", name: "todo_write" }));
+      expect(fixture.observation).toMatchObject({ requestCount: 1, statuses: [200] });
     } finally {
       await fixture.close();
       rmSync(home, { recursive: true, force: true });

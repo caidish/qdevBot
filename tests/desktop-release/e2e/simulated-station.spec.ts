@@ -20,9 +20,18 @@ test.describe.serial("packaged simulated-Station journey", () => {
     await expect(qdevbotWebview.getByTestId("action-tutorial")).toBeVisible();
   });
 
-  test("runs plan, real Jupyter consent, simulated measurement, data, dashboard, recovery, and Stop", async ({ appWindow, qdevbotWebview, releaseModel }) => {
+  test("runs plan, real Jupyter consent, simulated measurement, data, dashboard, recovery, and Stop", async ({ appWindow, qdevbotWebview, releaseModel }, testInfo) => {
     expect(releaseModel?.kind).toBe("deterministic");
-    const { measurementId } = await runTutorialToResult(qdevbotWebview);
+    let measurementId: string;
+    try {
+      ({ measurementId } = await runTutorialToResult(qdevbotWebview, 30_000));
+    } catch (error) {
+      await testInfo.attach("deterministic-model-attempt.json", {
+        body: Buffer.from(`${JSON.stringify(releaseModel!.observation, null, 2)}\n`),
+        contentType: "application/json",
+      });
+      throw error;
+    }
     await inspectTutorialOutputs(qdevbotWebview, measurementId);
     await finishTutorialRecovery(qdevbotWebview, appWindow);
     await expect(qdevbotWebview.getByTestId("tutorial-keep")).toBeVisible();

@@ -77,6 +77,15 @@ function modelsInResponse(text: string): string[] {
   return values;
 }
 
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map(messageText).filter(Boolean).join("\n");
+  if (!content || typeof content !== "object") return "";
+  const record = content as Record<string, unknown>;
+  if (typeof record.text === "string") return record.text;
+  return messageText(record.content);
+}
+
 function tutorialCell(prompt: string): string {
   const runId = prompt.match(/guided Tutorial run:\s*([0-9a-f-]{36})/i)?.[1];
   const measurementId = prompt.match(/Use measurementId\s+(\S+)\./)?.[1];
@@ -164,8 +173,7 @@ function deterministicResponse(model: string, step: number, prompt: string): str
     `data: ${JSON.stringify(completionChunk(model, delta, null))}`,
     `data: ${JSON.stringify(completionChunk(model, {}, finish))}`,
     "data: [DONE]",
-    "",
-  ].join("\n");
+  ].map((event) => `${event}\n\n`).join("");
 }
 
 function writeModelConfig(home: string, input: { baseUrl: string; apiKey: string; model: string; effort: string }) {
@@ -217,6 +225,7 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
   let deterministicStep = 0;
   let authoritativePrompt = "";
   const server = createServer(async (request, response) => {
+    let completionObserved = false;
     try {
       const bytes = await body(request);
       const parsed = bytes.length > 0 ? JSON.parse(bytes.toString("utf8")) as Record<string, unknown> : {};
@@ -226,6 +235,7 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
         response.end(result);
         return;
       }
+      completionObserved = true;
       observation.requestCount += 1;
       observation.requestModels.push(typeof parsed.model === "string" ? parsed.model : "");
       const reasoning = parsed.reasoning as { effort?: unknown } | undefined;
@@ -233,7 +243,10 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
       observation.requestEfforts.push(typeof requestedEffort === "string" ? requestedEffort : null);
       if (kind === "deterministic") {
         const messages = Array.isArray(parsed.messages) ? parsed.messages as Array<{ role?: unknown; content?: unknown }> : [];
-        for (const message of messages) if (message.role === "user" && typeof message.content === "string" && message.content.includes("guided Tutorial run:")) authoritativePrompt = message.content;
+        for (const message of messages) {
+          const content = messageText(message.content);
+          if (message.role === "user" && content.includes("guided Tutorial run:")) authoritativePrompt = content;
+        }
         if (!authoritativePrompt) throw new Error("deterministic provider received no Tutorial prompt");
         const payload = deterministicResponse(model, deterministicStep++, authoritativePrompt);
         observation.responseModels.push(model);
@@ -264,6 +277,7 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
       response.writeHead(upstreamResponse.status, { ...responseHeaders, "content-length": upstreamBytes.length });
       response.end(upstreamBytes);
     } catch {
+      if (completionObserved) observation.statuses.push(502);
       response.writeHead(502, { "content-type": "application/json" });
       response.end('{"error":{"message":"release model fixture failed"}}');
     }
