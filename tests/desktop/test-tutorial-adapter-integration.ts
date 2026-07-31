@@ -319,6 +319,12 @@ describe("DesktopAdapter Tutorial authority integration", () => {
       promptSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
     expect(controlBridge.prompt).toHaveBeenCalledWith(expect.stringContaining(created.journey.runId));
+    expect(controlBridge.prompt).toHaveBeenCalledWith(expect.stringContaining(
+      "Your first action must be a todo_write tool call",
+    ));
+    expect(controlBridge.prompt).toHaveBeenCalledWith(expect.stringContaining(
+      "do not call any notebook or instrmcp tool until todo_write succeeds",
+    ));
 
     // Empty plans and an out-of-order approval are observations, not authority to skip a phase.
     controlBridge.publishHarness(null);

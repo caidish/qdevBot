@@ -126,7 +126,8 @@ function canonicalJson(value: unknown): string {
 function publicTutorialPrompt(journey: DesktopTutorialJourneyState): string {
   return [
     `QDevBot Desktop guided Tutorial run: ${journey.runId}`,
-    "First publish a concise, non-empty plan. Do not claim success before every item below has authoritative evidence.",
+    "Your first action must be a todo_write tool call that publishes a concise, non-empty multi-step plan. This CLI todo state is the authoritative Desktop Plan: do not merely describe the plan in prose, and do not call any notebook or instrmcp tool until todo_write succeeds.",
+    "Keep the plan current with todo_write as work progresses. Do not claim success before every item below has authoritative evidence.",
     `Work in the existing control notebook ${journey.notebookPath}. Add a code cell whose first line is exactly: # qdevbot-tutorial-run: ${journey.runId}`,
     "Use the bundled demo_gate.dac1 QCoDeS parameter to perform a small simulated gate scan. Add the cell with notebook_add_cell, then execute that visible cell with notebook_execute_active_cell so the existing JupyterLab consent dialog remains the only approval authority.",
     `Use measurementId ${journey.expectedMeasurementId}. Save the CSV result at the Project-relative path ${journey.expectedOutputPath}.`,
