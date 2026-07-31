@@ -13,6 +13,7 @@ import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/des
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
+import type { DesktopRequest, DesktopResponse } from "../../src/desktop/contract";
 
 afterEach(() => cleanup());
 
@@ -69,6 +70,22 @@ async function sendPromptAndAwait(phase: string) {
   }, { timeout: 4000 });
 }
 
+class DropTutorialEventsTransport extends MockTransport {
+  override async request(request: DesktopRequest): Promise<DesktopResponse> {
+    const response = await super.request(request);
+    if (request.method === "experiment.start") {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return response;
+  }
+
+  override onEvent(listener: Parameters<MockTransport["onEvent"]>[0]): () => void {
+    return super.onEvent((event) => {
+      if (event.eventType !== "tutorial.updated") listener(event);
+    });
+  }
+}
+
 describe("TUT: Tutorial journey", () => {
   it("TUT-1 Skip is prefs-only — zero requests, no project, and re-show works", async () => {
     const { store, transport } = await renderWelcome();
@@ -123,6 +140,20 @@ describe("TUT: Tutorial journey", () => {
     expect(promptCall![0].payload).toEqual({ projectId: journey.projectId, tutorialId: journey.tutorialId });
     expect(journey.promptSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(journey.runId).toBeTruthy();
+  });
+
+  it("TUT-3a rehydrates control-ready when the live tutorial event arrives before the start response", async () => {
+    const transport = new DropTutorialEventsTransport({ latency: 0 });
+    const { store } = await renderWelcome(transport);
+    await createTutorial();
+    const requestSpy = vi.spyOn(transport, "request");
+
+    fireEvent.click(screen.getByTestId("tutorial-start-control"));
+    await waitFor(() => expect(store.getState().tutorial?.phase).toBe("control-ready"));
+
+    expect(store.getState().tutorial?.phase).toBe("control-ready");
+    const methods = requestSpy.mock.calls.map(([request]) => request.method);
+    expect(methods.indexOf("tutorial.status")).toBeGreaterThan(methods.indexOf("experiment.start"));
   });
 
   it("TUT-4 every phase projects its copy and evidence, with hashes only inside details", async () => {

@@ -2325,6 +2325,13 @@ export class DesktopStore {
         agentUnavailable: bucket.agentUnavailable,
         sessionViewUnavailable: false,
       });
+      if (this.state.tutorial?.experimentId === experiment.experimentId) {
+        // The backend can emit tutorial.updated before the long-running start
+        // response reaches this webview. Re-read the durable journey after the
+        // Session context commits so a lost/early event cannot leave the guide
+        // showing "created" beside an already-active control Session.
+        await this.refreshTutorial();
+      }
       void this.loadDashboardLayout(experiment.experimentId);
       return true;
     } catch (error) {
