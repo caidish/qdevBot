@@ -65,6 +65,19 @@ describe("WB-PIN/PATCH: immutable Code OSS preparation contract", () => {
     });
   });
 
+  it("WB-PIN-02 isolates extension vscode imports from enclosing workspace types", () => {
+    const patch = readFileSync(
+      new URL("../../desktop/shell/patches/0004-qdevbot-vscode-type-resolution.patch", import.meta.url),
+      "utf8",
+    );
+    expect(patch).toContain("diff --git a/extensions/tsconfig.base.json b/extensions/tsconfig.base.json");
+    expect(patch).toContain('\t\t"baseUrl": ".."');
+    expect(patch).toContain('\t\t\t"vscode": [');
+    expect(patch).toContain('\t\t\t\t"src/vscode-dts/vscode.d.ts"');
+    expect(patch).toContain('\t\t"typeRoots": [');
+    expect(patch).toContain('\t\t\t"../node_modules/@types"');
+  });
+
 });
 
 let root: string;

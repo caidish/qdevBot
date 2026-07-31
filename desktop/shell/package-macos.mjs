@@ -103,6 +103,27 @@ function defaultBuild({ gulpPath, task, tree, environment }) {
   });
 }
 
+function verifyExtensionTypeIsolation(tree) {
+  const compiler = join(tree, "node_modules", ".bin", "tsc");
+  const config = join(tree, "extensions", "ipynb", "tsconfig.json");
+  if (!existsSync(compiler) || !existsSync(config)) {
+    throw new Error("Code - OSS extension type-isolation prerequisites are missing.");
+  }
+  execFileSync(compiler, ["-p", config, "--noEmit", "--pretty", "false"], {
+    cwd: tree,
+    stdio: "inherit",
+    timeout: 2 * 60 * 1000,
+  });
+}
+
+function verifyBuildNodeVersion(tree) {
+  const required = readFileSync(join(tree, ".nvmrc"), "utf8").trim();
+  const observed = process.version.replace(/^v/, "");
+  if (!/^\d+\.\d+\.\d+$/.test(required) || observed !== required) {
+    throw new Error(`Code - OSS packaging requires Node ${required || "from .nvmrc"}; observed ${observed}.`);
+  }
+}
+
 function atomicJson(path, value) {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.tmp-${randomUUID()}`;
@@ -164,6 +185,10 @@ export function packageMacOS(options = {}) {
   const gulpPath = join(prepared.tree, "node_modules", ".bin", "gulp");
   if (!existsSync(gulpPath)) {
     throw new Error(`Upstream Code - OSS gulp prerequisite is missing: ${gulpPath}. Install the pinned upstream dependencies first.`);
+  }
+  if (options.runBuild === undefined) {
+    verifyBuildNodeVersion(prepared.tree);
+    verifyExtensionTypeIsolation(prepared.tree);
   }
   const nativeRuntime = options.runBuild === undefined
     ? prepareNativeRuntime({ tree: prepared.tree })

@@ -8,7 +8,26 @@ index 69ac960..ee4ba70 100644
 +			"vscode": [
 +				"./vscode-dts/vscode.d.ts"
 +			],
-			"vs/*": [
-				"./vs/*"
-			]
-		},
+ 			"vs/*": [
+ 				"./vs/*"
+ 			]
+ 		},
+diff --git a/extensions/tsconfig.base.json b/extensions/tsconfig.base.json
+--- a/extensions/tsconfig.base.json
++++ b/extensions/tsconfig.base.json
+@@ -27,6 +27,15 @@
+ 			"ES2021.WeakRef"
+ 		],
+ 		"module": "commonjs",
++		"baseUrl": "..",
++		"paths": {
++			"vscode": [
++				"src/vscode-dts/vscode.d.ts"
++			]
++		},
++		"typeRoots": [
++			"../node_modules/@types"
++		],
+ 		"strict": true,
+ 		"exactOptionalPropertyTypes": false,
+ 		"useUnknownInCatchVariables": false,

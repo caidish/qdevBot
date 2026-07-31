@@ -191,7 +191,11 @@ describe("SHELL: controlled macOS package pipeline", () => {
         }));
         write(
           join(appRoot, "out", "main.js"),
-          "// qdevbot-extension-policy: user extensions disabled\n'qdevbot-extension-mutation-policy: install/uninstall disabled';\n",
+          [
+            "const message = `QDevBot Desktop does not permit extension injection or mutation: ${argument}`;",
+            "args[\"disable-extensions\"] = true;",
+            "'qdevbot-extension-mutation-policy: install/uninstall disabled';",
+          ].join("\n"),
         );
         write(join(appRoot, "out", "vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.js"), "export const primaryWorkbench = true;\n");
         write(join(appRoot, "out", "vs/code/electron-main/qdevbotSafetyMain.js"), "export const safetyMain = true;\n");
@@ -288,5 +292,29 @@ describe("SHELL: controlled macOS package pipeline", () => {
     const missing = fixture();
     rmSync(join(missing.tree, "node_modules", ".bin", "gulp"), { force: true });
     expect(() => packageMacOS({ ...missing, platform: "darwin", hostArch: "arm64", runBuild: () => {} })).toThrow(/upstream.*gulp/i);
+  });
+
+  it("rejects a packaged host that retains only a source comment instead of compiled policy behavior", () => {
+    const item = fixture();
+    expect(() => packageMacOS({
+      ...item,
+      platform: "darwin",
+      hostArch: "arm64",
+      runBuild: ({ outputDirectory, tree }) => {
+        const app = join(outputDirectory, "QDevBot Desktop.app");
+        const appRoot = join(app, "Contents", "Resources", "app");
+        mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+        writeFileSync(join(app, "Contents", "MacOS", "Electron"), "binary");
+        write(join(appRoot, "product.json"), JSON.stringify({
+          applicationName: "qdevbot-desktop",
+          commit: item.commit,
+        }));
+        write(
+          join(appRoot, "out", "main.js"),
+          "// qdevbot-extension-policy: user extensions disabled\n'qdevbot-extension-mutation-policy: install/uninstall disabled';\n",
+        );
+        cpSync(join(tree, "extensions"), join(appRoot, "extensions"), { recursive: true });
+      },
+    })).toThrow(/compiled QDevBot extension policy/i);
   });
 });

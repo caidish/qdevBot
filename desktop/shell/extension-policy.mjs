@@ -129,7 +129,14 @@ function containsCompiledMarker(root, marker) {
 export function verifyBuiltHostPolicy(appRoot) {
   const outPath = join(appRoot, "out");
   const mainPath = join(outPath, "main.js");
-  if (!existsSync(mainPath) || !readFileSync(mainPath, "utf8").includes("qdevbot-extension-policy: user extensions disabled")) {
+  if (!existsSync(mainPath)) {
+    throw new Error("Packaged Code-OSS host does not contain the compiled QDevBot extension policy.");
+  }
+  const main = readFileSync(mainPath, "utf8");
+  if (
+    !main.includes("QDevBot Desktop does not permit extension injection or mutation:")
+    || !/[\w$]+\s*\[\s*["']disable-extensions["']\s*\]\s*=\s*true/.test(main)
+  ) {
     throw new Error("Packaged Code-OSS host does not contain the compiled QDevBot extension policy.");
   }
   if (!containsCompiledMarker(outPath, "qdevbot-extension-mutation-policy: install/uninstall disabled")) {
