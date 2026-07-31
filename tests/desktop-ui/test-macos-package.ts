@@ -195,6 +195,7 @@ describe("SHELL: controlled macOS package pipeline", () => {
         );
         write(join(appRoot, "out", "vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.js"), "export const primaryWorkbench = true;\n");
         write(join(appRoot, "out", "vs/code/electron-main/qdevbotSafetyMain.js"), "export const safetyMain = true;\n");
+        write(join(appRoot, "out", "vs/code/electron-main/qdevbotMainSupervisorClient.js"), "export const mainSupervisorClient = true;\n");
         write(join(appRoot, "out", "vs/code/electron-main/qdevbotBackgroundNotifications.js"), "export const backgroundNotifications = true;\n");
         cpSync(join(tree, "extensions"), join(appRoot, "extensions"), { recursive: true });
         for (const extra of ["theme-defaults", "theme-seti", "github-authentication"]) {
@@ -220,6 +221,7 @@ describe("SHELL: controlled macOS package pipeline", () => {
     for (const field of [
       "primaryWorkbenchSha256",
       "mainSafetySha256",
+      "mainSupervisorClientSha256",
       "backgroundNotificationsSha256",
       "webAppSha256",
       "extensionSha256",

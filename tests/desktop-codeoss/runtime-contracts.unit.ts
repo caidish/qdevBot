@@ -1,3 +1,8 @@
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer } from "node:net";
+import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { importPreparedModule } from "./support/compiled-modules.js";
 
@@ -342,6 +347,63 @@ describe("prepared Code OSS native safety authority", () => {
     await authority.executeEmergencyStop({ senderId: 7, ownerId: "owner-1", revision: 11, operationId: "estop-once" });
     await authority.executeEmergencyStop({ senderId: 7, ownerId: "owner-1", revision: 11, operationId: "estop-once" });
     expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("WB-SAFE-UNIT-02 exchanges real supervisor envelopes and never replays a disconnected request", async () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), "qdevbot-main-client-"));
+    const runtimeDirectory = join(stateRoot, "runtime", "desktop-supervisor");
+    mkdirSync(runtimeDirectory, { recursive: true, mode: 0o700 });
+    chmodSync(runtimeDirectory, 0o700);
+    const received: Array<Record<string, unknown>> = [];
+    let disconnectRequestId = "";
+    const server = createServer((socket) => {
+      let buffer = "";
+      socket.on("data", (chunk) => {
+        buffer += chunk.toString("utf8");
+        for (;;) {
+          const newline = buffer.indexOf("\n");
+          if (newline < 0) break;
+          const request = JSON.parse(buffer.slice(0, newline)) as Record<string, unknown>;
+          buffer = buffer.slice(newline + 1);
+          received.push(request);
+          if (request.method === "disconnect.once") {
+            disconnectRequestId = String(request.requestId);
+            socket.destroy();
+          } else {
+            socket.write(`${JSON.stringify({ schemaVersion: "1.0.0", requestId: request.requestId, ok: true, payload: { method: request.method } })}\n`);
+          }
+        }
+      });
+    });
+    const previousHome = process.env.QDEVBOT_HOME;
+    process.env.QDEVBOT_HOME = stateRoot;
+    let client: { socketPath: string; request(method: string, payload: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>; dispose(): void } | undefined;
+    try {
+      const { QdevbotMainSupervisorClient } = await importPreparedModule<{
+        QdevbotMainSupervisorClient: new () => {
+          socketPath: string;
+          request(method: string, payload: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>;
+          dispose(): void;
+        };
+      }>("vs/code/electron-main/qdevbotMainSupervisorClient.js");
+      client = new QdevbotMainSupervisorClient();
+      server.listen(client.socketPath);
+      await once(server, "listening");
+      chmodSync(client.socketPath, 0o600);
+      await expect(client.request("desktop.state.get", {})).resolves.toMatchObject({ ok: true, payload: { method: "desktop.state.get" } });
+      await expect(client.request("disconnect.once", { operationId: "op-1" }, 2_000)).rejects.toThrow(/not replayed/i);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(received.filter((request) => request.requestId === disconnectRequestId)).toHaveLength(1);
+      expect(received[0]).toMatchObject({ schemaVersion: "1.0.0", sessionId: null, method: "desktop.state.get", payload: {} });
+      client.dispose();
+    } finally {
+      client?.dispose();
+      if (previousHome === undefined) delete process.env.QDEVBOT_HOME;
+      else process.env.QDEVBOT_HOME = previousHome;
+      server.close();
+      if (client) rmSync(client.socketPath, { force: true });
+      rmSync(stateRoot, { recursive: true, force: true });
+    }
   });
 });
 

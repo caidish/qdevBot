@@ -21,6 +21,7 @@ export const COMPILED_OUTPUTS = [
   "out/vs/workbench/contrib/qdevbot/common/qdevbotJupyterPolicy.js",
   "out/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.js",
   "out/vs/code/electron-main/qdevbotSafetyMain.js",
+  "out/vs/code/electron-main/qdevbotMainSupervisorClient.js",
   "out/vs/code/electron-main/qdevbotBackgroundNotifications.js",
 ];
 

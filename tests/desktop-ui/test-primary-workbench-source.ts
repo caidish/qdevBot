@@ -10,6 +10,8 @@ const preparedRoot = realpathSync(resolve(
   `vscode-${pin.commit}`,
 ));
 const hostPath = join(preparedRoot, "src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts");
+const applicationPath = join(preparedRoot, "src/vs/code/electron-main/app.ts");
+const mainSupervisorClientPath = join(preparedRoot, "src/vs/code/electron-main/qdevbotMainSupervisorClient.ts");
 const desktopStartupPath = join(preparedRoot, "src/vs/workbench/electron-sandbox/desktop.main.ts");
 const webviewElementPath = join(preparedRoot, "src/vs/workbench/contrib/webview/browser/webviewElement.ts");
 const extensionManifestPath = join(repositoryRoot, "desktop/extension/package.json");
@@ -411,6 +413,43 @@ describe("primary Workbench executable source architecture", () => {
     expect(containingFunction(safety[0])).toBe(containingFunction(webview[0]));
     expect(clients[0].getStart(host)).toBeLessThan(safety[0].getStart(host));
     expect(safety[0].getStart(host)).toBeLessThan(webview[0].getStart(host));
+  });
+
+  it("WB-SAFE-SRC-03 routes native safety through validated main-frame IPC and the direct supervisor socket", () => {
+    const application = sourceFile(applicationPath);
+    const client = sourceFile(mainSupervisorClientPath);
+    const applicationImports = application.statements.filter(ts.isImportDeclaration).map((node) => (
+      ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : ""
+    ));
+    expect(applicationImports.filter((value) => value === "./qdevbotMainSupervisorClient.js")).toHaveLength(1);
+    expect(applicationImports.filter((value) => value === "./qdevbotSafetyMain.js")).toHaveLength(1);
+    const clients = walk(application).filter((node): node is ts.NewExpression => (
+      ts.isNewExpression(node) && node.expression.getText(application) === "QdevbotMainSupervisorClient"
+    ));
+    expect(clients, "Electron main must construct exactly one direct supervisor client").toHaveLength(1);
+    const handlers = calls(application, "handle").filter((call) => (
+      expressionName(call.expression) === "validatedIpcMain.handle"
+      && ts.isStringLiteral(call.arguments[0])
+      && call.arguments[0].text === "vscode:qdevbotSafety"
+    ));
+    expect(handlers, "native safety must cross validated main-frame IPC exactly once").toHaveLength(1);
+    const requestMethods = calls(application, "request").flatMap((call) => (
+      ts.isStringLiteral(call.arguments[0]) ? [call.arguments[0].text] : []
+    ));
+    expect(requestMethods.sort()).toEqual([
+      "desktop.state.get",
+      "experiment.emergencyStop",
+      "experiment.stop",
+      "experiment.stop.preview",
+    ]);
+    const clientImports = client.statements.filter(ts.isImportDeclaration).map((node) => (
+      ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : ""
+    ));
+    expect(clientImports).toContain("node:net");
+    expect(clientImports).not.toContain("node:child_process");
+    expect(literalStrings(client)).toContain("1.0.0");
+    expect(calls(client, "createConnection")).toHaveLength(1);
+    expect(calls(client, "write")).toHaveLength(1);
   });
 
   it("WB-CSP-SRC-01 emits the exact nonce policy and explicit scripts-without-forms content options", () => {

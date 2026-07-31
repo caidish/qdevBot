@@ -237,6 +237,7 @@ export function packageMacOS(options = {}) {
     builtInExtensions: inventory.retained,
     primaryWorkbenchSha256: sha256File(join(appRoot, "out", "vs", "workbench", "contrib", "qdevbot", "electron-sandbox", "qdevbotWorkbenchHost.js")),
     mainSafetySha256: sha256File(join(appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js")),
+    mainSupervisorClientSha256: sha256File(join(appRoot, "out", "vs", "code", "electron-main", "qdevbotMainSupervisorClient.js")),
     backgroundNotificationsSha256: sha256File(join(appRoot, "out", "vs", "code", "electron-main", "qdevbotBackgroundNotifications.js")),
     webAppSha256: sha256Tree(join(packagedQdevbot, "webview-ui"), { rejectSymlinks: true }),
     adapterSha256: sha256Tree(join(packagedQdevbot, "adapter"), { rejectSymlinks: true }),

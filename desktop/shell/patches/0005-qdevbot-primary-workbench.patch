@@ -24,7 +24,148 @@
  import { URLHandlerChannelClient, URLHandlerRouter } from '../../platform/url/common/urlIpc.js';
  import { NativeURLService } from '../../platform/url/common/urlService.js';
  import { ElectronURLListener } from '../../platform/url/electron-main/electronUrlListener.js';
-@@ -878,6 +878,10 @@
+@@ -118,7 +118,19 @@
+ import { AuxiliaryWindowsMainService } from '../../platform/auxiliaryWindow/electron-main/auxiliaryWindowsMainService.js';
+ import { normalizeNFC } from '../../base/common/normalization.js';
+ import { ICSSDevelopmentService, CSSDevelopmentService } from '../../platform/cssDev/node/cssDevService.js';
++import { QdevbotMainSupervisorClient } from './qdevbotMainSupervisorClient.js';
++import { QdevbotSafetyAuthority } from './qdevbotSafetyMain.js';
+ 
++type QdevbotSafetyOwner = { ownerId: string; revision: number };
++type QdevbotSafetyTarget = { projectId: string; experimentId: string };
++type QdevbotSafetySnapshot = {
++	state: 'idle' | 'control' | 'degraded';
++	projectId: string | null;
++	experimentId: string | null;
++	ownerId?: string;
++	revision?: number;
++};
++
+ /**
+  * The main VS Code application. There will only ever be one instance,
+  * even if the user starts many instances (e.g. from the command line).
+@@ -133,6 +145,13 @@
+ 	private windowsMainService: IWindowsMainService | undefined;
+ 	private auxiliaryWindowsMainService: IAuxiliaryWindowsMainService | undefined;
+ 	private nativeHostMainService: INativeHostMainService | undefined;
++	private qdevbotSupervisorClient: QdevbotMainSupervisorClient | undefined;
++	private qdevbotSafetyAuthority: QdevbotSafetyAuthority | undefined;
++	private qdevbotSafetyOwner: QdevbotSafetyOwner | null = null;
++	private qdevbotSafetyOwnerKey: string | undefined;
++	private qdevbotSafetyRevision = 0;
++	private readonly qdevbotSafetyTargets = new Map<string, QdevbotSafetyTarget>();
++	private readonly qdevbotSafetyOperations = new Map<string, Promise<QdevbotSafetySnapshot>>();
+ 
+ 	constructor(
+ 		private readonly mainProcessNodeIpcServer: NodeIPCServer,
+@@ -149,11 +168,106 @@
+ 		@IUserDataProfilesMainService private readonly userDataProfilesMainService: IUserDataProfilesMainService
+ 	) {
+ 		super();
++		if (this.productService.applicationName === 'qdevbot-desktop') this.registerQdevbotSafetyAuthority();
+ 
+ 		this.configureSession();
+ 		this.registerListeners();
++	}
++
++	private registerQdevbotSafetyAuthority(): void {
++		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient();
++		this.qdevbotSafetyAuthority = new QdevbotSafetyAuthority({
++			now: () => Date.now(),
++			attestSender: senderId => BrowserWindow.getAllWindows().some(window => window.webContents.id === senderId),
++			currentOwner: () => this.qdevbotSafetyOwner,
++			dispatch: input => this.dispatchQdevbotSafety(input),
++		});
++		validatedIpcMain.handle('vscode:qdevbotSafety', async (event, action: unknown, input: unknown) => {
++			if (!['refresh', 'stop', 'emergencyStop'].includes(String(action))) throw new Error('Unknown QDevBot main-process safety action.');
++			const snapshot = await this.refreshQdevbotSafety();
++			if (action === 'refresh') return snapshot;
++			const owner = this.qdevbotSafetyOwner;
++			const candidate = input && typeof input === 'object' ? input as Record<string, unknown> : {};
++			if (!owner || candidate.ownerId !== owner.ownerId || candidate.revision !== owner.revision) throw new Error('STALE_SAFETY_OWNER');
++			const operationKey = `${owner.ownerId}:${owner.revision}:${String(action)}`;
++			let operation = this.qdevbotSafetyOperations.get(operationKey);
++			if (!operation) {
++				operation = this.executeQdevbotSafety(String(action) as 'stop' | 'emergencyStop', event.sender.id, owner)
++					.catch(error => { this.qdevbotSafetyOperations.delete(operationKey); throw error; });
++				this.qdevbotSafetyOperations.set(operationKey, operation);
++			}
++			return operation;
++		});
++		this._register({ dispose: () => {
++			validatedIpcMain.removeHandler('vscode:qdevbotSafety');
++			client.dispose();
++		} });
++	}
++
++	private async executeQdevbotSafety(action: 'stop' | 'emergencyStop', senderId: number, owner: QdevbotSafetyOwner): Promise<QdevbotSafetySnapshot> {
++		const authority = this.qdevbotSafetyAuthority!;
++		const operationId = generateUuid();
++		if (action === 'stop') {
++			const preview = await authority.previewStop({ senderId, ...owner });
++			if (!preview.ok) throw new Error(preview.code);
++			const result = await authority.executeStop({ senderId, ...owner, previewToken: preview.value.token, operationId });
++			if (!result.ok) throw new Error(result.code);
++		} else {
++			const result = await authority.executeEmergencyStop({ senderId, ...owner, operationId });
++			if (!result.ok) throw new Error(result.code);
++		}
++		return await this.refreshQdevbotSafety();
+ 	}
+ 
++	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
++		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
++		if (!target) throw new Error('STALE_SAFETY_OWNER');
++		if (input.method === 'experiment.stop') {
++			this.unwrapQdevbotResponse(await this.qdevbotSupervisorClient!.request('experiment.stop.preview', target));
++			return this.unwrapQdevbotResponse(await this.qdevbotSupervisorClient!.request('experiment.stop', target));
++		}
++		if (input.method === 'experiment.emergencyStop') {
++			return this.unwrapQdevbotResponse(await this.qdevbotSupervisorClient!.request('experiment.emergencyStop', { ...target, reason: 'native-main-safety-authority' }));
++		}
++		throw new Error('Unknown QDevBot safety dispatch.');
++	}
++
++	private async refreshQdevbotSafety(): Promise<QdevbotSafetySnapshot> {
++		const payload = this.unwrapQdevbotResponse(await this.qdevbotSupervisorClient!.request('desktop.state.get', {}));
++		const project = payload.project as { projectId?: unknown } | null | undefined;
++		const runtime = payload.runtime as { controlExperimentId?: unknown; controlSessionId?: unknown; safetyLock?: unknown } | undefined;
++		if (typeof project?.projectId !== 'string' || typeof runtime?.controlExperimentId !== 'string') {
++			this.qdevbotSafetyOwner = null;
++			this.qdevbotSafetyOwnerKey = undefined;
++			this.qdevbotSafetyTargets.clear();
++			this.qdevbotSafetyOperations.clear();
++			return { state: runtime?.safetyLock === true ? 'degraded' : 'idle', projectId: null, experimentId: null };
++		}
++		const ownerKey = `${project.projectId}:${runtime.controlExperimentId}:${String(runtime.controlSessionId ?? 'starting')}`;
++		if (ownerKey !== this.qdevbotSafetyOwnerKey) {
++			this.qdevbotSafetyOwnerKey = ownerKey;
++			this.qdevbotSafetyRevision += 1;
++			this.qdevbotSafetyTargets.clear();
++			this.qdevbotSafetyOperations.clear();
++		}
++		const owner = this.qdevbotSafetyOwner = { ownerId: ownerKey, revision: this.qdevbotSafetyRevision };
++		this.qdevbotSafetyTargets.set(owner.ownerId, { projectId: project.projectId, experimentId: runtime.controlExperimentId });
++		return {
++			state: runtime.safetyLock === true ? 'degraded' : 'control',
++			projectId: project.projectId,
++			experimentId: runtime.controlExperimentId,
++			...owner,
++		};
++	}
++
++	private unwrapQdevbotResponse(response: Record<string, unknown>): Record<string, unknown> {
++		if (response.ok !== true || !response.payload || typeof response.payload !== 'object') {
++			const error = response.error as { message?: unknown } | undefined;
++			throw new Error(typeof error?.message === 'string' ? error.message : 'QDevBot supervisor rejected the main-process request.');
++		}
++		return response.payload as Record<string, unknown>;
++	}
++
+ 	private configureSession(): void {
+ 
+ 		//#region Security related measures (https://electronjs.org/docs/tutorial/security)
+@@ -878,6 +992,10 @@
  
  	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
@@ -506,13 +647,15 @@
 +}
 --- /dev/null
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,177 @@
 +type SafetyRequest = (method: string, payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
 +
 +export interface QdevbotSafetySnapshot {
 +	state: 'checking' | 'idle' | 'control' | 'stopping' | 'estopping' | 'degraded';
 +	projectId: string | null;
 +	experimentId: string | null;
++	ownerId?: string;
++	revision?: number;
 +}
 +
 +export interface QdevbotSafetyClient {
@@ -521,9 +664,16 @@
 +	emergencyStop(): Promise<QdevbotSafetySnapshot>;
 +}
 +
-+export function createQdevbotSafetyClient(request: SafetyRequest): QdevbotSafetyClient {
++export function createQdevbotSafetyClient(
++	request: SafetyRequest,
++	invokeMainSafety?: (action: 'refresh' | 'stop' | 'emergencyStop', input: Record<string, unknown>) => Promise<unknown>,
++): QdevbotSafetyClient {
 +	let current: QdevbotSafetySnapshot = { state: 'checking', projectId: null, experimentId: null };
 +	const refresh = async (): Promise<QdevbotSafetySnapshot> => {
++		if (invokeMainSafety) {
++			current = await invokeMainSafety('refresh', {}) as QdevbotSafetySnapshot;
++			return current;
++		}
 +		const recent = await request('project.recent.list', {});
 +		const projects = (recent.payload as { projects?: Array<{ projectId?: unknown }> } | undefined)?.projects ?? [];
 +		for (const project of projects) {
@@ -546,6 +696,10 @@
 +		refresh,
 +		async stop() {
 +			if (!current.projectId || !current.experimentId) return refresh();
++			if (invokeMainSafety) {
++				current = await invokeMainSafety('stop', { ownerId: current.ownerId, revision: current.revision }) as QdevbotSafetySnapshot;
++				return current;
++			}
 +			const target = { projectId: current.projectId, experimentId: current.experimentId };
 +			current = { ...current, state: 'stopping' };
 +			await request('experiment.stop.preview', target);
@@ -554,6 +708,10 @@
 +		},
 +		async emergencyStop() {
 +			if (!current.projectId || !current.experimentId) return refresh();
++			if (invokeMainSafety) {
++				current = await invokeMainSafety('emergencyStop', { ownerId: current.ownerId, revision: current.revision }) as QdevbotSafetySnapshot;
++				return current;
++			}
 +			const target = { projectId: current.projectId, experimentId: current.experimentId, reason: 'native-safety-chrome' };
 +			current = { ...current, state: 'estopping' };
 +			await request('experiment.emergencyStop', target);
@@ -731,7 +889,7 @@
 +			envelope: { schemaVersion: '1.0.0', requestId, sessionId: null, method, payload },
 +		}) as Record<string, unknown>;
 +	};
-+	const safetyClient = createQdevbotSafetyClient(request);
++	const safetyClient = createQdevbotSafetyClient(request, services.invokeMainSafety);
 +	createQdevbotSafetyChrome(root, safetyClient);
 +	const safetyChrome = getQdevbotSafetyChrome(root);
 +	const nativeChrome = root.querySelector<HTMLElement>('[data-qdevbot-safety-chrome]');
@@ -973,7 +1131,7 @@
 +startQdevbotWorkbench();
 --- /dev/null
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,97 @@
 +export interface QdevbotWebviewElement {
 +	readonly cspSource: string;
 +	contentOptions: {
@@ -999,6 +1157,7 @@
 +	readonly styleUri: string;
 +	readonly webviewService: { createWebviewElement(input: Record<string, unknown>): QdevbotWebviewElement };
 +	executeCommand(command: string, input: unknown): Promise<unknown>;
++	invokeMainSafety(action: 'refresh' | 'stop' | 'emergencyStop', input: Record<string, unknown>): Promise<unknown>;
 +	registerCommand(command: string, handler: () => void | Promise<void>): { dispose(): void };
 +	registerDeepLinkHandler(listener: (target: { projectId?: string; experimentId?: string; sessionId?: string }) => void): { dispose(): void };
 +	registerDelivery(listener: (input: unknown) => void): { dispose(): void };
@@ -1015,7 +1174,7 @@
 + * ownership while still using the concrete Code OSS webview implementation.
 + */
 +export async function resolveQdevbotWorkbenchServices(value: unknown): Promise<QdevbotWorkbenchServices> {
-+	const [webviewApi, commandApi, environmentApi, dialogApi, webviewUriApi, uriApi, resourceApi, windowApi, urlApi] = await Promise.all([
++	const [webviewApi, commandApi, environmentApi, dialogApi, webviewUriApi, uriApi, resourceApi, windowApi, urlApi, sandboxApi] = await Promise.all([
 +		import('../../webview/browser/webview.js'),
 +		import('../../../../platform/commands/common/commands.js'),
 +		import('../../../services/environment/electron-sandbox/environmentService.js'),
@@ -1025,6 +1184,7 @@
 +		import('../../../../base/common/resources.js'),
 +		import('../../../../base/browser/window.js'),
 +		import('../../../../platform/url/common/url.js'),
++		import('../../../../base/parts/sandbox/electron-sandbox/globals.js'),
 +	]);
 +	const instantiationService = value as InstantiationService;
 +	return instantiationService.invokeFunction((accessor) => {
@@ -1043,6 +1203,7 @@
 +			styleUri: asset('index.css'),
 +			webviewService,
 +			executeCommand: (command, input) => commandService.executeCommand(command, input),
++			invokeMainSafety: (action, input) => sandboxApi.ipcRenderer.invoke('vscode:qdevbotSafety', action, input),
 +			registerCommand: (command, handler) => commandApi.CommandsRegistry.registerCommand(command, () => handler()),
 +			registerDeepLinkHandler: (listener) => urlService.registerHandler({
 +				async handleURL(uri) {
@@ -1067,6 +1228,185 @@
 +			},
 +		};
 +	});
++}
+--- /dev/null
++++ b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
+@@ -0,0 +1,176 @@
++import { createHash } from 'node:crypto';
++import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
++import { homedir } from 'node:os';
++import { dirname, isAbsolute, join, resolve } from 'node:path';
++import { createConnection, Socket } from 'node:net';
++
++type Pending = {
++	resolve(value: Record<string, unknown>): void;
++	reject(error: Error): void;
++	timer: NodeJS.Timeout;
++};
++
++function runtimeDirectory(): string {
++	const productHome = process.env.QDEVBOT_HOME ?? join(homedir(), '.qdevbot');
++	const candidate = resolve(productHome, 'runtime', 'desktop-supervisor');
++	if (!isAbsolute(candidate)) throw new Error('QDevBot supervisor runtime directory must be absolute.');
++	return candidate;
++}
++
++function socketPath(directory: string): string {
++	const candidate = join(directory, 'qdevbot-desktop.sock');
++	if (Buffer.byteLength(candidate, 'utf8') <= 103) return candidate;
++	const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
++	const digest = createHash('sha256').update(directory).digest('hex').slice(0, 24);
++	return join('/tmp', `qdevbot-${uid}-${digest}.sock`);
++}
++
++function validateSocket(path: string): void {
++	if (!existsSync(path)) throw new Error('QDevBot supervisor socket is unavailable.');
++	const info = lstatSync(path);
++	if (!info.isSocket() || info.isSymbolicLink()) throw new Error('QDevBot supervisor endpoint is not a Unix socket.');
++	if (typeof process.getuid === 'function' && info.uid !== process.getuid()) throw new Error('QDevBot supervisor socket has the wrong owner.');
++	if ((info.mode & 0o077) !== 0) throw new Error('QDevBot supervisor socket is not private.');
++	const directory = dirname(path);
++	if (directory !== '/tmp') {
++		const directoryInfo = lstatSync(directory);
++		if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink() || realpathSync(directory) !== directory) {
++			throw new Error('QDevBot supervisor runtime directory is not canonical.');
++		}
++		if (typeof process.getuid === 'function' && statSync(directory).uid !== process.getuid()) throw new Error('QDevBot supervisor runtime directory has the wrong owner.');
++	}
++}
++
++export class QdevbotMainSupervisorClient {
++	readonly runtimeDirectory = runtimeDirectory();
++	readonly socketPath = socketPath(this.runtimeDirectory);
++	private socket: Socket | undefined;
++	private connecting: Promise<void> | undefined;
++	private buffer = '';
++	private sequence = 0;
++	private disposed = false;
++	private reconnectTimer: NodeJS.Timeout | undefined;
++	private readonly pending = new Map<string, Pending>();
++	private readonly eventListeners = new Set<(event: Record<string, unknown>) => void>();
++
++	onEvent(listener: (event: Record<string, unknown>) => void): { dispose(): void } {
++		this.eventListeners.add(listener);
++		this.scheduleReconnect(0);
++		return { dispose: () => this.eventListeners.delete(listener) };
++	}
++
++	async request(method: string, payload: Record<string, unknown>, timeoutMs = 180_000): Promise<Record<string, unknown>> {
++		if (!/^[a-z][A-Za-z0-9.]{0,127}$/.test(method)) throw new Error('Invalid QDevBot supervisor method.');
++		await this.connectWithDeadline(15_000);
++		const requestId = `main-${process.pid}-${Date.now()}-${++this.sequence}`;
++		return await new Promise<Record<string, unknown>>((resolvePromise, rejectPromise) => {
++			const timer = setTimeout(() => {
++				this.pending.delete(requestId);
++				rejectPromise(new Error(`QDevBot supervisor request timed out: ${method}`));
++			}, timeoutMs);
++			this.pending.set(requestId, { resolve: resolvePromise, reject: rejectPromise, timer });
++			this.socket!.write(`${JSON.stringify({ schemaVersion: '1.0.0', requestId, sessionId: null, method, payload })}\n`, error => {
++				if (!error) return;
++				const pending = this.pending.get(requestId);
++				if (!pending) return;
++				clearTimeout(pending.timer);
++				this.pending.delete(requestId);
++				pending.reject(error);
++			});
++		});
++	}
++
++	dispose(): void {
++		this.disposed = true;
++		if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
++		this.socket?.destroy();
++		this.socket = undefined;
++		for (const pending of this.pending.values()) {
++			clearTimeout(pending.timer);
++			pending.reject(new Error('QDevBot main supervisor client was disposed.'));
++		}
++		this.pending.clear();
++		this.eventListeners.clear();
++	}
++
++	private async connectWithDeadline(timeoutMs: number): Promise<void> {
++		const deadline = Date.now() + timeoutMs;
++		let error: unknown;
++		do {
++			try {
++				await this.ensureConnected();
++				return;
++			} catch (candidate) {
++				error = candidate;
++				await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
++			}
++		} while (Date.now() < deadline);
++		throw error instanceof Error ? error : new Error('QDevBot supervisor connection timed out.');
++	}
++
++	private ensureConnected(): Promise<void> {
++		if (this.disposed) return Promise.reject(new Error('QDevBot main supervisor client is disposed.'));
++		if (this.socket && !this.socket.destroyed) return Promise.resolve();
++		if (this.connecting) return this.connecting;
++		this.connecting = new Promise<void>((resolvePromise, rejectPromise) => {
++			try { validateSocket(this.socketPath); } catch (error) { rejectPromise(error); return; }
++			const socket = createConnection(this.socketPath);
++			const fail = (error: Error) => { socket.destroy(); rejectPromise(error); };
++			socket.once('error', fail);
++			socket.once('connect', () => {
++				socket.removeListener('error', fail);
++				this.socket = socket;
++				this.buffer = '';
++				socket.on('data', data => this.consume(data.toString('utf8')));
++				socket.on('error', () => socket.destroy());
++				socket.on('close', () => this.onClose(socket));
++				resolvePromise();
++			});
++		}).finally(() => this.connecting = undefined);
++		return this.connecting;
++	}
++
++	private consume(chunk: string): void {
++		this.buffer += chunk;
++		for (;;) {
++			const newline = this.buffer.indexOf('\n');
++			if (newline < 0) return;
++			const line = this.buffer.slice(0, newline).trim();
++			this.buffer = this.buffer.slice(newline + 1);
++			if (!line) continue;
++			let message: Record<string, unknown>;
++			try { message = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
++			if (typeof message.eventType === 'string') {
++				for (const listener of this.eventListeners) listener(message);
++				continue;
++			}
++			const requestId = typeof message.requestId === 'string' ? message.requestId : '';
++			const pending = this.pending.get(requestId);
++			if (!pending || typeof message.ok !== 'boolean') continue;
++			clearTimeout(pending.timer);
++			this.pending.delete(requestId);
++			pending.resolve(message);
++		}
++	}
++
++	private onClose(socket: Socket): void {
++		if (this.socket !== socket) return;
++		this.socket = undefined;
++		const error = new Error('QDevBot supervisor connection closed; in-flight main-process requests were not replayed.');
++		for (const pending of this.pending.values()) {
++			clearTimeout(pending.timer);
++			pending.reject(error);
++		}
++		this.pending.clear();
++		this.scheduleReconnect(250);
++	}
++
++	private scheduleReconnect(delay: number): void {
++		if (this.disposed || this.reconnectTimer || this.eventListeners.size === 0) return;
++		this.reconnectTimer = setTimeout(() => {
++			this.reconnectTimer = undefined;
++			void this.ensureConnected().catch(() => this.scheduleReconnect(250));
++		}, delay);
++		this.reconnectTimer.unref();
++	}
 +}
 --- /dev/null
 +++ b/src/vs/code/electron-main/qdevbotSafetyMain.ts

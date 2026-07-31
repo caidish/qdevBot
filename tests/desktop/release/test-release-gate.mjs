@@ -47,9 +47,11 @@ function packageFixture(t) {
   for (const theme of ["theme-defaults", "theme-seti"]) write(join(appRoot, "extensions", theme, "package.json"), "{}\n");
   const primary = join(appRoot, "out", "vs", "workbench", "contrib", "qdevbot", "electron-sandbox", "qdevbotWorkbenchHost.js");
   const safety = join(appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js");
+  const supervisorClient = join(appRoot, "out", "vs", "code", "electron-main", "qdevbotMainSupervisorClient.js");
   const notifications = join(appRoot, "out", "vs", "code", "electron-main", "qdevbotBackgroundNotifications.js");
   write(primary, "primary\n");
   write(safety, "safety\n");
+  write(supervisorClient, "supervisor-client\n");
   write(notifications, "notifications\n");
   write(join(extension, "webview-ui", "index.html"), "<!doctype html>\n");
   write(join(extension, "dist", "extension.js"), "export {};\n");
@@ -85,6 +87,7 @@ function packageFixture(t) {
     builtInExtensions: ["qdevbot-desktop", "theme-defaults", "theme-seti"],
     primaryWorkbenchSha256: sha256File(primary),
     mainSafetySha256: sha256File(safety),
+    mainSupervisorClientSha256: sha256File(supervisorClient),
     backgroundNotificationsSha256: sha256File(notifications),
     webAppSha256: sha256Tree(join(extension, "webview-ui"), { rejectSymlinks: true }),
     adapterSha256: sha256Tree(join(extension, "adapter"), { rejectSymlinks: true }),

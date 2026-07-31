@@ -157,6 +157,7 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
   const modulePaths = {
     primaryWorkbenchSha256: join(appRoot, "out", "vs", "workbench", "contrib", "qdevbot", "electron-sandbox", "qdevbotWorkbenchHost.js"),
     mainSafetySha256: join(appRoot, "out", "vs", "code", "electron-main", "qdevbotSafetyMain.js"),
+    mainSupervisorClientSha256: join(appRoot, "out", "vs", "code", "electron-main", "qdevbotMainSupervisorClient.js"),
     backgroundNotificationsSha256: join(appRoot, "out", "vs", "code", "electron-main", "qdevbotBackgroundNotifications.js"),
   };
   for (const [field, path] of Object.entries(modulePaths)) exactSha(manifest, field, sha256File(regularFile(path, field)));
@@ -184,7 +185,7 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
     appSha256: manifest.appSha256,
     manifestSha256: sha256File(manifestFile),
     moduleHashes: Object.fromEntries([
-      "primaryWorkbenchSha256", "mainSafetySha256", "backgroundNotificationsSha256",
+      "primaryWorkbenchSha256", "mainSafetySha256", "mainSupervisorClientSha256", "backgroundNotificationsSha256",
       "webAppSha256", "extensionSha256", "adapterSha256", "managedRuntimeManifestSha256",
       "preparedSourceSha256", "policySha256", "managedRuntimeBuildLockSha256", "managedRuntimeConstraintsSha256",
     ].map((field) => [field, manifest[field]])),

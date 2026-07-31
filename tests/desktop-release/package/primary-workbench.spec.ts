@@ -297,6 +297,7 @@ test("WB-PKG-IDENT-01 attests the six-patch host, safety, notification, WebApp, 
   for (const field of [
     "primaryWorkbenchSha256",
     "mainSafetySha256",
+    "mainSupervisorClientSha256",
     "backgroundNotificationsSha256",
     "webAppSha256",
     "extensionSha256",
