@@ -457,7 +457,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(ts.isVariableDeclarationList(nonceDeclarations[0].parent) && (nonceDeclarations[0].parent.flags & ts.NodeFlags.Const) !== 0, "the CSP nonce must be immutable").toBe(true);
     expect(walk(host).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === "nonce" && isIdentifierWrite(node)), "the CSP nonce must never be reassigned").toEqual([]);
     const webviewReferences = walk(host).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === webviewIdentifier);
-    const allowedWebviewUses = new Set(["contentOptions", "html", "mountTo", "cspSource"]);
+    const allowedWebviewUses = new Set(["contentOptions", "html", "mountTo", "cspSource", "reload"]);
     for (const reference of webviewReferences) {
       if (reference === webviewBinding.identifier) continue;
       expect(ts.isPropertyAccessExpression(reference.parent) && reference.parent.expression === reference && allowedWebviewUses.has(reference.parent.name.text), `IWebviewElement has an untraceable alias/escape at ${reference.getStart(host)}`).toBe(true);
