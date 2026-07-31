@@ -13,7 +13,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
@@ -42,6 +42,14 @@ function assertPrivateOwner(path: string, kind: string): void {
   if (typeof process.getuid === "function" && info.uid !== process.getuid()) {
     throw new Error(`Desktop supervisor ${kind} must be owned by the current user.`);
   }
+}
+
+function supervisorSocketPath(runtimeDirectory: string): string {
+  const candidate = join(runtimeDirectory, "qdevbot-desktop.sock");
+  if (Buffer.byteLength(candidate, "utf8") <= 103) return candidate;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  const digest = createHash("sha256").update(runtimeDirectory).digest("hex").slice(0, 24);
+  return join("/tmp", `qdevbot-${uid}-${digest}.sock`);
 }
 
 function writePidFile(runtimeDirectory: string, pidPath: string): void {
@@ -124,11 +132,8 @@ export async function startDesktopSupervisorServer(
   const runtimeDirectory = realpathSync(resolve(requestedDirectory));
   chmodSync(runtimeDirectory, 0o700);
   assertPrivateOwner(runtimeDirectory, "runtime directory");
-  const socketPath = join(runtimeDirectory, "qdevbot-desktop.sock");
+  const socketPath = supervisorSocketPath(runtimeDirectory);
   const pidPath = join(runtimeDirectory, "qdevbot-desktop.pid");
-  if (Buffer.byteLength(socketPath, "utf8") > 103) {
-    throw new Error("Desktop supervisor runtime path is too long for a macOS Unix socket.");
-  }
   if (existsSync(socketPath)) {
     const info = lstatSync(socketPath);
     if (!info.isSocket()) throw new Error("Desktop supervisor path exists and is not a Unix socket.");

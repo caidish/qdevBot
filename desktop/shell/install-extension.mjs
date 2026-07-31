@@ -17,11 +17,12 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sha256Entries, sha256File, sha256Tree, treeEntries } from "./integrity.mjs";
+import { sha256Entries, sha256File, sha256Text, sha256Tree, treeEntries } from "./integrity.mjs";
 import { stageAdapterDeps } from "./stage-adapter.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
+const ADAPTER_MODULE_PACKAGE = `${JSON.stringify({ private: true, type: "module" }, null, 2)}\n`;
 
 function paths(options = {}) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
@@ -66,6 +67,7 @@ export function computeInstallSourceInputs(options = {}) {
     extensionResourcesSha256: sha256Tree(join(resolved.extensionSrc, "resources"), { rejectSymlinks: true }),
     webviewDistSha256: sha256Tree(resolved.webviewDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
     adapterDistSha256: sha256Tree(resolved.adapterDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
+    adapterModulePackageSha256: sha256Text(ADAPTER_MODULE_PACKAGE),
     adapterDependenciesSha256: sha256Tree(nodeModules, { exclude: excludeSourceMap }),
     packageLockSha256: existsSync(resolved.packageLockPath) ? sha256File(resolved.packageLockPath) : null,
   };
@@ -101,6 +103,7 @@ function copyPayload(staging, resolved, nodeModules) {
   cpSync(resolved.webviewDist, join(staging, "webview-ui"), { recursive: true, filter });
   cpSync(resolved.adapterDist, join(staging, "adapter"), { recursive: true, filter });
   rmSync(join(staging, "adapter", "node_modules"), { recursive: true, force: true });
+  writeFileSync(join(staging, "adapter", "package.json"), ADAPTER_MODULE_PACKAGE, "utf8");
   // npm's .bin entries are relative symlinks into the same node_modules tree.
   // Preserve their literal targets; cpSync's default rebases them to the
   // source stage, which both leaks a machine-local path and fails containment.

@@ -5,3 +5,5 @@
 0002-qdevbot-extension-policy.patch
 0003-qdevbot-extension-mutation-lockdown.patch
 0004-qdevbot-vscode-type-resolution.patch
+0005-qdevbot-primary-workbench.patch
+0006-qdevbot-background-notifications.patch

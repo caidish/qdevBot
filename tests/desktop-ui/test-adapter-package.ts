@@ -36,6 +36,7 @@ function prepareBundle(): string {
   execFileSync("node", [join(REPO_ROOT, "desktop/shell/stage-adapter.mjs")], { stdio: "inherit" });
   const bundle = mkdtempSync(join(tmpdir(), "qdb-pkg-"));
   cpSync(join(REPO_ROOT, "dist"), join(bundle, "adapter"), { recursive: true });
+  writeFileSync(join(bundle, "adapter", "package.json"), '{"private":true,"type":"module"}\n');
   cpSync(join(STAGE, "node_modules"), join(bundle, "adapter", "node_modules"), { recursive: true });
   return bundle;
 }

@@ -129,6 +129,14 @@ function ControlFrontendNotice() {
       </div>
     );
   }
+  if (controlFrontend.phase === "safety-only") {
+    return (
+      <div className="qdb-control-notice qdb-control-notice--failed" role="alert" data-testid="control-frontend-safety-only">
+        JupyterLab is available for emergency safety actions only. Normal instrument writes and the Agent remain blocked
+        because the consent frontend could not be attested.
+      </div>
+    );
+  }
   return (
     <div className="qdb-control-notice" role="status" data-testid="control-frontend-notice">
       {controlFrontend.phase === "attested"

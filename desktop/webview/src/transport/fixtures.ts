@@ -390,6 +390,7 @@ export function fixtureHarnessState(): DesktopHarnessState {
     ],
     subagents: [],
     backgroundTasks: [],
+    execution: { agentTurnRunning: false, modeRunning: false },
     model: { provider: "anthropic", modelId: "claude-sonnet-4", thinkingLevel: "medium" },
     context: { tokens: 41200, contextWindow: 200000, percent: 20.6 },
     memory: { categories: ["preferences", "knowledge"], updatedAt: "2026-07-28T08:00:00.000Z" },

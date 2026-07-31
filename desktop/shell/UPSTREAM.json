@@ -6,5 +6,21 @@
   "tarballUrl": "https://codeload.github.com/microsoft/vscode/tar.gz/fabdb6a30b49f79a7aba0f2ad9df9b399473380f",
   "tarballSha256": "46790eff5703631c19a56f28b0d67bb93fdd562b520c8863f862e1d80ffabfac",
   "tarballSha256Note": "Verified on every prepare; a mismatch aborts and the cache is removed.",
+  "electron": "32.2.6",
+  "chromiumFamily": 128,
+  "auditedAnchors": {
+    "src/main.ts:pristine": "9e45fbaa19280f73025937f8a7a7ba2816842322d83b31c56bb98dbd98307ef0",
+    "src/main.ts:after-0004": "6468f63146351beeef5b77d77f04fc80aa99c3dc540dc7e39b532407af4a1c10",
+    "src/vs/code/electron-main/app.ts": "ffd3836513ccba4858380e45ab96cf9cc4b34756e5349b981eef1b990b03c166",
+    "src/vs/code/electron-sandbox/workbench/workbench.ts": "d214378a2603814a4bc5374e103a85e48589e83ab936ee367fe2b667162c85f4",
+    "src/vs/workbench/electron-sandbox/desktop.main.ts": "993c8116eedc9159d1e2af251b8372f6529efa65c4da15596b6968b0150bf1fe",
+    "src/vs/workbench/electron-sandbox/window.ts": "b4dbc20694e8f6f81454298dd83ccb55a9a986d908a5d075a380e68e1a240ad3",
+    "src/vs/workbench/browser/workbench.ts": "6a393f9f7b66145c8259b150c31b4968a0ff032fd95098f39e2677eb0b4a64cb",
+    "src/vs/workbench/contrib/webview/browser/webview.ts": "7f5317613d3d594ce2e78cb4a7aa9aa287b77281232acd4192af58ccf92bdddb",
+    "src/vs/workbench/contrib/webview/browser/webviewElement.ts": "1e65f73471e55b58887f1f47f0ae36dfd30ac7fd0d78bc0c5ac4f51da945f9d4",
+    "src/vs/platform/dialogs/common/dialogs.ts": "ae977d55f73758c52e4cba2350c1d174972590f7597a72944c274fe3121a5617",
+    "src/vs/workbench/services/dialogs/electron-sandbox/fileDialogService.ts": "1ee803c8c043eae860055f6af0326474b88cdbe4b2bc23d8daf534161cf9ff27",
+    "src/vs/platform/url/common/url.ts": "b4a5fa113eceefe1c4049df70f0390776622178c17fac6dfd216f3b0308d0616"
+  },
   "jupyterLabNote": "JupyterLab 4.2+ runs as a managed sidecar server, embedded via webview iframe — not part of this fork's source."
 }

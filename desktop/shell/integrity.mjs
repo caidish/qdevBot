@@ -63,6 +63,21 @@ export function sha256Entries(entries) {
   return sha256Text(JSON.stringify(entries));
 }
 
+const GENERATED_CODE_OSS_BUILD_FILES = new Set([
+  "extensions/markdown-language-features/media/index.js",
+  "extensions/markdown-language-features/media/pre.js",
+  "extensions/simple-browser/media/codicon.css",
+  "extensions/simple-browser/media/index.js",
+  "extensions/typescript-language-features/test-workspace/bar.js",
+  "extensions/typescript-language-features/test-workspace/foo.js",
+  "extensions/typescript-language-features/test-workspace/index.js",
+]);
+
+function generatedCodeOssBuildOutput(path) {
+  return /^(?:\.vscode\/)?extensions\/.+\/(?:out|notebook-out|renderer-out)(?:\/|$)/.test(path)
+    || GENERATED_CODE_OSS_BUILD_FILES.has(path);
+}
+
 /** Hash the immutable prepared Code - OSS source while excluding only known
  * dependency/build/staged-extension outputs. */
 export function preparedSourceSha256(root) {
@@ -74,6 +89,7 @@ export function preparedSourceSha256(root) {
       || /^out(?:\/|$)/.test(path)
       || /^VSCode-darwin-(?:arm64|x64)(?:\/|$)/.test(path)
       || path === "extensions/qdevbot-desktop"
-      || path.startsWith("extensions/qdevbot-desktop/"),
+      || path.startsWith("extensions/qdevbot-desktop/")
+      || generatedCodeOssBuildOutput(path),
   });
 }

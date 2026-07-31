@@ -1,0 +1,42 @@
+--- /dev/null
++++ b/src/vs/code/electron-main/qdevbotBackgroundNotifications.ts
+@@ -0,0 +1,39 @@
++export interface QdevbotBackgroundNotificationsOptions {
++	show(notification: Record<string, unknown>): void;
++	openDeepLink(link: string): void;
++	hasWindows(): boolean;
++}
++
++function bounded(value: unknown, limit: number): string {
++	return String(value ?? '').replace(/Bearer\s+\S+|(?:api[_-]?key|token|secret|authorization)\s*[:=]\s*\S+/gi, '[redacted]').slice(0, limit);
++}
++
++export class QdevbotBackgroundNotifications {
++	private readonly observed = new Set<string>();
++	private readonly links = new Map<string, string>();
++
++	constructor(private readonly options: QdevbotBackgroundNotificationsOptions) {}
++
++	handleSupervisorEvent(event: Record<string, unknown>): void {
++		const family = String(event.family ?? '');
++		if (!['approval', 'completion', 'failure', 'safety'].includes(family) || this.options.hasWindows()) return;
++		const operationId = bounded(event.operationId, 128);
++		const identity = `${family}:${operationId}`;
++		if (this.observed.has(identity)) return;
++		this.observed.add(identity);
++		const id = `qdevbot-${this.observed.size}-${family}`;
++		const parameters = new URLSearchParams();
++		for (const name of ['projectId', 'experimentId', 'sessionId']) {
++			const value = event[name];
++			if (typeof value === 'string' && /^[A-Za-z0-9._-]{1,256}$/.test(value)) parameters.set(name, value);
++		}
++		const link = `qdevbot-desktop://open?${parameters.toString()}`;
++		this.links.set(id, link);
++		this.options.show({ id, family, title: bounded(event.title, 128), body: bounded(event.body, 512), deepLink: link });
++	}
++
++	activate(notificationId: string): void {
++		const link = this.links.get(notificationId);
++		if (link) this.options.openDeepLink(link);
++	}
++}

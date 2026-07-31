@@ -430,7 +430,7 @@ export interface DesktopState {
     controlKernelId: string;
     jupyterLabUrl: string;
     notebookPath: string;
-    phase: "required" | "attested" | "failed";
+    phase: "required" | "attested" | "safety-only" | "failed";
     failure?: "attestation-failed";
   } | null;
   /** Latest analysis-kernel readiness (experiment.analysis.ready); cleared when that Session stops. */
@@ -809,6 +809,20 @@ export class DesktopStore {
       }
       this.set({ controlFrontend: { ...current, phase: "attested" } });
     });
+    client.on("experiment.control.frontend.safety-only", (payload, event) => {
+      if (!this.forControlLifecycleEvent(payload.experimentId, payload.sessionId, event)) return;
+      const current = this.state.controlFrontend;
+      if (
+        !current ||
+        current.experimentId !== payload.experimentId ||
+        current.sessionId !== payload.sessionId ||
+        current.controlKernelId !== payload.controlKernelId ||
+        current.phase !== "required"
+      ) {
+        return;
+      }
+      this.set({ controlFrontend: { ...current, phase: "safety-only" } });
+    });
     client.on("experiment.control.ready", (payload, event) => {
       if (!this.forControlLifecycleEvent(payload.experimentId, payload.sessionId, event)) return;
       if (this.pendingControlExperimentId === payload.experimentId) {
@@ -830,6 +844,26 @@ export class DesktopStore {
                 instrMcp: "connected" as const,
                 kernel: "ready" as const,
                 agent: "ready" as const,
+                controlExperimentId: payload.experimentId,
+                controlSessionId: payload.sessionId,
+              },
+            }
+          : {}),
+      });
+    });
+    client.on("experiment.control.safety-only.ready", (payload, event) => {
+      if (!this.forControlLifecycleEvent(payload.experimentId, payload.sessionId, event)) return;
+      if (this.pendingControlExperimentId === payload.experimentId) {
+        this.pendingControlSessionId = payload.sessionId;
+      }
+      this.set({
+        ...(this.state.runtime
+          ? {
+              runtime: {
+                ...this.state.runtime,
+                instrMcp: "connected" as const,
+                kernel: "ready" as const,
+                agent: "stopped" as const,
                 controlExperimentId: payload.experimentId,
                 controlSessionId: payload.sessionId,
               },
@@ -1293,7 +1327,7 @@ export class DesktopStore {
       }
       return;
     }
-    const rank = { required: 0, attested: 1, failed: 2 } as const;
+    const rank = { required: 0, attested: 1, "safety-only": 2, failed: 3 } as const;
     const current = this.state.controlFrontend;
     if (
       current &&

@@ -18,6 +18,7 @@
     "desktop:build": "vite build desktop/webview",
     "desktop:typecheck": "tsc -p desktop/webview/tsconfig.json",
     "desktop:prepare": "node desktop/shell/prepare.mjs",
+    "desktop:attest-compiled": "node desktop/shell/attest-compiled.mjs",
     "desktop:install-extension": "node desktop/shell/install-extension.mjs",
     "desktop:runtime:build": "node desktop/runtime/build-managed-runtime.mjs",
     "desktop:package:macos": "node desktop/shell/package-macos.mjs",

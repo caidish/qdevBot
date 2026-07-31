@@ -41,7 +41,9 @@ export function NotebookPane() {
   const attach =
     controlFrontend &&
     controlFrontend.experimentId === selection.experimentId &&
-    (controlFrontend.phase === "required" || controlFrontend.phase === "attested")
+    (controlFrontend.phase === "required" ||
+      controlFrontend.phase === "attested" ||
+      controlFrontend.phase === "safety-only")
       ? { jupyterLabUrl: controlFrontend.jupyterLabUrl, notebookPath: controlFrontend.notebookPath }
       : // Tutorial consent mirror: while the guided approval pends, the exact
         // control notebook opens so the JupyterLab consent dialog stays visible.

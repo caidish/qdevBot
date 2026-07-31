@@ -9,32 +9,17 @@
     "vscode": "^1.96.0"
   },
   "categories": ["Other"],
-  "activationEvents": ["onStartupFinished", "onWebviewPanel:qdevbot.workspace"],
+  "activationEvents": [
+    "onCommand:qdevbot.internal.attach",
+    "onCommand:qdevbot.internal.detach",
+    "onCommand:qdevbot.internal.request"
+  ],
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
-      {
-        "command": "qdevbot.openWorkspace",
-        "title": "QDevBot: Open Workspace"
-      }
-    ],
-    "viewsContainers": {
-      "activitybar": [
-        {
-          "id": "qdevbot",
-          "title": "QDevBot",
-          "icon": "resources/icon.svg"
-        }
-      ]
-    },
-    "views": {
-      "qdevbot": [
-        {
-          "id": "qdevbot.launcher",
-          "name": "QDevBot",
-          "type": "tree"
-        }
-      ]
-    }
+      { "command": "qdevbot.internal.attach", "title": "QDevBot Internal: Attach" },
+      { "command": "qdevbot.internal.detach", "title": "QDevBot Internal: Detach" },
+      { "command": "qdevbot.internal.request", "title": "QDevBot Internal: Request" }
+    ]
   }
 }

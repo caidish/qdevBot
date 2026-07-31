@@ -2,7 +2,7 @@ diff --git a/src/main.ts b/src/main.ts
 index 3d48ac1..6c5c3ad 100644
 --- a/src/main.ts
 +++ b/src/main.ts
-@@ -37,5 +37,30 @@ const portable = configurePortable(product);
+@@ -38,5 +38,30 @@ const portable = configurePortable(product);
  
  const args = parseCLIArgs();
 +// qdevbot-extension-policy: user extensions disabled

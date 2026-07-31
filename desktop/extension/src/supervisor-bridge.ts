@@ -8,16 +8,18 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createConnection, type Socket } from "node:net";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { desktopRequestTimeout, type BridgeDiagnostics, type DesktopTransportBridge } from "./child-bridge";
@@ -48,6 +50,26 @@ function currentUserOwns(path: string): boolean {
   return typeof process.getuid !== "function" || statSync(path).uid === process.getuid();
 }
 
+function canonicalFutureDirectory(path: string): string {
+  let existing = resolve(path);
+  const missing: string[] = [];
+  while (!existsSync(existing)) {
+    const parent = dirname(existing);
+    if (parent === existing) throw new Error("Desktop supervisor runtime directory has no existing ancestor.");
+    missing.unshift(basename(existing));
+    existing = parent;
+  }
+  return join(realpathSync(existing), ...missing);
+}
+
+function supervisorSocketPath(runtimeDirectory: string): string {
+  const candidate = join(runtimeDirectory, "qdevbot-desktop.sock");
+  if (Buffer.byteLength(candidate, "utf8") <= 103) return candidate;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  const digest = createHash("sha256").update(runtimeDirectory).digest("hex").slice(0, 24);
+  return join("/tmp", `qdevbot-${uid}-${digest}.sock`);
+}
+
 export class DesktopSupervisorBridge implements DesktopTransportBridge {
   readonly runtimeDirectory: string;
   readonly socketPath: string;
@@ -62,8 +84,8 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     const directory = options.runtimeDirectory
       ?? join(homedir(), ".qdevbot", "runtime", "desktop-supervisor");
     if (!isAbsolute(directory)) throw new Error("Desktop supervisor runtime directory must be absolute.");
-    this.runtimeDirectory = resolve(directory);
-    this.socketPath = join(this.runtimeDirectory, "qdevbot-desktop.sock");
+    this.runtimeDirectory = canonicalFutureDirectory(directory);
+    this.socketPath = supervisorSocketPath(this.runtimeDirectory);
     this.pidPath = join(this.runtimeDirectory, "qdevbot-desktop.pid");
   }
 
@@ -200,6 +222,11 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
       env: {
         ...process.env,
         ...this.options.environment,
+        // Code OSS extension hosts run inside Electron. Re-spawning their
+        // process.execPath must explicitly select Electron's Node entrypoint;
+        // otherwise the helper starts as an app process and never executes
+        // the bundled supervisor CLI.
+        ELECTRON_RUN_AS_NODE: "1",
         QDEVBOT_DESKTOP_RUNTIME_DIRECTORY: this.runtimeDirectory,
       },
     });

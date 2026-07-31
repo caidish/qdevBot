@@ -19,6 +19,7 @@ import {
   cpSync,
   createReadStream,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -27,9 +28,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { preparedSourceSha256 } from "./integrity.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -71,6 +72,10 @@ function patchQueueFingerprint(entries) {
   return sha256Text(entries.map((entry) => `${entry}:${sha256FileSync(join(PATCHES_DIR, entry))}`).join("\n"));
 }
 
+function patchHashes(entries) {
+  return Object.fromEntries(entries.map((entry) => [entry, sha256FileSync(join(PATCHES_DIR, entry))]));
+}
+
 function sha256FileSync(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
@@ -93,15 +98,125 @@ function extractTarball(tarballPath, destination) {
   execFileSync("tar", ["-xzf", tarballPath, "-C", destination, "--strip-components=1"], { stdio: "inherit" });
 }
 
+function patchFiles(patchPath) {
+  const lines = readFileSync(patchPath, "utf8").split(/\r?\n/);
+  const files = [];
+  for (let index = 0; index < lines.length - 1; index += 1) {
+    if (!lines[index].startsWith("--- ") || !lines[index + 1].startsWith("+++ ")) continue;
+    const oldName = lines[index].slice(4).split("\t", 1)[0];
+    const newName = lines[index + 1].slice(4).split("\t", 1)[0];
+    const selected = newName === "/dev/null" ? oldName : newName;
+    const stripped = selected.replace(/^[ab]\//, "");
+    const path = normalize(stripped);
+    if (!path || path === "." || path === ".." || path.startsWith(`..${sep}`) || path.startsWith(sep)) {
+      throw new Error(`Patch contains an unsafe path: ${selected}`);
+    }
+    files.push({ path: path.split(sep).join("/"), kind: oldName === "/dev/null" ? "new" : "modified" });
+    index += 1;
+  }
+  if (files.length === 0) throw new Error(`Patch has no auditable file headers: ${patchPath}`);
+  return files;
+}
+
+function verifyPatchHunkLocations(patchPath, extractDir) {
+  const lines = readFileSync(patchPath, "utf8").split(/\r?\n/);
+  let oldPath = null;
+  let sourceLines = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (lines[index].startsWith("--- ") && lines[index + 1]?.startsWith("+++ ")) {
+      const name = lines[index].slice(4).split("\t", 1)[0];
+      oldPath = name === "/dev/null" ? null : name.replace(/^[ab]\//, "");
+      sourceLines = oldPath ? readFileSync(join(extractDir, oldPath), "utf8").split("\n") : [];
+      index += 1;
+      continue;
+    }
+    const header = lines[index].match(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/);
+    if (!header || !oldPath) continue;
+    const start = Number(header[1]) - 1;
+    const expected = [];
+    for (index += 1; index < lines.length && !lines[index].startsWith("@@ ") && !lines[index].startsWith("--- "); index += 1) {
+      if (lines[index].startsWith(" ") || lines[index].startsWith("-")) expected.push(lines[index].slice(1));
+    }
+    index -= 1;
+    const observed = sourceLines.slice(start, start + expected.length);
+    if (JSON.stringify(observed) !== JSON.stringify(expected)) {
+      throw new Error(`Patch hunk requires an offset or has a stale preimage: ${oldPath}:${start + 1}`);
+    }
+  }
+}
+
 function applyPatches(extractDir, entries) {
+  const evidence = {};
   for (const entry of entries) {
     const patchPath = join(PATCHES_DIR, entry);
+    const files = patchFiles(patchPath);
+    verifyPatchHunkLocations(patchPath, extractDir);
+    const before = Object.fromEntries(files.map(({ path, kind }) => {
+      const absolute = join(extractDir, path);
+      if (kind === "new") {
+        if (existsSync(absolute)) throw new Error(`Patch ${entry} declares an existing path as new: ${path}`);
+        return [path, { kind }];
+      }
+      if (!existsSync(absolute) || !lstatSync(absolute).isFile()) {
+        throw new Error(`Patch ${entry} is missing its modified-file preimage: ${path}`);
+      }
+      return [path, { kind, preimageSha256: sha256FileSync(absolute) }];
+    }));
     // Use patch(1), not git apply: the cache lives inside the qdevbot git
     // worktree, and git apply would resolve paths against the enclosing repo.
-    execFileSync("patch", ["-p1", "-d", extractDir, "-i", patchPath, "--no-backup-if-mismatch"], {
-      stdio: "inherit",
+    const result = spawnSync("patch", ["-p1", "-d", extractDir, "-i", patchPath, "--fuzz=0", "--no-backup-if-mismatch"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
     });
+    const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+    if (result.status !== 0) throw new Error(`Patch ${entry} failed:\n${output.trim()}`);
+    if (/offset\s+[+-]?\d+\s+lines?/i.test(output)) throw new Error(`Patch ${entry} applied with an offset; refusing prepared tree.`);
+    evidence[entry] = Object.fromEntries(files.map(({ path, kind }) => {
+      const absolute = join(extractDir, path);
+      if (!existsSync(absolute) || !lstatSync(absolute).isFile()) {
+        throw new Error(`Patch ${entry} did not produce its declared file: ${path}`);
+      }
+      return [path, { ...before[path], kind, postimageSha256: sha256FileSync(absolute) }];
+    }));
   }
+  return evidence;
+}
+
+function auditedPre0005Anchors(pin) {
+  return Object.fromEntries(Object.entries(pin.auditedAnchors ?? {}).flatMap(([path, hash]) => {
+    if (path.endsWith(":pristine")) return [];
+    if (path.endsWith(":after-0004")) return [[path.slice(0, -":after-0004".length), hash]];
+    return [[path, hash]];
+  }));
+}
+
+function validPatchEvidence(extractDir, entries, stamp) {
+  if (!stamp.patchFileHashes || !stamp.patchHashes) return false;
+  const expectedHashes = patchHashes(entries);
+  if (JSON.stringify(stamp.patchHashes) !== JSON.stringify(expectedHashes)) return false;
+  const lastPatchForPath = new Map();
+  const inventories = new Map();
+  for (const entry of entries) {
+    const files = patchFiles(join(PATCHES_DIR, entry));
+    inventories.set(entry, files);
+    for (const file of files) lastPatchForPath.set(file.path, entry);
+  }
+  for (const entry of entries) {
+    const files = inventories.get(entry);
+    const recorded = stamp.patchFileHashes[entry];
+    if (!recorded || JSON.stringify(Object.keys(recorded).sort()) !== JSON.stringify(files.map((file) => file.path).sort())) return false;
+    for (const { path, kind } of files) {
+      const item = recorded[path];
+      if (item?.kind !== kind || !/^[a-f0-9]{64}$/.test(item.postimageSha256 ?? "")) return false;
+      if (kind === "modified" && !/^[a-f0-9]{64}$/.test(item.preimageSha256 ?? "")) return false;
+      if (kind === "new" && item.preimageSha256 !== undefined) return false;
+      if (lastPatchForPath.get(path) === entry) {
+        const absolute = join(extractDir, path);
+        if (!existsSync(absolute) || !lstatSync(absolute).isFile() || sha256FileSync(absolute) !== item.postimageSha256) return false;
+      }
+    }
+  }
+  return true;
 }
 
 function overlayProduct(extractDir) {
@@ -119,10 +234,13 @@ export async function prepare() {
   if (!pin.commit || !pin.tarballUrl) throw new Error("UPSTREAM.json must record repository, commit and tarballUrl.");
   const patchEntries = readSeries();
   const patchesHash = patchQueueFingerprint(patchEntries);
+  const individualPatchHashes = patchHashes(patchEntries);
   const productOverlayHash = existsSync(PRODUCT_OVERLAY_PATH) ? sha256FileSync(PRODUCT_OVERLAY_PATH) : null;
+  let previousStamp = null;
 
   if (!FORCE && existsSync(STAMP_PATH)) {
     const stamp = JSON.parse(readFileSync(STAMP_PATH, "utf8"));
+    previousStamp = stamp;
     const extractDir = join(CACHE_DIR, `vscode-${pin.commit}`);
     const preparedBytesMatch =
       existsSync(extractDir)
@@ -132,26 +250,11 @@ export async function prepare() {
       stamp.commit === pin.commit
       && stamp.tarballSha256 === pin.tarballSha256
       && stamp.patchesHash === patchesHash
+      && validPatchEvidence(extractDir, patchEntries, stamp)
       && preparedBytesMatch;
     if (preparedBaseMatches && stamp.productOverlayHash === productOverlayHash) {
       console.log(`[prepare] up to date: ${pin.commit} (${patchEntries.length} patches)`);
       return { skipped: true, stamp };
-    }
-    if (preparedBaseMatches) {
-      if (existsSync(extractDir)) {
-        const overlayKeys = overlayProduct(extractDir);
-        const nextStamp = {
-          ...stamp,
-          productOverlayHash,
-          productOverlayKeys: overlayKeys ?? [],
-          preparedSourceSha256: preparedSourceSha256(extractDir),
-          preparedAt: new Date().toISOString(),
-          stampId: randomUUID(),
-        };
-        writeFileSync(STAMP_PATH, `${JSON.stringify(nextStamp, null, 2)}\n`, "utf8");
-        console.log(`[prepare] refreshed product overlay in place: ${pin.commit}`);
-        return { skipped: false, stamp: nextStamp };
-      }
     }
   }
 
@@ -180,9 +283,16 @@ export async function prepare() {
 
   const extractDir = join(CACHE_DIR, `vscode-${pin.commit}`);
   extractTarball(tarballPath, extractDir);
-  applyPatches(extractDir, patchEntries);
+  const patchFileHashes = applyPatches(extractDir, patchEntries);
   const overlayKeys = overlayProduct(extractDir);
 
+  const preparedHash = preparedSourceSha256(extractDir);
+  const preserveStampIdentity = previousStamp
+    && previousStamp.commit === pin.commit
+    && previousStamp.tarballSha256 === (pin.tarballSha256 ?? computedHash)
+    && previousStamp.patchesHash === patchesHash
+    && previousStamp.productOverlayHash === productOverlayHash
+    && previousStamp.preparedSourceSha256 === preparedHash;
   const stamp = {
     commit: pin.commit,
     tag: pin.tag ?? null,
@@ -190,11 +300,14 @@ export async function prepare() {
     tarballSha256: pin.tarballSha256 ?? computedHash,
     patches: patchEntries,
     patchesHash,
+    patchHashes: individualPatchHashes,
+    patchFileHashes,
+    auditedPre0005Anchors: auditedPre0005Anchors(pin),
     productOverlayHash,
     productOverlayKeys: overlayKeys ?? [],
-    preparedSourceSha256: preparedSourceSha256(extractDir),
-    preparedAt: new Date().toISOString(),
-    stampId: randomUUID(),
+    preparedSourceSha256: preparedHash,
+    preparedAt: preserveStampIdentity ? previousStamp.preparedAt : new Date().toISOString(),
+    stampId: preserveStampIdentity ? previousStamp.stampId : randomUUID(),
   };
   writeFileSync(STAMP_PATH, `${JSON.stringify(stamp, null, 2)}\n`, "utf8");
   console.log(`[prepare] ready at ${extractDir} (${patchEntries.length} patches, overlay keys: ${(overlayKeys ?? []).length})`);
