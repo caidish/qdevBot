@@ -87,6 +87,7 @@ export function preparedSourceSha256(root) {
       || path === ".build"
       || path.startsWith(".build/")
       || /^out(?:\/|$)/.test(path)
+      || /^out-(?:build|vscode)(?:\/|$)/.test(path)
       || /^VSCode-darwin-(?:arm64|x64)(?:\/|$)/.test(path)
       || path === "extensions/qdevbot-desktop"
       || path.startsWith("extensions/qdevbot-desktop/")

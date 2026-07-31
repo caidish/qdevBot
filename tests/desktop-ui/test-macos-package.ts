@@ -169,6 +169,20 @@ function fixture() {
 }
 
 describe("SHELL: controlled macOS package pipeline", () => {
+  it("keeps prepared-source attestation stable across repeat Code OSS builds", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-prepared-source-"));
+    temporaryRoots.push(root);
+    write(join(root, "src", "main.ts"), "source\n");
+    const prepared = preparedSourceSha256(root);
+
+    write(join(root, "out-build", "vs", "workbench.js"), "compiled once\n");
+    write(join(root, "out-vscode", "main.js"), "packaged once\n");
+    expect(preparedSourceSha256(root)).toBe(prepared);
+
+    write(join(root, "src", "main.ts"), "source drift\n");
+    expect(preparedSourceSha256(root)).not.toBe(prepared);
+  });
+
   it("injects the exact Code-OSS commit, enforces staged freshness/allowlist, and emits honest phase-one evidence", () => {
     const item = fixture();
     // Code-OSS postinstall installs dependencies in extension and test
