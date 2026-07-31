@@ -80,7 +80,11 @@ import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 45_000;
-const CODE_OSS_WEBVIEW_FRAME_ANCESTOR = "https://*.vscode-cdn.net";
+const CODE_OSS_WEBVIEW_FRAME_ANCESTORS = [
+  "vscode-file://vscode-app",
+  "vscode-webview:",
+  "https://*.vscode-cdn.net",
+] as const;
 const CONTROL_STARTUP_STATUS_MAX_BYTES = 64 * 1024;
 const FRESH_READBACK_TIMEOUT_MS = 3_000;
 const FRESH_READBACK_RETRY_MS = 100;
@@ -2057,7 +2061,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         `c.IdentityProvider.token = ${JSON.stringify(token)}`,
       ];
       if (this.parentOrigin) lines.push(`c.ServerApp.allow_origin = ${JSON.stringify(this.parentOrigin)}`);
-      const frameAncestors = ["'self'", CODE_OSS_WEBVIEW_FRAME_ANCESTOR, this.parentOrigin].filter(Boolean).join(" ");
+      const frameAncestors = ["'self'", ...CODE_OSS_WEBVIEW_FRAME_ANCESTORS, this.parentOrigin].filter(Boolean).join(" ");
       lines.push(`c.ServerApp.tornado_settings = {'headers': {'Content-Security-Policy': ${JSON.stringify(`frame-ancestors ${frameAncestors}`)}}}`);
       const configExisted = rememberFile(requestedConfigPath);
       const configFd = openSync(

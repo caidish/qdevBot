@@ -702,7 +702,11 @@ export class DesktopLifecycleSupervisor {
             failure: "attestation-failed",
           };
         }
-        await this.driver.stopKernel(kernel.kernelId).catch(() => {});
+        // The supervisor owns this failed-start terminal transition. The
+        // runtime cleanup must not first persist the same Session as stopped,
+        // otherwise the authoritative failure would become an illegal
+        // stopped -> failed transition and hide the original startup error.
+        await this.driver.stopKernel(kernel.kernelId, { preserveSessionAuthority: true }).catch(() => {});
         this.lastControlHealth = null;
         this.kernels.delete(session.sessionId);
         this.store.updateSession(session.sessionId, {

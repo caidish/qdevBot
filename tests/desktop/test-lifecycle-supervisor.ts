@@ -397,8 +397,15 @@ describe("DesktopLifecycleSupervisor", () => {
   });
 
   it("fails closed before Station reads when the consent frontend does not attest", async () => {
-    const { first, driver, events, supervisor } = setup();
+    const { store, first, driver, events, supervisor } = setup();
     vi.mocked(driver.waitForControlFrontend!).mockRejectedValueOnce(new Error("frontend attestation timed out"));
+    vi.mocked(driver.stopKernel).mockImplementationOnce(async (_kernelId, options) => {
+      if (options?.preserveSessionAuthority) return;
+      const session = store.getProject().experiments
+        .find((experiment) => experiment.experimentId === first.experimentId)
+        ?.sessions.find((candidate) => candidate.status === "starting");
+      if (session) store.updateSession(session.sessionId, { status: "stopped", endedAt: new Date().toISOString() });
+    });
     await supervisor.openProject();
 
     await expect(supervisor.startExperiment({
@@ -409,7 +416,10 @@ describe("DesktopLifecycleSupervisor", () => {
     })).rejects.toThrow(/attestation timed out/i);
     expect(driver.bindInstrMcp).toHaveBeenCalledOnce();
     expect(driver.checkStation).not.toHaveBeenCalled();
-    expect(driver.stopKernel).toHaveBeenCalledWith("control-kernel");
+    expect(driver.stopKernel).toHaveBeenCalledWith("control-kernel", { preserveSessionAuthority: true });
+    expect(store.getProject().experiments
+      .find((experiment) => experiment.experimentId === first.experimentId)
+      ?.sessions.at(-1)?.status).toBe("failed");
     expect(events).toContain("experiment.control.frontend.required");
     expect(events).not.toContain("experiment.control.frontend.attested");
     expect(events).not.toContain("station.health");
@@ -559,7 +569,7 @@ describe("DesktopLifecycleSupervisor", () => {
     })).rejects.toThrow(/health check/i);
     expect(driver.startKernel).toHaveBeenCalledOnce();
     expect(driver.bindInstrMcp).toHaveBeenCalledOnce();
-    expect(driver.stopKernel).toHaveBeenCalledWith("control-kernel");
+    expect(driver.stopKernel).toHaveBeenCalledWith("control-kernel", { preserveSessionAuthority: true });
     expect(supervisor.getStatus()).toMatchObject({
       agent: "stopped",
       kernel: "stopped",
@@ -586,7 +596,7 @@ describe("DesktopLifecycleSupervisor", () => {
       thinkingLevel: "xhigh",
     })).rejects.toThrow(/health check/i);
 
-    expect(driver.stopKernel).toHaveBeenCalledWith("control-kernel");
+    expect(driver.stopKernel).toHaveBeenCalledWith("control-kernel", { preserveSessionAuthority: true });
     expect(supervisor.getStatus()).toMatchObject({ agent: "stopped", kernel: "stopped", instrMcp: "failed" });
     expect(store.getProject().experiments[0]!.sessions.at(-1)).toMatchObject({ status: "failed", endedAt: expect.any(String) });
     expect(events).not.toContain("experiment.control.ready");
