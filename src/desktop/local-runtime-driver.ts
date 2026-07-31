@@ -106,6 +106,17 @@ const REQUIRED_CONTROL_TOOLS = [
   "measureit_get_status",
 ] as const;
 
+function embeddedJupyterLabUrl(baseUrl: string, token: string): string {
+  const url = new URL("/lab", baseUrl);
+  // Keep the server bound to the numeric loopback address, but expose the
+  // browser endpoint as localhost. Chromium accepts Secure cookies on the
+  // trustworthy localhost origin, while rejecting them on plain-http
+  // 127.0.0.1; the cookie is required by cross-site kernel WebSockets.
+  url.hostname = "localhost";
+  url.searchParams.set("token", token);
+  return url.toString();
+}
+
 export function matchesActiveCellFrontendSnapshot(
   value: unknown,
   expectedNotebookPath?: string,
@@ -1944,7 +1955,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (this.projectPath && this.projectPath !== requestedProjectPath) {
         throw new Error("One Desktop runtime driver cannot cross Project boundaries.");
       }
-      if (this.child && this.baseUrl && this.token) return { url: `${this.baseUrl}/lab?token=${this.token}` };
+      if (this.child && this.baseUrl && this.token) return { url: embeddedJupyterLabUrl(this.baseUrl, this.token) };
       if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
 
       const configuredRuntimeRoot = resolve(this.runtimeRoot);
@@ -2059,6 +2070,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         `c.ServerApp.root_dir = ${JSON.stringify(requestedProjectPath)}`,
         `c.LabApp.workspaces_dir = ${JSON.stringify(requestedWorkspacePath)}`,
         `c.IdentityProvider.token = ${JSON.stringify(token)}`,
+        // JupyterLab is embedded beneath the Code OSS vscode-file and
+        // vscode-webview origins. Its kernel WebSocket cannot attach with the
+        // default SameSite=Lax login cookie in that cross-site frame. Loopback
+        // is a trustworthy browser origin, and frame-ancestors below limits
+        // which native pages may embed this token-authenticated server.
+        "c.IdentityProvider.cookie_options = {'samesite': 'None', 'secure': True}",
       ];
       if (this.parentOrigin) lines.push(`c.ServerApp.allow_origin = ${JSON.stringify(this.parentOrigin)}`);
       const frameAncestors = ["'self'", ...CODE_OSS_WEBVIEW_FRAME_ANCESTORS, this.parentOrigin].filter(Boolean).join(" ");
@@ -2187,7 +2204,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           this.token = null;
         }
       });
-      return { url: `${baseUrl}/lab?token=${token}` };
+      return { url: embeddedJupyterLabUrl(baseUrl, token) };
     } catch (error) {
       startupPending = false;
       if (candidateChild) await this.terminateCandidateChild(candidateChild);

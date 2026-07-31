@@ -1427,7 +1427,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
     try {
       const server = await driver.startProjectServer(projectPath);
       expect(existsSync(projectShadowMarker)).toBe(false);
-      expect(server.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/lab\?token=/);
+      expect(server.url).toMatch(/^http:\/\/localhost:\d+\/lab\?token=/);
       const jupyterPage = await fetch(server.url);
       expect(jupyterPage.ok).toBe(true);
       expect(jupyterPage.headers.get("content-security-policy")).toContain(
