@@ -2504,6 +2504,8 @@ export class DesktopStore {
 
   focusNativeStop = (): boolean => this.client.focusNativeStop();
 
+  hasNativeSafetyChrome = (): boolean => this.client.hasNativeSafetyChrome;
+
   recoverRuntime = async (): Promise<void> => {
     const project = this.state.project;
     const notice = this.state.recoveryNotice;

@@ -2,11 +2,11 @@ import { useState } from "react";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 
 /**
- * App-level safety strip, visible on EVERY screen whenever an Experiment
- * owns instrument control (runtime.controlExperimentId). Its Stop and
- * Emergency Stop ALWAYS target the control owner — never the current
- * selection, which may be a historical or analysis view. Stop is disabled
- * only while a stop request is in flight; Emergency Stop is never disabled.
+ * App-level control-owner mirror, visible on EVERY screen whenever an
+ * Experiment owns instrument control (runtime.controlExperimentId). In the
+ * Code OSS product the trusted native safety chrome is the sole Stop/E-stop
+ * authority, so this strip shows ownership without duplicate action buttons.
+ * Standalone development and component tests retain the local controls.
  */
 export function SafetyStrip() {
   const store = useDesktopStore();
@@ -16,6 +16,7 @@ export function SafetyStrip() {
     controlExperimentId: string;
     preview: NonNullable<Awaited<ReturnType<typeof store.previewStop>>>;
   } | null>(null);
+  const nativeSafetyChrome = store.hasNativeSafetyChrome();
 
   const controlId = runtime?.controlExperimentId ?? null;
   const controlExperiment = controlId
@@ -29,7 +30,7 @@ export function SafetyStrip() {
       <span className="qdb-safety-strip-label" data-testid="safety-strip-owner">
         Control: {controlExperiment?.name ?? controlId}
       </span>
-      <button
+      {!nativeSafetyChrome && <button
         className="qdb-button"
         onClick={async () => {
           if (store.focusNativeStop()) return;
@@ -40,16 +41,16 @@ export function SafetyStrip() {
         data-testid="exp-stop"
       >
         {stopInFlight ? "Stopping…" : "Stop Experiment…"}
-      </button>
-      <button
+      </button>}
+      {!nativeSafetyChrome && <button
         className="qdb-button qdb-button--estop"
         onClick={() => setConfirmEStopOwner(controlId)}
         data-testid="exp-estop"
       >
         ⬤ Emergency Stop
-      </button>
+      </button>}
 
-      {stopPreview && (
+      {!nativeSafetyChrome && stopPreview && (
         <div className="qdb-dialog-backdrop" role="presentation">
           <div className="qdb-dialog" role="alertdialog" aria-label="Stop Experiment preview" data-testid="stop-preview">
             <h3>Stop “{project?.experiments.find((item) => item.experimentId === stopPreview.controlExperimentId)?.name ?? stopPreview.controlExperimentId}”?</h3>
@@ -93,7 +94,7 @@ export function SafetyStrip() {
         </div>
       )}
 
-      {confirmEStopOwner && (
+      {!nativeSafetyChrome && confirmEStopOwner && (
         <div className="qdb-dialog-backdrop" role="presentation">
           <div className="qdb-dialog qdb-dialog--estop" role="alertdialog" aria-label="Emergency Stop" data-testid="estop-confirm">
             <h3>⬤ Emergency Stop</h3>

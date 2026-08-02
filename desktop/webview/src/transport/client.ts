@@ -83,6 +83,10 @@ export class DesktopClient {
     return true;
   }
 
+  get hasNativeSafetyChrome(): boolean {
+    return typeof this.transport.focusNativeStop === "function";
+  }
+
   /** Call a contract method. Resolves with the typed payload; throws DesktopRequestError on an error envelope. */
   async call<M extends DesktopRequestMethod>(
     method: M,
