@@ -10,6 +10,7 @@ const preparedRoot = realpathSync(resolve(
   `vscode-${pin.commit}`,
 ));
 const hostPath = join(preparedRoot, "src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts");
+const safetyClientPath = join(preparedRoot, "src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts");
 const applicationPath = join(preparedRoot, "src/vs/code/electron-main/app.ts");
 const mainSupervisorClientPath = join(preparedRoot, "src/vs/code/electron-main/qdevbotMainSupervisorClient.ts");
 const desktopStartupPath = join(preparedRoot, "src/vs/workbench/electron-sandbox/desktop.main.ts");
@@ -413,6 +414,14 @@ describe("primary Workbench executable source architecture", () => {
     expect(containingFunction(safety[0])).toBe(containingFunction(webview[0]));
     expect(clients[0].getStart(host)).toBeLessThan(safety[0].getStart(host));
     expect(safety[0].getStart(host)).toBeLessThan(webview[0].getStart(host));
+  });
+
+  it("WB-SAFE-SRC-02 refreshes native safety state from real control lifecycle events", () => {
+    const events = literalStrings(sourceFile(safetyClientPath));
+    expect(events).toContain("experiment.control.ready");
+    expect(events).toContain("experiment.control.safety-only.ready");
+    expect(events).toContain("runtime.recovered");
+    expect(events).not.toContain("experiment.started");
   });
 
   it("WB-SAFE-SRC-03 routes native safety through validated main-frame IPC and the direct supervisor socket", () => {

@@ -815,7 +815,7 @@
 +		refresh,
 +		observe(message) {
 +			const eventType = (message as { channel?: unknown; event?: { eventType?: unknown } } | null)?.event?.eventType;
-+			if (eventType === 'runtime.status' || eventType === 'experiment.started' || eventType === 'experiment.stopped' || eventType === 'runtime.failed') void refresh();
++			if (eventType === 'runtime.status' || eventType === 'experiment.control.ready' || eventType === 'experiment.control.safety-only.ready' || eventType === 'runtime.recovered' || eventType === 'experiment.stopped' || eventType === 'runtime.failed') void refresh();
 +		},
 +	});
 +}
