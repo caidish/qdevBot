@@ -494,6 +494,7 @@ describe("DesktopAdapter Tutorial authority integration", () => {
         codeCellCount: 1,
         executedCodeCells: 1,
         outputCount: 1,
+        errorOutputCount: 0,
         tutorialRunIds: [created.journey.runId],
       },
     };

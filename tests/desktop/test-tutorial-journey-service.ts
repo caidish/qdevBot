@@ -91,6 +91,7 @@ describe("DesktopTutorialJourneyService", () => {
       contentSha256: "c".repeat(64),
       executedCodeCells: 1,
       outputCount: 1,
+      errorOutputCount: 0,
       tutorialRunIds: [state.runId],
     })).phase).toBe("result-recorded");
     expect(service.observe(correlate({ type: "runtime-failed", sessionId: "session-1" })).phase)
@@ -163,6 +164,17 @@ describe("DesktopTutorialJourneyService", () => {
 
     service.observe(correlate(approvalPending("approval-2")));
     service.observe(correlate(approvalResolved("approval-2", "allowed")));
+    expect(() => service.observe(correlate({
+      type: "notebook-recorded",
+      sessionId: "session-1",
+      relativePath: state.notebookPath,
+      contentSha256: "c".repeat(64),
+      executedCodeCells: 1,
+      outputCount: 1,
+      errorOutputCount: 1,
+      tutorialRunIds: [state.runId],
+    }))).toThrow(/error-free/i);
+    expect(service.status().notebook).toBeUndefined();
     service.observe(correlate({
       type: "measurement",
       sessionId: "session-1",
@@ -220,6 +232,7 @@ describe("DesktopTutorialJourneyService", () => {
       contentSha256: "c".repeat(64),
       executedCodeCells: 1,
       outputCount: 1,
+      errorOutputCount: 0,
       tutorialRunIds: [state.runId],
     }));
 

@@ -224,6 +224,7 @@ describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
       codeCellCount: 3,
       executedCodeCells: 2,
       outputCount: 1,
+      errorOutputCount: 0,
       tutorialRunIds: [],
     }, { experimentId, sessionId: "desk-session-08" });
     await waitFor(() => {
@@ -239,6 +240,7 @@ describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
       codeCellCount: 1,
       executedCodeCells: 1,
       outputCount: 1,
+      errorOutputCount: 0,
       tutorialRunIds: [],
     }, { experimentId: "other-experiment", sessionId: "desk-session-other" });
     await new Promise((resolve) => setTimeout(resolve, 0));

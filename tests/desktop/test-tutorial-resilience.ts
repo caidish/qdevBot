@@ -335,6 +335,7 @@ function advanceToRecordedResult(
     contentSha256: "9".repeat(64),
     executedCodeCells: 1,
     outputCount: 1,
+    errorOutputCount: 0,
     tutorialRunIds: [created.journey.runId],
   });
 }

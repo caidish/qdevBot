@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   LocalDesktopRuntimeDriver,
@@ -5,12 +8,39 @@ import {
   matchesFrontendAttestation,
   normalizeLiveReadbacks,
   normalizeMeasureItStatus,
+  readNotebookEvidence,
   validateControlStartupStatus,
   validateControlToolNames,
   validateFreshReadbacks,
 } from "../../src/desktop/local-runtime-driver.js";
 
 describe("Local Desktop runtime observability normalization", () => {
+  it("reports error outputs as non-successful notebook evidence", () => {
+    const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-notebook-evidence-"));
+    try {
+      writeFileSync(join(projectPath, "experiment.ipynb"), JSON.stringify({
+        nbformat: 4,
+        nbformat_minor: 5,
+        metadata: {},
+        cells: [{
+          cell_type: "code",
+          execution_count: 1,
+          metadata: {},
+          source: "# qdevbot-tutorial-run: 11111111-1111-1111-1111-111111111111\nraise RuntimeError()",
+          outputs: [{ output_type: "error", ename: "RuntimeError", evalue: "failed", traceback: [] }],
+        }],
+      }));
+      expect(readNotebookEvidence(projectPath, "experiment.ipynb")).toMatchObject({
+        executedCodeCells: 1,
+        outputCount: 1,
+        errorOutputCount: 1,
+        tutorialRunIds: ["11111111-1111-1111-1111-111111111111"],
+      });
+    } finally {
+      rmSync(projectPath, { recursive: true, force: true });
+    }
+  });
+
   it("rejects parent-origin values that could broaden the Jupyter frame policy", () => {
     expect(() => new LocalDesktopRuntimeDriver({ parentOrigin: "https://desktop.example/path" })).toThrow(/without credentials, path, query, or fragment/i);
     expect(() => new LocalDesktopRuntimeDriver({ parentOrigin: "https://desktop.example'; frame-src *" })).toThrow();

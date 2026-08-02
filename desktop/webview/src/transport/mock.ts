@@ -886,6 +886,7 @@ export class MockTransport implements DesktopTransport {
             contentSha256: fixtureHash(`notebook:${journey.runId}`),
             executedCodeCells: 1,
             outputCount: 1,
+            errorOutputCount: 0,
           };
           next.phase = "result-recorded";
         });

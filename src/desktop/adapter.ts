@@ -2786,6 +2786,7 @@ export class DesktopAdapter {
           contentSha256: payload.contentSha256,
           executedCodeCells: payload.executedCodeCells,
           outputCount: payload.outputCount,
+          errorOutputCount: payload.errorOutputCount,
           tutorialRunIds: payload.tutorialRunIds,
         });
       }
@@ -3016,6 +3017,7 @@ export class DesktopAdapter {
           contentSha256: payload.contentSha256,
           executedCodeCells: payload.executedCodeCells,
           outputCount: payload.outputCount,
+          errorOutputCount: payload.errorOutputCount,
           tutorialRunIds: payload.tutorialRunIds,
         }, ...context);
         break;

@@ -45,6 +45,7 @@ export type DesktopTutorialAuthorityEvent =
     contentSha256: string;
     executedCodeCells: number;
     outputCount: number;
+    errorOutputCount: number;
     tutorialRunIds: string[];
   })
   | (CorrelatedTutorialEvent & { type: "runtime-failed" })
@@ -129,7 +130,8 @@ function parseState(value: unknown): DesktopTutorialJourneyState {
     normalize(state.notebook.relativePath) === normalize(state.notebookPath!) &&
     SHA256.test(state.notebook.contentSha256) &&
     Number.isInteger(state.notebook.executedCodeCells) && state.notebook.executedCodeCells > 0 &&
-    Number.isInteger(state.notebook.outputCount) && state.notebook.outputCount > 0
+    Number.isInteger(state.notebook.outputCount) && state.notebook.outputCount > 0 &&
+    state.notebook.errorOutputCount === 0
   );
   if (
     !runIdPattern.test(state.runId!) ||
@@ -355,6 +357,9 @@ export class DesktopTutorialJourneyService {
           !Number.isInteger(event.outputCount) || event.outputCount < 1) {
           throw new Error("Tutorial notebook must contain an executed code cell with visible output.");
         }
+        if (!Number.isInteger(event.errorOutputCount) || event.errorOutputCount !== 0) {
+          throw new Error("Tutorial notebook execution must be error-free.");
+        }
         if (!event.tutorialRunIds.includes(state.runId)) {
           throw new Error("Tutorial notebook does not contain the guided run marker.");
         }
@@ -363,6 +368,7 @@ export class DesktopTutorialJourneyService {
           contentSha256: event.contentSha256,
           executedCodeCells: event.executedCodeCells,
           outputCount: event.outputCount,
+          errorOutputCount: event.errorOutputCount,
         };
         completeResultWhenProven(next);
         break;
@@ -477,6 +483,7 @@ export class DesktopTutorialJourneyService {
           contentSha256: event.contentSha256,
           executedCodeCells: event.executedCodeCells,
           outputCount: event.outputCount,
+          errorOutputCount: event.errorOutputCount,
         }) && event.tutorialRunIds.includes(state.runId);
       case "runtime-failed":
         return atLeast("recovery-required");

@@ -71,18 +71,31 @@ describe("DesktopProjectDataService", () => {
     const item = fixture();
     const notebookPath = join(item.path, item.experiment.mainNotebook);
     const notebook = JSON.parse(readFileSync(notebookPath, "utf8"));
-    notebook.cells = [{
-      id: "cell-a",
-      cell_type: "code",
-      source: ["print('ready')\n"],
-      execution_count: 1,
-      outputs: [{ output_type: "stream", text: ["ready\n"] }],
-      metadata: {},
-    }];
+    notebook.cells = [
+      {
+        id: "cell-a",
+        cell_type: "code",
+        source: ["print('ready')\n"],
+        execution_count: 1,
+        outputs: [{ output_type: "stream", text: ["ready\n"] }],
+        metadata: {},
+      },
+      {
+        id: "cell-b",
+        cell_type: "code",
+        source: ["raise RuntimeError('scan failed')\n"],
+        execution_count: 2,
+        outputs: [{ output_type: "error", ename: "RuntimeError", evalue: "scan failed", traceback: [] }],
+        metadata: {},
+      },
+    ];
     writeFileSync(notebookPath, `${JSON.stringify(notebook)}\n`);
 
     expect(item.service.notebookSummary(item.experiment.experimentId)).toMatchObject({
-      cells: [{ cellId: "cell-a", sourcePreview: "print('ready')\n", executionCount: 1, status: "completed" }],
+      cells: [
+        { cellId: "cell-a", sourcePreview: "print('ready')\n", executionCount: 1, status: "completed" },
+        { cellId: "cell-b", executionCount: 2, status: "failed", outputSummary: "RuntimeError: scan failed" },
+      ],
     });
   });
 

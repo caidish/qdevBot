@@ -186,6 +186,7 @@ export interface DesktopLiveObservabilitySnapshot {
     codeCellCount: number;
     executedCodeCells: number;
     outputCount: number;
+    errorOutputCount: number;
     tutorialRunIds: string[];
   };
 }
@@ -1525,6 +1526,7 @@ export class DesktopLifecycleSupervisor {
       !Number.isInteger(notebook.codeCellCount) || notebook.codeCellCount < 0 || notebook.codeCellCount > 10_000 ||
       !Number.isInteger(notebook.executedCodeCells) || notebook.executedCodeCells < 0 || notebook.executedCodeCells > notebook.codeCellCount ||
       !Number.isInteger(notebook.outputCount) || notebook.outputCount < 0 || notebook.outputCount > 100_000 ||
+      !Number.isInteger(notebook.errorOutputCount) || notebook.errorOutputCount < 0 || notebook.errorOutputCount > notebook.outputCount ||
       !Array.isArray(notebook.tutorialRunIds) || notebook.tutorialRunIds.length > 32 ||
       notebook.tutorialRunIds.some((runId) => typeof runId !== "string" || !/^[0-9a-f-]{36}$/.test(runId))
     )) throw new Error("Live observability returned invalid notebook evidence.");

@@ -974,7 +974,7 @@ function experimentNotebook(projectPath: string, experimentId: string): string {
   return experiment.mainNotebook;
 }
 
-function readNotebookEvidence(projectPath: string, relativePath: string): NonNullable<DesktopLiveObservabilitySnapshot["notebook"]> | null {
+export function readNotebookEvidence(projectPath: string, relativePath: string): NonNullable<DesktopLiveObservabilitySnapshot["notebook"]> | null {
   const projectRoot = resolve(projectPath);
   const absolutePath = resolve(projectRoot, relativePath);
   if (!absolutePath.startsWith(`${projectRoot}/`)) throw new Error("Experiment notebook escaped the Project boundary.");
@@ -996,6 +996,7 @@ function readNotebookEvidence(projectPath: string, relativePath: string): NonNul
     let codeCellCount = 0;
     let executedCodeCells = 0;
     let outputCount = 0;
+    let errorOutputCount = 0;
     const tutorialRunIds = new Set<string>();
     const marker = /^# qdevbot-tutorial-run: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*$/gm;
     for (const rawCell of notebook.cells) {
@@ -1011,7 +1012,13 @@ function readNotebookEvidence(projectPath: string, relativePath: string): NonNul
       marker.lastIndex = 0;
       for (let match = marker.exec(source); match; match = marker.exec(source)) tutorialRunIds.add(match[1]!);
       if (Number.isInteger(cell.execution_count) && Number(cell.execution_count) > 0) executedCodeCells += 1;
-      if (Array.isArray(cell.outputs)) outputCount += cell.outputs.length;
+      if (Array.isArray(cell.outputs)) {
+        outputCount += cell.outputs.length;
+        errorOutputCount += cell.outputs.filter((output) =>
+          Boolean(output) && typeof output === "object" && !Array.isArray(output) &&
+          (output as { output_type?: unknown }).output_type === "error"
+        ).length;
+      }
     }
     if (executedCodeCells < 1 || outputCount < 1) return null;
     return {
@@ -1020,6 +1027,7 @@ function readNotebookEvidence(projectPath: string, relativePath: string): NonNul
       codeCellCount,
       executedCodeCells,
       outputCount,
+      errorOutputCount,
       tutorialRunIds: [...tutorialRunIds].slice(0, 32),
     };
   } finally {

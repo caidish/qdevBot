@@ -716,6 +716,7 @@ export interface DesktopTutorialJourneyState {
     contentSha256: string;
     executedCodeCells: number;
     outputCount: number;
+    errorOutputCount: number;
   };
   recoveryObserved?: boolean;
   stopObserved?: boolean;
@@ -980,6 +981,7 @@ export interface DesktopObservabilitySnapshot {
     codeCellCount: number;
     executedCodeCells: number;
     outputCount: number;
+    errorOutputCount: number;
     tutorialRunIds: string[];
   };
 }
@@ -1655,6 +1657,7 @@ export interface DesktopEventPayloads {
     codeCellCount: number;
     executedCodeCells: number;
     outputCount: number;
+    errorOutputCount: number;
     tutorialRunIds: string[];
   };
   "instrument.readings": {

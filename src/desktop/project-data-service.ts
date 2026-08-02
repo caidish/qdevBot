@@ -167,13 +167,20 @@ export class DesktopProjectDataService {
       cells: (notebook.cells ?? []).map((cell, index) => {
         const source = Array.isArray(cell.source) ? cell.source.join("") : cell.source ?? "";
         const outputs = cell.outputs ?? [];
+        const error = outputs.find((output) =>
+          Boolean(output) && typeof output === "object" && !Array.isArray(output) &&
+          (output as { output_type?: unknown }).output_type === "error"
+        ) as { ename?: unknown; evalue?: unknown } | undefined;
+        const errorSummary = error
+          ? [error.ename, error.evalue].filter((value) => typeof value === "string" && value.length > 0).join(": ")
+          : "";
         return {
           cellId: cell.id ?? `cell-${index}`,
           cellType: cell.cell_type ?? "raw",
           sourcePreview: source.slice(0, 240),
           executionCount: cell.execution_count ?? null,
-          status: outputs.length > 0 ? "completed" as const : "idle" as const,
-          outputSummary: outputs.length > 0 ? `${outputs.length} output${outputs.length === 1 ? "" : "s"}` : undefined,
+          status: error ? "failed" as const : outputs.length > 0 ? "completed" as const : "idle" as const,
+          outputSummary: errorSummary || (outputs.length > 0 ? `${outputs.length} output${outputs.length === 1 ? "" : "s"}` : undefined),
         };
       }),
       modifiedAt: statSync(path).mtime.toISOString(),
