@@ -137,7 +137,11 @@ export async function inspectTutorialOutputs(qdevbot: Frame, measurementId: stri
   await (await unique(qdevbot, "dashboard-add-kind")).selectOption("progress");
   await (await unique(qdevbot, "dashboard-add-title")).fill("Tutorial progress");
   await (await unique(qdevbot, "dashboard-add-source")).fill(`measurement:${measurementId}`);
-  await qdevbot.getByTestId("dashboard-add-form").getByRole("button", { name: "Add", exact: true }).click();
+  const addForm = qdevbot.getByTestId("dashboard-add-form");
+  await expect(addForm.getByTestId("dashboard-add-title")).toHaveValue("Tutorial progress");
+  await expect(addForm.getByTestId("dashboard-add-source")).toHaveValue(`measurement:${measurementId}`);
+  await addForm.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(addForm).toHaveCount(0);
   await expect(await unique(qdevbot, "dashboard-grid")).toContainText("Tutorial progress");
 
   await (await unique(qdevbot, "tutorial-open-audit")).click();

@@ -28,11 +28,20 @@ export function DashboardWindow() {
   const [templateName, setTemplateName] = useState("");
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [overwriteTemplateName, setOverwriteTemplateName] = useState<string | null>(null);
+  const [cardError, setCardError] = useState<string | null>(null);
 
-  const submitCard = (event: FormEvent) => {
+  const submitCard = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!title.trim() || !source.trim()) return;
-    store.addDashboardCard(kind, title.trim(), source.trim());
+    const form = new FormData(event.currentTarget);
+    const submittedKind = String(form.get("kind") ?? "") as DashboardCard["kind"];
+    const submittedTitle = String(form.get("title") ?? "").trim();
+    const submittedSource = String(form.get("source") ?? "").trim();
+    if (!CARD_KINDS.some((candidate) => candidate.value === submittedKind) || !submittedTitle || !submittedSource) {
+      setCardError("Choose a card kind, title, and live source.");
+      return;
+    }
+    store.addDashboardCard(submittedKind, submittedTitle, submittedSource);
+    setCardError(null);
     setTitle("");
     setSource("");
     setAdding(false);
@@ -126,6 +135,7 @@ export function DashboardWindow() {
             <form className="qdb-dash-add" onSubmit={submitCard} data-testid="dashboard-add-form">
               <select
                 className="qdb-input"
+                name="kind"
                 value={kind}
                 onChange={(event) => setKind(event.target.value as DashboardCard["kind"])}
                 aria-label="Card kind"
@@ -139,6 +149,7 @@ export function DashboardWindow() {
               </select>
               <input
                 className="qdb-input"
+                name="title"
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 placeholder="Card title"
@@ -147,6 +158,7 @@ export function DashboardWindow() {
               />
               <input
                 className="qdb-input"
+                name="source"
                 value={source}
                 onChange={(event) => setSource(event.target.value)}
                 placeholder={CARD_KINDS.find((option) => option.value === kind)?.hint}
@@ -156,6 +168,7 @@ export function DashboardWindow() {
               <button className="qdb-button qdb-button--primary" type="submit">
                 Add
               </button>
+              {cardError && <p className="qdb-error-text" role="alert" data-testid="dashboard-add-error">{cardError}</p>}
             </form>
           )}
 
