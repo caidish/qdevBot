@@ -422,6 +422,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(events).toContain("experiment.control.safety-only.ready");
     expect(events).toContain("runtime.recovered");
     expect(events).not.toContain("experiment.started");
+    expect(events).toContain("This bypasses the Agent and the notebook, aborts control immediately, and reconciles final instrument state.");
   });
 
   it("WB-SAFE-SRC-03 routes native safety through validated main-frame IPC and the direct supervisor socket", () => {

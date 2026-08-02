@@ -781,7 +781,7 @@
 +	const estopDialog = createConfirmationDialog(
 +		'data-qdevbot-native-estop-dialog',
 +		'Emergency Stop?',
-+		'Abort control immediately and reconcile final instrument state.',
++		'This bypasses the Agent and the notebook, aborts control immediately, and reconciles final instrument state.',
 +		'Emergency Stop now',
 +	);
 +
