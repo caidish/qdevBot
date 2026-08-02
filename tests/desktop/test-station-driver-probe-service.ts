@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   DesktopRuntimeFingerprint,
   DesktopStationControlDescriptorV1,
@@ -29,6 +29,7 @@ import {
 const roots: string[] = [];
 let realRuntimeService: DesktopRuntimeEnvironmentService;
 let realRuntime: Omit<DesktopRuntimeFingerprint, "createdAt">;
+let realRuntimeConfigRoot: string;
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -37,13 +38,16 @@ afterEach(() => {
 beforeAll(() => {
   const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
   expect(existsSync(pythonPath)).toBe(true);
+  realRuntimeConfigRoot = mkdtempSync(join(tmpdir(), "qdevbot-probe-service-runtime-"));
   realRuntimeService = new DesktopRuntimeEnvironmentService({
-    configDirectory: tempRoot("qdevbot-probe-service-runtime-"),
+    configDirectory: realRuntimeConfigRoot,
   });
   realRuntimeService.select("conda", dirname(dirname(pythonPath)));
   const { createdAt: _createdAt, ...runtime } = realRuntimeService.fingerprint();
   realRuntime = runtime;
 });
+
+afterAll(() => rmSync(realRuntimeConfigRoot, { recursive: true, force: true }));
 
 function tempRoot(prefix: string): string {
   const root = mkdtempSync(join(tmpdir(), prefix));

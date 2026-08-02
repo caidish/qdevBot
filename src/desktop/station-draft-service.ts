@@ -34,7 +34,10 @@ import {
   BUNDLED_INSTRMCP_STATION_SHA256,
   BUNDLED_INSTRMCP_STATION_YAML,
 } from "./instrmcp-station-reference.js";
-import { isolatedPythonEnvironmentBootstrap } from "./runtime-environment-service.js";
+import {
+  isolatedPythonEnvironmentBootstrap,
+  resolveSelectedPythonLayout,
+} from "./runtime-environment-service.js";
 
 const execFileAsync = promisify(execFile);
 const AUDITED_QCODES_VERSION = "0.56.0";
@@ -436,16 +439,18 @@ export class DesktopStationDraftService {
     if (typeof runtimeOverride === "object" && (
       !isAbsolute(runtimeOverride.executableRealPath) || !/^[a-f0-9]{64}$/.test(runtimeOverride.executableSha256)
     )) throw new Error("Station validation Python evidence is invalid.");
-    const environmentRoot = dirname(dirname(pythonPath));
+    const layout = resolveSelectedPythonLayout(pythonPath);
+    const environmentRoot = layout.prefixRealPath;
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-schema-"));
     const stationPath = join(root, "station.yaml");
     const workerPythonPath = join(root, "fingerprinted-python");
     const isolatedHome = join(root, "home");
     mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
     writeFileSync(stationPath, stationYaml, { encoding: "utf8", mode: 0o600 });
-    const executablePath = typeof runtimeOverride === "object" ? workerPythonPath : pythonPath;
+    const copyExecutable = typeof runtimeOverride === "object" && !layout.managedRelocatable;
+    const executablePath = copyExecutable ? workerPythonPath : layout.invocationPath;
     const script = [
-      ...isolatedPythonEnvironmentBootstrap(2),
+      ...isolatedPythonEnvironmentBootstrap(2, layout.managedRelocatable),
       "import hashlib, json, pathlib, sys, warnings",
       "runtime_executable = str(pathlib.Path(sys.executable).resolve())",
       "with open(runtime_executable, 'rb') as executable_file: runtime_executable_hash = hashlib.sha256(executable_file.read()).hexdigest()",
@@ -477,7 +482,7 @@ export class DesktopStationDraftService {
       "print(json.dumps(out))",
     ].join("\n");
     try {
-      if (typeof runtimeOverride === "object") copyPinnedExecutable(runtimeOverride, workerPythonPath);
+      if (copyExecutable && typeof runtimeOverride === "object") copyPinnedExecutable(runtimeOverride, workerPythonPath);
       const { stdout } = await execFileAsync(executablePath, [
         "-I", "-S", "-B", "-c", script, stationPath, environmentRoot,
         typeof runtimeOverride === "object" ? runtimeOverride.executableRealPath : "",
@@ -488,7 +493,7 @@ export class DesktopStationDraftService {
         cwd: root,
         env: {
           HOME: isolatedHome,
-          PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          PATH: `${dirname(layout.invocationPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
           PYTHONNOUSERSITE: "1",
         },
       });
@@ -510,14 +515,15 @@ export class DesktopStationDraftService {
 
   private async sanitizeSafeStarter(stationYaml: string): Promise<string> {
     const pythonPath = resolvePath(this.pythonPathResolver);
-    const environmentRoot = dirname(dirname(pythonPath));
+    const layout = resolveSelectedPythonLayout(pythonPath);
+    const environmentRoot = layout.prefixRealPath;
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-sanitize-"));
     const sourcePath = join(root, "station.yaml");
     const isolatedHome = join(root, "home");
     mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
     writeFileSync(sourcePath, stationYaml, { encoding: "utf8", mode: 0o600 });
     const script = [
-      ...isolatedPythonEnvironmentBootstrap(2),
+      ...isolatedPythonEnvironmentBootstrap(2, layout.managedRelocatable),
       "import io, sys",
       "from ruamel.yaml import YAML",
       "yaml = YAML()",
@@ -535,11 +541,11 @@ export class DesktopStationDraftService {
       "print(output.getvalue(), end='')",
     ].join("\n");
     try {
-      const { stdout } = await execFileAsync(pythonPath, ["-I", "-S", "-B", "-c", script, sourcePath, environmentRoot], {
+      const { stdout } = await execFileAsync(layout.invocationPath, ["-I", "-S", "-B", "-c", script, sourcePath, environmentRoot], {
         timeout: 5_000,
         maxBuffer: 1024 * 1024,
         cwd: root,
-        env: { HOME: isolatedHome, PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
+        env: { HOME: isolatedHome, PATH: `${dirname(layout.invocationPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
       });
       return stdout;
     } finally {
@@ -598,16 +604,18 @@ export class DesktopStationDraftService {
     qcodesEvidence?: PythonValidationResult,
     providedReference?: StationReference,
   ): Promise<DesktopStationAssistantSource> {
-    const pythonPath = resolvePath(this.pythonPathResolver);
-    const environmentRoot = dirname(dirname(pythonPath));
     const reference = providedReference ?? await this.stationReference();
     if (!qcodesEvidence || qcodesEvidence.qcodesVersion === "unavailable") {
-      const root = mkdtempSync(join(tmpdir(), "qdevbot-station-source-info-"));
-      const isolatedHome = join(root, "home");
-      mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
+      let root: string | undefined;
       try {
-        const result = await execFileAsync(pythonPath, ["-I", "-S", "-B", "-c", [
-          ...isolatedPythonEnvironmentBootstrap(1),
+        const pythonPath = resolvePath(this.pythonPathResolver);
+        const layout = resolveSelectedPythonLayout(pythonPath);
+        const environmentRoot = layout.prefixRealPath;
+        root = mkdtempSync(join(tmpdir(), "qdevbot-station-source-info-"));
+        const isolatedHome = join(root, "home");
+        mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
+        const result = await execFileAsync(layout.invocationPath, ["-I", "-S", "-B", "-c", [
+          ...isolatedPythonEnvironmentBootstrap(1, layout.managedRelocatable),
           "import hashlib, json, pathlib, qcodes, sys",
           "from qcodes.station import SCHEMA_TEMPLATE_PATH",
           "with open(SCHEMA_TEMPLATE_PATH, 'rb') as f: digest = hashlib.sha256(f.read()).hexdigest()",
@@ -620,7 +628,7 @@ export class DesktopStationDraftService {
           cwd: root,
           env: {
             HOME: isolatedHome,
-            PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+            PATH: `${dirname(layout.invocationPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
             PYTHONNOUSERSITE: "1",
           },
         });
@@ -631,7 +639,7 @@ export class DesktopStationDraftService {
           pythonExecutableRealPath: "unavailable", pythonExecutableSha256: "unavailable",
         };
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        if (root) rmSync(root, { recursive: true, force: true });
       }
     }
     return {

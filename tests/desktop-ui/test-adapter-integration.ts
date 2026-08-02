@@ -64,6 +64,19 @@ class FakeBridge implements DesktopAgentBridge {
     this.aborted = true;
   }
 
+  async reconcileForStop() {
+    this.aborted = true;
+    return {
+      sessionAbortRequested: true as const,
+      sessionAbortError: null,
+      agentTurnRemaining: false,
+      modeAbortRequested: false,
+      modeRemaining: false,
+      background: { requestedIds: [], remainingIds: [] },
+      subagents: { requestedIds: [], remainingIds: [] },
+    };
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true;
   }
@@ -566,6 +579,10 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
       expectedRevision: reviewed.draft.revision,
       model,
     });
+    expect(
+      preview.issues.filter((issue) => issue.severity === "error"),
+      JSON.stringify(preview.issues, null, 2),
+    ).toEqual([]);
     expect(preview.validationToken).toMatch(/^qdstp1_[A-Za-z0-9_-]{43}$/);
     expect(preview.proposedStationRevisionId).toMatch(/^[a-f0-9]{64}$/);
     expect(preview.readiness).toEqual({
@@ -695,6 +712,7 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
       model,
       instrumentName: "meter",
     });
+    expect(inventory.issues, JSON.stringify(inventory, null, 2)).toEqual([]);
     expect(inventory.schemaVersion).toBe("qdevbot.station-driver-capability/1");
     expect(inventory.observationStatus).toBe("observed");
     expect(inventory.sandbox.attested).toBe(true);

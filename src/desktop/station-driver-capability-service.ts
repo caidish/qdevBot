@@ -22,6 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { DesktopRuntimeFingerprint } from "./contract.js";
+import { resolveSelectedPythonLayout } from "./runtime-environment-service.js";
 import type {
   DesktopStationValueV1,
   DesktopStructuredStationV1,
@@ -610,8 +611,11 @@ function exactRuntimeIdentity(runtime: Omit<DesktopRuntimeFingerprint, "createdA
   if (!SHA256_PATTERN.test(fingerprintHash) || sha256(canonicalJson(identity)) !== fingerprintHash) {
     throw new Error("Runtime fingerprint identity is invalid.");
   }
-  const executable = realpathSync(runtime.environment.pythonPath);
+  const layout = resolveSelectedPythonLayout(runtime.environment.pythonPath);
+  const executable = layout.executableRealPath;
   if (
+    layout.declaredRootRealPath !== realpathSync(runtime.environment.path) ||
+    layout.prefixRealPath !== runtime.python.prefixRealPath ||
     executable !== runtime.python.executableRealPath ||
     !statSync(executable).isFile() ||
     sha256(readFileSync(executable)) !== runtime.python.executableSha256 ||
@@ -1160,7 +1164,7 @@ export class DesktopStationDriverCapabilityService {
       }
       constructorArguments[entry.name] = stationValueToPlain(entry.value);
     }
-    const pythonRealPath = realpathSync(input.runtimeFingerprint.environment.pythonPath);
+    const pythonRealPath = resolveSelectedPythonLayout(input.runtimeFingerprint.environment.pythonPath).executableRealPath;
     const sandboxExecutableSha256 = attestSandboxExecutable(this.sandboxExecutablePath);
     return {
       input,

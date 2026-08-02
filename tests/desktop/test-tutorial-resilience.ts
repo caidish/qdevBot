@@ -88,6 +88,15 @@ function harness(plan: DesktopHarnessState["plan"] = null): DesktopHarnessState 
 class ResilienceBridge implements DesktopAgentBridge {
   readonly prompt = vi.fn(async () => {});
   readonly abort = vi.fn(async () => {});
+  readonly reconcileForStop = vi.fn(async () => ({
+    sessionAbortRequested: true as const,
+    sessionAbortError: null,
+    agentTurnRemaining: false,
+    modeAbortRequested: false,
+    modeRemaining: false,
+    background: { requestedIds: [], remainingIds: [] },
+    subagents: { requestedIds: [], remainingIds: [] },
+  }));
   readonly dispose = vi.fn(async () => {});
   readonly continueAfterResume = vi.fn(async () => {});
   private readonly listeners = new Set<(event: DesktopAgentBridgeEvent) => void>();
