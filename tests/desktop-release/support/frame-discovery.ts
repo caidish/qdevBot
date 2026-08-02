@@ -25,9 +25,10 @@ export function isJupyterLabFrameUrl(value: string): boolean {
   try {
     const url = new URL(value);
     const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]" || url.hostname === "::1";
+    const routeSegments = new Set(url.pathname.split("/").filter(Boolean));
     return loopback
       && (url.protocol === "http:" || url.protocol === "https:")
-      && url.pathname.split("/").includes("lab");
+      && (routeSegments.has("lab") || routeSegments.has("doc"));
   } catch {
     return false;
   }

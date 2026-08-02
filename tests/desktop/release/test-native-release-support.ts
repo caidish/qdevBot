@@ -202,7 +202,9 @@ describe("native Code OSS release support", () => {
     expect(isQdevbotInternalWebviewUrl("file:///Applications/QDevBot.app/workbench.html")).toBe(false);
     expect(isJupyterLabFrameUrl("http://127.0.0.1:8888/lab/tree/control.ipynb?token=secret")).toBe(true);
     expect(isJupyterLabFrameUrl("https://localhost:8888/user/qdevbot/lab/tree/control.ipynb")).toBe(true);
+    expect(isJupyterLabFrameUrl("http://localhost:8888/doc/tree/control.ipynb?token=secret")).toBe(true);
     expect(isJupyterLabFrameUrl("https://example.com/lab/tree/control.ipynb")).toBe(false);
+    expect(isJupyterLabFrameUrl("http://localhost:8888/tree/control.ipynb")).toBe(false);
   });
 
   it("fails closed on ZIP CRC32 corruption and every local-versus-central identity mismatch", () => {
