@@ -427,7 +427,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(safety[0].getStart(host)).toBeLessThan(webview[0].getStart(host));
   });
 
-  it("WB-SAFE-SRC-02 refreshes native safety state from real control lifecycle events", () => {
+  it("WB-SAFE-CHROME-SRC-01 refreshes native safety state from real control lifecycle events", () => {
     const events = literalStrings(sourceFile(safetyClientPath));
     expect(events).toContain("experiment.control.ready");
     expect(events).toContain("experiment.control.safety-only.ready");
@@ -436,7 +436,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(events).toContain("This bypasses the Agent and the notebook, aborts control immediately, and reconciles final instrument state.");
   });
 
-  it("WB-SAFE-SRC-03 routes native safety through validated main-frame IPC and the direct supervisor socket", () => {
+  it("WB-SAFE-MAIN-SRC-01 routes native safety through validated main-frame IPC and the direct supervisor socket", () => {
     const application = sourceFile(applicationPath);
     const client = sourceFile(mainSupervisorClientPath);
     const applicationImports = application.statements.filter(ts.isImportDeclaration).map((node) => (

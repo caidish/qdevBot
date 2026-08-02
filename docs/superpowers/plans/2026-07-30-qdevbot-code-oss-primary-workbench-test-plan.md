@@ -464,12 +464,16 @@ Planned fast files:
 | `WB-BRIDGE-05` | Capability/credential corpus scan covers DOM, storage, logs, diagnostics, crashes, notifications, URLs, audit, and artifacts. |
 | `WB-PICK-01` | Picker requests use `IFileDialogService`; cancellation, type filters, canonicalization, symlink escape, root/HOME/private-workspace rejection are deterministic. |
 | `WB-DEEP-01` | URL parser accepts only the registered scheme, allowlisted routes/keys, bounded identifiers, and exact percent-decoding; traversal, credentials, fragments, duplicate ambiguity, and oversized input reject. |
+| `WB-DEEP-SRC-02` | Electron main routes rejected OS URLs only through the payload-free branded safe-state channel. |
 | `WB-RESTORE-01` | Stock/editor restore is cleared; old serialized `qdevbot.workspace` state migrates to QDevBot state without restoring a tab, placeholder, or editor. |
 | `WB-NOTIFY-01` | Approval/completion/failure/safety events map once to redacted native notifications and activation deep links without iframe/extension dependencies. |
+| `WB-NOTIFY-SRC-01` | Electron main owns the direct supervisor subscription and opens notification activation through the registered URL service. |
 | `WB-JUPYTER-01` | Only an attested active Project/Session loopback Jupyter origin reaches the frame; foreign/stale PID, port, origin, token, or path rejects. |
 | `WB-TERM-01` | Terminal mode exposes only Terminal plus outer chrome; cwd is canonical active Project; private workspace/root/HOME/escaped symlink rejects; secret environment entries are removed. |
 | `WB-LIFE-01` | Close-window, quit, reopen, crash, reattach, no-replay, and stale-owner transitions implement section 11 without relying on iframe state. |
 | `WB-SAFE-SRC-01` | Outer safety host is built before webview/extension work and imports only the typed main safety client. |
+| `WB-SAFE-CHROME-SRC-01` | Native safety chrome refreshes only from real control-ready and runtime-recovered lifecycle events. |
+| `WB-SAFE-MAIN-SRC-01` | Native safety requests cross validated main-frame IPC and dispatch through the direct supervisor socket. |
 | `WB-SAFE-SRC-02` | Hosted WebApp has no inner instrument Stop/E-stop controls; router statically denies the three safety RPCs. |
 | `WB-SAFE-UNIT-01` | Wrong sender, stale owner/revision, expired preview, replay, and unattested supervisor cause zero dispatch; valid duplicate operation ID dispatches once. |
 | `WB-CSP-INV-01` | AST manifest equals exactly seven styles and fifteen forms; all submit paths cancel before mutation/RPC. |

@@ -454,8 +454,12 @@
     { "id": "WB-TERM-01", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-TERM-01 permits only an active canonical Project cwd and strips secrets/loaders" },
     { "id": "WB-LIFE-01", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-LIFE-01 closes/reopens/recovers without replaying uncertain work" },
     { "id": "WB-SAFE-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work" },
+    { "id": "WB-SAFE-CHROME-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-SAFE-CHROME-SRC-01 refreshes native safety state from real control lifecycle events" },
+    { "id": "WB-SAFE-MAIN-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-SAFE-MAIN-SRC-01 routes native safety through validated main-frame IPC and the direct supervisor socket" },
     { "id": "WB-SAFE-SRC-02", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-SAFE-SRC-02 rejects raw safety methods while preserving analysis session.stop" },
     { "id": "WB-SAFE-UNIT-01", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-SAFE-UNIT-01 binds sender/owner/revision/expiry and deduplicates operation IDs" },
+    { "id": "WB-NOTIFY-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-NOTIFY-SRC-01 subscribes Electron main directly and opens notification clicks through the URL service" },
+    { "id": "WB-DEEP-SRC-02", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-DEEP-SRC-02 sends rejected OS URLs only to the fixed branded safe-state channel" },
     { "id": "WB-CSP-INV-01", "suite": "contracts", "file": "tests/desktop-ui/test-workbench-csp-inventory.ts", "test": "WB-CSP-INV-01 AST-audits the exact seven styles, fifteen forms, and unconditional submit cancellation" },
     { "id": "WB-CSP-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-CSP-SRC-01 emits the exact nonce policy and explicit scripts-without-forms content options" },
 
