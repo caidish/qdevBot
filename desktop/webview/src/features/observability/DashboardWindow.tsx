@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { LIVE_MEASUREMENT_LIMIT, useDesktopState, useDesktopStore, type DashboardCard } from "../../state/desktop-store";
 import { DashboardCardView } from "./DashboardCard";
 import { FloatingWindow } from "./FloatingWindow";
@@ -29,10 +29,11 @@ export function DashboardWindow() {
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [overwriteTemplateName, setOverwriteTemplateName] = useState<string | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
+  const addFormRef = useRef<HTMLFormElement>(null);
 
-  const submitCard = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
+  const commitCard = (element: HTMLFormElement | null) => {
+    if (!element) return;
+    const form = new FormData(element);
     const submittedKind = String(form.get("kind") ?? "") as DashboardCard["kind"];
     const submittedTitle = String(form.get("title") ?? "").trim();
     const submittedSource = String(form.get("source") ?? "").trim();
@@ -45,6 +46,10 @@ export function DashboardWindow() {
     setTitle("");
     setSource("");
     setAdding(false);
+  };
+  const submitCard = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    commitCard(event.currentTarget);
   };
 
   return (
@@ -132,7 +137,7 @@ export function DashboardWindow() {
           </div>
 
           {adding && (
-            <form className="qdb-dash-add" onSubmit={submitCard} data-testid="dashboard-add-form">
+            <form ref={addFormRef} className="qdb-dash-add" onSubmit={submitCard} data-testid="dashboard-add-form">
               <select
                 className="qdb-input"
                 name="kind"
@@ -165,7 +170,7 @@ export function DashboardWindow() {
                 aria-label="Card source"
                 data-testid="dashboard-add-source"
               />
-              <button className="qdb-button qdb-button--primary" type="submit">
+              <button className="qdb-button qdb-button--primary" type="button" onClick={() => commitCard(addFormRef.current)}>
                 Add
               </button>
               {cardError && <p className="qdb-error-text" role="alert" data-testid="dashboard-add-error">{cardError}</p>}
