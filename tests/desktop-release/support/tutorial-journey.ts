@@ -67,7 +67,12 @@ export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ ses
 }
 
 export async function runTutorialToResult(qdevbot: Frame, agentTimeoutMs = 120_000) {
-  await (await unique(qdevbot, "action-tutorial")).click();
+  // The preceding Skip/show-again journey deliberately leaves the Tutorial
+  // panel expanded. Opening the flow must therefore be idempotent: clicking
+  // an already-expanded action row would close the panel we need.
+  if (!await qdevbot.getByTestId("run-tutorial-button").isVisible().catch(() => false)) {
+    await (await unique(qdevbot, "action-tutorial")).click();
+  }
   await (await unique(qdevbot, "run-tutorial-button")).click();
   await waitForTutorialGuide(qdevbot);
   await phase(qdevbot, /sample Project is ready/i);
