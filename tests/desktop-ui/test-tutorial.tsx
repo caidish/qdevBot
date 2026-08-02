@@ -256,6 +256,8 @@ describe("TUT: Tutorial journey", () => {
     const requestSpy = vi.spyOn(transport, "request");
     fireEvent.click(screen.getByTestId("tutorial-demonstrate"));
     await waitFor(() => expect(screen.getByTestId("tutorial-phase").textContent).toContain("recoverable control failure"));
+    expect((await screen.findByTestId("toast-warning")).textContent).toContain("Recovery demonstration");
+    expect(screen.queryByTestId("toast-error")).toBeNull();
     const journey = store.getState().tutorial!;
     const demonstrateCall = requestSpy.mock.calls.find(([request]) => request.method === "tutorial.recovery.demonstrate");
     expect(demonstrateCall![0].payload).toEqual({ projectId: journey.projectId, tutorialId: journey.tutorialId });

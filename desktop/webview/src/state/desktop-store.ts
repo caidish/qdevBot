@@ -948,13 +948,19 @@ export class DesktopStore {
       this.pushToast(payload.severity, payload.title, payload.body);
     });
     client.on("runtime.failed", (payload) => {
+      const isTutorialRecoveryDemonstration =
+        payload.component === "tutorial-simulated-control-kernel" && payload.recoverable;
       this.set({
         recoveryNotice: { component: payload.component, summary: payload.summary, recoverable: payload.recoverable },
         ...(payload.component === "live-observability" && this.state.runtime
           ? { runtime: { ...this.state.runtime, instrMcp: "failed" as const } }
           : {}),
       });
-      this.pushToast("error", "Runtime failure", payload.summary);
+      this.pushToast(
+        isTutorialRecoveryDemonstration ? "warning" : "error",
+        isTutorialRecoveryDemonstration ? "Recovery demonstration" : "Runtime failure",
+        payload.summary,
+      );
     });
     client.on("runtime.recovered", (payload) => {
       this.set({

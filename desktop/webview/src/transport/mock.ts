@@ -915,7 +915,7 @@ export class MockTransport implements DesktopTransport {
         this.runtime = { ...this.runtime, instrMcp: "failed" };
         this.authoritative = { ...this.authoritative, runtime: this.runtime };
         this.schedule("runtime.failed", {
-          component: "instrMCP",
+          component: "tutorial-simulated-control-kernel",
           summary: "Simulated Tutorial control failure (recoverable).",
           recoverable: true,
         });
