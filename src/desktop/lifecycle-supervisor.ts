@@ -1866,6 +1866,7 @@ export class DesktopLifecycleSupervisor {
   }
 
   private completeEmergencyOperation(operationId: string, result: DesktopSafetyExecutionEvidence): void {
+    const summary = "Emergency Stop completed; explicit verified recovery is required before hardware writes can resume.";
     const details = this.safetyEvidenceDetails(result);
     this.operationLedger.append({ operationId, kind: "emergency-stop", phase: "result-received", details });
     this.operationLedger.append({ operationId, kind: "emergency-stop", phase: "committed" });
@@ -1875,7 +1876,7 @@ export class DesktopLifecycleSupervisor {
       safetyLock: true,
       lastFailure: {
         occurredAt: new Date().toISOString(),
-        summary: "Emergency Stop completed; explicit verified recovery is required before hardware writes can resume.",
+        summary,
         operationId,
         kind: "emergency-stop",
         failedInstruments: [],
@@ -1885,6 +1886,18 @@ export class DesktopLifecycleSupervisor {
         ...(result.stepResults ? { stepResults: structuredClone(result.stepResults) } : {}),
       },
     } satisfies PersistedDesktopSafetyState);
+    const active = this.control;
+    this.emit(
+      "safety.locked",
+      { operationId, failedInstruments: [], lastReadings: result.finalReadbacks, summary },
+      active?.experimentId ?? null,
+      active?.sessionId ?? null,
+    );
+    this.emit("notification", {
+      severity: "warning",
+      title: "Emergency Stop completed",
+      body: "Hardware writes remain blocked until Station state is explicitly verified.",
+    }, active?.experimentId ?? null, active?.sessionId ?? null);
   }
 
   private async failSafetyOperation(
