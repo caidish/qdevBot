@@ -93,7 +93,13 @@ describe("DesktopProjectDataService", () => {
 
     expect(item.service.notebookSummary(item.experiment.experimentId)).toMatchObject({
       cells: [
-        { cellId: "cell-a", sourcePreview: "print('ready')\n", executionCount: 1, status: "completed" },
+        {
+          cellId: "cell-a",
+          sourcePreview: "print('ready')\n",
+          executionCount: 1,
+          status: "completed",
+          outputSummary: "ready",
+        },
         { cellId: "cell-b", executionCount: 2, status: "failed", outputSummary: "RuntimeError: scan failed" },
       ],
     });

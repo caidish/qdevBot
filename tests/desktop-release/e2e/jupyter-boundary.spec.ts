@@ -232,6 +232,9 @@ test("WB-PKG-JUPYTER-01 proves the real attested JupyterLab, kernel, InstrMCP co
   expect(active.session.kernelMode).toBe("control");
   expect(["starting", "running"]).toContain(active.session.status);
   expect(active.experiment.stationSnapshotId).toMatch(/^[a-z0-9][a-z0-9_-]{0,127}$/);
+  expect(frameUrl.pathname).toBe(
+    `/doc/workspaces/qdevbot-${active.experiment.experimentId}/tree/${active.experiment.mainNotebook}`,
+  );
 
   const serverSessions = await authenticatedJson<JupyterSession[]>(frameUrl.origin, "/api/sessions", configToken);
   const notebookSessions = serverSessions.filter((session) => (
@@ -269,6 +272,10 @@ test("WB-PKG-JUPYTER-01 proves the real attested JupyterLab, kernel, InstrMCP co
   await expect(jupyter.locator(".jp-NotebookPanel")).toHaveCount(1);
   await expect(jupyter.locator(".jp-NotebookPanel .jp-CodeCell")).not.toHaveCount(0);
   await expect(jupyter.locator(".jp-NotebookPanel .jp-OutputArea-output")).toContainText(/Tutorial simulated scan complete/i);
+  await expect(jupyter.locator("#jp-left-stack")).toHaveCount(1);
+  await expect(jupyter.locator("#jp-left-stack")).toBeHidden();
+  await expect(jupyter.locator(".jp-FileBrowser")).toHaveCount(1);
+  await expect(jupyter.locator(".jp-FileBrowser")).toBeHidden();
 
   await expect(qdevbotWebview.getByTestId("tutorial-detail-approvalId")).toHaveText(/\S+/);
   await expect(qdevbotWebview.getByTestId("tutorial-detail-approvalActionId")).toHaveText(/^[a-f0-9]{64}$/);

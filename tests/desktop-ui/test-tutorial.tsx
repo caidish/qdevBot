@@ -194,7 +194,7 @@ describe("TUT: Tutorial journey", () => {
     const iframe = (await screen.findByTestId("jupyter-iframe")) as HTMLIFrameElement;
     expect(iframe).toBe(keptAliveFrontend);
     expect(iframe.getAttribute("aria-hidden")).toBe("false");
-    expect(iframe.src).toContain("/doc/tree/experiment.ipynb");
+    expect(iframe.src).toMatch(/\/doc\/workspaces\/qdevbot-[A-Za-z0-9_-]+\/tree\/.*experiment\.ipynb/);
   });
 
   it("TUT-6 stale tutorial.updated is ignored and a reload restores the exact phase", async () => {
@@ -243,7 +243,9 @@ describe("TUT: Tutorial journey", () => {
     fireEvent.click(screen.getByTestId("tutorial-open-notebook"));
     const iframe = await screen.findByTestId("jupyter-iframe");
     expect(iframe.getAttribute("aria-hidden")).toBe("false");
-    expect((iframe as HTMLIFrameElement).src).toContain("/doc/tree/experiment.ipynb");
+    expect((iframe as HTMLIFrameElement).src).toMatch(
+      /\/doc\/workspaces\/qdevbot-[A-Za-z0-9_-]+\/tree\/.*experiment\.ipynb/,
+    );
     expect(store.getState().notebookTab).toBe("notebook");
   });
 

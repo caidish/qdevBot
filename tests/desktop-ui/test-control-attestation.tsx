@@ -20,6 +20,7 @@ import { MockTransport } from "../../desktop/webview/src/transport/mock";
 const CONTROL_EXPERIMENT_ID = "squid-tip-vi-sweep-a1b2c3d4";
 const CONTROL_NOTEBOOK = "experiments/squid-tip-vi-sweep-a1b2c3d4/experiment.ipynb";
 const LAB_URL = "http://127.0.0.1:8888/lab?token=test-token-123";
+const CONTROL_WORKSPACE = `qdevbot-${CONTROL_EXPERIMENT_ID}`;
 
 afterEach(() => cleanup());
 
@@ -133,7 +134,9 @@ describe("ATT: control attestation honesty", () => {
     // exact notebook remains visible by default and alive for later approvals.
     const keptAliveFrontend = screen.getByTestId("jupyter-iframe");
     expect(keptAliveFrontend).toBe(consentFrontend);
-    expect((keptAliveFrontend as HTMLIFrameElement).src).toBe(buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK));
+    expect((keptAliveFrontend as HTMLIFrameElement).src).toBe(
+      buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK, CONTROL_WORKSPACE),
+    );
     expect(keptAliveFrontend.getAttribute("aria-hidden")).toBe("false");
 
     fireEvent.click(screen.getByTestId("toggle-instrument-window"));
@@ -232,7 +235,9 @@ describe("ATT: control attestation honesty", () => {
 
     // The notebook auto-attached without any click, and nothing claims ready.
     const iframe = await screen.findByTestId("jupyter-iframe");
-    expect((iframe as HTMLIFrameElement).src).toContain(`/doc/tree/${CONTROL_NOTEBOOK}`);
+    expect((iframe as HTMLIFrameElement).src).toContain(
+      `/doc/workspaces/${CONTROL_WORKSPACE}/tree/${CONTROL_NOTEBOOK}`,
+    );
     expect(screen.getByTestId("runtime-instrmcp").textContent).not.toContain("connected");
     expect(screen.queryByTestId("safety-strip")).toBeNull();
   });
@@ -241,11 +246,11 @@ describe("ATT: control attestation honesty", () => {
     await bootHeldAttestationReload();
 
     const iframe = (await screen.findByTestId("jupyter-iframe")) as HTMLIFrameElement;
-    const expected = buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK);
+    const expected = buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK, CONTROL_WORKSPACE);
     expect(expected).toContain("token=test-token-123");
     expect(iframe.src).toBe(expected);
     const parsed = new URL(iframe.src);
-    expect(parsed.pathname).toBe(`/doc/tree/${CONTROL_NOTEBOOK}`);
+    expect(parsed.pathname).toBe(`/doc/workspaces/${CONTROL_WORKSPACE}/tree/${CONTROL_NOTEBOOK}`);
     expect(parsed.searchParams.get("token")).toBe("test-token-123");
   });
 
@@ -285,7 +290,7 @@ describe("ATT: control attestation honesty", () => {
     expect(notice.textContent).toContain("instrument control was not granted");
     expect(within(notice).getByTestId("control-frontend-retry")).toBeTruthy();
     const notebook = screen.getByTestId("jupyter-iframe") as HTMLIFrameElement;
-    expect(notebook.src).toBe(buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK));
+    expect(notebook.src).toBe(buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK, CONTROL_WORKSPACE));
     expect(notebook.getAttribute("aria-hidden")).toBe("false");
     expect(screen.queryByTestId("control-jupyter-keepalive")).toBeNull();
     expect(screen.getByTestId("runtime-instrmcp").textContent).not.toContain("connected");

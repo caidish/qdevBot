@@ -17,12 +17,23 @@ describe("NB-URL: JupyterLab URL construction", () => {
     expect(url).toBe("http://127.0.0.1:8888/lab/tree/experiments/exp1/run.ipynb?token=abc123");
   });
 
-  it("NB-URL-1b builds /doc/tree for an embedded notebook with collapsed side areas", () => {
+  it("NB-URL-1b gives each embedded Experiment its own single-document workspace", () => {
     const url = buildLabDocumentUrl(
       "http://127.0.0.1:8888/lab?token=abc123",
       "experiments/exp1/run.ipynb",
+      "qdevbot-exp1",
     );
-    expect(url).toBe("http://127.0.0.1:8888/doc/tree/experiments/exp1/run.ipynb?token=abc123");
+    expect(url).toBe(
+      "http://127.0.0.1:8888/doc/workspaces/qdevbot-exp1/tree/experiments/exp1/run.ipynb?token=abc123",
+    );
+  });
+
+  it("NB-URL-1c rejects invalid workspace names instead of sharing the default workspace", () => {
+    expect(buildLabDocumentUrl(
+      "http://127.0.0.1:8888/lab?token=abc123",
+      "experiments/exp1/run.ipynb",
+      "../shared",
+    )).toBeNull();
   });
 
   it("NB-URL-2 encodes spaces and unicode per segment", () => {

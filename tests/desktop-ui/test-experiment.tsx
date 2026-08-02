@@ -41,6 +41,9 @@ describe("EXP: Experiment lifecycle", () => {
     await screen.findByTestId("toast-success");
     expect(store.getState().selection.experimentId).toBe("field-sweep-mock01");
     expect(store.getState().project?.experiments.some((e) => e.name === "Field sweep")).toBe(true);
+    await waitFor(() => {
+      expect(store.getState().notebook?.path).toBe("experiments/field-sweep-mock01/experiment.ipynb");
+    });
     expect(screen.getByTestId("experiment-current").textContent).toContain("Field sweep");
   });
 
@@ -166,11 +169,11 @@ describe("SAFE/REC: safety reconcile and runtime recovery", () => {
 
 describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
   it("NB-1 opens the selected Experiment's exact notebook by default; Compact Flow remains an optional saved snapshot", async () => {
-    await renderWorkspace();
+    const { transport } = await renderWorkspace();
     const iframe = (await screen.findByTestId("jupyter-iframe")) as HTMLIFrameElement;
     expect(iframe.getAttribute("aria-hidden")).toBe("false");
     expect(iframe.src).toBe(
-      "http://127.0.0.1:8888/doc/tree/experiments/squid-tip-vi-sweep-a1b2c3d4/experiment.ipynb?token=test-token-123",
+      "http://127.0.0.1:8888/doc/workspaces/qdevbot-squid-tip-vi-sweep-a1b2c3d4/tree/experiments/squid-tip-vi-sweep-a1b2c3d4/experiment.ipynb?token=test-token-123",
     );
     expect(screen.getByTestId("notebook-bound-path").textContent).toBe(
       "experiments/squid-tip-vi-sweep-a1b2c3d4/experiment.ipynb",
@@ -178,8 +181,13 @@ describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
     expect(screen.queryByTestId("file-list")).toBeNull();
     expect(screen.queryByTestId("cell-flow")).toBeNull();
 
+    const requestSpy = vi.spyOn(transport, "request");
+    requestSpy.mockClear();
     fireEvent.click(screen.getByTestId("notebook-expand"));
     const flow = await screen.findByTestId("cell-flow");
+    await waitFor(() => {
+      expect(requestSpy.mock.calls.some(([request]) => request.method === "notebook.summary")).toBe(true);
+    });
     expect(screen.getByTestId("jupyter-iframe")).toBe(iframe);
     expect(iframe.getAttribute("aria-hidden")).toBe("true");
     expect(within(flow).getByTestId("cell-c1").textContent).toContain("mcp_start");
@@ -200,7 +208,7 @@ describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
     });
     const selectedFrontend = screen.getByTestId("jupyter-iframe") as HTMLIFrameElement;
     expect(selectedFrontend.src).toBe(
-      "http://127.0.0.1:8888/doc/tree/experiments/tip-conditioning-e5f6a7b8/experiment.ipynb?token=test-token-123",
+      "http://127.0.0.1:8888/doc/workspaces/qdevbot-tip-conditioning-e5f6a7b8/tree/experiments/tip-conditioning-e5f6a7b8/experiment.ipynb?token=test-token-123",
     );
     expect(selectedFrontend.getAttribute("aria-hidden")).toBe("false");
     const keptAliveControl = screen.getByTestId("control-jupyter-keepalive");

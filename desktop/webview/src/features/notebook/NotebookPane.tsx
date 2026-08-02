@@ -97,7 +97,11 @@ export function NotebookPane() {
   // the active Jupyter comm/provider or a later write-consent dialog.
   const controlAttach = pendingAttach ?? tutorialAttach ?? activeControlAttach;
   const controlSrc = controlAttach
-    ? buildLabDocumentUrl(controlAttach.jupyterLabUrl, controlAttach.notebookPath)
+    ? buildLabDocumentUrl(
+        controlAttach.jupyterLabUrl,
+        controlAttach.notebookPath,
+        `qdevbot-${controlAttach.experimentId}`,
+      )
     : null;
   // A recovered control Session keeps its Session identity and notebook path,
   // but owns a fresh Jupyter kernel. Keying the iframe to that authoritative
@@ -115,7 +119,13 @@ export function NotebookPane() {
   );
   const selectedNotebookSrc =
     !selectedIsControl && selectedExperiment && labUrl
-      ? (activeLabPath ? fileSrc : buildLabDocumentUrl(labUrl, selectedExperiment.mainNotebook))
+      ? (activeLabPath
+          ? fileSrc
+          : buildLabDocumentUrl(
+              labUrl,
+              selectedExperiment.mainNotebook,
+              `qdevbot-${selectedExperiment.experimentId}`,
+            ))
       : null;
   const consentVisible = Boolean(
     selectedIsControl && (pendingAttach !== null || tutorialAttach !== null),
@@ -137,6 +147,16 @@ export function NotebookPane() {
   useEffect(() => {
     if (tab === "notebook") setCompactFlow(false);
   }, [tab]);
+
+  useEffect(() => {
+    const experimentId = selection.experimentId;
+    if (!experimentId || tab !== "notebook" || !compactFlow) return;
+    void store.loadNotebook(experimentId);
+    const timer = window.setInterval(() => {
+      if (!store.getState().notebookLoading) void store.loadNotebook(experimentId);
+    }, 2_000);
+    return () => window.clearInterval(timer);
+  }, [compactFlow, selection.experimentId, store, tab]);
 
   if (!selection.experimentId) {
     return (
@@ -196,6 +216,7 @@ export function NotebookPane() {
             className="qdb-button"
             onClick={() => {
               setLabPath(null);
+              if (!compactFlow && selection.experimentId) void store.loadNotebook(selection.experimentId);
               setCompactFlow(!compactFlow);
             }}
             data-testid="notebook-expand"
@@ -215,7 +236,9 @@ export function NotebookPane() {
       {tab === "notebook" && compactFlow && !consentVisible && (
         <div className="qdb-cellflow" data-testid="cell-flow">
           <div className="qdb-cellflow-toolbar">
-            <span className="qdb-tree-meta">Saved notebook snapshot</span>
+            <span className="qdb-tree-meta">
+              Saved notebook · {notebookLoading && notebook ? "syncing…" : "auto-refreshing"}
+            </span>
             <button
               className="qdb-button"
               onClick={() => selection.experimentId && void store.loadNotebook(selection.experimentId)}
@@ -226,6 +249,9 @@ export function NotebookPane() {
           </div>
           {notebookLoading && <p className="qdb-empty-hint">Loading notebook…</p>}
           {!notebookLoading && !notebook && <p className="qdb-empty-hint">No notebook summary available.</p>}
+          {!notebookLoading && notebook?.cells.length === 0 && (
+            <p className="qdb-empty-hint">This notebook has no saved cells yet. Open it to add the first cell.</p>
+          )}
           {notebook?.cells.map((cell, index) => (
             <button
               key={cell.cellId}
@@ -246,7 +272,9 @@ export function NotebookPane() {
                   {cell.status}
                 </span>
               </div>
-              <div className="qdb-cellcard-src">{cell.sourcePreview}</div>
+              <div className="qdb-cellcard-src">
+                {cell.sourcePreview || <span className="qdb-tree-meta">Empty {cell.cellType} cell</span>}
+              </div>
               {cell.outputSummary && <div className="qdb-cellcard-out">{cell.outputSummary}</div>}
             </button>
           ))}

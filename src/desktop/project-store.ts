@@ -166,7 +166,14 @@ const SESSION_TRANSITIONS: Readonly<Record<DesktopSessionStatus, readonly Deskto
 
 function emptyNotebook(): string {
   return `${JSON.stringify({
-    cells: [],
+    cells: [{
+      id: "qdevbot-start",
+      cell_type: "code",
+      source: [],
+      metadata: {},
+      execution_count: null,
+      outputs: [],
+    }],
     metadata: { kernelspec: { display_name: "Python 3", language: "python", name: "python3" } },
     nbformat: 4,
     nbformat_minor: 5,

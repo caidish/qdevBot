@@ -1395,15 +1395,21 @@ export class MockTransport implements DesktopTransport {
         });
       }
       case "notebook.summary": {
+        const payload = request.payload as { experimentId: string };
+        const experiment = this.project.experiments.find((candidate) => candidate.experimentId === payload.experimentId);
+        if (!experiment) return this.failure(request, "UNKNOWN_EXPERIMENT", "Unknown Experiment.", true);
+        const isDemo = experiment.experimentId === "squid-tip-vi-sweep-a1b2c3d4";
         return this.success(request, {
           notebook: {
-            path: "experiments/squid-tip-vi-sweep-a1b2c3d4/experiment.ipynb",
+            path: experiment.mainNotebook,
             modifiedAt: new Date().toISOString(),
-            cells: [
+            cells: isDemo ? [
               { cellId: "c1", cellType: "code" as const, sourcePreview: "%mcp_start\nstation.load_config_file(\"station.yaml\")", executionCount: 1, status: "completed" as const, outputSummary: "InstrMCP connected; 3 instruments loaded" },
               { cellId: "c2", cellType: "code" as const, sourcePreview: "vi_mapper.h_start(0.0)\nvi_mapper.run()", executionCount: 2, status: "completed" as const, outputSummary: "Run 17 completed · 201 points" },
               { cellId: "c3", cellType: "markdown" as const, sourcePreview: "## I-V analysis\nUP / DOWN traces", executionCount: null, status: "idle" as const },
               { cellId: "c4", cellType: "code" as const, sourcePreview: "ax.plot(bias * 1e3, I_up)", executionCount: null, status: "idle" as const },
+            ] : [
+              { cellId: "qdevbot-start", cellType: "code" as const, sourcePreview: "", executionCount: null, status: "idle" as const },
             ],
           },
         });

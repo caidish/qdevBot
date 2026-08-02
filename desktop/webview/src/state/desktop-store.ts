@@ -2267,6 +2267,7 @@ export class DesktopStore {
         notebookTab: "notebook",
       });
       void this.loadDashboardLayout(experiment.experimentId);
+      void this.loadNotebook(experiment.experimentId);
       this.pushToast("success", "Experiment created", experiment.name);
       return true;
     } catch (error) {
@@ -2843,8 +2844,10 @@ export class DesktopStore {
     const project = this.state.project;
     if (!project) return;
     const projectId = project.projectId;
+    const expectedPath = project.experiments.find((experiment) => experiment.experimentId === experimentId)?.mainNotebook;
+    const keepCurrent = expectedPath !== undefined && this.state.notebook?.path === expectedPath;
     const sequence = (this.notebookLoadSequence += 1);
-    this.set({ notebookLoading: true, notebook: null });
+    this.set({ notebookLoading: true, ...(keepCurrent ? {} : { notebook: null }) });
     try {
       const { notebook } = await this.client.call("notebook.summary", {
         projectId,
@@ -2862,7 +2865,7 @@ export class DesktopStore {
         this.state.project?.projectId !== projectId ||
         this.state.selection.experimentId !== experimentId
       ) return;
-      this.set({ notebookLoading: false, notebook: null });
+      this.set({ notebookLoading: false, ...(keepCurrent ? {} : { notebook: null }) });
       this.pushToast("error", "Notebook summary unavailable", describeError(error));
     }
   };

@@ -32,6 +32,25 @@ const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_DASHBOARD_TEMPLATE_BYTES = 1024 * 1024;
 const MAX_DASHBOARD_CARDS = 100;
 
+function notebookOutputText(output: unknown): string | null {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return null;
+  const value = output as { output_type?: unknown; text?: unknown; data?: unknown };
+  let text: unknown;
+  if (value.output_type === "stream") {
+    text = value.text;
+  } else if (
+    (value.output_type === "execute_result" || value.output_type === "display_data") &&
+    value.data && typeof value.data === "object" && !Array.isArray(value.data)
+  ) {
+    text = (value.data as Record<string, unknown>)["text/plain"];
+  }
+  const normalized = Array.isArray(text)
+    ? text.every((item) => typeof item === "string") ? text.join("") : ""
+    : typeof text === "string" ? text : "";
+  const compact = normalized.trim().replace(/\u001b\[[0-9;]*m/g, "");
+  return compact ? compact.slice(0, 240) : null;
+}
+
 function validateDashboardCards(cards: DesktopDashboardLayout["cards"]): void {
   if (!Array.isArray(cards) || cards.length > MAX_DASHBOARD_CARDS) {
     throw new Error(`Dashboard templates may contain at most ${MAX_DASHBOARD_CARDS} cards.`);
@@ -174,13 +193,16 @@ export class DesktopProjectDataService {
         const errorSummary = error
           ? [error.ename, error.evalue].filter((value) => typeof value === "string" && value.length > 0).join(": ")
           : "";
+        const renderedOutput = outputs.map(notebookOutputText).find((value) => value !== null);
         return {
           cellId: cell.id ?? `cell-${index}`,
           cellType: cell.cell_type ?? "raw",
           sourcePreview: source.slice(0, 240),
           executionCount: cell.execution_count ?? null,
           status: error ? "failed" as const : outputs.length > 0 ? "completed" as const : "idle" as const,
-          outputSummary: errorSummary || (outputs.length > 0 ? `${outputs.length} output${outputs.length === 1 ? "" : "s"}` : undefined),
+          outputSummary: errorSummary || renderedOutput || (outputs.length > 0
+            ? `${outputs.length} output${outputs.length === 1 ? "" : "s"}`
+            : undefined),
         };
       }),
       modifiedAt: statSync(path).mtime.toISOString(),

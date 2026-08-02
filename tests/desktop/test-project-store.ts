@@ -17,6 +17,24 @@ afterEach(() => {
 });
 
 describe("DesktopProjectStore", () => {
+  it("creates a bound notebook with one usable initial code cell", () => {
+    const path = tempProject();
+    const store = DesktopProjectStore.create(path, "Project");
+    const experiment = store.createExperiment({ name: "Cooldown" });
+    const notebook = JSON.parse(readFileSync(join(path, experiment.mainNotebook), "utf8")) as {
+      cells: Array<Record<string, unknown>>;
+    };
+
+    expect(notebook.cells).toEqual([{
+      id: "qdevbot-start",
+      cell_type: "code",
+      source: [],
+      metadata: {},
+      execution_count: null,
+      outputs: [],
+    }]);
+  });
+
   it("initializes the visible project layout and durable metadata", () => {
     const path = tempProject();
     const store = DesktopProjectStore.create(path, "SQUID Runs");

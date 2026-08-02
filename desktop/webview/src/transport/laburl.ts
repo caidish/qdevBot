@@ -35,17 +35,26 @@ export function buildLabFileUrl(labUrl: string, labPath: string): string | null 
 /**
  * JupyterLab single-document URL for an embedded Experiment notebook.
  * The /doc route starts with the side areas collapsed, so the notebook—not
- * File Browser—is the default WebView surface. Users can still reopen the
- * JupyterLab side area from inside that frontend when they need it.
+ * File Browser—is the default WebView surface. A named workspace isolates
+ * each Experiment's document/layout state: JupyterLab explicitly does not
+ * support opening one workspace in multiple browser frames at once.
  */
-export function buildLabDocumentUrl(labUrl: string, labPath: string): string | null {
+export function buildLabDocumentUrl(
+  labUrl: string,
+  labPath: string,
+  workspaceId?: string,
+): string | null {
   const url = parseLoopbackLabUrl(labUrl);
   if (!url) return null;
+  if (workspaceId !== undefined && !/^[A-Za-z0-9_-]{1,200}$/.test(workspaceId)) return null;
   const segments = labPath
     .split("/")
     .filter((segment) => segment.length > 0)
     .map((segment) => encodeURIComponent(segment));
-  url.pathname = segments.length > 0 ? `/doc/tree/${segments.join("/")}` : "/doc";
+  const workspacePath = workspaceId ? `/workspaces/${workspaceId}` : "";
+  url.pathname = segments.length > 0
+    ? `/doc${workspacePath}/tree/${segments.join("/")}`
+    : `/doc${workspacePath}`;
   return url.toString();
 }
 
