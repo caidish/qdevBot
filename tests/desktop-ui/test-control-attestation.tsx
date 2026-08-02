@@ -301,6 +301,46 @@ describe("ATT: control attestation honesty", () => {
     expect(screen.getByTestId("control-frontend-notice").textContent).toContain("Waiting for the JupyterLab consent frontend");
     expect(screen.getByTestId("runtime-instrmcp").textContent).not.toContain("connected");
   });
+
+  it("ATT-9 a fresh control kernel remounts the bound notebook exactly once for recovery", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments.find(
+      (candidate) => candidate.experimentId === CONTROL_EXPERIMENT_ID,
+    )!;
+    const session = experiment.sessions.find(
+      (candidate) => candidate.sessionId === store.getState().runtime!.controlSessionId,
+    )!;
+    act(() => store.selectSession(experiment, session));
+    await waitFor(() => expect(store.getState().selection.sessionId).toBe(session.sessionId));
+    const before = (await screen.findByTestId("jupyter-iframe")) as HTMLIFrameElement;
+    const sessionId = store.getState().runtime!.controlSessionId!;
+
+    act(() => {
+      transport.emitForSession("experiment.control.frontend.required", {
+        experimentId: CONTROL_EXPERIMENT_ID,
+        sessionId,
+        controlKernelId: "kernel-control-recovered",
+        jupyterLabUrl: LAB_URL,
+        notebookPath: CONTROL_NOTEBOOK,
+      }, { experimentId: CONTROL_EXPERIMENT_ID, sessionId });
+    });
+
+    const recovered = screen.getByTestId("jupyter-iframe") as HTMLIFrameElement;
+    expect(recovered).not.toBe(before);
+    expect(recovered.src).toBe(before.src);
+    expect(store.getState().controlFrontend?.controlKernelId).toBe("kernel-control-recovered");
+
+    act(() => {
+      transport.emitForSession("experiment.control.frontend.required", {
+        experimentId: CONTROL_EXPERIMENT_ID,
+        sessionId,
+        controlKernelId: "kernel-control-recovered",
+        jupyterLabUrl: LAB_URL,
+        notebookPath: CONTROL_NOTEBOOK,
+      }, { experimentId: CONTROL_EXPERIMENT_ID, sessionId });
+    });
+    expect(screen.getByTestId("jupyter-iframe")).toBe(recovered);
+  });
 });
 
 describe("SES: analysis session readiness", () => {

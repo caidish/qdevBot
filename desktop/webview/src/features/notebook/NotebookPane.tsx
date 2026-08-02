@@ -99,6 +99,17 @@ export function NotebookPane() {
   const controlSrc = controlAttach
     ? buildLabDocumentUrl(controlAttach.jupyterLabUrl, controlAttach.notebookPath)
     : null;
+  // A recovered control Session keeps its Session identity and notebook path,
+  // but owns a fresh Jupyter kernel. Keying the iframe to that authoritative
+  // kernel identity forces JupyterLab to attach the document to the new
+  // server-side Session instead of retaining the dead kernel connection.
+  // The key remains stable across required → attested → ready, so ordinary
+  // control readiness never destroys the consent frontend.
+  const controlFrameKey =
+    controlFrontend?.controlKernelId ??
+    runtime?.controlFrontend?.controlKernelId ??
+    runtime?.controlSessionId ??
+    controlAttach?.experimentId;
   const selectedIsControl = Boolean(
     selectedExperiment && controlAttach?.experimentId === selectedExperiment.experimentId,
   );
@@ -309,6 +320,7 @@ export function NotebookPane() {
 
       {controlSrc && (
         <iframe
+          key={controlFrameKey}
           className={`qdb-jupyter${controlVisible ? "" : " qdb-jupyter--keepalive"}`}
           src={controlSrc}
           title="Control Experiment JupyterLab"

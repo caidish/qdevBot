@@ -876,6 +876,13 @@ export class DesktopStore {
       if (this.pendingControlExperimentId === payload.experimentId) {
         this.pendingControlSessionId = payload.sessionId;
       }
+      const attestedControlFrontend =
+        this.state.controlFrontend?.experimentId === payload.experimentId &&
+        this.state.controlFrontend.sessionId === payload.sessionId &&
+        this.state.controlFrontend.controlKernelId === payload.controlKernelId &&
+        this.state.controlFrontend.phase === "attested"
+          ? this.state.controlFrontend
+          : null;
       // The backend grants control readiness only after the consent frontend
       // attested (fail-closed). A real start response already carries this
       // final runtime; the event keeps transports honest where readiness can
@@ -894,6 +901,9 @@ export class DesktopStore {
                 agent: "ready" as const,
                 controlExperimentId: payload.experimentId,
                 controlSessionId: payload.sessionId,
+                ...(attestedControlFrontend
+                  ? { controlFrontend: { ...attestedControlFrontend, phase: "attested" as const } }
+                  : {}),
               },
             }
           : {}),

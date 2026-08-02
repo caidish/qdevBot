@@ -1707,7 +1707,9 @@ export class MockTransport implements DesktopTransport {
                   agent: "ready",
                   controlExperimentId: payload.experimentId,
                   controlSessionId: session.sessionId,
-                  controlFrontend: undefined,
+                  controlFrontend: this.runtime.controlFrontend
+                    ? { ...this.runtime.controlFrontend, phase: "attested" }
+                    : undefined,
                 };
                 this.authoritative = { ...this.authoritative, runtime: this.runtime };
                 // The backend observes control readiness itself — the Tutorial

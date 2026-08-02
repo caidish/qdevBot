@@ -858,7 +858,7 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Separate Experiment dashboard layouts from reusable templates, including explicit save/apply and confirmed overwrite without silently mutating either artifact.
 - [x] Make the selected Experiment's bound Notebook the default WebView surface in JupyterLab single-document mode (File Browser collapsed), keep the control frontend mounted across Experiment switches, and refresh optional Compact Flow snapshots from live tool/evidence events.
 - [x] Treat Notebook execution errors as authoritative failed evidence: Tutorial completion requires zero error outputs, while Compact Flow exposes the failed Cell and its error instead of reporting a generic completed output.
-- [ ] Wire the explicit consent-frontend-required event to automatic real JupyterLab attachment; never claim control readiness before the attested event.
+- [x] Wire the explicit consent-frontend-required event to automatic real JupyterLab attachment; never claim control readiness before the attested event, and remount the bound Notebook only when recovery assigns a fresh control kernel.
 - [ ] Implement the durable hands-on Tutorial journey through the real Agent/consent/simulator/measurement/provenance/recovery/Stop path; the current sample Project bootstrap alone is not completion.
 - [x] Add the independently reviewed fail-closed PRD test registry, 365 atomic schema cases, 85-case CLI inventory, manual plan and release verifier self-tests.
 - [ ] Complete Code OSS host, built-in extension, JupyterLab embedding, full PRD UI, macOS package and clean-machine install path.
