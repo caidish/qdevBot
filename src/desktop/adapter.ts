@@ -130,7 +130,7 @@ function publicTutorialPrompt(journey: DesktopTutorialJourneyState): string {
     "Keep the plan current with todo_write as work progresses. Do not claim success before every item below has authoritative evidence.",
     `Work in the existing control notebook ${journey.notebookPath}. Add a code cell whose first line is exactly: # qdevbot-tutorial-run: ${journey.runId}`,
     "Use the bundled demo_gate.dac1 QCoDeS parameter to perform a small simulated gate scan. Add the cell with notebook_add_cell, then execute that visible cell with notebook_execute_active_cell so the existing JupyterLab consent dialog remains the only approval authority.",
-    `Use measurementId ${journey.expectedMeasurementId}. Save the CSV result at the Project-relative path ${journey.expectedOutputPath}.`,
+    `Use measurementId ${journey.expectedMeasurementId}. Save the CSV result at the Project-relative path ${journey.expectedOutputPath}. The control kernel works from this Notebook's experiments/<experiment-id> directory, so resolve the write target as Path.cwd().parents[1] / ${JSON.stringify(journey.expectedOutputPath)} while publishing the unchanged Project-relative path.`,
     "The executed cell must retain a visible output summary and call qdevbot_publish_observability with running/completed measurement progress, numeric series, and the CSV output record. Never bypass consent and never use notebook_execute_code for this Tutorial because it does not create a visible notebook cell.",
     "After the result is saved and visible, stop and wait for the guided recovery step. Do not replay an interrupted cell or measurement.",
   ].join("\n");

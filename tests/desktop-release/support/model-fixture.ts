@@ -97,7 +97,7 @@ function tutorialCell(prompt: string): string {
     "from pathlib import Path",
     `measurement_id = ${payload(measurementId)}`,
     `relative_path = ${payload(relativePath)}`,
-    "output = Path(relative_path)",
+    "output = Path.cwd().parents[1] / relative_path",
     "output.parent.mkdir(parents=True, exist_ok=True)",
     "rows = ['gate,current', '-0.2,-2e-9', '0.0,0.0', '0.2,2e-9']",
     "demo_gate.dac1(-0.2)",

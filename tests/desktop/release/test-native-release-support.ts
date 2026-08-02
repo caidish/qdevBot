@@ -382,6 +382,7 @@ describe("native Code OSS release support", () => {
       expect(cellResponse.ok).toBe(true);
       const cellResponseText = await cellResponse.text();
       expect(cellResponseText).toContain("chr(10).join(rows) + chr(10)");
+      expect(cellResponseText).toContain("Path.cwd().parents[1] / relative_path");
       expect(cellResponseText).not.toContain("time.sleep");
       expect(fixture.observation).toMatchObject({
         requestCount: 2,
