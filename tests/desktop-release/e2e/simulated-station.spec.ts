@@ -92,6 +92,10 @@ test.describe.serial("packaged simulated-Station journey", () => {
     await inspectTutorialOutputs(qdevbotWebview, measurementId);
     await finishTutorialRecovery(qdevbotWebview, appWindow);
     await expect(qdevbotWebview.getByTestId("tutorial-keep")).toBeVisible();
+    for (const testId of ["dashboard-window-close", "instrument-window-close"]) {
+      const close = qdevbotWebview.getByTestId(testId);
+      if (await close.isVisible().catch(() => false)) await close.click();
+    }
     await qdevbotWebview.getByTestId("tutorial-keep").click();
     await expect(qdevbotWebview.getByTestId("active-project-card")).toBeVisible();
   });
