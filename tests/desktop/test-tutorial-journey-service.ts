@@ -138,6 +138,62 @@ describe("DesktopTutorialJourneyService", () => {
       .toBe("control-ready");
   });
 
+  it("buffers real execution evidence until consent resolves and discards it on denial", () => {
+    const { service, state, correlate } = setup();
+    service.observe(correlate({ type: "control-ready", sessionId: "session-1" }));
+    service.recordPrompt("0".repeat(64));
+    service.observe(correlate({ type: "plan-observed", sessionId: "session-1", planSha256: PLAN_SHA256 }));
+    const recordPendingExecution = (approvalId: string) => {
+      service.observe(correlate(approvalPending(approvalId)));
+      service.observe(correlate({
+        type: "measurement",
+        sessionId: "session-1",
+        measurementId: state.expectedMeasurementId,
+        status: "completed",
+      }));
+      service.observe(correlate({
+        type: "output-recorded",
+        sessionId: "session-1",
+        measurementId: state.expectedMeasurementId,
+        outputId: `output-${approvalId}`,
+        relativePath: state.expectedOutputPath,
+        contentSha256: "a".repeat(64),
+        provenanceId: `provenance-${approvalId}`,
+      }));
+      return service.observe(correlate({
+        type: "notebook-recorded",
+        sessionId: "session-1",
+        relativePath: state.notebookPath,
+        contentSha256: "c".repeat(64),
+        executedCodeCells: 1,
+        outputCount: 1,
+        errorOutputCount: 0,
+        tutorialRunIds: [state.runId],
+      }));
+    };
+
+    expect(recordPendingExecution("approval-1")).toMatchObject({
+      phase: "approval-pending",
+      measurementCompleted: true,
+      output: { outputId: "output-approval-1" },
+      notebook: { errorOutputCount: 0 },
+    });
+    expect(service.observe(correlate(approvalResolved("approval-1", "denied")))).toMatchObject({
+      phase: "plan-observed",
+      measurementId: undefined,
+      output: undefined,
+      notebook: undefined,
+    });
+
+    recordPendingExecution("approval-2");
+    expect(service.observe(correlate(approvalResolved("approval-2", "allowed")))).toMatchObject({
+      phase: "result-recorded",
+      measurementCompleted: true,
+      output: { outputId: "output-approval-2" },
+      notebook: { errorOutputCount: 0 },
+    });
+  });
+
   it("rejects mismatched authority, skipped stages, denial, and inconsistent result evidence", () => {
     const { service, correlate, state } = setup();
     expect(() => service.observe({

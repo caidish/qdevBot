@@ -162,7 +162,10 @@ function safeProjectRelativePath(value: string): boolean {
 }
 
 function completeResultWhenProven(next: DesktopTutorialJourneyState): void {
-  if (next.measurementCompleted && next.output && next.notebook) next.phase = "result-recorded";
+  if (
+    (next.phase === "approval-resolved" || next.phase === "scan-running") &&
+    next.measurementCompleted && next.output && next.notebook
+  ) next.phase = "result-recorded";
 }
 
 /**
@@ -301,35 +304,41 @@ export class DesktopTutorialJourneyService {
           next.approvalOperation = undefined;
           next.approvalToolName = undefined;
           next.approvalDetailsSha256 = undefined;
+          next.measurementId = undefined;
+          next.measurementCompleted = undefined;
+          next.output = undefined;
+          next.notebook = undefined;
+          next.failure = undefined;
           next.phase = "plan-observed";
+        } else if (state.failure) {
+          next.phase = "failed";
         } else {
-          next.phase = "approval-resolved";
-        }
-        break;
-      case "measurement":
-        if (event.status === "running") {
-          expectPhase("approval-resolved");
-          if (event.measurementId !== state.expectedMeasurementId) {
-            throw new Error("Tutorial measurement does not match the guided run identity.");
-          }
-          next.measurementId = requireId(event.measurementId, "Tutorial measurement ID");
-          next.phase = "scan-running";
-        } else {
-          expectPhase("scan-running");
-          if (event.measurementId !== state.expectedMeasurementId) {
-            throw new Error("Tutorial measurement does not match the guided run identity.");
-          }
-          if (event.measurementId !== state.measurementId) throw new Error("Tutorial measurement identity changed.");
-          if (event.status === "completed") next.measurementCompleted = true;
-          else {
-            next.phase = "failed";
-            next.failure = event.status === "failed" ? "measurement-failed" : "measurement-aborted";
-          }
+          next.phase = state.measurementId ? "scan-running" : "approval-resolved";
           completeResultWhenProven(next);
         }
         break;
+      case "measurement":
+        expectPhase("approval-pending", "approval-resolved", "scan-running");
+        if (event.measurementId !== state.expectedMeasurementId) {
+          throw new Error("Tutorial measurement does not match the guided run identity.");
+        }
+        if (state.measurementId !== undefined && event.measurementId !== state.measurementId) {
+          throw new Error("Tutorial measurement identity changed.");
+        }
+        next.measurementId = requireId(event.measurementId, "Tutorial measurement ID");
+        if (event.status === "running") {
+          if (state.phase !== "approval-pending") next.phase = "scan-running";
+        } else if (event.status === "completed") {
+          next.measurementCompleted = true;
+          if (state.phase !== "approval-pending") next.phase = "scan-running";
+        } else {
+          next.failure = event.status === "failed" ? "measurement-failed" : "measurement-aborted";
+          if (state.phase !== "approval-pending") next.phase = "failed";
+        }
+        completeResultWhenProven(next);
+        break;
       case "output-recorded":
-        expectPhase("scan-running");
+        expectPhase("approval-pending", "approval-resolved", "scan-running");
         if (!state.measurementCompleted || event.measurementId !== state.measurementId) {
           throw new Error("Tutorial output must match a completed Tutorial measurement.");
         }
@@ -348,7 +357,7 @@ export class DesktopTutorialJourneyService {
         completeResultWhenProven(next);
         break;
       case "notebook-recorded":
-        expectPhase("approval-resolved", "scan-running");
+        expectPhase("approval-pending", "approval-resolved", "scan-running");
         if (normalize(event.relativePath) !== normalize(state.notebookPath)) {
           throw new Error("Tutorial notebook evidence does not match the guided control notebook.");
         }
@@ -426,7 +435,7 @@ export class DesktopTutorialJourneyService {
     if (
       state.phase === "approval-pending" ||
       state.phase === "approval-resolved" ||
-      (state.phase === "scan-running" && state.measurementCompleted !== true)
+      state.phase === "scan-running"
     ) {
       next.phase = "plan-observed";
       next.approvalId = undefined;
@@ -436,6 +445,9 @@ export class DesktopTutorialJourneyService {
       next.approvalDetailsSha256 = undefined;
       next.measurementId = undefined;
       next.measurementCompleted = undefined;
+      next.output = undefined;
+      next.notebook = undefined;
+      next.failure = undefined;
     }
     next.updatedAt = new Date().toISOString();
     writeJsonAtomic(this.statePath, next);
