@@ -132,6 +132,7 @@ export async function inspectTutorialOutputs(qdevbot: Frame, measurementId: stri
   await expect(openDashboard).toHaveCount(1);
   await openDashboard.click();
   await expect(await unique(qdevbot, "dashboard-window")).toBeVisible();
+  await expect(await unique(qdevbot, "dashboard-empty")).toBeVisible();
   await (await unique(qdevbot, "dashboard-add-toggle")).click();
   await (await unique(qdevbot, "dashboard-add-kind")).selectOption("progress");
   await (await unique(qdevbot, "dashboard-add-title")).fill("Tutorial progress");

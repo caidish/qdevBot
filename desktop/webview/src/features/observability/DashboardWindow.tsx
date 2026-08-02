@@ -68,7 +68,13 @@ export function DashboardWindow() {
             >
               {dashboard.saving ? "Saving…" : "Save layout"}
             </button>
-            <button className="qdb-button" onClick={() => setAdding(!adding)} data-testid="dashboard-add-toggle">
+            <button
+              className="qdb-button"
+              onClick={() => setAdding(!adding)}
+              disabled={dashboard.loading}
+              title={dashboard.loading ? "Wait for this Experiment's layout to finish loading" : undefined}
+              data-testid="dashboard-add-toggle"
+            >
               + Card
             </button>
           </div>
@@ -154,7 +160,7 @@ export function DashboardWindow() {
           )}
 
           {dashboard.loading ? (
-            <p className="qdb-empty-hint">Loading layout…</p>
+            <p className="qdb-empty-hint" data-testid="dashboard-loading">Loading layout…</p>
           ) : dashboard.cards.length === 0 ? (
             <p className="qdb-empty-hint" data-testid="dashboard-empty">
               No cards yet. Add a progress, time-series, 2D map, status, or reading card bound to a live source.
