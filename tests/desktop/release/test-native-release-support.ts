@@ -380,7 +380,9 @@ describe("native Code OSS release support", () => {
       expect(responseText).toContain('"name":"todo_write"');
       const cellResponse = await request();
       expect(cellResponse.ok).toBe(true);
-      expect(await cellResponse.text()).toContain("chr(10).join(rows) + chr(10)");
+      const cellResponseText = await cellResponse.text();
+      expect(cellResponseText).toContain("chr(10).join(rows) + chr(10)");
+      expect(cellResponseText).not.toContain("time.sleep");
       expect(fixture.observation).toMatchObject({
         requestCount: 2,
         requestModels: ["qdevbot-deterministic", "qdevbot-deterministic"],

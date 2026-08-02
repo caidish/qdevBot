@@ -95,7 +95,6 @@ function tutorialCell(prompt: string): string {
   return [
     `# qdevbot-tutorial-run: ${runId}`,
     "from pathlib import Path",
-    "import time",
     `measurement_id = ${payload(measurementId)}`,
     `relative_path = ${payload(relativePath)}`,
     "output = Path(relative_path)",
@@ -103,7 +102,6 @@ function tutorialCell(prompt: string): string {
     "rows = ['gate,current', '-0.2,-2e-9', '0.0,0.0', '0.2,2e-9']",
     "demo_gate.dac1(-0.2)",
     "qdevbot_publish_observability({'measurements': [{'measurementId': measurement_id, 'completed': 1, 'total': 3, 'unit': 'points', 'status': 'running', 'series': {'current': [{'x': -0.2, 'y': -2e-9}]}}], 'outputs': []})",
-    "time.sleep(1.25)",
     "demo_gate.dac1(0.2)",
     // InstrMCP intentionally normalizes literal \n sequences in Agent-authored
     // cell content. chr(10) keeps this deterministic fixture valid across that
