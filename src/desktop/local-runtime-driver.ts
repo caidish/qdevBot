@@ -19,6 +19,7 @@ import {
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { Writable } from "node:stream";
 import { InstrMCPAdapter, unwrapMCPResult } from "../mcp/instrmcp-adapter.js";
 import type {
   DesktopMcpEndpoint,
@@ -298,6 +299,12 @@ interface RuntimeFilesystemIdentity {
   ino: string;
 }
 
+interface RuntimeExecutableEvidence extends RuntimeFilesystemIdentity {
+  sha256: string;
+  size: string;
+  mtimeNs: string;
+}
+
 function runtimeFilesystemIdentity(path: string, label: string): RuntimeFilesystemIdentity {
   const entry = lstatSync(path, { bigint: true });
   if (entry.isSymbolicLink()) throw new Error(`${label} must not be a symbolic link.`);
@@ -313,6 +320,45 @@ function sameRuntimeFilesystemIdentity(
   right: RuntimeFilesystemIdentity,
 ): boolean {
   return left.canonicalPath === right.canonicalPath && left.dev === right.dev && left.ino === right.ino;
+}
+
+function runtimeExecutableEvidence(path: string): RuntimeExecutableEvidence {
+  const namedBefore = lstatSync(path, { bigint: true });
+  const canonicalPath = realpathSync(path);
+  const targetBefore = lstatSync(canonicalPath, { bigint: true });
+  if (!targetBefore.isFile() || (targetBefore.mode & 0o111n) === 0n) {
+    throw new Error("Managed Desktop Python must resolve to an executable regular file.");
+  }
+  const bytes = readFileSync(canonicalPath);
+  const namedAfter = lstatSync(path, { bigint: true });
+  const canonicalAfter = realpathSync(path);
+  const targetAfter = lstatSync(canonicalAfter, { bigint: true });
+  if (
+    namedBefore.dev !== namedAfter.dev
+    || namedBefore.ino !== namedAfter.ino
+    || canonicalAfter !== canonicalPath
+    || targetBefore.dev !== targetAfter.dev
+    || targetBefore.ino !== targetAfter.ino
+    || targetBefore.size !== targetAfter.size
+    || targetBefore.mtimeNs !== targetAfter.mtimeNs
+  ) {
+    throw new Error("Managed Desktop Python changed while its executable identity was captured.");
+  }
+  return {
+    canonicalPath,
+    dev: targetAfter.dev.toString(),
+    ino: targetAfter.ino.toString(),
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    size: targetAfter.size.toString(),
+    mtimeNs: targetAfter.mtimeNs.toString(),
+  };
+}
+
+function sameRuntimeExecutableEvidence(
+  left: RuntimeExecutableEvidence,
+  right: RuntimeExecutableEvidence,
+): boolean {
+  return canonicalJson(left) === canonicalJson(right);
 }
 
 function isStrictlyContained(parentPath: string, childPath: string): boolean {
@@ -1050,7 +1096,8 @@ function isolatedJupyterModuleLauncher(importPaths: readonly string[]): string {
     "config_arg = next((arg for arg in sys.argv if arg.startswith('--config=')), None)",
     "challenge = os.environ.get('QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE')",
     "attestation_fd = os.environ.get('QDEVBOT_RUNTIME_ATTESTATION_FD')",
-    "if config_arg and challenge and attestation_fd:",
+    "acceptance_fd = os.environ.get('QDEVBOT_RUNTIME_ACCEPTANCE_FD')",
+    "if config_arg and challenge and attestation_fd and acceptance_fd:",
     "    config_path = os.path.realpath(config_arg.split('=', 1)[1])",
     "    config_bytes = open(config_path, 'rb').read()",
     "    config_text = config_bytes.decode('utf-8')",
@@ -1065,6 +1112,7 @@ function isolatedJupyterModuleLauncher(importPaths: readonly string[]): string {
     "        return {'canonicalPath': os.path.realpath(path), 'dev': str(stat.st_dev), 'ino': str(stat.st_ino)}",
     "    attestation = {'schemaVersion': 1, 'challenge': challenge, 'pid': os.getpid(), 'configSha256': hashlib.sha256(config_bytes).hexdigest(), 'runtimeIdentity': identity(runtime_path), 'configIdentity': identity(config_path), 'workspaceIdentity': identity(workspace_path), 'kernelsIdentity': identity(kernels_path), 'jupyterRuntimeIdentity': identity(jupyter_runtime_path), 'analysisKernelJsonSha256': hashlib.sha256(open(kernel_json_path, 'rb').read()).hexdigest()}",
     "    os.write(int(attestation_fd), (json.dumps(attestation, sort_keys=True) + '\\n').encode('utf-8'))",
+    "    if os.read(int(acceptance_fd), 32).strip() != b'accepted': raise RuntimeError('parent rejected Jupyter runtime attestation')",
     "runpy.run_module('jupyter', run_name='__main__', alter_sys=True)",
   ].join("\n");
 }
@@ -1965,6 +2013,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       }
       if (this.child && this.baseUrl && this.token) return { url: embeddedJupyterLabUrl(this.baseUrl, this.token) };
       if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
+      const expectedPythonEvidence = runtimeExecutableEvidence(this.pythonPath);
 
       const configuredRuntimeRoot = resolve(this.runtimeRoot);
       assertRuntimeRootOutsideGlobalWorkspace(configuredRuntimeRoot);
@@ -2131,7 +2180,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         JUPYTER_RUNTIME_DIR: requestedJupyterRuntime,
         QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE: challenge,
         QDEVBOT_RUNTIME_ATTESTATION_FD: "3",
+        QDEVBOT_RUNTIME_ACCEPTANCE_FD: "4",
       };
+      if (!sameRuntimeExecutableEvidence(runtimeExecutableEvidence(this.pythonPath), expectedPythonEvidence)) {
+        throw new Error("Managed Desktop Python identity changed after validation; JupyterLab was not launched.");
+      }
       const child = spawn(this.pythonPath, [
         "-I",
         "-S",
@@ -2143,7 +2196,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       ], {
         cwd: requestedProjectPath,
         env: childEnvironment,
-        stdio: ["ignore", logFd, logFd, "pipe"],
+        stdio: ["ignore", logFd, logFd, "pipe", "pipe"],
       });
       candidateChild = child;
       closeSync(logFd);
@@ -2156,12 +2209,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         });
       });
       const baseUrl = `http://127.0.0.1:${port}`;
-      const attestationPromise = this.readRuntimeAttestation(child);
-      const readyAndAttested = Promise.all([
-        this.waitForJupyter(baseUrl, token, child),
-        attestationPromise,
+      const attestation = await Promise.race([
+        this.readRuntimeAttestation(child),
+        launchFailure,
       ]);
-      const [, attestation] = await Promise.race([readyAndAttested, launchFailure]);
       validateCandidatePaths();
       const expectedAttestation = {
         schemaVersion: 1,
@@ -2178,25 +2229,38 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (canonicalJson(attestation) !== canonicalJson(expectedAttestation)) {
         throw new Error("Jupyter child runtime attestation did not match the exact challenge and consumed runtime identities.");
       }
-      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
-      for (const [path, expectedIdentity, label] of [
-        [requestedRuntimePath, expectedRuntimeIdentity, "Project runtime directory"],
-        [requestedConfigPath, expectedConfigIdentity, "Project Jupyter configuration"],
-        [requestedWorkspacePath, expectedWorkspaceIdentity, "Project Jupyter workspace directory"],
-        [requestedKernelsPath, expectedKernelsIdentity, "Project Jupyter kernels directory"],
-        [requestedJupyterRuntime, expectedJupyterRuntimeIdentity, "Project Jupyter runtime directory"],
-      ] as const) {
-        if (!sameRuntimeFilesystemIdentity(runtimeFilesystemIdentity(path, label), expectedIdentity)) {
-          throw new Error(`${label} identity changed before startup commit.`);
+      const validateAttestedCandidate = (): void => {
+        for (const [path, expectedIdentity, label] of [
+          [requestedRuntimePath, expectedRuntimeIdentity, "Project runtime directory"],
+          [requestedConfigPath, expectedConfigIdentity, "Project Jupyter configuration"],
+          [requestedWorkspacePath, expectedWorkspaceIdentity, "Project Jupyter workspace directory"],
+          [requestedKernelsPath, expectedKernelsIdentity, "Project Jupyter kernels directory"],
+          [requestedJupyterRuntime, expectedJupyterRuntimeIdentity, "Project Jupyter runtime directory"],
+        ] as const) {
+          if (!sameRuntimeFilesystemIdentity(runtimeFilesystemIdentity(path, label), expectedIdentity)) {
+            throw new Error(`${label} identity changed before startup commit.`);
+          }
         }
-      }
-      if (createHash("sha256").update(readFileSync(requestedConfigPath)).digest("hex") !== configSha256) {
-        throw new Error("Project Jupyter configuration changed before startup commit.");
-      }
-      if (createHash("sha256").update(readFileSync(requestedKernelJsonPath)).digest("hex") !== analysisKernelJsonSha256) {
-        throw new Error("Project analysis kernelspec changed before startup commit.");
-      }
-      validateCandidatePaths();
+        if (createHash("sha256").update(readFileSync(requestedConfigPath)).digest("hex") !== configSha256) {
+          throw new Error("Project Jupyter configuration changed before startup commit.");
+        }
+        if (createHash("sha256").update(readFileSync(requestedKernelJsonPath)).digest("hex") !== analysisKernelJsonSha256) {
+          throw new Error("Project analysis kernelspec changed before startup commit.");
+        }
+        validateCandidatePaths();
+      };
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+      validateAttestedCandidate();
+      await Promise.race([
+        this.acceptRuntimeAttestation(child),
+        launchFailure,
+      ]);
+      await Promise.race([
+        this.waitForJupyter(baseUrl, token, child),
+        launchFailure,
+      ]);
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+      validateAttestedCandidate();
 
       startupPending = false;
       this.projectPath = requestedProjectPath;
@@ -3736,6 +3800,28 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       }, Math.max(100, this.startTimeoutMs - 50));
       output.on("data", onData);
       output.on("error", onError);
+    });
+  }
+
+  private async acceptRuntimeAttestation(child: ChildProcess): Promise<void> {
+    const input = child.stdio[4] as Writable | null | undefined;
+    if (!input || typeof input.end !== "function") {
+      throw new Error("Jupyter child runtime acceptance channel is unavailable.");
+    }
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      let settled = false;
+      const finish = (callback: () => void): void => {
+        if (settled) return;
+        settled = true;
+        input.off("error", onError);
+        callback();
+      };
+      const onError = (error: Error): void => finish(() => rejectPromise(new Error(
+        `Jupyter child runtime acceptance channel failed: ${error.message}`,
+        { cause: error },
+      )));
+      input.once("error", onError);
+      input.end("accepted\n", "utf8", () => finish(resolvePromise));
     });
   }
 
