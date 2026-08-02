@@ -161,7 +161,7 @@ describe("Workbench WebApp CSP inventory", () => {
       "features/welcome/WelcomeScreen.tsx",
       "features/welcome/WelcomeScreen.tsx",
     ].sort());
-    expect(forms.map((entry) => staticAttributeValue(entry, "data-qdevbot-form-id")).sort()).toEqual([
+    expect(forms.map((entry) => staticAttributeValue(entry, "data-testid")).sort()).toEqual([
       "experiment-create", "model-add-form", "driver-stage-form", "assistant-create-form", "assistant-resume-form",
       "record-output-form", "builder-form", "open-project-form", "new-project-form", "import-station-form",
       "endpoint-form", "dashboard-template-form", "dashboard-add-form", "save-provider-form", "diagnostics-export-form",

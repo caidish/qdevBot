@@ -163,6 +163,7 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
 
           <form
             className="qdb-form-row"
+            data-testid="assistant-create-form"
             onSubmit={(event) => {
               event.preventDefault();
               void store.wizardStart(name);
@@ -197,6 +198,7 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
             <summary>Advanced: resume by exact draft ID</summary>
             <form
               className="qdb-form-row"
+              data-testid="assistant-resume-form"
               onSubmit={(event) => {
                 event.preventDefault();
                 void store.wizardLoadDraft(resumeId);

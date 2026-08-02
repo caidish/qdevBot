@@ -93,7 +93,7 @@ export function DashboardWindow() {
             </button>
           </div>
 
-          <form className="qdb-dash-template" onSubmit={async (event) => {
+          <form className="qdb-dash-template" data-testid="dashboard-template-form" onSubmit={async (event) => {
             event.preventDefault();
             if (!templateName.trim()) return;
             const result = await store.saveDashboardTemplate(templateName.trim());

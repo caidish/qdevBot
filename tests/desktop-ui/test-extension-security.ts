@@ -57,8 +57,9 @@ describe("EXTSEC: production contains no packaged test-report channel", () => {
   it("ships only host-internal bridge commands and no environment-triggered report writer", () => {
     const extension = readFileSync(new URL("../../desktop/extension/src/extension.ts", import.meta.url), "utf8");
     const commands = readFileSync(new URL("../../desktop/extension/src/commands.ts", import.meta.url), "utf8");
+    const router = readFileSync(new URL("../../desktop/extension/src/workbench-command-router.ts", import.meta.url), "utf8");
     const transport = readFileSync(new URL("../../desktop/webview/src/transport/vscode.ts", import.meta.url), "utf8");
-    const source = `${extension}\n${commands}\n${transport}`;
+    const source = `${extension}\n${commands}\n${router}\n${transport}`;
     for (const command of ["qdevbot.internal.attach", "qdevbot.internal.request", "qdevbot.internal.detach"]) {
       expect(source).toContain(`registerCommand("${command}"`);
     }
@@ -84,17 +85,16 @@ describe("EXTSEC: command-only primary-host boundary", () => {
     ]) expect(extension, forbidden).not.toContain(forbidden);
   });
 
-  it("statically denies iframe access to all three host-authoritative safety methods", () => {
-    const routerUrl = new URL("../../desktop/extension/src/workbench-command-router.ts", import.meta.url);
-    expect(existsSync(routerUrl), "command-only Workbench router is required").toBe(true);
-    const router = readFileSync(routerUrl, "utf8");
+  it("statically denies iframe access to all three host-authoritative safety methods at the primary host", () => {
+    const patchUrl = new URL("../../desktop/shell/patches/0005-qdevbot-primary-workbench.patch", import.meta.url);
+    expect(existsSync(patchUrl), "primary Workbench host patch is required").toBe(true);
+    const patch = readFileSync(patchUrl, "utf8");
     for (const method of [
       "experiment.stop.preview",
       "experiment.stop",
       "experiment.emergencyStop",
-    ]) expect(router).toContain(method);
-    expect(router).toContain("HOST_SAFETY_AUTHORITY");
-    expect(router).toContain("session.stop");
+    ]) expect(patch).toContain(`'${method}'`);
+    expect(patch).toMatch(/if \(\['experiment\.stop\.preview', 'experiment\.stop', 'experiment\.emergencyStop'\]\.includes\(envelope\.method\)\) throw codedError\('HOST_SAFETY_AUTHORITY'\)/);
   });
 
   it("lets the trusted webview focus Stop without activating host safety authority", () => {
