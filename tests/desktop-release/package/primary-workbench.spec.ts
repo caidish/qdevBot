@@ -27,6 +27,7 @@ const EXACT_MENU_LEAF_LABELS = [
   "About QDevBot Desktop",
   "Advanced Terminal",
   "Back to QDevBot",
+  "Close Window",
   "Emergency Stop",
   "Hide Others",
   "Hide QDevBot Desktop",

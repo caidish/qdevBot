@@ -407,7 +407,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       ]);
       return flatten(Menu.getApplicationMenu()?.items ?? []);
     });
-    for (const required of ["Home", "Stations", "Settings", "Stop Experiment", "Emergency Stop", "Advanced Terminal", "Zoom In", "Zoom Out", "Reset Zoom", "Quit QDevBot Desktop"]) {
+    for (const required of ["Home", "Stations", "Settings", "Close Window", "Stop Experiment", "Emergency Stop", "Advanced Terminal", "Zoom In", "Zoom Out", "Reset Zoom", "Quit QDevBot Desktop"]) {
       expect(menu.filter((label) => label === required)).toHaveLength(1);
     }
     expect(menu.join("\n")).not.toMatch(/Open (?:File|Folder|Workspace)|Profiles|Extensions|Command Palette|Developer|Tasks|^Run$|^Go$|^View$/m);

@@ -827,7 +827,9 @@
 +}
 --- /dev/null
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,318 @@
++import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
++import { KeybindingWeight, KeybindingsRegistry } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 +import { createQdevbotBridgeRouter } from '../common/qdevbotBridgeRouter.js';
 +import { createQdevbotSafetyChrome, createQdevbotSafetyClient, getQdevbotSafetyChrome } from './qdevbotSafetyClient.js';
 +import { resolveQdevbotWorkbenchServices } from './qdevbotWorkbenchServices.js';
@@ -841,6 +843,11 @@
 +globalThis.__qdevbotAttachWorkbenchServices = (services) => acceptWorkbenchServices(services);
 +
 +const fatalActions = ['Retry', 'Diagnostics', 'Quit'];
++KeybindingsRegistry.registerKeybindingRule({
++	id: 'workbench.action.closeWindow',
++	weight: KeybindingWeight.WorkbenchContrib + 100,
++	primary: KeyMod.CtrlCmd | KeyCode.KeyW,
++});
 +
 +async function startQdevbotWorkbench(): Promise<void> {
 +	const productTitle = 'QDevBot Desktop';
@@ -1501,7 +1508,7 @@
  
  		// If we don't have a menu yet, set it to null to avoid the electron menu.
  		// This should only happen on the first launch ever
-@@ -374,6 +378,48 @@
+@@ -374,6 +378,50 @@
  		}
  
  		// Dispose of older menus after some time
@@ -1516,6 +1523,8 @@
 +			applicationMenu.append(new MenuItem({ id: 'qdevbot.about', label: 'About QDevBot Desktop', click: invoke('workbench.action.showAboutDialog') }));
 +			applicationMenu.append(__separator__());
 +			applicationMenu.append(new MenuItem({ id: 'qdevbot.settings', label: 'Settings', accelerator: 'Command+,', click: invoke('qdevbot.action.settings') }));
++			applicationMenu.append(__separator__());
++			applicationMenu.append(new MenuItem({ id: 'qdevbot.closeWindow', label: 'Close Window', accelerator: 'Command+W', click: invoke('workbench.action.closeWindow') }));
 +			applicationMenu.append(__separator__());
 +			applicationMenu.append(new MenuItem({ label: 'Hide QDevBot Desktop', accelerator: 'Command+H', role: 'hide' }));
 +			applicationMenu.append(new MenuItem({ label: 'Hide Others', accelerator: 'Command+Alt+H', role: 'hideOthers' }));

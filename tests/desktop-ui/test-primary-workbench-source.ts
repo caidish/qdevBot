@@ -387,6 +387,17 @@ describe("primary Workbench executable source architecture", () => {
       return node.initializer.elements.flatMap((element) => ts.isStringLiteral(element) ? [element.text] : []);
     });
     expect(fatalActions).toEqual(["Retry", "Diagnostics", "Quit"]);
+    const closeWindowBindings = calls(host, "registerKeybindingRule").filter((call) => (
+      ts.isObjectLiteralExpression(call.arguments[0])
+      && call.arguments[0].properties.some((property) => (
+        ts.isPropertyAssignment(property)
+        && property.name.getText(host) === "id"
+        && ts.isStringLiteral(property.initializer)
+        && property.initializer.text === "workbench.action.closeWindow"
+      ))
+    ));
+    expect(closeWindowBindings, "QDevBot must own one unconditional Cmd+W close-window binding above stock editor bindings").toHaveLength(1);
+    expect(closeWindowBindings[0].arguments[0].getText(host)).toContain("KeyMod.CtrlCmd | KeyCode.KeyW");
   });
 
   it("WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work", () => {
