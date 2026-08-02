@@ -675,6 +675,7 @@ export class DesktopStore {
   private provenanceLoadSequence = 0;
   private externalDataSequence = 0;
   private runtimeStatusSequence = 0;
+  private settingsLoadPromise: Promise<void> | null = null;
   private readonly observabilityRevisionBySession = new Map<string, number>();
   private hydrateRequestSequence = 0;
   private pendingControlExperimentId: string | null = null;
@@ -2292,7 +2293,7 @@ export class DesktopStore {
       );
       return false;
     }
-    if (!model && !this.state.settings.defaultModel && !this.state.settings.loading) {
+    if (!model && !this.state.settings.defaultModel) {
       await this.loadSettings();
     }
     const effectiveModel = model ?? this.state.settings.defaultModel;
@@ -4793,12 +4794,12 @@ export class DesktopStore {
   // ---------- settings (BYOK) ----------
 
   loadSettings = async (): Promise<void> => {
+    if (this.settingsLoadPromise) return this.settingsLoadPromise;
     this.set({ settings: { ...this.state.settings, loading: true, error: null } });
-    try {
-      const [config, models] = await Promise.all([
-        this.client.call("config.get", {}),
-        this.client.call("model.list", {}),
-      ]);
+    const loading = Promise.all([
+      this.client.call("config.get", {}),
+      this.client.call("model.list", {}),
+    ]).then(([config, models]) => {
       this.set({
         settings: {
           ...this.state.settings,
@@ -4810,8 +4811,14 @@ export class DesktopStore {
           models: models.models,
         },
       });
-    } catch (error) {
+    }).catch((error: unknown) => {
       this.set({ settings: { ...this.state.settings, loading: false, error: describeError(error) } });
+    });
+    this.settingsLoadPromise = loading;
+    try {
+      await loading;
+    } finally {
+      if (this.settingsLoadPromise === loading) this.settingsLoadPromise = null;
     }
   };
 

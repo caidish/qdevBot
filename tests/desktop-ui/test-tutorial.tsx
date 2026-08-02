@@ -86,6 +86,20 @@ class DropTutorialEventsTransport extends MockTransport {
   }
 }
 
+class HeldSettingsTransport extends MockTransport {
+  releaseSettings!: () => void;
+  private readonly settingsGate = new Promise<void>((resolve) => {
+    this.releaseSettings = resolve;
+  });
+
+  override async request(request: DesktopRequest): Promise<DesktopResponse> {
+    if (request.method === "config.get" || request.method === "model.list") {
+      await this.settingsGate;
+    }
+    return super.request(request);
+  }
+}
+
 describe("TUT: Tutorial journey", () => {
   it("TUT-1 Skip is prefs-only — zero requests, no project, and re-show works", async () => {
     const { store, transport } = await renderWelcome();
@@ -117,6 +131,27 @@ describe("TUT: Tutorial journey", () => {
     expect(second.tutorialId).toBe(first.tutorialId);
     expect(second.runId).toBe(first.runId);
     expect(store.getState().recents.filter((entry) => entry.name === "QDevBot Tutorial").length).toBe(before);
+  });
+
+  it("TUT-2a starting control waits for the in-flight model settings instead of navigating away", async () => {
+    const transport = new HeldSettingsTransport({ latency: 0 });
+    const { store } = await renderWelcome(transport);
+    await createTutorial();
+    expect(store.getState().settings.loading).toBe(true);
+
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.click(screen.getByTestId("tutorial-start-control"));
+    await act(async () => Promise.resolve());
+
+    expect(store.getState().screen).toBe("workspace");
+    expect(screen.getByTestId("tutorial-guide")).toBeTruthy();
+    expect(requestSpy.mock.calls.some(([request]) => request.method === "experiment.start")).toBe(false);
+
+    transport.releaseSettings();
+    await waitFor(() => {
+      expect(screen.getByTestId("tutorial-phase").textContent).toContain("Control is ready");
+    });
+    expect(requestSpy.mock.calls.filter(([request]) => request.method === "experiment.start")).toHaveLength(1);
   });
 
   it("TUT-3 the prompt action is gated on authoritative control-ready and fires the exact payload", async () => {
