@@ -856,6 +856,7 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Capture bounded, redacted Experiment-scoped Agent, InstrMCP, Jupyter, runtime and safety-provider raw logs; expose validated list/read pagination in Audit & Data and include the same evidence in diagnostics exports.
 - [x] Complete the read-only Instrument List truth path: control-owner task attribution, stale/disconnected semantics, driver identity/revision/logs, active QCoDeS validator bounds, and fail-closed out-of-range health gates; prove the real JupyterLab + instrMCP + QCoDeS simulator stack.
 - [x] Separate Experiment dashboard layouts from reusable templates, including explicit save/apply and confirmed overwrite without silently mutating either artifact.
+- [x] Make the selected Experiment's bound Notebook the default WebView surface in JupyterLab single-document mode (File Browser collapsed), keep the control frontend mounted across Experiment switches, and refresh optional Compact Flow snapshots from live tool/evidence events.
 - [ ] Wire the explicit consent-frontend-required event to automatic real JupyterLab attachment; never claim control readiness before the attested event.
 - [ ] Implement the durable hands-on Tutorial journey through the real Agent/consent/simulator/measurement/provenance/recovery/Stop path; the current sample Project bootstrap alone is not completion.
 - [x] Add the independently reviewed fail-closed PRD test registry, 365 atomic schema cases, 85-case CLI inventory, manual plan and release verifier self-tests.

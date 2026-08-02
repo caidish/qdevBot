@@ -722,6 +722,17 @@ button:disabled {
   gap: 2px;
 }
 
+.qdb-notebook-bound-path {
+  min-width: 0;
+  max-width: 32%;
+  overflow: hidden;
+  color: var(--qdb-text-tertiary);
+  font-family: var(--qdb-font-mono);
+  font-size: var(--qdb-font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .qdb-tab {
   padding: 4px 10px;
   border: 0;
@@ -744,6 +755,13 @@ button:disabled {
   flex: 1;
   overflow-y: auto;
   padding: var(--qdb-space-3);
+}
+
+.qdb-cellflow-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--qdb-space-2);
 }
 
 .qdb-cellcard {

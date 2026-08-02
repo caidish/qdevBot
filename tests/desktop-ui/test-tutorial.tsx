@@ -181,7 +181,7 @@ describe("TUT: Tutorial journey", () => {
     await createTutorial();
     await startTutorialControl();
     const keptAliveFrontend = screen.getByTestId("jupyter-iframe");
-    expect(keptAliveFrontend.getAttribute("aria-hidden")).toBe("true");
+    expect(keptAliveFrontend.getAttribute("aria-hidden")).toBe("false");
     await sendPromptAndAwait("Consent is pending");
 
     const guide = screen.getByTestId("tutorial-guide");
@@ -194,7 +194,7 @@ describe("TUT: Tutorial journey", () => {
     const iframe = (await screen.findByTestId("jupyter-iframe")) as HTMLIFrameElement;
     expect(iframe).toBe(keptAliveFrontend);
     expect(iframe.getAttribute("aria-hidden")).toBe("false");
-    expect(iframe.src).toContain("/lab/tree/experiment.ipynb");
+    expect(iframe.src).toContain("/doc/tree/experiment.ipynb");
   });
 
   it("TUT-6 stale tutorial.updated is ignored and a reload restores the exact phase", async () => {
@@ -241,7 +241,9 @@ describe("TUT: Tutorial journey", () => {
     expect(store.getState().notebookTab).toBe("audit");
 
     fireEvent.click(screen.getByTestId("tutorial-open-notebook"));
-    await screen.findByTestId("cell-flow");
+    const iframe = await screen.findByTestId("jupyter-iframe");
+    expect(iframe.getAttribute("aria-hidden")).toBe("false");
+    expect((iframe as HTMLIFrameElement).src).toContain("/doc/tree/experiment.ipynb");
     expect(store.getState().notebookTab).toBe("notebook");
   });
 

@@ -4,12 +4,25 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { buildLabFileUrl, labRootUrl, parseLoopbackLabUrl } from "../../desktop/webview/src/transport/laburl";
+import {
+  buildLabDocumentUrl,
+  buildLabFileUrl,
+  labRootUrl,
+  parseLoopbackLabUrl,
+} from "../../desktop/webview/src/transport/laburl";
 
 describe("NB-URL: JupyterLab URL construction", () => {
   it("NB-URL-1 builds /lab/tree/<path> BEFORE the token query, never appending after it", () => {
     const url = buildLabFileUrl("http://127.0.0.1:8888/lab?token=abc123", "experiments/exp1/run.ipynb");
     expect(url).toBe("http://127.0.0.1:8888/lab/tree/experiments/exp1/run.ipynb?token=abc123");
+  });
+
+  it("NB-URL-1b builds /doc/tree for an embedded notebook with collapsed side areas", () => {
+    const url = buildLabDocumentUrl(
+      "http://127.0.0.1:8888/lab?token=abc123",
+      "experiments/exp1/run.ipynb",
+    );
+    expect(url).toBe("http://127.0.0.1:8888/doc/tree/experiments/exp1/run.ipynb?token=abc123");
   });
 
   it("NB-URL-2 encodes spaces and unicode per segment", () => {

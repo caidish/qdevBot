@@ -775,6 +775,10 @@ export class DesktopStore {
         isError: payload.isError,
         status: "done",
       });
+      const experimentId = this.state.selection.experimentId;
+      if (experimentId && (!event.experimentId || event.experimentId === experimentId)) {
+        void this.loadNotebook(experimentId);
+      }
     });
     client.on("agent.error", (payload, event) => {
       if (!this.forCurrent(event, "agent.error", payload)) return;
@@ -811,6 +815,17 @@ export class DesktopStore {
         journey.sessionLineage.length < current.sessionLineage.length
       ) return;
       this.set({ tutorial: journey });
+    });
+    client.on("notebook.evidence", (_payload, event) => {
+      const project = this.state.project;
+      const experimentId = this.state.selection.experimentId;
+      if (
+        !project ||
+        !experimentId ||
+        event.projectId !== project.projectId ||
+        event.experimentId !== experimentId
+      ) return;
+      void this.loadNotebook(experimentId);
     });
     client.on("experiment.control.frontend.required", (payload, event) => {
       if (!this.forControlLifecycleEvent(payload.experimentId, payload.sessionId, event)) return;
@@ -2230,7 +2245,11 @@ export class DesktopStore {
       };
       this.client.setSessionContext(null);
       this.restoreViewForCurrentContext();
-      this.set({ project: updated, selection: { experimentId: experiment.experimentId, sessionId: null } });
+      this.set({
+        project: updated,
+        selection: { experimentId: experiment.experimentId, sessionId: null },
+        notebookTab: "notebook",
+      });
       void this.loadDashboardLayout(experiment.experimentId);
       this.pushToast("success", "Experiment created", experiment.name);
       return true;
@@ -2303,6 +2322,7 @@ export class DesktopStore {
         project: updated,
         runtime,
         selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
+        notebookTab: "notebook",
         agentSessionId: session.sessionId,
         measurements: this.state.measurementsByExperiment[experiment.experimentId] ?? {},
         measurementRetention: this.state.measurementRetentionByExperiment[experiment.experimentId] ?? { measurementsTruncated: false },
@@ -3079,6 +3099,7 @@ export class DesktopStore {
           experimentId: firstExperiment?.experimentId ?? null,
           sessionId: null,
         },
+        notebookTab: "notebook",
         agentSessionId: null,
       });
       this.hydrateControlFrontend(result.runtime);
@@ -4458,6 +4479,7 @@ export class DesktopStore {
     this.restoreViewForCurrentContext();
     this.set({
       selection: { experimentId: experiment.experimentId, sessionId: null },
+      notebookTab: "notebook",
       agentSessionId: null,
       measurements: this.state.measurementsByExperiment[experiment.experimentId] ?? {},
       measurementRetention: this.state.measurementRetentionByExperiment[experiment.experimentId] ?? { measurementsTruncated: false },
@@ -4480,6 +4502,7 @@ export class DesktopStore {
     }
     this.set({
       selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
+      notebookTab: "notebook",
       agentSessionId: session.sessionId,
       measurements: this.state.measurementsByExperiment[experiment.experimentId] ?? {},
       measurementRetention: this.state.measurementRetentionByExperiment[experiment.experimentId] ?? { measurementsTruncated: false },
@@ -4541,6 +4564,7 @@ export class DesktopStore {
         project: updatedProject,
         runtime: result.runtime,
         selection: { experimentId: experiment.experimentId, sessionId: result.session.sessionId },
+        notebookTab: "notebook",
         agentSessionId: result.session.sessionId,
         viewBySession: {
           ...this.state.viewBySession,

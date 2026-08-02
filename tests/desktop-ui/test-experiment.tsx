@@ -164,25 +164,85 @@ describe("SAFE/REC: safety reconcile and runtime recovery", () => {
   });
 });
 
-describe("NB: notebook cell flow, JupyterLab expand, and file tabs", () => {
-  it("NB-1 compact cell flow shows key cells with status and outputs", async () => {
+describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
+  it("NB-1 opens the selected Experiment's exact notebook by default; Compact Flow remains an optional saved snapshot", async () => {
     await renderWorkspace();
+    const iframe = (await screen.findByTestId("jupyter-iframe")) as HTMLIFrameElement;
+    expect(iframe.getAttribute("aria-hidden")).toBe("false");
+    expect(iframe.src).toBe(
+      "http://127.0.0.1:8888/doc/tree/experiments/squid-tip-vi-sweep-a1b2c3d4/experiment.ipynb?token=test-token-123",
+    );
+    expect(screen.getByTestId("notebook-bound-path").textContent).toBe(
+      "experiments/squid-tip-vi-sweep-a1b2c3d4/experiment.ipynb",
+    );
+    expect(screen.queryByTestId("file-list")).toBeNull();
+    expect(screen.queryByTestId("cell-flow")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("notebook-expand"));
     const flow = await screen.findByTestId("cell-flow");
+    expect(screen.getByTestId("jupyter-iframe")).toBe(iframe);
+    expect(iframe.getAttribute("aria-hidden")).toBe("true");
     expect(within(flow).getByTestId("cell-c1").textContent).toContain("mcp_start");
     expect(within(flow).getByTestId("cell-c2").textContent).toContain("201 points");
     expect(within(flow).getByTestId("cell-c3").textContent).toContain("markdown");
   });
 
-  it("NB-2 expanding embeds JupyterLab at the runtime URL", async () => {
-    await renderWorkspace();
-    const iframe = await screen.findByTestId("jupyter-iframe");
-    expect(iframe.getAttribute("aria-hidden")).toBe("true");
-    const expand = screen.getByTestId("notebook-expand");
-    expect(expand.textContent).toContain("Show control notebook");
-    fireEvent.click(expand);
-    expect(screen.getByTestId("jupyter-iframe")).toBe(iframe);
-    expect(iframe.getAttribute("aria-hidden")).toBe("false");
-    expect((iframe as HTMLIFrameElement).src).toContain("http://127.0.0.1:8888/lab");
+  it("NB-2 switching Experiments opens the new bound notebook without destroying the control frontend", async () => {
+    const { store } = await renderWorkspace();
+    const controlFrontend = await screen.findByTestId("jupyter-iframe");
+    const other = store.getState().project!.experiments.find(
+      (experiment) => experiment.experimentId === "tip-conditioning-e5f6a7b8",
+    )!;
+
+    store.selectExperiment(other);
+    await waitFor(() => {
+      expect(screen.getByTestId("notebook-bound-path").textContent).toBe(other.mainNotebook);
+    });
+    const selectedFrontend = screen.getByTestId("jupyter-iframe") as HTMLIFrameElement;
+    expect(selectedFrontend.src).toBe(
+      "http://127.0.0.1:8888/doc/tree/experiments/tip-conditioning-e5f6a7b8/experiment.ipynb?token=test-token-123",
+    );
+    expect(selectedFrontend.getAttribute("aria-hidden")).toBe("false");
+    const keptAliveControl = screen.getByTestId("control-jupyter-keepalive");
+    expect(keptAliveControl).toBe(controlFrontend);
+    expect(keptAliveControl.getAttribute("aria-hidden")).toBe("true");
+
+    store.selectExperiment(store.getState().project!.experiments[0]!);
+    await waitFor(() => expect(screen.getByTestId("jupyter-iframe")).toBe(controlFrontend));
+    expect(controlFrontend.getAttribute("aria-hidden")).toBe("false");
+  });
+
+  it("NB-2b refreshes Compact Flow only for notebook evidence from the selected Experiment", async () => {
+    const { store, transport } = await renderWorkspace();
+    const requestSpy = vi.spyOn(transport, "request");
+    requestSpy.mockClear();
+    const experimentId = store.getState().selection.experimentId!;
+
+    transport.emitForSession("notebook.evidence", {
+      relativePath: store.getState().project!.experiments[0]!.mainNotebook,
+      contentSha256: "a".repeat(64),
+      codeCellCount: 3,
+      executedCodeCells: 2,
+      outputCount: 1,
+      tutorialRunIds: [],
+    }, { experimentId, sessionId: "desk-session-08" });
+    await waitFor(() => {
+      expect(requestSpy.mock.calls.some(([request]) =>
+        request.method === "notebook.summary" && request.payload.experimentId === experimentId,
+      )).toBe(true);
+    });
+
+    requestSpy.mockClear();
+    transport.emitForSession("notebook.evidence", {
+      relativePath: "experiments/other/experiment.ipynb",
+      contentSha256: "b".repeat(64),
+      codeCellCount: 1,
+      executedCodeCells: 1,
+      outputCount: 1,
+      tutorialRunIds: [],
+    }, { experimentId: "other-experiment", sessionId: "desk-session-other" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(requestSpy.mock.calls.some(([request]) => request.method === "notebook.summary")).toBe(false);
   });
 
   it("NB-3 file tabs read real content previews via project.files.read and open in JupyterLab with the token preserved", async () => {

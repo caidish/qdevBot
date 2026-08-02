@@ -32,6 +32,23 @@ export function buildLabFileUrl(labUrl: string, labPath: string): string | null 
   return url.toString();
 }
 
+/**
+ * JupyterLab single-document URL for an embedded Experiment notebook.
+ * The /doc route starts with the side areas collapsed, so the notebook—not
+ * File Browser—is the default WebView surface. Users can still reopen the
+ * JupyterLab side area from inside that frontend when they need it.
+ */
+export function buildLabDocumentUrl(labUrl: string, labPath: string): string | null {
+  const url = parseLoopbackLabUrl(labUrl);
+  if (!url) return null;
+  const segments = labPath
+    .split("/")
+    .filter((segment) => segment.length > 0)
+    .map((segment) => encodeURIComponent(segment));
+  url.pathname = segments.length > 0 ? `/doc/tree/${segments.join("/")}` : "/doc";
+  return url.toString();
+}
+
 /** The validated lab root URL (for the plain "Expand JupyterLab" view). */
 export function labRootUrl(labUrl: string): string | null {
   const url = parseLoopbackLabUrl(labUrl);

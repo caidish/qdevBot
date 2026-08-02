@@ -13,7 +13,7 @@ import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
-import { buildLabFileUrl } from "../../desktop/webview/src/transport/laburl";
+import { buildLabDocumentUrl } from "../../desktop/webview/src/transport/laburl";
 import { fixtureHarnessState, fixtureProject, fixtureRuntime } from "../../desktop/webview/src/transport/fixtures";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
 
@@ -129,12 +129,12 @@ describe("ATT: control attestation honesty", () => {
     const controlSessionId = store.getState().runtime?.controlSessionId;
     expect(controlSessionId).toBeTruthy();
 
-    // Readiness hides but never replaces the consent frontend. The same DOM
-    // node and exact notebook remain alive for later write approvals.
+    // Readiness never replaces the consent frontend. The selected Experiment's
+    // exact notebook remains visible by default and alive for later approvals.
     const keptAliveFrontend = screen.getByTestId("jupyter-iframe");
     expect(keptAliveFrontend).toBe(consentFrontend);
-    expect((keptAliveFrontend as HTMLIFrameElement).src).toBe(buildLabFileUrl(LAB_URL, CONTROL_NOTEBOOK));
-    expect(keptAliveFrontend.getAttribute("aria-hidden")).toBe("true");
+    expect((keptAliveFrontend as HTMLIFrameElement).src).toBe(buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK));
+    expect(keptAliveFrontend.getAttribute("aria-hidden")).toBe("false");
 
     fireEvent.click(screen.getByTestId("toggle-instrument-window"));
     const instrumentWindow = await screen.findByTestId("instrument-window");
@@ -232,24 +232,24 @@ describe("ATT: control attestation honesty", () => {
 
     // The notebook auto-attached without any click, and nothing claims ready.
     const iframe = await screen.findByTestId("jupyter-iframe");
-    expect((iframe as HTMLIFrameElement).src).toContain(`/lab/tree/${CONTROL_NOTEBOOK}`);
+    expect((iframe as HTMLIFrameElement).src).toContain(`/doc/tree/${CONTROL_NOTEBOOK}`);
     expect(screen.getByTestId("runtime-instrmcp").textContent).not.toContain("connected");
     expect(screen.queryByTestId("safety-strip")).toBeNull();
   });
 
-  it("ATT-6 the auto-attached iframe src is buildLabFileUrl(jupyterLabUrl, notebookPath) with the token preserved", async () => {
+  it("ATT-6 the auto-attached iframe uses single-document mode with the token preserved", async () => {
     await bootHeldAttestationReload();
 
     const iframe = (await screen.findByTestId("jupyter-iframe")) as HTMLIFrameElement;
-    const expected = buildLabFileUrl(LAB_URL, CONTROL_NOTEBOOK);
+    const expected = buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK);
     expect(expected).toContain("token=test-token-123");
     expect(iframe.src).toBe(expected);
     const parsed = new URL(iframe.src);
-    expect(parsed.pathname).toBe(`/lab/tree/${CONTROL_NOTEBOOK}`);
+    expect(parsed.pathname).toBe(`/doc/tree/${CONTROL_NOTEBOOK}`);
     expect(parsed.searchParams.get("token")).toBe("test-token-123");
   });
 
-  it("ATT-7 a failed attestation renders an actionable error, never a ready claim or an attached iframe", async () => {
+  it("ATT-7 a failed attestation renders an actionable error and keeps only the ordinary bound notebook", async () => {
     const transport = new MockTransport({ latency: 0 });
     transport.setAuthoritativeState({
       project: fixtureProject(),
@@ -284,7 +284,10 @@ describe("ATT: control attestation honesty", () => {
     expect(notice.textContent).toContain("attestation failed");
     expect(notice.textContent).toContain("instrument control was not granted");
     expect(within(notice).getByTestId("control-frontend-retry")).toBeTruthy();
-    expect(screen.queryByTestId("jupyter-iframe")).toBeNull();
+    const notebook = screen.getByTestId("jupyter-iframe") as HTMLIFrameElement;
+    expect(notebook.src).toBe(buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK));
+    expect(notebook.getAttribute("aria-hidden")).toBe("false");
+    expect(screen.queryByTestId("control-jupyter-keepalive")).toBeNull();
     expect(screen.getByTestId("runtime-instrmcp").textContent).not.toContain("connected");
     expect(screen.queryByTestId("safety-strip")).toBeNull();
   });

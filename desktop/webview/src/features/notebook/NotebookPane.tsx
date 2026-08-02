@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
-import { buildLabFileUrl, labRootUrl } from "../../transport/laburl";
+import { buildLabDocumentUrl, buildLabFileUrl, labRootUrl } from "../../transport/laburl";
 import { AuditDataPane } from "../audit/AuditDataPane";
 
 const CELL_STATUS_DOT: Record<string, string> = {
@@ -12,8 +12,8 @@ const CELL_STATUS_DOT: Record<string, string> = {
 };
 
 /**
- * Right workspace: compact notebook cell flow, embedded JupyterLab on
- * demand, and Project file tabs with real content previews
+ * Right workspace: the selected Experiment's bound JupyterLab notebook,
+ * an optional compact cell flow, and Project file tabs with real previews
  * (project.files.read). JupyterLab file URLs are built from the runtime
  * labUrl shape — pathname replaced, token query preserved — and only
  * loopback http URLs are ever framed.
@@ -32,30 +32,39 @@ export function NotebookPane() {
     tutorial,
     notebookTab: tab,
   } = useDesktopState();
-  const [expanded, setExpanded] = useState(false);
-  const [labPath, setLabPath] = useState<string | null>(null);
+  const [compactFlow, setCompactFlow] = useState(false);
+  const [labPath, setLabPath] = useState<{ experimentId: string; path: string } | null>(null);
   const [preview, setPreview] = useState<{
+    experimentId: string;
     path: string;
     content: string;
     size: number;
     sha256: string;
   } | null>(null);
 
+  const selectedExperiment = project?.experiments.find(
+    (experiment) => experiment.experimentId === selection.experimentId,
+  );
   const labUrl = runtime?.jupyterLabUrl ?? null;
   const rootSrc = labUrl ? labRootUrl(labUrl) : null;
-  const fileSrc = labUrl && labPath ? buildLabFileUrl(labUrl, labPath) : null;
-  const previewSrc = labUrl && preview ? buildLabFileUrl(labUrl, preview.path) : null;
+  const activeLabPath = labPath?.experimentId === selection.experimentId ? labPath.path : null;
+  const activePreview = preview?.experimentId === selection.experimentId ? preview : null;
+  const fileSrc = labUrl && activeLabPath ? buildLabFileUrl(labUrl, activeLabPath) : null;
+  const previewSrc = labUrl && activePreview ? buildLabFileUrl(labUrl, activePreview.path) : null;
   // Consent-frontend auto-attach: while a control start awaits JupyterLab
   // attestation, the durable projection (or the live required/attested event)
   // pins the exact control notebook open so the consent UI is never hidden.
   // An iframe load here is never itself attestation or control readiness.
   const pendingAttach =
     controlFrontend &&
-    controlFrontend.experimentId === selection.experimentId &&
     (controlFrontend.phase === "required" ||
       controlFrontend.phase === "attested" ||
       controlFrontend.phase === "safety-only")
-      ? { jupyterLabUrl: controlFrontend.jupyterLabUrl, notebookPath: controlFrontend.notebookPath }
+      ? {
+          experimentId: controlFrontend.experimentId,
+          jupyterLabUrl: controlFrontend.jupyterLabUrl,
+          notebookPath: controlFrontend.notebookPath,
+        }
       : null;
   const activeControlExperiment = project?.experiments.find(
     (experiment) => experiment.experimentId === runtime?.controlExperimentId,
@@ -65,23 +74,58 @@ export function NotebookPane() {
   // unmounting it at control.ready would silently destroy consent authority.
   const activeControlAttach =
     runtime?.controlSessionId && activeControlExperiment && labUrl
-      ? { jupyterLabUrl: labUrl, notebookPath: activeControlExperiment.mainNotebook }
+      ? {
+          experimentId: activeControlExperiment.experimentId,
+          jupyterLabUrl: labUrl,
+          notebookPath: activeControlExperiment.mainNotebook,
+        }
       : null;
   // Tutorial consent mirror: while the guided approval pends, the exact
   // control notebook opens so the JupyterLab consent dialog stays visible.
   const tutorialAttach =
     tutorial &&
     tutorial.phase === "approval-pending" &&
-    tutorial.experimentId === selection.experimentId &&
     labUrl
-      ? { jupyterLabUrl: labUrl, notebookPath: tutorial.notebookPath }
+      ? {
+          experimentId: tutorial.experimentId,
+          jupyterLabUrl: labUrl,
+          notebookPath: tutorial.notebookPath,
+        }
       : null;
-  const attach = pendingAttach ?? activeControlAttach ?? tutorialAttach;
-  const attachSrc = attach ? buildLabFileUrl(attach.jupyterLabUrl, attach.notebookPath) : null;
-  const consentVisible = pendingAttach !== null || tutorialAttach !== null;
-  const showLab = expanded || consentVisible;
-  const iframeSrc = attachSrc ?? (expanded ? (labPath ? fileSrc : rootSrc) : null);
-  const labUrlInvalid = labUrl !== null && rootSrc === null;
+  // The control frontend has a separate, stable DOM role. It remains mounted
+  // when another Experiment is selected so switching notebooks cannot destroy
+  // the active Jupyter comm/provider or a later write-consent dialog.
+  const controlAttach = pendingAttach ?? tutorialAttach ?? activeControlAttach;
+  const controlSrc = controlAttach
+    ? buildLabDocumentUrl(controlAttach.jupyterLabUrl, controlAttach.notebookPath)
+    : null;
+  const selectedIsControl = Boolean(
+    selectedExperiment && controlAttach?.experimentId === selectedExperiment.experimentId,
+  );
+  const selectedNotebookSrc =
+    !selectedIsControl && selectedExperiment && labUrl
+      ? (activeLabPath ? fileSrc : buildLabDocumentUrl(labUrl, selectedExperiment.mainNotebook))
+      : null;
+  const consentVisible = Boolean(
+    selectedIsControl && (pendingAttach !== null || tutorialAttach !== null),
+  );
+  const notebookVisible = tab === "notebook" && !compactFlow;
+  const controlVisible = selectedIsControl && (notebookVisible || consentVisible);
+  const selectedNotebookVisible = !selectedIsControl && notebookVisible;
+  const showLab = controlVisible || selectedNotebookVisible;
+  const labUrlInvalid =
+    (labUrl !== null && rootSrc === null) || (controlAttach !== null && controlSrc === null);
+  const boundPath = activeLabPath ?? selectedExperiment?.mainNotebook ?? null;
+
+  useEffect(() => {
+    setCompactFlow(false);
+    setLabPath(null);
+    setPreview(null);
+  }, [selection.experimentId]);
+
+  useEffect(() => {
+    if (tab === "notebook") setCompactFlow(false);
+  }, [tab]);
 
   if (!selection.experimentId) {
     return (
@@ -97,7 +141,11 @@ export function NotebookPane() {
         <div className="qdb-notebook-tabs" role="tablist">
           <button
             className={`qdb-tab${tab === "notebook" ? " qdb-tab--active" : ""}`}
-            onClick={() => store.setNotebookTab("notebook")}
+            onClick={() => {
+              setLabPath(null);
+              setCompactFlow(false);
+              store.setNotebookTab("notebook");
+            }}
             role="tab"
             aria-selected={tab === "notebook"}
             data-testid="tab-notebook"
@@ -126,22 +174,23 @@ export function NotebookPane() {
             Audit &amp; Data
           </button>
         </div>
+        {boundPath && (
+          <span className="qdb-notebook-bound-path" data-testid="notebook-bound-path" title={boundPath}>
+            {boundPath}
+          </span>
+        )}
         <div className="qdb-topbar-spacer" />
-        {rootSrc && !consentVisible && (
+        {tab === "notebook" && (controlSrc || selectedNotebookSrc) && !consentVisible && (
           <button
             className="qdb-button"
             onClick={() => {
               setLabPath(null);
-              setExpanded(!expanded);
+              setCompactFlow(!compactFlow);
             }}
             data-testid="notebook-expand"
-            aria-expanded={expanded}
+            aria-expanded={!compactFlow}
           >
-            {expanded
-              ? "Compact cell flow ↙"
-              : activeControlAttach
-                ? "Show control notebook ↗"
-                : "Expand JupyterLab ↗"}
+            {compactFlow ? "Open Notebook ↗" : "Compact Flow"}
           </button>
         )}
       </div>
@@ -152,15 +201,28 @@ export function NotebookPane() {
         </p>
       )}
 
-      {tab === "notebook" && !showLab && (
+      {tab === "notebook" && compactFlow && !consentVisible && (
         <div className="qdb-cellflow" data-testid="cell-flow">
+          <div className="qdb-cellflow-toolbar">
+            <span className="qdb-tree-meta">Saved notebook snapshot</span>
+            <button
+              className="qdb-button"
+              onClick={() => selection.experimentId && void store.loadNotebook(selection.experimentId)}
+              data-testid="cell-flow-refresh"
+            >
+              Refresh
+            </button>
+          </div>
           {notebookLoading && <p className="qdb-empty-hint">Loading notebook…</p>}
           {!notebookLoading && !notebook && <p className="qdb-empty-hint">No notebook summary available.</p>}
           {notebook?.cells.map((cell, index) => (
             <button
               key={cell.cellId}
               className="qdb-cellcard"
-              onClick={() => rootSrc && setExpanded(true)}
+              onClick={() => {
+                setLabPath(null);
+                setCompactFlow(false);
+              }}
               data-testid={`cell-${cell.cellId}`}
             >
               <div className="qdb-cellcard-head">
@@ -180,7 +242,7 @@ export function NotebookPane() {
         </div>
       )}
 
-      {tab === "files" && !showLab && (
+      {tab === "files" && !consentVisible && (
         <div className="qdb-filelist" data-testid="file-list">
           {filesLoading && <p className="qdb-empty-hint">Loading files…</p>}
           {!filesLoading && files.length === 0 && <p className="qdb-empty-hint">No files at this level.</p>}
@@ -194,8 +256,14 @@ export function NotebookPane() {
                   return;
                 }
                 const file = await store.readProjectFile(entry.path);
-                if (file) {
-                  setPreview({ path: file.path, content: file.content, size: file.size, sha256: file.sha256 });
+                if (file && selection.experimentId) {
+                  setPreview({
+                    experimentId: selection.experimentId,
+                    path: file.path,
+                    content: file.content,
+                    size: file.size,
+                    sha256: file.sha256,
+                  });
                 }
               }}
               data-testid={`file-${entry.name}`}
@@ -205,45 +273,57 @@ export function NotebookPane() {
               <span className="qdb-tree-meta">{entry.type}</span>
             </button>
           ))}
-          {preview && (
+          {activePreview && (
             <div className="qdb-filepreview" data-testid="file-preview">
               <div className="qdb-filepreview-head">
-                <b>{preview.path}</b>
+                <b>{activePreview.path}</b>
                 <span className="qdb-tree-meta">
-                  {preview.size} B · <code>{preview.sha256.slice(0, 16)}</code>
+                  {activePreview.size} B · <code>{activePreview.sha256.slice(0, 16)}</code>
                 </span>
                 {previewSrc && (
                   <button
                     className="qdb-button"
                     onClick={() => {
-                      setLabPath(preview.path);
-                      setExpanded(true);
+                      if (!selection.experimentId) return;
+                      setLabPath({ experimentId: selection.experimentId, path: activePreview.path });
+                      setCompactFlow(false);
+                      store.setNotebookTab("notebook");
                     }}
                     data-testid="file-open-lab"
-                    disabled={activeControlAttach !== null}
-                    title={activeControlAttach ? "Stop the control Session before navigating JupyterLab." : undefined}
+                    disabled={selectedIsControl}
+                    title={selectedIsControl ? "Stop the control Session before navigating its JupyterLab frontend." : undefined}
                   >
-                    {activeControlAttach ? "Control notebook pinned" : "Open in JupyterLab ↗"}
+                    {selectedIsControl ? "Control notebook pinned" : "Open in JupyterLab ↗"}
                   </button>
                 )}
               </div>
               <pre className="qdb-filepreview-content" data-testid="file-preview-content">
-                {preview.content}
+                {activePreview.content}
               </pre>
             </div>
           )}
         </div>
       )}
 
-      {tab === "audit" && !showLab && <AuditDataPane />}
+      {tab === "audit" && !consentVisible && <AuditDataPane />}
 
-      {iframeSrc && (
+      {controlSrc && (
         <iframe
-          className={`qdb-jupyter${showLab ? "" : " qdb-jupyter--keepalive"}`}
-          src={iframeSrc}
-          title="Embedded JupyterLab"
+          className={`qdb-jupyter${controlVisible ? "" : " qdb-jupyter--keepalive"}`}
+          src={controlSrc}
+          title="Control Experiment JupyterLab"
+          data-testid={selectedIsControl ? "jupyter-iframe" : "control-jupyter-keepalive"}
+          aria-hidden={!controlVisible}
+        />
+      )}
+
+      {selectedNotebookSrc && (
+        <iframe
+          className={`qdb-jupyter${selectedNotebookVisible ? "" : " qdb-jupyter--keepalive"}`}
+          src={selectedNotebookSrc}
+          title="Selected Experiment JupyterLab"
           data-testid="jupyter-iframe"
-          aria-hidden={!showLab}
+          aria-hidden={!selectedNotebookVisible}
         />
       )}
     </section>
