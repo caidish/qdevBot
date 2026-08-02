@@ -929,6 +929,7 @@ export class DesktopLifecycleSupervisor {
     reason?: string,
     afterProviderDispatch?: (operationId: string) => Promise<void>,
   ): Promise<DesktopSafetyStopResult> {
+    const wasPendingControl = this.pendingControl === active && this.control !== active;
     this.stopObservability();
     active.cancelledByEmergency = true;
     // Persist the write fence before dispatching the independent provider.
@@ -999,20 +1000,43 @@ export class DesktopLifecycleSupervisor {
       }
       const agentClean = cleanupResults[0]!.status === "completed";
       const kernelClean = cleanupResults[1]!.status === "completed";
+      const kernelCleanupStep = cleanupResults[1]!;
+      if (wasPendingControl && kernelCleanupStep.status === "failed" && !active.kernelId) {
+        this.finalizePendingEmergencyControl(active);
+      } else if (wasPendingControl && kernelCleanupStep.status === "timed-out") {
+        void active.emergencyKernelCleanup?.then(
+          () => this.finalizePendingEmergencyControl(active),
+          () => { if (!active.kernelId) this.finalizePendingEmergencyControl(active); },
+        );
+      }
       this.runtime.agent = agentClean ? (this.kernels.size > 1 ? "ready" : "stopped") : "failed";
       this.runtime.kernel = kernelClean ? (this.kernels.size > 1 ? "ready" : "stopped") : "failed";
       this.runtime.instrMcp = kernelClean ? "disconnected" : "failed";
-      this.control = null;
-      if (this.pendingControl === active) this.pendingControl = null;
-      this.lastControlHealth = null;
-      this.kernels.delete(active.sessionId);
-      delete this.runtime.controlExperimentId;
-      delete this.runtime.controlSessionId;
-      delete this.runtime.controlFrontend;
-      const session = this.terminalizeSessionOnce(
-        active.sessionId,
-        failedCleanup.length > 0 || emergencyError ? "failed" : "stopped",
-      );
+      let session: DesktopSessionSummary;
+      if (failedCleanup.length === 0) {
+        this.control = null;
+        if (this.pendingControl === active) this.pendingControl = null;
+        this.lastControlHealth = null;
+        this.kernels.delete(active.sessionId);
+        delete this.runtime.controlExperimentId;
+        delete this.runtime.controlSessionId;
+        delete this.runtime.controlFrontend;
+        session = this.terminalizeSessionOnce(active.sessionId, emergencyError ? "failed" : "stopped");
+      } else {
+        // A provider-success E-stop fences device writes, but failed or timed
+        // out runtime cleanup is not proof that the control process ended.
+        // Preserve its authoritative identity and omit endedAt until a fresh
+        // process can reconcile the orphan under the durable safety lock.
+        const current = this.store.getProject().experiments
+          .flatMap((experiment) => experiment.sessions)
+          .find((candidate) => candidate.sessionId === active.sessionId);
+        if (!current) throw new Error(`Unknown Desktop Session: ${active.sessionId}`);
+        session = wasPendingControl && kernelCleanupStep.status === "timed-out"
+          ? current
+          : current.endedAt
+            ? current
+            : this.store.updateSession(active.sessionId, { status: "failed" });
+      }
       this.emit("experiment.stopped", {
         source: "emergency",
         taskStatus: reason || "emergency stop",
@@ -1044,6 +1068,28 @@ export class DesktopLifecycleSupervisor {
       () => this.emergencyKernelQuarantines.delete(active.sessionId),
     );
     return cleanup;
+  }
+
+  private finalizePendingEmergencyControl(active: ActiveKernel): void {
+    if (this.pendingControl !== active || this.control === active) return;
+    this.pendingControl = null;
+    this.lastControlHealth = null;
+    this.kernels.delete(active.sessionId);
+    if (this.runtime.controlSessionId === active.sessionId) {
+      delete this.runtime.controlExperimentId;
+      delete this.runtime.controlSessionId;
+    }
+    if (this.runtime.controlFrontend?.sessionId === active.sessionId) delete this.runtime.controlFrontend;
+    const existing = this.store.getProject().experiments
+      .flatMap((experiment) => experiment.sessions)
+      .find((session) => session.sessionId === active.sessionId);
+    if (!existing) throw new Error(`Unknown Desktop Session: ${active.sessionId}`);
+    if (!existing.endedAt) {
+      this.store.updateSession(active.sessionId, {
+        status: existing.status === "starting" || existing.status === "running" ? "failed" : existing.status,
+        endedAt: new Date().toISOString(),
+      });
+    }
   }
 
   private terminalizeSessionOnce(
