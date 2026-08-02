@@ -52,11 +52,15 @@ function filesNamed(root: string, wanted: string): string[] {
   return found;
 }
 
-function tokenFromManagedConfig(releaseHome: string): string {
+function tokenFromManagedConfig(releaseHome: string, processCommand: string): string {
   const home = realpathSync(releaseHome);
   const configs = filesNamed(home, "jupyter_server_config.py");
-  if (configs.length !== 1) throw new Error(`Expected one managed Jupyter config in isolated HOME; found ${configs.length}`);
-  const path = configs[0];
+  const configArgument = processCommand.match(/(?:^|\s)--config=(\S+)/)?.[1];
+  if (!configArgument) throw new Error("Live managed Jupyter process omitted its configuration argument");
+  const path = realpathSync(configArgument);
+  if (!configs.includes(path)) {
+    throw new Error("Live managed Jupyter process configuration was not found inside isolated HOME");
+  }
   const back = relative(home, path);
   if (back === "" || back === ".." || back.startsWith(`..${sep}`) || back.startsWith(sep)) {
     throw new Error("Managed Jupyter config escapes isolated HOME");
@@ -205,16 +209,20 @@ test("WB-PKG-JUPYTER-01 proves the real attested JupyterLab, kernel, InstrMCP co
   const jupyter = result.jupyter;
   const frameUrl = new URL(jupyter.url());
   expect(["127.0.0.1", "localhost", "::1", "[::1]"]).toContain(frameUrl.hostname);
-  expect(frameUrl.pathname.split("/")).toContain("lab");
-  const frameToken = frameUrl.searchParams.get("token");
+  expect(frameUrl.pathname.split("/")).toContain("doc");
+  const requestedFrameSource = await qdevbotWebview.getByTestId("jupyter-iframe").getAttribute("src");
+  if (!requestedFrameSource) throw new Error("Managed Jupyter iframe omitted its requested source URL");
+  const requestedFrameUrl = new URL(requestedFrameSource, qdevbotWebview.url());
+  expect(requestedFrameUrl.origin).toBe(frameUrl.origin);
+  const frameToken = requestedFrameUrl.searchParams.get("token");
   expect(typeof frameToken === "string" && /^[A-Za-z0-9._~-]{16,}$/.test(frameToken)).toBe(true);
   if (!frameToken) throw new Error("Managed Jupyter frame omitted its identity token");
 
-  const configToken = tokenFromManagedConfig(releaseHome);
+  const process = readManagedJupyterProcess(releaseHome);
+  const configToken = tokenFromManagedConfig(releaseHome, process.command);
   expect(createHash("sha256").update(frameToken).digest("hex"))
     .toBe(createHash("sha256").update(configToken).digest("hex"));
 
-  const process = readManagedJupyterProcess(releaseHome);
   expect(process.pid).toBeGreaterThan(1);
   expect(new URL(process.url).origin).toBe(frameUrl.origin);
   expect(realpathSync(process.rootDirectory)).toMatch(/qdevbot-release-home-/);
