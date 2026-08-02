@@ -105,7 +105,11 @@ function tutorialCell(prompt: string): string {
     "qdevbot_publish_observability({'measurements': [{'measurementId': measurement_id, 'completed': 1, 'total': 3, 'unit': 'points', 'status': 'running', 'series': {'current': [{'x': -0.2, 'y': -2e-9}]}}], 'outputs': []})",
     "time.sleep(1.25)",
     "demo_gate.dac1(0.2)",
-    "output.write_text('\\n'.join(rows) + '\\n', encoding='utf-8')",
+    // InstrMCP intentionally normalizes literal \n sequences in Agent-authored
+    // cell content. chr(10) keeps this deterministic fixture valid across that
+    // normalization boundary instead of turning a quoted escape into a line
+    // break inside the Python string literal.
+    "output.write_text(chr(10).join(rows) + chr(10), encoding='utf-8')",
     "demo_gate.dac1(0.0)",
     "qdevbot_publish_observability({'measurements': [{'measurementId': measurement_id, 'completed': 3, 'total': 3, 'unit': 'points', 'status': 'completed', 'series': {'current': [{'x': -0.2, 'y': -2e-9}, {'x': 0.0, 'y': 0.0}, {'x': 0.2, 'y': 2e-9}]}, 'map': {'xChannel': 'gate', 'yChannel': 'repeat', 'valueChannel': 'current', 'width': 3, 'height': 1, 'values': [-2e-9, 0.0, 2e-9]}}], 'outputs': [{'outputId': measurement_id + '-csv', 'measurementId': measurement_id, 'relativePath': relative_path, 'sourceKind': 'qdevbot'}]})",
     "print('Tutorial simulated scan complete:', measurement_id, relative_path)",

@@ -357,25 +357,36 @@ describe("native Code OSS release support", () => {
     const fixture = await startReleaseModelFixture("deterministic", home);
     try {
       const config = JSON.parse(readFileSync(join(home, ".qdevbot", "config", "model.json"), "utf8"));
-      const response = await fetch(`${config.providers.openai.baseUrl}/chat/completions`, {
+      const requestBody = JSON.stringify({
+        model: "qdevbot-deterministic",
+        reasoning_effort: "medium",
+        stream: true,
+        messages: [{
+          role: "user",
+          content: [{
+            type: "input_text",
+            text: "QDevBot Desktop guided Tutorial run: 12345678-1234-1234-1234-123456789abc\nUse measurementId tutorial-12345678-1234-1234-1234-123456789abc. Save the CSV result at the Project-relative path data/exp/tutorial.csv.",
+          }],
+        }],
+      });
+      const request = () => fetch(`${config.providers.openai.baseUrl}/chat/completions`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          model: "qdevbot-deterministic",
-          reasoning_effort: "medium",
-          stream: true,
-          messages: [{
-            role: "user",
-            content: [{
-              type: "input_text",
-              text: "QDevBot Desktop guided Tutorial run: 12345678-1234-1234-1234-123456789abc\nUse measurementId tutorial-12345678-1234-1234-1234-123456789abc. Save the CSV result at the Project-relative path data/exp/tutorial.csv.",
-            }],
-          }],
-        }),
+        body: requestBody,
       });
+      const response = await request();
       expect(response.ok).toBe(true);
-      expect(await response.text()).toContain('"name":"todo_write"');
-      expect(fixture.observation).toMatchObject({ requestCount: 1, requestModels: ["qdevbot-deterministic"], requestEfforts: ["medium"], statuses: [200] });
+      const responseText = await response.text();
+      expect(responseText).toContain('"name":"todo_write"');
+      const cellResponse = await request();
+      expect(cellResponse.ok).toBe(true);
+      expect(await cellResponse.text()).toContain("chr(10).join(rows) + chr(10)");
+      expect(fixture.observation).toMatchObject({
+        requestCount: 2,
+        requestModels: ["qdevbot-deterministic", "qdevbot-deterministic"],
+        requestEfforts: ["medium", "medium"],
+        statuses: [200, 200],
+      });
     } finally {
       await fixture.close();
       rmSync(home, { recursive: true, force: true });
