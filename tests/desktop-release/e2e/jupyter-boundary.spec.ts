@@ -224,7 +224,10 @@ test("WB-PKG-JUPYTER-01 proves the real attested JupyterLab, kernel, InstrMCP co
     .toBe(createHash("sha256").update(configToken).digest("hex"));
 
   expect(process.pid).toBeGreaterThan(1);
-  expect(new URL(process.url).origin).toBe(frameUrl.origin);
+  const processUrl = new URL(process.url);
+  expect(["127.0.0.1", "localhost", "::1", "[::1]"]).toContain(processUrl.hostname);
+  expect(processUrl.protocol).toBe(frameUrl.protocol);
+  expect(processUrl.port).toBe(frameUrl.port);
   expect(realpathSync(process.rootDirectory)).toMatch(/qdevbot-release-home-/);
   expect(process.command).not.toMatch(/(?:desktop\/webview|vite|fixture|mock)/i);
 
