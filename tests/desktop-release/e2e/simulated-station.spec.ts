@@ -1,4 +1,8 @@
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import type { TestInfo } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
+import { findIsolatedProjectRoot } from "../support/native-faults.js";
 import {
   readIsolatedSupervisorProcess,
   rejectDevelopmentWindow,
@@ -10,6 +14,58 @@ import {
 import { finishTutorialRecovery, inspectTutorialOutputs, runTutorialToResult } from "../support/tutorial-journey.js";
 import { NATIVE_SAFETY_SELECTORS } from "../support/primary-workbench.js";
 
+const FAILURE_EVIDENCE_LIMIT = 8 * 1024 * 1024;
+
+function inside(root: string, candidate: string): boolean {
+  const back = relative(root, candidate);
+  return back === "" || (back !== ".." && !back.startsWith(`..${sep}`) && !back.startsWith(sep));
+}
+
+async function attachTutorialFailureEvidence(
+  testInfo: TestInfo,
+  releaseHome: string,
+): Promise<void> {
+  try {
+    const projectRoot = findIsolatedProjectRoot(releaseHome);
+    const tutorialPath = join(projectRoot, ".qdevbot", "tutorial-journey.json");
+    const journey = JSON.parse(readFileSync(tutorialPath, "utf8")) as {
+      experimentId?: unknown;
+      notebookPath?: unknown;
+    };
+    if (typeof journey.experimentId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(journey.experimentId)) {
+      throw new Error("Tutorial failure evidence has no valid Experiment identity.");
+    }
+    const candidates = [
+      ["project.json", join(projectRoot, ".qdevbot", "project.json")],
+      ["tutorial-journey.json", tutorialPath],
+      ["operation-ledger.jsonl", join(projectRoot, ".qdevbot", "operations.jsonl")],
+      ["device-write-ledger.jsonl", join(projectRoot, ".qdevbot", "device-write-ledger.jsonl")],
+      ["audit.jsonl", join(projectRoot, ".qdevbot", "audit", `${journey.experimentId}.jsonl`)],
+      ["data-provenance.jsonl", join(projectRoot, ".qdevbot", "data-provenance", `${journey.experimentId}.jsonl`)],
+      ...["agent", "instrmcp", "jupyter", "runtime", "safety-provider"].map((source) => [
+        `raw-log-${source}.jsonl`,
+        join(projectRoot, ".qdevbot", "raw-logs", journey.experimentId as string, `${source}.jsonl`),
+      ]),
+    ] as Array<[string, string]>;
+    if (typeof journey.notebookPath === "string" && journey.notebookPath.length > 0) {
+      candidates.push(["tutorial-notebook.ipynb", resolve(projectRoot, journey.notebookPath)]);
+    }
+    for (const [name, candidate] of candidates) {
+      if (!existsSync(candidate)) continue;
+      const info = lstatSync(candidate);
+      if (info.isSymbolicLink() || !info.isFile() || info.size > FAILURE_EVIDENCE_LIMIT) continue;
+      const path = realpathSync(candidate);
+      if (!inside(projectRoot, path)) continue;
+      await testInfo.attach(name, { path });
+    }
+  } catch (error) {
+    await testInfo.attach("failure-evidence-capture-error.txt", {
+      body: Buffer.from(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`),
+      contentType: "text/plain",
+    });
+  }
+}
+
 test.describe.serial("packaged simulated-Station journey", () => {
   test("Skip has zero Project side effects and remains reversible", async ({ qdevbotWebview }) => {
     await qdevbotWebview.getByTestId("action-tutorial").click();
@@ -20,12 +76,13 @@ test.describe.serial("packaged simulated-Station journey", () => {
     await expect(qdevbotWebview.getByTestId("action-tutorial")).toBeVisible();
   });
 
-  test("runs plan, real Jupyter consent, simulated measurement, data, dashboard, recovery, and Stop", async ({ appWindow, qdevbotWebview, releaseModel }, testInfo) => {
+  test("runs plan, real Jupyter consent, simulated measurement, data, dashboard, recovery, and Stop", async ({ appWindow, qdevbotWebview, releaseHome, releaseModel }, testInfo) => {
     expect(releaseModel?.kind).toBe("deterministic");
     let measurementId: string;
     try {
       ({ measurementId } = await runTutorialToResult(qdevbotWebview, 30_000));
     } catch (error) {
+      await attachTutorialFailureEvidence(testInfo, releaseHome);
       await testInfo.attach("deterministic-model-attempt.json", {
         body: Buffer.from(`${JSON.stringify(releaseModel!.observation, null, 2)}\n`),
         contentType: "application/json",
