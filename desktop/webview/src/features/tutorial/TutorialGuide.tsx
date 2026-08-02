@@ -134,7 +134,9 @@ export function TutorialGuide() {
         {tutorial.phase === "recovered" && (
           <button
             className="qdb-button qdb-button--primary"
-            onClick={() => void store.stopExperiment(tutorial.experimentId)}
+            onClick={() => {
+              if (!store.focusNativeStop()) void store.stopExperiment(tutorial.experimentId);
+            }}
             data-testid="tutorial-stop"
           >
             Stop Experiment

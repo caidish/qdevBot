@@ -827,7 +827,7 @@
 +}
 --- /dev/null
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,311 @@
 +import { createQdevbotBridgeRouter } from '../common/qdevbotBridgeRouter.js';
 +import { createQdevbotSafetyChrome, createQdevbotSafetyClient, getQdevbotSafetyChrome } from './qdevbotSafetyClient.js';
 +import { resolveQdevbotWorkbenchServices } from './qdevbotWorkbenchServices.js';
@@ -1056,6 +1056,10 @@
 +					} catch (error) {
 +						await send({ channel: 'desktop-response', response: { schemaVersion: '1.0.0', requestId, ok: false, error: { code: (error as { code?: string }).code ?? 'HOST_BRIDGE_ERROR', message: String((error as Error).message ?? error), recoverable: true } } });
 +					}
++					return;
++				}
++				if (inbound.channel === 'native-stop-focus') {
++					nativeChrome.querySelector<HTMLButtonElement>('[data-qdevbot-native-stop]')?.focus();
 +					return;
 +				}
 +				if (inbound.channel === 'pick-directory' && typeof inbound.nonce === 'string') {

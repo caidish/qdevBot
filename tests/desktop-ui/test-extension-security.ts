@@ -96,4 +96,11 @@ describe("EXTSEC: command-only primary-host boundary", () => {
     expect(router).toContain("HOST_SAFETY_AUTHORITY");
     expect(router).toContain("session.stop");
   });
+
+  it("lets the trusted webview focus Stop without activating host safety authority", () => {
+    const patch = readFileSync(new URL("../../desktop/shell/patches/0005-qdevbot-primary-workbench.patch", import.meta.url), "utf8");
+    const route = patch.match(/if \(inbound\.channel === 'native-stop-focus'\) \{([\s\S]*?)\n\+\t\t\t\t\}/)?.[1];
+    expect(route).toContain("'[data-qdevbot-native-stop]')?.focus()");
+    expect(route).not.toContain("click()");
+  });
 });

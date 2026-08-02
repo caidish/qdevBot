@@ -32,6 +32,7 @@ export function SafetyStrip() {
       <button
         className="qdb-button"
         onClick={async () => {
+          if (store.focusNativeStop()) return;
           const preview = await store.previewStop(controlId);
           if (preview) setStopPreview({ controlExperimentId: controlId, preview });
         }}

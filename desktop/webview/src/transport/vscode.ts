@@ -23,6 +23,8 @@ export interface VsCodeTransport extends DesktopTransport {
   onDeepLink(listener: (target: DeepLinkTarget) => void): void;
   /** Product navigation selected from the native application menu. */
   onNavigation(listener: (target: "home" | "stations" | "settings") => void): void;
+  /** Focus the host-authoritative Stop control without activating it. */
+  focusNativeStop(): void;
 }
 
 export function createVsCodeTransport(): VsCodeTransport {
@@ -133,6 +135,9 @@ export function createVsCodeTransport(): VsCodeTransport {
     },
     onNavigation(listener) {
       navigationListeners.add(listener);
+    },
+    focusNativeStop() {
+      api.postMessage({ channel: "native-stop-focus" });
     },
   };
 }

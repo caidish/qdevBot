@@ -28,6 +28,8 @@ export interface DesktopTransport {
   request(request: DesktopRequest): Promise<DesktopResponse>;
   /** Subscribe to asynchronous events. Returns an unsubscribe function. */
   onEvent(listener: (event: DesktopEvent) => void): () => void;
+  /** Ask the trusted Code OSS host to focus its native Stop control. */
+  focusNativeStop?(): void;
   /** Tear the transport down. */
   close?(): void;
 }

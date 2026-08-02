@@ -2502,6 +2502,8 @@ export class DesktopStore {
 
   // ---------- runtime recovery ----------
 
+  focusNativeStop = (): boolean => this.client.focusNativeStop();
+
   recoverRuntime = async (): Promise<void> => {
     const project = this.state.project;
     const notice = this.state.recoveryNotice;

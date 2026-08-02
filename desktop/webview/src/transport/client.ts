@@ -76,6 +76,13 @@ export class DesktopClient {
       : null;
   }
 
+  /** Focuses the trusted host Stop control when this is the Code OSS webview. */
+  focusNativeStop(): boolean {
+    if (typeof this.transport.focusNativeStop !== "function") return false;
+    this.transport.focusNativeStop();
+    return true;
+  }
+
   /** Call a contract method. Resolves with the typed payload; throws DesktopRequestError on an error envelope. */
   async call<M extends DesktopRequestMethod>(
     method: M,
