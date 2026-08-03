@@ -101,7 +101,11 @@ async function assertRejectedWithoutAuthorization(
     const watchDeadline = Date.now() + 2_000;
     while (!observedPaths.has(resolve(watchSignalPath))) {
       if (Date.now() >= watchDeadline) throw new Error(`${label} broker watcher did not observe its synchronization signal`);
-      await new Promise<void>((resolveTurn) => setTimeout(resolveTurn, 5));
+      // macOS can arm a newly-created directory watcher after the first write.
+      // Keep the same unrelated sentinel alive and update it until the public
+      // watcher proves it is observing; broker ledger/state bytes stay untouched.
+      await new Promise<void>((resolveTurn) => setTimeout(resolveTurn, 25));
+      writeFileSync(watchSignalPath, `watch barrier ${Date.now()}`, { mode: 0o600 });
     }
     rmSync(watchSignalPath);
     for (let turn = 0; turn < 16; turn += 1) await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
