@@ -123,15 +123,39 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
+function publicTutorialCellSource(journey: DesktopTutorialJourneyState): string {
+  const literal = (value: unknown) => JSON.stringify(value);
+  return [
+    `# qdevbot-tutorial-run: ${journey.runId}`,
+    "from pathlib import Path",
+    `measurement_id = ${literal(journey.expectedMeasurementId)}`,
+    `relative_path = ${literal(journey.expectedOutputPath)}`,
+    "output = Path.cwd().parents[1] / relative_path",
+    "output.parent.mkdir(parents=True, exist_ok=True)",
+    "rows = ['gate,current', '-0.2,-2e-9', '0.0,0.0', '0.2,2e-9']",
+    "demo_gate.dac1(-0.2)",
+    "qdevbot_publish_observability({'measurements': [{'measurementId': measurement_id, 'completed': 1, 'total': 3, 'unit': 'points', 'status': 'running', 'series': {'current': [{'x': -0.2, 'y': -2e-9}]}}], 'outputs': []})",
+    "demo_gate.dac1(0.2)",
+    "output.write_text(chr(10).join(rows) + chr(10), encoding='utf-8')",
+    "demo_gate.dac1(0.0)",
+    "qdevbot_publish_observability({'measurements': [{'measurementId': measurement_id, 'completed': 3, 'total': 3, 'unit': 'points', 'status': 'completed', 'series': {'current': [{'x': -0.2, 'y': -2e-9}, {'x': 0.0, 'y': 0.0}, {'x': 0.2, 'y': 2e-9}]}, 'map': {'xChannel': 'gate', 'yChannel': 'repeat', 'valueChannel': 'current', 'width': 3, 'height': 1, 'values': [-2e-9, 0.0, 2e-9]}}], 'outputs': [{'outputId': measurement_id + '-csv', 'measurementId': measurement_id, 'relativePath': relative_path, 'sourceKind': 'qdevbot'}]})",
+    "print('Tutorial simulated scan complete:', measurement_id, relative_path)",
+  ].join("\n");
+}
+
 function publicTutorialPrompt(journey: DesktopTutorialJourneyState): string {
+  const cellSource = publicTutorialCellSource(journey);
   return [
     `QDevBot Desktop guided Tutorial run: ${journey.runId}`,
     "Your first action must be a todo_write tool call that publishes a concise, non-empty multi-step plan. This CLI todo state is the authoritative Desktop Plan: do not merely describe the plan in prose, and do not call any notebook or instrmcp tool until todo_write succeeds.",
     "Keep the plan current with todo_write as work progresses. Do not claim success before every item below has authoritative evidence.",
-    `Work in the existing control notebook ${journey.notebookPath}. Add a code cell whose first line is exactly: # qdevbot-tutorial-run: ${journey.runId}`,
-    "Use the bundled demo_gate.dac1 QCoDeS parameter to perform a small simulated gate scan. Add the cell with notebook_add_cell, then execute that visible cell with notebook_execute_active_cell so the existing JupyterLab consent dialog remains the only approval authority.",
-    `Use measurementId ${journey.expectedMeasurementId}. Save the CSV result at the Project-relative path ${journey.expectedOutputPath}. The control kernel works from this Notebook's experiments/<experiment-id> directory, so resolve the write target as Path.cwd().parents[1] / ${JSON.stringify(journey.expectedOutputPath)} while publishing the unchanged Project-relative path.`,
-    "The executed cell must retain a visible output summary and call qdevbot_publish_observability with running/completed measurement progress, numeric series, and the CSV output record. Never bypass consent and never use notebook_execute_code for this Tutorial because it does not create a visible notebook cell.",
+    `Work only in the already-open control notebook ${journey.notebookPath}. This Tutorial is scripted: do not inspect tools, variables, files, schemas, instruments, or the notebook, and do not redesign the scan.`,
+    "After todo_write succeeds, call the instrmcp proxy with exactly tool=notebook_add_cell and args={cell_type:'code', position:'end', content:<the exact source below>}. These are the complete accepted argument names; do not use code, source, execute, or any other field.",
+    "Use this Python source byte-for-byte as the content argument (preserve newlines and do not add time.sleep):",
+    "```python",
+    cellSource,
+    "```",
+    "Only after notebook_add_cell returns success=true, immediately call the instrmcp proxy with tool=notebook_execute_active_cell and args={}. That call must wait for the existing JupyterLab consent dialog; never use notebook_execute_code or bypass consent.",
     "After the result is saved and visible, stop and wait for the guided recovery step. Do not replay an interrupted cell or measurement.",
   ].join("\n");
 }
@@ -612,6 +636,7 @@ export class DesktopAdapter {
   private readonly codeOssRevision: string;
   private projectAgent: DesktopAgentBinding | null = null;
   private readonly agentsBySession = new Map<string, DesktopAgentBinding>();
+  private readonly tutorialPromptOperations = new Map<string, Promise<void>>();
   private readonly approvalsBySession = new Map<string, DesktopHarnessState["approval"]>();
   private project: DesktopProjectStore | null = null;
   private projectData: DesktopProjectDataService | null = null;
@@ -998,6 +1023,12 @@ export class DesktopAdapter {
           if (!binding || binding.mode !== "control" || binding.experimentId !== journey.experimentId) {
             throw new Error("Start or resume the Tutorial control Session before sending its guided Agent prompt.");
           }
+          if (
+            this.tutorialPromptOperations.has(journey.tutorialId)
+            || binding.agent.getHarnessState().execution?.agentTurnRunning === true
+          ) {
+            throw new Error("The Tutorial guided Agent prompt is already running.");
+          }
           const prompt = publicTutorialPrompt(journey);
           const promptSha256 = createHash("sha256").update(prompt).digest("hex");
           const prompted = this.tutorialJourney!.recordPrompt(promptSha256);
@@ -1006,12 +1037,32 @@ export class DesktopAdapter {
             { journey: prompted },
             { experimentId: prompted.experimentId, sessionId: prompted.sessionId ?? null },
           );
-          await binding.agent.prompt(prompt);
           this.appendAudit("agent", "Guided Tutorial prompt submitted", {
             tutorialId: prompted.tutorialId,
             runId: prompted.runId,
             promptSha256,
           }, prompted.experimentId, prompted.sessionId);
+          const operation = Promise.resolve().then(() => binding.agent.prompt(prompt));
+          this.tutorialPromptOperations.set(prompted.tutorialId, operation);
+          void operation.catch((error: unknown) => {
+            const message = error instanceof Error ? error.message : String(error);
+            try {
+              this.emitForBinding(binding, "agent.error", { message, recoverable: true });
+              this.appendAudit("agent", "Guided Tutorial prompt failed", {
+                tutorialId: prompted.tutorialId,
+                runId: prompted.runId,
+                promptSha256,
+                message,
+              }, prompted.experimentId, prompted.sessionId);
+            } catch {
+              // The background Agent rejection is already contained; reporting
+              // failures must never create an unhandled rejection.
+            }
+          }).finally(() => {
+            if (this.tutorialPromptOperations.get(prompted.tutorialId) === operation) {
+              this.tutorialPromptOperations.delete(prompted.tutorialId);
+            }
+          });
           return this.success(request, {
             accepted: true,
             runId: prompted.runId,

@@ -14,9 +14,12 @@
 ### Jupyter Control (notebook_*)
 | Tool | Purpose | Example |
 |------|---------|---------|
-| `notebook_execute_cell` | Run Python code | Data processing, plotting |
-| `notebook_get_variables` | List kernel variables | Check loaded data |
-| `notebook_get_variable_value` | Inspect a variable | View array shape |
+| `notebook_add_cell` | Add a visible cell | `cell_type`, `position`, `content` |
+| `notebook_execute_active_cell` | Run the visible active cell with consent | `timeout` must be positive when supplied |
+| `notebook_execute_code` | Run code directly without adding a cell | Recovery only; still requires consent |
+| `notebook_list_variables` | List kernel variables | Check what is loaded |
+| `notebook_read_variable` | Inspect a variable | Read a named value |
+| `notebook_read_active_cell` | Read the selected cell | Verify visible source |
 
 ### Measurements (measureit_*)
 | Tool | Purpose | Example |
@@ -44,7 +47,7 @@
 ### Analyze results
 1. `database_get_runs` to find the run
 2. `database_get_run_data` to retrieve data
-3. `notebook_execute_cell` for Python analysis and plotting
+3. `notebook_add_cell` followed by `notebook_execute_active_cell` for visible, consented analysis
 
 ## Workspace Search
 

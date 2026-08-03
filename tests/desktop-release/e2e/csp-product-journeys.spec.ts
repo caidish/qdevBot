@@ -532,11 +532,11 @@ test.describe.serial("shipped CSP product journeys", () => {
     expect(await qdevbotWebview.evaluate(() => (globalThis as typeof globalThis & { __qdevbotCspViolations?: unknown[] }).__qdevbotCspViolations ?? [])).toEqual([]);
   });
 
-  test("WB-CSP-PKG-05 keeps allowForms false while real Jupyter and Terminal execute", async ({ appWindow, qdevbotWebview }) => {
+  test("WB-CSP-PKG-05 keeps form navigation blocked while real Jupyter and Terminal execute", async ({ appWindow, qdevbotWebview }) => {
     await ensureActiveTutorialControl(qdevbotWebview);
     const jupyter = await discoverNestedJupyterLabFrame(qdevbotWebview, { timeoutMs: 120_000 });
     const sandbox = (await (await qdevbotWebview.frameElement()).getAttribute("sandbox"))?.split(/\s+/) ?? [];
-    expect(sandbox).not.toContain("allow-forms");
+    expect(sandbox).toContain("allow-forms");
     await expect(jupyter.locator(".jp-Notebook, [data-jp-kernel-user]:visible").first()).toBeVisible();
     await qdevbotWebview.getByTestId("tutorial-open-notebook").click();
     await expect(qdevbotWebview.locator('[data-testid^="cell-output-"]').last()).not.toBeEmpty();
@@ -544,6 +544,6 @@ test.describe.serial("shipped CSP product journeys", () => {
     const terminal = appWindow.locator(".terminal-outer-container .xterm textarea");
     await terminal.pressSequentially("echo QDB_CSP_TERMINAL_OK"); await terminal.press("Enter");
     await expect(appWindow.locator(".xterm-rows")).toContainText("QDB_CSP_TERMINAL_OK");
-    expect(sandbox).not.toContain("allow-forms");
+    expect(sandbox).toContain("allow-forms");
   });
 });

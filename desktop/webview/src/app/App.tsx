@@ -11,6 +11,30 @@ export function App() {
   const { screen, deepLinkSafeState } = useDesktopState();
   const store = useDesktopStore();
 
+  // The Code OSS webview permits form events so React onSubmit handlers work,
+  // but QDevBot never performs native form navigation. Cancel every native
+  // submit before application handlers run and disable the event-bypassing
+  // HTMLFormElement.submit() API. Product forms can only reach the adapter via
+  // the typed Desktop RPC client; CSP form-action 'none' remains a second wall.
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof HTMLFormElement === "undefined") return;
+    const preventNavigation = (event: SubmitEvent) => event.preventDefault();
+    document.addEventListener("submit", preventNavigation, true);
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "submit");
+    const blockedSubmit = function (): never {
+      throw new DOMException("Native form navigation is disabled in QDevBot Desktop.", "SecurityError");
+    };
+    if (descriptor) {
+      Object.defineProperty(HTMLFormElement.prototype, "submit", { ...descriptor, value: blockedSubmit });
+    }
+    return () => {
+      document.removeEventListener("submit", preventNavigation, true);
+      if (descriptor && HTMLFormElement.prototype.submit === blockedSubmit) {
+        Object.defineProperty(HTMLFormElement.prototype, "submit", descriptor);
+      }
+    };
+  }, []);
+
   // PRD launch restore: reopen the last available Project, else Welcome.
   useEffect(() => {
     void store.bootstrap();

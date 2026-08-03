@@ -7,7 +7,7 @@ function directives(content: string): Map<string, string[]> {
   }));
 }
 
-test("WB-CSP-PKG policy uses nonce scripts/elements, inline attributes only, and no forms", async ({ qdevbotWebview }) => {
+test("WB-CSP-PKG permits local form events while CSP forbids form navigation", async ({ qdevbotWebview }) => {
   const csp = await qdevbotWebview.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content");
   expect(csp).not.toBeNull();
   const policy = directives(csp!);
@@ -26,7 +26,7 @@ test("WB-CSP-PKG policy uses nonce scripts/elements, inline attributes only, and
   const contentFrameElement = await qdevbotWebview.frameElement();
   const sandbox = (await contentFrameElement.getAttribute("sandbox"))?.split(/\s+/) ?? [];
   expect(sandbox).toContain("allow-scripts");
-  expect(sandbox).not.toContain("allow-forms");
+  expect(sandbox).toContain("allow-forms");
 });
 
 test("WB-CSP-PKG-03 blocks requestSubmit and submit to every prohibited target", async ({ appWindow, qdevbotWebview }) => {

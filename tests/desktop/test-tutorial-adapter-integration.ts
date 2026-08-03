@@ -316,6 +316,8 @@ describe("DesktopAdapter Tutorial authority integration", () => {
     const sessionId = started.session.sessionId;
     expect((await tutorialStatus(adapter, projectId))).toMatchObject({ phase: "control-ready", sessionId });
     const controlBridge = bridges[0]!;
+    let resolvePrompt!: () => void;
+    controlBridge.prompt.mockImplementationOnce(() => new Promise<void>((resolve) => { resolvePrompt = resolve; }));
     const tutorialPrompt = responsePayload<{ accepted: true; runId: string; promptSha256: string }>(
       await adapter.handle(request("tutorial.prompt", {
         projectId,
@@ -334,6 +336,26 @@ describe("DesktopAdapter Tutorial authority integration", () => {
     expect(controlBridge.prompt).toHaveBeenCalledWith(expect.stringContaining(
       "do not call any notebook or instrmcp tool until todo_write succeeds",
     ));
+    const submittedPrompt = vi.mocked(controlBridge.prompt).mock.calls[0]?.[0] ?? "";
+    expect(submittedPrompt).toContain("tool=notebook_add_cell");
+    expect(submittedPrompt).toContain("args={cell_type:'code', position:'end', content:<the exact source below>}");
+    expect(submittedPrompt).toContain(`# qdevbot-tutorial-run: ${created.journey.runId}`);
+    expect(submittedPrompt).toContain(`measurement_id = ${JSON.stringify(created.journey.expectedMeasurementId)}`);
+    expect(submittedPrompt).toContain(`relative_path = ${JSON.stringify(created.journey.expectedOutputPath)}`);
+    expect(submittedPrompt).toContain("output.write_text(chr(10).join(rows) + chr(10), encoding='utf-8')");
+    expect(submittedPrompt).toContain("tool=notebook_execute_active_cell and args={}");
+    expect(submittedPrompt).toContain("do not inspect tools, variables, files, schemas, instruments, or the notebook");
+    expect(submittedPrompt).not.toContain("notebook_get_variables");
+    const duplicatePrompt = await adapter.handle(request("tutorial.prompt", {
+      projectId,
+      tutorialId: created.journey.tutorialId,
+    }, sessionId));
+    expect(duplicatePrompt).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/already running/i) },
+    });
+    resolvePrompt();
+    await vi.waitFor(() => expect(controlBridge.prompt).toHaveBeenCalledTimes(1));
 
     // Empty plans and an out-of-order approval are observations, not authority to skip a phase.
     controlBridge.publishHarness(null);

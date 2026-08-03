@@ -653,7 +653,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     expect(await frame.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--qdb-unnonced-style").trim())).toBe("");
   });
 
-  test("WB-CSP-FIX-02 uses an identical _defaultStyles nonce, scripts-only sandbox, and zero unexpected violations", async ({ codeossWindow }) => {
+  test("WB-CSP-FIX-02 uses an identical _defaultStyles nonce, form-capable sandbox, and zero unexpected violations", async ({ codeossWindow }) => {
     await codeossWindow.addInitScript(() => {
       const scope = globalThis as typeof globalThis & { __qdevbotUnexpectedCspViolations?: Array<Record<string, string>> };
       scope.__qdevbotUnexpectedCspViolations = [];
@@ -672,7 +672,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     await expect(frame.locator("style#_defaultStyles")).toHaveAttribute("nonce", nonce!);
     const sandbox = await codeossWindow.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR).getAttribute("sandbox");
     expect(sandbox?.split(/\s+/)).toContain("allow-scripts");
-    expect(sandbox?.split(/\s+/)).not.toContain("allow-forms");
+    expect(sandbox?.split(/\s+/)).toContain("allow-forms");
     await frame.evaluate(() => {
       document.documentElement.style.setProperty("--qdb-csp-attr-probe", "1");
     });

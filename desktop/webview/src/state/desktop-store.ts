@@ -4954,7 +4954,14 @@ export class DesktopStore {
 
   exportDiagnostics = async (destinationPath: string, confirmOverwrite = false): Promise<boolean> => {
     const project = this.state.project;
-    if (!project || !destinationPath.trim()) return false;
+    if (!project) {
+      this.set({ diagnostics: { ...this.state.diagnostics, error: "Open a Project before exporting diagnostics." } });
+      return false;
+    }
+    if (!destinationPath.trim()) {
+      this.set({ diagnostics: { ...this.state.diagnostics, error: "Choose a local diagnostics export path." } });
+      return false;
+    }
     this.set({ diagnostics: { ...this.state.diagnostics, exporting: true, error: null } });
     try {
       const result = await this.client.call("diagnostics.export", {
