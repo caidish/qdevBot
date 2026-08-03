@@ -104,6 +104,20 @@ describe("INST: Instrument List", () => {
     }
   });
 
+  it("INST-1c refreshes the active control Station through the read-only health path", async () => {
+    const { transport } = await renderWorkspace(10);
+    const request = vi.spyOn(transport, "request");
+    fireEvent.click(screen.getByTestId("toggle-instrument-window"));
+    const window = await screen.findByTestId("instrument-window");
+
+    fireEvent.click(within(window).getByTestId("instrument-refresh"));
+    expect(within(window).getByTestId("instrument-refresh").textContent).toBe("Refreshing…");
+    await waitFor(() => expect(within(window).getByTestId("instrument-refresh").textContent).toBe("Refresh connection"));
+
+    const healthRequest = request.mock.calls.map(([value]) => value).find((value) => value.method === "station.health");
+    expect(healthRequest?.payload).toMatchObject({ allowIdentityQueries: false });
+  });
+
   it("INST-2 Project Manager shows a readings summary and opens the window", async () => {
     await renderWorkspace();
     const pm = screen.getByTestId("pm-instruments");

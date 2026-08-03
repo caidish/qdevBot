@@ -80,6 +80,7 @@ export function fixtureProject(): DesktopProjectSummary {
         experimentId: "squid-tip-vi-sweep-a1b2c3d4",
         name: "SQUID tip V-I sweep",
         mainNotebook: "experiments/squid-tip-vi-sweep-a1b2c3d4/experiment.ipynb",
+        stationId: "station-sim-01",
         stationSnapshotId: "snap-station-01",
         createdAt: "2026-07-21T09:00:00.000Z",
         sessions: [

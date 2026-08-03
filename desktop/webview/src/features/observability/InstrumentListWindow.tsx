@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useDesktopState } from "../../state/desktop-store";
+import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 import { FloatingWindow } from "./FloatingWindow";
 
 const STALE_AFTER_MS = 30_000;
@@ -48,10 +48,14 @@ function unmatchedLimits(
  * a stale marker. It offers no parameter writes (PRD).
  */
 export function InstrumentListWindow() {
-  const { instruments, measurementsByExperiment, runtime } = useDesktopState();
+  const store = useDesktopStore();
+  const { instruments, measurementsByExperiment, project, runtime, stationHealth } = useDesktopState();
   const [clock, setClock] = useState(() => Date.now());
   const entries = Object.entries(instruments.byId);
   const checkedAt = instruments.checkedAt ? new Date(instruments.checkedAt) : null;
+  const controlStationId = project?.experiments.find(
+    (experiment) => experiment.experimentId === runtime?.controlExperimentId,
+  )?.stationId;
   useEffect(() => {
     setClock(Date.now());
     if (!checkedAt) return;
@@ -80,6 +84,17 @@ export function InstrumentListWindow() {
         <span className={stale ? "qdb-inst-stale" : ""} data-testid="instrument-updated">
           {checkedAt ? `Updated ${checkedAt.toLocaleTimeString()}${stale ? " · stale" : ""}` : "No readings yet"}
         </span>
+        {controlStationId && (
+          <button
+            className="qdb-button qdb-button--compact"
+            type="button"
+            onClick={() => void store.checkStationHealth(controlStationId)}
+            disabled={stationHealth.loading && stationHealth.stationId === controlStationId}
+            data-testid="instrument-refresh"
+          >
+            {stationHealth.loading && stationHealth.stationId === controlStationId ? "Refreshing…" : "Refresh connection"}
+          </button>
+        )}
       </div>
       {entries.length === 0 && (
         <p className="qdb-empty-hint">No instruments reported yet. Readings appear once the Station health check and live streams arrive.</p>
