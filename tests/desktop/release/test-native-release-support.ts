@@ -1,7 +1,8 @@
 import type { Frame, Page } from "@playwright/test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:net";
 import { Type, stream, type Context, type Model } from "@mariozechner/pi-ai";
 import { describe, expect, it } from "vitest";
 import {
@@ -98,22 +99,50 @@ function fixtureCrc32(bytes: Buffer): number {
   return (value ^ 0xffffffff) >>> 0;
 }
 
-function storedZipFixture(name: string, payload: Buffer): { bytes: Buffer; centralOffset: number; payloadOffset: number } {
+function storedZipFixture(
+  name: string,
+  payload: Buffer,
+  options: { dataDescriptor?: boolean; localZip64?: boolean; redundantLocalZip64?: boolean } = {},
+): { bytes: Buffer; centralOffset: number; descriptorOffset: number; extraOffset: number; payloadOffset: number } {
   const nameBytes = Buffer.from(name);
   const checksum = fixtureCrc32(payload);
-  const flags = 0x800;
-  const local = Buffer.alloc(30 + nameBytes.length);
+  const flags = 0x800 | (options.dataDescriptor ? 0x8 : 0);
+  const hasLocalZip64Extra = options.localZip64 || options.redundantLocalZip64;
+  const extra = hasLocalZip64Extra ? Buffer.alloc(20) : Buffer.alloc(0);
+  if (hasLocalZip64Extra) {
+    extra.writeUInt16LE(0x0001, 0);
+    extra.writeUInt16LE(16, 2);
+    extra.writeBigUInt64LE(BigInt(payload.length), 4);
+    extra.writeBigUInt64LE(BigInt(payload.length), 12);
+  }
+  const local = Buffer.alloc(30 + nameBytes.length + extra.length);
   local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(hasLocalZip64Extra ? 45 : 20, 4);
   local.writeUInt16LE(flags, 6);
   local.writeUInt16LE(0, 8);
-  local.writeUInt32LE(checksum, 14);
-  local.writeUInt32LE(payload.length, 18);
-  local.writeUInt32LE(payload.length, 22);
+  local.writeUInt32LE(options.dataDescriptor ? 0 : checksum, 14);
+  local.writeUInt32LE(options.localZip64 ? 0xffffffff : options.dataDescriptor ? 0 : payload.length, 18);
+  local.writeUInt32LE(options.localZip64 ? 0xffffffff : options.dataDescriptor ? 0 : payload.length, 22);
   local.writeUInt16LE(nameBytes.length, 26);
+  local.writeUInt16LE(extra.length, 28);
   nameBytes.copy(local, 30);
+  extra.copy(local, 30 + nameBytes.length);
 
-  const centralOffset = local.length + payload.length;
+  const descriptor = options.dataDescriptor ? Buffer.alloc(options.localZip64 ? 24 : 16) : Buffer.alloc(0);
+  if (options.dataDescriptor) {
+    descriptor.writeUInt32LE(0x08074b50, 0);
+    descriptor.writeUInt32LE(checksum, 4);
+    if (options.localZip64) {
+      descriptor.writeBigUInt64LE(BigInt(payload.length), 8);
+      descriptor.writeBigUInt64LE(BigInt(payload.length), 16);
+    } else {
+      descriptor.writeUInt32LE(payload.length, 8);
+      descriptor.writeUInt32LE(payload.length, 12);
+    }
+  }
+
+  const descriptorOffset = local.length + payload.length;
+  const centralOffset = descriptorOffset + descriptor.length;
   const central = Buffer.alloc(46 + nameBytes.length);
   central.writeUInt32LE(0x02014b50, 0);
   central.writeUInt16LE(20, 4);
@@ -132,7 +161,13 @@ function storedZipFixture(name: string, payload: Buffer): { bytes: Buffer; centr
   end.writeUInt16LE(1, 10);
   end.writeUInt32LE(central.length, 12);
   end.writeUInt32LE(centralOffset, 16);
-  return { bytes: Buffer.concat([local, payload, central, end]), centralOffset, payloadOffset: local.length };
+  return {
+    bytes: Buffer.concat([local, payload, descriptor, central, end]),
+    centralOffset,
+    descriptorOffset,
+    extraOffset: 30 + nameBytes.length,
+    payloadOffset: local.length,
+  };
 }
 
 function writeTarText(header: Buffer, offset: number, length: number, value: string): void {
@@ -180,6 +215,7 @@ function paxRecord(key: string, value: string): Buffer {
 
 describe("native Code OSS release support", () => {
   it("normalizes a host-only paid upstream to HTTPS and rejects unsafe bases", () => {
+    expect(normalizePaidUpstreamUrl("api.example.test").href).toBe("https://api.example.test/v1");
     expect(normalizePaidUpstreamUrl("api.example.test/v1").href).toBe("https://api.example.test/v1");
     expect(normalizePaidUpstreamUrl("https://api.example.test/v1").href).toBe("https://api.example.test/v1");
     expect(() => normalizePaidUpstreamUrl("http://api.example.test/v1")).toThrow(/HTTPS/i);
@@ -195,6 +231,8 @@ describe("native Code OSS release support", () => {
     expect(fixtureSource).toContain("discoverNestedJupyterLabFrame(qdevbotWebview");
     expect(fixtureSource).toContain("API[_-]?KEY");
     expect(fixtureSource).toContain("HOME: releaseHome");
+    expect(fixtureSource).toContain("!stillOwned && !processExists(supervisor.pid)");
+    expect(fixtureSource).toContain("Refusing to escalate termination for an unverified PID");
   });
 
   it("recognizes only internal-webview and loopback JupyterLab URL families", () => {
@@ -281,7 +319,41 @@ describe("native Code OSS release support", () => {
     }
   });
 
-  it("handles bounded PAX and GNU long-name TAR metadata and rejects links or malformed PAX", () => {
+  it("accepts exact local ZIP64 sizes and data descriptors while rejecting corrupted structural evidence", () => {
+    const home = mkdtempSync(join(tmpdir(), "qdevbot-corpus-zip64-test-"));
+    try {
+      const payload = Buffer.from("zip64-descriptor-sentinel");
+      const archive = join(home, "numpy-shape.npz");
+      for (const options of [
+        { localZip64: true },
+        { redundantLocalZip64: true },
+        { dataDescriptor: true },
+        { dataDescriptor: true, localZip64: true },
+      ]) {
+        const fixture = storedZipFixture("A_real.npy", payload, options);
+        writeFileSync(archive, fixture.bytes);
+        const valid = scanBoundedCorpus(archive, [{ id: "sentinel", value: payload }]);
+        expect(valid.matches.some(({ virtualPath }) => virtualPath.endsWith("!zip/A_real.npy"))).toBe(true);
+
+        const damaged = Buffer.from(fixture.bytes);
+        if (options.dataDescriptor) {
+          damaged.writeUInt32LE((damaged.readUInt32LE(fixture.descriptorOffset + 4) ^ 1) >>> 0, fixture.descriptorOffset + 4);
+          writeFileSync(archive, damaged);
+          expect(() => scanBoundedCorpus(archive, [{ id: "sentinel", value: payload }]))
+            .toThrow(/no single exact data descriptor/);
+        } else {
+          damaged.writeBigUInt64LE(BigInt(payload.length + 1), fixture.extraOffset + 4);
+          writeFileSync(archive, damaged);
+          expect(() => scanBoundedCorpus(archive, [{ id: "sentinel", value: payload }]))
+            .toThrow(/(?:local sizes|ZIP64 sizes) differ/);
+        }
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("handles bounded PAX, GNU long names, and internal TAR hardlinks while rejecting links that could escape", () => {
     const home = mkdtempSync(join(tmpdir(), "qdevbot-corpus-tar-test-"));
     try {
       const sentinel = Buffer.from("tar-metadata-sentinel");
@@ -303,11 +375,36 @@ describe("native Code OSS release support", () => {
       const gnuScan = scanBoundedCorpus(gnuArchive, [{ id: "sentinel", value: sentinel }]);
       expect(gnuScan.matches.some(({ virtualPath }) => virtualPath.endsWith(`!tar/${gnuPath}`))).toBe(true);
 
-      for (const [name, type] of [["symlink", "2"], ["hardlink", "1"], ["GNU long-link", "K"]] as const) {
-        const archive = join(home, `${name.replaceAll(" ", "-")}.tar`);
-        writeFileSync(archive, tarFixture(tarEntry(`${name}-entry`, type, Buffer.alloc(0), "outside-target")));
-        expect(() => scanBoundedCorpus(archive, [{ id: "absent", value: "never-present" }]), name).toThrow(/unsupported|not followed/);
-      }
+      const hardlinkArchive = join(home, "internal-hardlink.tar");
+      writeFileSync(hardlinkArchive, tarFixture(
+        tarEntry("shared/GMT", "0", sentinel),
+        tarEntry("GMT0", "1", Buffer.alloc(0), "shared/GMT"),
+      ));
+      const hardlinkScan = scanBoundedCorpus(hardlinkArchive, [{ id: "sentinel", value: sentinel }]);
+      expect(hardlinkScan.matches.some(({ virtualPath }) => virtualPath.endsWith("!tar/shared/GMT"))).toBe(true);
+
+      const danglingHardlink = join(home, "dangling-hardlink.tar");
+      writeFileSync(danglingHardlink, tarFixture(tarEntry("GMT0", "1", Buffer.alloc(0), "missing/GMT")));
+      expect(() => scanBoundedCorpus(danglingHardlink, [{ id: "absent", value: "never-present" }]))
+        .toThrow(/does not reference one exact regular archive entry/);
+
+      const symlinkArchive = join(home, "symlink.tar");
+      writeFileSync(symlinkArchive, tarFixture(
+        tarEntry("foo", "2", Buffer.alloc(0), "../outside-target"),
+        tarEntry("foo/result.txt", "0", sentinel),
+      ));
+      const symlinkScan = scanBoundedCorpus(symlinkArchive, [{ id: "sentinel", value: sentinel }]);
+      expect(symlinkScan.archiveSymlinks).toEqual([{
+        physicalPath: realpathSync(symlinkArchive),
+        virtualPath: "symlink.tar!tar/foo",
+        target: "../outside-target",
+        escaping: true,
+      }]);
+      expect(symlinkScan.matches.some(({ virtualPath }) => virtualPath.endsWith("!tar/foo/result.txt"))).toBe(true);
+
+      const gnuLongLink = join(home, "GNU-long-link.tar");
+      writeFileSync(gnuLongLink, tarFixture(tarEntry("GNU-long-link-entry", "K", Buffer.alloc(0), "outside-target")));
+      expect(() => scanBoundedCorpus(gnuLongLink, [{ id: "absent", value: "never-present" }])).toThrow(/unsupported/);
 
       const malformedPax = join(home, "malformed-pax.tar");
       writeFileSync(malformedPax, tarFixture(tarEntry("PaxHeader/bad", "x", Buffer.from("99 path=short\n"))));
@@ -321,6 +418,48 @@ describe("native Code OSS release support", () => {
       expect(() => scanBoundedCorpus(structuralPax, [{ id: "absent", value: "never-present" }])).toThrow(/PAX structural attribute size/);
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("records live Unix sockets as non-persistent IPC nodes without treating them as corpus bytes", async () => {
+    const home = mkdtempSync(join(tmpdir(), "qdevbot-corpus-socket-test-"));
+    const socketPath = join(home, "runtime.sock");
+    const server = createServer();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(socketPath, resolve);
+      });
+      writeFileSync(join(home, "result.txt"), "socket-corpus-sentinel");
+      const scan = scanBoundedCorpus(home, [{ id: "sentinel", value: "socket-corpus-sentinel" }]);
+      expect(scan.socketPaths).toEqual(["runtime.sock"]);
+      expect(scan.matches.map(({ virtualPath }) => virtualPath)).toEqual(["result.txt"]);
+      expect(scan.filesScanned).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("canonicalizes physical symlink targets and identifies links that escape the scan root", () => {
+    const home = mkdtempSync(join(tmpdir(), "qdevbot-corpus-symlink-test-"));
+    const outside = mkdtempSync(join(tmpdir(), "qdevbot-corpus-symlink-outside-"));
+    try {
+      const internalTarget = join(home, "runtime.bin");
+      const externalTarget = join(outside, "credential.txt");
+      writeFileSync(internalTarget, "runtime-sentinel");
+      writeFileSync(externalTarget, "outside-sentinel");
+      symlinkSync(internalTarget, join(home, "managed"));
+      symlinkSync(externalTarget, join(home, "escaping"));
+      const scan = scanBoundedCorpus(home, [{ id: "runtime", value: "runtime-sentinel" }]);
+      expect(scan.symlinks.map(({ relativePath, target, escaping }) => ({ relativePath, target, escaping }))).toEqual([
+        { relativePath: "escaping", target: realpathSync(externalTarget), escaping: true },
+        { relativePath: "managed", target: realpathSync(internalTarget), escaping: false },
+      ]);
+      expect(scan.matches.map(({ virtualPath }) => virtualPath)).toEqual(["runtime.bin"]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
     }
   });
 

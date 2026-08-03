@@ -43,9 +43,18 @@ export interface CorpusSymlink {
   escaping: boolean;
 }
 
+export interface CorpusArchiveSymlink {
+  physicalPath: string;
+  virtualPath: string;
+  target: string;
+  escaping: boolean;
+}
+
 export interface CorpusScanResult {
   matches: CorpusMatch[];
   symlinks: CorpusSymlink[];
+  archiveSymlinks: CorpusArchiveSymlink[];
+  socketPaths: string[];
   decodedPaths: string[];
   filesScanned: number;
   entriesScanned: number;
@@ -70,6 +79,8 @@ interface ScanState {
   readonly bounds: CorpusScanBounds;
   readonly matches: Map<string, CorpusMatch>;
   readonly symlinks: CorpusSymlink[];
+  readonly archiveSymlinks: CorpusArchiveSymlink[];
+  readonly socketPaths: Set<string>;
   readonly decodedPaths: Set<string>;
   entriesScanned: number;
   filesScanned: number;
@@ -87,6 +98,12 @@ interface ZipEntry {
   uncompressedSize: number;
   localHeaderOffset: number;
   directory: boolean;
+}
+
+interface LocalZipSizes {
+  compressedSize: number;
+  uncompressedSize: number;
+  zip64: boolean;
 }
 
 const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, byte) => {
@@ -302,12 +319,99 @@ function zipEntries(bytes: Buffer, path: string): ZipEntry[] {
   return output;
 }
 
+function zipUInt64(bytes: Buffer, offset: number, path: string): number {
+  if (offset + 8 > bytes.length) fail(path, "ZIP64 value escapes its extra field");
+  const value = bytes.readBigUInt64LE(offset);
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) fail(path, "ZIP64 value is not a safe integer");
+  return Number(value);
+}
+
+function localZipSizes(
+  extra: Buffer,
+  compressedSize: number,
+  uncompressedSize: number,
+  path: string,
+): LocalZipSizes {
+  let offset = 0;
+  let zip64: Buffer | null = null;
+  while (offset < extra.length) {
+    if (offset + 4 > extra.length) fail(path, "ZIP local extra-field header is truncated");
+    const identifier = extra.readUInt16LE(offset);
+    const size = extra.readUInt16LE(offset + 2);
+    const end = offset + 4 + size;
+    if (end > extra.length) fail(path, "ZIP local extra field escapes its header");
+    if (identifier === 0x0001) {
+      if (zip64 !== null) fail(path, "ZIP local header has duplicate ZIP64 extra fields");
+      zip64 = extra.subarray(offset + 4, end);
+    }
+    offset = end;
+  }
+
+  const compressedPlaceholder = compressedSize === 0xffffffff;
+  const uncompressedPlaceholder = uncompressedSize === 0xffffffff;
+  const expectedZip64Bytes = (Number(uncompressedPlaceholder) + Number(compressedPlaceholder)) * 8;
+  if (expectedZip64Bytes === 0) {
+    if (zip64 !== null) {
+      if (zip64.length !== 16) fail(path, "ZIP local ZIP64 extra field has unexpected structural values");
+      const zip64Uncompressed = zipUInt64(zip64, 0, path);
+      const zip64Compressed = zipUInt64(zip64, 8, path);
+      if (zip64Compressed !== compressedSize || zip64Uncompressed !== uncompressedSize) {
+        fail(path, "ZIP local ZIP64 sizes differ from ordinary local sizes");
+      }
+    }
+    return { compressedSize, uncompressedSize, zip64: false };
+  }
+  if (zip64 === null) fail(path, "ZIP local ZIP64 size placeholders have no ZIP64 extra field");
+  if (zip64.length !== expectedZip64Bytes) fail(path, "ZIP local ZIP64 extra field has unexpected structural values");
+  let zip64Offset = 0;
+  const resolvedUncompressed = uncompressedPlaceholder
+    ? zipUInt64(zip64, zip64Offset, path)
+    : uncompressedSize;
+  if (uncompressedPlaceholder) zip64Offset += 8;
+  const resolvedCompressed = compressedPlaceholder
+    ? zipUInt64(zip64, zip64Offset, path)
+    : compressedSize;
+  return { compressedSize: resolvedCompressed, uncompressedSize: resolvedUncompressed, zip64: true };
+}
+
+function zipDataDescriptorEnd(
+  bytes: Buffer,
+  offset: number,
+  entry: ZipEntry,
+  zip64: boolean,
+  path: string,
+): number {
+  const candidates: number[] = [];
+  for (const signed of [false, true]) {
+    let cursor = offset;
+    if (signed) {
+      if (cursor + 4 > bytes.length || bytes.readUInt32LE(cursor) !== 0x08074b50) continue;
+      cursor += 4;
+    }
+    const sizeBytes = zip64 ? 16 : 8;
+    if (cursor + 4 + sizeBytes > bytes.length) continue;
+    const checksum = bytes.readUInt32LE(cursor);
+    cursor += 4;
+    const compressedSize = zip64 ? zipUInt64(bytes, cursor, path) : bytes.readUInt32LE(cursor);
+    cursor += zip64 ? 8 : 4;
+    const uncompressedSize = zip64 ? zipUInt64(bytes, cursor, path) : bytes.readUInt32LE(cursor);
+    cursor += zip64 ? 8 : 4;
+    if (
+      checksum === entry.crc32
+      && compressedSize === entry.compressedSize
+      && uncompressedSize === entry.uncompressedSize
+    ) candidates.push(cursor);
+  }
+  const unique = [...new Set(candidates)];
+  if (unique.length !== 1) fail(path, `ZIP entry ${entry.name} has no single exact data descriptor`);
+  return unique[0];
+}
+
 function decodeZip(state: ScanState, bytes: Buffer, physicalPath: string, virtualPath: string, depth: number): void {
   const coveredLocalRanges: Array<{ start: number; end: number }> = [];
   for (const entry of zipEntries(bytes, virtualPath)) {
     countEntry(state, `${virtualPath}!zip/${entry.name}`);
     if ((entry.flags & 0x1) !== 0) fail(virtualPath, `encrypted ZIP entry ${entry.name} cannot be scanned`);
-    if ((entry.flags & 0x8) !== 0) fail(virtualPath, `data-descriptor ZIP entry ${entry.name} cannot satisfy exact local-header validation`);
     if (entry.uncompressedSize > state.bounds.maxSingleExpandedEntryBytes) {
       fail(virtualPath, `ZIP entry ${entry.name} declares ${entry.uncompressedSize} expanded bytes`);
     }
@@ -322,18 +426,39 @@ function decodeZip(state: ScanState, bytes: Buffer, physicalPath: string, virtua
     const localUncompressedSize = bytes.readUInt32LE(offset + 22);
     const nameLength = bytes.readUInt16LE(offset + 26);
     const extraLength = bytes.readUInt16LE(offset + 28);
+    const headerEnd = offset + 30 + nameLength + extraLength;
+    if (headerEnd > bytes.length) fail(virtualPath, `ZIP entry ${entry.name} local header escapes the archive`);
     const localName = bytes.subarray(offset + 30, offset + 30 + nameLength);
+    const localExtra = bytes.subarray(offset + 30 + nameLength, headerEnd);
+    const resolvedLocalSizes = localZipSizes(
+      localExtra,
+      localCompressedSize,
+      localUncompressedSize,
+      `${virtualPath}!zip/${entry.name}`,
+    );
+    const hasDescriptor = (entry.flags & 0x8) !== 0;
     if (localFlags !== entry.flags) fail(virtualPath, `ZIP entry ${entry.name} local flags differ from central flags`);
     if (localMethod !== entry.method) fail(virtualPath, `ZIP entry ${entry.name} local method differs from central method`);
-    if (localChecksum !== entry.crc32) fail(virtualPath, `ZIP entry ${entry.name} local CRC32 differs from central CRC32`);
-    if (localCompressedSize !== entry.compressedSize || localUncompressedSize !== entry.uncompressedSize) {
+    if (hasDescriptor ? localChecksum !== 0 && localChecksum !== entry.crc32 : localChecksum !== entry.crc32) {
+      fail(virtualPath, `ZIP entry ${entry.name} local CRC32 differs from central CRC32`);
+    }
+    const localSizesMatch = resolvedLocalSizes.compressedSize === entry.compressedSize
+      && resolvedLocalSizes.uncompressedSize === entry.uncompressedSize;
+    const descriptorSizesDeferred = hasDescriptor
+      && !resolvedLocalSizes.zip64
+      && resolvedLocalSizes.compressedSize === 0
+      && resolvedLocalSizes.uncompressedSize === 0;
+    if (!localSizesMatch && !descriptorSizesDeferred) {
       fail(virtualPath, `ZIP entry ${entry.name} local sizes differ from central sizes`);
     }
     if (!localName.equals(entry.nameBytes)) fail(virtualPath, `ZIP entry ${entry.name} local name differs from central name`);
-    const dataStart = offset + 30 + nameLength + extraLength;
+    const dataStart = headerEnd;
     const dataEnd = dataStart + entry.compressedSize;
     if (dataEnd > bytes.length) fail(virtualPath, `ZIP entry ${entry.name} data escapes the archive`);
-    coveredLocalRanges.push({ start: offset, end: dataEnd });
+    const localEnd = hasDescriptor
+      ? zipDataDescriptorEnd(bytes, dataEnd, entry, resolvedLocalSizes.zip64, virtualPath)
+      : dataEnd;
+    coveredLocalRanges.push({ start: offset, end: localEnd });
     const compressed = bytes.subarray(dataStart, dataEnd);
     let decoded: Buffer;
     if (entry.directory && (entry.compressedSize !== 0 || entry.uncompressedSize !== 0)) {
@@ -383,6 +508,25 @@ function tarName(header: Buffer): string {
   return prefix ? `${prefix}/${name}` : name;
 }
 
+function tarLinkName(header: Buffer): string {
+  return header.subarray(157, 257).toString("utf8").replace(/\0.*$/s, "");
+}
+
+function tarSymlinkEscapes(name: string, target: string): boolean {
+  if (target.startsWith("/")) return true;
+  let depth = name.split("/").filter((segment) => segment !== "" && segment !== ".").length - 1;
+  for (const segment of target.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (depth === 0) return true;
+      depth -= 1;
+    } else {
+      depth += 1;
+    }
+  }
+  return false;
+}
+
 function tarMetadata(
   state: ScanState,
   bytes: Buffer,
@@ -430,6 +574,16 @@ function gnuLongName(bytes: Buffer, path: string): string {
 function decodeTar(state: ScanState, bytes: Buffer, physicalPath: string, virtualPath: string, depth: number): void {
   let offset = 0;
   let pendingPath: string | null = null;
+  const entryTypes = new Map<string, string>();
+  const hardlinks: Array<{ name: string; target: string }> = [];
+  const validateHardlinks = (): void => {
+    for (const hardlink of hardlinks) {
+      const targetType = entryTypes.get(hardlink.target);
+      if (targetType !== "\0" && targetType !== "0" && targetType !== "7") {
+        fail(virtualPath, `TAR hardlink entry ${hardlink.name} does not reference one exact regular archive entry: ${hardlink.target}`);
+      }
+    }
+  };
   while (offset + 512 <= bytes.length) {
     const header = bytes.subarray(offset, offset + 512);
     if (header.every((value) => value === 0)) {
@@ -437,6 +591,7 @@ function decodeTar(state: ScanState, bytes: Buffer, physicalPath: string, virtua
       if (bytes.length - offset < 1024 || !bytes.subarray(offset).every((value) => value === 0)) {
         fail(virtualPath, "TAR end marker is incomplete or followed by unaccounted data");
       }
+      validateHardlinks();
       return;
     }
     if (!isTar(header)) fail(virtualPath, `invalid TAR header at byte ${offset}`);
@@ -469,12 +624,34 @@ function decodeTar(state: ScanState, bytes: Buffer, physicalPath: string, virtua
       }
       tarMetadata(state, payload, physicalPath, `${virtualPath}!tar/${safeVirtualName(headerName)}`);
       pendingPath = gnuLongName(payload, `${virtualPath}!tar/${headerName}`);
-    } else if (type === "1" || type === "2") {
-      fail(virtualPath, `TAR ${type === "1" ? "hardlink" : "symlink"} entry ${name} is unsupported and was not followed`);
+    } else if (type === "1") {
+      if (size !== 0) fail(virtualPath, `TAR hardlink entry ${name} unexpectedly has data`);
+      const target = tarLinkName(header);
+      if (!target || Buffer.byteLength(target) > 100 || target.includes("\0")) {
+        fail(virtualPath, `TAR hardlink entry ${name} has an invalid target`);
+      }
+      entryTypes.set(name, type);
+      hardlinks.push({ name, target });
+      pendingPath = null;
+    } else if (type === "2") {
+      if (size !== 0) fail(virtualPath, `TAR symlink entry ${name} unexpectedly has data`);
+      const target = tarLinkName(header);
+      if (!target || Buffer.byteLength(target) > 100 || target.includes("\0")) {
+        fail(virtualPath, `TAR symlink entry ${name} has an invalid target`);
+      }
+      state.archiveSymlinks.push({
+        physicalPath,
+        virtualPath: `${virtualPath}!tar/${safeVirtualName(name)}`,
+        target,
+        escaping: tarSymlinkEscapes(name, target),
+      });
+      entryTypes.set(name, type);
+      pendingPath = null;
     } else if (type === "K" || type === "3" || type === "4" || type === "6" || type === "S" || type === "V") {
       fail(virtualPath, `unsupported TAR special entry type ${JSON.stringify(type)} at ${name}`);
     } else if (type === "5") {
       if (size !== 0) fail(virtualPath, `TAR directory entry ${name} unexpectedly has data`);
+      entryTypes.set(name, type);
       pendingPath = null;
     } else if (type === "\0" || type === "0" || type === "7") {
       if (size > state.bounds.maxSingleExpandedEntryBytes || size > state.bounds.maxExpandedBytes - state.expandedBytesScanned) {
@@ -487,6 +664,7 @@ function decodeTar(state: ScanState, bytes: Buffer, physicalPath: string, virtua
         `${virtualPath}!tar/${safeVirtualName(name)}`,
         depth + 1,
       );
+      entryTypes.set(name, type);
       pendingPath = null;
     } else {
       fail(virtualPath, `unknown TAR entry type ${JSON.stringify(type)} at ${name}`);
@@ -513,7 +691,13 @@ function visitPhysical(state: ScanState, path: string): void {
   countEntry(state, path);
   const status = lstatSync(path);
   if (status.isSymbolicLink()) {
-    const target = resolve(dirname(path), readlinkSync(path));
+    const unresolvedTarget = resolve(dirname(path), readlinkSync(path));
+    let target = unresolvedTarget;
+    try {
+      target = realpathSync(unresolvedTarget);
+    } catch {
+      // A dangling link has no bytes to scan, but its lexical target still participates in escape reporting.
+    }
     const boundary = state.rootIsDirectory ? state.root : dirname(state.root);
     const back = relative(boundary, target);
     state.symlinks.push({
@@ -526,6 +710,10 @@ function visitPhysical(state: ScanState, path: string): void {
   }
   if (status.isDirectory()) {
     for (const name of readdirSync(path).sort()) visitPhysical(state, join(path, name));
+    return;
+  }
+  if (status.isSocket()) {
+    state.socketPaths.add(displayPhysicalPath(state, path));
     return;
   }
   if (!status.isFile()) fail(path, "unsupported filesystem entry type");
@@ -556,6 +744,8 @@ export function scanBoundedCorpus(
     bounds,
     matches: new Map(),
     symlinks: [],
+    archiveSymlinks: [],
+    socketPaths: new Set(),
     decodedPaths: new Set(),
     entriesScanned: 0,
     filesScanned: 0,
@@ -568,6 +758,8 @@ export function scanBoundedCorpus(
       left.virtualPath.localeCompare(right.virtualPath) || left.pattern.localeCompare(right.pattern)
     )),
     symlinks: state.symlinks.sort((left, right) => left.relativePath.localeCompare(right.relativePath)),
+    archiveSymlinks: state.archiveSymlinks.sort((left, right) => left.virtualPath.localeCompare(right.virtualPath)),
+    socketPaths: [...state.socketPaths].sort(),
     decodedPaths: [...state.decodedPaths].sort(),
     filesScanned: state.filesScanned,
     entriesScanned: state.entriesScanned,

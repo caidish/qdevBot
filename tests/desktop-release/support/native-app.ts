@@ -174,6 +174,15 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   return false;
 }
 
+function processExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function terminateIsolatedSupervisor(releaseHome: string): Promise<void> {
   const supervisor = readIsolatedSupervisorProcess(releaseHome);
   if (!supervisor) return;
@@ -181,6 +190,10 @@ export async function terminateIsolatedSupervisor(releaseHome: string): Promise<
   if (await waitForExit(supervisor.pid, 10_000)) return;
 
   const stillOwned = readIsolatedSupervisorProcess(releaseHome);
+  // The process can exit after waitForExit's final probe but before the PID
+  // attestation is re-read. Treat that narrow race as successful cleanup while
+  // continuing to fail closed if the PID is still live but no longer attested.
+  if (!stillOwned && !processExists(supervisor.pid)) return;
   if (!stillOwned || stillOwned.pid !== supervisor.pid || stillOwned.command !== supervisor.command) {
     throw new Error(`Refusing to escalate termination for an unverified PID after SIGTERM: ${supervisor.pid}`);
   }

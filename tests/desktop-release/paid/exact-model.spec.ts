@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { Frame } from "@playwright/test";
 import { scanBoundedCorpus } from "../support/bounded-corpus-scan.js";
 import { readQdevbotNotificationLabels } from "../support/macos-notification-center.js";
 import { test, expect } from "../support/native-app.js";
@@ -9,6 +10,13 @@ import { finishTutorialRecovery, runTutorialToResult } from "../support/tutorial
 
 function pathSha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+async function openSettings(frame: Frame): Promise<void> {
+  const welcomeButton = frame.getByTestId("open-settings");
+  if (await welcomeButton.isVisible().catch(() => false)) await welcomeButton.click();
+  else await frame.getByTestId("topbar-settings").click();
+  await expect(frame.getByTestId("settings-current")).toBeVisible();
 }
 
 function packageProcessContainsSecret(rootPid: number, secret: string): boolean {
@@ -38,7 +46,7 @@ test("the packaged journey sends exactly gpt-5.6-terra with xhigh and contains i
   expect(releaseModel?.kind).toBe("paid");
   expect(releaseModel?.model).toBe("gpt-5.6-terra");
   expect(releaseModel?.effort).toBe("xhigh");
-  await qdevbotWebview.getByTestId("open-settings").click();
+  await openSettings(qdevbotWebview);
   await expect(qdevbotWebview.getByTestId("settings-current")).toContainText("openai/gpt-5.6-terra");
   await expect(qdevbotWebview.getByTestId("settings-current")).toContainText("xhigh");
   await qdevbotWebview.getByTestId("settings-back").click();
@@ -60,11 +68,17 @@ test("the packaged journey sends exactly gpt-5.6-terra with xhigh and contains i
   }
   await finishTutorialRecovery(qdevbotWebview, appWindow);
 
-  await qdevbotWebview.getByTestId("open-settings").click();
+  await openSettings(qdevbotWebview);
   const diagnosticsPath = join(releaseHome, "paid-diagnostics.json.gz");
   await qdevbotWebview.getByTestId("diagnostics-export-path").fill(diagnosticsPath);
   await qdevbotWebview.getByTestId("diagnostics-export").click();
-  await expect(qdevbotWebview.getByTestId("diagnostics-export-result")).toBeVisible({ timeout: 60_000 });
+  await expect.poll(async () => {
+    const error = qdevbotWebview.locator('[data-testid="settings-diagnostics"] [role="alert"]');
+    if (await error.isVisible().catch(() => false)) {
+      throw new Error(`Diagnostics export failed: ${(await error.innerText()).trim()}`);
+    }
+    return qdevbotWebview.getByTestId("diagnostics-export-result").count();
+  }, { timeout: 60_000, message: "Diagnostics export must complete without a surfaced product error" }).toBe(1);
   expect(existsSync(diagnosticsPath)).toBe(true);
   await qdevbotWebview.getByTestId("settings-back").click();
 
@@ -110,7 +124,24 @@ test("the packaged journey sends exactly gpt-5.6-terra with xhigh and contains i
   expect(modelConfigStatus.isSymbolicLink()).toBe(false);
   expect(modelConfigStatus.mode & 0o777).toBe(0o600);
   const locations = scanBoundedCorpus(releaseHome, [{ id: "paid-api-key", value: secret }]);
-  expect(locations.symlinks.filter(({ relativePath }) => relativePath === ".qdevbot" || relativePath.startsWith(".qdevbot/")).length).toBe(0);
+  const runtimeRoot = realpathSync(join(releaseHome, ".qdevbot", "runtime", "releases"));
+  const qdevbotSymlinks = locations.symlinks.filter(({ relativePath }) => (
+    relativePath === ".qdevbot" || relativePath.startsWith(".qdevbot/")
+  ));
+  for (const symlink of qdevbotSymlinks) {
+    const fromRuntimeRoot = relative(runtimeRoot, symlink.target);
+    expect(symlink.escaping, `${symlink.relativePath} escapes the isolated release home`).toBe(false);
+    expect(
+      fromRuntimeRoot !== ".." && !fromRuntimeRoot.startsWith(`..${sep}`) && !isAbsolute(fromRuntimeRoot),
+      `${symlink.relativePath} targets outside the managed runtime release root`,
+    ).toBe(true);
+    expect(existsSync(symlink.target), `${symlink.relativePath} is dangling`).toBe(true);
+    const targetStatus = lstatSync(symlink.target);
+    expect(
+      targetStatus.isFile() || targetStatus.isDirectory(),
+      `${symlink.relativePath} does not target a separately scanned runtime file or directory`,
+    ).toBe(true);
+  }
   const expectedConfigLocation = join(".qdevbot", "config", "model.json");
   const locationEvidence = locations.matches.map(({ pattern, virtualPath }) => ({
     pattern,
@@ -139,7 +170,15 @@ test("the packaged journey sends exactly gpt-5.6-terra with xhigh and contains i
   const appPath = realpathSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!));
   const artifactRoot = realpathSync(resolve(process.env.QDEVBOT_RELEASE_ARTIFACT_DIRECTORY!));
   for (const [label, root] of [["package", appPath], ["release-artifacts", artifactRoot]] as const) {
-    const scan = scanBoundedCorpus(root, [{ id: "paid-api-key", value: secret }]);
+    const scan = scanBoundedCorpus(
+      root,
+      [{ id: "paid-api-key", value: secret }],
+      label === "package" ? {
+        maxEntries: 250_000,
+        maxSingleExpandedEntryBytes: 900 * 1024 * 1024,
+        maxExpandedBytes: 2 * 1024 * 1024 * 1024,
+      } : {},
+    );
     const redactedMatches = scan.matches.map(({ pattern, virtualPath }) => ({ pattern, pathSha256: pathSha256(virtualPath) }));
     expect(redactedMatches, `${label} contains the paid credential in ${redactedMatches.length} decoded/raw locations`).toEqual([]);
   }

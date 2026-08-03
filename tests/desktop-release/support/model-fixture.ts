@@ -39,6 +39,7 @@ export function normalizePaidUpstreamUrl(raw: string): URL {
   if (parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new Error("paid model upstream must not contain credentials, query parameters, or fragments");
   }
+  if (parsed.pathname === "/") parsed.pathname = "/v1";
   return parsed;
 }
 
@@ -270,8 +271,26 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
       headers.set("authorization", `Bearer ${apiKey}`);
       const upstreamResponse = await fetch(target, { method: request.method, headers, body: new Uint8Array(bytes), redirect: "error" });
       const upstreamBytes = Buffer.from(await upstreamResponse.arrayBuffer());
+      const responseModels = modelsInResponse(upstreamBytes.toString("utf8"));
+      const responseMediaType = upstreamResponse.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+      if (
+        upstreamResponse.ok
+        && responseMediaType !== "application/json"
+        && responseMediaType !== "text/event-stream"
+      ) {
+        observation.statuses.push(502);
+        response.writeHead(502, { "content-type": "application/json" });
+        response.end('{"error":{"message":"paid upstream returned a non-OpenAI success response"}}');
+        return;
+      }
+      if (upstreamResponse.ok && responseModels.length === 0) {
+        observation.statuses.push(502);
+        response.writeHead(502, { "content-type": "application/json" });
+        response.end('{"error":{"message":"paid upstream success did not attest its model"}}');
+        return;
+      }
       observation.statuses.push(upstreamResponse.status);
-      observation.responseModels.push(...modelsInResponse(upstreamBytes.toString("utf8")));
+      observation.responseModels.push(...responseModels);
       const responseHeaders: Record<string, string> = {};
       for (const [name, value] of upstreamResponse.headers.entries()) {
         if (!["content-length", "content-encoding", "transfer-encoding", "connection"].includes(name.toLowerCase())) responseHeaders[name] = value;
