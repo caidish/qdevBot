@@ -307,6 +307,25 @@ describe("instrmcp proxy tool", () => {
     expect(parsed.error).toContain("Connection refused");
   });
 
+  it.each([
+    [{ status: "timeout", executed: true, has_output: false }, "instrmcp-timeout"],
+    [{ success: false, error: "No active cell" }, "instrmcp-tool-failed"],
+    [{ success: true, executed: true, has_error: true }, "instrmcp-tool-failed"],
+  ])("should surface semantic MCP failures as structured tool errors", async (mcpResult, code) => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const tool = createInstrMCPProxyTool({ call: async () => ({
+      content: [{ type: "text", text: JSON.stringify(mcpResult) }],
+    }) } as any);
+    const result = await tool.execute("semantic-failure", { tool: "notebook_execute_active_cell", args: {} }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed).toMatchObject({
+      ok: false,
+      error: { code },
+      tool: "notebook_execute_active_cell",
+      result: mcpResult,
+    });
+  });
+
   it("should handle resources list operation", async () => {
     const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
     const mockAdapter = {
@@ -940,9 +959,11 @@ describe("instrmcp proxy tool — disabled tool filtering", () => {
     const tool = createInstrMCPProxyTool(mockAdapter as any);
     const result = await tool.execute("t2", { tool: "notebook_run_cell", args: {} }, undefined, undefined, undefined as any);
     const parsed = JSON.parse((result as any).content[0].text);
-    // After unwrapMCPResult fix, the MCP envelope is unwrapped before textResult(),
-    // so parsed is the inner error object directly (no double-wrapping)
-    expect(parsed.error).toContain("disabled");
+    expect(parsed).toMatchObject({
+      ok: false,
+      error: { code: "instrmcp-tool-failed", message: expect.stringContaining("disabled") },
+      tool: "notebook_run_cell",
+    });
   });
 
   it("getToolNames excludes disabled tools", () => {

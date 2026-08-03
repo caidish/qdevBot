@@ -178,7 +178,7 @@ function Composer() {
 
   const send = async () => {
     const text = value.trim();
-    if (!text || turnActive || composerDisabled) return;
+    if (!text || composerDisabled) return;
     closeMenu();
     if (await store.sendPrompt(text)) setValue("");
   };
@@ -256,9 +256,19 @@ function Composer() {
             disabled={composerDisabled}
           />
           {turnActive ? (
-            <button className="qdb-button qdb-button--danger" onClick={() => store.abort()} data-testid="abort-button">
-              Stop
-            </button>
+            <>
+              <button
+                className="qdb-button qdb-button--primary"
+                onClick={() => void send()}
+                disabled={!value.trim() || composerDisabled}
+                data-testid="steer-button"
+              >
+                Steer
+              </button>
+              <button className="qdb-button qdb-button--danger" onClick={() => store.abort()} data-testid="abort-button">
+                Stop
+              </button>
+            </>
           ) : (
             <button
               className="qdb-button qdb-button--primary"

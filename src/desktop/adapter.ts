@@ -8,6 +8,7 @@ import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
 import { initializeUserDir, isInitialized, type MCPServerConfig } from "../config.js";
 import { subscribeToSession } from "../events.js";
+import { runSessionMaintenance } from "../session-maintenance.js";
 import { matchCommandsWithInfo } from "../tui/commands.js";
 import {
   DesktopHarnessCommandExecutor,
@@ -90,6 +91,7 @@ import {
   type DesktopTutorialAuthorityEvent,
 } from "./tutorial-journey-service.js";
 import { DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS } from "../mcp/instrmcp-adapter.js";
+import { isToolError } from "../hooks/reflection.js";
 
 function validateInstrMcpToolName(value: string): string {
   const name = value.trim();
@@ -436,7 +438,7 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
       }),
       onToolEndWithId: (toolCallId, name, output, isError) => this.publish({
         eventType: "agent.tool.completed",
-        payload: { toolCallId, name, output, isError },
+        payload: { toolCallId, name, output, isError: isError || isToolError(output) },
       }),
       onTurnStart: () => {
         this.commands.setAgentTurnRunning(true);
@@ -447,12 +449,20 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
         this.publish({ eventType: "agent.turn.completed", payload: { usage: this.lastUsage } });
         this.publishHarnessState();
       },
+      onAgentEnd: () => {
+        void this.runMaintenance();
+      },
       onUsageUpdate: (usage) => {
         this.lastUsage = usage;
       },
     }));
     this.unsubscribers.push(bot.todoManager.subscribe(() => this.publishHarnessState()));
-    if (bot.bgManager) this.unsubscribers.push(bot.bgManager.subscribe(() => this.publishHarnessState()));
+    if (bot.bgManager) this.unsubscribers.push(bot.bgManager.subscribe((event) => {
+      this.publishHarnessState();
+      if (event.type === "completed" && !this.commands.getExecutionState().agentTurnRunning) {
+        void this.runMaintenance();
+      }
+    }));
     if (bot.subagentRunner) {
       this.unsubscribers.push(bot.subagentRunner.subscribeActivity(() => this.publishHarnessState()));
     }
@@ -487,6 +497,24 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
     await this.bot.session.prompt(summary);
   }
 
+  private async runMaintenance(): Promise<void> {
+    await runSessionMaintenance(this.bot, {
+      shouldContinue: () => !this.commands.getExecutionState().agentTurnRunning,
+      onCompactionStart: (percent) => this.publish({
+        eventType: "agent.message.delta",
+        payload: { text: `\nContext at ${Math.round(percent)}% — auto-compacting...\n` },
+      }),
+      onCompactionComplete: () => {
+        this.publish({ eventType: "agent.message.delta", payload: { text: "Auto-compaction complete.\n" } });
+        this.publishHarnessState();
+      },
+      onCompactionError: (error) => this.publish({
+        eventType: "agent.message.delta",
+        payload: { text: `Auto-compaction failed: ${error.message}\n` },
+      }),
+    });
+  }
+
   subscribe(listener: (event: DesktopAgentBridgeEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -497,6 +525,14 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
     const model = this.bot.session.model;
     const context = this.bot.getContextUsage() ?? null;
     const todos = this.bot.todoManager.getAll();
+    const memory = this.bot.memoryManager.status();
+    let indexedFiles: number | undefined;
+    try {
+      indexedFiles = this.bot.workspaceIndexer?.status().filesIndexed;
+    } catch {
+      // An unavailable optional native index must not hide the rest of the
+      // Agent harness state.
+    }
     return {
       goal: goalState.active ? {
         id: goalState.active.goalId,
@@ -530,13 +566,13 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
         thinkingLevel: this.bot.session.thinkingLevel,
       },
       context,
-      memory: { categories: ["preferences", "knowledge", "procedures", "logs"] },
+      memory,
       mcp: {
         connected: this.bot.instrMCPAdapter?.isConnected() ?? false,
         toolNames: this.bot.instrMCPAdapter?.getToolNames() ?? [],
       },
       plan: todos.length > 0 ? { steps: todos.map((todo) => ({ text: todo.content, status: todo.status })) } : null,
-      workspace: { path: this.bot.workspaceDir },
+      workspace: { path: this.bot.workspaceDir, indexedFiles },
       approval: { pending: false },
     };
   }

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 import { buildLabDocumentUrl, buildLabFileUrl, labRootUrl } from "../../transport/laburl";
 import { AuditDataPane } from "../audit/AuditDataPane";
+import "./NotebookPane.css";
 
 const CELL_STATUS_DOT: Record<string, string> = {
   completed: "ok",
@@ -10,6 +11,24 @@ const CELL_STATUS_DOT: Record<string, string> = {
   interrupted: "busy",
   idle: "muted",
 };
+
+type ProjectFilePreview = {
+  path: string;
+  content: string;
+  size: number;
+  sha256: string;
+};
+
+type ExperimentFileWorkspace = {
+  openFiles: ProjectFilePreview[];
+  activePath: string | null;
+};
+
+const EMPTY_FILE_WORKSPACE: ExperimentFileWorkspace = { openFiles: [], activePath: null };
+
+function fileName(path: string): string {
+  return path.split("/").at(-1) ?? path;
+}
 
 /**
  * Right workspace: the selected Experiment's bound JupyterLab notebook,
@@ -32,15 +51,9 @@ export function NotebookPane() {
     tutorial,
     notebookTab: tab,
   } = useDesktopState();
-  const [compactFlow, setCompactFlow] = useState(false);
+  const [compactFlowByExperiment, setCompactFlowByExperiment] = useState<Record<string, boolean>>({});
   const [labPath, setLabPath] = useState<{ experimentId: string; path: string } | null>(null);
-  const [preview, setPreview] = useState<{
-    experimentId: string;
-    path: string;
-    content: string;
-    size: number;
-    sha256: string;
-  } | null>(null);
+  const [fileWorkspaces, setFileWorkspaces] = useState<Record<string, ExperimentFileWorkspace>>({});
 
   const selectedExperiment = project?.experiments.find(
     (experiment) => experiment.experimentId === selection.experimentId,
@@ -48,7 +61,14 @@ export function NotebookPane() {
   const labUrl = runtime?.jupyterLabUrl ?? null;
   const rootSrc = labUrl ? labRootUrl(labUrl) : null;
   const activeLabPath = labPath?.experimentId === selection.experimentId ? labPath.path : null;
-  const activePreview = preview?.experimentId === selection.experimentId ? preview : null;
+  const fileWorkspace = selection.experimentId
+    ? (fileWorkspaces[selection.experimentId] ?? EMPTY_FILE_WORKSPACE)
+    : EMPTY_FILE_WORKSPACE;
+  const activePreview = fileWorkspace.openFiles.find((file) => file.path === fileWorkspace.activePath) ?? null;
+  const compactFlow = selection.experimentId
+    ? Boolean(compactFlowByExperiment[selection.experimentId])
+    : false;
+  const showCompactFlow = compactFlow && activeLabPath === null;
   const fileSrc = labUrl && activeLabPath ? buildLabFileUrl(labUrl, activeLabPath) : null;
   const previewSrc = labUrl && activePreview ? buildLabFileUrl(labUrl, activePreview.path) : null;
   // Consent-frontend auto-attach: while a control start awaits JupyterLab
@@ -130,7 +150,7 @@ export function NotebookPane() {
   const consentVisible = Boolean(
     selectedIsControl && (pendingAttach !== null || tutorialAttach !== null),
   );
-  const notebookVisible = tab === "notebook" && !compactFlow;
+  const notebookVisible = tab === "notebook" && !showCompactFlow;
   const controlVisible = selectedIsControl && (notebookVisible || consentVisible);
   const selectedNotebookVisible = !selectedIsControl && notebookVisible;
   const showLab = controlVisible || selectedNotebookVisible;
@@ -139,24 +159,74 @@ export function NotebookPane() {
   const boundPath = activeLabPath ?? selectedExperiment?.mainNotebook ?? null;
 
   useEffect(() => {
-    setCompactFlow(false);
     setLabPath(null);
-    setPreview(null);
   }, [selection.experimentId]);
 
   useEffect(() => {
-    if (tab === "notebook") setCompactFlow(false);
-  }, [tab]);
-
-  useEffect(() => {
     const experimentId = selection.experimentId;
-    if (!experimentId || tab !== "notebook" || !compactFlow) return;
+    if (!experimentId || tab !== "notebook" || !showCompactFlow) return;
     void store.loadNotebook(experimentId);
     const timer = window.setInterval(() => {
       if (!store.getState().notebookLoading) void store.loadNotebook(experimentId);
     }, 2_000);
     return () => window.clearInterval(timer);
-  }, [compactFlow, selection.experimentId, store, tab]);
+  }, [selection.experimentId, showCompactFlow, store, tab]);
+
+  const setCompactFlow = (value: boolean): void => {
+    const experimentId = selection.experimentId;
+    if (!experimentId) return;
+    setCompactFlowByExperiment((current) => ({ ...current, [experimentId]: value }));
+  };
+
+  const openProjectFile = async (path: string): Promise<void> => {
+    const experimentId = selection.experimentId;
+    if (!experimentId) return;
+    const file = await store.readProjectFile(path);
+    if (!file) return;
+    setFileWorkspaces((current) => {
+      const workspace = current[experimentId] ?? EMPTY_FILE_WORKSPACE;
+      const existingIndex = workspace.openFiles.findIndex((candidate) => candidate.path === file.path);
+      const openFiles = [...workspace.openFiles];
+      const preview = {
+        path: file.path,
+        content: file.content,
+        size: file.size,
+        sha256: file.sha256,
+      };
+      if (existingIndex === -1) openFiles.push(preview);
+      else openFiles[existingIndex] = preview;
+      return { ...current, [experimentId]: { openFiles, activePath: file.path } };
+    });
+  };
+
+  const selectProjectFile = (path: string): void => {
+    const experimentId = selection.experimentId;
+    if (!experimentId) return;
+    setFileWorkspaces((current) => {
+      const workspace = current[experimentId];
+      if (!workspace?.openFiles.some((file) => file.path === path)) return current;
+      return { ...current, [experimentId]: { ...workspace, activePath: path } };
+    });
+  };
+
+  const closeProjectFile = (path: string): void => {
+    const experimentId = selection.experimentId;
+    if (!experimentId) return;
+    setFileWorkspaces((current) => {
+      const workspace = current[experimentId];
+      if (!workspace) return current;
+      const closedIndex = workspace.openFiles.findIndex((file) => file.path === path);
+      if (closedIndex === -1) return current;
+      const openFiles = workspace.openFiles.filter((file) => file.path !== path);
+      const activePath = workspace.activePath === path
+        ? (openFiles[Math.min(closedIndex, openFiles.length - 1)]?.path ?? null)
+        : workspace.activePath;
+      const next = { ...current };
+      if (openFiles.length === 0) delete next[experimentId];
+      else next[experimentId] = { openFiles, activePath };
+      return next;
+    });
+  };
 
   if (!selection.experimentId) {
     return (
@@ -174,7 +244,6 @@ export function NotebookPane() {
             className={`qdb-tab${tab === "notebook" ? " qdb-tab--active" : ""}`}
             onClick={() => {
               setLabPath(null);
-              setCompactFlow(false);
               store.setNotebookTab("notebook");
             }}
             role="tab"
@@ -216,13 +285,13 @@ export function NotebookPane() {
             className="qdb-button"
             onClick={() => {
               setLabPath(null);
-              if (!compactFlow && selection.experimentId) void store.loadNotebook(selection.experimentId);
-              setCompactFlow(!compactFlow);
+              if (!showCompactFlow && selection.experimentId) void store.loadNotebook(selection.experimentId);
+              setCompactFlow(!showCompactFlow);
             }}
             data-testid="notebook-expand"
-            aria-expanded={!compactFlow}
+            aria-expanded={!showCompactFlow}
           >
-            {compactFlow ? "Open Notebook ↗" : "Compact Flow"}
+            {showCompactFlow ? "Open Notebook ↗" : "Compact Flow"}
           </button>
         )}
       </div>
@@ -233,7 +302,7 @@ export function NotebookPane() {
         </p>
       )}
 
-      {tab === "notebook" && compactFlow && !consentVisible && (
+      {tab === "notebook" && showCompactFlow && !consentVisible && (
         <div className="qdb-cellflow" data-testid="cell-flow">
           <div className="qdb-cellflow-toolbar">
             <span className="qdb-tree-meta">
@@ -294,16 +363,7 @@ export function NotebookPane() {
                   void store.loadFiles(entry.path);
                   return;
                 }
-                const file = await store.readProjectFile(entry.path);
-                if (file && selection.experimentId) {
-                  setPreview({
-                    experimentId: selection.experimentId,
-                    path: file.path,
-                    content: file.content,
-                    size: file.size,
-                    sha256: file.sha256,
-                  });
-                }
+                await openProjectFile(entry.path);
               }}
               data-testid={`file-${entry.name}`}
             >
@@ -312,6 +372,44 @@ export function NotebookPane() {
               <span className="qdb-tree-meta">{entry.type}</span>
             </button>
           ))}
+          {fileWorkspace.openFiles.length > 0 && (
+            <div
+              className="qdb-file-workspace-tabs"
+              role="tablist"
+              aria-label="Open Project files"
+              data-testid="file-workspace-tabs"
+            >
+              {fileWorkspace.openFiles.map((file) => {
+                const active = file.path === fileWorkspace.activePath;
+                return (
+                  <div
+                    key={file.path}
+                    className={`qdb-file-workspace-tab${active ? " qdb-file-workspace-tab--active" : ""}`}
+                  >
+                    <button
+                      className="qdb-file-workspace-tab-select"
+                      onClick={() => selectProjectFile(file.path)}
+                      role="tab"
+                      aria-selected={active}
+                      title={file.path}
+                      data-testid={`file-tab-${file.path}`}
+                    >
+                      {fileName(file.path)}
+                    </button>
+                    <button
+                      className="qdb-file-workspace-tab-close"
+                      onClick={() => closeProjectFile(file.path)}
+                      aria-label={`Close ${file.path}`}
+                      title={`Close ${file.path}`}
+                      data-testid={`file-tab-close-${file.path}`}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {activePreview && (
             <div className="qdb-filepreview" data-testid="file-preview">
               <div className="qdb-filepreview-head">
@@ -325,7 +423,6 @@ export function NotebookPane() {
                     onClick={() => {
                       if (!selection.experimentId) return;
                       setLabPath({ experimentId: selection.experimentId, path: activePreview.path });
-                      setCompactFlow(false);
                       store.setNotebookTab("notebook");
                     }}
                     data-testid="file-open-lab"

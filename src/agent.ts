@@ -59,7 +59,7 @@ import { resolveSubagentConfig } from "./config.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 import { resolveModelFromConfig } from "./model-resolver.js";
 import { preserveExactOpenAIThinking } from "./exact-model-payload.js";
-import { resolve, dirname } from "path";
+import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 
 export interface CreateQdevBotSessionOptions {
@@ -110,6 +110,8 @@ export interface QdevBotSession {
   bgSignal: BackgroundSignal | null;
   /** Todo manager for the session todo list. */
   todoManager: TodoManager;
+  /** Filesystem-backed categorized memory for live surface status. */
+  memoryManager: MemoryManager;
   /** Subagent runner for delegation — null when subagents are disabled. */
   subagentRunner: SubagentRunner | null;
   /** Loop mode controller (Spec 1) — runs the continuation driver for /loop. */
@@ -308,6 +310,10 @@ export async function createQdevBotSession(
   const planning = createPlanningSystem({
     workspaceDir,
     config: { pendingReminderEnabled: true },
+    persistence: opts.ephemeral ? undefined : {
+      sessionId: sessionManager.getSessionId(),
+      todosDir: join(agentDir, "todos"),
+    },
   });
   const todoManager = planning.manager;
 
@@ -480,8 +486,7 @@ export async function createQdevBotSession(
     const result = await session.compact(instructions);
     // Extract structured state files from the compaction summary
     if (result?.summary) {
-      extractStateFiles(result.summary, workspaceDir);
-      planning.compaction.restore();
+      extractStateFiles(result.summary, workspaceDir, { includeLegacyTodos: false });
     }
   }
 
@@ -505,6 +510,7 @@ export async function createQdevBotSession(
     bgManager,
     bgSignal,
     todoManager,
+    memoryManager,
     subagentRunner,
     loopController,
     goalController,

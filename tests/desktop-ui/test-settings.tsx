@@ -16,8 +16,8 @@ import { MockTransport } from "../../desktop/webview/src/transport/mock";
 
 afterEach(() => cleanup());
 
-async function renderSettings() {
-  const transport = new MockTransport({ latency: 0 });
+async function renderSettings(options: ConstructorParameters<typeof MockTransport>[0] = {}) {
+  const transport = new MockTransport({ latency: 0, ...options });
   const client = new DesktopClient(transport);
   const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(
@@ -41,9 +41,18 @@ describe("Settings (BYOK)", () => {
 
   it("lists models from model.list including gpt-5.6-terra", async () => {
     await renderSettings();
-    // The model select is fed by model.list.
-    const select = screen.getByTestId("settings-model-select") as HTMLSelectElement;
-    expect([...select.options].some((option) => option.value === "openai/gpt-5.6-terra")).toBe(true);
+    const options = screen.getByTestId("settings-model-options").querySelectorAll("option");
+    expect([...options].some((option) => option.value === "openai/gpt-5.6-terra")).toBe(true);
+  });
+
+  it("allows the first provider to use a custom model when the catalog is empty", async () => {
+    await renderSettings({ models: [] });
+    fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "compatible" } });
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-compatible" } });
+    fireEvent.change(screen.getByTestId("settings-model-select"), { target: { value: "compatible/custom-model" } });
+    fireEvent.click(screen.getByText("Save provider"));
+    await screen.findByTestId("provider-compatible");
+    expect(screen.getByTestId("settings-current").textContent).toContain("compatible/custom-model");
   });
 
   it("persists provider + gpt-5.6-terra + xhigh through config.saveProvider", async () => {

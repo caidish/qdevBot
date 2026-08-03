@@ -206,20 +206,22 @@ export function SettingsScreen() {
             </label>
             <label className="qdb-field">
               <span>Default model</span>
-              <select
+              <input
                 className="qdb-input"
                 value={defaultModel}
                 onChange={(event) => selectModel(event.target.value)}
                 aria-label="Default model"
                 data-testid="settings-model-select"
-              >
-                <option value="">Select a model…</option>
+                list="qdb-settings-models"
+                placeholder="provider/model-id"
+              />
+              <datalist id="qdb-settings-models" data-testid="settings-model-options">
                 {settings.models.map((model) => (
                   <option key={`${model.provider}/${model.modelId}`} value={`${model.provider}/${model.modelId}`}>
-                    {model.name} ({model.provider}/{model.modelId})
+                    {model.name}
                   </option>
                 ))}
-              </select>
+              </datalist>
             </label>
             <label className="qdb-field">
               <span>Thinking effort</span>

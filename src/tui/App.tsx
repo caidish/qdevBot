@@ -16,6 +16,7 @@ import { TodoPanel } from "../planning/index.js";
 import { StreamingBar } from "./components/StreamingBar.js";
 import { tuiReducer, initialState } from "./reducer.js";
 import { subscribeToSession } from "../events.js";
+import { runSessionMaintenance } from "../session-maintenance.js";
 import { isQuitCommand, formatHelpText, formatMemoryText, formatContextText, buildContextSections, formatMCPText, formatModelText, formatIndexText, formatSearchText } from "./commands.js";
 import { parseLoopCommand, parseGoalCommand, formatGoalStatus, buildBudgetParsePrompt, type GoalCommand } from "./mode-commands.js";
 import type { QdevBotSession } from "../agent.js";
@@ -152,16 +153,13 @@ export function App({ botSession }: AppProps) {
             const status = task.isError ? "failed" : "completed";
             // Show system message in chat so the user sees it
             dispatch({ type: "SYSTEM_MESSAGE", text: `Background task ${task.id} (${task.toolName}) ${status}.` });
-            // Auto-notify agent when bg task completes while agent is idle
+            // Auto-notify the agent when background work finishes while idle.
+            // The shared single-flight maintenance path also handles the race
+            // where agent_end and this completion event arrive together.
             if (phaseRef.current === "ready" && !exitRequested.current) {
-              const notifyMsg =
-                `[Background task ${task.id} (${task.toolName}) ${status}]\n` +
-                `Use check_background({ task_id: "${task.id}" }) to retrieve the result.`;
-              try {
-                botSession.session.prompt(notifyMsg);
-              } catch {
-                // Session may be disposed; ignore
-              }
+              void runSessionMaintenance(botSession, {
+                shouldContinue: () => !exitRequested.current,
+              });
             }
             break;
           }
@@ -237,55 +235,26 @@ export function App({ botSession }: AppProps) {
       },
       onAgentEnd: () => {
         dispatch({ type: "AGENT_END" });
-
-        // Update context usage after each agent turn
         const usage = botSession.getContextUsage();
-        if (usage) {
-          dispatch({ type: "CONTEXT_USAGE_UPDATE", tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent });
+        if (usage) dispatch({ type: "CONTEXT_USAGE_UPDATE", tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent });
 
-          // Auto-compaction check
-          const { compactionConfig } = botSession;
-          if (
-            compactionConfig.enabled &&
-            usage.percent >= compactionConfig.autoThreshold &&
-            !botSession.session.isCompacting &&
-            botSession.session.pendingMessageCount === 0 &&
-            !exitRequested.current
-          ) {
+        void runSessionMaintenance(botSession, {
+          shouldContinue: () => !exitRequested.current,
+          onCompactionStart: (percent) => {
             dispatch({ type: "COMPACTION_START" });
-            dispatch({ type: "SYSTEM_MESSAGE", text: `Context at ${Math.round(usage.percent)}% — auto-compacting...` });
-            botSession.compact()
-              .then(() => {
-                dispatch({ type: "COMPACTION_END" });
-                dispatch({ type: "SYSTEM_MESSAGE", text: "Auto-compaction complete." });
-                const newUsage = botSession.getContextUsage();
-                if (newUsage) {
-                  dispatch({ type: "CONTEXT_USAGE_UPDATE", tokens: newUsage.tokens, contextWindow: newUsage.contextWindow, percent: newUsage.percent });
-                }
-              })
-              .catch((err: any) => {
-                dispatch({ type: "COMPACTION_END" });
-                dispatch({ type: "SYSTEM_MESSAGE", text: `Auto-compaction failed: ${err.message}` });
-              });
-          }
-        }
-
-        // Drain completed background tasks and notify the agent via followUp
-        if (botSession.bgManager) {
-          const completed = botSession.bgManager.drainNotifications();
-          if (completed.length > 0 && !exitRequested.current) {
-            const summary = completed
-              .map((t) => `Background task ${t.id} (${t.toolName}) ${t.status}.`)
-              .join("\n");
-            const followUpMsg = `[Background tasks completed]\n${summary}\nUse check_background to retrieve results.`;
-            // Guard: only followUp if session is not disposed
-            try {
-              botSession.session.followUp(followUpMsg);
-            } catch {
-              // Session may be disposed; ignore
-            }
-          }
-        }
+            dispatch({ type: "SYSTEM_MESSAGE", text: `Context at ${Math.round(percent)}% — auto-compacting...` });
+          },
+          onCompactionComplete: () => {
+            dispatch({ type: "COMPACTION_END" });
+            dispatch({ type: "SYSTEM_MESSAGE", text: "Auto-compaction complete." });
+            const next = botSession.getContextUsage();
+            if (next) dispatch({ type: "CONTEXT_USAGE_UPDATE", tokens: next.tokens, contextWindow: next.contextWindow, percent: next.percent });
+          },
+          onCompactionError: (error) => {
+            dispatch({ type: "COMPACTION_END" });
+            dispatch({ type: "SYSTEM_MESSAGE", text: `Auto-compaction failed: ${error.message}` });
+          },
+        });
 
         if (exitRequested.current) {
           if (exitApproved.current) {

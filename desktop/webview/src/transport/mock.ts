@@ -80,6 +80,7 @@ export interface MockTransportOptions {
   /** Milliseconds between scripted events. Use 0 in tests, ~250 for humans. */
   latency?: number;
   stationCatalog?: DesktopStationAssistantCatalog;
+  models?: DesktopResponsePayloads["model.list"]["models"];
 }
 
 // ---------- Station Assistant fixtures (drafts / drivers / reviews / previews) ----------
@@ -378,6 +379,7 @@ export class MockTransport implements DesktopTransport {
     { stationRevisionId: string; expiresAt: string; authoritySha256: string }
   >();
   private readonly executionAuthorizations = new Map<string, DesktopStationDriverExecutionAuthorization>();
+  private readonly modelCatalog: DesktopResponsePayloads["model.list"]["models"];
   /** Capability inventories (by inventoryId) and confirmed reviews (by inventoryId and by preview lookup key). */
   private readonly capabilityInventories = new Map<string, CapabilityInventory>();
   private readonly capabilityReviews = new Map<string, CapabilityReview>();
@@ -391,6 +393,7 @@ export class MockTransport implements DesktopTransport {
   constructor(options: MockTransportOptions = {}) {
     this.latency = options.latency ?? 250;
     this.stationCatalog = structuredClone(options.stationCatalog ?? fixtureStationCatalog());
+    this.modelCatalog = structuredClone(options.models ?? fixtureModels().models);
   }
 
   onEvent(listener: (event: DesktopEvent) => void): () => void {
@@ -1300,7 +1303,7 @@ export class MockTransport implements DesktopTransport {
       }
       case "model.list": {
         const payload = request.payload as { provider?: string };
-        const models = fixtureModels().models.filter((m) => !payload.provider || m.provider === payload.provider);
+        const models = this.modelCatalog.filter((m) => !payload.provider || m.provider === payload.provider);
         return this.success(request, { models });
       }
       case "station.list":

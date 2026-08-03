@@ -14,6 +14,7 @@ import { startDesktopAdapterServer } from "./desktop/server.js";
 import { startDesktopSupervisorServer } from "./desktop/supervisor-server.js";
 import { subscribeToSession } from "./events.js";
 import { TraceEmitter } from "./telemetry/trace.js";
+import { isToolError } from "./hooks/reflection.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -493,6 +494,7 @@ async function runJSON(args: CLIArgs): Promise<void> {
     },
     onToolEndWithId: (id, name, result, isError) => {
       endStream();
+      isError = isError || isToolError(result);
       const started = pending.get(id);
       pending.delete(id);
       toolCalls.push({

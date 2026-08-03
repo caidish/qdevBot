@@ -552,6 +552,14 @@ Run #43: /data/exp2.db
     expect(existsSync(join(tmpDir, "compaction", "data-file.md"))).toBe(false);
   });
 
+  it("can suppress legacy workspace-global todos for session-scoped runtime state", () => {
+    extractStateFiles("<todos>- [pending] must stay session-scoped</todos>", tmpDir, {
+      includeLegacyTodos: false,
+    });
+
+    expect(existsSync(join(tmpDir, "compaction", "todos.md"))).toBe(false);
+  });
+
   it("does not delete existing files when tag is absent", () => {
     // Pre-create a file
     mkdirSync(join(tmpDir, "compaction"), { recursive: true });
@@ -848,7 +856,8 @@ describe("agent.ts compaction state wiring", () => {
 
     // Verify compact helper calls extractStateFiles with result.summary
     expect(agentSource).toContain("const result = await session.compact(instructions)");
-    expect(agentSource).toContain("extractStateFiles(result.summary, workspaceDir)");
+    expect(agentSource).toContain("extractStateFiles(result.summary, workspaceDir, { includeLegacyTodos: false })");
+    expect(agentSource).not.toContain("planning.compaction.restore()");
   });
 
   it("transformContext chain runs doom-loop LAST so its synthetic reminder doesn't contaminate downstream transforms", () => {

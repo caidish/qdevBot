@@ -4743,7 +4743,7 @@ export class DesktopStore {
 
   sendPrompt = async (text: string): Promise<boolean> => {
     const trimmed = text.trim();
-    if (!trimmed || this.state.turnActive) return false;
+    if (!trimmed) return false;
     const selectedExperiment = this.state.project?.experiments.find(
       (experiment) => experiment.experimentId === this.state.selection.experimentId,
     );
@@ -4758,6 +4758,7 @@ export class DesktopStore {
       this.pushToast("warning", "Resume required", "Resume this Session and wait for its history before sending a prompt.");
       return false;
     }
+    const wasTurnActive = this.state.turnActive;
     this.set({
       stream: [...this.state.stream, { kind: "user", id: (streamSeq += 1), text: trimmed }],
       turnActive: true,
@@ -4768,7 +4769,7 @@ export class DesktopStore {
       await this.client.call("prompt", { text: trimmed });
       return true;
     } catch (error) {
-      this.set({ agentError: describeError(error), turnActive: false });
+      this.set({ agentError: describeError(error), turnActive: wasTurnActive });
       this.syncCurrentBucket();
       return false;
     }

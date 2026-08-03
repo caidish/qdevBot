@@ -1,0 +1,51 @@
+.qdb-file-workspace-tabs {
+  display: flex;
+  gap: 4px;
+  margin-top: var(--qdb-space-3);
+  padding-bottom: 1px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--qdb-border);
+}
+
+.qdb-file-workspace-tab {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  border: 1px solid var(--qdb-border);
+  border-bottom: 0;
+  border-radius: var(--qdb-radius) var(--qdb-radius) 0 0;
+  background: var(--qdb-bg-muted);
+  color: var(--qdb-text-secondary);
+}
+
+.qdb-file-workspace-tab--active {
+  border-color: var(--qdb-border-strong);
+  background: var(--qdb-bg);
+  color: var(--qdb-text-primary);
+}
+
+.qdb-file-workspace-tab-select,
+.qdb-file-workspace-tab-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.qdb-file-workspace-tab-select {
+  max-width: 180px;
+  padding: 6px 4px 6px 10px;
+  overflow: hidden;
+  font-size: var(--qdb-font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qdb-file-workspace-tab-close {
+  padding: 5px 8px 6px 4px;
+  color: var(--qdb-text-tertiary);
+  font-size: var(--qdb-font-size-sm);
+}
+
+.qdb-file-workspace-tab-close:hover {
+  color: var(--qdb-text-primary);
+}

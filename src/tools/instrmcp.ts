@@ -21,6 +21,27 @@ export function isReadOnlyTool(annotations: ToolAnnotations | undefined): boolea
   return annotations.readOnlyHint === true;
 }
 
+function instrMcpFailure(value: unknown): { code: string; message: string } | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const status = typeof record.status === "string" ? record.status.toLowerCase() : "";
+  const failed = record.success === false
+    || record.blocked === true
+    || record.has_error === true
+    || ["error", "failed", "failure", "timeout", "timed-out"].includes(status)
+    || (record.error !== undefined && record.error !== null && record.error !== false && record.error !== "");
+  if (!failed) return null;
+  const detail = typeof record.error === "string"
+    ? record.error
+    : typeof record.message === "string"
+      ? record.message
+      : JSON.stringify(value);
+  return {
+    code: status === "timeout" || status === "timed-out" ? "instrmcp-timeout" : "instrmcp-tool-failed",
+    message: detail,
+  };
+}
+
 /**
  * Create the instrmcp proxy tool.
  * Single tool (~200 tokens) with operations: status, search, describe, call, resources, param_config, param_hide, param_show.
@@ -199,6 +220,10 @@ export function createInstrMCPProxyTool(adapter: InstrMCPAdapter | null): ToolDe
           const unwrapped = unwrapMCPResult(result);
           if (isError) {
             return textResult({ error: String(unwrapped), tool: p.tool });
+          }
+          const failure = instrMcpFailure(unwrapped);
+          if (failure) {
+            return textResult({ ok: false, error: failure, tool: p.tool, result: unwrapped });
           }
           return textResult(unwrapped);
         } catch (err) {

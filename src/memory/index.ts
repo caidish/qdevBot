@@ -10,7 +10,7 @@
  * Search uses SQLite FTS5 (better-sqlite3).
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 import { createRequire } from "module";
 import {
@@ -42,6 +42,11 @@ export interface SearchResult {
   tags: string[];
   content: string;
   rank?: number;
+}
+
+export interface MemoryStatus {
+  categories: MemoryCategory[];
+  updatedAt?: string;
 }
 
 type BetterSqlite3Database = {
@@ -246,6 +251,31 @@ export class MemoryManager {
       this.db.close();
       this.db = null;
     }
+  }
+
+  /** Filesystem-backed status used by CLI/Desktop state projections. */
+  status(): MemoryStatus {
+    const categories: MemoryCategory[] = [];
+    const mtimes: number[] = [];
+    for (const category of ["preferences", "knowledge", "procedures"] as const) {
+      const path = join(this.memoryDir, `${category}.md`);
+      if (!existsSync(path)) continue;
+      categories.push(category);
+      mtimes.push(statSync(path).mtimeMs);
+    }
+    const logDir = join(this.memoryDir, "log");
+    const logs = existsSync(logDir)
+      ? readdirSync(logDir).filter((name) => name.endsWith(".md"))
+      : [];
+    if (logs.length > 0) {
+      categories.push("log");
+      for (const name of logs) mtimes.push(statSync(join(logDir, name)).mtimeMs);
+    }
+    const latest = mtimes.length > 0 ? Math.max(...mtimes) : undefined;
+    return {
+      categories,
+      updatedAt: latest === undefined ? undefined : new Date(latest).toISOString(),
+    };
   }
 
   // --- Private helpers ---

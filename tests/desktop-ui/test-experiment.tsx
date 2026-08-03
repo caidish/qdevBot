@@ -274,6 +274,78 @@ describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
       "http://127.0.0.1:8888/lab/tree/readme.md?token=test-token-123",
     );
   });
+
+  it("NB-4 keeps multiple Project files open as switchable and closeable tabs", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.click(screen.getByTestId("tab-files"));
+    const root = await screen.findByTestId("file-list");
+    fireEvent.click(within(root).getByTestId("file-readme.md"));
+    await screen.findByTestId("file-tab-readme.md");
+
+    await store.loadFiles("artifacts/");
+    const artifacts = await screen.findByTestId("file-analysis-notes.md");
+    fireEvent.click(artifacts);
+
+    const analysisPath = "artifacts/squid-tip-vi-sweep-a1b2c3d4/analysis-notes.md";
+    expect((await screen.findByTestId(`file-tab-${analysisPath}`)).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("file-tab-readme.md").getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByTestId("file-preview").textContent).toContain(analysisPath);
+
+    fireEvent.click(screen.getByTestId("file-tab-readme.md"));
+    expect(screen.getByTestId("file-tab-readme.md").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("file-preview").textContent).toContain("readme.md");
+
+    fireEvent.click(screen.getByTestId("file-tab-close-readme.md"));
+    expect(screen.queryByTestId("file-tab-readme.md")).toBeNull();
+    expect(screen.getByTestId(`file-tab-${analysisPath}`).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("file-preview").textContent).toContain(analysisPath);
+  });
+
+  it("NB-5 preserves Compact Flow while visiting Project files", async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByTestId("notebook-expand"));
+    await screen.findByTestId("cell-flow");
+
+    fireEvent.click(screen.getByTestId("tab-files"));
+    fireEvent.click(within(await screen.findByTestId("file-list")).getByTestId("file-readme.md"));
+    await screen.findByTestId("file-preview");
+    fireEvent.click(screen.getByTestId("tab-notebook"));
+
+    expect(await screen.findByTestId("cell-flow")).toBeTruthy();
+    expect(screen.getByTestId("jupyter-iframe").getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("NB-6 isolates open Project file tabs per Experiment and restores each workspace", async () => {
+    const { store } = await renderWorkspace();
+    const firstExperiment = store.getState().project!.experiments[0]!;
+    const otherExperiment = store.getState().project!.experiments[1]!;
+
+    fireEvent.click(screen.getByTestId("notebook-expand"));
+    await screen.findByTestId("cell-flow");
+    fireEvent.click(screen.getByTestId("tab-files"));
+    fireEvent.click(within(await screen.findByTestId("file-list")).getByTestId("file-readme.md"));
+    await screen.findByTestId("file-tab-readme.md");
+
+    store.selectExperiment(otherExperiment);
+    await waitFor(() => expect(screen.getByTestId("notebook-bound-path").textContent).toBe(otherExperiment.mainNotebook));
+    expect(screen.queryByTestId("cell-flow")).toBeNull();
+    expect(screen.getByTestId("jupyter-iframe").getAttribute("aria-hidden")).toBe("false");
+    fireEvent.click(screen.getByTestId("tab-files"));
+    await screen.findByTestId("file-list");
+    expect(screen.queryByTestId("file-workspace-tabs")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("file-readme.md"));
+    await screen.findByTestId("file-tab-readme.md");
+    fireEvent.click(screen.getByTestId("file-tab-close-readme.md"));
+    expect(screen.queryByTestId("file-workspace-tabs")).toBeNull();
+
+    store.selectExperiment(firstExperiment);
+    await waitFor(() => expect(screen.getByTestId("notebook-bound-path").textContent).toBe(firstExperiment.mainNotebook));
+    expect(await screen.findByTestId("cell-flow")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("tab-files"));
+    expect((await screen.findByTestId("file-tab-readme.md")).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("file-preview").textContent).toContain("readme.md");
+  });
 });
 
 describe("DISC: resource discovery with per-resource identity confirmation", () => {

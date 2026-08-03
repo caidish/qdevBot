@@ -712,6 +712,16 @@ describe("auto-recall", () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it("reports only real memory categories and their latest filesystem update", () => {
+    expect(memoryManager.status()).toEqual({ categories: [], updatedAt: undefined });
+    memoryManager.save("knowledge", "Known device fact");
+    memoryManager.save("log", "Measurement observation");
+
+    const status = memoryManager.status();
+    expect(status.categories).toEqual(["knowledge", "log"]);
+    expect(status.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  });
+
   it("extractLastUserText should return text from string content", () => {
     const messages = [
       { role: "user" as const, content: "What is QPC1?", timestamp: Date.now() },

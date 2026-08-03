@@ -5,7 +5,7 @@
  */
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
@@ -111,6 +111,29 @@ describe("Workspace", () => {
     // The stream stopped early: the full scripted reply never completed.
     const assistant = screen.queryByTestId("msg-assistant");
     expect(assistant?.textContent ?? "").not.toContain("Ready for the next step");
+  });
+
+  it("keeps the composer available and steers the same live Agent turn", async () => {
+    const { transport } = await renderWorkspace(40);
+    const requests = vi.spyOn(transport, "request");
+    const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "start a deliberately long scan" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+
+    await screen.findByTestId("steer-button");
+    expect(input.disabled).toBe(false);
+    expect(screen.getByTestId("abort-button")).toBeTruthy();
+    fireEvent.change(input, { target: { value: "keep the gate below 20 mV" } });
+    fireEvent.click(screen.getByTestId("steer-button"));
+
+    await waitFor(() => {
+      const prompts = requests.mock.calls
+        .map(([request]) => request)
+        .filter((request) => request.method === "prompt");
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]?.payload).toEqual({ text: "keep the gate below 20 mV" });
+    });
+    expect(screen.getAllByTestId("msg-user").some((message) => message.textContent?.includes("keep the gate below 20 mV"))).toBe(true);
   });
 
   it("shows agent errors in a dismissible banner", async () => {

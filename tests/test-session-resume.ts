@@ -50,6 +50,37 @@ describe("persistent Session resume by ID", () => {
     }
   });
 
+  it("restores Plan/Todo state before the resumed Session is returned", async () => {
+    const item = await fixture();
+    const { createQdevBotSession } = await import("../src/agent.js");
+
+    const first = await createQdevBotSession({
+      cwd: item.cwd,
+      sessionId: item.sessionId,
+      instrumentAccess: "disabled",
+    });
+    first.todoManager.upsert([
+      { content: "Configure station", status: "completed" },
+      { content: "Measure device", status: "in_progress" },
+    ]);
+    await first.dispose();
+
+    const resumed = await createQdevBotSession({
+      cwd: item.cwd,
+      sessionId: item.sessionId,
+      instrumentAccess: "disabled",
+    });
+    try {
+      expect(resumed.session.sessionId).toBe(item.sessionId);
+      expect(resumed.todoManager.getAll()).toEqual([
+        { content: "Configure station", status: "completed" },
+        { content: "Measure device", status: "in_progress" },
+      ]);
+    } finally {
+      await resumed.dispose();
+    }
+  });
+
   it("fails with an actionable error when the requested ID does not exist", async () => {
     const item = await fixture();
     const { resolveSessionFileById } = await import("../src/agent.js");
