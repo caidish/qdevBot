@@ -6,6 +6,7 @@ import type {
   DesktopStationDriverTransport,
 } from "../../../../../src/desktop/contract";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
+import { buildDriverStarter } from "./driver-starter";
 
 const ORIGINS: DesktopStationDriverSourceOrigin[] = ["imported", "generated", "labview-wrapper"];
 const TRANSPORTS: DesktopStationDriverTransport[] = ["visa", "serial", "usb", "tcp", "labview-wrapper", "other"];
@@ -60,6 +61,7 @@ export function DriverAttachmentPanel() {
   const [resourceSanitizedIdentity, setResourceSanitizedIdentity] = useState("");
   const [source, setSource] = useState("");
   const [sourceFromFile, setSourceFromFile] = useState<{ name: string; bytes: number } | null>(null);
+  const [sourceGenerated, setSourceGenerated] = useState(false);
   const [fileReadState, setFileReadState] = useState<
     { status: "reading"; name: string } | { status: "error"; message: string } | null
   >(null);
@@ -92,6 +94,7 @@ export function DriverAttachmentPanel() {
     setResourceSanitizedIdentity("");
     setSource("");
     setSourceFromFile(null);
+    setSourceGenerated(false);
     setFileReadState(null);
   };
 
@@ -114,6 +117,7 @@ export function DriverAttachmentPanel() {
       }
       setSource(text);
       setSourceFromFile({ name: file.name, bytes: file.size });
+      setSourceGenerated(false);
       setFileReadState(null);
       if (!moduleName.trim()) setModuleName(file.name.replace(/\.py$/i, ""));
     } catch (error) {
@@ -187,6 +191,26 @@ export function DriverAttachmentPanel() {
   const stageReady =
     moduleName.trim() && className.trim() && manufacturer.trim() && model.trim() && source.trim() &&
     (resourceKind === "none" || (resourceId.trim() && resourceAddress.trim()));
+
+  const generateStarter = () => {
+    try {
+      const starter = buildDriverStarter({
+        className: className.trim(),
+        manufacturer: manufacturer.trim(),
+        model: model.trim(),
+        transport,
+        resourceAddress,
+      });
+      setOrigin("generated");
+      setSource(starter.source);
+      setDependencies(starter.dependencies.join(", "));
+      setSourceFromFile(null);
+      setSourceGenerated(true);
+      setFileReadState(null);
+    } catch (error) {
+      setFileReadState({ status: "error", message: error instanceof Error ? error.message : String(error) });
+    }
+  };
 
   return (
     <div data-testid="driver-panel">
@@ -531,6 +555,22 @@ export function DriverAttachmentPanel() {
               data-testid="stage-source-file"
             />
           </label>
+          <div className="qdb-panel-actions">
+            <button
+              type="button"
+              className="qdb-button"
+              onClick={generateStarter}
+              disabled={!className.trim() || !manufacturer.trim() || !model.trim()}
+              data-testid="stage-generate-starter"
+            >
+              Generate reviewable starter
+            </button>
+          </div>
+          <p className="qdb-panel-note" data-testid="stage-generate-policy">
+            Generation is local and deterministic: it never invents vendor commands. VISA-family resources receive
+            only a read-only <code>*IDN?</code> parameter; other transports require you to implement the documented
+            read-only identity query before execution trust can be granted.
+          </p>
           {fileReadState?.status === "reading" && (
             <p className="qdb-home-hint" role="status" data-testid="stage-source-reading">
               Reading {fileReadState.name}…
@@ -551,6 +591,7 @@ export function DriverAttachmentPanel() {
               onChange={(event) => {
                 setSource(event.target.value);
                 setSourceFromFile(null);
+                setSourceGenerated(false);
               }}
               aria-label="Driver source"
               data-testid="stage-source"
@@ -560,7 +601,9 @@ export function DriverAttachmentPanel() {
             <p className="qdb-panel-note" data-testid="stage-source-attribution">
               {sourceFromFile
                 ? `Source: file ${sourceFromFile.name} (${sourceFromFile.bytes} bytes)`
-                : "Source: pasted or edited"}
+                : sourceGenerated
+                  ? "Source: locally generated starter from entered evidence"
+                  : "Source: pasted or edited"}
             </p>
           )}
           <div className="qdb-panel-actions">

@@ -589,6 +589,33 @@ describe("FILE: driver source staging via the browser File API", () => {
   });
 });
 
+describe("GEN: deterministic Driver Assistant generation", () => {
+  it("GEN-1 generates, attributes, stages, and audits a read-only VISA starter", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    fireEvent.click(within(assistant).getByTestId("stage-open"));
+    const form = await within(assistant).findByTestId("driver-stage-form");
+    fireEvent.change(within(form).getByTestId("stage-module"), { target: { value: "generated_dmm" } });
+    fireEvent.change(within(form).getByTestId("stage-class"), { target: { value: "GeneratedDmm" } });
+    fireEvent.change(within(form).getByTestId("stage-manufacturer"), { target: { value: "Example Instruments" } });
+    fireEvent.change(within(form).getByTestId("stage-model"), { target: { value: "DMM-2" } });
+    fireEvent.click(within(form).getByTestId("stage-generate-starter"));
+
+    expect((within(form).getByTestId("stage-origin") as HTMLSelectElement).value).toBe("generated");
+    expect((within(form).getByTestId("stage-dependencies") as HTMLInputElement).value).toBe("qcodes==0.56.0, pyvisa");
+    expect((within(form).getByTestId("stage-source") as HTMLTextAreaElement).value).toContain("get_cmd=\"*IDN?\"");
+    expect(within(form).getByTestId("stage-source-attribution").textContent).toContain("locally generated starter");
+
+    fireEvent.click(within(form).getByTestId("stage-submit"));
+    await within(assistant).findByTestId("attachment-list");
+    const staged = store.getState().assistant.wizard.attachments[0]!;
+    expect(staged.driver.sourceOrigin).toBe("generated");
+    expect(staged.driver.source).toContain("class GeneratedDmm(VisaInstrument)");
+    expect(store.getState().assistant.wizard.audit.map((entry) => entry.action)).toContain("driver.staged");
+  });
+});
+
 
 /** Drive the wizard to the Capability step with one model instrument ("dmm"). */
 async function driveToCapability(store: DesktopStore, panel: HTMLElement) {
