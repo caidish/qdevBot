@@ -467,10 +467,14 @@ describe("primary Workbench executable source architecture", () => {
       ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : ""
     ));
     expect(clientImports).toContain("node:net");
-    expect(clientImports).not.toContain("node:child_process");
+    expect(clientImports).toContain("node:child_process");
     expect(literalStrings(client)).toContain("1.0.0");
+    expect(calls(client, "spawn"), "Electron main must own exactly one supervisor launch path").toHaveLength(1);
     expect(calls(client, "createConnection")).toHaveLength(1);
     expect(calls(client, "write")).toHaveLength(1);
+    const safetyClient = sourceFile(safetyClientPath).getFullText();
+    expect(safetyClient).toContain("if (!current.projectId || !current.experimentId) await refresh();");
+    expect(safetyClient).toContain("render({ state: 'checking', projectId: null, experimentId: null });");
   });
 
   it("WB-NOTIFY-SRC-01 subscribes Electron main directly and opens notification clicks through the URL service", () => {

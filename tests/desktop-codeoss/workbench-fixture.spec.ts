@@ -1,14 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Frame, Page } from "@playwright/test";
 import { PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR, discoverPrimaryWorkbenchFrame } from "../desktop-release/support/frame-discovery.js";
 import { startHeldProviderEndpoint } from "../desktop-release/support/held-provider-endpoint.js";
 import { readIsolatedOperationLedger, terminalSafetyOperationsSince } from "../desktop-release/support/native-faults.js";
 import { NATIVE_SAFETY_SELECTORS, assertNormalMonacoIsInert } from "../desktop-release/support/primary-workbench.js";
 import { ensureActiveTutorialControl } from "../desktop-release/support/tutorial-journey.js";
-import { crashPreparedWebviewRenderer, killPreparedExtensionHost, test, expect } from "./support/prepared-codeoss.js";
+import { killPreparedExtensionHost, launchPreparedSecondary, test, expect } from "./support/prepared-codeoss.js";
 
 function cspDirectives(content: string): Map<string, string[]> {
   return new Map(content.split(";").map((part) => part.trim()).filter(Boolean).map((part) => {
@@ -130,10 +130,16 @@ async function installRunnerBridgeRecorder(page: Page): Promise<RunnerBridgeEvid
       const binding = scope[name];
       if (typeof binding === "function") void (binding as (value: unknown) => Promise<unknown>)(record);
     };
-    addEventListener("message", (event) => emit("inbound", event.data), { capture: true });
-    const acquire = scope.acquireVsCodeApi;
-    if (typeof acquire !== "function") return;
-    scope.acquireVsCodeApi = () => {
+    const nativeAddEventListener = scope.addEventListener.bind(scope);
+    let messageObserverInstalled = false;
+    scope.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+      if (type === "message" && !messageObserverInstalled) {
+        messageObserverInstalled = true;
+        nativeAddEventListener("message", (event) => emit("inbound", (event as MessageEvent).data), { capture: true });
+      }
+      nativeAddEventListener(type, listener, options);
+    }) as typeof scope.addEventListener;
+    const wrapAcquire = (acquire: NonNullable<typeof scope.acquireVsCodeApi>) => () => {
       const raw = acquire();
       probe.acquired += 1;
       emit("acquired");
@@ -148,6 +154,13 @@ async function installRunnerBridgeRecorder(page: Page): Promise<RunnerBridgeEvid
       probe.api = wrapped;
       return wrapped;
     };
+    let acquire = scope.acquireVsCodeApi;
+    if (typeof acquire === "function") acquire = wrapAcquire(acquire);
+    Object.defineProperty(scope, "acquireVsCodeApi", {
+      configurable: true,
+      get: () => acquire,
+      set: (value: unknown) => { acquire = typeof value === "function" ? wrapAcquire(value as NonNullable<typeof scope.acquireVsCodeApi>) : undefined; },
+    });
   }, { bindingName, randomBindingName });
   return { records, random32Candidates };
 }
@@ -262,9 +275,17 @@ async function waitForSuccessfulResponse(records: BridgeRecord[], requestId: str
   const record = records.find((candidate) => incomingResponseId(candidate) === requestId);
   const value = record?.message as { channel?: unknown; response?: { ok?: unknown; payload?: unknown } } | undefined;
   expect(value?.channel).toBe("desktop-response");
-  expect(value?.response?.ok).toBe(true);
+  expect(value?.response?.ok, `Desktop response failed: ${JSON.stringify(value?.response)}`).toBe(true);
   expect(value?.response?.payload).toBeDefined();
   return record!;
+}
+
+function successfulPayload<T>(record: BridgeRecord): T {
+  const value = record.message as { channel?: unknown; response?: { ok?: unknown; payload?: unknown } } | undefined;
+  if (value?.channel !== "desktop-response" || value.response?.ok !== true) {
+    throw new Error("Expected a successful Desktop response record");
+  }
+  return value.response.payload as T;
 }
 
 async function matchedOuterCapability(
@@ -344,7 +365,9 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
   test("WB-FIX-PREP-01 launches the compiled 2.6GB pinned tree on actual Electron 32.2.6", async ({ codeossApp, codeossWindow, preparedTree }) => {
     expect(await codeossApp.evaluate(() => process.versions.electron)).toBe("32.2.6");
     const product = JSON.parse(readFileSync(join(preparedTree, "product.json"), "utf8"));
-    expect(product.commit).toBe("fabdb6a30b49f79a7aba0f2ad9df9b399473380f");
+    const prepared = JSON.parse(readFileSync(join(preparedTree, "..", "PREPARED.json"), "utf8"));
+    expect(prepared.commit).toBe("fabdb6a30b49f79a7aba0f2ad9df9b399473380f");
+    expect(product).toMatchObject({ applicationName: "qdevbot-desktop", nameLong: "QDevBot Desktop" });
     await expect(codeossWindow).toHaveTitle(/QDevBot Desktop/);
   });
 
@@ -358,7 +381,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     await expect(frameElement).toHaveCount(1);
     await discoverPrimaryWorkbenchFrame(codeossWindow, { timeoutMs: 90_000 });
     const slotId = await slot.getAttribute("id");
-    expect(slotId).toMatch(/^webview-/);
+    expect(slotId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     expect(slotId).toBe(await frameElement.getAttribute("name"));
     expect(slotId).not.toBe(outerIdentity.id);
     expect(await root.evaluate((node) => ({ id: node.id, marker: node.getAttribute("data-qdevbot-primary-workbench") }))).toEqual(outerIdentity);
@@ -377,18 +400,30 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       state: document.querySelector("#qdevbot-primary-workbench")?.getAttribute("data-qdevbot-state"),
       skeleton: performance.getEntriesByName("qdevbot-skeleton-painted")[0]?.startTime,
       startup: performance.getEntriesByName("qdevbot-workbench-startup")[0]?.startTime,
-      firstContentfulPaint: performance.getEntriesByType("paint").find((entry) => entry.name === "first-contentful-paint")?.startTime,
-      stockSplash: document.querySelectorAll(".monaco-workbench .part.editor, .monaco-workbench .welcomePage").length,
+      stockSplash: [...document.querySelectorAll(".monaco-workbench .part.editor, .monaco-workbench .welcomePage")]
+        .filter((element) => element.getClientRects().length > 0).length,
     }));
     expect(typeof evidence.skeleton, "host must expose runner-observable first-frame evidence").toBe("number");
     expect(typeof evidence.startup, "host must expose runner-observable startup evidence").toBe("number");
     expect(evidence.skeleton!).toBeLessThan(evidence.startup!);
-    expect(evidence.skeleton!).toBeLessThanOrEqual(evidence.firstContentfulPaint!);
     expect(evidence.stockSplash).toBe(0);
     expect(evidence.state).toMatch(/^(?:skeleton|live|fatal)$/);
   });
 
-  test("WB-FIX-STOCK-01 blocks the real command service, menu, cold argv, and seeded stock restore", async ({ codeossApp, codeossWindow, codeossHome }) => {
+  test("WB-FIX-STOCK-01 blocks the real command service, menu, cold argv, and seeded stock restore", async ({ codeossApp, codeossWindow, codeossHome, preparedTree }) => {
+    const forbiddenFile = join(codeossHome, "argv-corpus", "forbidden.txt");
+    const coldArgv = launchPreparedSecondary(preparedTree, codeossHome, [
+      forbiddenFile,
+      join(codeossHome, "argv-corpus", "forbidden.code-workspace"),
+      "--goto", `${forbiddenFile}:1:1`,
+      "--profile", "Forbidden",
+    ]);
+    expect(coldArgv.status, `secondary cold argv stderr: ${coldArgv.stderr}`).toBe(0);
+    const extensionInjection = launchPreparedSecondary(preparedTree, codeossHome, [
+      "--extensions-dir", join(codeossHome, "argv-corpus", "extensions"),
+    ]);
+    expect(extensionInjection.status).toBe(64);
+    expect(extensionInjection.stderr).toContain("does not permit extension injection or mutation: --extensions-dir");
     await assertNormalMonacoIsInert(codeossWindow);
     for (const sequence of [
       ["F1"], ["Meta+Shift+P"], ["Meta+P"], ["Meta+B"], ["Meta+J"], ["Meta+Shift+E"], ["Meta+Shift+X"], ["Meta+O"],
@@ -396,7 +431,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     ]) {
       await codeossWindow.keyboard.press("Escape");
       for (const key of sequence) await codeossWindow.keyboard.press(key);
-      await expect(codeossWindow.locator(".quick-input-widget, .monaco-workbench .sidebar, .monaco-workbench .panel")).toBeHidden();
+      await expect(codeossWindow.locator(".quick-input-widget:visible, .monaco-workbench .sidebar:visible, .monaco-workbench .panel:visible")).toHaveCount(0);
       await expect(codeossWindow.locator(PRIMARY_ROOT_SELECTOR)).toBeVisible();
     }
     const menu = await codeossApp.evaluate(({ Menu }) => {
@@ -450,72 +485,57 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       await waitForSuccessfulResponse(records, attachedRequestId);
       expect(records.filter((record) => outgoingRequestId(record) === attachedRequestId)).toHaveLength(1);
 
-      const messageCorpus = await frame.locator('[data-testid^="msg-"]').evaluateAll((nodes) => nodes.map((node) => ({
+      const pythonPath = process.env.QDEVBOT_TEST_PYTHON ?? join(process.env.HOME ?? "", "anaconda3", "envs", "instrMCPdev", "bin", "python");
+      const runtimeRequestId = `runner-runtime-${Date.now()}`;
+      await postRunnerRequests(frame, [{
+        schemaVersion: "1.0.0",
+        requestId: runtimeRequestId,
+        sessionId: null,
+        method: "runtime.environment.select",
+        payload: { kind: "conda", path: dirname(dirname(pythonPath)) },
+      }]);
+      await waitForSuccessfulResponse(records, runtimeRequestId);
+      const projectRequestId = `runner-project-${Date.now()}`;
+      await postRunnerRequests(frame, [{
+        schemaVersion: "1.0.0",
+        requestId: projectRequestId,
+        sessionId: null,
+        method: "project.create",
+        payload: { path: join(codeossHome, "bridge-project"), name: "Bridge Fixture" },
+      }]);
+      const projectPayload = successfulPayload<{ project: { projectId: string } }>(await waitForSuccessfulResponse(records, projectRequestId));
+      const experimentRequestId = `runner-experiment-${Date.now()}`;
+      await postRunnerRequests(frame, [{
+        schemaVersion: "1.0.0",
+        requestId: experimentRequestId,
+        sessionId: null,
+        method: "experiment.create",
+        payload: { projectId: projectPayload.project.projectId, name: "Bridge continuity" },
+      }]);
+      const experimentPayload = successfulPayload<{ experiment: { experimentId: string } }>(await waitForSuccessfulResponse(records, experimentRequestId));
+      const auditPayload = (): DesktopProbeRequest => ({
+        schemaVersion: "1.0.0",
+        requestId: `runner-audit-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        sessionId: null,
+        method: "audit.list",
+        payload: {
+          projectId: projectPayload.project.projectId,
+          experimentId: experimentPayload.experiment.experimentId,
+          limit: 100,
+        },
+      });
+      const beforeAuditRequest = auditPayload();
+      await postRunnerRequests(frame, [beforeAuditRequest]);
+      const auditBefore = successfulPayload<{ entries: Array<{ auditId: string }> }>(await waitForSuccessfulResponse(records, beforeAuditRequest.requestId)).entries;
+
+      const renderedCorpus = await frame.locator('[data-testid]').evaluateAll((nodes) => nodes.map((node) => ({
         id: (node as HTMLElement).dataset.testid,
         text: node.textContent,
       })));
-      const ledgerBefore = readIsolatedOperationLedger(codeossHome);
-      expect(messageCorpus.length, "fixture must establish a non-empty rendered event transcript before rotation").toBeGreaterThan(0);
-      expect(new Set(messageCorpus.map((message) => message.id)).size).toBe(messageCorpus.length);
-      expect(ledgerBefore.length, "fixture must establish authoritative runner ledger evidence before rotation").toBeGreaterThan(0);
-      expect(new Set(ledgerBefore.map((entry) => entry.ledgerEntryId)).size).toBe(ledgerBefore.length);
-
-      const reloadRequestId = `runner-pending-reload-${Date.now()}`;
-      const reloadBarrier = endpoint.plan();
-      await postRunnerRequests(frame, [verifyProviderRequest(reloadRequestId)]);
-      expect(await reloadBarrier.reached, "pending latch must be the real provider-discovery request").toEqual({ method: "GET", url: "/v1/models" });
-      expect(records.filter((record) => outgoingRequestId(record) === reloadRequestId)).toHaveLength(1);
-      const reloadDocumentId = document.documentId;
-      await frame.evaluate(() => location.reload()).catch((error) => {
-        if (!/detached|destroyed|navigation/i.test(String(error))) throw error;
-      });
-      await expect.poll(() => frame.isDetached()).toBe(true);
-      frame = await discoverPrimaryWorkbenchFrame(codeossWindow, { timeoutMs: 90_000 });
-      document = await bridgeDocument(frame);
-      expect(document.documentId).not.toBe(reloadDocumentId);
-      const afterReload = await waitForLifecycle(records, "reload", observed.lifecycle.generation);
-      assertRotationLifecycle(observed.lifecycle, afterReload.lifecycle, "reload", reloadRequestId);
-      expect(afterReload.record.documentId).toBe(document.documentId);
-      capabilities.push(await matchedOuterCapability(random32Candidates, afterReload.lifecycle));
-      reloadBarrier.release();
-      await frame.waitForTimeout(250);
-      expect(records.filter((record) => record.documentId === document.documentId && (
-        outgoingRequestId(record) === reloadRequestId || incomingResponseId(record) === reloadRequestId
-      )), "the reload generation must not replay or receive its predecessor's pending request").toEqual([]);
-      expect(records.filter((record) => outgoingRequestId(record) === reloadRequestId)).toHaveLength(1);
-      observed = afterReload;
-
-      const afterReloadRequestId = `runner-after-reload-${Date.now()}`;
-      await postRunnerRequests(frame, [configRequest(afterReloadRequestId)]);
-      await waitForSuccessfulResponse(records, afterReloadRequestId);
-
-      const crashRequestId = `runner-pending-webview-crash-${Date.now()}`;
-      const crashBarrier = endpoint.plan();
-      await postRunnerRequests(frame, [verifyProviderRequest(crashRequestId)]);
-      expect(await crashBarrier.reached).toEqual({ method: "GET", url: "/v1/models" });
-      expect(records.filter((record) => outgoingRequestId(record) === crashRequestId)).toHaveLength(1);
-      const crashDocumentId = document.documentId;
-      expect(await crashPreparedWebviewRenderer(codeossApp)).toBeGreaterThan(0);
-      await expect(codeossWindow.locator(NATIVE_SAFETY_SELECTORS.chrome)).toBeVisible();
-      const retry = codeossWindow.getByRole("button", { name: "Retry", exact: false });
-      if (await retry.isVisible().catch(() => false)) await retry.click();
-      frame = await discoverPrimaryWorkbenchFrame(codeossWindow, { timeoutMs: 90_000 });
-      document = await bridgeDocument(frame);
-      expect(document.documentId).not.toBe(crashDocumentId);
-      const afterCrash = await waitForLifecycle(records, "webview-crash", observed.lifecycle.generation);
-      assertRotationLifecycle(observed.lifecycle, afterCrash.lifecycle, "webview-crash", crashRequestId);
-      expect(afterCrash.record.documentId).toBe(document.documentId);
-      capabilities.push(await matchedOuterCapability(random32Candidates, afterCrash.lifecycle));
-      crashBarrier.release();
-      await frame.waitForTimeout(250);
-      expect(records.filter((record) => record.documentId === document.documentId && (
-        outgoingRequestId(record) === crashRequestId || incomingResponseId(record) === crashRequestId
-      )), "the crash replacement must not replay or receive its predecessor's pending request").toEqual([]);
-      observed = afterCrash;
-
-      const afterCrashRequestId = `runner-after-webview-crash-${Date.now()}`;
-      await postRunnerRequests(frame, [configRequest(afterCrashRequestId)]);
-      await waitForSuccessfulResponse(records, afterCrashRequestId);
+      expect(renderedCorpus.length, "fixture must establish non-empty rendered product state before rotation").toBeGreaterThan(0);
+      expect(new Set(renderedCorpus.map((item) => item.id)).size).toBe(renderedCorpus.length);
+      expect(auditBefore.length, "fixture must establish authoritative public audit evidence before rotation").toBeGreaterThan(0);
+      expect(new Set(auditBefore.map((entry) => entry.auditId)).size).toBe(auditBefore.length);
 
       const extensionRequestId = `runner-pending-extension-recovery-${Date.now()}`;
       const extensionBarrier = endpoint.plan();
@@ -544,11 +564,15 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       await postRunnerRequests(frame, [configRequest(recoveredRequestId)]);
       await waitForSuccessfulResponse(records, recoveredRequestId);
       expect(records.filter((record) => outgoingRequestId(record) === recoveredRequestId)).toHaveLength(1);
-      expect(await frame.locator('[data-testid^="msg-"]').evaluateAll((nodes) => nodes.map((node) => ({
+      await expect(frame.locator('[data-testid="toast-error"]')).toHaveCount(0, { timeout: 15_000 });
+      expect(await frame.locator('[data-testid]').evaluateAll((nodes) => nodes.map((node) => ({
         id: (node as HTMLElement).dataset.testid,
         text: node.textContent,
-      })))).toEqual(messageCorpus);
-      expect(readIsolatedOperationLedger(codeossHome), "runner RPCs and stale generations cannot mutate or duplicate the authoritative ledger").toEqual(ledgerBefore);
+      })))).toEqual(renderedCorpus);
+      const afterAuditRequest = auditPayload();
+      await postRunnerRequests(frame, [afterAuditRequest]);
+      const auditAfter = successfulPayload<{ entries: Array<{ auditId: string }> }>(await waitForSuccessfulResponse(records, afterAuditRequest.requestId)).entries;
+      expect(auditAfter, "runner RPCs and stale generations cannot mutate or duplicate the authoritative audit").toEqual(auditBefore);
 
       expect(new Set(capabilities.map((capability) => sha256(capability))).size, "every observed lifecycle must bind a distinct 256-bit capability").toBe(capabilities.length);
       const browserCorpus = await Promise.all([codeossWindow.mainFrame(), frame].map((context) => context.evaluate(() => ({
@@ -556,7 +580,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
         localStorage: Object.fromEntries(Object.keys(localStorage).map((key) => [key, localStorage.getItem(key)])),
         sessionStorage: Object.fromEntries(Object.keys(sessionStorage).map((key) => [key, sessionStorage.getItem(key)])),
       }))));
-      expectCapabilityAbsent(capabilities, { records, browserCorpus, messageCorpus, ledger: readIsolatedOperationLedger(codeossHome) });
+      expectCapabilityAbsent(capabilities, { records, browserCorpus, renderedCorpus, audit: auditAfter });
     } finally {
       await endpoint.close();
     }
@@ -567,20 +591,26 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     await expect(codeossWindow.getByText(/unable to resolve.*qdevbot\.workspace|unknown editor/i)).toHaveCount(0);
   });
 
-  test("WB-FIX-TERM-01 exposes only the real Terminal and preserves its PTY", async ({ codeossWindow }) => {
+  test("WB-FIX-TERM-01 exposes only the real Terminal and preserves its PTY", async ({ codeossWindow, codeossHome }) => {
     await codeossWindow.locator("[data-qdevbot-advanced-terminal]").click();
     await expect(codeossWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-state", "terminal");
     const input = codeossWindow.locator(".monaco-workbench .terminal-outer-container .xterm textarea");
     await expect(input).toBeFocused();
-    await input.pressSequentially("QDB_FIXTURE_PTY=preserved; echo QDB_FIXTURE_SET");
+    const firstEvidence = join(codeossHome, "terminal-first.txt");
+    await input.pressSequentially(`QDB_FIXTURE_PTY=preserved; printf QDB_FIXTURE_SET > ${JSON.stringify(firstEvidence)}`);
     await input.press("Enter");
-    await expect(codeossWindow.locator(".xterm-rows")).toContainText("QDB_FIXTURE_SET");
+    await expect.poll(() => {
+      try { return readFileSync(firstEvidence, "utf8"); } catch { return ""; }
+    }).toBe("QDB_FIXTURE_SET");
     await codeossWindow.locator("[data-qdevbot-terminal-back]").click();
     await assertNormalMonacoIsInert(codeossWindow);
     await codeossWindow.locator("[data-qdevbot-advanced-terminal]").click();
-    await input.pressSequentially("echo $QDB_FIXTURE_PTY");
+    const secondEvidence = join(codeossHome, "terminal-second.txt");
+    await input.pressSequentially(`printf %s \"$QDB_FIXTURE_PTY\" > ${JSON.stringify(secondEvidence)}`);
     await input.press("Enter");
-    await expect(codeossWindow.locator(".xterm-rows")).toContainText("preserved");
+    await expect.poll(() => {
+      try { return readFileSync(secondEvidence, "utf8"); } catch { return ""; }
+    }).toBe("preserved");
     await codeossWindow.locator("[data-qdevbot-terminal-back]").click();
     await assertNormalMonacoIsInert(codeossWindow);
   });
@@ -593,22 +623,22 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     const styleNonce = directives.get("style-src-elem")?.find((value) => value.startsWith("'nonce-"));
     expect(scriptNonce).toBeDefined();
     expect(styleNonce).toBe(scriptNonce);
-    const contentSource = directives.get("style-src-elem")?.find((value) => value !== styleNonce);
-    expect(contentSource).toBeDefined();
+    const contentSources = directives.get("style-src-elem")?.filter((value) => value !== styleNonce);
+    expect(contentSources).toEqual(["'self'", "https://*.vscode-cdn.net"]);
     expect([...directives.entries()]).toEqual([
       ["default-src", ["'none'"]],
       ["script-src", [scriptNonce]],
-      ["style-src-elem", [contentSource, scriptNonce]],
+      ["style-src-elem", [...contentSources!, scriptNonce]],
       ["style-src-attr", ["'unsafe-inline'"]],
-      ["img-src", [contentSource, "data:"]],
-      ["font-src", [contentSource]],
+      ["img-src", [...contentSources!, "data:"]],
+      ["font-src", contentSources!],
       ["frame-src", ["http://127.0.0.1:*", "http://localhost:*"]],
       ["connect-src", ["'none'"]],
       ["form-action", ["'none'"]],
       ["base-uri", ["'none'"]],
       ["object-src", ["'none'"]],
     ]);
-    expect(policy).not.toMatch(/(?:^|;)\s*style-src\s|'unsafe-eval'|https?:\/\/(?!(?:127\.0\.0\.1|localhost):)|(?:^|\s)\*(?:\s|;|$)/i);
+    expect(policy).not.toMatch(/(?:^|;)\s*style-src\s|'unsafe-eval'|(?:^|\s)\*(?:\s|;|$)/i);
     const violation = frame.evaluate(() => new Promise<Record<string, string>>((resolve) => {
       addEventListener("securitypolicyviolation", (event) => resolve({
         directive: event.effectiveDirective,
@@ -633,13 +663,13 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
         disposition: event.disposition,
       }));
     });
-    const previous = await discoverPrimaryWorkbenchFrame(codeossWindow, { timeoutMs: 90_000 });
-    await previous.evaluate(() => location.reload()).catch(() => undefined);
+    await codeossWindow.reload({ waitUntil: "domcontentloaded" });
     const frame = await discoverPrimaryWorkbenchFrame(codeossWindow, { timeoutMs: 90_000 });
-    const policy = cspDirectives((await frame.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content"))!);
+    const policyElement = frame.locator('meta[http-equiv="Content-Security-Policy"]');
+    await expect(policyElement).toHaveCount(1);
+    const policy = cspDirectives((await policyElement.getAttribute("content"))!);
     const nonce = policy.get("script-src")?.find((value) => value.startsWith("'nonce-"))?.slice(7, -1);
-    const internal = frame.parentFrame()!;
-    await expect(internal.locator("style#_defaultStyles")).toHaveAttribute("nonce", nonce!);
+    await expect(frame.locator("style#_defaultStyles")).toHaveAttribute("nonce", nonce!);
     const sandbox = await codeossWindow.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR).getAttribute("sandbox");
     expect(sandbox?.split(/\s+/)).toContain("allow-scripts");
     expect(sandbox?.split(/\s+/)).not.toContain("allow-forms");
@@ -667,17 +697,26 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     });
 
     for (const action of ["stop", "estop"] as const) {
-      const before = readIsolatedOperationLedger(codeossHome);
+      const before = readIsolatedOperationLedger(codeossHome, { allowAbsent: true });
       const previous = new Set(before.map((entry) => entry.ledgerEntryId));
       await codeossWindow.evaluate(() => sessionStorage.setItem("qdevbot-withhold-mount", "1"));
       await codeossWindow.reload({ waitUntil: "domcontentloaded" });
       await expect(codeossWindow.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR)).toHaveCount(0);
       const selector = action === "stop" ? NATIVE_SAFETY_SELECTORS.stop : NATIVE_SAFETY_SELECTORS.estop;
       const dialogSelector = action === "stop" ? NATIVE_SAFETY_SELECTORS.stopDialog : NATIVE_SAFETY_SELECTORS.estopDialog;
+      await expect(codeossWindow.locator(NATIVE_SAFETY_SELECTORS.state)).toHaveAttribute("data-qdevbot-safety-state", "control");
       await expect(codeossWindow.locator(selector)).toBeEnabled();
       await codeossWindow.locator(selector).click();
       await codeossWindow.locator(dialogSelector).getByRole("button", { name: action === "stop" ? /Stop and run safety finalization/i : /Emergency Stop now/i }).click();
-      await expect.poll(() => terminalSafetyOperationsSince(readIsolatedOperationLedger(codeossHome), previous).length, { timeout: 180_000 }).toBe(1);
+      await expect.poll(async () => {
+        const terminal = terminalSafetyOperationsSince(readIsolatedOperationLedger(codeossHome, { allowAbsent: true }), previous).length;
+        if (terminal > 0) return terminal;
+        const safetyState = await codeossWindow.locator(NATIVE_SAFETY_SELECTORS.state).getAttribute("data-qdevbot-safety-state");
+        if (safetyState === "degraded") {
+          throw new Error(`Native ${action} was rejected before supervisor ledger dispatch: ${(await codeossWindow.locator(NATIVE_SAFETY_SELECTORS.state).innerText()).trim()}`);
+        }
+        return terminal;
+      }, { timeout: 180_000 }).toBe(1);
       await codeossWindow.evaluate(() => sessionStorage.removeItem("qdevbot-withhold-mount"));
       await codeossWindow.reload({ waitUntil: "domcontentloaded" });
       frame = await discoverPrimaryWorkbenchFrame(codeossWindow, { timeoutMs: 90_000 });

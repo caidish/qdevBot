@@ -7,3 +7,7 @@
 0004-qdevbot-vscode-type-resolution.patch
 0005-qdevbot-primary-workbench.patch
 0006-qdevbot-background-notifications.patch
+0007-qdevbot-extension-host-recovery.patch
+0008-qdevbot-webview-content-nonce.patch
+0009-qdevbot-main-supervisor-owner.patch
+0010-qdevbot-safety-readiness.patch

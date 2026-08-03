@@ -1,0 +1,55 @@
+--- a/src/vs/workbench/contrib/webview/browser/pre/index.html
++++ b/src/vs/workbench/contrib/webview/browser/pre/index.html
+@@ -5,7 +5,7 @@
+ 	<meta charset="UTF-8">
+ 
+ 	<meta http-equiv="Content-Security-Policy"
+-		content="default-src 'none'; script-src 'sha256-DXeP32g8BdMsVuVabYTmznoTH59F7M7UtV0vXemEFqc=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
++		content="default-src 'none'; script-src 'sha256-IVQMatsWZn00QZlWii7ZOHsEsJpKNzpG7092HEH2TK4=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+ 
+ 
+ 	<!-- Disable pinch zooming -->
+@@ -848,7 +848,8 @@
+ 		function toContentHtml(data) {
+ 			const options = data.options;
+ 			const text = data.contents;
+ 			const newDocument = new DOMParser().parseFromString(text, 'text/html');
++			const contentNonce = newDocument.querySelector('[nonce]')?.getAttribute('nonce');
+ 
+ 			newDocument.querySelectorAll('a').forEach(a => {
+ 				if (!a.title) {
+@@ -867,12 +868,19 @@
+ 			// Inject default script
+ 			if (options.allowScripts) {
+ 				const defaultScript = newDocument.createElement('script');
+ 				defaultScript.id = '_vscodeApiScript';
++				if (contentNonce) {
++					defaultScript.setAttribute('nonce', contentNonce);
++				}
+ 				defaultScript.textContent = getVsCodeApiScript(options.allowMultipleAPIAcquire, data.state);
+ 				newDocument.head.prepend(defaultScript);
+ 			}
+ 
+ 			// Inject default styles
+-			newDocument.head.prepend(defaultStyles.cloneNode(true));
++			const injectedDefaultStyles = /** @type {HTMLStyleElement} */ (defaultStyles.cloneNode(true));
++			if (contentNonce) {
++				injectedDefaultStyles.setAttribute('nonce', contentNonce);
++			}
++			newDocument.head.prepend(injectedDefaultStyles);
+ 
+ 			applyStyles(newDocument, newDocument.body);
+--- a/src/vs/workbench/contrib/webview/browser/webviewElement.ts
++++ b/src/vs/workbench/contrib/webview/browser/webviewElement.ts
+@@ -406,7 +406,10 @@
+ 		const element = document.createElement('iframe');
+ 		element.name = this.id;
+ 		element.className = `webview ${options.customClasses || ''}`;
+-		element.sandbox.add('allow-scripts', 'allow-same-origin', 'allow-forms', 'allow-pointer-lock', 'allow-downloads');
++		element.sandbox.add('allow-scripts', 'allow-same-origin', 'allow-pointer-lock', 'allow-downloads');
++		if (_contentOptions.allowForms ?? _contentOptions.allowScripts) {
++			element.sandbox.add('allow-forms');
++		}
+ 
+ 		const allowRules = ['cross-origin-isolated', 'autoplay'];
+ 		if (!isFirefox) {

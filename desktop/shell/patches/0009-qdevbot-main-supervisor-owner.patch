@@ -1,0 +1,130 @@
+--- a/src/vs/code/electron-main/app.ts
++++ b/src/vs/code/electron-main/app.ts
+@@ -177,7 +177,14 @@
+ 	}
+ 
+ 	private registerQdevbotSafetyAuthority(): void {
+-		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient();
++		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient(join(
++			this.environmentMainService.appRoot,
++			'extensions',
++			'qdevbot-desktop',
++			'adapter',
++			'cli.js',
++		));
++		void client.start().catch(error => this.logService.error('QDevBot main-process supervisor startup failed.', error));
+ 		this.qdevbotSafetyAuthority = new QdevbotSafetyAuthority({
+ 			now: () => Date.now(),
+ 			attestSender: senderId => BrowserWindow.getAllWindows().some(window => window.webContents.id === senderId),
+--- a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
++++ b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
+@@ -1,5 +1,6 @@
++import { spawn } from 'node:child_process';
+ import { createHash } from 'node:crypto';
+-import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
++import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+ import { homedir } from 'node:os';
+-import { dirname, isAbsolute, join, resolve } from 'node:path';
++import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+ import { createConnection, Socket } from 'node:net';
+@@ -13,6 +14,14 @@
+ function runtimeDirectory(): string {
+ 	const productHome = process.env.QDEVBOT_HOME ?? join(homedir(), '.qdevbot');
+ 	const candidate = resolve(productHome, 'runtime', 'desktop-supervisor');
+ 	if (!isAbsolute(candidate)) throw new Error('QDevBot supervisor runtime directory must be absolute.');
+-	return candidate;
++	let existing = candidate;
++	const missing: string[] = [];
++	while (!existsSync(existing)) {
++		const parent = dirname(existing);
++		if (parent === existing) throw new Error('QDevBot supervisor runtime directory has no existing ancestor.');
++		missing.unshift(basename(existing));
++		existing = parent;
++	}
++	return join(realpathSync(existing), ...missing);
+ }
+@@ -49,10 +50,25 @@
+ 	private buffer = '';
+ 	private sequence = 0;
+ 	private disposed = false;
++	private lastSupervisorLaunch = 0;
++	private supervisorLaunch: Promise<void> | undefined;
+ 	private reconnectTimer: NodeJS.Timeout | undefined;
+ 	private readonly pending = new Map<string, Pending>();
+ 	private readonly eventListeners = new Set<(event: Record<string, unknown>) => void>();
+ 
++	constructor(private readonly supervisorEntrypoint: string) {
++		const entrypoint = resolve(supervisorEntrypoint);
++		const info = lstatSync(entrypoint);
++		if (!info.isFile() || info.isSymbolicLink() || realpathSync(entrypoint) !== entrypoint) {
++			throw new Error('QDevBot main-process supervisor entrypoint is not a canonical regular file.');
++		}
++		this.supervisorEntrypoint = entrypoint;
++	}
++
++	start(): Promise<void> {
++		return this.connectWithDeadline(15_000);
++	}
++
+ 	onEvent(listener: (event: Record<string, unknown>) => void): { dispose(): void } {
+ 		this.eventListeners.add(listener);
+ 		this.scheduleReconnect(0);
+@@ -102,6 +117,7 @@
+ 				return;
+ 			} catch (candidate) {
+ 				error = candidate;
++				await this.ensureSupervisorLaunched();
+ 				await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+ 			}
+ 		} while (Date.now() < deadline);
+@@ -130,6 +147,41 @@
+ 		return this.connecting;
+ 	}
+ 
++	private ensureSupervisorLaunched(): Promise<void> {
++		if (this.disposed) return Promise.reject(new Error('QDevBot main supervisor client is disposed.'));
++		if (this.supervisorLaunch) return this.supervisorLaunch;
++		if (Date.now() - this.lastSupervisorLaunch < 15_000) return Promise.resolve();
++		this.lastSupervisorLaunch = Date.now();
++		this.supervisorLaunch = new Promise<void>((resolvePromise, rejectPromise) => {
++			mkdirSync(this.runtimeDirectory, { recursive: true, mode: 0o700 });
++			const runtime = lstatSync(this.runtimeDirectory);
++			if (!runtime.isDirectory() || runtime.isSymbolicLink() || realpathSync(this.runtimeDirectory) !== this.runtimeDirectory) {
++				rejectPromise(new Error('QDevBot main-process supervisor runtime directory is not canonical.'));
++				return;
++			}
++			if (typeof process.getuid === 'function' && runtime.uid !== process.getuid()) {
++				rejectPromise(new Error('QDevBot main-process supervisor runtime directory has the wrong owner.'));
++				return;
++			}
++			chmodSync(this.runtimeDirectory, 0o700);
++			const child = spawn(process.execPath, [this.supervisorEntrypoint, '--mode', 'desktop-supervisor'], {
++				detached: true,
++				stdio: 'ignore',
++				env: {
++					...process.env,
++					ELECTRON_RUN_AS_NODE: '1',
++					QDEVBOT_DESKTOP_RUNTIME_DIRECTORY: this.runtimeDirectory,
++				},
++			});
++			child.once('spawn', () => {
++				child.unref();
++				resolvePromise();
++			});
++			child.once('error', rejectPromise);
++		}).finally(() => this.supervisorLaunch = undefined);
++		return this.supervisorLaunch;
++	}
++
+ 	private consume(chunk: string): void {
+ 		this.buffer += chunk;
+ 		for (;;) {
+@@ -169,7 +221,7 @@
+ 		if (this.disposed || this.reconnectTimer || this.eventListeners.size === 0) return;
+ 		this.reconnectTimer = setTimeout(() => {
+ 			this.reconnectTimer = undefined;
+-			void this.ensureConnected().catch(() => this.scheduleReconnect(250));
++			void this.connectWithDeadline(15_000).catch(() => this.scheduleReconnect(250));
+ 		}, delay);
+ 		this.reconnectTimer.unref();
+ 	}

@@ -13,6 +13,8 @@ const REPO_ROOT = resolve(HERE, "../..");
 export const COMPILED_OUTPUTS = [
   "out/main.js",
   "out/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.js",
+  "out/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.js",
+  "out/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.js",
   "out/vs/workbench/contrib/qdevbot/common/qdevbotBridgeRouter.js",
   "out/vs/workbench/contrib/qdevbot/common/qdevbotDeepLink.js",
   "out/vs/workbench/contrib/qdevbot/common/qdevbotPathPolicy.js",

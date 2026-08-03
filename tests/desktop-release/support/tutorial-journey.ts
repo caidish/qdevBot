@@ -43,7 +43,17 @@ export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ ses
     if (await qdevbot.getByTestId("active-project-card").isVisible().catch(() => false)) {
       await qdevbot.getByTestId("return-active-project").click();
     }
-    if (await qdevbot.getByTestId("exp-start-control").isVisible().catch(() => false)) {
+    if (!await qdevbot.getByTestId("exp-start-control").isVisible().catch(() => false)) {
+      const existingExperiment = qdevbot.locator('button[data-testid^="experiment-"]:not([data-testid="experiment-create"])').first();
+      if (await existingExperiment.isVisible().catch(() => false)) await existingExperiment.click();
+    }
+    if (await qdevbot.getByTestId("experiment-current").getByText("no Station snapshot", { exact: true }).isVisible().catch(() => false)) {
+      await qdevbot.getByTestId("nav-close-project").click();
+      await expect(qdevbot.getByTestId("action-tutorial")).toBeVisible();
+    }
+    if (await qdevbot.getByTestId("tutorial-resume").isVisible().catch(() => false)) {
+      await qdevbot.getByTestId("tutorial-resume").click();
+    } else if (await qdevbot.getByTestId("exp-start-control").isVisible().catch(() => false)) {
       await qdevbot.getByTestId("exp-start-control").click();
       const switchDialog = qdevbot.getByTestId("switch-control-confirm");
       if (await switchDialog.isVisible().catch(() => false)) await qdevbot.getByTestId("switch-control-yes").click();

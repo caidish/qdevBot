@@ -1,0 +1,57 @@
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+@@ -45,25 +45,27 @@
+ 	return {
+ 		refresh,
+ 		async stop() {
+-			if (!current.projectId || !current.experimentId) return refresh();
++			if (!current.projectId || !current.experimentId) await refresh();
++			if (!current.projectId || !current.experimentId) return current;
++			current = { ...current, state: 'stopping' };
+ 			if (invokeMainSafety) {
+ 				current = await invokeMainSafety('stop', { ownerId: current.ownerId, revision: current.revision }) as QdevbotSafetySnapshot;
+ 				return current;
+ 			}
+ 			const target = { projectId: current.projectId, experimentId: current.experimentId };
+-			current = { ...current, state: 'stopping' };
+ 			await request('experiment.stop.preview', target);
+ 			await request('experiment.stop', target);
+ 			return refresh();
+ 		},
+ 		async emergencyStop() {
+-			if (!current.projectId || !current.experimentId) return refresh();
++			if (!current.projectId || !current.experimentId) await refresh();
++			if (!current.projectId || !current.experimentId) return current;
++			current = { ...current, state: 'estopping' };
+ 			if (invokeMainSafety) {
+ 				current = await invokeMainSafety('emergencyStop', { ownerId: current.ownerId, revision: current.revision }) as QdevbotSafetySnapshot;
+ 				return current;
+ 			}
+ 			const target = { projectId: current.projectId, experimentId: current.experimentId, reason: 'native-safety-chrome' };
+-			current = { ...current, state: 'estopping' };
+ 			await request('experiment.emergencyStop', target);
+ 			return refresh();
+ 		},
+@@ -143,6 +145,7 @@
+ 		stop.disabled = !snapshot.experimentId || snapshot.state === 'stopping' || snapshot.state === 'estopping';
+ 		estop.disabled = !snapshot.experimentId || snapshot.state === 'estopping';
+ 	};
++	render({ state: 'checking', projectId: null, experimentId: null });
+ 	const refresh = async (): Promise<void> => {
+ 		try { render(await client.refresh()); } catch { render({ state: 'degraded', projectId: null, experimentId: null }); }
+ 	};
+@@ -151,10 +154,14 @@
+ 	stopDialog.addEventListener('close', () => {
+ 		if (stopDialog.returnValue !== 'confirm') return;
+ 		state.setAttribute('data-qdevbot-safety-state', 'stopping');
++		stop.disabled = true;
++		estop.disabled = true;
+ 		void client.stop().then(render, () => render({ state: 'degraded', projectId: null, experimentId: null }));
+ 	});
+ 	estopDialog.addEventListener('close', () => {
+ 		if (estopDialog.returnValue !== 'confirm') return;
+ 		state.setAttribute('data-qdevbot-safety-state', 'estopping');
++		stop.disabled = true;
++		estop.disabled = true;
+ 		void client.emergencyStop().then(render, () => render({ state: 'degraded', projectId: null, experimentId: null }));
+ 	});

@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { _electron as electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
@@ -15,6 +15,10 @@ const EXPECTED_PATCHES = [
   "0004-qdevbot-vscode-type-resolution.patch",
   "0005-qdevbot-primary-workbench.patch",
   "0006-qdevbot-background-notifications.patch",
+  "0007-qdevbot-extension-host-recovery.patch",
+  "0008-qdevbot-webview-content-nonce.patch",
+  "0009-qdevbot-main-supervisor-owner.patch",
+  "0010-qdevbot-safety-readiness.patch",
 ] as const;
 
 const AUDITED_PRE_0005 = {
@@ -68,7 +72,7 @@ export function realPreparedTree(): string {
   const seriesPath = join(shell, "patches", "series");
   const patches = readFileSync(seriesPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
   if (JSON.stringify(patches) !== JSON.stringify(EXPECTED_PATCHES) || JSON.stringify(stamp.patches) !== JSON.stringify(EXPECTED_PATCHES)) {
-    throw new Error("Prepared Code OSS patch queue must be the exact ordered six-patch release queue");
+    throw new Error("Prepared Code OSS patch queue must be the exact ordered ten-patch release queue");
   }
   const patchHash = sha256Text(patches.map((patch) => `${patch}:${sha256File(join(dirname(seriesPath), patch))}`).join("\n"));
   if (patchHash !== stamp.patchesHash) throw new Error("Prepared Code OSS patch bytes do not match PREPARED.json");
@@ -117,7 +121,12 @@ export function killPreparedExtensionHost(app: ElectronApplication): number {
     for (const row of next) descendants.add(row.pid);
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : -1;
-  const targets = rows.filter((row) => descendants.has(row.pid) && row.uid === uid && /Helper \(Plugin\)|extensionHostProcess/i.test(row.command));
+  const targets = rows.filter((row) => (
+    descendants.has(row.pid)
+    && row.uid === uid
+    && /Helper \(Plugin\)|extensionHostProcess/i.test(row.command)
+    && !/adapter\/cli\.js\s+--mode\s+desktop-supervisor(?:\s|$)/.test(row.command)
+  ));
   if (targets.length !== 1) throw new Error(`Expected one prepared Code OSS extension host, found ${targets.length}`);
   process.kill(targets[0].pid, "SIGKILL");
   return targets[0].pid;
@@ -136,10 +145,75 @@ export async function crashPreparedWebviewRenderer(app: ElectronApplication): Pr
   });
 }
 
+async function stopPreparedSupervisor(tree: string, home: string): Promise<void> {
+  const runtimeDirectory = join(home, ".qdevbot", "runtime", "desktop-supervisor");
+  const pidPath = join(runtimeDirectory, "qdevbot-desktop.pid");
+  if (!existsSync(pidPath)) return;
+  if (lstatSync(pidPath).isSymbolicLink() || !lstatSync(pidPath).isFile()) {
+    throw new Error("Prepared supervisor PID evidence is not a regular file");
+  }
+  const canonicalHome = realpathSync(home);
+  const canonicalRuntime = realpathSync(runtimeDirectory);
+  if (canonicalRuntime !== join(canonicalHome, ".qdevbot", "runtime", "desktop-supervisor")) {
+    throw new Error("Prepared supervisor runtime escaped the isolated fixture home");
+  }
+  const pid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
+  if (!Number.isSafeInteger(pid) || pid < 2) throw new Error("Prepared supervisor PID evidence is invalid");
+  const expectedEntrypoint = join(tree, "extensions", "qdevbot-desktop", "adapter", "cli.js");
+  const uid = typeof process.getuid === "function" ? process.getuid() : -1;
+  const exactProcessStillExists = (): boolean => {
+    const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "uid=,command="], { encoding: "utf8" });
+    if (result.status !== 0 || !result.stdout.trim()) return false;
+    const match = result.stdout.trim().match(/^(\d+)\s+([\s\S]+)$/);
+    return Boolean(match && Number(match[1]) === uid && match[2].includes(expectedEntrypoint) && /--mode\s+desktop-supervisor(?:\s|$)/.test(match[2]));
+  };
+  if (!exactProcessStillExists()) throw new Error("Prepared supervisor PID no longer identifies the isolated fixture process");
+  process.kill(pid, "SIGTERM");
+  for (let attempt = 0; attempt < 40 && exactProcessStillExists(); attempt += 1) {
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+  }
+  if (exactProcessStillExists()) process.kill(pid, "SIGKILL");
+}
+
 function electronExecutable(tree: string): string {
   const executable = realpathSync(join(tree, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron"));
   accessSync(executable, constants.X_OK);
   return executable;
+}
+
+function preparedEnvironment(tree: string, home: string): Record<string, string> {
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([name, value]) => (
+    value !== undefined
+    && !/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name)
+    && !/^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE)$/.test(name)
+  ))) as Record<string, string>;
+  return {
+    ...environment,
+    HOME: home,
+    TMPDIR: join(home, "tmp"),
+    VSCODE_DEV: "1",
+    VSCODE_CWD: tree,
+    QDEVBOT_HOME: join(home, ".qdevbot"),
+  };
+}
+
+export function launchPreparedSecondary(tree: string, home: string, args: string[]): {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+} {
+  const result = spawnSync(electronExecutable(tree), [
+    tree,
+    `--user-data-dir=${join(home, "user-data")}`,
+    "--disable-updates",
+    ...args,
+  ], {
+    encoding: "utf8",
+    env: preparedEnvironment(tree, home),
+    timeout: 30_000,
+  });
+  if (result.error) throw result.error;
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
 function seedPreparedRestoreAndArgvCorpus(home: string): void {
@@ -177,37 +251,21 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     }
   }, { scope: "worker" }],
   codeossApp: [async ({ preparedTree, codeossHome }, use) => {
-    const environment = Object.fromEntries(Object.entries(process.env).filter(([name, value]) => (
-      value !== undefined
-      && !/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name)
-      && !/^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE)$/.test(name)
-    ))) as Record<string, string>;
-    Object.assign(environment, {
-      HOME: codeossHome,
-      TMPDIR: join(codeossHome, "tmp"),
-      VSCODE_DEV: "1",
-      VSCODE_CWD: preparedTree,
-      QDEVBOT_HOME: join(codeossHome, ".qdevbot"),
-    });
     const app = await electron.launch({
       executablePath: electronExecutable(preparedTree),
       args: [
         preparedTree,
         `--user-data-dir=${join(codeossHome, "user-data")}`,
         "--disable-updates",
-        join(codeossHome, "argv-corpus", "forbidden.txt"),
-        join(codeossHome, "argv-corpus", "forbidden.code-workspace"),
-        "--goto", `${join(codeossHome, "argv-corpus", "forbidden.txt")}:1:1`,
-        "--profile", "Forbidden",
-        "--extensions-dir", join(codeossHome, "argv-corpus", "extensions"),
-        "--extensionDevelopmentPath", join(codeossHome, "argv-corpus", "dev-extension"),
       ],
-      env: environment,
+      env: preparedEnvironment(preparedTree, codeossHome),
     });
-    expect(await app.evaluate(() => process.versions.electron)).toBe("32.2.6");
     try {
+      await app.firstWindow();
+      expect(await app.evaluate(() => process.versions.electron)).toBe("32.2.6");
       await use(app);
     } finally {
+      await stopPreparedSupervisor(preparedTree, codeossHome);
       await app.close().catch(() => undefined);
     }
   }, { scope: "worker" }],

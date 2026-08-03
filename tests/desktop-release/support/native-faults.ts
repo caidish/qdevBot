@@ -150,9 +150,10 @@ function findMatchingFiles(root: string, pattern: RegExp): string[] {
   return result;
 }
 
-export function readIsolatedOperationLedger(releaseHome: string): OperationLedgerEntry[] {
+export function readIsolatedOperationLedger(releaseHome: string, options: { allowAbsent?: boolean } = {}): OperationLedgerEntry[] {
   const home = realpathSync(releaseHome);
   const ledgers = findFiles(home, "operations.jsonl");
+  if (ledgers.length === 0 && options.allowAbsent) return [];
   if (ledgers.length !== 1) throw new Error(`Expected one Project operation ledger inside isolated HOME; found ${ledgers.length}`);
   const path = ledgers[0];
   if (!isInside(home, path) || !existsSync(path)) throw new Error(`Operation ledger escapes isolated HOME: ${path}`);

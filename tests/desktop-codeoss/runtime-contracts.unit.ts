@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
@@ -350,7 +350,7 @@ describe("prepared Code OSS native safety authority", () => {
   });
 
   it("WB-SAFE-UNIT-02 exchanges real supervisor envelopes and never replays a disconnected request", async () => {
-    const stateRoot = mkdtempSync(join(tmpdir(), "qdevbot-main-client-"));
+    const stateRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-main-client-")));
     const runtimeDirectory = join(stateRoot, "runtime", "desktop-supervisor");
     mkdirSync(runtimeDirectory, { recursive: true, mode: 0o700 });
     chmodSync(runtimeDirectory, 0o700);
@@ -377,16 +377,18 @@ describe("prepared Code OSS native safety authority", () => {
     });
     const previousHome = process.env.QDEVBOT_HOME;
     process.env.QDEVBOT_HOME = stateRoot;
+    const supervisorEntrypoint = join(stateRoot, "supervisor.js");
+    writeFileSync(supervisorEntrypoint, "// test fixture: the server is supplied in-process\n", { mode: 0o600 });
     let client: { socketPath: string; request(method: string, payload: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>; dispose(): void } | undefined;
     try {
       const { QdevbotMainSupervisorClient } = await importPreparedModule<{
-        QdevbotMainSupervisorClient: new () => {
+        QdevbotMainSupervisorClient: new (supervisorEntrypoint: string) => {
           socketPath: string;
           request(method: string, payload: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>;
           dispose(): void;
         };
       }>("vs/code/electron-main/qdevbotMainSupervisorClient.js");
-      client = new QdevbotMainSupervisorClient();
+      client = new QdevbotMainSupervisorClient(supervisorEntrypoint);
       server.listen(client.socketPath);
       await once(server, "listening");
       chmodSync(client.socketPath, 0o600);
