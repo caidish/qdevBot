@@ -861,5 +861,8 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Wire the explicit consent-frontend-required event to automatic real JupyterLab attachment; never claim control readiness before the attested event, and remount the bound Notebook only when recovery assigns a fresh control kernel.
 - [x] Implement the durable hands-on Tutorial journey through the real Agent/consent/simulator/measurement/provenance/recovery/Stop path, including the host-authoritative native Stop confirmation.
 - [x] Add the independently reviewed fail-closed PRD test registry, 365 atomic schema cases, 85-case CLI inventory, manual plan and release verifier self-tests.
+- [x] Ship and attest the Code OSS 1.96.2 primary workbench with form-capable typed-RPC product flows, CSP/native-navigation containment, bound JupyterLab Notebook surface and deterministic guided Tutorial execution.
+- [x] Pass the packaged paid `gpt-5.6-terra` `xhigh` Tutorial/measurement/recovery/Stop/diagnostics journey with exact outbound/response model evidence and full credential corpus scanning.
+- [x] Prove the real pre-`startKernel` race, cross-Project pre-mutation rejection, canonical per-Project workspace consumption, notebook-path authorization, E-stop late-attestation fence and QCoDeS device-write revocation boundaries.
 - [ ] Complete Code OSS host, built-in extension, JupyterLab embedding, full PRD UI, macOS package and clean-machine install path.
-- [ ] Pass the fail-closed release registry, packaged-app Playwright journeys, simulated end-to-end lifecycle, and paid `gpt-5.6-terra` `xhigh` tests.
+- [ ] Complete the remaining release registry closure: clean-machine installation, VoiceOver/manual UX checks and physical-hardware acceptance where required.
