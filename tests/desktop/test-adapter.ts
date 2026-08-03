@@ -6,20 +6,26 @@ import { arch, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DesktopAdapter,
+  type CreateDesktopAgentBridgeOptions,
   type DesktopAgentBridge,
   type DesktopAgentBridgeEvent,
+  type DesktopAdapterOptions,
 } from "../../src/desktop/adapter.js";
 import {
   DESKTOP_SCHEMA_VERSION,
+  type DesktopEvent,
+  type DesktopHarnessState,
   type DesktopIdentityQueryConsentScope,
   type DesktopRequest,
+  type DesktopStationControlDescriptorV1,
   type DesktopStationHealth,
 } from "../../src/desktop/contract.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
-import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
+import { DesktopStationRegistry, type DesktopStationSnapshot } from "../../src/desktop/station-registry.js";
 import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
-import type { DesktopRuntimeDriver } from "../../src/desktop/lifecycle-supervisor.js";
+import type { DesktopLiveObservabilitySnapshot, DesktopRuntimeDriver } from "../../src/desktop/lifecycle-supervisor.js";
+import { LocalDesktopRuntimeDriver, normalizeMeasureItStatus } from "../../src/desktop/local-runtime-driver.js";
 import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import { DesktopManagedRuntimeService, type DesktopManagedRuntimeManifest } from "../../src/desktop/managed-runtime-service.js";
@@ -32,7 +38,18 @@ import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support
 
 const roots: string[] = [];
 
+interface FrontendAttestedDeviceWriteBroker {
+  setNormalWritesAuthorized(
+    authorized: false,
+  ): Promise<ReturnType<LocalDesktopRuntimeDriver["getDeviceWriteBrokerStatus"]>>;
+  setNormalWritesAuthorized(
+    authorized: true,
+    authority: { expectedEpoch: number; expectedKernelId: string },
+  ): Promise<ReturnType<LocalDesktopRuntimeDriver["getDeviceWriteBrokerStatus"]>>;
+}
+
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -45,6 +62,15 @@ class FakeBridge implements DesktopAgentBridge {
     this.publish({ eventType: "agent.turn.completed", payload: {} });
   });
   readonly abort = vi.fn(async () => {});
+  readonly reconcileForStop = vi.fn(async (_timeoutMs: number) => ({
+    sessionAbortRequested: true as const,
+    sessionAbortError: null,
+    agentTurnRemaining: false,
+    modeAbortRequested: false,
+    modeRemaining: false,
+    background: { requestedIds: [], remainingIds: [] },
+    subagents: { requestedIds: [], remainingIds: [] },
+  }));
   readonly dispose = vi.fn(async () => {});
   readonly continueAfterResume = vi.fn(async () => {});
   private instrMcpConfig = {
@@ -59,27 +85,32 @@ class FakeBridge implements DesktopAgentBridge {
   };
   private listeners = new Set<(event: DesktopAgentBridgeEvent) => void>();
 
+  readonly harnessState: DesktopHarnessState = {
+    goal: null,
+    queue: [],
+    loop: { active: false, iteration: 0 },
+    todos: [],
+    subagents: [],
+    backgroundTasks: [],
+    execution: { agentTurnRunning: false, modeRunning: false },
+    model: { provider: "openai", modelId: "gpt-5.6-terra", thinkingLevel: "xhigh" },
+    context: null,
+    memory: { categories: [] },
+    mcp: { connected: true, toolNames: [] },
+    plan: null,
+    workspace: { path: "" },
+    approval: { pending: false },
+  };
+
   subscribe(listener: (event: DesktopAgentBridgeEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
   getHarnessState() {
-    return {
-      goal: null,
-      queue: [],
-      loop: { active: false, iteration: 0 },
-      todos: [],
-      subagents: [],
-      backgroundTasks: [],
-      model: { provider: "openai", modelId: "gpt-5.6-terra", thinkingLevel: "xhigh" },
-      context: null,
-      memory: { categories: [] },
-      mcp: { connected: true, toolNames: [] },
-      plan: null,
-      workspace: { path: `/tmp/project-${this.bridgeId}` },
-      approval: { pending: false },
-    };
+    const state = structuredClone(this.harnessState);
+    state.workspace.path = `/tmp/project-${this.bridgeId}`;
+    return state;
   }
 
   getInstrMcpConfiguration() {
@@ -174,13 +205,62 @@ function setup(options: {
   stationProfileRevisionService?: DesktopStationProfileRevisionService;
   stationPromotionService?: DesktopStationPromotionService;
   stationDriverProbeService?: DesktopStationDriverProbeService;
+  frozenControlDescriptor?: DesktopStationControlDescriptorV1;
+  liveObservability?: DesktopLiveObservabilitySnapshot;
+  eventObserver?: (event: DesktopEvent) => void;
 } = {}) {
   const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-adapter-")));
   roots.push(projectPath);
+  const trustedConfigDirectory = `${projectPath}-trusted-config`;
+  roots.push(trustedConfigDirectory);
   const projectStore = DesktopProjectStore.create(projectPath, "Adapter Project");
   const stationRegistry = new DesktopStationRegistry(join(projectPath, "test-stations"));
   const station = stationRegistry.createSimulated(simulatedStationControlDescriptor(), "ready");
-  const experiment = projectStore.createExperiment({ name: "Adapter Experiment", stationId: station.stationId });
+  let stationSnapshotId: string | undefined;
+  if (options.frozenControlDescriptor) {
+    stationSnapshotId = "qdsnap_preserve_capable";
+    const snapshotRoot = join(projectPath, ".qdevbot", "station-snapshots", stationSnapshotId);
+    const profilePath = join(snapshotRoot, "station.yaml");
+    const driverPath = join(snapshotRoot, "lab_driver.py");
+    const controlDescriptorPath = join(snapshotRoot, "station.control.json");
+    const manifestPath = join(snapshotRoot, "snapshot.json");
+    const profile = "instruments: {}\n";
+    const descriptorText = JSON.stringify(options.frozenControlDescriptor);
+    mkdirSync(snapshotRoot, { recursive: true });
+    writeFileSync(profilePath, profile);
+    const driverSource = "class LabDriver:\n    pass\n";
+    writeFileSync(driverPath, driverSource);
+    writeFileSync(controlDescriptorPath, descriptorText);
+    const snapshot: DesktopStationSnapshot = {
+      snapshotId: stationSnapshotId,
+      stationId: station.stationId,
+      profilePath,
+      manifestPath,
+      profileHash: createHash("sha256").update(profile).digest("hex"),
+      controlDescriptorPath,
+      controlDescriptorHash: createHash("sha256").update(descriptorText).digest("hex"),
+      safetyProvider: structuredClone(options.frozenControlDescriptor.safetyProvider),
+      stationRevisionId: "qdsrev_adapter_test",
+      stationRevisionManifestSha256: createHash("sha256").update("adapter-revision-manifest").digest("hex"),
+      runtimeFingerprintHash: createHash("sha256").update("adapter-runtime").digest("hex"),
+      driverSources: [{
+        relativePath: "lab_driver.py",
+        path: driverPath,
+        sha256: createHash("sha256").update(driverSource).digest("hex"),
+      }],
+      interpreter: "/managed/python",
+      dependencies: ["instrmcp==2.4.3", "qcodes==0.56.0"],
+      endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+      createdAt: "2026-07-30T00:00:00.000Z",
+      executionTrustStatus: "bundled-pinned",
+    };
+    writeFileSync(manifestPath, JSON.stringify(snapshot));
+  }
+  const experiment = projectStore.createExperiment({
+    name: "Adapter Experiment",
+    stationId: station.stationId,
+    stationSnapshotId,
+  });
   projectStore.createSession({
     experimentId: experiment.experimentId,
     kernelMode: "analysis",
@@ -189,8 +269,10 @@ function setup(options: {
     qdevbotSessionRef: "/tmp/persistent.jsonl",
   });
   const bridges: FakeBridge[] = [];
+  const bridgeOptions: CreateDesktopAgentBridgeOptions[] = [];
   const events: any[] = [];
-  const createAgentBridge = vi.fn(async () => {
+  const createAgentBridge = vi.fn(async (options: CreateDesktopAgentBridgeOptions) => {
+    bridgeOptions.push(options);
     const bridge = new FakeBridge(bridges.length);
     bridges.push(bridge);
     return bridge;
@@ -230,11 +312,22 @@ function setup(options: {
       failedInstruments: [],
       readbacks: { "demo_gate.dac1": 0 },
     })),
+    ...(options.liveObservability ? {
+      readLiveObservability: vi.fn(async () => structuredClone(options.liveObservability!)),
+    } : {}),
   };
+  const runtimeDriverContexts: unknown[] = [];
+  const createRuntimeDriver = vi.fn((...args: unknown[]) => {
+    runtimeDriverContexts.push(args[1]);
+    return runtimeDriver;
+  });
   const adapter = new DesktopAdapter({
     createAgentBridge,
-    emitEvent: (event) => events.push(event),
-    configService: new DesktopConfigService(join(projectPath, "test-config")),
+    emitEvent: (event) => {
+      events.push(event);
+      options.eventObserver?.(event);
+    },
+    configService: new DesktopConfigService(trustedConfigDirectory),
     runtimeEnvironmentService: options.runtimeEnvironmentService,
     managedRuntimeService: options.managedRuntimeService,
     stationResourceService: options.stationResourceService,
@@ -244,20 +337,24 @@ function setup(options: {
     stationDriverProbeService: options.stationDriverProbeService,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
-    createRuntimeDriver: () => runtimeDriver,
+    createRuntimeDriver: createRuntimeDriver as unknown as NonNullable<DesktopAdapterOptions["createRuntimeDriver"]>,
   });
   return {
     adapter,
     backendStationHealth,
+    bridgeOptions,
     bridges,
     createAgentBridge,
+    createRuntimeDriver,
     events,
     experiment,
     issueIdentityQueryConsentReceipt,
     projectPath,
     runtimeDriver,
+    runtimeDriverContexts,
     station,
     stationRegistry,
+    trustedConfigDirectory,
   };
 }
 
@@ -268,6 +365,62 @@ describe("DesktopAdapter", () => {
       ["--project", "tests/desktop/tsconfig.identity-consent.json", "--pretty", "false"],
       { cwd: process.cwd(), encoding: "utf8", stdio: "pipe" },
     )).not.toThrow();
+  });
+
+  it("exposes Stop execution state and bounded reconciliation on the production bridge contract", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-stop-contract-"));
+    roots.push(root);
+    const sourcePath = join(root, "stop-contract.ts");
+    const contractPath = join(process.cwd(), "src", "desktop", "contract.js");
+    const adapterPath = join(process.cwd(), "src", "desktop", "adapter.js");
+    const localDriverPath = join(process.cwd(), "src", "desktop", "local-runtime-driver.js");
+    const brokerPath = join(process.cwd(), "src", "desktop", "device-write-broker.js");
+    const instrMcpAdapterPath = join(process.cwd(), "src", "mcp", "instrmcp-adapter.js");
+    const safetyRegistryPath = join(process.cwd(), "src", "desktop", "station-safety-provider-registry.js");
+    writeFileSync(sourcePath, [
+      `import type { DesktopHarnessState } from ${JSON.stringify(contractPath)};`,
+      `import type { DesktopAgentBridge } from ${JSON.stringify(adapterPath)};`,
+      `import { LocalDesktopRuntimeDriver } from ${JSON.stringify(localDriverPath)};`,
+      `import { DesktopDeviceWriteBroker, type DesktopDeviceWriteLease, type DesktopPrivilegedSafetyWriteAuthority } from ${JSON.stringify(brokerPath)};`,
+      `import { InstrMCPAdapter } from ${JSON.stringify(instrMcpAdapterPath)};`,
+      `import { DesktopStationSafetyProviderRegistry } from ${JSON.stringify(safetyRegistryPath)};`,
+      "declare const state: DesktopHarnessState;",
+      "declare const bridge: DesktopAgentBridge;",
+      "const turn: boolean = state.execution.agentTurnRunning;",
+      "const mode: boolean = state.execution.modeRunning;",
+      "const result = bridge.reconcileForStop(1000);",
+      "const instrMcpClient = { callUnfiltered: async (_toolName: string, _input: Record<string, unknown>): Promise<unknown> => ({}) };",
+      "const mcpDriver = new LocalDesktopRuntimeDriver({ instrMcpClient });",
+      "const safetyDriver = new LocalDesktopRuntimeDriver({ stationSafetyProviderRegistry: new DesktopStationSafetyProviderRegistry() });",
+      "const broker = new DesktopDeviceWriteBroker({ ledgerPath: '/tmp/device-write-ledger.jsonl' });",
+      "const lease: DesktopDeviceWriteLease = broker.acquireNormalWriteLease('instrmcp');",
+      "const leasedDispatch: Promise<void> = lease.dispatch(async () => undefined);",
+      "const revoke = broker.revokeNormalWrites('operation-contract');",
+      "const authority: Promise<DesktopPrivilegedSafetyWriteAuthority> = revoke.then((ack) => ack.safetyWriteAuthority);",
+      "const fencedMcp = new InstrMCPAdapter({ url: 'http://127.0.0.1:8123/mcp' }, { deviceWriteBroker: broker, normalWriteLease: lease });",
+      "const composedDriver = new LocalDesktopRuntimeDriver({ deviceWriteBroker: broker });",
+      "const composedBroker: DesktopDeviceWriteBroker = composedDriver.getDeviceWriteBroker();",
+      "const composedBrokerStatus = composedDriver.getDeviceWriteBrokerStatus();",
+      "const preview = composedDriver.previewSafetyFinalization('snapshot-contract', { preserveDeclaredState: false });",
+      "void turn; void mode; void result; void mcpDriver; void safetyDriver; void leasedDispatch; void authority; void fencedMcp; void composedBroker; void composedBrokerStatus; void preview;",
+      "",
+    ].join("\n"));
+
+    try {
+      execFileSync(
+        join(process.cwd(), "node_modules", ".bin", "tsc"),
+        [
+          "--noEmit", "--strict", "--target", "ES2022", "--module", "NodeNext",
+          "--moduleResolution", "NodeNext", "--jsx", "react-jsx", "--skipLibCheck", sourcePath,
+        ],
+        { cwd: process.cwd(), encoding: "utf8", stdio: "pipe" },
+      );
+    } catch (error) {
+      const compile = error as { stdout?: string; stderr?: string };
+      const output = `${compile.stdout ?? ""}\n${compile.stderr ?? ""}`;
+      expect(output).toMatch(/device-write-broker|DesktopDeviceWriteBroker|previewSafetyFinalization|execution|reconcileForStop/i);
+      throw new Error(output.trim());
+    }
   });
 
   it("initializes a persistent bridge and returns versioned capabilities", async () => {
@@ -685,6 +838,160 @@ describe("DesktopAdapter", () => {
     expect(firstSessionId).not.toBe(secondSessionId);
   });
 
+  it("previews every active Stop surface, including the Agent turn, modes, detached work, and MeasureIt queue", async () => {
+    const liveObservability: DesktopLiveObservabilitySnapshot = {
+      checkedAt: "2026-07-30T00:00:00.000Z",
+      readings: [],
+      measurements: normalizeMeasureItStatus({
+        sweeps: {
+          "sweep-running": { state: "running", progress: 0.2 },
+          "sweep-pending": { state: "pending", progress: 0 },
+          "sweep-paused": { state: "paused", progress: 0.4 },
+        },
+      }),
+      outputs: [],
+      consentEvents: [],
+    };
+    let markMeasurementsEmitted!: () => void;
+    const measurementsEmitted = new Promise<void>((resolve) => { markMeasurementsEmitted = resolve; });
+    let measurementEventCount = 0;
+    const { adapter, bridges, events, experiment, projectPath, runtimeDriver } = setup({
+      liveObservability,
+      eventObserver: (event) => {
+        if (event.eventType !== "measurement.progress") return;
+        measurementEventCount += 1;
+        if (measurementEventCount === 3) markMeasurementsEmitted();
+      },
+    });
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+    Object.assign(bridges[1].harnessState, {
+      goal: { id: "goal-1", objective: "finish the map", status: "running", turnsUsed: 2 },
+      loop: { active: true, iteration: 3, maxIterations: 10 },
+      execution: { agentTurnRunning: true, modeRunning: true },
+      backgroundTasks: [{ id: "bg-1", toolName: "bash", status: "running", startedAt: 1 }],
+      subagents: [{ id: "sub-1", role: "worker", task: "fit data", status: "running" }],
+    });
+    await measurementsEmitted;
+    expect(events.filter((event) => event.eventType === "measurement.progress")).toHaveLength(3);
+
+    const preview = await adapter.handle(request("experiment.stop.preview", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }, sessionId));
+    const affected = (preview.payload as { affectedTasks: Array<{ label: string; status: string }> }).affectedTasks;
+
+    expect.soft(preview.ok).toBe(true);
+    expect.soft(affected).toHaveLength(8);
+    expect.soft(affected).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: expect.stringMatching(/agent turn/i), status: "running" }),
+      expect.objectContaining({ label: expect.stringMatching(/finish the map/i), status: "running" }),
+      expect.objectContaining({ label: expect.stringMatching(/loop/i), status: "running" }),
+      expect.objectContaining({ label: "bash", status: "running" }),
+      expect.objectContaining({ label: "fit data", status: "running" }),
+      expect.objectContaining({ label: "sweep-running", status: "running" }),
+      expect.objectContaining({ label: "sweep-pending", status: "queued" }),
+      expect.objectContaining({ label: "sweep-paused", status: "running" }),
+    ]));
+    expect.soft(preview.payload).toMatchObject({ preserveDeclaredStateAllowed: false });
+
+    const refusedPreserve = await adapter.handle(request("experiment.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+      preserveDeclaredState: true,
+    }, sessionId));
+    expect.soft(refusedPreserve).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/preserve.*(?:unsupported|not supported|not declared)/i) },
+    });
+    expect(runtimeDriver.runSafetyFinalization).not.toHaveBeenCalled();
+  });
+
+  it("rejects preserve authority forged by mutating the bundled simulator descriptor", async () => {
+    const descriptor = simulatedStationControlDescriptor();
+    descriptor.safetyProvider.preserveStateSupported = true;
+    const { adapter, experiment, projectPath, runtimeDriver } = setup({
+      frozenControlDescriptor: descriptor,
+    });
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+
+    const preview = await adapter.handle(request("experiment.stop.preview", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }, sessionId));
+    const stopped = await adapter.handle(request("experiment.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+      preserveDeclaredState: true,
+    }, sessionId));
+
+    expect(preview).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/frozen|authority|provider|simulat|pinned/i) },
+    });
+    expect(stopped).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/frozen|authority|provider|simulat|pinned/i) },
+    });
+    expect(runtimeDriver.runSafetyFinalization).not.toHaveBeenCalled();
+  });
+
+  it("does not perform a second unbounded Agent abort after successful Stop reconciliation", async () => {
+    const { adapter, bridges, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+    vi.useFakeTimers();
+    try {
+      bridges[1].abort.mockImplementationOnce(async () => new Promise<void>(() => {}));
+      const pending = adapter.handle(request("experiment.stop", {
+        projectId,
+        experimentId: experiment.experimentId,
+      }, sessionId));
+      const deadline = new Promise<"deadline">((resolve) => setTimeout(() => resolve("deadline"), 1_000));
+      const outcome = Promise.race([pending, deadline]);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await expect(outcome).resolves.toMatchObject({
+        ok: true,
+        sessionId,
+        payload: { session: { status: "stopped" } },
+      });
+      expect(bridges[1].reconcileForStop).toHaveBeenCalledWith(30_000);
+      expect(bridges[1].abort).not.toHaveBeenCalled();
+      expect(runtimeDriver.requestGracefulStop).toHaveBeenCalledOnce();
+      expect(runtimeDriver.runSafetyFinalization).toHaveBeenCalledOnce();
+      expect(runtimeDriver.stopKernel).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops only the control Agent while a concurrent analysis remains usable", async () => {
     const { adapter, bridges, events, experiment, projectPath } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
@@ -717,7 +1024,8 @@ describe("DesktopAdapter", () => {
 
     expect(stopped.ok).toBe(true);
     expect(stopped.sessionId).toBe(controlSessionId);
-    expect(bridges[1].abort).toHaveBeenCalledOnce();
+    expect(bridges[1].reconcileForStop).toHaveBeenCalledWith(30_000);
+    expect(bridges[1].abort).not.toHaveBeenCalled();
     expect(bridges[1].dispose).toHaveBeenCalledOnce();
     expect(bridges[2].abort).not.toHaveBeenCalled();
     expect(bridges[2].dispose).not.toHaveBeenCalled();
@@ -2225,6 +2533,356 @@ describe("DesktopAdapter", () => {
     expect(events.some((event) => event.eventType === "safety.resolved")).toBe(true);
   });
 
+  it("rejects a late old-control frontend attestation in a revoked epoch and keeps idempotent revoke unauthorized", async () => {
+    const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-late-revoked-attestation-")));
+    roots.push(projectPath);
+    const driver = new LocalDesktopRuntimeDriver({ projectPath });
+    const broker = driver.getDeviceWriteBroker();
+    const attestedBroker = broker as unknown as FrontendAttestedDeviceWriteBroker;
+    const oldKernelId = "late-old-control-kernel";
+    await broker.bindRuntime({ kernelId: oldKernelId, mcpEndpoint: "http://127.0.0.1:8123/mcp" });
+    const initial = broker.getStatus();
+    await attestedBroker.setNormalWritesAuthorized(true, {
+      expectedEpoch: initial.epoch,
+      expectedKernelId: oldKernelId,
+    });
+    const firstRevocation = await broker.revokeNormalWrites("late-attestation-estop");
+    const lateOutcome = await attestedBroker.setNormalWritesAuthorized(true, {
+      expectedEpoch: initial.epoch,
+      expectedKernelId: oldKernelId,
+    }).then(
+      () => ({ status: "fulfilled" as const }),
+      (error: unknown) => ({ status: "rejected" as const, error: error instanceof Error ? error.message : String(error) }),
+    );
+    const idempotentRevocation = await broker.revokeNormalWrites("late-attestation-estop");
+
+    expect(firstRevocation.status).toMatchObject({
+      writesRevoked: true,
+      normalWritesAuthorized: false,
+      operationId: "late-attestation-estop",
+    });
+    expect(lateOutcome).toMatchObject({
+      status: "rejected",
+      error: expect.stringMatching(/revok|epoch|kernel|attest|authoriz/i),
+    });
+    expect(idempotentRevocation.status).toMatchObject({
+      writesRevoked: true,
+      normalWritesAuthorized: false,
+      epoch: firstRevocation.status.epoch,
+      operationId: "late-attestation-estop",
+    });
+    expect(broker.getStatus()).toMatchObject({
+      writesRevoked: true,
+      normalWritesAuthorized: false,
+      epoch: firstRevocation.status.epoch,
+    });
+  });
+
+  it("rejects an old frontend attestation after recovery rotation and authorizes only the fresh bound kernel in that epoch", async () => {
+    const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-stale-recovery-attestation-")));
+    roots.push(projectPath);
+    const driver = new LocalDesktopRuntimeDriver({ projectPath });
+    const broker = driver.getDeviceWriteBroker();
+    const attestedBroker = broker as unknown as FrontendAttestedDeviceWriteBroker;
+    const oldKernelId = "pre-recovery-control-kernel";
+    const freshKernelId = "fresh-recovered-control-kernel";
+    await broker.bindRuntime({ kernelId: oldKernelId, mcpEndpoint: "http://127.0.0.1:8123/mcp" });
+    const initial = broker.getStatus();
+    await attestedBroker.setNormalWritesAuthorized(true, {
+      expectedEpoch: initial.epoch,
+      expectedKernelId: oldKernelId,
+    });
+    await broker.revokeNormalWrites("recovery-attestation-estop");
+    const recovered = await broker.recoverNormalWrites("recovery-attestation-estop");
+    const staleOutcome = await attestedBroker.setNormalWritesAuthorized(true, {
+      expectedEpoch: initial.epoch,
+      expectedKernelId: oldKernelId,
+    }).then(
+      () => ({ status: "fulfilled" as const }),
+      (error: unknown) => ({ status: "rejected" as const, error: error instanceof Error ? error.message : String(error) }),
+    );
+    const afterStaleAttempt = broker.getStatus();
+    await broker.bindRuntime({ kernelId: freshKernelId, mcpEndpoint: "http://127.0.0.1:8123/mcp" });
+    const beforeFreshAttestation = broker.getStatus();
+    const freshOutcome = await attestedBroker.setNormalWritesAuthorized(true, {
+      expectedEpoch: beforeFreshAttestation.epoch,
+      expectedKernelId: freshKernelId,
+    }).then(
+      (status) => ({ status: "fulfilled" as const, value: status }),
+      (error: unknown) => ({ status: "rejected" as const, error: error instanceof Error ? error.message : String(error) }),
+    );
+    await broker.bindRuntime({ kernelId: "next-control-generation", mcpEndpoint: "http://127.0.0.1:8123/mcp" });
+    const afterKernelSwitch = broker.getStatus();
+    await broker.bindRuntime({});
+    const afterKernelClear = broker.getStatus();
+
+    expect(recovered).toMatchObject({
+      writesRevoked: false,
+      normalWritesAuthorized: false,
+      epoch: expect.any(Number),
+    });
+    expect(recovered.epoch).toBeGreaterThan(initial.epoch);
+    expect(staleOutcome).toMatchObject({
+      status: "rejected",
+      error: expect.stringMatching(/stale|epoch|kernel|attest|authoriz/i),
+    });
+    expect(afterStaleAttempt).toMatchObject({
+      writesRevoked: false,
+      normalWritesAuthorized: false,
+      epoch: recovered.epoch,
+    });
+    expect(beforeFreshAttestation).toMatchObject({
+      writesRevoked: false,
+      normalWritesAuthorized: false,
+      epoch: recovered.epoch,
+      boundKernelId: freshKernelId,
+    });
+    expect(freshOutcome).toMatchObject({
+      status: "fulfilled",
+      value: {
+        writesRevoked: false,
+        normalWritesAuthorized: true,
+        epoch: recovered.epoch,
+        boundKernelId: freshKernelId,
+      },
+    });
+    expect(afterKernelSwitch).toMatchObject({
+      writesRevoked: false,
+      normalWritesAuthorized: false,
+      epoch: recovered.epoch,
+      boundKernelId: "next-control-generation",
+    });
+    expect(afterKernelClear).toMatchObject({
+      writesRevoked: false,
+      normalWritesAuthorized: false,
+      epoch: recovered.epoch,
+    });
+    expect(afterKernelClear.boundKernelId).toBeUndefined();
+  });
+
+  it("keeps the real device-write epoch revoked through denied, unsafe, and failed public recovery, then rotates it only after verified safety", async () => {
+    const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-adapter-broker-recovery-")));
+    roots.push(projectPath);
+    const trustedConfigDirectory = `${projectPath}-trusted-config`;
+    roots.push(trustedConfigDirectory);
+    const store = DesktopProjectStore.create(projectPath, "Broker recovery authority");
+    const stationRegistry = new DesktopStationRegistry(join(projectPath, "stations"));
+    const station = stationRegistry.createSimulated(simulatedStationControlDescriptor(), "ready");
+    const experiment = store.createExperiment({ name: "Recovery", stationId: station.stationId });
+    const driver = new LocalDesktopRuntimeDriver({ projectPath });
+    const broker = driver.getDeviceWriteBroker();
+    const attestedBroker = broker as unknown as FrontendAttestedDeviceWriteBroker;
+    const oldLease = broker.acquireNormalWriteLease("pre-estop-writer");
+    let modeledKernelSequence = 0;
+    const attestedFrontends: Array<{ kernelId: string; stationSnapshotId: string }> = [];
+    vi.spyOn(driver, "startProjectServer").mockResolvedValue({ url: "http://127.0.0.1:9999/lab" });
+    vi.spyOn(driver, "stopProjectServer").mockResolvedValue();
+    vi.spyOn(driver, "startKernel").mockImplementation(async () => ({ kernelId: `broker-recovery-kernel-${++modeledKernelSequence}` }));
+    vi.spyOn(driver, "stopKernel").mockResolvedValue();
+    vi.spyOn(driver, "bindInstrMcp").mockResolvedValue({ url: "http://127.0.0.1:8123/mcp", transport: "http", local: true });
+    vi.spyOn(driver, "waitForControlFrontend").mockImplementation(async (kernelId, stationSnapshotId) => {
+      attestedFrontends.push({ kernelId, stationSnapshotId });
+      await broker.bindRuntime({ kernelId, mcpEndpoint: "http://127.0.0.1:8123/mcp" });
+      await attestedBroker.setNormalWritesAuthorized(true, {
+        expectedEpoch: broker.getStatus().epoch,
+        expectedKernelId: kernelId,
+      });
+      return "attested";
+    });
+    vi.spyOn(driver, "checkStation").mockResolvedValue({
+      checkedAt: "2026-07-30T00:00:00.000Z",
+      endpointStatus: "reachable",
+      instruments: [{ id: "demo_gate", name: "demo_gate", status: "healthy", readings: { dac1: 0.5 } }],
+      failures: [],
+      safetyLock: false,
+    });
+    vi.spyOn(driver, "requestEmergencyStop").mockImplementation(async (_snapshotId, options) => {
+      await broker.revokeNormalWrites(options.operationId);
+      return {
+        operationId: options.operationId,
+        safe: true,
+        safetyRuleId: "simulated-safe-v1",
+        finalReadbacks: { "demo_gate.dac1": 0 },
+        finalReadbackEvidence: [{
+          instrument: "demo_gate",
+          parameter: "dac1",
+          value: 0,
+          observedAt: new Date().toISOString(),
+        }],
+        stepResults: [
+          { phase: "abort", stepId: "abort-simulator", status: "completed", detail: "simulator aborted" },
+          { phase: "finalize", stepId: "zero-simulator", status: "completed", detail: "simulator zeroed" },
+          { phase: "read-final", stepId: "read-final", status: "completed", detail: "Captured 1 final readback." },
+        ],
+      };
+    });
+    const bridges: FakeBridge[] = [];
+    const adapter = new DesktopAdapter({
+      createAgentBridge: async () => {
+        const bridge = new FakeBridge(bridges.length);
+        bridges.push(bridge);
+        return bridge;
+      },
+      configService: new DesktopConfigService(trustedConfigDirectory),
+      stationRegistry,
+      recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
+      createRuntimeDriver: () => driver,
+    });
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+    const frozenStationSnapshotId = store.getProject().experiments
+      .find((candidate) => candidate.experimentId === experiment.experimentId)!.stationSnapshotId!;
+    expect(attestedFrontends).toEqual([{
+      kernelId: "broker-recovery-kernel-1",
+      stationSnapshotId: frozenStationSnapshotId,
+    }]);
+    expect(driver.getDeviceWriteBrokerStatus()).toMatchObject({ writesRevoked: false, normalWritesAuthorized: true });
+    let normalWriteValue = 0;
+    await expect(oldLease.dispatch(async () => { normalWriteValue = 0.5; })).resolves.toBeUndefined();
+    expect(normalWriteValue).toBe(0.5);
+    bridges.at(-1)!.abort.mockRejectedValueOnce(new Error("cleanup remains unproven"));
+    expect(await adapter.handle(request("experiment.emergencyStop", {
+      projectId,
+      experimentId: experiment.experimentId,
+      reason: "create a real revoked broker epoch",
+    }, sessionId))).toMatchObject({ ok: false });
+    const revoked = driver.getDeviceWriteBrokerStatus();
+    expect(revoked).toMatchObject({
+      writesRevoked: true,
+      normalWritesAuthorized: false,
+      operationId: expect.any(String),
+    });
+    await expect(oldLease.dispatch(async () => undefined)).rejects.toThrow(/epoch|revok|fenc/i);
+
+    expect(await adapter.handle(request("safety.resolve", {
+      projectId,
+      experimentId: experiment.experimentId,
+      confirmVerifiedRecovery: false,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/explicit.*confirm/i) } });
+    expect(driver.getDeviceWriteBrokerStatus()).toEqual(revoked);
+    await expect(oldLease.dispatch(async () => undefined)).rejects.toThrow(/epoch|revok|fenc/i);
+
+    const verificationCases = [
+      {
+        name: "unsafe verification",
+        settle: (release: (value: { safe: boolean; failedInstruments: string[]; readbacks: Record<string, unknown> }) => void) => (
+          release({ safe: false, failedInstruments: ["demo_gate"], readbacks: { "demo_gate.dac1": 0.2 } })
+        ),
+      },
+      {
+        name: "failed verification",
+        settle: (_release: (value: { safe: boolean; failedInstruments: string[]; readbacks: Record<string, unknown> }) => void, reject: (error: Error) => void) => (
+          reject(new Error("independent safety verification unavailable"))
+        ),
+      },
+    ];
+    for (const verificationCase of verificationCases) {
+      let markVerificationStarted!: () => void;
+      let releaseVerification!: (value: { safe: boolean; failedInstruments: string[]; readbacks: Record<string, unknown> }) => void;
+      let rejectVerification!: (error: Error) => void;
+      const verificationStarted = new Promise<void>((resolve) => { markVerificationStarted = resolve; });
+      const verificationMaySettle = new Promise<{ safe: boolean; failedInstruments: string[]; readbacks: Record<string, unknown> }>((resolve, reject) => {
+        releaseVerification = resolve;
+        rejectVerification = reject;
+      });
+      vi.spyOn(driver, "verifySafetyState").mockImplementationOnce(async () => {
+        markVerificationStarted();
+        return await verificationMaySettle;
+      });
+      const pendingResolution = adapter.handle(request("safety.resolve", {
+        projectId,
+        experimentId: experiment.experimentId,
+        confirmVerifiedRecovery: true,
+      }));
+      await verificationStarted;
+      expect(driver.getDeviceWriteBrokerStatus(), `${verificationCase.name} must not unfence before verification settles`).toEqual(revoked);
+      expect(() => broker.acquireNormalWriteLease(`during-${verificationCase.name}`)).toThrow(/revok|fenc/i);
+      await expect(oldLease.dispatch(async () => undefined)).rejects.toThrow(/epoch|revok|fenc/i);
+      verificationCase.settle(releaseVerification, rejectVerification);
+      expect(await pendingResolution).toMatchObject({ ok: false });
+      expect(driver.getDeviceWriteBrokerStatus()).toEqual(revoked);
+      await expect(oldLease.dispatch(async () => undefined)).rejects.toThrow(/epoch|revok|fenc/i);
+    }
+
+    let markSafeVerificationStarted!: () => void;
+    let releaseSafeVerification!: () => void;
+    const safeVerificationStarted = new Promise<void>((resolve) => { markSafeVerificationStarted = resolve; });
+    const safeVerificationMaySettle = new Promise<void>((resolve) => { releaseSafeVerification = resolve; });
+    vi.spyOn(driver, "verifySafetyState").mockImplementationOnce(async () => {
+      markSafeVerificationStarted();
+      await safeVerificationMaySettle;
+      return { safe: true, failedInstruments: [], readbacks: { "demo_gate.dac1": 0 } };
+    });
+    const authorizedResolution = adapter.handle(request("safety.resolve", {
+      projectId,
+      experimentId: experiment.experimentId,
+      confirmVerifiedRecovery: true,
+    }));
+    await safeVerificationStarted;
+    expect(driver.getDeviceWriteBrokerStatus()).toEqual(revoked);
+    expect(() => broker.acquireNormalWriteLease("before-safe-verification-returns")).toThrow(/revok|fenc/i);
+    releaseSafeVerification();
+    expect(await authorizedResolution).toMatchObject({
+      ok: true,
+      payload: { safety: { safetyLock: false }, verificationReadbacks: { "demo_gate.dac1": 0 } },
+    });
+    const recovered = driver.getDeviceWriteBrokerStatus();
+    expect(recovered.writesRevoked).toBe(false);
+    expect(recovered.normalWritesAuthorized).toBe(false);
+    expect(recovered.epoch).toBeGreaterThan(revoked.epoch);
+    await expect(oldLease.dispatch(async () => undefined)).rejects.toThrow(/epoch|stale|revok|fenc/i);
+    const recoveredButUnauthorizedLease = broker.acquireNormalWriteLease("post-recovery-pre-attestation-writer");
+    await expect(recoveredButUnauthorizedLease.dispatch(async () => { normalWriteValue = 0.75; }))
+      .rejects.toThrow(/stale|fenc|authoriz/i);
+    expect(normalWriteValue).toBe(0.5);
+
+    const restartedControl = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const restartedSessionId = (restartedControl.payload as { session: { sessionId: string } }).session.sessionId;
+    expect(restartedControl).toMatchObject({
+      ok: true,
+      payload: {
+        runtime: {
+          controlFrontend: {
+            phase: "attested",
+            experimentId: experiment.experimentId,
+            sessionId: restartedSessionId,
+            controlKernelId: "broker-recovery-kernel-2",
+          },
+        },
+      },
+    });
+    expect(attestedFrontends).toEqual([
+      { kernelId: "broker-recovery-kernel-1", stationSnapshotId: frozenStationSnapshotId },
+      { kernelId: "broker-recovery-kernel-2", stationSnapshotId: frozenStationSnapshotId },
+    ]);
+    expect(driver.getDeviceWriteBrokerStatus()).toMatchObject({ writesRevoked: false, normalWritesAuthorized: true });
+    await expect(oldLease.dispatch(async () => undefined)).rejects.toThrow(/epoch|stale|revok|fenc/i);
+    const freshAttestedLease = broker.acquireNormalWriteLease("post-fresh-attestation-writer");
+    await expect(freshAttestedLease.dispatch(async () => { normalWriteValue = 0.25; })).resolves.toBeUndefined();
+    expect(normalWriteValue).toBe(0.25);
+    const ledger = readFileSync(recovered.ledgerPath, "utf8").trim().split("\n")
+      .filter(Boolean).map((line) => JSON.parse(line) as { kind: string; epoch: number; operationId?: string });
+    expect(ledger).toContainEqual(expect.objectContaining({
+      kind: "epoch-recovered",
+      epoch: recovered.epoch,
+      operationId: revoked.operationId,
+    }));
+  });
+
   it("disposes the Agent when Emergency Stop fails after fencing control", async () => {
     const { adapter, bridges, experiment, projectPath, runtimeDriver } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
@@ -2250,6 +2908,569 @@ describe("DesktopAdapter", () => {
     expect(await adapter.handle(request("desktop.state.get", {}))).toMatchObject({
       payload: { runtime: { safetyLock: true, kernel: "stopped", instrMcp: "disconnected" } },
     });
+  });
+
+  it.each([
+    {
+      condition: "session abort fails",
+      reconciliation: { sessionAbortError: "abort transport failed" },
+    },
+    {
+      condition: "an Agent turn remains",
+      reconciliation: { agentTurnRemaining: true },
+    },
+    {
+      condition: "goal or loop mode remains",
+      reconciliation: { modeRemaining: true },
+    },
+    {
+      condition: "background work remains",
+      reconciliation: { background: { requestedIds: ["bg-1"], remainingIds: ["bg-1"] } },
+    },
+    {
+      condition: "a subagent remains",
+      reconciliation: { subagents: { requestedIds: ["sub-1"], remainingIds: ["sub-1"] } },
+    },
+  ])("turns ordinary Stop reconciliation failure into a durable write-fenced safety failure when $condition", async ({ reconciliation }) => {
+    const { adapter, bridges, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+    bridges.at(-1)!.reconcileForStop.mockResolvedValueOnce({
+      sessionAbortRequested: true,
+      sessionAbortError: null,
+      agentTurnRemaining: false,
+      modeAbortRequested: true,
+      modeRemaining: false,
+      background: { requestedIds: [], remainingIds: [] },
+      subagents: { requestedIds: [], remainingIds: [] },
+      ...reconciliation,
+    });
+
+    const stopped = await adapter.handle(request("experiment.stop", {
+      projectId,
+      experimentId: experiment.experimentId,
+    }, sessionId));
+
+    expect(bridges.at(-1)!.reconcileForStop).toHaveBeenCalledExactlyOnceWith(30_000);
+    expect(stopped).toMatchObject({
+      ok: false,
+      sessionId,
+      error: { message: expect.stringMatching(/(?:reconciliation|abort|turn|mode|background|subagent)/i) },
+    });
+    expect(runtimeDriver.runSafetyFinalization).toHaveBeenCalledWith(
+      expect.any(String),
+      { operationId: expect.any(String), preserveDeclaredState: false },
+    );
+    expect(runtimeDriver.stopKernel).toHaveBeenCalledOnce();
+    const state = await adapter.handle(request("desktop.state.get", {}, sessionId));
+    expect(state).toMatchObject({
+      ok: true,
+      payload: {
+        runtime: { safetyLock: true },
+        safety: {
+          safetyLock: true,
+          lastFailure: {
+            operationId: expect.any(String),
+            kind: "safety-finalization",
+            summary: expect.stringMatching(/reconciliation/i),
+          },
+        },
+      },
+    });
+    const promptCalls = bridges.at(-1)!.prompt.mock.calls.length;
+    await expect(adapter.handle(request("prompt", { text: "continue hardware work" }, sessionId)))
+      .resolves.toMatchObject({ ok: false });
+    expect(bridges.at(-1)!.prompt).toHaveBeenCalledTimes(promptCalls);
+  });
+
+  it("completes Emergency Stop within a deterministic bound when Agent and kernel cleanup never settle", async () => {
+    const { adapter, bridges, experiment, projectPath, runtimeDriver, stationRegistry } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-07-30T00:00:00.000Z"));
+      const never = new Promise<never>(() => {});
+      let markAgentCleanupStarted!: () => void;
+      let markKernelCleanupStarted!: () => void;
+      const agentCleanupStarted = new Promise<void>((resolve) => { markAgentCleanupStarted = resolve; });
+      const kernelCleanupStarted = new Promise<void>((resolve) => { markKernelCleanupStarted = resolve; });
+      bridges[1].abort.mockImplementationOnce(async () => {
+        markAgentCleanupStarted();
+        return never;
+      });
+      vi.mocked(runtimeDriver.stopKernel).mockImplementationOnce(async () => {
+        markKernelCleanupStarted();
+        return never;
+      });
+      let providerDispatchState: {
+        safetyLock: boolean;
+        pendingOperation?: { operationId: string; kind: string };
+        operationId: string;
+        beforeSendOperationId?: string;
+        agentAbortRequested: boolean;
+        kernelStopRequested: boolean;
+      } | undefined;
+      let markProviderStarted!: () => void;
+      let releaseProvider!: () => void;
+      const providerStarted = new Promise<void>((resolve) => { markProviderStarted = resolve; });
+      const providerMayReturn = new Promise<void>((resolve) => { releaseProvider = resolve; });
+      vi.mocked(runtimeDriver.requestEmergencyStop).mockImplementationOnce(async (_snapshotId, options) => {
+        const persistedSafety = JSON.parse(readFileSync(
+          join(projectPath, ".qdevbot", "safety-state.json"),
+          "utf8",
+        )) as { safetyLock: boolean; pendingOperation?: { operationId: string; kind: string } };
+        const beforeSend = readFileSync(join(projectPath, ".qdevbot", "operations.jsonl"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { operationId: string; phase: string })
+          .find((entry) => entry.phase === "before-send");
+        providerDispatchState = {
+          safetyLock: persistedSafety.safetyLock,
+          pendingOperation: persistedSafety.pendingOperation,
+          operationId: options.operationId,
+          beforeSendOperationId: beforeSend?.operationId,
+          agentAbortRequested: bridges[1].abort.mock.calls.length > 0,
+          kernelStopRequested: vi.mocked(runtimeDriver.stopKernel).mock.calls.length > 0,
+        };
+        markProviderStarted();
+        expect(bridges[1].abort, "Agent cleanup must start only after provider dispatch returns").not.toHaveBeenCalled();
+        expect(runtimeDriver.stopKernel, "kernel cleanup must start only after provider dispatch returns").not.toHaveBeenCalled();
+        await providerMayReturn;
+        return { finalReadbacks: { "demo_gate.dac1": 0 } };
+      });
+
+      const pending = adapter.handle(request("experiment.emergencyStop", {
+        projectId,
+        experimentId: experiment.experimentId,
+        reason: "hung runtime proof",
+      }));
+      const providerDispatchDeadline = new Promise<"deadline">((resolve) => {
+        setTimeout(() => resolve("deadline"), 1_000);
+      });
+      const providerDispatch = Promise.race([
+        providerStarted.then(() => "started" as const),
+        providerDispatchDeadline,
+      ]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(providerDispatch).resolves.toBe("started");
+      expect(runtimeDriver.requestEmergencyStop).toHaveBeenCalledOnce();
+      expect(providerDispatchState).toMatchObject({
+        safetyLock: true,
+        pendingOperation: { operationId: expect.any(String), kind: "emergency-stop" },
+        beforeSendOperationId: expect.any(String),
+        agentAbortRequested: false,
+        kernelStopRequested: false,
+      });
+      expect(providerDispatchState?.pendingOperation?.operationId).toBe(providerDispatchState?.operationId);
+      expect(providerDispatchState?.beforeSendOperationId).toBe(providerDispatchState?.operationId);
+
+      releaseProvider();
+      const cleanupStartDeadline = new Promise<"deadline">((resolve) => setTimeout(() => resolve("deadline"), 1_000));
+      const cleanupStart = Promise.race([
+        Promise.all([agentCleanupStarted, kernelCleanupStarted]).then(() => "started" as const),
+        cleanupStartDeadline,
+      ]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(cleanupStart).resolves.toBe("started");
+      const cleanupStartedAt = Date.now();
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(pending).resolves.toMatchObject({
+        ok: false,
+        sessionId,
+        error: {
+          message: expect.stringMatching(/cleanup.*(?:timeout|timed out|termination.*not.*proven)/i),
+        },
+      });
+      expect(Date.now() - cleanupStartedAt).toBeGreaterThan(0);
+      expect(Date.now() - cleanupStartedAt).toBeLessThanOrEqual(30_000);
+      const state = await adapter.handle(request("desktop.state.get", {}, sessionId));
+      expect(state).toMatchObject({
+        ok: true,
+        payload: {
+          runtime: {
+            safetyLock: true,
+            agent: "failed",
+            kernel: "failed",
+            instrMcp: "failed",
+            controlExperimentId: experiment.experimentId,
+            controlSessionId: sessionId,
+          },
+          safety: {
+            safetyLock: true,
+            lastFailure: {
+              operationId: providerDispatchState!.operationId,
+              kind: "emergency-stop",
+              summary: expect.stringMatching(/cleanup.*(?:timeout|timed out|termination.*not.*proven)/i),
+              stepResults: expect.arrayContaining([
+                expect.objectContaining({
+                  phase: "cleanup",
+                  stepId: "control-agent-cleanup",
+                  status: "timed-out",
+                }),
+                expect.objectContaining({
+                  phase: "cleanup",
+                  stepId: "control-kernel-stop",
+                  status: "timed-out",
+                }),
+              ]),
+            },
+          },
+        },
+      });
+      expect(bridges[1].abort).toHaveBeenCalledOnce();
+      expect(runtimeDriver.stopKernel).toHaveBeenCalledOnce();
+      const kernelStartsWhileLocked = vi.mocked(runtimeDriver.startKernel).mock.calls.length;
+      const promptCallsWhileLocked = bridges[1].prompt.mock.calls.length;
+      expect(await adapter.handle(request("prompt", { text: "new device write while cleanup is unproven" }, sessionId)))
+        .toMatchObject({ ok: false, error: { message: expect.stringMatching(/safety.*lock|cleanup|termination.*not.*proven/i) } });
+      expect(bridges[1].prompt).toHaveBeenCalledTimes(promptCallsWhileLocked);
+      expect(await adapter.handle(request("experiment.start", {
+        projectId,
+        experimentId: experiment.experimentId,
+        kernelMode: "control",
+        model: "openai/gpt-5.6-terra",
+        thinkingLevel: "xhigh",
+      }))).toMatchObject({
+        ok: false,
+        error: { message: expect.stringMatching(/safety.*lock|cleanup|termination.*not.*proven/i) },
+      });
+      expect(runtimeDriver.startKernel).toHaveBeenCalledTimes(kernelStartsWhileLocked);
+
+      const operationId = providerDispatchState!.operationId;
+      const auditPath = join(projectPath, ".qdevbot", "audit", `${experiment.experimentId}.jsonl`);
+      const persistedAudit = readFileSync(auditPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as {
+          category: string;
+          summary: string;
+          sessionId?: string;
+          operationId?: string;
+          details?: Record<string, unknown>;
+        });
+      const cleanupAudit = persistedAudit.filter((entry) => (
+        entry.category === "recovery"
+        && entry.summary === "Runtime component failed"
+        && ["control-agent-cleanup", "control-kernel-stop"].includes(String(entry.details?.component))
+      ));
+      expect(cleanupAudit).toHaveLength(2);
+      expect(cleanupAudit).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          sessionId,
+          operationId,
+          details: expect.objectContaining({
+            component: "control-agent-cleanup",
+            operationId,
+            timeoutMs: expect.any(Number),
+            detail: expect.stringMatching(/timeout|timed out|deadline/i),
+            summary: expect.stringMatching(/timeout|timed out|deadline/i),
+          }),
+        }),
+        expect.objectContaining({
+          sessionId,
+          operationId,
+          details: expect.objectContaining({
+            component: "control-kernel-stop",
+            operationId,
+            timeoutMs: expect.any(Number),
+            detail: expect.stringMatching(/timeout|timed out|deadline/i),
+            summary: expect.stringMatching(/timeout|timed out|deadline/i),
+          }),
+        }),
+      ]));
+
+      const reopenedStore = DesktopProjectStore.open(projectPath);
+      const reopenedSession = reopenedStore.getProject().experiments
+        .find((candidate) => candidate.experimentId === experiment.experimentId)
+        ?.sessions.find((candidate) => candidate.sessionId === sessionId);
+      expect(reopenedSession).toMatchObject({
+          status: "failed",
+        });
+      expect(reopenedSession?.endedAt).toBeUndefined();
+      const reopenedBridges: FakeBridge[] = [];
+      const reopenedAdapter = new DesktopAdapter({
+        createAgentBridge: async () => {
+          const bridge = new FakeBridge(99 + reopenedBridges.length);
+          reopenedBridges.push(bridge);
+          return bridge;
+        },
+        configService: new DesktopConfigService(join(projectPath, "reopened-config")),
+        stationRegistry,
+        recentProjects: new DesktopRecentProjects(join(projectPath, "reopened-recent-projects.json")),
+        createRuntimeDriver: () => runtimeDriver,
+      });
+      const reopened = await reopenedAdapter.handle(request("initialize", { projectPath }));
+      expect(reopened).toMatchObject({
+        ok: true,
+        payload: {
+          runtime: { safetyLock: true, kernel: "failed", instrMcp: "failed" },
+          safety: { safetyLock: true, lastFailure: { operationId } },
+        },
+      });
+      const reopenedProjectId = (reopened.payload as { project: { projectId: string } }).project.projectId;
+      const reopenedAudit = await reopenedAdapter.handle(request("audit.list", {
+        projectId: reopenedProjectId,
+        experimentId: experiment.experimentId,
+        limit: 1_000,
+      }));
+      expect(reopenedAudit).toMatchObject({
+        ok: true,
+        payload: { entries: expect.arrayContaining(cleanupAudit) },
+      });
+      expect(await reopenedAdapter.handle(request("experiment.start", {
+        projectId: reopenedProjectId,
+        experimentId: experiment.experimentId,
+        kernelMode: "control",
+        model: "openai/gpt-5.6-terra",
+        thinkingLevel: "xhigh",
+      }))).toMatchObject({
+        ok: false,
+        error: { message: expect.stringMatching(/safety.*lock|cleanup|termination.*not.*proven/i) },
+      });
+      expect(runtimeDriver.startKernel).toHaveBeenCalledTimes(kernelStartsWhileLocked);
+      expect(await reopenedAdapter.handle(request("safety.resolve", {
+        projectId: reopenedProjectId,
+        experimentId: experiment.experimentId,
+        confirmVerifiedRecovery: false,
+      }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/explicit.*confirm/i) } });
+      expect(runtimeDriver.verifySafetyState).not.toHaveBeenCalled();
+      expect(await reopenedAdapter.handle(request("safety.resolve", {
+        projectId: reopenedProjectId,
+        experimentId: experiment.experimentId,
+        confirmVerifiedRecovery: true,
+      }))).toMatchObject({
+        ok: true,
+        payload: { safety: { safetyLock: false }, verificationReadbacks: { "demo_gate.dac1": 0 } },
+      });
+      expect(runtimeDriver.verifySafetyState).toHaveBeenCalledOnce();
+      const recoveredStart = await reopenedAdapter.handle(request("experiment.start", {
+        projectId: reopenedProjectId,
+        experimentId: experiment.experimentId,
+        kernelMode: "control",
+        model: "openai/gpt-5.6-terra",
+        thinkingLevel: "xhigh",
+      }));
+      expect(recoveredStart).toMatchObject({ ok: true, payload: { runtime: { safetyLock: false } } });
+      expect(runtimeDriver.startKernel).toHaveBeenCalledTimes(kernelStartsWhileLocked + 1);
+      const recoveredSessionId = (recoveredStart.payload as { session: { sessionId: string } }).session.sessionId;
+      expect(await reopenedAdapter.handle(request("prompt", { text: "authorized recovery write" }, recoveredSessionId)))
+        .toMatchObject({ ok: true, payload: { accepted: true } });
+      expect(reopenedBridges.at(-1)?.prompt).toHaveBeenCalledWith("authorized recovery write");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { condition: "Agent cleanup rejects", agentError: "Agent disposal failed", kernelError: null },
+    { condition: "kernel cleanup rejects", agentError: null, kernelError: "kernel shutdown failed" },
+    { condition: "both cleanup actions reject", agentError: "Agent disposal failed", kernelError: "kernel shutdown failed" },
+  ])("keeps provider-success E-stop locked and component/session truth intact when $condition", async ({ agentError, kernelError }) => {
+    const {
+      adapter,
+      bridges,
+      createAgentBridge,
+      createRuntimeDriver,
+      experiment,
+      projectPath,
+      runtimeDriver,
+      stationRegistry,
+      trustedConfigDirectory,
+    } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+    if (agentError) bridges.at(-1)!.abort.mockRejectedValueOnce(new Error(agentError));
+    if (kernelError) vi.mocked(runtimeDriver.stopKernel).mockRejectedValueOnce(new Error(kernelError));
+    vi.mocked(runtimeDriver.requestEmergencyStop).mockImplementationOnce(async (_snapshotId, options) => ({
+      operationId: options.operationId,
+      safe: true,
+      safetyRuleId: "simulated-safe-v1",
+      finalReadbacks: { "demo_gate.dac1": 0 },
+      finalReadbackEvidence: [{
+        instrument: "demo_gate",
+        parameter: "dac1",
+        value: 0,
+        observedAt: new Date().toISOString(),
+      }],
+      stepResults: [
+        { phase: "abort", stepId: "abort-simulator", status: "completed", detail: "simulator aborted" },
+        { phase: "finalize", stepId: "zero-simulator", status: "completed", detail: "simulator zeroed" },
+        { phase: "read-final", stepId: "read-final", status: "completed", detail: "Captured 1 final readback." },
+      ],
+    }));
+
+    const response = await adapter.handle(request("experiment.emergencyStop", {
+      projectId,
+      experimentId: experiment.experimentId,
+      reason: `cleanup rejection proof: ${agentError ?? ""} ${kernelError ?? ""}`,
+    }, sessionId));
+
+    expect(response).toMatchObject({
+      ok: false,
+      sessionId,
+      error: { message: expect.stringMatching(/cleanup|Agent disposal failed|kernel shutdown failed/i) },
+    });
+    const state = await adapter.handle(request("desktop.state.get", {}, sessionId));
+    const expectedCleanup = [
+      {
+        phase: "cleanup",
+        stepId: "control-agent-cleanup",
+        status: agentError ? "failed" : "completed",
+        detail: agentError ?? "Control Agent cleanup completed.",
+      },
+      {
+        phase: "cleanup",
+        stepId: "control-kernel-stop",
+        status: kernelError ? "failed" : "completed",
+        detail: kernelError ?? "Control kernel cleanup completed.",
+      },
+    ];
+    expect(state).toMatchObject({
+      ok: true,
+      payload: {
+        runtime: {
+          safetyLock: true,
+          agent: agentError ? "failed" : "stopped",
+          kernel: kernelError ? "failed" : "stopped",
+          instrMcp: kernelError ? "failed" : "disconnected",
+        },
+        safety: {
+          safetyLock: true,
+          lastFailure: {
+            operationId: expect.any(String),
+            kind: "emergency-stop",
+            stepResults: [
+              expect.objectContaining({ phase: "abort", status: "completed" }),
+              expect.objectContaining({ phase: "finalize", status: "completed" }),
+              expect.objectContaining({ phase: "read-final", status: "completed" }),
+              ...expectedCleanup,
+            ],
+            finalReadbackEvidence: [expect.objectContaining({
+              instrument: "demo_gate", parameter: "dac1", value: 0,
+            })],
+            safetyRuleId: "simulated-safe-v1",
+          },
+        },
+      },
+    });
+    const operationId = (state.payload as { safety: { lastFailure: { operationId: string } } })
+      .safety.lastFailure.operationId;
+    const persistedSession = DesktopProjectStore.open(projectPath).getProject().experiments
+      .find((candidate) => candidate.experimentId === experiment.experimentId)!.sessions
+      .find((candidate) => candidate.sessionId === sessionId);
+    expect(persistedSession).toMatchObject({ status: "failed" });
+    expect(persistedSession?.endedAt).toBeUndefined();
+    const ledger = readFileSync(join(projectPath, ".qdevbot", "operations.jsonl"), "utf8")
+      .trim().split("\n").map((line) => JSON.parse(line) as {
+        operationId: string; phase: string; details?: Record<string, unknown>;
+      }).filter((entry) => entry.operationId === operationId);
+    expect(ledger.at(-1)).toMatchObject({
+      operationId,
+      phase: "failed",
+      details: {
+        stepResults: [
+          expect.objectContaining({ phase: "abort", status: "completed" }),
+          expect.objectContaining({ phase: "finalize", status: "completed" }),
+          expect.objectContaining({ phase: "read-final", status: "completed" }),
+          ...expectedCleanup,
+        ],
+      },
+    });
+    const kernelStartsAtLock = vi.mocked(runtimeDriver.startKernel).mock.calls.length;
+    const lockedPromptCalls = bridges.at(-1)!.prompt.mock.calls.length;
+    expect(await adapter.handle(request("prompt", { text: "new write after rejected cleanup" }, sessionId)))
+      .toMatchObject({ ok: false, error: { message: expect.stringMatching(/safety.*lock|cleanup|termination.*not.*proven/i) } });
+    expect(bridges.at(-1)!.prompt).toHaveBeenCalledTimes(lockedPromptCalls);
+    expect(await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/safety.*lock|cleanup|termination.*not.*proven/i) },
+    });
+    expect(runtimeDriver.startKernel).toHaveBeenCalledTimes(kernelStartsAtLock);
+
+    const restartedAdapter = new DesktopAdapter({
+      createAgentBridge,
+      configService: new DesktopConfigService(trustedConfigDirectory),
+      stationRegistry,
+      recentProjects: new DesktopRecentProjects(join(
+        projectPath,
+        `restarted-rejection-${agentError ? "agent" : "no-agent"}-${kernelError ? "kernel" : "no-kernel"}.json`,
+      )),
+      createRuntimeDriver: createRuntimeDriver as unknown as NonNullable<DesktopAdapterOptions["createRuntimeDriver"]>,
+    });
+    const restartedInitialize = await restartedAdapter.handle(request("initialize", { projectPath }));
+    expect(restartedInitialize).toMatchObject({
+      ok: true,
+      payload: { runtime: { safetyLock: true }, safety: { safetyLock: true, lastFailure: { operationId } } },
+    });
+    const restartedProjectId = (restartedInitialize.payload as { project: { projectId: string } }).project.projectId;
+    expect(await restartedAdapter.handle(request("experiment.start", {
+      projectId: restartedProjectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/safety.*lock|cleanup|termination.*not.*proven/i) },
+    });
+    expect(runtimeDriver.startKernel).toHaveBeenCalledTimes(kernelStartsAtLock);
+    expect(await restartedAdapter.handle(request("safety.resolve", {
+      projectId: restartedProjectId,
+      experimentId: experiment.experimentId,
+      confirmVerifiedRecovery: false,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/explicit.*confirm/i) } });
+    expect(await restartedAdapter.handle(request("safety.resolve", {
+      projectId: restartedProjectId,
+      experimentId: experiment.experimentId,
+      confirmVerifiedRecovery: true,
+    }))).toMatchObject({
+      ok: true,
+      payload: { safety: { safetyLock: false }, verificationReadbacks: { "demo_gate.dac1": 0 } },
+    });
+    const recoveredStart = await restartedAdapter.handle(request("experiment.start", {
+      projectId: restartedProjectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    expect(recoveredStart).toMatchObject({ ok: true, payload: { runtime: { safetyLock: false } } });
+    expect(runtimeDriver.startKernel).toHaveBeenCalledTimes(kernelStartsAtLock + 1);
+    const recoveredSessionId = (recoveredStart.payload as { session: { sessionId: string } }).session.sessionId;
+    expect(await restartedAdapter.handle(request("prompt", { text: "write after verified recovery" }, recoveredSessionId)))
+      .toMatchObject({ ok: true, payload: { accepted: true } });
   });
 
   it("routes real runtime discovery and blocks environment changes while the Project runtime is active", async () => {

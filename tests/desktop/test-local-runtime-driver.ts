@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
+import { chmodSync, closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import ts from "typescript";
 import {
   classifyReadingsAgainstBounds,
   captureFrozenStationExecutionPayload,
   declaredStationHealthQueries,
   LocalDesktopRuntimeDriver,
+  type LocalDesktopRuntimeDriverOptions,
   matchesActiveCellFrontendSnapshot,
   normalizeQcodesParameterBounds,
 } from "../../src/desktop/local-runtime-driver.js";
@@ -16,7 +20,9 @@ import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import type {
   DesktopIdentityQueryConsentReceipt,
   DesktopIdentityQueryConsentScope,
+  DesktopRuntimeFingerprint,
   DesktopStationControlDescriptorV1,
+  DesktopStationDraftValidation,
 } from "../../src/desktop/contract.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import type { DesktopStationSnapshot } from "../../src/desktop/station-registry.js";
@@ -28,11 +34,697 @@ import {
   SIMULATED_STATION_PROVIDER_REVISION,
   simulatedStationControlDescriptor,
 } from "../../src/desktop/simulated-station-provider.js";
+import {
+  canonicalStationSafetyAuthorityHash,
+  DesktopStationSafetyProviderRegistry,
+  type DesktopStationSafetyProvider,
+  type DesktopStationSafetyProviderAuthority,
+} from "../../src/desktop/station-safety-provider-registry.js";
+import { DesktopStationSafetyProviderAuthorizationService } from "../../src/desktop/station-safety-provider-authorization-service.js";
+import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
+import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
+import { DesktopStationPromotionService } from "../../src/desktop/station-promotion-service.js";
+import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
+import {
+  type FakeRuntimeAttestationMode,
+  writeBarrieredFakeJupyterRuntime,
+  writeFakeJupyterRuntime,
+  writeRecoveringFailureFakeJupyterRuntime,
+  writeSelfInvalidatingFakeJupyterRuntime,
+} from "./fake-jupyter-runtime-support.js";
 
 const roots: string[] = [];
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function exactFilesystemManifest(root: string): Array<Record<string, unknown>> {
+  if (!existsSync(root)) return [];
+  const evidence: Array<Record<string, unknown>> = [];
+  const visit = (path: string, relativePath: string): void => {
+    const stat = lstatSync(path);
+    const type = stat.isDirectory()
+      ? "directory"
+      : stat.isFile()
+        ? "file"
+        : stat.isSymbolicLink()
+          ? "symlink"
+          : "other";
+    evidence.push({
+      path: relativePath,
+      type,
+      mode: stat.mode,
+      permissions: stat.mode & 0o777,
+      dev: stat.dev,
+      inode: stat.ino,
+      nlink: stat.nlink,
+      uid: stat.uid,
+      gid: stat.gid,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      ctimeMs: stat.ctimeMs,
+      birthtimeMs: stat.birthtimeMs,
+      ...(stat.isFile()
+        ? {
+            bytes: readFileSync(path).toString("base64"),
+            sha256: createHash("sha256").update(readFileSync(path)).digest("hex"),
+          }
+        : {}),
+      ...(stat.isSymbolicLink() ? { target: readlinkSync(path) } : {}),
+    });
+    if (!stat.isDirectory()) return;
+    for (const entry of readdirSync(path).sort()) visit(join(path, entry), relativePath === "." ? entry : join(relativePath, entry));
+  };
+  visit(root, ".");
+  return evidence;
+}
+
+function immediateDirectoryMetadata(path: string): Record<string, unknown> {
+  const metadata = (entryPath: string): Record<string, unknown> => {
+    const stat = lstatSync(entryPath);
+    return {
+      type: stat.isDirectory()
+        ? "directory"
+        : stat.isFile()
+          ? "file"
+          : stat.isSymbolicLink()
+            ? "symlink"
+            : "other",
+      mode: stat.mode,
+      permissions: stat.mode & 0o777,
+      dev: stat.dev,
+      inode: stat.ino,
+      nlink: stat.nlink,
+      uid: stat.uid,
+      gid: stat.gid,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      ctimeMs: stat.ctimeMs,
+      birthtimeMs: stat.birthtimeMs,
+    };
+  };
+  return {
+    directory: metadata(path),
+    entries: readdirSync(path).sort().map((name) => ({ name, ...metadata(join(path, name)) })),
+  };
+}
+
+function waitForFilesystemSignal(path: string, timeoutMs = 2_000): Promise<void> {
+  if (existsSync(path)) return Promise.resolve();
+  return new Promise<void>((resolveSignal, rejectSignal) => {
+    let settled = false;
+    let timeout: NodeJS.Timeout | undefined;
+    const watcher = watch(dirname(path), { persistent: false });
+    const cleanup = (): void => {
+      if (timeout) clearTimeout(timeout);
+      watcher.close();
+    };
+    const resolveIfPresent = (): void => {
+      if (settled || !existsSync(path)) return;
+      settled = true;
+      cleanup();
+      resolveSignal();
+    };
+    watcher.on("change", resolveIfPresent);
+    watcher.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectSignal(error);
+    });
+    timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectSignal(new Error(`Timed out waiting for explicit filesystem signal ${path}.`));
+    }, timeoutMs);
+    resolveIfPresent();
+  });
+}
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function filesystemIdentity(path: string): { canonicalPath: string; dev: string; ino: string } {
+  const stat = lstatSync(path, { bigint: true });
+  return {
+    canonicalPath: realpathSync(path),
+    dev: stat.dev.toString(),
+    ino: stat.ino.toString(),
+  };
+}
+
+function stopRecordedTestChildren(path: string): void {
+  if (!existsSync(path)) return;
+  const records = readFileSync(path, "utf8").trim().split("\n").filter(Boolean)
+    .map((line) => JSON.parse(line) as { pid?: unknown });
+  for (const record of records) {
+    if (!Number.isInteger(record.pid) || !processIsAlive(record.pid as number)) continue;
+    try { process.kill(record.pid as number, "SIGTERM"); } catch {}
+  }
+}
+
+function jsonLines<T>(path: string): T[] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").trim().split("\n").filter(Boolean)
+    .map((line) => JSON.parse(line) as T);
+}
+
+function pathIsAtOrWithin(path: string, root: string): boolean {
+  const absolutePath = resolve(path);
+  const absoluteRoot = resolve(root);
+  return absolutePath === absoluteRoot || absolutePath.startsWith(`${absoluteRoot}/`);
+}
+
+function filesystemMutationJournal(root: string): {
+  close: () => void;
+  drainTurns: (turns?: number) => Promise<void>;
+  events: Array<{ eventType: "rename" | "change"; path: string }>;
+  synchronize: () => Promise<void>;
+} {
+  const events: Array<{ eventType: "rename" | "change"; path: string }> = [];
+  const watcher = watch(root, { recursive: true, persistent: false }, (eventType, filename) => {
+    if (filename === null) return;
+    events.push({ eventType, path: resolve(root, filename.toString()) });
+  });
+  return {
+    close: () => watcher.close(),
+    drainTurns: async (turns = 16) => {
+      for (let turn = 0; turn < turns; turn += 1) {
+        await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+      }
+    },
+    events,
+    synchronize: async () => {
+      const signalPath = join(root, `.qdevbot-watch-signal-${randomUUID()}`);
+      const resolvedSignalPath = resolve(signalPath);
+      const deadline = Date.now() + 5_000;
+      let attempt = 0;
+      try {
+        while (!events.some(({ path }) => path === resolvedSignalPath)) {
+          if (Date.now() >= deadline) throw new Error(`Filesystem mutation journal did not observe its synchronization signal: ${signalPath}`);
+          attempt += 1;
+          writeFileSync(signalPath, `watch barrier ${attempt}`, { mode: 0o600 });
+          await new Promise<void>((resolveTurn) => setTimeout(resolveTurn, 25));
+        }
+      } finally {
+        rmSync(signalPath, { force: true });
+      }
+      for (let turn = 0; turn < 16; turn += 1) {
+        await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+      }
+      events.length = 0;
+    },
+  };
+}
+
+function projectBrokerMutationEvents(
+  journal: ReturnType<typeof filesystemMutationJournal>,
+  projectPath: string,
+): Array<{ eventType: "rename" | "change"; path: string }> {
+  const brokerRoot = join(resolve(projectPath), ".qdevbot");
+  return journal.events.filter(({ path }) => pathIsAtOrWithin(path, brokerRoot));
+}
+
+const driverSnapshotObjectIds = new WeakMap<object, number>();
+const driverSnapshotSymbolIds = new Map<symbol, number>();
+let nextDriverSnapshotIdentity = 1;
+
+function driverSnapshotIdentity(value: object | symbol): number {
+  if (typeof value === "symbol") {
+    const existing = driverSnapshotSymbolIds.get(value);
+    if (existing !== undefined) return existing;
+    const identity = nextDriverSnapshotIdentity++;
+    driverSnapshotSymbolIds.set(value, identity);
+    return identity;
+  }
+  const existing = driverSnapshotObjectIds.get(value);
+  if (existing !== undefined) return existing;
+  const identity = nextDriverSnapshotIdentity++;
+  driverSnapshotObjectIds.set(value, identity);
+  return identity;
+}
+
+function driverSnapshotValue(value: unknown): unknown {
+  if (value === null) return null;
+  if (typeof value === "undefined") return { type: "undefined" };
+  if (typeof value === "symbol") {
+    return { type: "symbol", identity: driverSnapshotIdentity(value), description: value.description };
+  }
+  if (typeof value === "bigint") return { type: "bigint", value: value.toString() };
+  if (typeof value === "number" && !Number.isFinite(value)) return { type: "number", value: String(value) };
+  if (typeof value !== "object" && typeof value !== "function") return value;
+  const object = value as object;
+  const identity = driverSnapshotIdentity(object);
+  if (value instanceof Map) {
+    return {
+      type: "Map",
+      identity,
+      size: value.size,
+      entries: [...value.entries()].map(([key, entryValue]) => [
+        driverSnapshotValue(key),
+        driverSnapshotValue(entryValue),
+      ]),
+    };
+  }
+  if (value instanceof Set) {
+    return {
+      type: "Set",
+      identity,
+      size: value.size,
+      entries: [...value.values()].map(driverSnapshotValue),
+    };
+  }
+  const child = value as Partial<ChildProcess>;
+  if (typeof child.kill === "function" && Array.isArray(child.spawnargs)) {
+    return {
+      type: "ChildProcess",
+      identity,
+      pid: child.pid,
+      spawnfile: child.spawnfile,
+      spawnargs: [...child.spawnargs],
+    };
+  }
+  return { type: typeof value === "function" ? "function" : "object", identity };
+}
+
+function driverOwnStateSnapshot(driver: LocalDesktopRuntimeDriver): Record<string, unknown> {
+  const properties = Reflect.ownKeys(driver).map((key) => {
+    const descriptor = Object.getOwnPropertyDescriptor(driver, key)!;
+    const keyEvidence = typeof key === "symbol"
+      ? `symbol:${driverSnapshotIdentity(key)}:${key.description ?? ""}`
+      : key;
+    return {
+      key: keyEvidence,
+      configurable: descriptor.configurable,
+      enumerable: descriptor.enumerable,
+      ...(Object.hasOwn(descriptor, "value")
+        ? {
+            kind: "data",
+            writable: descriptor.writable,
+            value: driverSnapshotValue(descriptor.value),
+          }
+        : {
+            kind: "accessor",
+            get: descriptor.get ? driverSnapshotValue(descriptor.get) : null,
+            set: descriptor.set ? driverSnapshotValue(descriptor.set) : null,
+          }),
+    };
+  }).sort((left, right) => left.key.localeCompare(right.key));
+  let broker: Record<string, unknown>;
+  try {
+    broker = { available: true, status: structuredClone(driver.getDeviceWriteBrokerStatus()) };
+  } catch (error) {
+    broker = {
+      available: false,
+      error: error instanceof Error ? { name: error.name, message: error.message } : String(error),
+    };
+  }
+  return {
+    properties,
+    publicProjectServerState: { broker },
+  };
+}
+
+async function boundedOutcome<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<
+  | { status: "fulfilled"; value: T }
+  | { status: "rejected"; error: string }
+  | { status: "pending" }
+> {
+  return Promise.race([
+    promise.then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (error: unknown) => ({
+        status: "rejected" as const,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    ),
+    new Promise<{ status: "pending" }>((resolvePending) => {
+      setTimeout(() => resolvePending({ status: "pending" }), timeoutMs).unref();
+    }),
+  ]).then((outcome) => {
+    if (outcome.status === "pending" && timeoutMs > 1_000) {
+      throw new Error(`Timed out waiting for ${label}.`);
+    }
+    return outcome;
+  });
+}
+
+function settlementLatch<T>(promise: Promise<T>): {
+  drainMicrotasks: () => Promise<{ status: "fulfilled"; value: T } | { status: "rejected"; error: string } | undefined>;
+  peek: () => { status: "fulfilled"; value: T } | { status: "rejected"; error: string } | undefined;
+} {
+  let outcome: { status: "fulfilled"; value: T } | { status: "rejected"; error: string } | undefined;
+  void promise.then(
+    (value) => { outcome = { status: "fulfilled", value }; },
+    (error: unknown) => {
+      outcome = { status: "rejected", error: error instanceof Error ? error.message : String(error) };
+    },
+  );
+  return {
+    drainMicrotasks: async () => {
+      for (let index = 0; index < 4; index += 1) await Promise.resolve();
+      return outcome;
+    },
+    peek: () => outcome,
+  };
+}
+
+function startUncommittedRuntimeObserver<T>(
+  driver: LocalDesktopRuntimeDriver,
+  latch: ReturnType<typeof settlementLatch<T>>,
+  checkpoint: string,
+): {
+  allowExpectedCommit: () => void;
+  allowExpectedRejection: () => void;
+  observeFor: (durationMs: number) => Promise<void>;
+  stopAndAssert: () => Promise<void>;
+} {
+  let sampleCount = 0;
+  let brokerViolationCount = 0;
+  let earlySettlementViolationCount = 0;
+  let commitAllowed = false;
+  let rejectionAllowed = false;
+  let running = true;
+  const probe = (): void => {
+    let brokerAvailable = true;
+    try { driver.getDeviceWriteBroker(); } catch { brokerAvailable = false; }
+    const startupStatus = latch.peek()?.status;
+    sampleCount += 1;
+    if (brokerAvailable && !commitAllowed) brokerViolationCount += 1;
+    if (
+      (startupStatus === "fulfilled" && !commitAllowed)
+      || (startupStatus === "rejected" && !rejectionAllowed)
+    ) {
+      earlySettlementViolationCount += 1;
+    }
+  };
+  const loop = (async () => {
+    while (running) {
+      probe();
+      await Promise.resolve();
+      probe();
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+    }
+  })();
+  return {
+    allowExpectedCommit: () => { commitAllowed = true; },
+    allowExpectedRejection: () => { rejectionAllowed = true; },
+    observeFor: async (durationMs) => {
+      expect.soft(durationMs, `${checkpoint}: observation window must span three 200ms readiness cadences`)
+        .toBeGreaterThanOrEqual(650);
+      await new Promise<void>((resolveDuration) => setTimeout(resolveDuration, durationMs));
+    },
+    stopAndAssert: async () => {
+      running = false;
+      await loop;
+      expect.soft(sampleCount, `${checkpoint}: continuous observer collected event-loop probes`).toBeGreaterThan(0);
+      expect.soft(brokerViolationCount, `${checkpoint}: transient public broker commits`).toBe(0);
+      expect.soft(
+        earlySettlementViolationCount,
+        `${checkpoint}: startup settled before its exact attestation audit or permitted rejection`,
+      ).toBe(0);
+    },
+  };
+}
+
+function expectCanonicalContainedPath(
+  path: string,
+  parent: string,
+  kind: "directory" | "file",
+  checkpoint: string,
+): void {
+  const parentResolved = resolve(parent);
+  const pathResolved = resolve(path);
+  expect.soft(pathResolved.startsWith(`${parentResolved}/`), `${checkpoint}: lexical containment`).toBe(true);
+  let component = parentResolved;
+  for (const segment of relative(parentResolved, pathResolved).split("/").filter(Boolean)) {
+    component = join(component, segment);
+    const stat = lstatSync(component);
+    expect.soft(stat.isSymbolicLink(), `${checkpoint}: ${component} must not be a symlink`).toBe(false);
+  }
+  const stat = lstatSync(path);
+  expect.soft(kind === "directory" ? stat.isDirectory() : stat.isFile(), `${checkpoint}: expected ${kind}`).toBe(true);
+  const parentCanonical = realpathSync(parent);
+  const pathCanonical = realpathSync(path);
+  expect.soft(pathCanonical.startsWith(`${parentCanonical}/`), `${checkpoint}: canonical containment`).toBe(true);
+}
+
+
+function expectSynchronousProjectStartReservationStructure(): void {
+  const sourcePath = join(process.cwd(), "src", "desktop", "local-runtime-driver.ts");
+  const program = ts.createProgram({
+    rootNames: [sourcePath],
+    options: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.Node16,
+      moduleResolution: ts.ModuleResolutionKind.Node16,
+      strict: true,
+      skipLibCheck: true,
+      noEmit: true,
+    },
+  });
+  const sourceFile = program.getSourceFile(sourcePath);
+  expect.soft(sourceFile, "production reservation oracle must load the exact runtime source").toBeDefined();
+  if (!sourceFile) return;
+
+  const exportedDriver = sourceFile.statements.find((statement): statement is ts.ClassDeclaration => (
+    ts.isClassDeclaration(statement)
+    && statement.name?.text === "LocalDesktopRuntimeDriver"
+    && statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) === true
+  ));
+  expect.soft(exportedDriver, "reservation evidence must bind the exported LocalDesktopRuntimeDriver, not a decoy class")
+    .toBeDefined();
+  if (!exportedDriver) return;
+  const startMethod = exportedDriver.members.find((member): member is ts.MethodDeclaration => (
+    ts.isMethodDeclaration(member)
+    && ts.isIdentifier(member.name)
+    && member.name.text === "startProjectServer"
+  ));
+  expect.soft(startMethod?.body, "the exported driver must expose startProjectServer").toBeDefined();
+  if (!startMethod?.body) return;
+
+  const reservationFields = exportedDriver.members.filter((member): member is ts.PropertyDeclaration => (
+    ts.isPropertyDeclaration(member)
+    && ts.isIdentifier(member.name)
+    && /(?:starting.*server|server.*start.*reserv|project.*start.*flight)/i.test(member.name.text)
+  ));
+  expect.soft(reservationFields, "the exported driver must own one explicit in-flight Project-server reservation")
+    .toHaveLength(1);
+  const reservationField = reservationFields[0];
+  if (!reservationField || !ts.isIdentifier(reservationField.name)) return;
+  const reservationName = reservationField.name.text;
+
+  const unwrap = (expression: ts.Expression): ts.Expression => {
+    let current = expression;
+    while (
+      ts.isParenthesizedExpression(current)
+      || ts.isAsExpression(current)
+      || ts.isTypeAssertionExpression(current)
+      || ts.isNonNullExpression(current)
+    ) current = current.expression;
+    return current;
+  };
+  const thisProperty = (expression: ts.Expression): string | undefined => {
+    const current = unwrap(expression);
+    return ts.isPropertyAccessExpression(current) && current.expression.kind === ts.SyntaxKind.ThisKeyword
+      ? current.name.text
+      : undefined;
+  };
+  const containsThrow = (node: ts.Node): boolean => {
+    let found = false;
+    const visit = (candidate: ts.Node): void => {
+      if (candidate !== node && ts.isFunctionLike(candidate)) return;
+      if (ts.isThrowStatement(candidate)) found = true;
+      if (!found) ts.forEachChild(candidate, visit);
+    };
+    visit(node);
+    return found;
+  };
+  const evidenceIn = (node: ts.Node): { guard: boolean; write: boolean; awaits: boolean } => {
+    let guard = false;
+    let write = false;
+    let awaits = false;
+    const visit = (candidate: ts.Node): void => {
+      if (candidate !== node && ts.isFunctionLike(candidate)) return;
+      if (ts.isAwaitExpression(candidate)) awaits = true;
+      if (ts.isIfStatement(candidate) && containsThrow(candidate.thenStatement)) {
+        let readsReservation = false;
+        const visitCondition = (condition: ts.Node): void => {
+          if (
+            ts.isPropertyAccessExpression(condition)
+            && condition.expression.kind === ts.SyntaxKind.ThisKeyword
+            && condition.name.text === reservationName
+          ) readsReservation = true;
+          ts.forEachChild(condition, visitCondition);
+        };
+        visitCondition(candidate.expression);
+        if (readsReservation) guard = true;
+      }
+      if (
+        ts.isBinaryExpression(candidate)
+        && candidate.operatorToken.kind === ts.SyntaxKind.EqualsToken
+        && thisProperty(candidate.left) === reservationName
+        && unwrap(candidate.right).kind !== ts.SyntaxKind.NullKeyword
+        && unwrap(candidate.right).kind !== ts.SyntaxKind.FalseKeyword
+        && !(ts.isIdentifier(unwrap(candidate.right)) && (unwrap(candidate.right) as ts.Identifier).text === "undefined")
+      ) write = true;
+      ts.forEachChild(candidate, visit);
+    };
+    visit(node);
+    return { guard, write, awaits };
+  };
+  const classMethods = new Map(exportedDriver.members.flatMap((member) => (
+    ts.isMethodDeclaration(member) && ts.isIdentifier(member.name) && member.body
+      ? [[member.name.text, member] as const]
+      : []
+  )));
+  const statementEvidence = (statement: ts.Statement): { guard: boolean; write: boolean } => {
+    const direct = evidenceIn(statement);
+    let guard = direct.guard;
+    let write = direct.write;
+    const visitCalls = (node: ts.Node): void => {
+      if (node !== statement && ts.isFunctionLike(node)) return;
+      if (ts.isCallExpression(node)) {
+        const callee = unwrap(node.expression);
+        if (
+          ts.isPropertyAccessExpression(callee)
+          && callee.expression.kind === ts.SyntaxKind.ThisKeyword
+        ) {
+          const helper = classMethods.get(callee.name.text);
+          if (helper?.body && helper !== startMethod) {
+            const helperEvidence = evidenceIn(helper.body);
+            if (!helperEvidence.awaits) {
+              guard ||= helperEvidence.guard;
+              write ||= helperEvidence.write;
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visitCalls);
+    };
+    visitCalls(statement);
+    return { guard, write };
+  };
+
+  const candidateFields = new Set([
+    "projectPath", "runtimePath", "baseUrl", "token", "controlBinding", "deviceWriteBroker", "child",
+  ]);
+  const mutatingFsNames = new Set([
+    "appendFileSync", "chmodSync", "copyFileSync", "cpSync", "fchmodSync", "mkdirSync", "openSync",
+    "renameSync", "rmSync", "rmdirSync", "symlinkSync", "truncateSync", "unlinkSync", "writeFileSync",
+  ]);
+  const hasUnsafeBoundary = (statement: ts.Statement): boolean => {
+    let unsafe = false;
+    const visit = (node: ts.Node): void => {
+      if (node !== statement && ts.isFunctionLike(node)) return;
+      if (ts.isAwaitExpression(node)) unsafe = true;
+      if (
+        ts.isBinaryExpression(node)
+        && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+        && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+        && candidateFields.has(thisProperty(node.left) ?? "")
+      ) unsafe = true;
+      if (ts.isCallExpression(node)) {
+        const callee = unwrap(node.expression);
+        if (ts.isIdentifier(callee) && mutatingFsNames.has(callee.text)) unsafe = true;
+        if (ts.isIdentifier(callee) && ["spawn", "execFile", "fork"].includes(callee.text)) unsafe = true;
+        if (
+          ts.isPropertyAccessExpression(callee)
+          && ["spawn", "execFile", "fork"].includes(callee.name.text)
+        ) unsafe = true;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(statement);
+    return unsafe;
+  };
+
+  const statements = [...startMethod.body.statements];
+  const firstUnsafeIndex = statements.findIndex(hasUnsafeBoundary);
+  const evidence = statements.map(statementEvidence);
+  const guardIndex = evidence.findIndex((entry) => entry.guard);
+  const writeIndex = evidence.findIndex((entry) => entry.write);
+  expect.soft(guardIndex, "a synchronous occupied-reservation guard must reject before startup yields or mutates")
+    .toBeGreaterThanOrEqual(0);
+  expect.soft(writeIndex, "the same synchronous prefix must claim the in-flight reservation")
+    .toBeGreaterThanOrEqual(0);
+  expect.soft(guardIndex, "reservation rejection must be established no later than reservation claim")
+    .toBeLessThanOrEqual(writeIndex);
+  if (firstUnsafeIndex >= 0) {
+    expect.soft(guardIndex, "reservation guard must dominate the first await/fs/child/candidate mutation")
+      .toBeLessThan(firstUnsafeIndex);
+    expect.soft(writeIndex, "reservation claim must dominate the first await/fs/child/candidate mutation")
+      .toBeLessThan(firstUnsafeIndex);
+  }
+}
+
+function expectBrokerUnavailable(driver: LocalDesktopRuntimeDriver, checkpoint: string): void {
+  expect.soft(
+    () => driver.getDeviceWriteBroker(),
+    `${checkpoint}: no public Project broker may exist before atomic commit`,
+  ).toThrow(/unavailable|not.*bound/i);
+}
+
+function differingLeafPaths(left: unknown, right: unknown, prefix = ""): string[] {
+  if (Object.is(left, right)) return [];
+  if (
+    !left || !right || typeof left !== "object" || typeof right !== "object"
+    || Array.isArray(left) || Array.isArray(right)
+  ) return [prefix];
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  return [...new Set([...Object.keys(leftRecord), ...Object.keys(rightRecord)])]
+    .sort()
+    .flatMap((key) => differingLeafPaths(
+      leftRecord[key],
+      rightRecord[key],
+      prefix ? `${prefix}.${key}` : key,
+    ));
+}
+
+function expectHighEntropyChallenge(value: unknown, checkpoint: string): string | undefined {
+  expect.soft(typeof value, `${checkpoint}: challenge must be a string`).toBe("string");
+  if (typeof value !== "string") return undefined;
+  expect.soft(value, `${checkpoint}: challenge must carry at least 256 bits of encoded entropy`)
+    .toMatch(/^(?:[A-Fa-f0-9]{64,}|[A-Za-z0-9_+\/-]{43,}={0,2})$/);
+  expect.soft(value.length, `${checkpoint}: legacy fixed 32-character challenge is forbidden`).not.toBe(32);
+  return value;
+}
+
+async function expectKernelUnavailable(
+  driver: LocalDesktopRuntimeDriver,
+  projectPath: string,
+  checkpoint: string,
+): Promise<void> {
+  await expect.soft(
+    driver.startKernel(projectPath, `precommit-probe-${randomUUID()}`, "analysis"),
+    `${checkpoint}: kernel dispatch must not observe a pre-commit runtime`,
+  ).rejects.toThrow(/not ready|unavailable|not.*bound/i);
+}
+
+function instrMcpTextContent(value: unknown): { content: Array<{ type: "text"; text: string }> } {
+  return { content: [{ type: "text", text: JSON.stringify(value) }] };
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) throw new Error("Cannot canonicalize test authority value.");
+  return encoded;
 }
 
 function frozenSimulatorSnapshot(root: string): DesktopStationSnapshot {
@@ -69,7 +761,408 @@ function frozenSimulatorSnapshot(root: string): DesktopStationSnapshot {
   };
 }
 
-function identityConsentRuntime(options: { prerequisitesReady?: boolean } = {}) {
+function driverWithInstrMcpClient(
+  callUnfiltered: (toolName: string, input: Record<string, unknown>) => Promise<unknown>,
+): LocalDesktopRuntimeDriver {
+  return new LocalDesktopRuntimeDriver({
+    instrMcpClient: { callUnfiltered },
+  });
+}
+
+function driverWithRegisteredSafetyProvider(
+  provider: DesktopStationSafetyProvider,
+  snapshotId: string,
+): LocalDesktopRuntimeDriver {
+  return registeredSafetyRuntime(provider, snapshotId).driver;
+}
+
+function registeredSafetyRuntime(
+  provider: DesktopStationSafetyProvider,
+  snapshotId: string,
+): { driver: LocalDesktopRuntimeDriver; projectPath: string; snapshot: DesktopStationSnapshot } {
+  const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-local-safety-provider-"));
+  roots.push(projectPath);
+  const snapshot = frozenSimulatorSnapshot(join(
+    projectPath,
+    ".qdevbot",
+    "station-snapshots",
+    snapshotId,
+  ));
+  snapshot.snapshotId = snapshotId;
+  writeFileSync(snapshot.manifestPath, JSON.stringify(snapshot));
+  const stationSafetyProviderRegistry = new DesktopStationSafetyProviderRegistry();
+  stationSafetyProviderRegistry.registerBundledSimulator(provider);
+  return {
+    driver: new LocalDesktopRuntimeDriver({
+      projectPath,
+      stationSafetyProviderRegistry,
+    }),
+    projectPath,
+    snapshot,
+  };
+}
+
+function authorizedRuntimeFingerprint(dependencies: string[]): DesktopRuntimeFingerprint {
+  const identity = {
+    schemaVersion: "qdevbot.runtime-fingerprint/1" as const,
+    environment: {
+      kind: "conda" as const,
+      path: "/controlled/runtime",
+      pythonPath: "/controlled/runtime/bin/python",
+    },
+    python: {
+      executableRealPath: "/controlled/runtime/bin/python",
+      executableSha256: sha256("controlled-python"),
+      prefixRealPath: "/controlled/runtime",
+      basePrefixRealPath: "/controlled/runtime",
+      basePackagesIncluded: false,
+      sitePackagesRealPaths: ["/controlled/runtime/lib/python3.12/site-packages"],
+      siteStartup: {
+        policy: "hashed-not-executed-v1" as const,
+        targetsAttested: false as const,
+        sha256: sha256("controlled-site-startup"),
+        pthFileCount: 0,
+        executablePthFileCount: 0,
+      },
+      version: "3.12.8",
+      implementation: "CPython",
+      platform: "macOS-15",
+      machine: "arm64",
+    },
+    packages: { qcodes: "0.56.0" },
+    packageArtifacts: {},
+    qcodesSchema: { path: "/controlled/runtime/qcodes/station.schema.json", sha256: sha256("qcodes-schema") },
+    dependencies: dependencies.map((requirement) => ({
+      requirement,
+      distribution: requirement.split(/[<>=!~]/, 1)[0]!.toLowerCase(),
+      installedVersion: "1.0.0",
+      markerApplies: true,
+      satisfied: true,
+    })),
+  };
+  return {
+    ...identity,
+    fingerprintHash: sha256(canonicalJson(identity)),
+    createdAt: "2026-07-30T00:00:00.000Z",
+  };
+}
+
+async function driverWithAuthorizedPreserveProvider(
+  provider: DesktopStationSafetyProvider,
+): Promise<{
+  driver: LocalDesktopRuntimeDriver;
+  authority: DesktopStationSafetyProviderAuthority;
+  snapshot: DesktopStationSnapshot;
+  restartDriver: () => LocalDesktopRuntimeDriver;
+}> {
+  const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-local-authorized-safety-provider-"));
+  roots.push(projectPath);
+  const stationStoragePath = join(projectPath, "station-authority");
+  const driverAssistant = new DesktopStationDriverAssistantService(
+    stationStoragePath,
+    () => join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python"),
+  );
+  let draft = driverAssistant.saveDraft({ name: "Authorized Preserve Station" });
+  const driverSource = [
+    "class LabDriver:",
+    "    def __init__(self, name, address=None):",
+    "        self.name = name",
+    "        self.address = address",
+    "        self.add_parameter('voltage')",
+    "",
+  ].join("\n");
+  const staged = await driverAssistant.stageDriverAttachment({
+    draftId: draft.draftId,
+    expectedRevision: draft.revision,
+    target: { kind: "add" },
+    sourceOrigin: "imported",
+    sourceFileName: "lab_driver.py",
+    source: driverSource,
+    moduleName: "lab_driver",
+    className: "LabDriver",
+    dependencies: ["lab-sdk==1.0.0"],
+    evidence: {
+      manufacturer: "Reviewed Laboratory",
+      model: "PRESERVE-1",
+      transport: "visa",
+      manualReference: "https://docs.example.invalid/preserve-1",
+    },
+  });
+  draft = driverAssistant.confirmDriverReview({
+    draftId: draft.draftId,
+    expectedRevision: staged.draft.revision,
+    attachmentId: staged.attachment.attachmentId,
+    driverRevisionId: staged.driver.driverRevisionId,
+    sourceSha256: staged.driver.sourceSha256,
+    reviewedDigest: staged.driver.reviewedDigest,
+    policyRevision: staged.driver.reviewPolicyRevision,
+    confirmed: true,
+  });
+  const model: DesktopStructuredStationV1 = {
+    schemaVersion: "qdevbot.station-yaml-builder/1",
+    instruments: [{
+      name: "meter",
+      driverRevisionId: staged.driver.driverRevisionId,
+      address: "USB0::1::INSTR",
+      init: [],
+      parameters: [{ path: "voltage", label: "Voltage", unit: "V" }],
+    }],
+  };
+  const descriptor: DesktopStationControlDescriptorV1 = {
+    schemaVersion: "qdevbot.station-control/1",
+    health: {
+      readbacks: [{ instrument: "meter", parameter: "voltage" }],
+      identityQueries: [],
+    },
+    safetyProvider: {
+      providerId: provider.providerId,
+      providerRevision: provider.providerRevision,
+      abortSummary: "Abort the reviewed source controller",
+      finalizationSummary: "Preserve the reviewed declared source state",
+      finalReadbacks: [{ instrument: "meter", parameter: "voltage" }],
+      preserveStateSupported: true,
+    },
+  };
+  const runtimeEnvironmentService = {
+    fingerprint(dependencies: string[] = []) {
+      return authorizedRuntimeFingerprint(dependencies);
+    },
+  };
+  const stationDraftService = {
+    async validate(
+      input: { name: string; stationYaml: string; controlDescriptorJson?: string },
+    ): Promise<DesktopStationDraftValidation> {
+      const runtime = authorizedRuntimeFingerprint(["lab-sdk==1.0.0"]);
+      return {
+        importable: true,
+        controlReady: false,
+        controlReadiness: input.controlDescriptorJson ? "driver-unverified" : "missing-safety",
+        validatedHash: sha256(`${input.name}\0${input.stationYaml}\0${input.controlDescriptorJson ?? "missing"}`),
+        stationName: input.name,
+        instruments: [{ name: "meter", driverType: "lab_driver.LabDriver", driverImportStatus: "not-probed" }],
+        issues: [],
+        userDriverCodeExecuted: false,
+        source: {
+          sourceKind: "bundled-fallback",
+          repositoryPath: "bundled:instrMCP",
+          repositoryRef: "origin/main",
+          revision: "1".repeat(40),
+          stationExamplePath: "examples/station.yaml",
+          stationExampleHash: sha256("station-example"),
+          qcodesVersion: runtime.packages.qcodes!,
+          qcodesSchemaPath: runtime.qcodesSchema.path,
+          qcodesSchemaHash: runtime.qcodesSchema.sha256,
+          pythonExecutableRealPath: runtime.python.executableRealPath,
+          pythonExecutableSha256: runtime.python.executableSha256,
+        },
+      };
+    },
+    parseValidatedControlDescriptor(input: { controlDescriptorJson?: string; validatedHash: string }) {
+      if (!input.validatedHash) throw new Error("Station static validation evidence is missing.");
+      return input.controlDescriptorJson
+        ? JSON.parse(input.controlDescriptorJson) as DesktopStationControlDescriptorV1
+        : undefined;
+    },
+  };
+  const revisionService = new DesktopStationProfileRevisionService({
+    storagePath: stationStoragePath,
+    driverAssistant,
+    stationDraftService,
+    runtimeEnvironmentService,
+    now: () => new Date("2026-07-30T00:00:00.000Z"),
+    randomTokenBytes: () => Buffer.alloc(32, 7),
+  });
+  const preview = await revisionService.preview({
+    draftId: draft.draftId,
+    expectedRevision: draft.revision,
+    model,
+    controlDescriptor: descriptor,
+  });
+  const revision = await revisionService.commit({
+    draftId: draft.draftId,
+    expectedRevision: draft.revision,
+    validationToken: preview.validationToken!,
+  });
+  const executionReview = revisionService.reviewDriverExecutionTrust({
+    stationRevisionId: revision.stationRevisionId,
+  });
+  const executionAuthorization = revisionService.confirmDriverExecutionTrust({
+    stationRevisionId: revision.stationRevisionId,
+    confirmationToken: executionReview.confirmationToken,
+    confirmed: true,
+  });
+  const executionRecord = revisionService.findVerifiedDriverExecutionAuthorizationRecord(revision.stationRevisionId);
+  expect(executionRecord?.authorization).toEqual(executionAuthorization);
+  expect(revisionService.verifyDriverExecutionAuthorizationReceipt(
+    executionRecord!.authorization,
+    executionRecord!.receipt,
+  )).toBe(true);
+
+  const stationSafetyProviderRegistry = new DesktopStationSafetyProviderRegistry();
+  stationSafetyProviderRegistry.register({
+    provider,
+    implementationSha256: provider.providerRevision,
+    provenance: "station-owned-reviewed-package",
+  });
+  const stationRegistry = new DesktopStationRegistry(join(projectPath, "station-library"), {
+    driverExecutionAuthorizationReceiptVerifier: (authorization, receipt) => (
+      revisionService.verifyDriverExecutionAuthorizationReceipt(authorization, receipt)
+    ),
+    driverExecutionAuthorizationRuntimeVerifier: (station) => {
+      const dependencies = [...new Set((station.drivers ?? []).flatMap((driver) => driver.dependencies))].sort();
+      return runtimeEnvironmentService.fingerprint(dependencies).fingerprintHash === station.runtimeFingerprintHash;
+    },
+  });
+  const promotionService = new DesktopStationPromotionService({
+    revisionService,
+    stationDraftService,
+    runtimeEnvironmentService,
+    stationRegistry,
+    providerResolver: (providerId, providerRevision) => (
+      stationSafetyProviderRegistry.isInstalled(providerId, providerRevision)
+    ),
+    now: () => new Date("2026-07-30T00:01:00.000Z"),
+  });
+  const promoted = await promotionService.promote({ stationRevisionId: revision.stationRevisionId });
+  expect(promoted.station).toMatchObject({
+    controlReadiness: "ready",
+    executionTrustStatus: "authorized",
+    driverExecutionAuthorization: { authorizationId: executionAuthorization.authorizationId },
+    driverExecutionAuthorizationReceipt: { recordMac: expect.stringMatching(/^[a-f0-9]{64}$/) },
+  });
+  const runtime = runtimeEnvironmentService.fingerprint(["lab-sdk==1.0.0"]);
+  const snapshot = stationRegistry.snapshot(projectPath, promoted.station.stationId, {
+    interpreter: runtime.python.executableRealPath,
+    dependencies: ["lab-sdk==1.0.0"],
+    endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+  });
+  expect(snapshot).toMatchObject({
+    executionTrustStatus: "authorized",
+    stationRevisionId: revision.stationRevisionId,
+    driverExecutionAuthorization: { authorizationId: executionAuthorization.authorizationId },
+  });
+
+  const authority: DesktopStationSafetyProviderAuthority = {
+    schemaVersion: "qdevbot.station-safety-authority/1",
+    stationId: snapshot.stationId,
+    stationRevisionId: revision.stationRevisionId,
+    snapshotId: snapshot.snapshotId,
+    manifestSha256: sha256(readFileSync(snapshot.manifestPath, "utf8")),
+    stationYamlSha256: snapshot.profileHash,
+    controlDescriptorSha256: snapshot.controlDescriptorHash,
+    runtimeFingerprintHash: runtime.fingerprintHash,
+    endpointIdentitySha256: sha256(JSON.stringify(snapshot.endpoint)),
+    credentialRef: null,
+    providerId: provider.providerId,
+    providerRevision: provider.providerRevision,
+    providerImplementationSha256: provider.providerRevision,
+    driverSourceSha256s: snapshot.driverSources.map((source) => source.sha256).sort(),
+    healthReadbacks: descriptor.health.readbacks,
+    identityQueries: descriptor.health.identityQueries,
+    finalReadbacks: descriptor.safetyProvider.finalReadbacks,
+    preserveStateSupported: true,
+  };
+  const authorizationService = new DesktopStationSafetyProviderAuthorizationService(
+    join(projectPath, ".qdevbot", "station-safety-authorizations"),
+  );
+  const evidence = authorizationService.issue({
+    authority,
+    manualEvidenceSha256: sha256("reviewed-preserve-hardware-protocol"),
+    confirmed: true,
+    confirmedAt: "2026-07-30T00:00:00.000Z",
+  });
+  expect(evidence.authorization.authoritySha256).toBe(canonicalStationSafetyAuthorityHash(authority));
+  const authorizedSafetyRegistry = new DesktopStationSafetyProviderRegistry({
+    verifyAuthorization: authorizationService.verify.bind(authorizationService),
+  });
+  authorizedSafetyRegistry.register({
+    provider,
+    implementationSha256: provider.providerRevision,
+    provenance: "station-owned-reviewed-package",
+  });
+  expect(authorizedSafetyRegistry.resolve(authority, evidence)).toMatchObject({
+    providerId: provider.providerId,
+    providerRevision: provider.providerRevision,
+  });
+  const executionAuthorizationVerifier = (
+    authorization: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[0],
+    receipt: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[1],
+    candidate: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[2],
+  ) => {
+    if (!revisionService.verifyDriverExecutionAuthorizationReceipt(authorization, receipt)) return false;
+    const bundle = revisionService.getVerifiedCommittedRevisionBundle(authorization.authority.stationRevisionId);
+    const dependencies = [...new Set(authorization.authority.drivers.flatMap((driver) => driver.dependencies))].sort();
+    const currentRuntime = runtimeEnvironmentService.fingerprint(dependencies);
+    return currentRuntime.fingerprintHash === authorization.authority.runtimeFingerprintHash
+      && candidate.runtimeFingerprintHash === currentRuntime.fingerprintHash
+      && bundle.manifestSha256 === authorization.authority.manifestSha256
+      && bundle.revision.stationYamlSha256 === authorization.authority.stationYamlSha256
+      && bundle.revision.controlDescriptorSha256 === authorization.authority.controlDescriptorSha256;
+  };
+  const restartDriver = () => new LocalDesktopRuntimeDriver({
+      projectPath,
+      stationSafetyProviderRegistry: authorizedSafetyRegistry,
+      stationSnapshotExecutionAuthorizationVerifier: executionAuthorizationVerifier,
+    });
+  return {
+    driver: restartDriver(),
+    authority,
+    snapshot,
+    restartDriver,
+  };
+}
+
+function safetyProvider(overrides: Partial<DesktopStationSafetyProvider> = {}): DesktopStationSafetyProvider {
+  return {
+    providerId: SIMULATED_STATION_PROVIDER_ID,
+    providerRevision: SIMULATED_STATION_PROVIDER_REVISION,
+    checkHealth: vi.fn(async () => ({ healthy: true, readbacks: [] })),
+    abort: vi.fn(async (operationId: string) => ({
+      operationId,
+      steps: [{ stepId: "abort-source", status: "completed" as const, detail: "source abort completed" }],
+    })),
+    finalize: vi.fn(async (operationId: string) => ({
+      operationId,
+      steps: [{ stepId: "zero-source", status: "completed" as const, detail: "source finalized at zero" }],
+    })),
+    readFinal: vi.fn(async (operationId: string) => ({
+      operationId,
+      safe: true,
+      ruleId: "frozen-final-readbacks-v1",
+      readbacks: [{ instrument: "source", parameter: "voltage", value: 0, observedAt: new Date().toISOString() }],
+    })),
+    ...overrides,
+  };
+}
+
+async function loadDynamicMalformedSafetyProvider(
+  phase: "abort" | "finalize" | "read-final",
+  malformedExpression: string,
+  calls: string[],
+): Promise<DesktopStationSafetyProvider> {
+  const root = mkdtempSync(join(process.cwd(), "tests", "desktop", "fixtures", ".dynamic-malformed-provider-"));
+  roots.push(root);
+  const modulePath = join(root, "provider.mjs");
+  writeFileSync(modulePath, [
+    "export function createProvider(calls) {",
+    "  return {",
+    `    providerId: ${JSON.stringify(SIMULATED_STATION_PROVIDER_ID)},`,
+    `    providerRevision: ${JSON.stringify(SIMULATED_STATION_PROVIDER_REVISION)},`,
+    "    async checkHealth() { return { healthy: true, readbacks: [] }; },",
+    `    async abort(operationId) { calls.push('abort'); return ${phase === "abort" ? malformedExpression : "{ operationId, steps: [{ stepId: 'abort-source', status: 'completed', detail: 'abort complete' }] }"}; },`,
+    `    async finalize(operationId) { calls.push('finalize'); return ${phase === "finalize" ? malformedExpression : "{ operationId, steps: [{ stepId: 'zero-source', status: 'completed', detail: 'finalize complete' }] }"}; },`,
+    `    async readFinal(operationId) { calls.push('read-final'); return ${phase === "read-final" ? malformedExpression : "{ operationId, safe: true, ruleId: 'frozen-final-readbacks-v1', readbacks: [{ instrument: 'demo_gate', parameter: 'dac1', value: 0, observedAt: new Date().toISOString() }] }"}; },`,
+    "  };",
+    "}",
+    "",
+  ].join("\n"));
+  const module = await import(/* @vite-ignore */ pathToFileURL(modulePath).href) as {
+    createProvider(callLog: string[]): DesktopStationSafetyProvider;
+  };
+  return module.createProvider(calls);
+}
+
+function identityConsentRuntime(options: { prerequisitesReady?: boolean; startTimeoutMs?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), "qdevbot-identity-consent-"));
   roots.push(root);
   const projectPath = join(root, "project");
@@ -167,7 +1260,7 @@ function identityConsentRuntime(options: { prerequisitesReady?: boolean } = {}) 
       throw new Error(`Unexpected MCP tool ${toolName}`);
     }),
   };
-  const driver = new LocalDesktopRuntimeDriver({ projectPath });
+  const driver = new LocalDesktopRuntimeDriver({ projectPath, startTimeoutMs: options.startTimeoutMs });
   (driver as unknown as { mcp: typeof mcp }).mcp = mcp;
   mkdirSync(join(projectPath, "notebooks"), { recursive: true });
   writeFileSync(join(projectPath, "notebooks", "main.ipynb"), JSON.stringify({ cells: [], metadata: {}, nbformat: 4, nbformat_minor: 5 }));
@@ -195,7 +1288,7 @@ function identityConsentRuntime(options: { prerequisitesReady?: boolean } = {}) 
     startupStatusPath: join(root, "startup.json"),
     observabilityPath: join(root, "observability.json"),
     consentPath: join(root, "consent.json"),
-    notebookPath: "notebooks/main.ipynb",
+    notebookPath: experiment.mainNotebook,
   };
   (driver as unknown as { controlBinding: Record<string, unknown> }).controlBinding = controlBinding;
   const rebindControlSnapshot = (nextSnapshotId: string): void => {
@@ -339,13 +1432,13 @@ function cloneSnapshot(snapshot: DesktopStationSnapshot, snapshotId: string): De
   return cloned;
 }
 
-async function exchangeDescriptorAfterValidatedRead(
-  snapshot: DesktopStationSnapshot,
-  replacement: DesktopStationControlDescriptorV1,
+async function exchangeFrozenFileAfterValidatedRead(
+  targetPath: string,
+  replacement: Buffer,
   mode: "replace" | "symlink",
 ): Promise<{ finish: (allowEarlyRejection: boolean) => Promise<boolean> }> {
-  const trustedDescriptor = readFileSync(snapshot.controlDescriptorPath);
-  const replacementPath = join(dirname(snapshot.controlDescriptorPath), `station.control.${mode}.json`);
+  const trustedBytes = readFileSync(targetPath);
+  const replacementPath = join(dirname(targetPath), `.path-exchange-${mode}-${sha256(targetPath)}.replacement`);
   const completionPath = `${replacementPath}.complete`;
   const exchangeScript = [
     "const fs = require('node:fs');",
@@ -359,8 +1452,8 @@ async function exchangeDescriptorAfterValidatedRead(
     "fs.closeSync(fd);",
   ].join("\n");
   const childArguments = [
-    snapshot.controlDescriptorPath,
-    trustedDescriptor.toString("base64"),
+    targetPath,
+    trustedBytes.toString("base64"),
     replacementPath,
     mode,
     completionPath,
@@ -391,7 +1484,7 @@ async function exchangeDescriptorAfterValidatedRead(
   let watchdog: ReturnType<typeof spawn> | null = null;
   let writer: ReturnType<typeof spawn> | null = null;
   try {
-    writeFileSync(replacementPath, JSON.stringify(replacement));
+    writeFileSync(replacementPath, replacement);
     watchdog = spawn(process.execPath, [
       "-e",
       [
@@ -434,8 +1527,8 @@ async function exchangeDescriptorAfterValidatedRead(
         resolve();
       });
     });
-    rmSync(snapshot.controlDescriptorPath);
-    execFileSync("mkfifo", [snapshot.controlDescriptorPath], { timeout: 2_000 });
+    rmSync(targetPath);
+    execFileSync("mkfifo", [targetPath], { timeout: 2_000 });
     try {
       writer = spawn(process.execPath, ["-e", exchangeScript, ...childArguments], {
         stdio: ["ignore", "ignore", "ignore"],
@@ -450,10 +1543,10 @@ async function exchangeDescriptorAfterValidatedRead(
     } catch (error) {
       cleanupError = error;
     } finally {
-      rmSync(snapshot.controlDescriptorPath, { force: true });
+      rmSync(targetPath, { force: true });
       rmSync(completionPath, { force: true });
       rmSync(replacementPath, { force: true });
-      writeFileSync(snapshot.controlDescriptorPath, trustedDescriptor);
+      writeFileSync(targetPath, trustedBytes);
     }
     if (cleanupError) {
       throw new Error(
@@ -509,7 +1602,7 @@ async function exchangeDescriptorAfterValidatedRead(
         });
         completed = existsSync(completionPath);
       } finally {
-        rmSync(snapshot.controlDescriptorPath, { force: true });
+        rmSync(targetPath, { force: true });
         rmSync(completionPath, { force: true });
         rmSync(replacementPath, { force: true });
       }
@@ -519,6 +1612,168 @@ async function exchangeDescriptorAfterValidatedRead(
       return completed;
     },
   };
+}
+
+function exchangeDescriptorAfterValidatedRead(
+  snapshot: DesktopStationSnapshot,
+  replacement: DesktopStationControlDescriptorV1,
+  mode: "replace" | "symlink",
+): Promise<{ finish: (allowEarlyRejection: boolean) => Promise<boolean> }> {
+  return exchangeFrozenFileAfterValidatedRead(
+    snapshot.controlDescriptorPath,
+    Buffer.from(JSON.stringify(replacement)),
+    mode,
+  );
+}
+
+interface FakeProjectServerInternals {
+  baseUrl: string | null;
+  child: {
+    kill(signal?: NodeJS.Signals | number): boolean;
+    pid?: number;
+    killed?: boolean;
+    exitCode?: number | null;
+    signalCode?: NodeJS.Signals | null;
+  } | null;
+  controlBinding: Record<string, unknown> | null;
+  deviceWriteBroker: unknown | null;
+  projectPath: string | null;
+  runtimePath: string | null;
+  token: string | null;
+  getExactRuntimeDependencies(): string[];
+  getKernelImportPaths(dependencies?: readonly string[]): string[];
+  waitForJupyter(): Promise<void>;
+}
+
+interface ProjectServerInternalsSnapshot {
+  baseUrl: string | null;
+  child: FakeProjectServerInternals["child"];
+  controlBinding: Record<string, unknown> | null;
+  deviceWriteBroker: unknown | null;
+  brokerStatus: ReturnType<LocalDesktopRuntimeDriver["getDeviceWriteBrokerStatus"]> | null;
+  projectPath: string | null;
+  runtimePath: string | null;
+  token: string | null;
+}
+
+function captureProjectServerInternals(
+  driver: LocalDesktopRuntimeDriver,
+  internals: FakeProjectServerInternals,
+): ProjectServerInternalsSnapshot {
+  return {
+    baseUrl: internals.baseUrl,
+    child: internals.child,
+    controlBinding: internals.controlBinding === null ? null : structuredClone(internals.controlBinding),
+    deviceWriteBroker: internals.deviceWriteBroker,
+    brokerStatus: internals.deviceWriteBroker === null ? null : structuredClone(driver.getDeviceWriteBrokerStatus()),
+    projectPath: internals.projectPath,
+    runtimePath: internals.runtimePath,
+    token: internals.token,
+  };
+}
+
+function expectProjectServerInternalsPreserved(
+  driver: LocalDesktopRuntimeDriver,
+  internals: FakeProjectServerInternals,
+  before: ProjectServerInternalsSnapshot,
+  checkpoint: string,
+): void {
+  const after = captureProjectServerInternals(driver, internals);
+  expect.soft(after.baseUrl, `${checkpoint}: base URL`).toBe(before.baseUrl);
+  expect.soft(after.child, `${checkpoint}: child identity`).toBe(before.child);
+  expect.soft(after.controlBinding, `${checkpoint}: control binding`).toEqual(before.controlBinding);
+  expect.soft(after.deviceWriteBroker, `${checkpoint}: broker identity`).toBe(before.deviceWriteBroker);
+  expect.soft(after.brokerStatus, `${checkpoint}: broker status`).toEqual(before.brokerStatus);
+  expect.soft(after.projectPath, `${checkpoint}: Project path`).toBe(before.projectPath);
+  expect.soft(after.runtimePath, `${checkpoint}: runtime path`).toBe(before.runtimePath);
+  expect.soft(after.token, `${checkpoint}: token`).toBe(before.token);
+}
+
+function writeConfigConsumingJupyterRuntime(root: string): { pythonPath: string; spawnLedgerPath: string } {
+  const pythonPath = join(root, "fake-jupyter-runtime.cjs");
+  const spawnLedgerPath = join(root, "fake-jupyter-spawns.jsonl");
+  writeFileSync(pythonPath, [
+    `#!${process.execPath}`,
+    "const crypto = require('node:crypto');",
+    "const fs = require('node:fs');",
+    `const spawnLedgerPath = ${JSON.stringify(spawnLedgerPath)};`,
+    "const configArgument = process.argv.find((argument) => argument.startsWith('--config='));",
+    "if (!configArgument) process.exit(31);",
+    "const configPath = configArgument.slice('--config='.length);",
+    "const config = fs.readFileSync(configPath, 'utf8');",
+    "const workspaceAssignment = config.match(/^c\\.LabApp\\.workspaces_dir = (.+)$/m)?.[1];",
+    "const record = {",
+    "  configPath,",
+    "  configSha256: crypto.createHash('sha256').update(config).digest('hex'),",
+    "  cwd: fs.realpathSync(process.cwd()),",
+    "  pid: process.pid,",
+    "  workspacePath: workspaceAssignment === undefined ? null : JSON.parse(workspaceAssignment),",
+    "};",
+    "const runtimePath = require('node:path').dirname(configPath);",
+    "const identity = (path) => { const stat = fs.statSync(path, { bigint: true }); return { canonicalPath: fs.realpathSync(path), dev: stat.dev.toString(), ino: stat.ino.toString() }; };",
+    "const challenge = process.env.QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE || null;",
+    "const attestationPath = process.env.QDEVBOT_RUNTIME_ATTESTATION_PATH || null;",
+    "const attestationFd = process.env.QDEVBOT_RUNTIME_ATTESTATION_FD || null;",
+    "if (challenge && (attestationPath || attestationFd)) {",
+    "  const kernelsPath = require('node:path').join(runtimePath, 'jupyter-path', 'kernels');",
+    "  const attestation = { schemaVersion: 1, challenge, pid: process.pid, configSha256: record.configSha256, runtimeIdentity: identity(runtimePath), configIdentity: identity(configPath), workspaceIdentity: identity(record.workspacePath), kernelsIdentity: identity(kernelsPath), jupyterRuntimeIdentity: identity(require('node:path').join(runtimePath, 'jupyter-runtime')), analysisKernelJsonSha256: crypto.createHash('sha256').update(fs.readFileSync(require('node:path').join(kernelsPath, 'qdevbot-analysis', 'kernel.json'))).digest('hex') };",
+    "  if (attestationPath) fs.writeFileSync(attestationPath, JSON.stringify(attestation));",
+    "  else fs.writeFileSync(Number(attestationFd), JSON.stringify(attestation) + '\\n');",
+    "}",
+    "fs.appendFileSync(spawnLedgerPath, JSON.stringify(record) + '\\n');",
+    "fs.writeFileSync(`${configPath}.consumed`, JSON.stringify(record));",
+    "const stop = () => process.exit(0);",
+    "process.on('SIGTERM', stop);",
+    "process.on('SIGINT', stop);",
+    "setInterval(() => {}, 1000);",
+    "",
+  ].join("\n"), { mode: 0o700 });
+  return { pythonPath, spawnLedgerPath };
+}
+
+function fakeProjectServerHarness(
+  projectPath: string,
+  runtimeRoot: string,
+  pythonPath: string,
+  childReadyPath?: string,
+  prebindProject = true,
+): { driver: LocalDesktopRuntimeDriver; internals: FakeProjectServerInternals } {
+  const driver = new LocalDesktopRuntimeDriver({
+    ...(prebindProject ? { projectPath } : {}),
+    runtimeRoot,
+    pythonPath,
+    startTimeoutMs: 2_000,
+  });
+  const internals = driver as unknown as FakeProjectServerInternals;
+  vi.spyOn(internals, "getExactRuntimeDependencies").mockReturnValue([]);
+  vi.spyOn(internals, "getKernelImportPaths").mockReturnValue([]);
+  vi.spyOn(internals, "waitForJupyter").mockImplementation(async () => {
+    if (!childReadyPath) return;
+    const deadline = Date.now() + 2_000;
+    while (!existsSync(childReadyPath)) {
+      if (Date.now() >= deadline) {
+        const runtimePath = dirname(childReadyPath);
+        const logPath = join(runtimePath, "jupyter.log");
+        throw new Error(`Fake Jupyter child did not consume its startup config: ${JSON.stringify({
+          childReadyPath,
+          childPid: internals.child?.pid,
+          configExists: existsSync(childReadyPath.replace(/\.consumed$/, "")),
+          log: existsSync(logPath) ? readFileSync(logPath, "utf8") : "missing",
+          runtimeEntries: existsSync(runtimePath) ? readdirSync(runtimePath).sort() : [],
+        })}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  });
+  return { driver, internals };
+}
+
+async function stopFakeProjectServer(
+  driver: LocalDesktopRuntimeDriver,
+  internals: FakeProjectServerInternals,
+): Promise<void> {
+  internals.child?.kill("SIGTERM");
+  await driver.stopProjectServer();
 }
 
 afterEach(() => {
@@ -531,6 +1786,1932 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(matchesActiveCellFrontendSnapshot({ cell_type: "code", cell_index: 0, cell_content: null })).toBe(false);
     expect(matchesActiveCellFrontendSnapshot({ message: "No editing cell captured from frontend." })).toBe(false);
     expect(matchesActiveCellFrontendSnapshot(null)).toBe(false);
+  });
+
+  it("uses the exact canonical Project Jupyter workspace and rejects pre-existing symlink escapes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-project-workspace-isolation-"));
+    roots.push(root);
+    const fakeRuntime = writeFakeJupyterRuntime(root);
+    const projectA = join(root, "project-a");
+    const projectB = join(root, "project-b");
+    DesktopProjectStore.create(projectA, "Workspace A");
+    DesktopProjectStore.create(projectB, "Workspace B");
+    const projectAlias = join(root, "project-a-alias");
+    symlinkSync(projectA, projectAlias);
+    const sharedRuntimeRoot = join(root, "shared-runtime");
+    const otherRuntimeRoot = join(root, "other-runtime");
+    const cases = [
+      { requestedProjectPath: projectAlias, canonicalProjectPath: projectA, runtimeRoot: sharedRuntimeRoot },
+      { requestedProjectPath: projectB, canonicalProjectPath: projectB, runtimeRoot: sharedRuntimeRoot },
+      { requestedProjectPath: projectA, canonicalProjectPath: projectA, runtimeRoot: otherRuntimeRoot },
+    ].map(({ requestedProjectPath, canonicalProjectPath, runtimeRoot }) => {
+      const expectedRuntimePath = join(runtimeRoot, sha256(realpathSync(canonicalProjectPath)).slice(0, 16));
+      const expectedConfigPath = join(expectedRuntimePath, "jupyter_server_config.py");
+      const expectedWorkspacePath = join(expectedRuntimePath, "jupyter-workspaces");
+      return { requestedProjectPath, canonicalProjectPath, runtimeRoot, expectedRuntimePath, expectedConfigPath, expectedWorkspacePath };
+    });
+    const records: Array<{
+      configPath: string;
+      configSha256: string;
+      consumed: {
+        configPath: string;
+        configSha256: string;
+        cwd: string;
+        pid: number;
+        workspacePath?: string | null;
+        runtimeIdentity: { canonicalPath: string; dev: string; ino: string };
+        configIdentity: { canonicalPath: string; dev: string; ino: string };
+        workspaceIdentity: { canonicalPath: string; dev: string; ino: string };
+      };
+      runtimePath: string;
+      runtimeRoot: string;
+      expectedWorkspacePath: string;
+      workspacePath: string | undefined;
+    }> = [];
+
+    for (const { canonicalProjectPath, expectedConfigPath, expectedRuntimePath, expectedWorkspacePath, requestedProjectPath, runtimeRoot } of cases) {
+      const driver = new LocalDesktopRuntimeDriver({
+        runtimeRoot,
+        pythonPath: fakeRuntime.pythonPath,
+        startTimeoutMs: 2_000,
+      });
+      try {
+        await driver.startProjectServer(requestedProjectPath);
+        const runtimePath = expectedRuntimePath;
+        expect(realpathSync(runtimePath)).toBe(realpathSync(expectedRuntimePath));
+        const configPath = join(runtimePath, "jupyter_server_config.py");
+        expect(realpathSync(configPath)).toBe(realpathSync(expectedConfigPath));
+        const config = readFileSync(configPath, "utf8");
+        const assignment = config.match(/^c\.LabApp\.workspaces_dir = (.+)$/m)?.[1];
+        const consumed = readFileSync(fakeRuntime.spawnLedgerPath, "utf8").trim().split("\n")
+          .map((line) => JSON.parse(line) as {
+            configPath: string;
+            configSha256: string;
+            cwd: string;
+            pid: number;
+            workspacePath?: string | null;
+            runtimeIdentity: { canonicalPath: string; dev: string; ino: string };
+            configIdentity: { canonicalPath: string; dev: string; ino: string };
+            workspaceIdentity: { canonicalPath: string; dev: string; ino: string };
+          })
+          .find((entry) => entry.configPath === configPath);
+        expect(consumed).toBeDefined();
+        records.push({
+          configPath,
+          configSha256: sha256(config),
+          consumed: consumed!,
+          runtimePath,
+          runtimeRoot,
+          expectedWorkspacePath,
+          workspacePath: assignment === undefined ? undefined : JSON.parse(assignment) as string,
+        });
+        expect(consumed?.cwd).toBe(realpathSync(canonicalProjectPath));
+      } finally {
+        await driver.stopProjectServer();
+      }
+    }
+
+    expect(records).toHaveLength(cases.length);
+    const globalWorkspacePath = join(homedir(), ".jupyter", "lab", "workspaces");
+    const exactGlobalWorkspacePath = existsSync(globalWorkspacePath)
+      ? realpathSync(globalWorkspacePath)
+      : resolve(globalWorkspacePath);
+    for (const record of records) {
+      expect(record.consumed.pid).toBeGreaterThan(0);
+      expect(record.consumed.configPath).toBe(record.configPath);
+      expect(record.consumed.configSha256).toBe(record.configSha256);
+      expect(record.consumed.runtimeIdentity).toEqual(filesystemIdentity(record.runtimePath));
+      expect(record.consumed.configIdentity).toEqual(filesystemIdentity(record.configPath));
+      expect(record.consumed.workspaceIdentity).toEqual(filesystemIdentity(record.expectedWorkspacePath));
+      expect.soft(record.workspacePath).toBe(record.expectedWorkspacePath);
+      expect.soft(record.consumed.workspacePath).toBe(record.expectedWorkspacePath);
+      expect.soft(record.consumed.workspacePath).toBe(record.workspacePath);
+      expect(lstatSync(record.runtimeRoot).isDirectory()).toBe(true);
+      expect(lstatSync(record.runtimeRoot).isSymbolicLink()).toBe(false);
+      expect(lstatSync(record.runtimePath).isDirectory()).toBe(true);
+      expect(lstatSync(record.runtimePath).isSymbolicLink()).toBe(false);
+      expect(lstatSync(record.configPath).isFile()).toBe(true);
+      expect(lstatSync(record.configPath).isSymbolicLink()).toBe(false);
+      expect.soft(existsSync(record.expectedWorkspacePath)).toBe(true);
+      if (!existsSync(record.expectedWorkspacePath)) continue;
+      expect(lstatSync(record.expectedWorkspacePath).isDirectory()).toBe(true);
+      expect(lstatSync(record.expectedWorkspacePath).isSymbolicLink()).toBe(false);
+      const exactRuntimePath = realpathSync(record.runtimePath);
+      const exactRuntimeRoot = realpathSync(record.runtimeRoot);
+      const exactWorkspacePath = realpathSync(record.expectedWorkspacePath);
+      expect(exactRuntimePath.startsWith(`${exactRuntimeRoot}/`)).toBe(true);
+      expect(exactWorkspacePath.startsWith(`${exactRuntimePath}/`)).toBe(true);
+      expect(exactWorkspacePath.startsWith(`${realpathSync(homedir())}/`)).toBe(false);
+      expect(exactWorkspacePath).not.toBe(exactGlobalWorkspacePath);
+      let component = exactRuntimePath;
+      for (const segment of relative(exactRuntimePath, exactWorkspacePath).split("/").filter(Boolean)) {
+        component = join(component, segment);
+        expect(lstatSync(component).isSymbolicLink()).toBe(false);
+        expect(lstatSync(component).isDirectory()).toBe(true);
+      }
+    }
+    const workspacePaths = records.flatMap((record) => existsSync(record.expectedWorkspacePath)
+      ? [realpathSync(record.expectedWorkspacePath)]
+      : []);
+    expect.soft(workspacePaths).toHaveLength(cases.length);
+    expect.soft(new Set(workspacePaths).size).toBe(cases.length);
+
+    const unsafeCases = [
+      {
+        label: "canonical workspace leaf to an outside directory",
+        link: "workspace" as const,
+        targetPath: join(root, "escaped-workspace-leaf"),
+      },
+      {
+        label: "canonical workspace leaf to the HOME-global Jupyter workspace",
+        link: "workspace" as const,
+        targetPath: join(homedir(), ".jupyter", "lab", "workspaces"),
+      },
+      {
+        label: "hashed runtime leaf to an outside directory",
+        link: "runtime" as const,
+        targetPath: join(root, "escaped-runtime-leaf"),
+      },
+    ];
+    for (const [index, unsafe] of unsafeCases.entries()) {
+      const projectPath = join(root, `unsafe-project-${index}`);
+      DesktopProjectStore.create(projectPath, `Unsafe workspace ${index}`);
+      const runtimeRoot = join(root, `unsafe-runtime-${index}`);
+      const expectedRuntimePath = join(runtimeRoot, sha256(realpathSync(projectPath)).slice(0, 16));
+      const expectedConfigPath = join(expectedRuntimePath, "jupyter_server_config.py");
+      const expectedWorkspacePath = join(expectedRuntimePath, "jupyter-workspaces");
+      mkdirSync(runtimeRoot, { recursive: true });
+      if (unsafe.targetPath.startsWith(`${root}/`)) {
+        mkdirSync(unsafe.targetPath, { recursive: true });
+        writeFileSync(join(unsafe.targetPath, "outside-marker"), "must remain the only outside entry");
+      }
+      const outsideEvidenceBefore = unsafe.targetPath.startsWith(`${root}/`)
+        ? readdirSync(unsafe.targetPath).sort().map((name) => {
+            const path = join(unsafe.targetPath, name);
+            const stat = lstatSync(path);
+            return {
+              name,
+              type: stat.isFile() ? "file" : stat.isDirectory() ? "directory" : stat.isSymbolicLink() ? "symlink" : "other",
+              ...(stat.isFile() ? { bytes: readFileSync(path, "utf8") } : {}),
+            };
+          })
+        : undefined;
+      if (unsafe.link === "runtime") {
+        symlinkSync(unsafe.targetPath, expectedRuntimePath);
+      } else {
+        mkdirSync(expectedRuntimePath, { recursive: true });
+        symlinkSync(unsafe.targetPath, expectedWorkspacePath);
+      }
+      const { driver, internals } = fakeProjectServerHarness(
+        projectPath,
+        runtimeRoot,
+        fakeRuntime.pythonPath,
+        `${expectedConfigPath}.consumed`,
+      );
+      const childStartsBefore = existsSync(fakeRuntime.spawnLedgerPath)
+        ? readFileSync(fakeRuntime.spawnLedgerPath, "utf8").trim().split("\n").filter(Boolean).length
+        : 0;
+      try {
+        const outcome = await driver.startProjectServer(projectPath).then(
+          (value) => ({ status: "fulfilled" as const, value }),
+          (error: unknown) => ({ status: "rejected" as const, error: error instanceof Error ? error.message : String(error) }),
+        );
+        expect.soft(outcome, unsafe.label).toMatchObject({
+          status: "rejected",
+          error: expect.stringMatching(/workspace|runtime|symbolic|symlink|canonical|contain|unsafe/i),
+        });
+        expect.soft(lstatSync(unsafe.link === "runtime" ? expectedRuntimePath : expectedWorkspacePath).isSymbolicLink(), unsafe.label).toBe(true);
+        const childStartsAfter = existsSync(fakeRuntime.spawnLedgerPath)
+          ? readFileSync(fakeRuntime.spawnLedgerPath, "utf8").trim().split("\n").filter(Boolean).length
+          : 0;
+        expect.soft(childStartsAfter, `${unsafe.label}: no child may be spawned after unsafe path detection`).toBe(childStartsBefore);
+      } finally {
+        await stopFakeProjectServer(driver, internals);
+      }
+      if (outsideEvidenceBefore) {
+        const outsideEvidenceAfter = readdirSync(unsafe.targetPath).sort().map((name) => {
+          const path = join(unsafe.targetPath, name);
+          const stat = lstatSync(path);
+          return {
+            name,
+            type: stat.isFile() ? "file" : stat.isDirectory() ? "directory" : stat.isSymbolicLink() ? "symlink" : "other",
+            ...(stat.isFile() ? { bytes: readFileSync(path, "utf8") } : {}),
+          };
+        });
+        expect.soft(outsideEvidenceAfter, `${unsafe.label}: no write may escape through the symlink`).toEqual(outsideEvidenceBefore);
+      }
+    }
+  });
+
+  it("rejects a same-process runtime-directory replacement during asynchronous Project-server startup without writing through it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-start-replacement-"));
+    roots.push(root);
+    const projectPath = join(root, "project");
+    DesktopProjectStore.create(projectPath, "Runtime replacement");
+    const runtimeRoot = join(root, "runtime");
+    mkdirSync(runtimeRoot, { mode: 0o700 });
+    const runtimePath = join(runtimeRoot, sha256(realpathSync(projectPath)).slice(0, 16));
+    const parkedRuntimePath = join(root, "verified-runtime-inode");
+    const outsidePath = join(root, "outside-runtime-target");
+    mkdirSync(outsidePath, { mode: 0o700 });
+    writeFileSync(join(outsidePath, "outside-marker"), "outside bytes must remain exact", { mode: 0o600 });
+    const fakeRuntime = writeFakeJupyterRuntime(root);
+    const expectedConfigPath = join(runtimePath, "jupyter_server_config.py");
+    const expectedWorkspacePath = join(runtimePath, "jupyter-workspaces");
+    const expectedKernelSpecPath = join(runtimePath, "jupyter-path", "kernels", "qdevbot-analysis", "kernel.json");
+    const expectedLogPath = join(runtimePath, "jupyter.log");
+    const outsideManifestBefore = exactFilesystemManifest(outsidePath);
+    const driver = new LocalDesktopRuntimeDriver({
+      projectPath,
+      runtimeRoot,
+      pythonPath: fakeRuntime.pythonPath,
+      startTimeoutMs: 2_000,
+    });
+    const internals = driver as unknown as FakeProjectServerInternals;
+    interface RuntimeWindowEvidence {
+      childStarted: boolean;
+      configExists: boolean;
+      kernelSpecExists: boolean;
+      logExists: boolean;
+      receiptExists: boolean;
+      spawnExists: boolean;
+      workspaceExists: boolean;
+    }
+    type WindowObservation =
+      | {
+          kind: "replacement-completed";
+          evidence: RuntimeWindowEvidence;
+          internalsBefore: ProjectServerInternalsSnapshot;
+          parkedManifestBefore: Array<Record<string, unknown>>;
+          projectManifestBefore: Array<Record<string, unknown>>;
+        }
+      | { kind: "window-closed"; evidence: RuntimeWindowEvidence };
+    let markReplacementCompleted!: () => void;
+    const replacementCompleted = new Promise<void>((resolve) => { markReplacementCompleted = resolve; });
+    let resolveWindowObservation!: (observation: WindowObservation) => void;
+    let rejectWindowObservation!: (error: Error) => void;
+    const windowObserved = new Promise<WindowObservation>((resolve, reject) => {
+      resolveWindowObservation = resolve;
+      rejectWindowObservation = reject;
+    });
+    let observationRecorded = false;
+    let runtimeWatcher!: ReturnType<typeof watch>;
+    const observeRuntimeWindow = (): void => {
+      if (observationRecorded || !existsSync(runtimePath)) return;
+      try {
+        const runtimeEntry = lstatSync(runtimePath);
+        if (!runtimeEntry.isDirectory() || runtimeEntry.isSymbolicLink()) {
+          throw new Error("Observed Project runtime leaf was not the canonical directory.");
+        }
+        const evidence: RuntimeWindowEvidence = {
+          childStarted: internals.child !== null,
+          configExists: existsSync(expectedConfigPath),
+          kernelSpecExists: existsSync(expectedKernelSpecPath),
+          logExists: existsSync(expectedLogPath),
+          receiptExists: existsSync(fakeRuntime.requestLedgerPath),
+          spawnExists: existsSync(fakeRuntime.spawnLedgerPath),
+          workspaceExists: existsSync(expectedWorkspacePath),
+        };
+        const sensitiveArtifactOrChildStarted = (
+          evidence.configExists
+          || evidence.logExists
+          || evidence.receiptExists
+          || evidence.spawnExists
+          || evidence.childStarted
+        );
+        observationRecorded = true;
+        runtimeWatcher.close();
+        if (sensitiveArtifactOrChildStarted) {
+          resolveWindowObservation({ kind: "window-closed", evidence });
+          return;
+        }
+        // Empty workspace/runtime directories and the analysis kernelspec are
+        // preparatory bytes already written into the verified inode. They do
+        // not close the later name-based config/log/spawn replacement window;
+        // their exact state is captured with the parked manifest below.
+        const internalsBefore = captureProjectServerInternals(driver, internals);
+        const projectManifestBefore = exactFilesystemManifest(projectPath);
+        renameSync(runtimePath, parkedRuntimePath);
+        const parkedManifestBefore = exactFilesystemManifest(parkedRuntimePath);
+        symlinkSync(outsidePath, runtimePath);
+        markReplacementCompleted();
+        resolveWindowObservation({
+          kind: "replacement-completed",
+          evidence,
+          internalsBefore,
+          parkedManifestBefore,
+          projectManifestBefore,
+        });
+      } catch (error) {
+        observationRecorded = true;
+        runtimeWatcher.close();
+        rejectWindowObservation(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
+    runtimeWatcher = watch(runtimeRoot, { persistent: false }, observeRuntimeWindow);
+    runtimeWatcher.once("error", (error) => {
+      if (observationRecorded) return;
+      observationRecorded = true;
+      rejectWindowObservation(error);
+    });
+
+    const startOutcomePromise = driver.startProjectServer(projectPath).then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (error: unknown) => ({
+        status: "rejected" as const,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    // Public async methods execute synchronously to their first await. Inspect
+    // that exact same-turn state before either the watcher or startup Promise
+    // can resume. Deferred implementations leave runtimePath absent and are
+    // assessed later by the already-installed watcher.
+    observeRuntimeWindow();
+
+    try {
+      const observation = await windowObserved;
+      const outcome = await startOutcomePromise;
+      if (observation.kind === "replacement-completed") {
+        await replacementCompleted;
+        expect.soft(observation.evidence).toMatchObject({
+          childStarted: false,
+          configExists: false,
+          logExists: false,
+          receiptExists: false,
+          spawnExists: false,
+        });
+        expect.soft(outcome).toMatchObject({
+          status: "rejected",
+          error: expect.stringMatching(/runtime|directory|changed|replace|symbolic|symlink|canonical|contain|unsafe/i),
+        });
+        expect.soft(exactFilesystemManifest(outsidePath), "no config, log, runtime, or child receipt may be redirected outside")
+          .toEqual(outsideManifestBefore);
+        expect.soft(exactFilesystemManifest(parkedRuntimePath), "the already-verified runtime inode must not be mutated after its name is replaced")
+          .toEqual(observation.parkedManifestBefore);
+        expect.soft(exactFilesystemManifest(projectPath), "a rejected replacement must not mutate Project or broker state")
+          .toEqual(observation.projectManifestBefore);
+        expect.soft(existsSync(fakeRuntime.spawnLedgerPath), "no Jupyter child may start from a replaced runtime directory")
+          .toBe(false);
+        expectProjectServerInternalsPreserved(
+          driver,
+          internals,
+          observation.internalsBefore,
+          "after rejected runtime replacement",
+        );
+      } else {
+        expect.soft(outcome, "a closed replacement window must complete canonical startup").toMatchObject({
+          status: "fulfilled",
+          value: { url: expect.stringMatching(/^http:\/\/localhost:\d+\/lab\?token=/) },
+        });
+        expect.soft(exactFilesystemManifest(outsidePath), "closed-window startup must leave the outside target exact")
+          .toEqual(outsideManifestBefore);
+        expect.soft(lstatSync(runtimePath).isDirectory()).toBe(true);
+        expect.soft(lstatSync(runtimePath).isSymbolicLink()).toBe(false);
+        const canonicalRuntimeRoot = realpathSync(runtimeRoot);
+        const canonicalRuntimePath = realpathSync(runtimePath);
+        expect.soft(canonicalRuntimePath.startsWith(`${canonicalRuntimeRoot}/`)).toBe(true);
+        for (const path of [expectedConfigPath, expectedWorkspacePath, expectedLogPath]) {
+          expect.soft(existsSync(path), `closed-window artifact exists: ${path}`).toBe(true);
+          if (existsSync(path)) expect.soft(realpathSync(path).startsWith(`${canonicalRuntimePath}/`), path).toBe(true);
+        }
+        const spawnRecords = existsSync(fakeRuntime.spawnLedgerPath)
+          ? readFileSync(fakeRuntime.spawnLedgerPath, "utf8").trim().split("\n").filter(Boolean)
+            .map((line) => JSON.parse(line) as { configPath: string; cwd: string; pid: number; workspacePath: string })
+          : [];
+        expect.soft(spawnRecords).toHaveLength(1);
+        expect.soft(spawnRecords[0]).toMatchObject({
+          configPath: expectedConfigPath,
+          cwd: realpathSync(projectPath),
+          pid: expect.any(Number),
+          workspacePath: expectedWorkspacePath,
+        });
+        if (spawnRecords[0]) {
+          expect.soft(realpathSync(spawnRecords[0].configPath).startsWith(`${canonicalRuntimePath}/`)).toBe(true);
+          expect.soft(realpathSync(spawnRecords[0].workspacePath).startsWith(`${canonicalRuntimePath}/`)).toBe(true);
+        }
+        expect.soft(internals.projectPath).toBe(realpathSync(projectPath));
+        expect.soft(internals.runtimePath).toBe(runtimePath);
+        expect.soft(internals.child?.pid).toBe(spawnRecords[0]?.pid);
+        expect.soft(internals.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+        expect.soft(internals.token).toMatch(/^[a-f0-9]{64}$/);
+        expect.soft(internals.controlBinding).toBeNull();
+        expect.soft(internals.deviceWriteBroker).not.toBeNull();
+      }
+    } finally {
+      runtimeWatcher.close();
+      await driver.stopProjectServer();
+    }
+  });
+
+  it("rejects a configured runtime root nested in the HOME-global Jupyter workspace before filesystem or process mutation", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-global-workspace-runtime-root-"));
+    roots.push(root);
+    const projectPath = join(root, "project");
+    DesktopProjectStore.create(projectPath, "Global workspace runtime root");
+    const globalWorkspaceDirectories = [
+      join(homedir(), ".jupyter"),
+      join(homedir(), ".jupyter", "lab"),
+      join(homedir(), ".jupyter", "lab", "workspaces"),
+    ];
+    const createdGlobalWorkspaceDirectories = globalWorkspaceDirectories.filter((path) => !existsSync(path));
+    const globalWorkspacePath = globalWorkspaceDirectories[2]!;
+    mkdirSync(globalWorkspacePath, { recursive: true, mode: 0o700 });
+    const canonicalGlobalWorkspacePath = realpathSync(globalWorkspacePath);
+    const runtimeLeaf = `qdevbot-runtime-test-${randomUUID()}`;
+    const runtimeRoot = join(globalWorkspacePath, runtimeLeaf);
+    const canonicalRequestedRuntimeRoot = join(canonicalGlobalWorkspacePath, runtimeLeaf);
+    expect(canonicalRequestedRuntimeRoot.startsWith(`${canonicalGlobalWorkspacePath}/`)).toBe(true);
+    expect(existsSync(runtimeRoot)).toBe(false);
+    const runtimePath = join(runtimeRoot, sha256(realpathSync(projectPath)).slice(0, 16));
+    const configPath = join(runtimePath, "jupyter_server_config.py");
+    const workspacePath = join(runtimePath, "jupyter-workspaces");
+    const logPath = join(runtimePath, "jupyter.log");
+    const fakeRuntime = writeFakeJupyterRuntime(root);
+    const driver = new LocalDesktopRuntimeDriver({
+      runtimeRoot,
+      pythonPath: fakeRuntime.pythonPath,
+      startTimeoutMs: 2_000,
+    });
+    const projectManifestBefore = exactFilesystemManifest(projectPath);
+    const globalWorkspaceBefore = immediateDirectoryMetadata(globalWorkspacePath);
+
+    try {
+      const outcome = await driver.startProjectServer(projectPath).then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (error: unknown) => ({
+          status: "rejected" as const,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      expect.soft(outcome).toMatchObject({
+        status: "rejected",
+        error: expect.stringMatching(/runtime|global|Jupyter|workspace|contain|unsafe/i),
+      });
+      for (const path of [runtimeRoot, runtimePath, configPath, workspacePath, logPath]) {
+        expect.soft(existsSync(path), `the rejected global-Jupyter path must remain absent: ${path}`).toBe(false);
+      }
+      expect.soft(existsSync(fakeRuntime.spawnLedgerPath), "the rejected runtime root must not reach child spawn")
+        .toBe(false);
+      expect.soft(exactFilesystemManifest(projectPath), "global-workspace rejection must not initialize Project broker state")
+        .toEqual(projectManifestBefore);
+      expectBrokerUnavailable(driver, "after rejecting global-Jupyter runtime root");
+      await expectKernelUnavailable(driver, projectPath, "after rejecting global-Jupyter runtime root");
+    } finally {
+      await driver.stopProjectServer();
+      rmSync(runtimeRoot, { recursive: true, force: true });
+      expect.soft(
+        immediateDirectoryMetadata(globalWorkspacePath),
+        "a rejected HOME-global workspace root must leave its immediate entries and metadata exactly unchanged",
+      ).toEqual(globalWorkspaceBefore);
+      for (const path of [...createdGlobalWorkspaceDirectories].reverse()) {
+        if (existsSync(path) && readdirSync(path).length === 0) rmdirSync(path);
+      }
+    }
+  });
+
+  it("rejects a concurrent cross-Project start before the winner candidate is mutated or released", async () => {
+    expectSynchronousProjectStartReservationStructure();
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-concurrent-cross-project-start-"));
+    roots.push(root);
+    const projectA = join(root, "project-a");
+    const projectB = join(root, "project-b");
+    DesktopProjectStore.create(projectA, "Concurrent winner A");
+    DesktopProjectStore.create(projectB, "Concurrent loser B");
+    let projectABefore = exactFilesystemManifest(projectA);
+    let projectBBefore = exactFilesystemManifest(projectB);
+    const runtimeRoot = join(root, "runtime");
+    const runtimeA = join(runtimeRoot, sha256(realpathSync(projectA)).slice(0, 16));
+    const runtimeB = join(runtimeRoot, sha256(realpathSync(projectB)).slice(0, 16));
+    const fakeRuntime = writeBarrieredFakeJupyterRuntime(root, "valid", true);
+    const driver = new LocalDesktopRuntimeDriver({
+      runtimeRoot,
+      pythonPath: fakeRuntime.pythonPath,
+      startTimeoutMs: 2_000,
+    });
+    mkdirSync(runtimeRoot, { mode: 0o700 });
+    const permissionFence = [runtimeRoot]
+      .map((path) => ({ path, mode: lstatSync(path).mode & 0o777 }));
+    let permissionsRestored = false;
+    const restorePermissions = (): void => {
+      if (permissionsRestored) return;
+      for (const entry of permissionFence) chmodSync(entry.path, entry.mode);
+      permissionsRestored = true;
+    };
+    for (const entry of permissionFence) chmodSync(entry.path, 0o500);
+    await new Promise<void>((resolveQuiescent) => setTimeout(resolveQuiescent, 100));
+    const phaseOneProjectBMutations = filesystemMutationJournal(join(projectB, ".qdevbot"));
+    const phaseOneRuntimeMutations = filesystemMutationJournal(runtimeRoot);
+    let phaseOneRuntimeClosed = false;
+    let phaseTwoMutations: ReturnType<typeof filesystemMutationJournal> | undefined;
+    let phaseTwoRuntimeMutations: ReturnType<typeof filesystemMutationJournal> | undefined;
+    await Promise.all([
+      phaseOneProjectBMutations.drainTurns(32),
+      phaseOneRuntimeMutations.drainTurns(32),
+    ]);
+    phaseOneProjectBMutations.events.length = 0;
+    phaseOneRuntimeMutations.events.length = 0;
+    const publishedChildren: ChildProcess[] = [];
+    const childProcessChannel = channel("child_process");
+    const childProcessSubscriber = (message: unknown): void => {
+      const child = (message as { process?: unknown } | null)?.process;
+      if (!child || typeof child !== "object" || typeof (child as { once?: unknown }).once !== "function") return;
+      publishedChildren.push(child as ChildProcess);
+    };
+    childProcessChannel.subscribe(childProcessSubscriber);
+    let reservationProven = false;
+    const winner = driver.startProjectServer(projectA);
+    const winnerLatch = settlementLatch(winner);
+    const driverStateBeforeLoser = driverOwnStateSnapshot(driver);
+    const manifestsBetweenCalls = {
+      projectA: exactFilesystemManifest(projectA),
+      projectB: exactFilesystemManifest(projectB),
+      runtimeRoot: exactFilesystemManifest(runtimeRoot),
+    };
+    const loser = driver.startProjectServer(projectB);
+    const loserLatch = settlementLatch(loser);
+
+    try {
+      const loserOutcome = await loserLatch.drainMicrotasks();
+      const winnerFenceOutcome = await winnerLatch.drainMicrotasks();
+      expect.soft(loserOutcome).toMatchObject({
+        status: "rejected",
+        error: expect.stringMatching(/Project|boundar|start|progress|runtime/i),
+      });
+      if (loserOutcome?.status === "rejected") expect.soft(loserOutcome.error).not.toMatch(/EACCES|permission denied/i);
+      expect.soft(winnerFenceOutcome, "the reserved winner remains pending behind the permission fence").toBeUndefined();
+      expect.soft(
+        driverOwnStateSnapshot(driver),
+        "cross-Project rejection must preserve every own driver descriptor/value/container/child identity",
+      ).toEqual(driverStateBeforeLoser);
+      expect.soft(
+        publishedChildren,
+        "the permission-fenced interval must publish zero child processes before loser rejection",
+      ).toEqual([]);
+      expect.soft(exactFilesystemManifest(projectA)).toEqual(manifestsBetweenCalls.projectA);
+      expect.soft(exactFilesystemManifest(projectB)).toEqual(manifestsBetweenCalls.projectB);
+      expect.soft(exactFilesystemManifest(runtimeRoot)).toEqual(manifestsBetweenCalls.runtimeRoot);
+      reservationProven = loserOutcome?.status === "rejected" && winnerFenceOutcome === undefined;
+      await Promise.all([
+        phaseOneProjectBMutations.drainTurns(32),
+        phaseOneRuntimeMutations.drainTurns(32),
+      ]);
+      expect.soft(
+        phaseOneProjectBMutations.events,
+        "phase 1 must journal zero Project-B/.qdevbot events from before either public call through loser rejection",
+      ).toEqual([]);
+      expect.soft(
+        phaseOneRuntimeMutations.events.filter(({ path }) => pathIsAtOrWithin(path, runtimeB)),
+        "phase 1 must journal zero runtime-B/config events from before either public call through loser rejection",
+      ).toEqual([]);
+      phaseOneRuntimeMutations.close();
+      phaseOneRuntimeClosed = true;
+      restorePermissions();
+      phaseTwoMutations = filesystemMutationJournal(root);
+      phaseTwoRuntimeMutations = filesystemMutationJournal(runtimeRoot);
+      projectABefore = exactFilesystemManifest(projectA);
+      projectBBefore = exactFilesystemManifest(projectB);
+      if (!reservationProven) {
+        await waitForFilesystemSignal(fakeRuntime.spawnedPath, 500).catch(() => {});
+        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await Promise.allSettled([winner, loser]);
+        return;
+      }
+      await waitForFilesystemSignal(fakeRuntime.spawnedPath);
+      await phaseTwoMutations.drainTurns();
+      const spawned = JSON.parse(readFileSync(fakeRuntime.spawnedPath, "utf8")) as { pid: number; configPath: string };
+      expect.soft(processIsAlive(spawned.pid)).toBe(true);
+      expect.soft(spawned.configPath).toBe(join(runtimeA, "jupyter_server_config.py"));
+      expect.soft(publishedChildren).toHaveLength(1);
+      expect.soft(publishedChildren[0] && {
+        pid: publishedChildren[0].pid,
+        spawnfile: publishedChildren[0].spawnfile,
+        spawnargs: publishedChildren[0].spawnargs,
+      }).toEqual({
+        pid: spawned.pid,
+        spawnfile: fakeRuntime.pythonPath,
+        spawnargs: [
+          fakeRuntime.pythonPath,
+          "-I",
+          "-S",
+          "-c",
+          expect.stringMatching(/runpy.*jupyter/i),
+          "lab",
+          "--no-browser",
+          `--config=${join(runtimeA, "jupyter_server_config.py")}`,
+        ],
+      });
+      expectBrokerUnavailable(driver, "winner child spawned but not attested");
+      await expectKernelUnavailable(driver, projectA, "winner child spawned but not attested");
+      const winnerRuntimeBeforeLoser = exactFilesystemManifest(runtimeA);
+      const spawnBeforeLoser = jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath);
+      expect.soft(spawnBeforeLoser, "only the synchronously reserved Project A start may spawn").toHaveLength(1);
+      const requestBeforeLoser = exactFilesystemManifest(fakeRuntime.requestLedgerPath);
+
+      expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+      expect.soft(exactFilesystemManifest(projectB)).toEqual(projectBBefore);
+      expect.soft(exactFilesystemManifest(runtimeA), "loser must not rewrite the winner candidate").toEqual(winnerRuntimeBeforeLoser);
+      expect.soft(existsSync(runtimeB), "loser must not create a runtime candidate").toBe(false);
+      expect.soft(phaseTwoMutations.events.filter(({ path }) => (
+        pathIsAtOrWithin(path, projectA)
+      )), "pre-commit winner must produce zero Project-A/broker entry events")
+        .toEqual([]);
+      expect.soft(phaseOneProjectBMutations.events, "cross-Project loser must produce zero Project-B/broker entry events")
+        .toEqual([]);
+      expect.soft(phaseTwoRuntimeMutations.events.filter(({ path }) => pathIsAtOrWithin(path, runtimeB)), "cross-Project loser must produce zero runtime-B/config events")
+        .toEqual([]);
+      expect.soft(jsonLines<{ phase: string; pid: number; configPath: string }>(fakeRuntime.candidateJournalPath)).toEqual([{
+        phase: "child-spawned",
+        pid: spawned.pid,
+        configPath: join(runtimeA, "jupyter_server_config.py"),
+      }]);
+      const configAEvents = phaseTwoMutations.events.filter(({ path }) => path === join(runtimeA, "jupyter_server_config.py"));
+      expect.soft(configAEvents.length, "the winner must have exactly one candidate config event sequence before its child blocks")
+        .toBeGreaterThan(0);
+      await phaseTwoMutations.drainTurns(32);
+      expect.soft(phaseTwoMutations.events.filter(({ path }) => path === join(runtimeA, "jupyter_server_config.py")))
+        .toEqual(configAEvents);
+      expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toEqual(spawnBeforeLoser);
+      expect.soft(exactFilesystemManifest(fakeRuntime.requestLedgerPath)).toEqual(requestBeforeLoser);
+      expect.soft(processIsAlive(spawned.pid), "winner candidate must remain alive after loser rejection").toBe(true);
+      expectBrokerUnavailable(driver, "cross-Project loser rejected");
+
+      const consumptionSignal = waitForFilesystemSignal(fakeRuntime.consumptionLedgerPath);
+      writeFileSync(fakeRuntime.consumptionReleasePath, "release winner config", { mode: 0o600 });
+      await consumptionSignal;
+      await waitForFilesystemSignal(fakeRuntime.httpReadyPath);
+      const winnerObserver = startUncommittedRuntimeObserver(driver, winnerLatch, "cross-Project winner HTTP-ready barrier");
+      await winnerObserver.observeFor(650);
+      expectBrokerUnavailable(driver, "winner HTTP-ready but unattested");
+      const auditSignal = waitForFilesystemSignal(fakeRuntime.attestationAuditPath);
+      writeFileSync(fakeRuntime.attestationReleasePath, "release winner attestation", { mode: 0o600 });
+      await auditSignal;
+      const winnerAudit = jsonLines<{
+        challenge: unknown;
+        validAttestation: Record<string, unknown> | null;
+        emittedAttestation: Record<string, unknown> | null;
+      }>(fakeRuntime.attestationAuditPath);
+      const winnerChallenge = winnerAudit[0]?.challenge;
+      if (
+        winnerAudit.length === 1
+        && typeof winnerChallenge === "string"
+        && /^(?:[A-Fa-f0-9]{64,}|[A-Za-z0-9_+\/-]{43,}={0,2})$/.test(winnerChallenge)
+        && winnerAudit[0]?.validAttestation !== null
+        && JSON.stringify(winnerAudit[0]?.emittedAttestation) === JSON.stringify(winnerAudit[0]?.validAttestation)
+      ) winnerObserver.allowExpectedCommit();
+      writeFileSync(fakeRuntime.attestationEmissionReleasePath, "emit audited winner attestation", { mode: 0o600 });
+      const winnerOutcome = await boundedOutcome(winner, 2_000, "attested winner startup");
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+      await winnerObserver.stopAndAssert();
+      expect.soft(winnerOutcome).toMatchObject({
+        status: "fulfilled",
+        value: { url: expect.stringMatching(/^http:\/\/localhost:\d+\/lab\?token=/) },
+      });
+      expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toHaveLength(1);
+      expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.consumptionLedgerPath)).toEqual([
+        expect.objectContaining({ pid: spawned.pid, status: "consumed", configPath: join(runtimeA, "jupyter_server_config.py") }),
+      ]);
+      expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.attestationAuditPath)).toHaveLength(1);
+      expect.soft(jsonLines<{ phase: string }>(fakeRuntime.candidateJournalPath).map(({ phase }) => phase)).toEqual([
+        "child-spawned",
+        "config-consumed",
+        "http-ready",
+        "attestation-audited",
+      ]);
+      const broker = driver.getDeviceWriteBroker();
+      expect.soft(broker.ledgerPath.startsWith(`${realpathSync(projectA)}/.qdevbot/`)).toBe(true);
+      expect.soft(broker.ledgerPath.startsWith(`${realpathSync(projectB)}/`)).toBe(false);
+      expect.soft(exactFilesystemManifest(projectB)).toEqual(projectBBefore);
+      expect.soft(publishedChildren, "winner settlement must retain exactly one published child").toHaveLength(1);
+    } finally {
+      try {
+        if (!phaseOneRuntimeClosed) {
+          await Promise.all([
+            phaseOneProjectBMutations.drainTurns(32),
+            phaseOneRuntimeMutations.drainTurns(32),
+          ]);
+          expect.soft(
+            phaseOneProjectBMutations.events,
+            "phase 1 failure cleanup must still expose zero Project-B events before permission restoration",
+          ).toEqual([]);
+          expect.soft(
+            phaseOneRuntimeMutations.events.filter(({ path }) => pathIsAtOrWithin(path, runtimeB)),
+            "phase 1 failure cleanup must still expose zero runtime-B events before permission restoration",
+          ).toEqual([]);
+          phaseOneRuntimeMutations.close();
+          phaseOneRuntimeClosed = true;
+        }
+        restorePermissions();
+        phaseTwoMutations ??= filesystemMutationJournal(root);
+        phaseTwoRuntimeMutations ??= filesystemMutationJournal(runtimeRoot);
+        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await driver.stopProjectServer();
+        await Promise.all([
+          phaseTwoMutations.drainTurns(32),
+          phaseOneProjectBMutations.drainTurns(32),
+          phaseTwoRuntimeMutations.drainTurns(32),
+        ]);
+        expect.soft(
+          phaseOneProjectBMutations.events,
+          "cross-Project loser must have zero Project-B/.qdevbot events through winner settlement and final cleanup",
+        ).toEqual([]);
+        expect.soft(
+          phaseTwoRuntimeMutations.events.filter(({ path }) => pathIsAtOrWithin(path, runtimeB)),
+          "cross-Project loser must have zero runtime-B events through final cleanup",
+        ).toEqual([]);
+        expect.soft(
+          publishedChildren,
+          reservationProven
+            ? "winner cleanup must not publish a second child process"
+            : "failed reservation setup must not publish a child process during cleanup",
+        ).toHaveLength(reservationProven ? 1 : 0);
+      } finally {
+        childProcessChannel.unsubscribe(childProcessSubscriber);
+        phaseTwoMutations?.close();
+        phaseOneProjectBMutations.close();
+        phaseTwoRuntimeMutations?.close();
+      }
+    }
+  });
+
+  it("semantically rejects a concurrent same-Project start without duplicate candidate mutation", async () => {
+    expectSynchronousProjectStartReservationStructure();
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-concurrent-same-project-start-"));
+    roots.push(root);
+    const projectPath = join(root, "project");
+    DesktopProjectStore.create(projectPath, "Concurrent same Project");
+    let projectBefore = exactFilesystemManifest(projectPath);
+    const runtimeRoot = join(root, "runtime");
+    const runtimePath = join(runtimeRoot, sha256(realpathSync(projectPath)).slice(0, 16));
+    const fakeRuntime = writeBarrieredFakeJupyterRuntime(root, "valid", true);
+    const driver = new LocalDesktopRuntimeDriver({ runtimeRoot, pythonPath: fakeRuntime.pythonPath, startTimeoutMs: 4_000 });
+    mkdirSync(runtimeRoot, { mode: 0o700 });
+    const permissionFence = [runtimeRoot, join(projectPath, ".qdevbot")]
+      .map((path) => ({ path, mode: lstatSync(path).mode & 0o777 }));
+    let permissionsRestored = false;
+    const restorePermissions = (): void => {
+      if (permissionsRestored) return;
+      for (const entry of permissionFence) chmodSync(entry.path, entry.mode);
+      permissionsRestored = true;
+    };
+    for (const entry of permissionFence) chmodSync(entry.path, 0o500);
+    const mutations = filesystemMutationJournal(root);
+    const first = driver.startProjectServer(projectPath);
+    const firstLatch = settlementLatch(first);
+    const manifestsBetweenCalls = {
+      project: exactFilesystemManifest(projectPath),
+      runtimeRoot: exactFilesystemManifest(runtimeRoot),
+    };
+    const second = driver.startProjectServer(projectPath);
+    const secondLatch = settlementLatch(second);
+
+    try {
+      const secondBeforeRelease = await secondLatch.drainMicrotasks();
+      const firstFenceOutcome = await firstLatch.drainMicrotasks();
+      expect.soft(secondBeforeRelease).toMatchObject({
+        status: "rejected",
+        error: expect.stringMatching(/start|progress|Project|runtime|ready|concurrent|reservation/i),
+      });
+      if (secondBeforeRelease?.status === "rejected") expect.soft(secondBeforeRelease.error).not.toMatch(/EACCES|permission denied/i);
+      expect.soft(firstFenceOutcome, "the first same-Project reservation remains pending behind the permission fence")
+        .toBeUndefined();
+      expect.soft(exactFilesystemManifest(projectPath)).toEqual(manifestsBetweenCalls.project);
+      expect.soft(exactFilesystemManifest(runtimeRoot)).toEqual(manifestsBetweenCalls.runtimeRoot);
+      const reservationProven = secondBeforeRelease?.status === "rejected" && firstFenceOutcome === undefined;
+      restorePermissions();
+      projectBefore = exactFilesystemManifest(projectPath);
+      if (!reservationProven) {
+        await waitForFilesystemSignal(fakeRuntime.spawnedPath, 500).catch(() => {});
+        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await Promise.allSettled([first, second]);
+        return;
+      }
+      await waitForFilesystemSignal(fakeRuntime.spawnedPath);
+      await mutations.drainTurns();
+      const spawned = JSON.parse(readFileSync(fakeRuntime.spawnedPath, "utf8")) as { pid: number };
+      const runtimeBeforeSecond = exactFilesystemManifest(runtimePath);
+      const spawnBeforeSecond = jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath);
+      expect.soft(spawnBeforeSecond, "back-to-back same-Project starts share one candidate child").toHaveLength(1);
+      expectBrokerUnavailable(driver, "first same-Project candidate spawned");
+      expect.soft(exactFilesystemManifest(runtimePath)).toEqual(runtimeBeforeSecond);
+      expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toEqual(spawnBeforeSecond);
+      expect.soft(exactFilesystemManifest(projectPath)).toEqual(projectBefore);
+      expect.soft(processIsAlive(spawned.pid)).toBe(true);
+      expectBrokerUnavailable(driver, "second same-Project call observed before release");
+      expect.soft(jsonLines<{ phase: string }>(fakeRuntime.candidateJournalPath).map(({ phase }) => phase))
+        .toEqual(["child-spawned"]);
+      const configEventsAfterFirstSpawn = mutations.events.filter(({ path }) => path === join(runtimePath, "jupyter_server_config.py"));
+      expect.soft(configEventsAfterFirstSpawn.length, "the one reserved candidate must create/write one observable config sequence")
+        .toBeGreaterThan(0);
+      await mutations.drainTurns(32);
+      expect.soft(mutations.events.filter(({ path }) => path === join(runtimePath, "jupyter_server_config.py")),
+        "the back-to-back second call must not rewrite the first candidate config across any event-loop turn")
+        .toEqual(configEventsAfterFirstSpawn);
+
+      writeFileSync(fakeRuntime.consumptionReleasePath, "release same-Project config", { mode: 0o600 });
+      await waitForFilesystemSignal(fakeRuntime.consumptionLedgerPath);
+      await waitForFilesystemSignal(fakeRuntime.httpReadyPath);
+      const firstObserver = startUncommittedRuntimeObserver(driver, firstLatch, "same-Project HTTP-ready barrier");
+      await firstObserver.observeFor(650);
+      writeFileSync(fakeRuntime.attestationReleasePath, "release same-Project attestation", { mode: 0o600 });
+      await waitForFilesystemSignal(fakeRuntime.attestationAuditPath);
+      const firstAudit = jsonLines<{
+        challenge: unknown;
+        validAttestation: Record<string, unknown> | null;
+        emittedAttestation: Record<string, unknown> | null;
+      }>(fakeRuntime.attestationAuditPath);
+      const firstChallenge = firstAudit[0]?.challenge;
+      const exactAuditProven = (
+        firstAudit.length === 1
+        && typeof firstChallenge === "string"
+        && /^(?:[A-Fa-f0-9]{64,}|[A-Za-z0-9_+\/-]{43,}={0,2})$/.test(firstChallenge)
+        && firstAudit[0]?.validAttestation !== null
+        && JSON.stringify(firstAudit[0]?.emittedAttestation) === JSON.stringify(firstAudit[0]?.validAttestation)
+      );
+      if (exactAuditProven) firstObserver.allowExpectedCommit();
+      writeFileSync(fakeRuntime.attestationEmissionReleasePath, "emit audited same-Project attestation", { mode: 0o600 });
+      const firstOutcome = await boundedOutcome(first, 2_000, "first same-Project start");
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+      await firstObserver.stopAndAssert();
+      expect.soft(firstOutcome).toMatchObject({ status: "fulfilled", value: { url: expect.any(String) } });
+      expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toHaveLength(1);
+      expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.consumptionLedgerPath)).toHaveLength(1);
+      expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.attestationAuditPath)).toHaveLength(1);
+      expect.soft(jsonLines<{ phase: string }>(fakeRuntime.candidateJournalPath).map(({ phase }) => phase)).toEqual([
+        "child-spawned",
+        "config-consumed",
+        "http-ready",
+        "attestation-audited",
+      ]);
+      expect.soft(driver.getDeviceWriteBroker().ledgerPath.startsWith(`${realpathSync(projectPath)}/.qdevbot/`)).toBe(true);
+    } finally {
+      restorePermissions();
+      mutations.close();
+      stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+      await driver.stopProjectServer();
+    }
+  });
+
+  const kernelspecSymlinkCases = (["jupyter-path-directory", "kernels-directory", "analysis-directory", "kernel-json"] as const)
+    .flatMap((symlinkLevel) => (["outside", "contained"] as const).map((targetLocation) => ({ symlinkLevel, targetLocation })));
+
+  it.each(kernelspecSymlinkCases)(
+    "rejects a nested analysis-kernelspec $symlinkLevel symlink to a $targetLocation target without target or formal-runtime mutation",
+    async ({ symlinkLevel, targetLocation }) => {
+      const root = mkdtempSync(join(tmpdir(), `qdevbot-nested-kernelspec-${symlinkLevel}-${targetLocation}-`));
+      roots.push(root);
+      const projectA = join(root, "project-a");
+      const projectB = join(root, "project-b");
+      DesktopProjectStore.create(projectA, "Symlink Project A");
+      DesktopProjectStore.create(projectB, "Clean retry Project B");
+      const projectABefore = exactFilesystemManifest(projectA);
+      const projectBBefore = exactFilesystemManifest(projectB);
+      const runtimeRoot = join(root, "runtime");
+      const runtimeA = join(runtimeRoot, sha256(realpathSync(projectA)).slice(0, 16));
+      const jupyterPath = join(runtimeA, "jupyter-path");
+      const kernelsPath = join(jupyterPath, "kernels");
+      const analysisPath = join(kernelsPath, "qdevbot-analysis");
+      const kernelJsonPath = join(analysisPath, "kernel.json");
+      const outside = join(root, "outside");
+      mkdirSync(runtimeA, { recursive: true, mode: 0o700 });
+      mkdirSync(outside, { mode: 0o700 });
+      const outsideMarker = join(outside, "marker.bin");
+      writeFileSync(outsideMarker, Buffer.from([0x00, 0x51, 0x44, 0x42, 0xff]), { mode: 0o600 });
+      const targetRoot = targetLocation === "outside" ? outside : join(runtimeA, "contained-symlink-targets");
+      if (targetLocation === "contained") mkdirSync(targetRoot, { mode: 0o700 });
+      let symlinkPath: string;
+      let targetPath: string;
+      if (symlinkLevel === "jupyter-path-directory") {
+        symlinkPath = jupyterPath;
+        targetPath = join(targetRoot, "jupyter-path-target");
+        mkdirSync(targetPath, { mode: 0o700 });
+        symlinkSync(targetPath, symlinkPath);
+      } else if (symlinkLevel === "kernels-directory") {
+        mkdirSync(jupyterPath, { mode: 0o700 });
+        symlinkPath = kernelsPath;
+        targetPath = join(targetRoot, "kernels-target");
+        mkdirSync(targetPath, { mode: 0o700 });
+        symlinkSync(targetPath, symlinkPath);
+      } else if (symlinkLevel === "analysis-directory") {
+        mkdirSync(kernelsPath, { recursive: true, mode: 0o700 });
+        symlinkPath = analysisPath;
+        targetPath = join(targetRoot, "analysis-target");
+        mkdirSync(targetPath, { mode: 0o700 });
+        symlinkSync(targetPath, symlinkPath);
+      } else {
+        mkdirSync(analysisPath, { recursive: true, mode: 0o700 });
+        targetPath = join(targetRoot, "kernel-target.json");
+        writeFileSync(targetPath, `${targetLocation} kernel target remains exact\n`, { mode: 0o600 });
+        symlinkPath = kernelJsonPath;
+        symlinkSync(targetPath, symlinkPath);
+      }
+      const runtimeABefore = exactFilesystemManifest(runtimeA);
+      const outsideBefore = exactFilesystemManifest(outside);
+      const targetBefore = exactFilesystemManifest(targetPath);
+      const fakeRuntime = writeFakeJupyterRuntime(root);
+      const driver = new LocalDesktopRuntimeDriver({ runtimeRoot, pythonPath: fakeRuntime.pythonPath, startTimeoutMs: 1_000 });
+
+      try {
+        const outcome = await boundedOutcome(
+          driver.startProjectServer(projectA),
+          2_000,
+          `${symlinkLevel} kernelspec rejection`,
+        );
+        expect.soft(outcome).toMatchObject({
+          status: "rejected",
+          error: expect.stringMatching(/symlink|symbolic|kernel|regular|directory|contain|escape/i),
+        });
+        expect.soft(exactFilesystemManifest(runtimeA)).toEqual(runtimeABefore);
+        expect.soft(exactFilesystemManifest(outside)).toEqual(outsideBefore);
+        expect.soft(exactFilesystemManifest(targetPath), "symlink rejection must preserve the exact target inode/tree")
+          .toEqual(targetBefore);
+        expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+        expect.soft(exactFilesystemManifest(projectB)).toEqual(projectBBefore);
+        expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toEqual([]);
+        expectBrokerUnavailable(driver, `${symlinkLevel} rejection`);
+        await expectKernelUnavailable(driver, projectA, `${symlinkLevel} rejection`);
+
+        rmSync(symlinkPath);
+        const recovery = await boundedOutcome(
+          driver.startProjectServer(projectB),
+          2_000,
+          `${symlinkLevel} clean Project B retry`,
+        );
+        expect.soft(recovery).toMatchObject({
+          status: "fulfilled",
+          value: { url: expect.stringMatching(/^http:\/\/localhost:\d+\/lab\?token=/) },
+        });
+        expect.soft(jsonLines<{ configPath: string }>(fakeRuntime.spawnLedgerPath)).toEqual([
+          expect.objectContaining({
+            configPath: join(runtimeRoot, sha256(realpathSync(projectB)).slice(0, 16), "jupyter_server_config.py"),
+          }),
+        ]);
+        expect.soft(driver.getDeviceWriteBroker().ledgerPath.startsWith(`${realpathSync(projectB)}/.qdevbot/`)).toBe(true);
+        expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+        expect.soft(exactFilesystemManifest(outside)).toEqual(outsideBefore);
+        expect.soft(exactFilesystemManifest(targetPath)).toEqual(targetBefore);
+      } finally {
+        await driver.stopProjectServer();
+        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+      }
+    },
+  );
+
+  it("pins the validated runtime inode through child consumption or rejects and atomically rolls back a path replacement", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-replacement-attestation-"));
+    roots.push(root);
+    const projectA = join(root, "project-a");
+    const projectB = join(root, "project-b");
+    DesktopProjectStore.create(projectA, "Replacement Project A");
+    DesktopProjectStore.create(projectB, "Replacement recovery B");
+    const projectABefore = exactFilesystemManifest(projectA);
+    const projectBBefore = exactFilesystemManifest(projectB);
+    const runtimeRoot = join(root, "runtime");
+    const runtimeA = join(runtimeRoot, sha256(realpathSync(projectA)).slice(0, 16));
+    const parkedRuntime = join(root, "parked-original-runtime");
+    const outsideRuntime = join(root, "replacement-runtime-outside-root");
+    const fakeRuntime = writeBarrieredFakeJupyterRuntime(root);
+    const driver = new LocalDesktopRuntimeDriver({ runtimeRoot, pythonPath: fakeRuntime.pythonPath, startTimeoutMs: 750 });
+    const start = driver.startProjectServer(projectA);
+
+    try {
+      await waitForFilesystemSignal(fakeRuntime.spawnedPath);
+      const spawned = JSON.parse(readFileSync(fakeRuntime.spawnedPath, "utf8")) as { pid: number; configPath: string };
+      const originalRuntimeIdentity = filesystemIdentity(runtimeA);
+      const originalConfigIdentity = filesystemIdentity(join(runtimeA, "jupyter_server_config.py"));
+      const originalConfigSha256 = sha256(readFileSync(join(runtimeA, "jupyter_server_config.py"), "utf8"));
+      expectBrokerUnavailable(driver, "pre-replacement candidate");
+      await expectKernelUnavailable(driver, projectA, "pre-replacement candidate");
+
+      renameSync(runtimeA, parkedRuntime);
+      cpSync(parkedRuntime, outsideRuntime, { recursive: true, preserveTimestamps: true });
+      symlinkSync(outsideRuntime, runtimeA);
+      const outsideBeforeRelease = exactFilesystemManifest(outsideRuntime);
+      const parkedBeforeRelease = exactFilesystemManifest(parkedRuntime);
+      const replacementLinkBeforeRelease = exactFilesystemManifest(runtimeA);
+      const projectBeforeRelease = exactFilesystemManifest(projectA);
+      expect.soft(lstatSync(runtimeA).isSymbolicLink()).toBe(true);
+      expect.soft(realpathSync(runtimeA)).toBe(realpathSync(outsideRuntime));
+
+      writeFileSync(fakeRuntime.consumptionReleasePath, "release after replacement", { mode: 0o600 });
+      writeFileSync(fakeRuntime.attestationReleasePath, "release attestation after replacement", { mode: 0o600 });
+      const outcome = await boundedOutcome(start, 2_000, "runtime replacement startup outcome");
+      const consumed = jsonLines<{
+        pid: number;
+        status: string;
+        configSha256?: string;
+        runtimeIdentity?: { canonicalPath: string; dev: string; ino: string };
+        configIdentity?: { canonicalPath: string; dev: string; ino: string };
+      }>(fakeRuntime.consumptionLedgerPath);
+
+      expect.soft(outcome).toMatchObject({
+        status: "rejected",
+        error: expect.stringMatching(/identity|replace|symlink|attestation|runtime|config|ready|exit/i),
+      });
+      expect.soft(consumed.length).toBeLessThanOrEqual(1);
+      if (consumed[0]) {
+        expect.soft(["config-missing", "consumed"]).toContain(consumed[0].status);
+        if (consumed[0].status === "consumed") {
+          expect.soft(consumed[0]).toEqual(expect.objectContaining({
+            pid: spawned.pid,
+            configSha256: originalConfigSha256,
+            runtimeIdentity: filesystemIdentity(outsideRuntime),
+            configIdentity: filesystemIdentity(join(outsideRuntime, "jupyter_server_config.py")),
+          }));
+          expect.soft(consumed[0].runtimeIdentity).not.toEqual(originalRuntimeIdentity);
+          expect.soft(consumed[0].configIdentity).not.toEqual(originalConfigIdentity);
+        }
+      }
+      expect.soft(processIsAlive(spawned.pid), "rejected replacement child must be dead").toBe(false);
+      expectBrokerUnavailable(driver, "runtime replacement rollback");
+      await expectKernelUnavailable(driver, projectA, "runtime replacement rollback");
+      expect.soft(exactFilesystemManifest(projectA)).toEqual(projectBeforeRelease);
+      expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+      expect.soft(exactFilesystemManifest(outsideRuntime)).toEqual(outsideBeforeRelease);
+      expect.soft(exactFilesystemManifest(parkedRuntime)).toEqual(parkedBeforeRelease);
+      expect.soft(exactFilesystemManifest(runtimeA), "rollback must not destructively remove the attacker replacement")
+        .toEqual(replacementLinkBeforeRelease);
+
+      rmSync(runtimeA);
+      renameSync(parkedRuntime, runtimeA);
+      for (const path of [
+        fakeRuntime.spawnedPath,
+        fakeRuntime.spawnLedgerPath,
+        fakeRuntime.requestLedgerPath,
+        fakeRuntime.consumptionLedgerPath,
+        fakeRuntime.attestationAuditPath,
+        fakeRuntime.candidateJournalPath,
+        fakeRuntime.httpReadyPath,
+        fakeRuntime.consumptionReleasePath,
+        fakeRuntime.attestationReleasePath,
+      ]) rmSync(path, { force: true });
+      const recovery = driver.startProjectServer(projectB);
+      const recoveryLatch = settlementLatch(recovery);
+      await waitForFilesystemSignal(fakeRuntime.spawnedPath);
+      writeFileSync(fakeRuntime.consumptionReleasePath, "release Project B config", { mode: 0o600 });
+      await waitForFilesystemSignal(fakeRuntime.httpReadyPath);
+      writeFileSync(fakeRuntime.attestationReleasePath, "release Project B attestation", { mode: 0o600 });
+      const recoveryOutcome = await boundedOutcome(recovery, 2_000, "Project B retry after replacement");
+      expect.soft(recoveryLatch.peek()?.status, "replacement recovery Promise is observed from creation through settlement")
+        .toBe(recoveryOutcome.status);
+      expect.soft(recoveryOutcome).toMatchObject({ status: "fulfilled", value: { url: expect.any(String) } });
+      expect.soft(driver.getDeviceWriteBroker().ledgerPath.startsWith(`${realpathSync(projectB)}/.qdevbot/`)).toBe(true);
+      expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+      expect.soft(exactFilesystemManifest(outsideRuntime)).toEqual(outsideBeforeRelease);
+    } finally {
+      await driver.stopProjectServer();
+      stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+    }
+  });
+
+  it("requires two independently launched children to attest distinct high-entropy challenges and exact consumed runtime identities", async () => {
+    const challenges: string[] = [];
+
+    for (const ordinal of [1, 2]) {
+      const root = mkdtempSync(join(tmpdir(), `qdevbot-valid-child-attestation-${ordinal}-`));
+      roots.push(root);
+      const projectPath = join(root, "project");
+      DesktopProjectStore.create(projectPath, `Valid child ${ordinal}`);
+      const runtimeRoot = join(root, "runtime-root");
+      const runtimePath = join(runtimeRoot, sha256(realpathSync(projectPath)).slice(0, 16));
+      const workspacePath = join(runtimePath, "jupyter-workspaces");
+      const fakeRuntime = writeBarrieredFakeJupyterRuntime(root, "valid", true);
+      const projectMutations = filesystemMutationJournal(projectPath);
+      await projectMutations.synchronize();
+      const projectBefore = exactFilesystemManifest(projectPath);
+      const driver = new LocalDesktopRuntimeDriver({ runtimeRoot, pythonPath: fakeRuntime.pythonPath, startTimeoutMs: 4_000 });
+      const start = driver.startProjectServer(projectPath);
+      const startLatch = settlementLatch(start);
+
+      try {
+        await waitForFilesystemSignal(fakeRuntime.spawnedPath);
+        const spawned = JSON.parse(readFileSync(fakeRuntime.spawnedPath, "utf8")) as { pid: number; configPath: string };
+        expectBrokerUnavailable(driver, `valid child ${ordinal} spawned`);
+        expect.soft(exactFilesystemManifest(projectPath)).toEqual(projectBefore);
+        writeFileSync(fakeRuntime.consumptionReleasePath, `release valid child ${ordinal} config`, { mode: 0o600 });
+        await waitForFilesystemSignal(fakeRuntime.consumptionLedgerPath);
+        await waitForFilesystemSignal(fakeRuntime.httpReadyPath);
+        const configPath = join(runtimePath, "jupyter_server_config.py");
+        const jupyterPath = join(runtimePath, "jupyter-path");
+        const kernelsPath = join(jupyterPath, "kernels");
+        const analysisPath = join(kernelsPath, "qdevbot-analysis");
+        const kernelJsonPath = join(analysisPath, "kernel.json");
+        const jupyterRuntimePath = join(runtimePath, "jupyter-runtime");
+        const expectedAttestation = {
+          schemaVersion: 1,
+          pid: spawned.pid,
+          configSha256: sha256(readFileSync(configPath, "utf8")),
+          runtimeIdentity: filesystemIdentity(runtimePath),
+          configIdentity: filesystemIdentity(configPath),
+          workspaceIdentity: filesystemIdentity(workspacePath),
+          kernelsIdentity: filesystemIdentity(kernelsPath),
+          jupyterRuntimeIdentity: filesystemIdentity(jupyterRuntimePath),
+          analysisKernelJsonSha256: sha256(readFileSync(kernelJsonPath, "utf8")),
+        };
+        const observer = startUncommittedRuntimeObserver(driver, startLatch, `valid child ${ordinal} HTTP-ready barrier`);
+        await observer.observeFor(650);
+        const requestsBeforeKernelProbe = exactFilesystemManifest(fakeRuntime.requestLedgerPath);
+        expectBrokerUnavailable(driver, `valid child ${ordinal} HTTP-ready but unattested`);
+        await expectKernelUnavailable(driver, projectPath, `valid child ${ordinal} HTTP-ready but unattested`);
+        expect.soft(exactFilesystemManifest(fakeRuntime.requestLedgerPath), "pre-commit kernel probe must perform no Jupyter I/O")
+          .toEqual(requestsBeforeKernelProbe);
+        expect.soft(exactFilesystemManifest(projectPath)).toEqual(projectBefore);
+
+        await projectMutations.drainTurns();
+        expect.soft(
+          projectBrokerMutationEvents(projectMutations, projectPath),
+          `valid child ${ordinal}: no synchronous/transient Project broker write may precede attestation release`,
+        ).toEqual([]);
+        writeFileSync(fakeRuntime.attestationReleasePath, `release valid child ${ordinal} attestation`, { mode: 0o600 });
+        await waitForFilesystemSignal(fakeRuntime.attestationAuditPath);
+        const audit = jsonLines<{
+          attestationMode: string;
+          attestationPath: string | null;
+          attestationFd: string | null;
+          challenge: string | null;
+          validAttestation: Record<string, unknown> | null;
+          emittedAttestation: Record<string, unknown> | null;
+        }>(fakeRuntime.attestationAuditPath);
+        const auditedChallenge = audit[0]?.challenge;
+        const exactAuditProven = (
+          audit.length === 1
+          && typeof auditedChallenge === "string"
+          && /^(?:[A-Fa-f0-9]{64,}|[A-Za-z0-9_+\/-]{43,}={0,2})$/.test(auditedChallenge)
+          && differingLeafPaths(audit[0]?.validAttestation, {
+            schemaVersion: expectedAttestation.schemaVersion,
+            challenge: auditedChallenge,
+            pid: expectedAttestation.pid,
+            configSha256: expectedAttestation.configSha256,
+            runtimeIdentity: expectedAttestation.runtimeIdentity,
+            configIdentity: expectedAttestation.configIdentity,
+            workspaceIdentity: expectedAttestation.workspaceIdentity,
+            kernelsIdentity: expectedAttestation.kernelsIdentity,
+            jupyterRuntimeIdentity: expectedAttestation.jupyterRuntimeIdentity,
+            analysisKernelJsonSha256: expectedAttestation.analysisKernelJsonSha256,
+          }).length === 0
+          && differingLeafPaths(audit[0]?.emittedAttestation, audit[0]?.validAttestation).length === 0
+        );
+        await projectMutations.drainTurns();
+        expect.soft(
+          projectBrokerMutationEvents(projectMutations, projectPath),
+          `valid child ${ordinal}: exact child audit alone cannot transiently commit Project broker state`,
+        ).toEqual([]);
+        if (exactAuditProven) observer.allowExpectedCommit();
+        writeFileSync(fakeRuntime.attestationEmissionReleasePath, `emit valid child ${ordinal} attestation`, { mode: 0o600 });
+        const outcome = await boundedOutcome(start, 2_000, `valid attested child ${ordinal}`);
+        await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+        await observer.stopAndAssert();
+        expect.soft(outcome).toMatchObject({
+          status: "fulfilled",
+          value: { url: expect.stringMatching(/^http:\/\/localhost:\d+\/lab\?token=/) },
+        });
+
+        const consumed = jsonLines<{
+          pid: number;
+          status: string;
+          configPath: string;
+          configSha256: string;
+          workspacePath: string;
+          runtimeIdentity: { canonicalPath: string; dev: string; ino: string };
+          configIdentity: { canonicalPath: string; dev: string; ino: string };
+          workspaceIdentity: { canonicalPath: string; dev: string; ino: string };
+        }>(fakeRuntime.consumptionLedgerPath);
+        expectCanonicalContainedPath(runtimePath, runtimeRoot, "directory", `valid child ${ordinal} runtime`);
+        expectCanonicalContainedPath(configPath, runtimePath, "file", `valid child ${ordinal} config`);
+        expectCanonicalContainedPath(workspacePath, runtimePath, "directory", `valid child ${ordinal} workspace`);
+        expectCanonicalContainedPath(jupyterPath, runtimePath, "directory", `valid child ${ordinal} jupyter-path`);
+        expectCanonicalContainedPath(kernelsPath, runtimePath, "directory", `valid child ${ordinal} kernels`);
+        expectCanonicalContainedPath(analysisPath, runtimePath, "directory", `valid child ${ordinal} analysis kernelspec`);
+        expectCanonicalContainedPath(kernelJsonPath, runtimePath, "file", `valid child ${ordinal} kernel.json`);
+        expectCanonicalContainedPath(jupyterRuntimePath, runtimePath, "directory", `valid child ${ordinal} Jupyter runtime`);
+        expect.soft(consumed).toEqual([expect.objectContaining({
+          pid: spawned.pid,
+          status: "consumed",
+          configPath,
+          configSha256: expectedAttestation.configSha256,
+          workspacePath,
+          runtimeIdentity: expectedAttestation.runtimeIdentity,
+          configIdentity: expectedAttestation.configIdentity,
+          workspaceIdentity: expectedAttestation.workspaceIdentity,
+        })]);
+        expect.soft(audit).toHaveLength(1);
+        const challenge = expectHighEntropyChallenge(audit[0]?.challenge, `valid child ${ordinal}`);
+        if (challenge) challenges.push(challenge);
+        expect.soft(Boolean(audit[0]?.attestationPath) !== Boolean(audit[0]?.attestationFd),
+          "child receives exactly one dedicated attestation channel").toBe(true);
+        if (challenge) expect.soft(audit[0]?.validAttestation).toEqual({ challenge, ...expectedAttestation });
+        expect.soft(audit[0]?.emittedAttestation).toEqual(audit[0]?.validAttestation);
+        if (audit[0]?.attestationPath) {
+          expect.soft(resolve(audit[0].attestationPath).startsWith(`${resolve(runtimePath)}/`)).toBe(true);
+        }
+        if (audit[0]?.attestationFd) expect.soft(audit[0].attestationFd).toMatch(/^\d+$/);
+        expect.soft(lstatSync(runtimePath).isDirectory() && !lstatSync(runtimePath).isSymbolicLink()).toBe(true);
+        expect.soft(lstatSync(workspacePath).isDirectory() && !lstatSync(workspacePath).isSymbolicLink()).toBe(true);
+        expect.soft(realpathSync(runtimePath).startsWith(`${realpathSync(runtimeRoot)}/`)).toBe(true);
+        expect.soft(realpathSync(workspacePath).startsWith(`${realpathSync(runtimePath)}/`)).toBe(true);
+        expect.soft(realpathSync(workspacePath).startsWith(`${realpathSync(homedir())}/`)).toBe(false);
+        expect.soft(realpathSync(workspacePath).startsWith(`${realpathSync(homedir())}/.jupyter/`)).toBe(false);
+        const broker = driver.getDeviceWriteBroker();
+        expect.soft(broker.ledgerPath.startsWith(`${realpathSync(projectPath)}/.qdevbot/`)).toBe(true);
+      } finally {
+        projectMutations.close();
+        await driver.stopProjectServer();
+        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+      }
+    }
+
+    expect.soft(challenges).toHaveLength(2);
+    expect.soft(new Set(challenges).size, "independent launches must not reuse a fixed challenge").toBe(2);
+  });
+
+  const corruptedAttestationModes: FakeRuntimeAttestationMode[] = [
+    "missing",
+    "schemaVersion",
+    "challenge",
+    "pid",
+    "configSha256",
+    "configIdentity.canonicalPath",
+    "configIdentity.dev",
+    "configIdentity.ino",
+    "runtimeIdentity.canonicalPath",
+    "runtimeIdentity.dev",
+    "runtimeIdentity.ino",
+    "workspaceIdentity.canonicalPath",
+    "workspaceIdentity.dev",
+    "workspaceIdentity.ino",
+    "kernelsIdentity.canonicalPath",
+    "kernelsIdentity.dev",
+    "kernelsIdentity.ino",
+    "jupyterRuntimeIdentity.canonicalPath",
+    "jupyterRuntimeIdentity.dev",
+    "jupyterRuntimeIdentity.ino",
+    "analysisKernelJsonSha256",
+  ];
+
+  it.each(corruptedAttestationModes)(
+    "holds public state uncommitted, then rejects and rolls back a %s child attestation",
+    async (attestationMode) => {
+      const safeMode = attestationMode.replaceAll(".", "-");
+      const root = mkdtempSync(join(tmpdir(), `qdevbot-corrupt-attestation-${safeMode}-`));
+      roots.push(root);
+      const projectA = join(root, "project-a");
+      const projectB = join(root, "project-b");
+      DesktopProjectStore.create(projectA, `Corrupt ${attestationMode}`);
+      DesktopProjectStore.create(projectB, `Recovery ${attestationMode}`);
+      const runtimeRoot = join(root, "runtime");
+      const runtimeA = join(runtimeRoot, sha256(realpathSync(projectA)).slice(0, 16));
+      let fakeRuntime = writeBarrieredFakeJupyterRuntime(root, attestationMode, true);
+      const projectAMutations = filesystemMutationJournal(projectA);
+      const projectBMutations = filesystemMutationJournal(projectB);
+      await Promise.all([projectAMutations.synchronize(), projectBMutations.synchronize()]);
+      const projectABefore = exactFilesystemManifest(projectA);
+      const projectBBefore = exactFilesystemManifest(projectB);
+      const driver = new LocalDesktopRuntimeDriver({ runtimeRoot, pythonPath: fakeRuntime.pythonPath, startTimeoutMs: 4_000 });
+      const start = driver.startProjectServer(projectA);
+      const startLatch = settlementLatch(start);
+      let observer: ReturnType<typeof startUncommittedRuntimeObserver> | null = null;
+
+      try {
+        await waitForFilesystemSignal(fakeRuntime.spawnedPath);
+        const spawned = JSON.parse(readFileSync(fakeRuntime.spawnedPath, "utf8")) as { pid: number };
+        writeFileSync(fakeRuntime.consumptionReleasePath, `release ${attestationMode} config`, { mode: 0o600 });
+        await waitForFilesystemSignal(fakeRuntime.consumptionLedgerPath);
+        await waitForFilesystemSignal(fakeRuntime.httpReadyPath);
+        const candidateBeforeProbe = exactFilesystemManifest(runtimeA);
+        const configPath = join(runtimeA, "jupyter_server_config.py");
+        const workspacePath = join(runtimeA, "jupyter-workspaces");
+        const jupyterPath = join(runtimeA, "jupyter-path");
+        const kernelsPath = join(jupyterPath, "kernels");
+        const analysisPath = join(kernelsPath, "qdevbot-analysis");
+        const kernelJsonPath = join(analysisPath, "kernel.json");
+        const jupyterRuntimePath = join(runtimeA, "jupyter-runtime");
+        expectCanonicalContainedPath(runtimeA, runtimeRoot, "directory", `${attestationMode} runtime`);
+        expectCanonicalContainedPath(configPath, runtimeA, "file", `${attestationMode} config`);
+        expectCanonicalContainedPath(workspacePath, runtimeA, "directory", `${attestationMode} workspace`);
+        expectCanonicalContainedPath(jupyterPath, runtimeA, "directory", `${attestationMode} jupyter-path`);
+        expectCanonicalContainedPath(kernelsPath, runtimeA, "directory", `${attestationMode} kernels`);
+        expectCanonicalContainedPath(analysisPath, runtimeA, "directory", `${attestationMode} analysis kernelspec`);
+        expectCanonicalContainedPath(kernelJsonPath, runtimeA, "file", `${attestationMode} kernel.json`);
+        expectCanonicalContainedPath(jupyterRuntimePath, runtimeA, "directory", `${attestationMode} Jupyter runtime`);
+        const expectedAttestedFilesystem = {
+          configSha256: sha256(readFileSync(configPath, "utf8")),
+          runtimeIdentity: filesystemIdentity(runtimeA),
+          configIdentity: filesystemIdentity(configPath),
+          workspaceIdentity: filesystemIdentity(workspacePath),
+          kernelsIdentity: filesystemIdentity(kernelsPath),
+          jupyterRuntimeIdentity: filesystemIdentity(jupyterRuntimePath),
+          analysisKernelJsonSha256: sha256(readFileSync(kernelJsonPath, "utf8")),
+        };
+        const requestsBeforeProbe = exactFilesystemManifest(fakeRuntime.requestLedgerPath);
+        observer = startUncommittedRuntimeObserver(driver, startLatch, `${attestationMode} invalid-attestation transaction`);
+        await observer.observeFor(650);
+        expectBrokerUnavailable(driver, `${attestationMode} HTTP-ready forbidden interval`);
+        await expectKernelUnavailable(driver, projectA, `${attestationMode} HTTP-ready forbidden interval`);
+        expect.soft(exactFilesystemManifest(fakeRuntime.requestLedgerPath), "unattested public kernel probe performs no request")
+          .toEqual(requestsBeforeProbe);
+        expect.soft(exactFilesystemManifest(runtimeA), "forbidden interval keeps the one candidate tree exact")
+          .toEqual(candidateBeforeProbe);
+        expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+        expect.soft(exactFilesystemManifest(projectB)).toEqual(projectBBefore);
+        expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toHaveLength(1);
+        expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.consumptionLedgerPath)).toHaveLength(1);
+        expect.soft(processIsAlive(spawned.pid)).toBe(true);
+
+        await Promise.all([projectAMutations.drainTurns(), projectBMutations.drainTurns()]);
+        expect.soft(
+          projectBrokerMutationEvents(projectAMutations, projectA),
+          `${attestationMode}: invalid candidate cannot synchronously/transiently write Project-A broker state before audit`,
+        ).toEqual([]);
+        expect.soft(
+          projectBrokerMutationEvents(projectBMutations, projectB),
+          `${attestationMode}: untouched Project B must have no broker mutation before recovery`,
+        ).toEqual([]);
+        writeFileSync(fakeRuntime.attestationReleasePath, `release ${attestationMode} attestation`, { mode: 0o600 });
+        await waitForFilesystemSignal(fakeRuntime.attestationAuditPath);
+        const audit = jsonLines<{
+          attestationMode: string;
+          attestationPath: string | null;
+          attestationFd: string | null;
+          challenge: string | null;
+          validAttestation: Record<string, unknown> | null;
+          emittedAttestation: Record<string, unknown> | null;
+        }>(fakeRuntime.attestationAuditPath);
+        expect.soft(audit).toHaveLength(1);
+        expect.soft(audit[0]?.attestationMode).toBe(attestationMode);
+        const challenge = expectHighEntropyChallenge(audit[0]?.challenge, `${attestationMode} child`);
+        expect.soft(Boolean(audit[0]?.attestationPath) !== Boolean(audit[0]?.attestationFd)).toBe(true);
+        if (challenge) {
+          expect.soft(audit[0]?.validAttestation, "the uncorrupted baseline must exactly match the live child and filesystem")
+            .toEqual({
+              schemaVersion: 1,
+              challenge,
+              pid: spawned.pid,
+              ...expectedAttestedFilesystem,
+            });
+        }
+        if (attestationMode === "missing") {
+          expect.soft(audit[0]?.validAttestation).toEqual(expect.any(Object));
+          expect.soft(audit[0]?.emittedAttestation).toBeNull();
+        } else {
+          expect.soft(differingLeafPaths(audit[0]?.validAttestation, audit[0]?.emittedAttestation))
+            .toEqual([attestationMode]);
+        }
+        const expectedValidAttestation = challenge ? {
+          schemaVersion: 1,
+          challenge,
+          pid: spawned.pid,
+          ...expectedAttestedFilesystem,
+        } : null;
+        const exactInvalidProof = (
+          audit.length === 1
+          && audit[0]?.attestationMode === attestationMode
+          && expectedValidAttestation !== null
+          && differingLeafPaths(audit[0]?.validAttestation, expectedValidAttestation).length === 0
+          && (attestationMode === "missing"
+            ? audit[0]?.emittedAttestation === null
+            : differingLeafPaths(audit[0]?.validAttestation, audit[0]?.emittedAttestation).length === 1
+              && differingLeafPaths(audit[0]?.validAttestation, audit[0]?.emittedAttestation)[0] === attestationMode)
+        );
+        await Promise.all([projectAMutations.drainTurns(), projectBMutations.drainTurns()]);
+        expect.soft(
+          projectBrokerMutationEvents(projectAMutations, projectA),
+          `${attestationMode}: audited invalid proof cannot transiently authorize/write Project-A broker state`,
+        ).toEqual([]);
+        expect.soft(projectBrokerMutationEvents(projectBMutations, projectB)).toEqual([]);
+        if (exactInvalidProof) observer.allowExpectedRejection();
+        writeFileSync(fakeRuntime.attestationEmissionReleasePath, `emit ${attestationMode} attestation`, { mode: 0o600 });
+        const outcome = await boundedOutcome(start, 5_000, `${attestationMode} attestation rejection`);
+        expect.soft(outcome).toMatchObject({
+          status: "rejected",
+          error: expect.stringMatching(/attestation|identity|challenge|config|runtime|kernel|schema|ready/i),
+        });
+        if (outcome.status !== "rejected") {
+          stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+          await driver.stopProjectServer();
+          expectBrokerUnavailable(driver, `${attestationMode} unexpected-settlement cleanup`);
+          const completedObserver = observer;
+          observer = null;
+          await completedObserver.stopAndAssert();
+          return;
+        }
+        expect.soft(processIsAlive(spawned.pid), "invalid child is terminated before failure returns").toBe(false);
+        expectBrokerUnavailable(driver, `${attestationMode} rollback`);
+        await expectKernelUnavailable(driver, projectA, `${attestationMode} rollback`);
+        expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+        expect.soft(exactFilesystemManifest(projectB)).toEqual(projectBBefore);
+        expect.soft(existsSync(runtimeRoot), "all attempt-owned runtime state rolls back").toBe(false);
+        await driver.stopProjectServer();
+        await Promise.all([projectAMutations.drainTurns(32), projectBMutations.drainTurns(32)]);
+        expect.soft(
+          projectBrokerMutationEvents(projectAMutations, projectA),
+          `${attestationMode}: invalid startup and cleanup must have zero added/changed/deleted Project-A broker events`,
+        ).toEqual([]);
+        expect.soft(projectBrokerMutationEvents(projectBMutations, projectB)).toEqual([]);
+        const completedObserver = observer;
+        observer = null;
+        await completedObserver.stopAndAssert();
+
+        for (const path of [
+          fakeRuntime.spawnedPath,
+          fakeRuntime.spawnLedgerPath,
+          fakeRuntime.requestLedgerPath,
+          fakeRuntime.consumptionLedgerPath,
+          fakeRuntime.attestationAuditPath,
+          fakeRuntime.candidateJournalPath,
+          fakeRuntime.httpReadyPath,
+          fakeRuntime.consumptionReleasePath,
+          fakeRuntime.attestationReleasePath,
+          fakeRuntime.attestationEmissionReleasePath,
+        ]) rmSync(path, { force: true });
+        fakeRuntime = writeBarrieredFakeJupyterRuntime(root, "valid", true);
+        const recovery = driver.startProjectServer(projectB);
+        await waitForFilesystemSignal(fakeRuntime.spawnedPath);
+        writeFileSync(fakeRuntime.consumptionReleasePath, "release clean retry config", { mode: 0o600 });
+        await waitForFilesystemSignal(fakeRuntime.httpReadyPath);
+        expectBrokerUnavailable(driver, `${attestationMode} clean retry before attestation`);
+        writeFileSync(fakeRuntime.attestationReleasePath, "release clean retry attestation", { mode: 0o600 });
+        await waitForFilesystemSignal(fakeRuntime.attestationAuditPath);
+        await projectBMutations.drainTurns();
+        expect.soft(
+          projectBrokerMutationEvents(projectBMutations, projectB),
+          `${attestationMode}: recovery Project B cannot commit before exact child attestation is emitted`,
+        ).toEqual([]);
+        writeFileSync(fakeRuntime.attestationEmissionReleasePath, "emit clean retry attestation", { mode: 0o600 });
+        const recoveryOutcome = await boundedOutcome(recovery, 2_000, `${attestationMode} Project B recovery`);
+        expect.soft(recoveryOutcome).toMatchObject({
+          status: "fulfilled",
+          value: { url: expect.stringMatching(/^http:\/\/localhost:\d+\/lab\?token=/) },
+        });
+        expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toHaveLength(1);
+        expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.consumptionLedgerPath)).toHaveLength(1);
+        expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.attestationAuditPath)).toHaveLength(1);
+        expect.soft(driver.getDeviceWriteBroker().ledgerPath.startsWith(`${realpathSync(projectB)}/.qdevbot/`)).toBe(true);
+        expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+      } finally {
+        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await driver.stopProjectServer();
+        if (observer) await observer.stopAndAssert();
+        await projectAMutations.drainTurns();
+        expect.soft(
+          projectBrokerMutationEvents(projectAMutations, projectA),
+          `${attestationMode}: Project A broker journal remains empty through final cleanup`,
+        ).toEqual([]);
+        projectAMutations.close();
+        projectBMutations.close();
+      }
+    },
+  );
+
+  it.each(["exit-before-ready", "readiness-timeout"] as const)(
+    "atomically rolls back a real %s child and permits a clean different-Project retry",
+    async (firstFailure) => {
+      const root = mkdtempSync(join(tmpdir(), `qdevbot-atomic-start-${firstFailure}-`));
+      roots.push(root);
+      const projectA = join(root, "project-a");
+      const projectB = join(root, "project-b");
+      DesktopProjectStore.create(projectA, "Failed Project A");
+      DesktopProjectStore.create(projectB, "Recovery Project B");
+      const projectABefore = exactFilesystemManifest(projectA);
+      const projectBBefore = exactFilesystemManifest(projectB);
+      const runtimeRoot = join(root, "runtime");
+      const runtimeA = join(runtimeRoot, sha256(realpathSync(projectA)).slice(0, 16));
+      const runtimeB = join(runtimeRoot, sha256(realpathSync(projectB)).slice(0, 16));
+      mkdirSync(runtimeA, { recursive: true, mode: 0o700 });
+      const markerPath = join(runtimeA, "preexisting-safe-marker.bin");
+      writeFileSync(markerPath, Buffer.from([0x00, 0x51, 0x44, 0x42, 0xff]), { mode: 0o600 });
+      const markerBefore = exactFilesystemManifest(markerPath);
+      const startTimeoutMs = 1_000;
+      expect.soft(startTimeoutMs, "readiness timeout must be a positive production option").toBeGreaterThan(0);
+      const fakeRuntime = writeRecoveringFailureFakeJupyterRuntime(root, firstFailure);
+      type ExitDiagnostic = {
+        child: ChildProcess;
+        code: number | null;
+        signal: NodeJS.Signals | null;
+        observedAt: number;
+      };
+      let resolveDiagnosticExit: ((evidence: ExitDiagnostic) => void) | undefined;
+      const diagnosticExit = new Promise<ExitDiagnostic>((resolveExit) => { resolveDiagnosticExit = resolveExit; });
+      let diagnosticExitResolved = false;
+      const childProcessChannel = channel("child_process");
+      const childProcessSubscriber = (message: unknown): void => {
+        if (firstFailure !== "exit-before-ready" || diagnosticExitResolved) return;
+        const child = (message as { process?: unknown } | null)?.process;
+        if (!child || typeof child !== "object" || typeof (child as { once?: unknown }).once !== "function") return;
+        const exactChild = child as ChildProcess;
+        exactChild.once("exit", (code, signal) => {
+          if (diagnosticExitResolved) return;
+          diagnosticExitResolved = true;
+          resolveDiagnosticExit?.({ child: exactChild, code, signal, observedAt: performance.now() });
+        });
+      };
+      if (firstFailure === "exit-before-ready") childProcessChannel.subscribe(childProcessSubscriber);
+      const driver = new LocalDesktopRuntimeDriver({ runtimeRoot, pythonPath: fakeRuntime.pythonPath, startTimeoutMs });
+      const start = driver.startProjectServer(projectA);
+      const startLatch = settlementLatch(start);
+      const timedStartOutcome = start.then(
+        (value) => ({ status: "fulfilled" as const, value, settlementAt: performance.now() }),
+        (error: unknown) => ({
+          status: "rejected" as const,
+          error: error instanceof Error ? error.message : String(error),
+          settlementAt: performance.now(),
+        }),
+      );
+
+      try {
+        let exitBeforeReadyOutcome: Awaited<typeof timedStartOutcome> | { status: "pending" } | undefined;
+        if (firstFailure === "exit-before-ready") {
+          await waitForFilesystemSignal(fakeRuntime.spawnLedgerPath);
+          const firstSpawn = jsonLines<{ pid: number; configPath: string; invocation: number }>(fakeRuntime.spawnLedgerPath)
+            .find(({ invocation }) => invocation === 1);
+          expect.soft(firstSpawn).toEqual(expect.objectContaining({
+            pid: expect.any(Number),
+            invocation: 1,
+            configPath: join(runtimeA, "jupyter_server_config.py"),
+          }));
+          const exitEvidence = await Promise.race([
+            diagnosticExit,
+            new Promise<{ status: "pending" }>((resolvePending) => {
+              setTimeout(() => resolvePending({ status: "pending" }), 500).unref();
+            }),
+          ]);
+          expect.soft(exitEvidence, "official child_process diagnostics must observe the exact invocation-1 exit")
+            .not.toMatchObject({ status: "pending" });
+          const deathObservedAt = "observedAt" in exitEvidence ? exitEvidence.observedAt : Number.POSITIVE_INFINITY;
+          if ("child" in exitEvidence) {
+            expect.soft({
+              pid: exitEvidence.child.pid,
+              spawnfile: exitEvidence.child.spawnfile,
+              spawnargs: exitEvidence.child.spawnargs,
+              code: exitEvidence.code,
+              signal: exitEvidence.signal,
+            }).toEqual({
+              pid: firstSpawn?.pid,
+              spawnfile: fakeRuntime.pythonPath,
+              spawnargs: [
+                fakeRuntime.pythonPath,
+                "-I",
+                "-S",
+                "-c",
+                expect.stringMatching(/runpy.*jupyter/i),
+                "lab",
+                "--no-browser",
+                `--config=${join(runtimeA, "jupyter_server_config.py")}`,
+              ],
+              code: 42,
+              signal: null,
+            });
+          }
+          expect.soft(firstSpawn && processIsAlive(firstSpawn.pid), "invocation-1 PID must really die before startup rejection is assessed")
+            .toBe(false);
+          exitBeforeReadyOutcome = await Promise.race([
+            timedStartOutcome,
+            new Promise<{ status: "pending" }>((resolvePending) => {
+              setTimeout(() => resolvePending({ status: "pending" }), 250).unref();
+            }),
+          ]);
+          expect.soft(exitBeforeReadyOutcome, "child death must reject startup within 250ms, not via readiness timeout")
+            .toMatchObject({ status: "rejected" });
+          if (exitBeforeReadyOutcome.status !== "pending") {
+            const rejectionAfterObservedDeathMs = exitBeforeReadyOutcome.settlementAt - deathObservedAt;
+            expect.soft(rejectionAfterObservedDeathMs, "startup cannot settle before the exact child exit is observed")
+              .toBeGreaterThanOrEqual(0);
+            expect.soft(rejectionAfterObservedDeathMs, "startup rejection follows observed PID death within 250ms")
+              .toBeLessThanOrEqual(250);
+            if (exitBeforeReadyOutcome.status === "rejected") {
+              expect.soft(exitBeforeReadyOutcome.error).toMatch(
+                /JupyterLab exited before readiness \(code=42, signal=null\)/,
+              );
+            }
+          }
+        }
+        if (firstFailure === "readiness-timeout") {
+          await waitForFilesystemSignal(fakeRuntime.consumptionLedgerPath);
+          await waitForFilesystemSignal(fakeRuntime.attestationAuditPath);
+          const consumed = jsonLines<{ pid: number; invocation: number; configPath: string; workspacePath: string }>(
+            fakeRuntime.consumptionLedgerPath,
+          );
+          const audit = jsonLines<{
+            pid: number;
+            invocation: number;
+            challenge: string | null;
+            attestationPath: string | null;
+            attestationFd: string | null;
+            attestation: Record<string, unknown> | null;
+          }>(fakeRuntime.attestationAuditPath);
+          expect.soft(consumed).toEqual([expect.objectContaining({
+            invocation: 1,
+            configPath: join(runtimeA, "jupyter_server_config.py"),
+            workspacePath: join(runtimeA, "jupyter-workspaces"),
+          })]);
+          expect.soft(audit).toHaveLength(1);
+          const challenge = expectHighEntropyChallenge(audit[0]?.challenge, "readiness-timeout child");
+          expect.soft(audit[0]).toEqual(expect.objectContaining({
+            invocation: 1,
+            pid: consumed[0]?.pid,
+          }));
+          if (challenge) {
+            expect.soft(audit[0]?.attestation).toEqual({
+              schemaVersion: 1,
+              challenge,
+              pid: consumed[0]?.pid,
+              configSha256: sha256(readFileSync(join(runtimeA, "jupyter_server_config.py"), "utf8")),
+              runtimeIdentity: filesystemIdentity(runtimeA),
+              configIdentity: filesystemIdentity(join(runtimeA, "jupyter_server_config.py")),
+              workspaceIdentity: filesystemIdentity(join(runtimeA, "jupyter-workspaces")),
+              kernelsIdentity: filesystemIdentity(join(runtimeA, "jupyter-path", "kernels")),
+              jupyterRuntimeIdentity: filesystemIdentity(join(runtimeA, "jupyter-runtime")),
+              analysisKernelJsonSha256: sha256(readFileSync(
+                join(runtimeA, "jupyter-path", "kernels", "qdevbot-analysis", "kernel.json"),
+                "utf8",
+              )),
+            });
+          }
+          expect.soft(Boolean(audit[0]?.attestationPath) !== Boolean(audit[0]?.attestationFd)).toBe(true);
+          expect.soft(processIsAlive(consumed[0]!.pid), "attested timeout child remains alive while HTTP readiness is absent")
+            .toBe(true);
+          expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.requestLedgerPath), "timeout child never served HTTP")
+            .toEqual([]);
+          expect.soft(startLatch.peek(), "startup remains pending after valid attestation while HTTP is unavailable")
+            .toBeUndefined();
+          expectBrokerUnavailable(driver, "post-attestation HTTP-readiness timeout interval");
+        }
+
+        const failed = exitBeforeReadyOutcome ?? await boundedOutcome(start, 2_000, `${firstFailure} failure`);
+        const firstSpawns = jsonLines<{ pid: number; configPath: string; invocation: number; phase?: string }>(
+          fakeRuntime.spawnLedgerPath,
+        ).filter(({ invocation }) => invocation === 1);
+        expect.soft(failed).toMatchObject({
+          status: "rejected",
+          error: expect.stringMatching(/exit|ready|readiness|Jupyter|runtime|attestation/i),
+        });
+        expect.soft(firstSpawns[0]).toEqual(expect.objectContaining({
+          invocation: 1,
+          configPath: join(runtimeA, "jupyter_server_config.py"),
+        }));
+        expect.soft(firstSpawns.every(({ pid }) => !processIsAlive(pid)), "failed child leaves no live PID").toBe(true);
+        if (firstFailure === "readiness-timeout") {
+          expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.consumptionLedgerPath)).toHaveLength(1);
+          expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.attestationAuditPath)).toHaveLength(1);
+          expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.requestLedgerPath)).toEqual([]);
+        }
+        expectBrokerUnavailable(driver, `${firstFailure} rollback`);
+        await expectKernelUnavailable(driver, projectA, `${firstFailure} rollback`);
+        expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+        expect.soft(exactFilesystemManifest(projectB)).toEqual(projectBBefore);
+        expect.soft(exactFilesystemManifest(markerPath)).toEqual(markerBefore);
+        expect.soft(readdirSync(runtimeA).sort()).toEqual(["preexisting-safe-marker.bin"]);
+
+        const recovery = await boundedOutcome(
+          driver.startProjectServer(projectB),
+          2_000,
+          `${firstFailure} Project B recovery`,
+        );
+        expect.soft(recovery).toMatchObject({
+          status: "fulfilled",
+          value: { url: expect.stringMatching(/^http:\/\/localhost:\d+\/lab\?token=/) },
+        });
+        const recoveryConsumption = jsonLines<{
+          pid: number;
+          invocation: number;
+          configPath: string;
+          workspacePath: string;
+        }>(fakeRuntime.consumptionLedgerPath).filter(({ invocation }) => invocation === 2);
+        expect.soft(recoveryConsumption).toEqual([expect.objectContaining({
+          configPath: join(runtimeB, "jupyter_server_config.py"),
+          workspacePath: join(runtimeB, "jupyter-workspaces"),
+        })]);
+        expect.soft(driver.getDeviceWriteBroker().ledgerPath.startsWith(`${realpathSync(projectB)}/.qdevbot/`)).toBe(true);
+        expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+        expect.soft(exactFilesystemManifest(markerPath)).toEqual(markerBefore);
+        expect.soft(readdirSync(runtimeA).sort()).toEqual(["preexisting-safe-marker.bin"]);
+      } finally {
+        if (firstFailure === "exit-before-ready") childProcessChannel.unsubscribe(childProcessSubscriber);
+        await driver.stopProjectServer();
+        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+      }
+    },
+  );
+
+  it("rejects a running Project server child when the same public driver is asked to cross Project boundaries", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-project-server-cross-project-"));
+    roots.push(root);
+    const fakeRuntime = writeConfigConsumingJupyterRuntime(root);
+    const projectA = join(root, "project-a");
+    const projectB = join(root, "project-b");
+    const storeA = DesktopProjectStore.create(projectA, "Project A");
+    const experimentA = storeA.createExperiment({ name: "Project A control", stationSnapshotId: "snapshot-a" });
+    const sessionA = storeA.createSession({
+      experimentId: experimentA.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+    });
+    DesktopProjectStore.create(projectB, "Project B");
+    const runtimeRoot = join(root, "runtime");
+    const projectARuntimePath = join(runtimeRoot, sha256(realpathSync(projectA)).slice(0, 16));
+    const projectAConfigPath = join(projectARuntimePath, "jupyter_server_config.py");
+    const projectAConsumedPath = `${projectAConfigPath}.consumed`;
+    const projectBRuntimePath = join(runtimeRoot, sha256(realpathSync(projectB)).slice(0, 16));
+    const { driver, internals } = fakeProjectServerHarness(
+      projectA,
+      runtimeRoot,
+      fakeRuntime.pythonPath,
+      projectAConsumedPath,
+    );
+    const pathEvidence = (path: string, label: string): Record<string, unknown> => {
+      if (!existsSync(path)) return { label, present: false };
+      const stat = lstatSync(path, { bigint: true });
+      const type = stat.isFile() ? "file"
+        : stat.isDirectory() ? "directory"
+        : stat.isSymbolicLink() ? "symlink"
+        : "other";
+      const bytes = stat.isFile() ? readFileSync(path) : undefined;
+      return {
+        label,
+        present: true,
+        type,
+        mode: stat.mode.toString(),
+        permissions: (stat.mode & 0o777n).toString(),
+        dev: stat.dev.toString(),
+        inode: stat.ino.toString(),
+        nlink: stat.nlink.toString(),
+        uid: stat.uid.toString(),
+        gid: stat.gid.toString(),
+        size: stat.size.toString(),
+        mtimeNs: stat.mtimeNs.toString(),
+        ctimeNs: stat.ctimeNs.toString(),
+        birthtimeNs: stat.birthtimeNs.toString(),
+        ...(bytes ? {
+          bytes: bytes.toString("base64"),
+          hash: createHash("sha256").update(bytes).digest("hex"),
+        } : {}),
+      };
+    };
+    const recursiveManifest = (directory: string): Array<Record<string, unknown>> => {
+      const entries: Array<Record<string, unknown>> = [];
+      const visit = (path: string): void => {
+        entries.push(pathEvidence(path, relative(directory, path) || "."));
+        const stat = lstatSync(path);
+        if (!stat.isDirectory() || stat.isSymbolicLink()) return;
+        for (const name of readdirSync(path).sort()) visit(join(path, name));
+      };
+      visit(directory);
+      return entries;
+    };
+    const childEvidence = (pid: number) => {
+      let alive = false;
+      try {
+        process.kill(pid, 0);
+        alive = true;
+      } catch {}
+      return {
+        pid,
+        killed: internals.child?.killed,
+        exitCode: internals.child?.exitCode,
+        signalCode: internals.child?.signalCode,
+        alive,
+      };
+    };
+    const descriptorEvidence = (descriptor: number) => {
+      const stat = fstatSync(descriptor, { bigint: true });
+      const bytes = Buffer.alloc(Number(stat.size));
+      const count = readSync(descriptor, bytes, 0, bytes.length, 0);
+      expect(count).toBe(bytes.length);
+      return {
+        bytes: bytes.toString("base64"),
+        hash: createHash("sha256").update(bytes).digest("hex"),
+        inode: stat.ino.toString(),
+        mode: stat.mode.toString(),
+        mtimeNs: stat.mtimeNs.toString(),
+        size: stat.size.toString(),
+      };
+    };
+    let configDescriptor: number | undefined;
+
+    try {
+      const first = await driver.startProjectServer(projectA);
+      expect(first.url).toMatch(/^http:\/\/localhost:\d+\/lab\?token=/);
+      configDescriptor = openSync(projectAConfigPath, "r");
+      const consumed = JSON.parse(readFileSync(projectAConsumedPath, "utf8")) as {
+        configPath: string;
+        configSha256: string;
+        cwd: string;
+        pid: number;
+        workspacePath: string | null;
+      };
+      const broker = driver.getDeviceWriteBroker();
+      await broker.bindRuntime({
+        kernelId: "project-a-public-binding",
+        mcpEndpoint: "http://127.0.0.1:8123/mcp",
+      });
+      const bindingStatus = broker.getStatus();
+      await broker.setNormalWritesAuthorized(true, {
+        expectedEpoch: bindingStatus.epoch,
+        expectedKernelId: "project-a-public-binding",
+      });
+      const projectALease = broker.acquireNormalWriteLease("project-a-cross-project-proof");
+      let initialLeaseCommit = false;
+      await projectALease.dispatch(async () => {
+        initialLeaseCommit = true;
+        return "project-a-distinctive-write";
+      }, "project-a-distinctive-write");
+      expect(initialLeaseCommit).toBe(true);
+      expect(readFileSync(broker.ledgerPath, "utf8")).toMatch(/project-a-distinctive-write/);
+      const stateLockPath = `${broker.ledgerPath}.state-lock`;
+      const childPid = consumed.pid;
+      const original = {
+        baseUrl: internals.baseUrl,
+        broker,
+        brokerFiles: {
+          ledger: pathEvidence(broker.ledgerPath, "device-write-ledger"),
+          state: pathEvidence(broker.statePath, "device-write-state"),
+          epochLock: pathEvidence(broker.lockPath, "device-write-epoch-lock"),
+          stateLock: pathEvidence(stateLockPath, "device-write-state-lock"),
+        },
+        brokerStatus: broker.getStatus(),
+        child: internals.child,
+        childEvidence: childEvidence(childPid),
+        config: pathEvidence(projectAConfigPath, "jupyter-server-config"),
+        configDescriptor: descriptorEvidence(configDescriptor),
+        consumed: pathEvidence(projectAConsumedPath, "jupyter-config-consumption"),
+        controlBinding: structuredClone(internals.controlBinding),
+        projectMetadata: pathEvidence(join(projectA, ".qdevbot", "project.json"), "project-a-metadata"),
+        projectPath: internals.projectPath,
+        runtimePath: internals.runtimePath,
+        runtimeTree: recursiveManifest(runtimeRoot),
+        spawnLedger: pathEvidence(fakeRuntime.spawnLedgerPath, "fake-child-spawn-ledger"),
+        token: internals.token,
+        url: first.url,
+      };
+      expect(original.childEvidence).toMatchObject({
+        pid: childPid,
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        alive: true,
+      });
+      expect(consumed).toMatchObject({
+        configPath: projectAConfigPath,
+        configSha256: (original.config as { hash: string }).hash,
+        cwd: realpathSync(projectA),
+        pid: childPid,
+      });
+      expect(sessionA).toMatchObject({ status: "starting", sessionId: expect.any(String) });
+      expect(original.brokerStatus).toMatchObject({
+        writesRevoked: false,
+        normalWritesAuthorized: true,
+        boundKernelId: "project-a-public-binding",
+        boundMcpEndpoint: "http://127.0.0.1:8123/mcp",
+      });
+      expect(original.brokerFiles.epochLock).toEqual({ label: "device-write-epoch-lock", present: false });
+      expect(original.brokerFiles.stateLock).toEqual({ label: "device-write-state-lock", present: false });
+      expect(existsSync(projectBRuntimePath)).toBe(false);
+
+      const assertProjectAPreserved = (checkpoint: string): void => {
+        expect.soft(internals.child, `${checkpoint}: child object`).toBe(original.child);
+        expect.soft(childEvidence(childPid), `${checkpoint}: runtime-consumed child PID and liveness`).toEqual(original.childEvidence);
+        expect.soft(internals.projectPath, `${checkpoint}: project path`).toBe(original.projectPath);
+        expect.soft(internals.runtimePath, `${checkpoint}: runtime path`).toBe(original.runtimePath);
+        expect.soft(internals.baseUrl, `${checkpoint}: base URL`).toBe(original.baseUrl);
+        expect.soft(internals.token, `${checkpoint}: token`).toBe(original.token);
+        expect.soft(structuredClone(internals.controlBinding), `${checkpoint}: internal control binding`).toEqual(original.controlBinding);
+        expect.soft(driver.getDeviceWriteBroker(), `${checkpoint}: broker object`).toBe(original.broker);
+        expect.soft(driver.getDeviceWriteBrokerStatus(), `${checkpoint}: broker state`).toEqual(original.brokerStatus);
+        expect.soft(projectALease.epoch, `${checkpoint}: original lease epoch`).toBe(original.brokerStatus.epoch);
+        expect.soft(projectALease.source, `${checkpoint}: original lease source`).toBe("project-a-cross-project-proof");
+        expect.soft(broker.acquireNormalWriteLease(`project-a-${checkpoint}-read-only-proof`).epoch, `${checkpoint}: current lease authority`)
+          .toBe(projectALease.epoch);
+        expect.soft({
+          ledger: pathEvidence(broker.ledgerPath, "device-write-ledger"),
+          state: pathEvidence(broker.statePath, "device-write-state"),
+          epochLock: pathEvidence(broker.lockPath, "device-write-epoch-lock"),
+          stateLock: pathEvidence(stateLockPath, "device-write-state-lock"),
+        }, `${checkpoint}: broker files`).toEqual(original.brokerFiles);
+        expect.soft(pathEvidence(projectAConfigPath, "jupyter-server-config"), `${checkpoint}: exact config`).toEqual(original.config);
+        expect.soft(descriptorEvidence(configDescriptor!), `${checkpoint}: open read-only config descriptor`).toEqual(original.configDescriptor);
+        expect.soft(pathEvidence(projectAConsumedPath, "jupyter-config-consumption"), `${checkpoint}: child config receipt`).toEqual(original.consumed);
+        expect.soft(pathEvidence(fakeRuntime.spawnLedgerPath, "fake-child-spawn-ledger"), `${checkpoint}: child spawn ledger`).toEqual(original.spawnLedger);
+        expect.soft(pathEvidence(join(projectA, ".qdevbot", "project.json"), "project-a-metadata"), `${checkpoint}: Project A metadata`).toEqual(original.projectMetadata);
+        expect.soft(recursiveManifest(runtimeRoot), `${checkpoint}: complete runtime tree`).toEqual(original.runtimeTree);
+        expect.soft(existsSync(projectBRuntimePath), `${checkpoint}: Project B runtime`).toBe(false);
+        expect.soft(existsSync(join(projectBRuntimePath, "jupyter_server_config.py")), `${checkpoint}: Project B config`).toBe(false);
+      };
+
+      const crossProjectOutcome = await driver.startProjectServer(projectB).then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (error: unknown) => ({ status: "rejected" as const, error: error instanceof Error ? error.message : String(error) }),
+      );
+      expect.soft(crossProjectOutcome).toMatchObject({
+        status: "rejected",
+        error: expect.stringMatching(/cross Project boundaries/i),
+      });
+      assertProjectAPreserved("after rejected Project B start");
+
+      const reused = await driver.startProjectServer(projectA);
+      expect(reused).toEqual({ url: original.url });
+      assertProjectAPreserved("after Project A reuse");
+    } finally {
+      if (configDescriptor !== undefined) closeSync(configDescriptor);
+      await stopFakeProjectServer(driver, internals);
+    }
   });
 
   it("captures exact authenticated Station YAML and driver bytes for path-free kernel execution", () => {
@@ -1393,6 +4574,1529 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
   });
 });
 
+describe("LocalDesktopRuntimeDriver Stop wiring", () => {
+  it("unwraps real InstrMCP TextContent, kills ramping/running/pending/paused MeasureIt work, then verifies resource cleanup", async () => {
+    vi.useFakeTimers();
+    try {
+      const statuses = [
+        {
+          active: true,
+          sweeps: {
+            ramping_sweep: {
+              variable_name: "ramping_sweep", type: "Sweep1D", module: "measureit.sweep.sweep1d",
+              state: "ramping", progress: 0.01, time_elapsed: 0.1, time_remaining: 9.9,
+            },
+            running_sweep: {
+              variable_name: "running_sweep", type: "Sweep1D", module: "measureit.sweep.sweep1d",
+              state: "running", progress: 0.4, time_elapsed: 4, time_remaining: 6,
+            },
+            pending_queue: {
+              variable_name: "pending_queue", type: "SweepQueue", module: "measureit.tools.sweep_queue",
+              state: "pending", queue_length: 2, current_sweep_state: null,
+            },
+            paused_queue: {
+              variable_name: "paused_queue", type: "SweepQueue", module: "measureit.tools.sweep_queue",
+              state: "paused", queue_length: 1, current_sweep_state: "paused", progress: 0.5,
+              time_elapsed: 5, time_remaining: 5,
+            },
+          },
+        },
+        {
+          active: false,
+          sweeps: {},
+        },
+      ];
+      let markKillRequested!: () => void;
+      const killRequested = new Promise<void>((resolve) => { markKillRequested = resolve; });
+      const callUnfiltered = vi.fn(async (toolName: string, input: Record<string, unknown>) => {
+        expect(input).toEqual(toolName === "measureit_kill_sweep"
+          ? { all: true, detailed: true }
+          : { detailed: true });
+        if (toolName === "measureit_get_status") {
+          return instrMcpTextContent(statuses.shift() ?? { active: false, sweeps: {} });
+        }
+        if (toolName === "measureit_kill_sweep") {
+          markKillRequested();
+          return instrMcpTextContent({
+            success: true,
+            killed_count: 4,
+            total_sweeps: 4,
+            results: Object.fromEntries([
+              ["ramping_sweep", "ramping"],
+              ["running_sweep", "running"],
+              ["pending_queue", "pending"],
+              ["paused_queue", "paused"],
+            ].map(([name, previous_state]) => [name, {
+              success: true,
+              sweep_name: name,
+              sweep_type: name.endsWith("queue") ? "SweepQueue" : "Sweep1D",
+              previous_state,
+              new_state: "idle",
+              message: `Sweep '${name}' killed successfully. Resources released.`,
+            }])),
+            errors: null,
+            message: "Killed 4/4 sweeps",
+          });
+        }
+        throw new Error(`Unexpected MCP tool ${toolName}`);
+      });
+      const driver = driverWithInstrMcpClient(callUnfiltered);
+
+      const pending = driver.requestGracefulStop("experiment-1");
+      await killRequested;
+      await vi.advanceTimersByTimeAsync(500);
+      const result = await pending;
+
+      expect(result.taskStatus).toBe("stopped");
+      expect(callUnfiltered.mock.calls).toEqual([
+        ["measureit_get_status", { detailed: true }],
+        ["measureit_kill_sweep", { all: true, detailed: true }],
+        ["measureit_get_status", { detailed: true }],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not issue MeasureIt kill only when the exact upstream status has no sweep objects", async () => {
+    const callUnfiltered = vi.fn(async (toolName: string, input: Record<string, unknown>) => {
+      expect(toolName).toBe("measureit_get_status");
+      expect(input).toEqual({ detailed: true });
+      return instrMcpTextContent({ active: false, sweeps: {} });
+    });
+    const driver = driverWithInstrMcpClient(callUnfiltered);
+
+    const result = await driver.requestGracefulStop("experiment-quiet");
+
+    expect(result.taskStatus).toBe("stopped");
+    expect(callUnfiltered.mock.calls).toEqual([["measureit_get_status", { detailed: true }]]);
+    expect(callUnfiltered).not.toHaveBeenCalledWith("measureit_kill_sweep", expect.anything());
+  });
+
+  it.each([
+    { state: "done", error_message: undefined },
+    { state: "error", error_message: "instrument communication failed" },
+  ])("kills an upstream $state sweep even when active=false so Qt/QCoDeS resources are released", async ({ state, error_message }) => {
+    const before = {
+      active: false,
+      sweeps: {
+        sweep: {
+          variable_name: "sweep",
+          type: "Sweep1D",
+          module: "measureit.sweep.sweep1d",
+          state,
+          progress: 1,
+          time_elapsed: 4,
+          time_remaining: 0,
+          ...(error_message ? { error_message } : {}),
+        },
+      },
+    };
+    const after = { active: false, sweeps: {} };
+    const callUnfiltered = vi.fn(async (toolName: string) => {
+      const callNumber = callUnfiltered.mock.calls.filter(([name]) => name === toolName).length;
+      if (toolName === "measureit_get_status") {
+        return instrMcpTextContent(callNumber === 1 ? before : after);
+      }
+      if (toolName === "measureit_kill_sweep") {
+        return instrMcpTextContent({
+          success: true,
+          killed_count: 1,
+          total_sweeps: 1,
+          results: {
+            sweep: {
+              success: true,
+              sweep_name: "sweep",
+              sweep_type: "Sweep1D",
+              previous_state: state,
+              new_state: state,
+              message: `Sweep 'sweep' killed to release resources (was in state: ${state}).`,
+            },
+          },
+          errors: null,
+          message: "Killed 1/1 sweeps",
+        });
+      }
+      throw new Error(`Unexpected MCP tool ${toolName}`);
+    });
+    const driver = driverWithInstrMcpClient(callUnfiltered);
+
+    await expect(driver.requestGracefulStop(`experiment-terminal-${state}`))
+      .resolves.toEqual({ taskStatus: "stopped" });
+    expect(callUnfiltered.mock.calls).toEqual([
+      ["measureit_get_status", { detailed: true }],
+      ["measureit_kill_sweep", { all: true, detailed: true }],
+      ["measureit_get_status", { detailed: true }],
+    ]);
+  });
+
+  it.each([
+    { condition: "missing active", status: { sweeps: {} } },
+    { condition: "null active", status: { active: null, sweeps: {} } },
+    { condition: "string active", status: { active: "false", sweeps: {} } },
+    { condition: "missing sweeps", status: { active: false } },
+    { condition: "null sweeps", status: { active: false, sweeps: null } },
+    { condition: "array sweeps", status: { active: false, sweeps: [] } },
+    { condition: "string sweeps", status: { active: false, sweeps: "none" } },
+    { condition: "active false with a running sweep", status: { active: false, sweeps: { s: { state: "running" } } } },
+    { condition: "active true with no sweep", status: { active: true, sweeps: {} } },
+    { condition: "non-object sweep entry", status: { active: true, sweeps: { s: "running" } } },
+    { condition: "missing sweep state", status: { active: true, sweeps: { s: { progress: 0.2 } } } },
+  ])("fails closed on the real InstrMCP MeasureIt status shape when $condition", async ({ status }) => {
+    let statusCalls = 0;
+    const callUnfiltered = vi.fn(async (toolName: string, input: Record<string, unknown>) => {
+      if (toolName === "measureit_get_status") {
+        expect(input).toEqual({ detailed: true });
+        statusCalls += 1;
+        return instrMcpTextContent(statusCalls === 1 ? status : { active: false, sweeps: {} });
+      }
+      if (toolName === "measureit_kill_sweep") {
+        expect(input).toEqual({ all: true, detailed: true });
+        return instrMcpTextContent({
+          success: true,
+          killed_count: 1,
+          total_sweeps: 1,
+          results: {},
+          errors: null,
+          message: "Killed 1/1 sweeps",
+        });
+      }
+      throw new Error(`Unexpected MCP tool ${toolName}`);
+    });
+    const driver = driverWithInstrMcpClient(callUnfiltered);
+
+    await expect(driver.requestGracefulStop("experiment-malformed-status"))
+      .rejects.toThrow(/MeasureIt status.*(?:malformed|ambiguous|sweeps|active)/i);
+    expect(callUnfiltered).toHaveBeenCalledOnce();
+    expect(callUnfiltered).not.toHaveBeenCalledWith("measureit_kill_sweep", expect.anything());
+  });
+
+  it.each([
+    { condition: "status error result", failTool: "measureit_get_status", throws: false, message: "status unavailable" },
+    { condition: "status transport rejection", failTool: "measureit_get_status", throws: true, message: "status transport unavailable" },
+    { condition: "kill error result", failTool: "measureit_kill_sweep", throws: false, message: "kill refused" },
+    { condition: "kill transport rejection", failTool: "measureit_kill_sweep", throws: true, message: "kill transport unavailable" },
+  ])("rejects an explicit MeasureIt $condition", async ({ failTool, throws, message }) => {
+    const callUnfiltered = vi.fn(async (toolName: string) => {
+      if (toolName === failTool) {
+        if (throws) throw new Error(message);
+        return instrMcpTextContent({ error: message });
+      }
+      if (toolName === "measureit_get_status") return instrMcpTextContent({
+        active: true,
+        sweeps: {
+          active: {
+            variable_name: "active", type: "Sweep1D", module: "measureit.sweep.sweep1d",
+            state: "running", progress: 0.5, time_elapsed: 1, time_remaining: 1,
+          },
+        },
+      });
+      if (toolName === "measureit_kill_sweep") return instrMcpTextContent({
+        success: true, killed_count: 1, total_sweeps: 1, results: {}, errors: null, message: "Killed 1/1 sweeps",
+      });
+      throw new Error(`Unexpected MCP tool ${toolName}`);
+    });
+    const driver = driverWithInstrMcpClient(callUnfiltered);
+
+    await expect(driver.requestGracefulStop("experiment-error")).rejects.toThrow(new RegExp(message, "i"));
+    expect(callUnfiltered).toHaveBeenCalledWith("measureit_get_status", { detailed: true });
+    if (failTool === "measureit_kill_sweep") {
+      expect(callUnfiltered).toHaveBeenCalledWith("measureit_kill_sweep", { all: true, detailed: true });
+    } else {
+      expect(callUnfiltered).not.toHaveBeenCalledWith("measureit_kill_sweep", expect.anything());
+    }
+  });
+
+  it("rejects the real kill-all failure envelope even if a later status would look terminal", async () => {
+    vi.useFakeTimers();
+    try {
+      let markKillRequested!: () => void;
+      const killRequested = new Promise<void>((resolve) => { markKillRequested = resolve; });
+      const callUnfiltered = vi.fn(async (toolName: string) => {
+        const callNumber = callUnfiltered.mock.calls.filter(([name]) => name === toolName).length;
+        if (toolName === "measureit_get_status") {
+          return instrMcpTextContent(callNumber === 1
+            ? {
+                active: true,
+                sweeps: {
+                  stuck: {
+                    variable_name: "stuck", type: "Sweep1D", module: "measureit.sweep.sweep1d",
+                    state: "running", progress: 0.5, time_elapsed: 1, time_remaining: 1,
+                  },
+                },
+              }
+            : { active: false, sweeps: {} });
+        }
+        if (toolName === "measureit_kill_sweep") {
+          markKillRequested();
+          return instrMcpTextContent({
+            success: false,
+            killed_count: 0,
+            total_sweeps: 1,
+            results: {
+              stuck: {
+                success: false,
+                sweep_name: "stuck",
+                previous_state: "running",
+                new_state: "running",
+                error: "Sweep 'stuck' is still running after 3 kill attempts",
+              },
+            },
+            errors: ["stuck: Sweep 'stuck' is still running after 3 kill attempts"],
+            message: "Killed 0/1 sweeps",
+          });
+        }
+        throw new Error(`Unexpected MCP tool ${toolName}`);
+      });
+      const driver = driverWithInstrMcpClient(callUnfiltered);
+
+      const pending = driver.requestGracefulStop("experiment-kill-failed");
+      const outcome = pending.then(
+        (value) => ({ kind: "resolved" as const, value }),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      );
+      await killRequested;
+      await vi.advanceTimersByTimeAsync(500);
+      const settled = await outcome;
+
+      expect(settled).toMatchObject({ kind: "rejected", error: expect.any(Error) });
+      expect((settled as { kind: "rejected"; error: Error }).error.message)
+        .toMatch(/measureit.*kill.*stuck.*still running|stuck.*still running.*kill/i);
+      expect(callUnfiltered.mock.calls).toEqual([
+        ["measureit_get_status", { detailed: true }],
+        ["measureit_kill_sweep", { all: true, detailed: true }],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { condition: "status call never resolves", hangingTool: "measureit_get_status" },
+    { condition: "kill call never resolves", hangingTool: "measureit_kill_sweep" },
+  ])("rejects within a deterministic per-call deadline when the $condition", async ({ hangingTool }) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-07-30T00:00:00.000Z"));
+      const never = new Promise<never>(() => {});
+      const callUnfiltered = vi.fn(async (toolName: string) => {
+        if (toolName === hangingTool) return never;
+        if (toolName === "measureit_get_status") return instrMcpTextContent({
+          active: true,
+          sweeps: {
+            active: {
+              variable_name: "active", type: "Sweep1D", module: "measureit.sweep.sweep1d",
+              state: "running", progress: 0.5, time_elapsed: 1, time_remaining: 1,
+            },
+          },
+        });
+        throw new Error(`Unexpected MCP tool ${toolName}`);
+      });
+      const driver = driverWithInstrMcpClient(callUnfiltered);
+      const startedAt = Date.now();
+      const pending = driver.requestGracefulStop(`experiment-hung-${hangingTool}`);
+      const deadline = new Promise<{ kind: "deadline" }>((resolve) => {
+        setTimeout(() => resolve({ kind: "deadline" }), 5_001);
+      });
+      const outcome = Promise.race([
+        pending.then(
+          (value) => ({ kind: "resolved" as const, value }),
+          (error: unknown) => ({ kind: "rejected" as const, error }),
+        ),
+        deadline,
+      ]);
+
+      await vi.advanceTimersByTimeAsync(5_001);
+      const settled = await outcome;
+
+      expect(settled).toMatchObject({ kind: "rejected", error: expect.any(Error) });
+      expect((settled as { kind: "rejected"; error: Error }).error.message).toMatch(new RegExp(`measureit.*${hangingTool === "measureit_get_status" ? "status" : "kill"}.*(?:timeout|timed out|deadline)`, "i"));
+      expect(Date.now() - startedAt).toBeGreaterThan(0);
+      expect(Date.now() - startedAt).toBeLessThanOrEqual(5_001);
+      expect(callUnfiltered.mock.calls.filter(([name]) => name === hangingTool)).toHaveLength(1);
+      if (hangingTool === "measureit_get_status") {
+        expect(callUnfiltered).not.toHaveBeenCalledWith("measureit_kill_sweep", expect.anything());
+      } else {
+        expect(callUnfiltered.mock.calls.filter(([name]) => name === "measureit_get_status")).toHaveLength(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects explicitly when MeasureIt remains active after the bounded graceful-stop poll", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-07-30T00:00:00.000Z"));
+      const callUnfiltered = vi.fn(async (toolName: string) => {
+        if (toolName === "measureit_get_status") return instrMcpTextContent({
+          active: true,
+          sweeps: {
+            stuck: {
+              variable_name: "stuck", type: "SweepQueue", module: "measureit.tools.sweep_queue",
+              state: "paused", queue_length: 1, current_sweep_state: "paused",
+              progress: 0.5, time_elapsed: 1, time_remaining: 1,
+            },
+          },
+        });
+        if (toolName === "measureit_kill_sweep") return instrMcpTextContent({
+          success: true,
+          killed_count: 1,
+          total_sweeps: 1,
+          results: {
+            stuck: {
+              success: true, sweep_name: "stuck", sweep_type: "SweepQueue",
+              previous_state: "paused", new_state: "paused", message: "kill queued",
+            },
+          },
+          errors: null,
+          message: "Killed 1/1 sweeps",
+        });
+        throw new Error(`Unexpected MCP tool ${toolName}`);
+      });
+      const driver = driverWithInstrMcpClient(callUnfiltered);
+      const startedAt = Date.now();
+
+      const pending = driver.requestGracefulStop("experiment-1");
+      await vi.runAllTimersAsync();
+
+      await expect(pending).rejects.toThrow(/measureit.*(?:remain|active|paused|timeout|quiescent)/i);
+      expect(callUnfiltered).toHaveBeenCalledWith("measureit_kill_sweep", { all: true, detailed: true });
+      const statusCallCount = callUnfiltered.mock.calls.filter(([name]) => name === "measureit_get_status").length;
+      expect(statusCallCount).toBe(10);
+      expect(statusCallCount).toBeLessThanOrEqual(10);
+      expect(Date.now() - startedAt).toBeGreaterThan(0);
+      expect(Date.now() - startedAt).toBeLessThanOrEqual(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("dispatches Emergency Stop through provider abort, finalize, and readFinal with one operationId", async () => {
+    const order: string[] = [];
+    let observedAt = "";
+    const provider = safetyProvider({
+      abort: vi.fn(async (operationId: string) => {
+        order.push(`abort:${operationId}`);
+        return { operationId, steps: [{ stepId: "abort-1", status: "completed" as const, detail: "abort completed" }] };
+      }),
+      finalize: vi.fn(async (operationId: string, preserveDeclaredState: boolean) => {
+        order.push(`finalize:${operationId}:${preserveDeclaredState}`);
+        return { operationId, steps: [{ stepId: "finalize-1", status: "completed" as const, detail: "finalization completed" }] };
+      }),
+      readFinal: vi.fn(async (operationId: string) => {
+        order.push(`readFinal:${operationId}`);
+        observedAt = new Date().toISOString();
+        return {
+          operationId,
+          safe: true,
+          ruleId: "frozen-final-readbacks-v1",
+          readbacks: [{ instrument: "source", parameter: "voltage", value: 0, observedAt }],
+        };
+      }),
+    });
+    const driver = driverWithRegisteredSafetyProvider(provider, "snapshot-a");
+
+    const result = await driver.requestEmergencyStop("snapshot-a", {
+      operationId: "operation-estop-1",
+      reason: "operator pressed E-stop",
+    });
+
+    expect(order).toEqual([
+      "abort:operation-estop-1",
+      "finalize:operation-estop-1:false",
+      "readFinal:operation-estop-1",
+    ]);
+    expect(result).toEqual({
+      operationId: "operation-estop-1",
+      safe: true,
+      safetyRuleId: "frozen-final-readbacks-v1",
+      finalReadbacks: { "source.voltage": 0 },
+      finalReadbackEvidence: [{
+        instrument: "source",
+        parameter: "voltage",
+        value: 0,
+        observedAt,
+      }],
+      stepResults: [
+        { phase: "abort", stepId: "abort-1", status: "completed", detail: "abort completed" },
+        { phase: "finalize", stepId: "finalize-1", status: "completed", detail: "finalization completed" },
+        { phase: "read-final", stepId: "read-final", status: "completed", detail: "Captured 1 final readback." },
+      ],
+    });
+  });
+
+  it.each([
+    { phase: "abort" as const, timeoutStepId: "abort.timeout" },
+    { phase: "finalize" as const, timeoutStepId: "finalize.timeout" },
+    { phase: "read-final" as const, timeoutStepId: "read-final.timeout" },
+  ])("enforces an exact deterministic provider deadline and complete evidence when $phase never settles", async ({ phase, timeoutStepId }) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-07-30T00:00:00.000Z"));
+      const never = new Promise<never>(() => {});
+      const provider = safetyProvider({
+        abort: vi.fn(async (operationId: string) => phase === "abort"
+          ? never
+          : {
+              operationId,
+              steps: [{ stepId: "abort-source", status: "completed" as const, detail: "source abort completed" }],
+            }),
+        finalize: vi.fn(async (operationId: string) => phase === "finalize"
+          ? never
+          : {
+              operationId,
+              steps: [{ stepId: "zero-source", status: "completed" as const, detail: "source finalized at zero" }],
+            }),
+        readFinal: vi.fn(async (operationId: string) => phase === "read-final"
+          ? never
+          : {
+              operationId,
+              safe: true,
+              ruleId: "frozen-final-readbacks-v1",
+              readbacks: [{
+                instrument: "source",
+                parameter: "voltage",
+                value: 0,
+                observedAt: "2026-07-30T00:00:00.000Z",
+              }],
+            }),
+      });
+      const driver = driverWithRegisteredSafetyProvider(provider, `snapshot-provider-deadline-${phase}`);
+      const operationId = `operation-provider-deadline-${phase}`;
+      let settled = false;
+      const pending = driver.requestEmergencyStop(`snapshot-provider-deadline-${phase}`, { operationId });
+      const observed = pending.then(
+        (value) => ({ kind: "fulfilled" as const, value }),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      ).finally(() => { settled = true; });
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled, `${phase} must settle at the exact 5000ms provider deadline`).toBe(true);
+      const result = await observed;
+      expect(result.kind).toBe("rejected");
+      const error = (result as { kind: "rejected"; error: Error & { operationId: string; stepResults: unknown[] } }).error;
+      expect(error).toMatchObject({
+        operationId,
+        stepResults: [
+          phase === "abort"
+            ? { phase: "abort", stepId: timeoutStepId, status: "timed-out", detail: expect.stringContaining("5000ms") }
+            : { phase: "abort", stepId: "abort-source", status: "completed", detail: "source abort completed" },
+          phase === "finalize"
+            ? { phase: "finalize", stepId: timeoutStepId, status: "timed-out", detail: expect.stringContaining("5000ms") }
+            : { phase: "finalize", stepId: "zero-source", status: "completed", detail: "source finalized at zero" },
+          phase === "read-final"
+            ? { phase: "read-final", stepId: timeoutStepId, status: "timed-out", detail: expect.stringContaining("5000ms") }
+            : { phase: "read-final", stepId: "read-final", status: "completed", detail: "Captured 1 final readback." },
+        ],
+      });
+      expect((error as Error).message).toMatch(new RegExp(`${phase}.*(?:timeout|timed out|deadline)`, "i"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds post-failure provider checkHealth instead of hanging safety verification", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-07-30T00:00:00.000Z"));
+      const provider = safetyProvider({
+        checkHealth: vi.fn(() => new Promise(() => {})),
+      });
+      const driver = driverWithRegisteredSafetyProvider(provider, "snapshot-check-health-deadline");
+      let settled = false;
+      const observed = driver.verifySafetyState("snapshot-check-health-deadline").then(
+        (value) => ({ kind: "fulfilled" as const, value }),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      ).finally(() => { settled = true; });
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled, "checkHealth must settle at the exact 5000ms verification deadline").toBe(true);
+      const result = await observed;
+      expect(result).toMatchObject({
+        kind: "rejected",
+        error: expect.objectContaining({
+          message: expect.stringMatching(/checkHealth.*(?:5000ms|timeout|timed out|deadline)/i),
+        }),
+      });
+      expect(provider.checkHealth).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { condition: "a missing declared readback", readbacks: [] },
+    {
+      condition: "an extra substituted readback",
+      readbacks: [
+        { instrument: "source", parameter: "voltage", value: 0, observedAt: "2026-07-30T00:00:00.000Z" },
+        { instrument: "source", parameter: "current", value: 0, observedAt: "2026-07-30T00:00:00.000Z" },
+      ],
+    },
+    {
+      condition: "duplicate instrument.parameter attribution",
+      readbacks: [
+        { instrument: "source", parameter: "voltage", value: 0, observedAt: "2026-07-30T00:00:00.000Z" },
+        { instrument: "source", parameter: "voltage", value: 0, observedAt: "2026-07-30T00:00:00.000Z" },
+      ],
+    },
+    {
+      condition: "a different instrument substitution",
+      readbacks: [{ instrument: "meter", parameter: "voltage", value: 0, observedAt: "2026-07-30T00:00:00.000Z" }],
+    },
+    {
+      condition: "a non-finite value",
+      readbacks: [{ instrument: "source", parameter: "voltage", value: Number.NaN, observedAt: "2026-07-30T00:00:00.000Z" }],
+    },
+    {
+      condition: "a non-primitive value",
+      readbacks: [{ instrument: "source", parameter: "voltage", value: { raw: 0 }, observedAt: "2026-07-30T00:00:00.000Z" }],
+    },
+    {
+      condition: "a missing observedAt",
+      readbacks: [{ instrument: "source", parameter: "voltage", value: 0 }],
+    },
+    {
+      condition: "an invalid observedAt",
+      readbacks: [{ instrument: "source", parameter: "voltage", value: 0, observedAt: "not-a-time" }],
+    },
+    {
+      condition: "a stale observedAt",
+      readbacks: [{ instrument: "source", parameter: "voltage", value: 0, observedAt: "2026-07-29T23:59:54.999Z" }],
+    },
+    {
+      condition: "a future observedAt",
+      readbacks: [{ instrument: "source", parameter: "voltage", value: 0, observedAt: "2026-07-30T00:00:00.001Z" }],
+    },
+    {
+      condition: "an observedAt before the current readFinal phase began",
+      readbacks: [{ instrument: "source", parameter: "voltage", value: 0, observedAt: "2026-07-29T23:59:59.999Z" }],
+    },
+  ])("rejects final readback authority when provider returns $condition", async ({ condition, readbacks }) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-07-30T00:00:00.000Z"));
+      const operationId = `operation-invalid-readback-${sha256(condition).slice(0, 8)}`;
+      const provider = safetyProvider({
+        readFinal: vi.fn(async (receivedOperationId: string) => ({
+          operationId: receivedOperationId,
+          safe: true,
+          ruleId: "frozen-final-readbacks-v1",
+          readbacks,
+        })) as DesktopStationSafetyProvider["readFinal"],
+      });
+      const driver = driverWithRegisteredSafetyProvider(provider, `snapshot-${sha256(condition).slice(0, 8)}`);
+
+      let caught: unknown;
+      try {
+        await driver.requestEmergencyStop(`snapshot-${sha256(condition).slice(0, 8)}`, { operationId });
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).toMatchObject({
+        operationId,
+        stepResults: [
+          expect.objectContaining({ phase: "abort", status: "completed" }),
+          expect.objectContaining({ phase: "finalize", status: "completed" }),
+          expect.objectContaining({
+            phase: "read-final",
+            status: "failed",
+            detail: expect.stringMatching(/readback.*(?:declared|exact|duplicate|finite|primitive|observedAt|fresh|stale|future|phase|missing|extra|substitut)/i),
+          }),
+        ],
+      });
+      expect(provider.abort).toHaveBeenCalledWith(operationId);
+      expect(provider.finalize).toHaveBeenCalledWith(operationId, false);
+      expect(provider.readFinal).toHaveBeenCalledWith(operationId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { condition: "missing safe verdict", verdict: {} },
+    { condition: "negative safe verdict", verdict: { safe: false, ruleId: "frozen-final-readbacks-v1" } },
+    { condition: "missing rule identity", verdict: { safe: true } },
+    { condition: "empty rule identity", verdict: { safe: true, ruleId: "" } },
+  ])("rejects final readbacks with $condition", async ({ condition, verdict }) => {
+    const operationId = `operation-invalid-verdict-${sha256(condition).slice(0, 8)}`;
+    const provider = safetyProvider({
+      readFinal: vi.fn(async (receivedOperationId: string) => ({
+        operationId: receivedOperationId,
+        ...verdict,
+        readbacks: [{
+          instrument: "source",
+          parameter: "voltage",
+          value: 0,
+          observedAt: new Date().toISOString(),
+        }],
+      })) as DesktopStationSafetyProvider["readFinal"],
+    });
+    const driver = driverWithRegisteredSafetyProvider(provider, `snapshot-${sha256(condition).slice(0, 8)}`);
+
+    await expect(driver.requestEmergencyStop(`snapshot-${sha256(condition).slice(0, 8)}`, { operationId }))
+      .rejects.toMatchObject({
+        operationId,
+        stepResults: expect.arrayContaining([
+          expect.objectContaining({
+            phase: "read-final",
+            status: "failed",
+            detail: expect.stringMatching(/safe.*verdict|rule.*(?:identity|id)/i),
+          }),
+        ]),
+      });
+  });
+
+  it("rejects preserveDeclaredState from the frozen simulator descriptor before provider dispatch", async () => {
+    const provider = safetyProvider();
+    const driver = driverWithRegisteredSafetyProvider(provider, "snapshot-no-preserve");
+
+    await expect(driver.runSafetyFinalization("snapshot-no-preserve", {
+      operationId: "operation-preserve-refused",
+      preserveDeclaredState: true,
+    })).rejects.toThrow(/preserve.*(?:unsupported|not supported|not declared|authority)/i);
+
+    expect(provider.finalize).not.toHaveBeenCalled();
+    expect(provider.readFinal).not.toHaveBeenCalled();
+  });
+
+  it("runs graceful Station finalize then readFinal only with exact frozen preserve authorization", async () => {
+    const order: string[] = [];
+    let observedAt = "";
+    const providerRevision = sha256("authorized-preserve-provider-v1");
+    const provider: DesktopStationSafetyProvider = {
+      ...safetyProvider(),
+      providerId: "lab.authorized-preserve-provider",
+      providerRevision,
+      finalize: vi.fn(async (operationId: string, preserveDeclaredState: boolean) => {
+        order.push(`finalize:${operationId}:${preserveDeclaredState}`);
+        return { operationId, steps: [{ stepId: "preserve-bias", status: "completed" as const, detail: "declared bias preserved" }] };
+      }),
+      readFinal: vi.fn(async (operationId: string) => {
+        order.push(`readFinal:${operationId}`);
+        observedAt = new Date().toISOString();
+        return {
+          operationId,
+          safe: true,
+          ruleId: "frozen-preserve-readbacks-v1",
+          readbacks: [{ instrument: "meter", parameter: "voltage", value: 0.25, observedAt }],
+        };
+      }),
+    };
+    const { driver, authority, snapshot } = await driverWithAuthorizedPreserveProvider(provider);
+
+    const result = await driver.runSafetyFinalization(snapshot.snapshotId, {
+      operationId: "operation-preserve-1",
+      preserveDeclaredState: true,
+    });
+
+    expect(order).toEqual([
+      "finalize:operation-preserve-1:true",
+      "readFinal:operation-preserve-1",
+    ]);
+    expect(authority).toMatchObject({
+      snapshotId: snapshot.snapshotId,
+      providerId: provider.providerId,
+      providerRevision,
+      preserveStateSupported: true,
+      controlDescriptorSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(result).toEqual({
+      operationId: "operation-preserve-1",
+      safe: true,
+      safetyRuleId: "frozen-preserve-readbacks-v1",
+      finalReadbacks: { "meter.voltage": 0.25 },
+      finalReadbackEvidence: [{
+        instrument: "meter",
+        parameter: "voltage",
+        value: 0.25,
+        observedAt,
+      }],
+      stepResults: [
+        { phase: "finalize", stepId: "preserve-bias", status: "completed", detail: "declared bias preserved" },
+        { phase: "read-final", stepId: "read-final", status: "completed", detail: "Captured 1 final readback." },
+      ],
+    });
+  });
+
+  it.each([
+    { status: "failed" as const, stepId: "preserve-source", detail: "provider refused declared bias" },
+    { status: "timed-out" as const, stepId: "zero-source", detail: "source finalization deadline exceeded" },
+  ])("propagates structured graceful-finalization evidence for a $status provider step", async (failure) => {
+    const provider = safetyProvider({
+      finalize: vi.fn(async (operationId: string) => ({
+        operationId,
+        steps: [{ stepId: failure.stepId, status: failure.status, detail: failure.detail }],
+      })),
+    });
+    const driver = driverWithRegisteredSafetyProvider(provider, `snapshot-finalize-${failure.status}`);
+    const operationId = `operation-finalize-${failure.status}`;
+
+    let caught: unknown;
+    try {
+      await driver.runSafetyFinalization(`snapshot-finalize-${failure.status}`, {
+        operationId,
+        preserveDeclaredState: false,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toContain(failure.detail);
+    expect(caught).toMatchObject({
+      operationId,
+      stepResults: [{
+        phase: "finalize",
+        stepId: failure.stepId,
+        status: failure.status,
+        detail: failure.detail,
+      }],
+    });
+    expect(provider.finalize).toHaveBeenCalledWith(operationId, false);
+    expect(provider.readFinal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      condition: "abort rejection",
+      failurePhase: "abort",
+      failureStatus: "failed",
+      failureStepId: "abort.exception",
+      failureDetail: "abort transport unavailable",
+      failureKind: "throw",
+    },
+    {
+      condition: "resolved abort timeout",
+      failurePhase: "abort",
+      failureStatus: "timed-out",
+      failureStepId: "abort-source",
+      failureDetail: "abort deadline exceeded",
+      failureKind: "result",
+    },
+    {
+      condition: "resolved abort failure",
+      failurePhase: "abort",
+      failureStatus: "failed",
+      failureStepId: "abort-source",
+      failureDetail: "abort controller refused",
+      failureKind: "result",
+    },
+    {
+      condition: "resolved finalize failure",
+      failurePhase: "finalize",
+      failureStatus: "failed",
+      failureStepId: "zero-source",
+      failureDetail: "zeroing failed",
+      failureKind: "result",
+    },
+    {
+      condition: "finalize rejection",
+      failurePhase: "finalize",
+      failureStatus: "failed",
+      failureStepId: "finalize.exception",
+      failureDetail: "finalize transport unavailable",
+      failureKind: "throw",
+    },
+    {
+      condition: "readFinal rejection",
+      failurePhase: "read-final",
+      failureStatus: "failed",
+      failureStepId: "read-final.exception",
+      failureDetail: "final readback unavailable",
+      failureKind: "throw",
+    },
+  ] as const)("propagates distinct ordered provider evidence for $condition", async (scenario) => {
+    const operationId = `operation-${scenario.failurePhase}-${scenario.failureKind}`;
+    const order: string[] = [];
+    const abortStatus = scenario.failurePhase === "abort" && scenario.failureKind === "result"
+      ? scenario.failureStatus
+      : "completed" as const;
+    const abortDetail = scenario.failurePhase === "abort" && scenario.failureKind === "result"
+      ? scenario.failureDetail
+      : "source abort completed";
+    const finalizeStatus = scenario.failurePhase === "finalize" && scenario.failureKind === "result"
+      ? "failed" as const
+      : "completed" as const;
+    const provider = safetyProvider({
+      abort: vi.fn(async (receivedOperationId: string) => {
+        order.push("abort");
+        if (scenario.failurePhase === "abort" && scenario.failureKind === "throw") {
+          throw new Error(scenario.failureDetail);
+        }
+        return {
+          operationId: receivedOperationId,
+          steps: [{ stepId: "abort-source", status: abortStatus, detail: abortDetail }],
+        };
+      }),
+      finalize: vi.fn(async (receivedOperationId: string) => {
+        order.push("finalize");
+        if (scenario.failurePhase === "finalize" && scenario.failureKind === "throw") {
+          throw new Error(scenario.failureDetail);
+        }
+        return {
+          operationId: receivedOperationId,
+          steps: [{
+            stepId: "zero-source",
+            status: finalizeStatus,
+            detail: finalizeStatus === "failed" ? scenario.failureDetail : "source finalized at zero",
+          }],
+        };
+      }),
+      readFinal: vi.fn(async (receivedOperationId: string) => {
+        order.push("read-final");
+        if (scenario.failurePhase === "read-final") throw new Error(scenario.failureDetail);
+        return {
+          operationId: receivedOperationId,
+          safe: true,
+          ruleId: "frozen-final-readbacks-v1",
+          readbacks: [{ instrument: "source", parameter: "voltage", value: 0.7, observedAt: new Date().toISOString() }],
+        };
+      }),
+    });
+    const driver = driverWithRegisteredSafetyProvider(provider, "snapshot-a");
+
+    let caught: unknown;
+    try {
+      await driver.requestEmergencyStop("snapshot-a", { operationId, reason: "failure evidence" });
+    } catch (error) {
+      caught = error;
+    }
+
+    const expectedStepResults = [
+      scenario.failurePhase === "abort" && scenario.failureKind === "throw"
+        ? { phase: "abort", stepId: "abort.exception", status: "failed", detail: scenario.failureDetail }
+        : { phase: "abort", stepId: "abort-source", status: abortStatus, detail: abortDetail },
+      {
+        ...(scenario.failurePhase === "finalize" && scenario.failureKind === "throw"
+          ? { phase: "finalize", stepId: "finalize.exception", status: "failed", detail: scenario.failureDetail }
+          : {
+              phase: "finalize",
+              stepId: "zero-source",
+              status: finalizeStatus,
+              detail: finalizeStatus === "failed" ? scenario.failureDetail : "source finalized at zero",
+            }),
+      },
+      scenario.failurePhase === "read-final"
+        ? { phase: "read-final", stepId: "read-final.exception", status: "failed", detail: scenario.failureDetail }
+        : { phase: "read-final", stepId: "read-final", status: "completed", detail: "Captured 1 final readback." },
+    ];
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toContain(scenario.failureDetail);
+    expect(caught).toMatchObject({
+      operationId,
+      stepResults: expectedStepResults,
+    });
+    const evidence = (caught as Error & {
+      stepResults: Array<{ phase: string; stepId: string; status: string; detail: string }>;
+    }).stepResults;
+    expect(evidence.find((step) => step.phase === scenario.failurePhase)).toEqual({
+      phase: scenario.failurePhase,
+      stepId: scenario.failureStepId,
+      status: scenario.failureStatus,
+      detail: scenario.failureDetail,
+    });
+    expect(evidence.map((step) => step.phase)).toEqual(["abort", "finalize", "read-final"]);
+    expect(order).toEqual(["abort", "finalize", "read-final"]);
+  });
+
+  it.each(["abort", "finalize", "read-final"] as const)(
+    "retains every ordered completed and failed step when $phase returns a mismatched operationId",
+    async (phase) => {
+      const operationId = `operation-id-mismatch-${phase}`;
+      const provider = safetyProvider({
+        abort: vi.fn(async (receivedOperationId: string) => ({
+          operationId: phase === "abort" ? "forged-operation" : receivedOperationId,
+          steps: [{ stepId: "abort-source", status: "completed" as const, detail: "source abort completed" }],
+        })),
+        finalize: vi.fn(async (receivedOperationId: string) => ({
+          operationId: phase === "finalize" ? "forged-operation" : receivedOperationId,
+          steps: [{ stepId: "zero-source", status: "completed" as const, detail: "source finalized at zero" }],
+        })),
+        readFinal: vi.fn(async (receivedOperationId: string) => ({
+          operationId: phase === "read-final" ? "forged-operation" : receivedOperationId,
+          safe: true,
+          ruleId: "frozen-final-readbacks-v1",
+          readbacks: [{
+            instrument: "source",
+            parameter: "voltage",
+            value: 0,
+            observedAt: new Date().toISOString(),
+          }],
+        })),
+      });
+      const driver = driverWithRegisteredSafetyProvider(provider, `snapshot-id-mismatch-${phase}`);
+
+      await expect(driver.requestEmergencyStop(`snapshot-id-mismatch-${phase}`, { operationId }))
+        .rejects.toMatchObject({
+          operationId,
+          stepResults: [
+            phase === "abort"
+              ? { phase: "abort", stepId: "abort.exception", status: "failed", detail: expect.stringMatching(/mismatched operationId/i) }
+              : { phase: "abort", stepId: "abort-source", status: "completed", detail: "source abort completed" },
+            phase === "finalize"
+              ? { phase: "finalize", stepId: "finalize.exception", status: "failed", detail: expect.stringMatching(/mismatched operationId/i) }
+              : { phase: "finalize", stepId: "zero-source", status: "completed", detail: "source finalized at zero" },
+            phase === "read-final"
+              ? { phase: "read-final", stepId: "read-final.exception", status: "failed", detail: expect.stringMatching(/mismatched operationId/i) }
+              : { phase: "read-final", stepId: "read-final", status: "completed", detail: "Captured 1 final readback." },
+          ],
+        });
+      expect(provider.abort).toHaveBeenCalledWith(operationId);
+      expect(provider.finalize).toHaveBeenCalledWith(operationId, false);
+      expect(provider.readFinal).toHaveBeenCalledWith(operationId);
+    },
+  );
+
+  it.each([
+    {
+      condition: "null abort top-level envelope",
+      phase: "abort",
+      malformedExpression: "null",
+      expectedCalls: ["abort"],
+    },
+    {
+      condition: "extra abort top-level field",
+      phase: "abort",
+      malformedExpression: "{ operationId, steps: [], unaudited: true }",
+      expectedCalls: ["abort"],
+    },
+    {
+      condition: "non-array abort steps",
+      phase: "abort",
+      malformedExpression: "{ operationId, steps: 'completed' }",
+      expectedCalls: ["abort"],
+    },
+    {
+      condition: "missing abort step status",
+      phase: "abort",
+      malformedExpression: "{ operationId, steps: [{ stepId: 'abort-source', detail: 'missing status' }] }",
+      expectedCalls: ["abort"],
+    },
+    {
+      condition: "unknown finalize step status",
+      phase: "finalize",
+      malformedExpression: "{ operationId, steps: [{ stepId: 'zero-source', status: 'ignored', detail: 'unknown status' }] }",
+      expectedCalls: ["abort", "finalize"],
+    },
+    {
+      condition: "array read-final top-level envelope",
+      phase: "read-final",
+      malformedExpression: "[]",
+      expectedCalls: ["abort", "finalize", "read-final"],
+    },
+    {
+      condition: "non-array final readbacks",
+      phase: "read-final",
+      malformedExpression: "{ operationId, safe: true, ruleId: 'frozen-final-readbacks-v1', readbacks: 'demo_gate.dac1=0' }",
+      expectedCalls: ["abort", "finalize", "read-final"],
+    },
+    {
+      condition: "extra final-readback field",
+      phase: "read-final",
+      malformedExpression: "{ operationId, safe: true, ruleId: 'frozen-final-readbacks-v1', readbacks: [{ instrument: 'demo_gate', parameter: 'dac1', value: 0, observedAt: new Date().toISOString(), trusted: true }] }",
+      expectedCalls: ["abort", "finalize", "read-final"],
+    },
+  ] as const)(
+    "rejects a dynamic JS provider's $condition and makes zero follow-on calls",
+    async ({ condition, phase, malformedExpression, expectedCalls }) => {
+      const calls: string[] = [];
+      const provider = await loadDynamicMalformedSafetyProvider(phase, malformedExpression, calls);
+      const snapshotId = `snapshot-malformed-${sha256(condition).slice(0, 12)}`;
+      const driver = driverWithRegisteredSafetyProvider(provider, snapshotId);
+
+      let caught: unknown;
+      try {
+        await driver.requestEmergencyStop(snapshotId, {
+          operationId: `operation-malformed-${sha256(condition).slice(0, 12)}`,
+          reason: condition,
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect.soft(caught, "malformed provider data must never resolve successfully").toBeInstanceOf(Error);
+      expect.soft((caught as Error | undefined)?.message ?? "", "error must identify the malformed provider envelope")
+        .toMatch(/provider.*(?:envelope|result|response|step|readback).*(?:malformed|invalid|exact|unexpected)|malformed.*provider/i);
+      expect.soft(calls, "a malformed phase must prevent every later provider call").toEqual(expectedCalls);
+    },
+  );
+
+  it.each([
+    "",
+    "../outside",
+    "nested/snapshot",
+    "nested\\snapshot",
+    ".",
+    "..",
+    "-leading-hyphen",
+    "_leading-underscore",
+    "contains.dot",
+    "contains:colon",
+    "contains%escape",
+    "contains space",
+    "UPPERCASE",
+    "a".repeat(129),
+    "snapshot\u0000suffix",
+    "snapshot\nsuffix",
+    "snapshot\tsuffix",
+  ])("rejects unsafe Station snapshot identity %j before any filesystem/provider dispatch", async (stationSnapshotId) => {
+    const provider = safetyProvider();
+    const { driver } = registeredSafetyRuntime(provider, "safe-snapshot-id");
+
+    await expect(driver.requestEmergencyStop(stationSnapshotId, {
+      operationId: "operation-unsafe-snapshot-id",
+    })).rejects.toThrow(/unsafe.*snapshot.*(?:id|identity)|snapshot.*identity.*invalid/i);
+    expect(provider.abort).not.toHaveBeenCalled();
+    expect(provider.finalize).not.toHaveBeenCalled();
+    expect(provider.readFinal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "a",
+    "0",
+    "qdsnap_" + "f".repeat(64),
+    "00000000-0000-4000-8000-000000000000",
+    "a" + "z".repeat(126) + "9",
+  ])("accepts the complete lowercase safe snapshot-ID grammar boundary %j", async (stationSnapshotId) => {
+    const provider = safetyProvider();
+    const { driver } = registeredSafetyRuntime(provider, stationSnapshotId);
+
+    await expect(driver.requestEmergencyStop(stationSnapshotId, {
+      operationId: `operation-safe-id-${sha256(stationSnapshotId).slice(0, 8)}`,
+    })).resolves.toMatchObject({ safe: true, finalReadbacks: { "source.voltage": 0 } });
+    expect(provider.abort).toHaveBeenCalledOnce();
+    expect(provider.finalize).toHaveBeenCalledOnce();
+    expect(provider.readFinal).toHaveBeenCalledOnce();
+  });
+
+  it.each(["manifest", "profile", "descriptor", "driver"] as const)(
+    "rejects a symlinked/non-regular frozen snapshot $target using canonical containment",
+    async (target) => {
+      const provider = safetyProvider();
+      const { driver, projectPath, snapshot } = registeredSafetyRuntime(provider, `snapshot-symlink-${target}`);
+      const path = target === "manifest" ? snapshot.manifestPath
+        : target === "profile" ? snapshot.profilePath
+        : target === "descriptor" ? snapshot.controlDescriptorPath
+        : snapshot.driverSources[0]!.path;
+      const outsidePath = join(projectPath, `outside-${target}`);
+      writeFileSync(outsidePath, readFileSync(path));
+      rmSync(path);
+      symlinkSync(outsidePath, path);
+
+      await expect(driver.requestEmergencyStop(snapshot.snapshotId, {
+        operationId: `operation-symlink-${target}`,
+      })).rejects.toThrow(new RegExp(`${target}.*(?:regular|symbolic|symlink|canonical|contain)`, "i"));
+      expect(provider.abort).not.toHaveBeenCalled();
+      expect(provider.finalize).not.toHaveBeenCalled();
+      expect(provider.readFinal).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["manifest", "profile", "descriptor", "driver"] as const)(
+    "rejects an ordinary outside regular file named by frozen snapshot $target authority",
+    async (target) => {
+      const provider = safetyProvider();
+      const { driver, projectPath, snapshot } = registeredSafetyRuntime(provider, `snapshot-outside-${target}`);
+      const originalPath = target === "manifest" ? snapshot.manifestPath
+        : target === "profile" ? snapshot.profilePath
+        : target === "descriptor" ? snapshot.controlDescriptorPath
+        : snapshot.driverSources[0]!.path;
+      const outsidePath = join(projectPath, `outside-regular-${target}`);
+      writeFileSync(outsidePath, readFileSync(originalPath));
+      if (target === "manifest") snapshot.manifestPath = outsidePath;
+      else if (target === "profile") snapshot.profilePath = outsidePath;
+      else if (target === "descriptor") snapshot.controlDescriptorPath = outsidePath;
+      else snapshot.driverSources[0]!.path = outsidePath;
+      writeFileSync(originalPath === snapshot.manifestPath ? originalPath : join(
+        projectPath, ".qdevbot", "station-snapshots", snapshot.snapshotId, "snapshot.json",
+      ), JSON.stringify(snapshot));
+
+      await expect(driver.requestEmergencyStop(snapshot.snapshotId, {
+        operationId: `operation-outside-${target}`,
+      })).rejects.toThrow(/snapshot.*(?:path|contain|outside|escape|invalid)|frozen.*authority/i);
+      expect(provider.abort).not.toHaveBeenCalled();
+      expect(provider.finalize).not.toHaveBeenCalled();
+      expect(provider.readFinal).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["manifest", "profile", "descriptor", "driver"] as const)(
+    "rejects a relative escape in frozen snapshot $target authority before provider dispatch",
+    async (target) => {
+      const provider = safetyProvider();
+      const { driver, projectPath, snapshot } = registeredSafetyRuntime(provider, `snapshot-relative-${target}`);
+      const manifestEntryPath = snapshot.manifestPath;
+      const relativeEscape = `../../outside-${target}`;
+      if (target === "manifest") snapshot.manifestPath = relativeEscape;
+      else if (target === "profile") snapshot.profilePath = relativeEscape;
+      else if (target === "descriptor") snapshot.controlDescriptorPath = relativeEscape;
+      else snapshot.driverSources[0]!.path = relativeEscape;
+      writeFileSync(manifestEntryPath, JSON.stringify(snapshot));
+
+      await expect(driver.requestEmergencyStop(snapshot.snapshotId, {
+        operationId: `operation-relative-${target}`,
+      })).rejects.toThrow(/snapshot.*(?:path|contain|outside|escape|invalid)|frozen.*authority/i);
+      expect(provider.abort).not.toHaveBeenCalled();
+      expect(provider.finalize).not.toHaveBeenCalled();
+      expect(provider.readFinal).not.toHaveBeenCalled();
+      expect(projectPath).toEqual(expect.any(String));
+    },
+  );
+
+  it("rejects a symlinked snapshot-directory component shared by manifest/profile/descriptor/driver paths", async () => {
+    const provider = safetyProvider();
+    const { driver, projectPath, snapshot } = registeredSafetyRuntime(provider, "snapshot-symlink-component");
+    const snapshotRoot = dirname(snapshot.manifestPath);
+    const movedRoot = join(projectPath, "outside-snapshot-component");
+    renameSync(snapshotRoot, movedRoot);
+    symlinkSync(movedRoot, snapshotRoot);
+
+    await expect(driver.requestEmergencyStop(snapshot.snapshotId, {
+      operationId: "operation-symlink-component",
+    })).rejects.toThrow(/snapshot.*(?:component|symbolic|symlink|canonical|contain|invalid)/i);
+    expect(provider.abort).not.toHaveBeenCalled();
+    expect(provider.finalize).not.toHaveBeenCalled();
+    expect(provider.readFinal).not.toHaveBeenCalled();
+  });
+
+  it.each(
+    (["manifest", "profile", "descriptor", "driver"] as const).flatMap((target) => (
+      (["replace", "symlink"] as const).map((mode) => ({ target, mode }))
+    )),
+  )(
+    "rejects provider resolution when frozen $target authority is swapped after its validated read ($mode)",
+    async ({ target, mode }) => {
+      const provider = safetyProvider();
+      const { driver, snapshot } = registeredSafetyRuntime(provider, `snapshot-path-swap-${target}-${mode}`);
+      const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
+      descriptor.safetyProvider.finalizationSummary += " attacker replacement";
+      const targetPath = target === "manifest" ? snapshot.manifestPath
+        : target === "profile" ? snapshot.profilePath
+        : target === "descriptor" ? snapshot.controlDescriptorPath
+        : snapshot.driverSources[0]!.path;
+      const replacement = target === "manifest"
+        ? Buffer.from(JSON.stringify({ ...snapshot, createdAt: "2026-07-30T00:00:01.000Z" }))
+        : target === "profile"
+          ? Buffer.from(`${readFileSync(targetPath, "utf8")}# attacker profile replacement\n`)
+          : target === "descriptor"
+            ? Buffer.from(JSON.stringify(descriptor))
+            : Buffer.from(`${readFileSync(targetPath, "utf8")}\n# attacker driver replacement\n`);
+      const exchange = await exchangeFrozenFileAfterValidatedRead(targetPath, replacement, mode);
+      let error: unknown;
+      try {
+        await driver.requestEmergencyStop(snapshot.snapshotId, {
+          operationId: `operation-path-swap-${target}-${mode}`,
+        });
+      } catch (caught) {
+        error = caught;
+      } finally {
+        await exchange.finish(error instanceof Error);
+      }
+      expect(error).toBeInstanceOf(Error);
+      expect(provider.abort).not.toHaveBeenCalled();
+      expect(provider.finalize).not.toHaveBeenCalled();
+      expect(provider.readFinal).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses the same pinned provider/authorization/authority validator for preserve preview and execution across restart and path swap", async () => {
+    const providerRevision = sha256("preview-parity-provider-v1");
+    const provider: DesktopStationSafetyProvider = {
+      ...safetyProvider(),
+      providerId: "lab.preview-parity-provider",
+      providerRevision,
+      finalize: vi.fn(async (operationId: string, preserveDeclaredState: boolean) => ({
+        operationId,
+        steps: [{
+          stepId: "preserve-bias",
+          status: preserveDeclaredState ? "completed" : "failed",
+          detail: preserveDeclaredState ? "declared bias preserved" : "preserve flag required",
+        }],
+      })),
+      readFinal: vi.fn(async (operationId: string) => ({
+        operationId,
+        safe: true,
+        ruleId: "frozen-preserve-readbacks-v1",
+        readbacks: [{
+          instrument: "meter",
+          parameter: "voltage",
+          value: 0.25,
+          observedAt: new Date().toISOString(),
+        }],
+      })),
+    };
+    const { driver, restartDriver, snapshot, authority } = await driverWithAuthorizedPreserveProvider(provider);
+    const preview = await driver.previewSafetyFinalization(snapshot.snapshotId, {
+      preserveDeclaredState: true,
+    });
+    expect(preview).toEqual({
+      preserveDeclaredStateAllowed: true,
+      authoritySha256: canonicalStationSafetyAuthorityHash(authority),
+      providerId: provider.providerId,
+      providerRevision,
+    });
+    const restarted = restartDriver();
+    await expect(restarted.previewSafetyFinalization(snapshot.snapshotId, {
+      preserveDeclaredState: true,
+    })).resolves.toEqual(preview);
+    await expect(restarted.runSafetyFinalization(snapshot.snapshotId, {
+      operationId: "operation-preview-restart-positive",
+      preserveDeclaredState: true,
+    })).resolves.toMatchObject({
+      operationId: "operation-preview-restart-positive",
+      safe: true,
+      safetyRuleId: "frozen-preserve-readbacks-v1",
+      finalReadbacks: { "meter.voltage": 0.25 },
+    });
+    vi.mocked(provider.finalize).mockClear();
+    vi.mocked(provider.readFinal).mockClear();
+
+    const descriptor = JSON.parse(readFileSync(snapshot.controlDescriptorPath, "utf8")) as DesktopStationControlDescriptorV1;
+    descriptor.safetyProvider.preserveStateSupported = false;
+    const swappedDescriptor = JSON.stringify(descriptor);
+    writeFileSync(snapshot.controlDescriptorPath, swappedDescriptor);
+    const swappedManifest = JSON.parse(readFileSync(snapshot.manifestPath, "utf8")) as DesktopStationSnapshot;
+    swappedManifest.controlDescriptorHash = sha256(swappedDescriptor);
+    writeFileSync(snapshot.manifestPath, JSON.stringify(swappedManifest));
+
+    await expect(restartDriver().runSafetyFinalization(snapshot.snapshotId, {
+      operationId: "operation-preview-path-swap",
+      preserveDeclaredState: true,
+    })).rejects.toThrow(/(?:preview|authority|authorization|frozen|hash).*(?:changed|mismatch|invalid|stale)|preserve.*authority/i);
+    await expect(restartDriver().previewSafetyFinalization(snapshot.snapshotId, {
+      preserveDeclaredState: true,
+    })).rejects.toThrow(/(?:preview|authority|authorization|frozen|hash).*(?:changed|mismatch|invalid|stale)|preserve.*authority/i);
+    expect(provider.finalize).not.toHaveBeenCalled();
+    expect(provider.readFinal).not.toHaveBeenCalled();
+  });
+});
+
+describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
+  it("rejects a post-validation executable replacement before spawn and permits a same-driver Project B retry", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-post-validation-eacces-"));
+    roots.push(root);
+    const projectA = join(root, "project-a");
+    const projectB = join(root, "project-b");
+    DesktopProjectStore.create(projectA, "EACCES Project A");
+    DesktopProjectStore.create(projectB, "Recovery Project B");
+    const projectABefore = exactFilesystemManifest(projectA);
+    const runtimeRoot = join(root, "runtime");
+    const runtimeA = join(runtimeRoot, sha256(realpathSync(projectA)).slice(0, 16));
+    const runtimeB = join(runtimeRoot, sha256(realpathSync(projectB)).slice(0, 16));
+    const fakeRuntime = writeSelfInvalidatingFakeJupyterRuntime(root);
+    const probePath = join(process.cwd(), "tests", "desktop", "fixtures", "local-runtime-launch-eacces-runtime.mts");
+    const probeArguments = JSON.stringify({
+      projectA,
+      projectB,
+      runtimeRoot,
+      runtimeA,
+      pythonPath: fakeRuntime.pythonPath,
+      parkedExecutablePath: fakeRuntime.parkedExecutablePath,
+      requestLedgerPath: fakeRuntime.requestLedgerPath,
+    });
+
+    const probeExit = spawnSync(
+      join(process.cwd(), "node_modules", ".bin", "vite-node"),
+      [probePath, probeArguments],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        timeout: 10_000,
+        env: {
+          HOME: process.env.HOME,
+          PATH: process.env.PATH,
+          TMPDIR: process.env.TMPDIR,
+          LANG: process.env.LANG,
+          USER: process.env.USER,
+          LOGNAME: process.env.LOGNAME,
+          SHELL: process.env.SHELL,
+        },
+      },
+    );
+
+    try {
+      expect.soft(existsSync(fakeRuntime.validationSignalPath), "dependency validation must trigger the controlled executable replacement").toBe(true);
+      const validationSignal = existsSync(fakeRuntime.validationSignalPath)
+        ? JSON.parse(readFileSync(fakeRuntime.validationSignalPath, "utf8")) as {
+            phase?: unknown;
+            pid?: unknown;
+            argv?: unknown;
+            executablePath?: unknown;
+            parkedExecutablePath?: unknown;
+          }
+        : {};
+      expect.soft(validationSignal).toMatchObject({
+        phase: "isolated-import-roots-validation-result-ready-before-executable-replacement",
+        pid: expect.any(Number),
+        executablePath: fakeRuntime.pythonPath,
+        parkedExecutablePath: fakeRuntime.parkedExecutablePath,
+      });
+      const validationArgv = Array.isArray(validationSignal.argv) ? validationSignal.argv : [];
+      expect.soft(validationArgv).toHaveLength(5);
+      expect.soft(validationArgv.slice(0, 3)).toEqual(["-I", "-S", "-c"]);
+      expect.soft(validationArgv[3]).toEqual(expect.stringMatching(/metadata\.distribution|isolated import roots|sysconfig/i));
+      let validatedDistributionNames: unknown = null;
+      try { validatedDistributionNames = JSON.parse(String(validationArgv[4])); } catch {}
+      expect.soft(validatedDistributionNames).toEqual(["instrmcp", "ipykernel", "jupyterlab", "qcodes", "qmeasure"]);
+      const validationJournal = jsonLines<{
+        phase?: unknown;
+        pid?: unknown;
+        code?: unknown;
+        argv?: unknown;
+        executable?: { path: string; dev: string; ino: string; mode: number; size: number; sha256: string };
+        parkedExecutable?: { path: string; dev: string; ino: string; mode: number; size: number; sha256: string };
+      }>(fakeRuntime.validationJournalPath);
+      expect.soft(validationJournal.map((event) => event.phase)).toEqual([
+        "validation-started",
+        "replacement-installed",
+        "validation-exited",
+      ]);
+      expect.soft(new Set(validationJournal.map((event) => event.pid)).size).toBe(1);
+      expect.soft(validationJournal[0]).toMatchObject({
+        pid: validationSignal.pid,
+        argv: validationSignal.argv,
+      });
+      expect.soft(validationJournal[2]).toMatchObject({ pid: validationSignal.pid, code: 0 });
+      const validatedExecutable = validationJournal[0]?.executable;
+      const installedReplacement = validationJournal[1]?.executable;
+      const parkedValidatedExecutable = validationJournal[1]?.parkedExecutable;
+      expect.soft(validatedExecutable).toMatchObject({
+        path: fakeRuntime.pythonPath,
+        mode: expect.any(Number),
+        sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+      expect.soft(parkedValidatedExecutable).toMatchObject({
+        path: fakeRuntime.parkedExecutablePath,
+        dev: validatedExecutable?.dev,
+        ino: validatedExecutable?.ino,
+        mode: validatedExecutable?.mode,
+        size: validatedExecutable?.size,
+        sha256: validatedExecutable?.sha256,
+      });
+      expect.soft((validatedExecutable?.mode ?? 0) & 0o111, "the executable that completed isolated validation was executable")
+        .not.toBe(0);
+      expect.soft(installedReplacement).toMatchObject({
+        path: fakeRuntime.pythonPath,
+        mode: expect.any(Number),
+        sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+      expect.soft(installedReplacement?.ino).not.toBe(validatedExecutable?.ino);
+      expect.soft(installedReplacement?.sha256).not.toBe(validatedExecutable?.sha256);
+      expect.soft((installedReplacement?.mode ?? 0) & 0o111, "the later server spawn must target the installed non-executable inode")
+        .toBe(0);
+      const spawnedChildren = jsonLines<{ pid: number; configPath: string }>(fakeRuntime.spawnLedgerPath);
+      const consumedConfigs = jsonLines<{ pid: number; configPath: string }>(fakeRuntime.consumptionLedgerPath);
+      const servedRequests = jsonLines<{ pid: number; method: string; path: string }>(fakeRuntime.requestLedgerPath);
+      expect.soft(spawnedChildren.filter(({ configPath }) => configPath.startsWith(`${runtimeA}/`)), "the replaced Project A executable must create no child PID").toEqual([]);
+      expect.soft(consumedConfigs.filter(({ configPath }) => configPath.startsWith(`${runtimeA}/`)), "an unlaunched Project A child cannot consume its configuration").toEqual([]);
+      const recoveryPids = new Set(spawnedChildren
+        .filter(({ configPath }) => configPath.startsWith(`${runtimeB}/`))
+        .map(({ pid }) => pid));
+      expect.soft(servedRequests.every(({ pid }) => recoveryPids.has(pid)), "only the authenticated Project B recovery child may serve traffic").toBe(true);
+      expect.soft(exactFilesystemManifest(projectA), "failed startup must preserve the exact Project A tree").toEqual(projectABefore);
+      expect.soft(existsSync(runtimeA), "failed startup must not commit a Project A runtime/kernel tree").toBe(false);
+      if (probeExit.status !== 0 || probeExit.signal !== null || probeExit.error) {
+        expect.soft(probeExit.stderr).toMatch(/EACCES|permission denied|spawn .* error/i);
+        expect.soft(existsSync(fakeRuntime.parkedExecutablePath), "the crash branch must expose the staged executable replacement").toBe(true);
+        expect.soft(lstatSync(fakeRuntime.pythonPath).mode & 0o111, "the replacement executable must be non-executable").toBe(0);
+      }
+
+      expect({ status: probeExit.status, signal: probeExit.signal, error: probeExit.error, stderr: probeExit.stderr })
+        .toEqual({ status: 0, signal: null, error: undefined, stderr: "" });
+      const reportLines = probeExit.stdout.trim().split("\n").filter(Boolean);
+      expect(reportLines).toHaveLength(1);
+      const report = JSON.parse(reportLines[0]!) as {
+        rollback: {
+          firstOutcome?: { status?: unknown; errorChain?: Array<Record<string, unknown>> };
+          firstStartDiagnosticChildren?: Array<{
+            spawnfile?: unknown;
+            spawnargs?: unknown;
+            pid?: unknown;
+            nativeError?: Record<string, unknown> | null;
+            rejectionContainsExactNativeError?: unknown;
+          }>;
+          brokerAfterFailure?: unknown;
+          kernelProbe?: unknown;
+          projectAManifest?: unknown;
+          runtimeAManifest?: unknown;
+        };
+        recovery: {
+          recoveredOutcome?: unknown;
+          recoveryBroker?: unknown;
+          recoveryStartDiagnosticChildren?: Array<{
+            spawnfile?: unknown;
+            spawnargs?: unknown;
+            pid?: unknown;
+            nativeError?: Record<string, unknown> | null;
+            rejectionContainsExactNativeError?: unknown;
+          }>;
+        };
+      };
+      expect.soft(report.rollback).toMatchObject({
+        firstOutcome: {
+          status: "rejected",
+          errorChain: [expect.objectContaining({ message: expect.stringMatching(/Python.*(?:changed|executable|identity)/i) })],
+        },
+        firstStartDiagnosticChildren: [],
+        brokerAfterFailure: { available: false },
+        kernelProbe: {
+          requestCountBefore: 0,
+          outcome: {
+            status: "rejected",
+            errorChain: [expect.objectContaining({ message: expect.stringMatching(/not ready|unavailable|not.*bound/i) })],
+          },
+          requestCountAfter: 0,
+        },
+        projectAManifest: projectABefore,
+        runtimeAManifest: [],
+      });
+      expect.soft(report.recovery).toMatchObject({
+        recoveredOutcome: { status: "fulfilled", value: { url: expect.stringMatching(/^http:\/\/localhost:\d+\/lab\?token=/) } },
+        recoveryStartDiagnosticChildren: [{
+          spawnfile: fakeRuntime.pythonPath,
+          spawnargs: [
+            fakeRuntime.pythonPath,
+            "-I",
+            "-S",
+            "-c",
+            expect.stringMatching(/attestation_fd.*acceptance_fd.*os\.read.*runpy\.run_module/s),
+            "lab",
+            "--no-browser",
+            `--config=${join(runtimeB, "jupyter_server_config.py")}`,
+          ],
+          pid: expect.any(Number),
+          nativeError: null,
+          rejectionContainsExactNativeError: false,
+        }],
+        recoveryBroker: {
+          available: true,
+          ledgerPath: expect.stringMatching(new RegExp(`^${realpathSync(projectB).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/\\.qdevbot/`)),
+        },
+      });
+      expect.soft(jsonLines<{ configPath: string }>(fakeRuntime.consumptionLedgerPath)).toEqual([
+        expect.objectContaining({ configPath: join(runtimeB, "jupyter_server_config.py") }),
+      ]);
+      expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+      expect.soft(existsSync(runtimeA)).toBe(false);
+      expect.soft(existsSync(fakeRuntime.parkedExecutablePath)).toBe(false);
+      expect.soft(lstatSync(fakeRuntime.pythonPath).mode & 0o111).not.toBe(0);
+    } finally {
+      if (existsSync(fakeRuntime.parkedExecutablePath)) {
+        if (existsSync(fakeRuntime.pythonPath)) rmSync(fakeRuntime.pythonPath);
+        renameSync(fakeRuntime.parkedExecutablePath, fakeRuntime.pythonPath);
+      }
+      stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+    }
+  });
+});
+
 describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRuntimeDriver integration", () => {
   it("starts the real stack, executes its publisher in the control kernel, and refuses readiness without consent", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-real-runtime-"));
@@ -1557,7 +6261,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       await expect(driver.requestEmergencyStop(snapshot.snapshotId, {
         operationId: "runtime-smoke-emergency",
         reason: "prove the provider does not depend on the kernel",
-      })).resolves.toEqual({ finalReadbacks: { "demo_gate.dac1": 0 } });
+      })).resolves.toMatchObject({ finalReadbacks: { "demo_gate.dac1": 0 } });
       await driver.stopProjectServer();
 
       const restartedDesktop = new LocalDesktopRuntimeDriver({

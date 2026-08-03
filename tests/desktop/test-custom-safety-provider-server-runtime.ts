@@ -1,0 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+describe("packaged reviewed custom safety-provider server composition", () => {
+  it("loads trusted external package/auth through the real supervisor factory across start, E-stop, and restart", () => {
+    const fixture = join(process.cwd(), "tests", "desktop", "fixtures", "custom-safety-provider-server-runtime.mts");
+    expect(() => execFileSync(
+      join(process.cwd(), "node_modules", ".bin", "vite-node"),
+      [fixture],
+      { cwd: process.cwd(), encoding: "utf8", stdio: "pipe", timeout: 135_000, maxBuffer: 4 * 1024 * 1024 },
+    )).not.toThrow();
+  }, 140_000);
+});

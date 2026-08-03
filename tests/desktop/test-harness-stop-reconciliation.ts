@@ -45,7 +45,7 @@ describe("Desktop harness Stop reconciliation", () => {
   it("waits for cooperative loop, background, and subagent executions to leave", async () => {
     const item = fixture({ subagents: { requestedIds: ["sub-1"], remainingIds: [] } });
     const loop = item.executor.submit("/loop 30 keep working");
-    await vi.waitFor(() => expect(item.executor.getExecutionState().modeRunning).toBe(true));
+    expect(item.executor.getExecutionState().modeRunning).toBe(true);
 
     let settle!: () => void;
     const settled = new Promise<void>((resolve) => { settle = resolve; });
@@ -79,7 +79,7 @@ describe("Desktop harness Stop reconciliation", () => {
       subagents: { requestedIds: ["sub-stuck"], remainingIds: ["sub-stuck"] },
     });
     const loop = item.executor.submit("/loop 30 ignore abort");
-    await vi.waitFor(() => expect(item.executor.getExecutionState().modeRunning).toBe(true));
+    expect(item.executor.getExecutionState().modeRunning).toBe(true);
     item.bgManager.create({
       toolCallId: "tool-stuck",
       toolName: "instrmcp",
@@ -89,14 +89,21 @@ describe("Desktop harness Stop reconciliation", () => {
       executionSettled: new Promise<void>(() => {}),
     });
 
-    const result = await item.executor.reconcileForStop(25);
-    expect(result).toMatchObject({
-      modeAbortRequested: true,
-      modeRemaining: true,
-      background: { requestedIds: ["bg-001"], remainingIds: ["bg-001"] },
-      subagents: { requestedIds: ["sub-stuck"], remainingIds: ["sub-stuck"] },
-    });
-    expect(item.executor.getExecutionState().modeRunning).toBe(true);
+    vi.useFakeTimers();
+    try {
+      const pending = item.executor.reconcileForStop(25);
+      await vi.advanceTimersByTimeAsync(25);
+      const result = await pending;
+      expect(result).toMatchObject({
+        modeAbortRequested: true,
+        modeRemaining: true,
+        background: { requestedIds: ["bg-001"], remainingIds: ["bg-001"] },
+        subagents: { requestedIds: ["sub-stuck"], remainingIds: ["sub-stuck"] },
+      });
+      expect(item.executor.getExecutionState().modeRunning).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
 
     releaseLoop();
     await loop;
@@ -107,21 +114,35 @@ describe("Desktop harness Stop reconciliation", () => {
     item.abort.mockRejectedValueOnce(new Error("agent transport hung"));
     item.executor.setAgentTurnRunning(true);
 
-    await expect(item.executor.reconcileForStop(25)).resolves.toMatchObject({
-      sessionAbortRequested: true,
-      sessionAbortError: "agent transport hung",
-      agentTurnRemaining: true,
-    });
-    expect(item.executor.getExecutionState().agentTurnRunning).toBe(true);
+    vi.useFakeTimers();
+    try {
+      const pending = item.executor.reconcileForStop(25);
+      await vi.advanceTimersByTimeAsync(25);
+      await expect(pending).resolves.toMatchObject({
+        sessionAbortRequested: true,
+        sessionAbortError: "agent transport hung",
+        agentTurnRemaining: true,
+      });
+      expect(item.executor.getExecutionState().agentTurnRunning).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("bounds a hung AgentSession abort instead of hanging Desktop Stop", async () => {
     const item = fixture();
     item.abort.mockImplementationOnce(async () => new Promise<void>(() => {}));
 
-    await expect(item.executor.reconcileForStop(25)).resolves.toMatchObject({
-      sessionAbortRequested: true,
-      sessionAbortError: "Agent session abort did not settle within 25 milliseconds.",
-    });
+    vi.useFakeTimers();
+    try {
+      const pending = item.executor.reconcileForStop(25);
+      await vi.advanceTimersByTimeAsync(25);
+      await expect(pending).resolves.toMatchObject({
+        sessionAbortRequested: true,
+        sessionAbortError: "Agent session abort did not settle within 25 milliseconds.",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

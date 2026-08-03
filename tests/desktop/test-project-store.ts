@@ -172,4 +172,55 @@ describe("DesktopProjectStore", () => {
     writeFileSync(metadataPath, "{not-json", "utf8");
     expect(() => DesktopProjectStore.open(path)).toThrow();
   });
+
+  it.each([
+    "",
+    "../outside",
+    "nested/snapshot",
+    "nested\\snapshot",
+    ".",
+    "..",
+    "-leading-hyphen",
+    "_leading-underscore",
+    "contains.dot",
+    "contains:colon",
+    "contains%escape",
+    "contains space",
+    "UPPERCASE",
+    "a".repeat(129),
+    "snapshot\u0000suffix",
+    "snapshot\nsuffix",
+    "snapshot\tsuffix",
+  ])("fails closed while parsing Project-controlled unsafe stationSnapshotId %j", (stationSnapshotId) => {
+    const path = tempProject();
+    const store = DesktopProjectStore.create(path, "Unsafe Snapshot Metadata");
+    const experiment = store.createExperiment({ name: "Control" });
+    const metadataPath = join(path, ".qdevbot", "project.json");
+    const project = store.getProject();
+    writeFileSync(metadataPath, JSON.stringify({
+      ...project,
+      metadataVersion: 1,
+      experiments: project.experiments.map((candidate) => candidate.experimentId === experiment.experimentId
+        ? { ...candidate, stationSnapshotId }
+        : candidate),
+    }), "utf8");
+
+    expect(() => DesktopProjectStore.open(path))
+      .toThrow(/unsafe.*stationSnapshotId|stationSnapshotId.*invalid/i);
+  });
+
+  it.each([
+    "a",
+    "0",
+    "qdsnap_" + "f".repeat(64),
+    "00000000-0000-4000-8000-000000000000",
+    "a" + "z".repeat(126) + "9",
+  ])("parses the complete lowercase safe stationSnapshotId grammar boundary %j", (stationSnapshotId) => {
+    const path = tempProject();
+    const store = DesktopProjectStore.create(path, "Safe Snapshot Metadata");
+    const experiment = store.createExperiment({ name: "Control" });
+    store.freezeExperimentStation(experiment.experimentId, stationSnapshotId);
+
+    expect(DesktopProjectStore.open(path).getProject().experiments[0]?.stationSnapshotId).toBe(stationSnapshotId);
+  });
 });

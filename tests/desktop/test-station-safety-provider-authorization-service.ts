@@ -3,6 +3,7 @@ import {
   chmodSync,
   linkSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
@@ -73,6 +74,59 @@ afterEach(() => {
 });
 
 describe("DesktopStationSafetyProviderAuthorizationService", () => {
+  it("keeps the MAC key in trusted QDevBot config outside the Project and rejects Project self-authorization after restart", () => {
+    const sandbox = root();
+    const projectPath = join(sandbox, "project");
+    const configDirectory = join(sandbox, "trusted-config");
+    mkdirSync(join(projectPath, ".qdevbot"), { recursive: true, mode: 0o700 });
+    const exact = authority();
+    const trusted = new DesktopStationSafetyProviderAuthorizationService({
+      configDirectory,
+      projectPath,
+    });
+    const issued = trusted.issue({
+      authority: exact,
+      manualEvidenceSha256: sha("physical-protocol-report"),
+      confirmed: true,
+      confirmedAt: "2026-07-30T00:00:00.000Z",
+    });
+    const expectedKeyPath = join(configDirectory, "station-safety", ".station-safety-host-key");
+    const expectedRecordPath = join(
+      projectPath,
+      ".qdevbot",
+      "station-safety-authorizations",
+      "authorizations",
+      `${issued.authorization.authoritySha256}.json`,
+    );
+
+    expect(lstatSync(join(configDirectory, "station-safety")).mode & 0o777).toBe(0o700);
+    expect(lstatSync(expectedKeyPath).mode & 0o777).toBe(0o600);
+    expect(lstatSync(expectedRecordPath).mode & 0o777).toBe(0o600);
+    expect(readFileSync(expectedRecordPath, "utf8")).not.toContain(readFileSync(expectedKeyPath, "utf8").trim());
+    expect(() => new DesktopStationSafetyProviderAuthorizationService({
+      configDirectory: join(projectPath, ".qdevbot", "attacker-config"),
+      projectPath,
+    })).toThrow(/trusted.*config.*outside.*Project|Project.*cannot.*(?:key|authoriz)/i);
+
+    const attackerStorage = join(projectPath, ".qdevbot", "attacker-self-authorized");
+    const attacker = new DesktopStationSafetyProviderAuthorizationService(attackerStorage);
+    const forged = attacker.issue({
+      authority: exact,
+      manualEvidenceSha256: sha("forged-project-report"),
+      confirmed: true,
+      confirmedAt: "2026-07-30T00:00:01.000Z",
+    });
+    expect(trusted.verify(exact, forged.authorization, forged.receipt)).toBe(false);
+
+    const restarted = new DesktopStationSafetyProviderAuthorizationService({
+      configDirectory,
+      projectPath,
+    });
+    expect(restarted.find(exact)).toEqual(issued);
+    expect(restarted.verify(exact, issued.authorization, issued.receipt)).toBe(true);
+    expect(lstatSync(expectedKeyPath).mode & 0o777).toBe(0o600);
+  });
+
   it("persists a private host-MAC receipt and verifies it after restart", () => {
     const storagePath = root();
     const first = new DesktopStationSafetyProviderAuthorizationService(storagePath);
