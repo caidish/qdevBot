@@ -1808,7 +1808,18 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const expectedRuntimePath = join(runtimeRoot, sha256(realpathSync(canonicalProjectPath)).slice(0, 16));
       const expectedConfigPath = join(expectedRuntimePath, "jupyter_server_config.py");
       const expectedWorkspacePath = join(expectedRuntimePath, "jupyter-workspaces");
-      return { requestedProjectPath, canonicalProjectPath, runtimeRoot, expectedRuntimePath, expectedConfigPath, expectedWorkspacePath };
+      const expectedSettingsPath = join(expectedRuntimePath, "jupyter-settings");
+      const expectedDocManagerSettingsPath = join(expectedSettingsPath, "@jupyterlab", "docmanager-extension", "plugin.jupyterlab-settings");
+      return {
+        requestedProjectPath,
+        canonicalProjectPath,
+        runtimeRoot,
+        expectedRuntimePath,
+        expectedConfigPath,
+        expectedWorkspacePath,
+        expectedSettingsPath,
+        expectedDocManagerSettingsPath,
+      };
     });
     const records: Array<{
       configPath: string;
@@ -1819,17 +1830,34 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         cwd: string;
         pid: number;
         workspacePath?: string | null;
+        settingsPath?: string | null;
+        docManagerSettingsPath?: string | null;
+        docManagerSettings?: Record<string, unknown> | null;
         runtimeIdentity: { canonicalPath: string; dev: string; ino: string };
         configIdentity: { canonicalPath: string; dev: string; ino: string };
         workspaceIdentity: { canonicalPath: string; dev: string; ino: string };
+        settingsIdentity: { canonicalPath: string; dev: string; ino: string };
+        docManagerSettingsIdentity: { canonicalPath: string; dev: string; ino: string };
       };
       runtimePath: string;
       runtimeRoot: string;
       expectedWorkspacePath: string;
+      expectedSettingsPath: string;
+      expectedDocManagerSettingsPath: string;
       workspacePath: string | undefined;
+      settingsPath: string | undefined;
     }> = [];
 
-    for (const { canonicalProjectPath, expectedConfigPath, expectedRuntimePath, expectedWorkspacePath, requestedProjectPath, runtimeRoot } of cases) {
+    for (const {
+      canonicalProjectPath,
+      expectedConfigPath,
+      expectedRuntimePath,
+      expectedWorkspacePath,
+      expectedSettingsPath,
+      expectedDocManagerSettingsPath,
+      requestedProjectPath,
+      runtimeRoot,
+    } of cases) {
       const driver = new LocalDesktopRuntimeDriver({
         runtimeRoot,
         pythonPath: fakeRuntime.pythonPath,
@@ -1843,6 +1871,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         expect(realpathSync(configPath)).toBe(realpathSync(expectedConfigPath));
         const config = readFileSync(configPath, "utf8");
         const assignment = config.match(/^c\.LabApp\.workspaces_dir = (.+)$/m)?.[1];
+        const settingsAssignment = config.match(/^c\.LabApp\.user_settings_dir = (.+)$/m)?.[1];
         const consumed = readFileSync(fakeRuntime.spawnLedgerPath, "utf8").trim().split("\n")
           .map((line) => JSON.parse(line) as {
             configPath: string;
@@ -1850,9 +1879,14 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
             cwd: string;
             pid: number;
             workspacePath?: string | null;
+            settingsPath?: string | null;
+            docManagerSettingsPath?: string | null;
+            docManagerSettings?: Record<string, unknown> | null;
             runtimeIdentity: { canonicalPath: string; dev: string; ino: string };
             configIdentity: { canonicalPath: string; dev: string; ino: string };
             workspaceIdentity: { canonicalPath: string; dev: string; ino: string };
+            settingsIdentity: { canonicalPath: string; dev: string; ino: string };
+            docManagerSettingsIdentity: { canonicalPath: string; dev: string; ino: string };
           })
           .find((entry) => entry.configPath === configPath);
         expect(consumed).toBeDefined();
@@ -1863,7 +1897,10 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
           runtimePath,
           runtimeRoot,
           expectedWorkspacePath,
+          expectedSettingsPath,
+          expectedDocManagerSettingsPath,
           workspacePath: assignment === undefined ? undefined : JSON.parse(assignment) as string,
+          settingsPath: settingsAssignment === undefined ? undefined : JSON.parse(settingsAssignment) as string,
         });
         expect(consumed?.cwd).toBe(realpathSync(canonicalProjectPath));
       } finally {
@@ -1883,15 +1920,26 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       expect(record.consumed.runtimeIdentity).toEqual(filesystemIdentity(record.runtimePath));
       expect(record.consumed.configIdentity).toEqual(filesystemIdentity(record.configPath));
       expect(record.consumed.workspaceIdentity).toEqual(filesystemIdentity(record.expectedWorkspacePath));
+      expect(record.consumed.settingsIdentity).toEqual(filesystemIdentity(record.expectedSettingsPath));
+      expect(record.consumed.docManagerSettingsIdentity).toEqual(filesystemIdentity(record.expectedDocManagerSettingsPath));
       expect.soft(record.workspacePath).toBe(record.expectedWorkspacePath);
       expect.soft(record.consumed.workspacePath).toBe(record.expectedWorkspacePath);
       expect.soft(record.consumed.workspacePath).toBe(record.workspacePath);
+      expect.soft(record.settingsPath).toBe(record.expectedSettingsPath);
+      expect.soft(record.consumed.settingsPath).toBe(record.expectedSettingsPath);
+      expect.soft(record.consumed.settingsPath).toBe(record.settingsPath);
+      expect.soft(record.consumed.docManagerSettingsPath).toBe(record.expectedDocManagerSettingsPath);
+      expect.soft(record.consumed.docManagerSettings).toEqual({ autosave: true, autosaveInterval: 1 });
       expect(lstatSync(record.runtimeRoot).isDirectory()).toBe(true);
       expect(lstatSync(record.runtimeRoot).isSymbolicLink()).toBe(false);
       expect(lstatSync(record.runtimePath).isDirectory()).toBe(true);
       expect(lstatSync(record.runtimePath).isSymbolicLink()).toBe(false);
       expect(lstatSync(record.configPath).isFile()).toBe(true);
       expect(lstatSync(record.configPath).isSymbolicLink()).toBe(false);
+      expect(lstatSync(record.expectedSettingsPath).isDirectory()).toBe(true);
+      expect(lstatSync(record.expectedSettingsPath).isSymbolicLink()).toBe(false);
+      expect(lstatSync(record.expectedDocManagerSettingsPath).isFile()).toBe(true);
+      expect(lstatSync(record.expectedDocManagerSettingsPath).isSymbolicLink()).toBe(false);
       expect.soft(existsSync(record.expectedWorkspacePath)).toBe(true);
       if (!existsSync(record.expectedWorkspacePath)) continue;
       expect(lstatSync(record.expectedWorkspacePath).isDirectory()).toBe(true);
@@ -1899,15 +1947,24 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const exactRuntimePath = realpathSync(record.runtimePath);
       const exactRuntimeRoot = realpathSync(record.runtimeRoot);
       const exactWorkspacePath = realpathSync(record.expectedWorkspacePath);
+      const exactSettingsPath = realpathSync(record.expectedSettingsPath);
+      const exactDocManagerSettingsPath = realpathSync(record.expectedDocManagerSettingsPath);
       expect(exactRuntimePath.startsWith(`${exactRuntimeRoot}/`)).toBe(true);
       expect(exactWorkspacePath.startsWith(`${exactRuntimePath}/`)).toBe(true);
+      expect(exactSettingsPath.startsWith(`${exactRuntimePath}/`)).toBe(true);
       expect(exactWorkspacePath.startsWith(`${realpathSync(homedir())}/`)).toBe(false);
+      expect(exactSettingsPath.startsWith(`${realpathSync(homedir())}/`)).toBe(false);
       expect(exactWorkspacePath).not.toBe(exactGlobalWorkspacePath);
       let component = exactRuntimePath;
       for (const segment of relative(exactRuntimePath, exactWorkspacePath).split("/").filter(Boolean)) {
         component = join(component, segment);
         expect(lstatSync(component).isSymbolicLink()).toBe(false);
         expect(lstatSync(component).isDirectory()).toBe(true);
+      }
+      component = exactRuntimePath;
+      for (const segment of relative(exactRuntimePath, exactDocManagerSettingsPath).split("/").filter(Boolean)) {
+        component = join(component, segment);
+        expect(lstatSync(component).isSymbolicLink()).toBe(false);
       }
     }
     const workspacePaths = records.flatMap((record) => existsSync(record.expectedWorkspacePath)
@@ -1932,6 +1989,11 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         link: "runtime" as const,
         targetPath: join(root, "escaped-runtime-leaf"),
       },
+      {
+        label: "canonical settings leaf to an outside directory",
+        link: "settings" as const,
+        targetPath: join(root, "escaped-settings-leaf"),
+      },
     ];
     for (const [index, unsafe] of unsafeCases.entries()) {
       const projectPath = join(root, `unsafe-project-${index}`);
@@ -1940,6 +2002,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const expectedRuntimePath = join(runtimeRoot, sha256(realpathSync(projectPath)).slice(0, 16));
       const expectedConfigPath = join(expectedRuntimePath, "jupyter_server_config.py");
       const expectedWorkspacePath = join(expectedRuntimePath, "jupyter-workspaces");
+      const expectedSettingsPath = join(expectedRuntimePath, "jupyter-settings");
       mkdirSync(runtimeRoot, { recursive: true });
       if (unsafe.targetPath.startsWith(`${root}/`)) {
         mkdirSync(unsafe.targetPath, { recursive: true });
@@ -1960,7 +2023,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         symlinkSync(unsafe.targetPath, expectedRuntimePath);
       } else {
         mkdirSync(expectedRuntimePath, { recursive: true });
-        symlinkSync(unsafe.targetPath, expectedWorkspacePath);
+        symlinkSync(unsafe.targetPath, unsafe.link === "workspace" ? expectedWorkspacePath : expectedSettingsPath);
       }
       const { driver, internals } = fakeProjectServerHarness(
         projectPath,
@@ -1980,7 +2043,12 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
           status: "rejected",
           error: expect.stringMatching(/workspace|runtime|symbolic|symlink|canonical|contain|unsafe/i),
         });
-        expect.soft(lstatSync(unsafe.link === "runtime" ? expectedRuntimePath : expectedWorkspacePath).isSymbolicLink(), unsafe.label).toBe(true);
+        const unsafeLinkPath = unsafe.link === "runtime"
+          ? expectedRuntimePath
+          : unsafe.link === "workspace"
+            ? expectedWorkspacePath
+            : expectedSettingsPath;
+        expect.soft(lstatSync(unsafeLinkPath).isSymbolicLink(), unsafe.label).toBe(true);
         const childStartsAfter = existsSync(fakeRuntime.spawnLedgerPath)
           ? readFileSync(fakeRuntime.spawnLedgerPath, "utf8").trim().split("\n").filter(Boolean).length
           : 0;

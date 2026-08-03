@@ -205,7 +205,21 @@ test("WB-PKG-JUPYTER-01 proves the real attested JupyterLab, kernel, InstrMCP co
   qdevbotWebview,
   releaseHome,
 }) => {
-  const result = await ensureTutorialResult(qdevbotWebview);
+  let result: Awaited<ReturnType<typeof ensureTutorialResult>>;
+  try {
+    result = await ensureTutorialResult(qdevbotWebview);
+  } catch (error) {
+    const logs = [
+      ...filesNamed(releaseHome, "agent.jsonl"),
+      ...filesNamed(releaseHome, "instrmcp.jsonl"),
+      ...filesNamed(releaseHome, "experiment.ipynb"),
+      ...filesNamed(releaseHome, "jupyter.log"),
+      ...filesNamed(releaseHome, "plugin.jupyterlab-settings"),
+    ]
+      .sort()
+      .map((path) => ({ path: relative(realpathSync(releaseHome), path), content: readFileSync(path, "utf8") }));
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\nAuthoritative raw logs:\n${JSON.stringify(logs, null, 2)}`);
+  }
   const jupyter = result.jupyter;
   const frameUrl = new URL(jupyter.url());
   expect(["127.0.0.1", "localhost", "::1", "[::1]"]).toContain(frameUrl.hostname);

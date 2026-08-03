@@ -2024,6 +2024,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const requestedAnalysisPath = join(requestedKernelsPath, "qdevbot-analysis");
       const requestedKernelJsonPath = join(requestedAnalysisPath, "kernel.json");
       const requestedJupyterRuntime = join(requestedRuntimePath, "jupyter-runtime");
+      const requestedSettingsPath = join(requestedRuntimePath, "jupyter-settings");
+      const requestedSettingsNamespacePath = join(requestedSettingsPath, "@jupyterlab");
+      const requestedDocManagerSettingsPath = join(requestedSettingsNamespacePath, "docmanager-extension");
+      const requestedDocManagerSettingsFile = join(requestedDocManagerSettingsPath, "plugin.jupyterlab-settings");
       const requestedConfigPath = join(requestedRuntimePath, "jupyter_server_config.py");
       const requestedLogPath = join(requestedRuntimePath, "jupyter.log");
       const validateCandidatePaths = (): void => {
@@ -2036,6 +2040,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         assertDirectoryOrAbsent(requestedAnalysisPath, "Project analysis kernelspec directory");
         assertRegularFileOrAbsent(requestedKernelJsonPath, "Project analysis kernelspec kernel.json");
         assertDirectoryOrAbsent(requestedJupyterRuntime, "Project Jupyter runtime directory");
+        assertDirectoryOrAbsent(requestedSettingsPath, "Project Jupyter settings directory");
+        assertDirectoryOrAbsent(requestedSettingsNamespacePath, "Project Jupyter settings namespace");
+        assertDirectoryOrAbsent(requestedDocManagerSettingsPath, "Project Jupyter document-manager settings directory");
+        assertRegularFileOrAbsent(requestedDocManagerSettingsFile, "Project Jupyter document-manager settings");
         assertRegularFileOrAbsent(requestedConfigPath, "Project Jupyter configuration");
         assertRegularFileOrAbsent(requestedLogPath, "Project Jupyter log");
       };
@@ -2094,6 +2102,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       createDirectory(requestedKernelsPath);
       createDirectory(requestedAnalysisPath);
       createDirectory(requestedJupyterRuntime);
+      createDirectory(requestedSettingsPath);
+      createDirectory(requestedSettingsNamespacePath);
+      createDirectory(requestedDocManagerSettingsPath);
       validateCandidatePaths();
       const canonicalWorkspacePath = realpathSync(requestedWorkspacePath);
       if (!isStrictlyContained(canonicalRuntimePath, canonicalWorkspacePath)) {
@@ -2116,6 +2127,20 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       writeKernelSpec(requestedJupyterPath, "qdevbot-analysis", this.pythonPath, "analysis", kernelImportPaths);
       rememberCreatedFile(requestedKernelJsonPath, kernelJsonExisted);
 
+      const docManagerSettingsExisted = rememberFile(requestedDocManagerSettingsFile);
+      const docManagerSettingsFd = openSync(
+        requestedDocManagerSettingsFile,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
+        0o600,
+      );
+      try {
+        fchmodSync(docManagerSettingsFd, 0o600);
+        writeFileSync(docManagerSettingsFd, `${JSON.stringify({ autosave: true, autosaveInterval: 1 }, null, 2)}\n`, { encoding: "utf8" });
+      } finally {
+        closeSync(docManagerSettingsFd);
+      }
+      rememberCreatedFile(requestedDocManagerSettingsFile, docManagerSettingsExisted);
+
       const token = randomBytes(32).toString("hex");
       const challenge = randomBytes(32).toString("hex");
       const lines = [
@@ -2126,6 +2151,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         "c.ServerApp.port_retries = 0",
         `c.ServerApp.root_dir = ${JSON.stringify(requestedProjectPath)}`,
         `c.LabApp.workspaces_dir = ${JSON.stringify(requestedWorkspacePath)}`,
+        `c.LabApp.user_settings_dir = ${JSON.stringify(requestedSettingsPath)}`,
         `c.IdentityProvider.token = ${JSON.stringify(token)}`,
         // JupyterLab is embedded beneath the Code OSS vscode-file and
         // vscode-webview origins. Its kernel WebSocket cannot attach with the
@@ -2157,6 +2183,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const expectedWorkspaceIdentity = runtimeFilesystemIdentity(requestedWorkspacePath, "Project Jupyter workspace directory");
       const expectedKernelsIdentity = runtimeFilesystemIdentity(requestedKernelsPath, "Project Jupyter kernels directory");
       const expectedJupyterRuntimeIdentity = runtimeFilesystemIdentity(requestedJupyterRuntime, "Project Jupyter runtime directory");
+      const expectedSettingsIdentity = runtimeFilesystemIdentity(requestedSettingsPath, "Project Jupyter settings directory");
+      const expectedDocManagerSettingsIdentity = runtimeFilesystemIdentity(requestedDocManagerSettingsFile, "Project Jupyter document-manager settings");
+      const expectedDocManagerSettingsSha256 = createHash("sha256").update(readFileSync(requestedDocManagerSettingsFile)).digest("hex");
 
       const logExisted = rememberFile(requestedLogPath);
       const logFd = openSync(
@@ -2236,6 +2265,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           [requestedWorkspacePath, expectedWorkspaceIdentity, "Project Jupyter workspace directory"],
           [requestedKernelsPath, expectedKernelsIdentity, "Project Jupyter kernels directory"],
           [requestedJupyterRuntime, expectedJupyterRuntimeIdentity, "Project Jupyter runtime directory"],
+          [requestedSettingsPath, expectedSettingsIdentity, "Project Jupyter settings directory"],
+          [requestedDocManagerSettingsFile, expectedDocManagerSettingsIdentity, "Project Jupyter document-manager settings"],
         ] as const) {
           if (!sameRuntimeFilesystemIdentity(runtimeFilesystemIdentity(path, label), expectedIdentity)) {
             throw new Error(`${label} identity changed before startup commit.`);
@@ -2246,6 +2277,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         }
         if (createHash("sha256").update(readFileSync(requestedKernelJsonPath)).digest("hex") !== analysisKernelJsonSha256) {
           throw new Error("Project analysis kernelspec changed before startup commit.");
+        }
+        if (createHash("sha256").update(readFileSync(requestedDocManagerSettingsFile)).digest("hex") !== expectedDocManagerSettingsSha256) {
+          throw new Error("Project Jupyter document-manager settings changed before startup commit.");
         }
         validateCandidatePaths();
       };
