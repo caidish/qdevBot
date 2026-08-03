@@ -22,6 +22,13 @@ export const EXPECTED_PATCHES = [
   "0004-qdevbot-vscode-type-resolution.patch",
   "0005-qdevbot-primary-workbench.patch",
   "0006-qdevbot-background-notifications.patch",
+  "0007-qdevbot-extension-host-recovery.patch",
+  "0008-qdevbot-webview-content-nonce.patch",
+  "0009-qdevbot-main-supervisor-owner.patch",
+  "0010-qdevbot-safety-readiness.patch",
+  "0011-qdevbot-renderer-recovery.patch",
+  "0012-qdevbot-reload-interface.patch",
+  "0013-qdevbot-advanced-terminal-policy.patch",
 ];
 
 function fail(message) {
@@ -121,7 +128,7 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
   if (manifest.codeOssCommit !== upstream.commit || upstream.commit !== "fabdb6a30b49f79a7aba0f2ad9df9b399473380f") {
     fail("Code OSS commit does not match the immutable release pin");
   }
-  if (JSON.stringify(manifest.patches) !== JSON.stringify(EXPECTED_PATCHES)) fail("manifest does not attest the exact ordered six-patch queue");
+  if (JSON.stringify(manifest.patches) !== JSON.stringify(EXPECTED_PATCHES)) fail("manifest does not attest the exact ordered thirteen-patch queue");
   if (!SHA256.test(manifest.preparedSourceSha256 ?? "")) fail("preparedSourceSha256 is not a SHA-256");
   exactSha(manifest, "policySha256", sha256File(regularFile(join(repoRoot, "desktop", "shell", "extensions.allowlist.json"), "extension policy")));
   const runtimeLockPath = regularFile(join(repoRoot, "desktop", "runtime", "managed-runtime.lock.json"), "managed runtime build lock");
@@ -173,6 +180,7 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
     mainSafetySha256: qdevbotBundles.main,
     mainSupervisorClientSha256: qdevbotBundles.main,
     backgroundNotificationsSha256: qdevbotBundles.main,
+    rendererRecoverySha256: qdevbotBundles.rendererRecovery,
   };
   for (const [field, path] of Object.entries(modulePaths)) exactSha(manifest, field, sha256File(regularFile(path, field)));
   exactSha(manifest, "webAppSha256", sha256Tree(realDirectory(join(extension, "webview-ui"), "packaged WebApp"), { rejectSymlinks: true }));
@@ -199,7 +207,7 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
     appSha256: manifest.appSha256,
     manifestSha256: sha256File(manifestFile),
     moduleHashes: Object.fromEntries([
-      "primaryWorkbenchSha256", "mainSafetySha256", "mainSupervisorClientSha256", "backgroundNotificationsSha256",
+      "primaryWorkbenchSha256", "mainSafetySha256", "mainSupervisorClientSha256", "backgroundNotificationsSha256", "rendererRecoverySha256",
       "webAppSha256", "extensionSha256", "adapterSha256", "managedRuntimeManifestSha256",
       "preparedSourceSha256", "policySha256", "managedRuntimeBuildLockSha256", "managedRuntimeConstraintsSha256",
     ].map((field) => [field, manifest[field]])),

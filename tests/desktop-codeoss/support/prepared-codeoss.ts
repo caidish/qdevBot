@@ -19,6 +19,9 @@ const EXPECTED_PATCHES = [
   "0008-qdevbot-webview-content-nonce.patch",
   "0009-qdevbot-main-supervisor-owner.patch",
   "0010-qdevbot-safety-readiness.patch",
+  "0011-qdevbot-renderer-recovery.patch",
+  "0012-qdevbot-reload-interface.patch",
+  "0013-qdevbot-advanced-terminal-policy.patch",
 ] as const;
 
 const AUDITED_PRE_0005 = {
@@ -72,7 +75,7 @@ export function realPreparedTree(): string {
   const seriesPath = join(shell, "patches", "series");
   const patches = readFileSync(seriesPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
   if (JSON.stringify(patches) !== JSON.stringify(EXPECTED_PATCHES) || JSON.stringify(stamp.patches) !== JSON.stringify(EXPECTED_PATCHES)) {
-    throw new Error("Prepared Code OSS patch queue must be the exact ordered ten-patch release queue");
+    throw new Error("Prepared Code OSS patch queue must be the exact ordered thirteen-patch release queue");
   }
   const patchHash = sha256Text(patches.map((patch) => `${patch}:${sha256File(join(dirname(seriesPath), patch))}`).join("\n"));
   if (patchHash !== stamp.patchesHash) throw new Error("Prepared Code OSS patch bytes do not match PREPARED.json");
@@ -191,6 +194,9 @@ function preparedEnvironment(tree: string, home: string): Record<string, string>
     ...environment,
     HOME: home,
     TMPDIR: join(home, "tmp"),
+    SHELL: "/bin/zsh",
+    PYTHONPATH: "/qdevbot-loader-canary-must-not-reach-terminal",
+    QDEVBOT_CAPABILITY: "qdevbot-secret-canary-must-not-reach-terminal",
     VSCODE_DEV: "1",
     VSCODE_CWD: tree,
     QDEVBOT_HOME: join(home, ".qdevbot"),

@@ -11,20 +11,21 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
 
 export const COMPILED_OUTPUTS = [
-  "out/main.js",
-  "out/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.js",
-  "out/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.js",
-  "out/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.js",
-  "out/vs/workbench/contrib/qdevbot/common/qdevbotBridgeRouter.js",
-  "out/vs/workbench/contrib/qdevbot/common/qdevbotDeepLink.js",
-  "out/vs/workbench/contrib/qdevbot/common/qdevbotPathPolicy.js",
-  "out/vs/workbench/contrib/qdevbot/common/qdevbotRestorePolicy.js",
-  "out/vs/workbench/contrib/qdevbot/common/qdevbotLifecycleState.js",
-  "out/vs/workbench/contrib/qdevbot/common/qdevbotJupyterPolicy.js",
-  "out/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.js",
-  "out/vs/code/electron-main/qdevbotSafetyMain.js",
-  "out/vs/code/electron-main/qdevbotMainSupervisorClient.js",
-  "out/vs/code/electron-main/qdevbotBackgroundNotifications.js",
+  "out-build/main.js",
+  "out-build/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.js",
+  "out-build/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.js",
+  "out-build/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.js",
+  "out-build/vs/workbench/contrib/qdevbot/common/qdevbotBridgeRouter.js",
+  "out-build/vs/workbench/contrib/qdevbot/common/qdevbotDeepLink.js",
+  "out-build/vs/workbench/contrib/qdevbot/common/qdevbotPathPolicy.js",
+  "out-build/vs/workbench/contrib/qdevbot/common/qdevbotRestorePolicy.js",
+  "out-build/vs/workbench/contrib/qdevbot/common/qdevbotLifecycleState.js",
+  "out-build/vs/workbench/contrib/qdevbot/common/qdevbotJupyterPolicy.js",
+  "out-build/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.js",
+  "out-build/vs/code/electron-main/qdevbotSafetyMain.js",
+  "out-build/vs/code/electron-main/qdevbotMainSupervisorClient.js",
+  "out-build/vs/code/electron-main/qdevbotBackgroundNotifications.js",
+  "out-build/vs/platform/windows/electron-main/windowImpl.js",
 ];
 
 function atomicJson(path, value) {

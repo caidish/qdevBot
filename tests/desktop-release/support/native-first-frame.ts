@@ -123,8 +123,9 @@ func visualText(path: String) -> String {
   let url = URL(fileURLWithPath: path) as CFURL
   guard let source = CGImageSourceCreateWithURL(url, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return "" }
   let request = VNRecognizeTextRequest()
-  request.recognitionLevel = .fast
-  request.usesLanguageCorrection = false
+  request.recognitionLevel = .accurate
+  request.usesLanguageCorrection = true
+  request.recognitionLanguages = ["en-US"]
   let handler = VNImageRequestHandler(cgImage: image, options: [:])
   do { try handler.perform([request]) } catch { return "" }
   return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\\n")
@@ -259,6 +260,10 @@ struct QDevBotContinuousCaptureMain {
     process.executableURL = URL(fileURLWithPath: targetExecutable)
     process.arguments = targetArguments
     process.environment = ProcessInfo.processInfo.environment
+    // The helper's stdout is a JSONL evidence channel. Keep target diagnostics
+    // on stderr so an ordinary application log can never corrupt frame records.
+    process.standardOutput = FileHandle.standardError
+    process.standardError = FileHandle.standardError
     try process.run()
     let launchedAt = monotonicNs()
     emit(["kind": "launched", "unixMs": Date().timeIntervalSince1970 * 1000, "monotonicNs": launchedAt, "pid": process.processIdentifier])

@@ -11,3 +11,6 @@
 0008-qdevbot-webview-content-nonce.patch
 0009-qdevbot-main-supervisor-owner.patch
 0010-qdevbot-safety-readiness.patch
+0011-qdevbot-renderer-recovery.patch
+0012-qdevbot-reload-interface.patch
+0013-qdevbot-advanced-terminal-policy.patch

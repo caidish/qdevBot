@@ -22,6 +22,51 @@ async function phase(frame: Frame, value: RegExp, timeout = 120_000) {
   }).toMatch(value);
 }
 
+async function tutorialFailureDiagnostic(qdevbot: Frame, jupyter: Frame): Promise<string> {
+  const text = async (locator: ReturnType<Frame["locator"]>): Promise<string[]> => (
+    await locator.allTextContents().catch(() => [])
+  ).map((value) => value.trim()).filter(Boolean);
+  const toolHeaders = qdevbot.locator(".qdb-tool-head");
+  for (let index = 0; index < await toolHeaders.count(); index += 1) {
+    const header = toolHeaders.nth(index);
+    if (await header.getAttribute("aria-expanded") === "false") await header.click().catch(() => undefined);
+  }
+  const diagnostic = {
+    phase: (await qdevbot.getByTestId("tutorial-phase").allTextContents().catch(() => [])).map((value) => value.trim()),
+    agentError: await text(qdevbot.getByTestId("agent-error")),
+    agentStream: await text(qdevbot.getByTestId("agent-stream")),
+    toolInputs: await text(qdevbot.locator("[data-testid^='tool-input-']")),
+    toolOutputs: await text(qdevbot.locator("[data-testid^='tool-output-']")),
+    notebookCells: await text(jupyter.locator(".jp-NotebookPanel .jp-Cell-inputArea")),
+    notebookOutputs: await text(jupyter.locator(".jp-NotebookPanel .jp-OutputArea-output")),
+    notebookErrors: await text(jupyter.locator(".jp-NotebookPanel .jp-OutputArea-output[data-mime-type='application/vnd.jupyter.stderr'], .jp-NotebookPanel .jp-OutputArea-error")),
+    dialogs: await text(jupyter.locator(".jp-Dialog")),
+  };
+  return JSON.stringify(diagnostic, null, 2);
+}
+
+async function tutorialResultPhase(frame: Frame, timeout: number): Promise<void> {
+  const phaseText = await unique(frame, "tutorial-phase");
+  let completedWithoutEvidenceAt: number | null = null;
+  await expect.poll(async () => {
+    const current = (await phaseText.innerText()).trim();
+    if (/scan result is recorded with provenance/i.test(current)) return current;
+    const agentFinished = await frame.getByTestId("send-button").count() === 1;
+    if (!agentFinished) {
+      completedWithoutEvidenceAt = null;
+      return current;
+    }
+    completedWithoutEvidenceAt ??= Date.now();
+    if (Date.now() - completedWithoutEvidenceAt >= 15_000) {
+      throw new Error("Agent turn completed without publishing the Tutorial measurement and output evidence");
+    }
+    return current;
+  }, {
+    message: "Tutorial must record the scan result before the Agent turn finishes",
+    timeout,
+  }).toMatch(/scan result is recorded with provenance/i);
+}
+
 async function waitForTutorialGuide(frame: Frame) {
   const guide = frame.getByTestId("tutorial-guide");
   const error = frame.getByTestId("tutorial-error");
@@ -119,7 +164,11 @@ export async function ensureTutorialResult(qdevbot: Frame, agentTimeoutMs = 120_
     await expect(alwaysAllow).toHaveCount(1);
     await phase(qdevbot, /Consent is pending/i, 60_000);
     await allow.click();
-    await phase(qdevbot, /scan result is recorded with provenance/i, Math.max(180_000, agentTimeoutMs));
+    try {
+      await tutorialResultPhase(qdevbot, Math.max(180_000, agentTimeoutMs));
+    } catch (error) {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\nTutorial runtime diagnostic:\n${await tutorialFailureDiagnostic(qdevbot, jupyter)}`);
+    }
   } else {
     await phase(qdevbot, /scan result is recorded with provenance|Tutorial complete/i, 180_000);
   }

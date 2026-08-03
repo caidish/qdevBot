@@ -178,6 +178,7 @@ describe("SHELL: controlled macOS package pipeline", () => {
 
     write(join(root, "out-build", "vs", "workbench.js"), "compiled once\n");
     write(join(root, "out-vscode", "main.js"), "packaged once\n");
+    write(join(root, "out-vscode-min", "main.js"), "minified once\n");
     expect(preparedSourceSha256(root)).toBe(prepared);
 
     write(join(root, "src", "main.ts"), "source drift\n");
@@ -190,13 +191,15 @@ describe("SHELL: controlled macOS package pipeline", () => {
     // subprojects. They are lockfile outputs, not prepared-source drift.
     write(join(item.tree, "extensions", "theme-defaults", "node_modules", "nested-dependency", "index.js"), "module.exports = {};\n");
     let observedEnvironment: NodeJS.ProcessEnv | undefined;
+    let observedTasks: string[] | undefined;
     let signedApp: string | undefined;
     const result = packageMacOS({
       ...item,
       platform: "darwin",
       hostArch: "arm64",
-      runBuild: ({ environment, outputDirectory, tree }) => {
+      runBuild: ({ environment, outputDirectory, tasks, tree }) => {
         observedEnvironment = environment;
+        observedTasks = tasks;
         const app = join(outputDirectory, "QDevBot Desktop.app");
         const appRoot = join(app, "Contents", "Resources", "app");
         mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
@@ -209,17 +212,31 @@ describe("SHELL: controlled macOS package pipeline", () => {
           join(appRoot, "out", "main.js"),
           [
             "const message = `QDevBot Desktop does not permit extension injection or mutation: ${argument}`;",
-            "args[\"disable-extensions\"] = true;",
+            "args[\"disable-extensions\"]=!0;",
             "'qdevbot-extension-mutation-policy: install/uninstall disabled';",
             "'QDevBot supervisor socket is unavailable.';",
             "'Unknown QDevBot safety dispatch.';",
             "'QDevBot: approval needed';",
+            "'QDevBot Desktop needs recovery';",
+            "'Recovery never replays a notebook cell, measurement, or hardware action.';",
           ].join("\n"),
         );
         write(
           join(appRoot, "out", "vs/workbench/workbench.desktop.main.js"),
           "'QDevBot Desktop supervisor attachment has not started.';\n",
         );
+        write(join(appRoot, "out", "nls.keys.json"), JSON.stringify([
+          ["vs/platform/windows/electron-main/windowImpl", [
+            "qdevbotRetry", "qdevbotDiagnostics", "qdevbotQuit", "qdevbotRecoveryTitle",
+            "qdevbotRecoveryMessage", "qdevbotRecoveryDetail", "qdevbotRetryAfterDiagnostics",
+            "qdevbotQuitAfterDiagnostics", "qdevbotDiagnosticsTitle", "qdevbotDiagnosticsMessage",
+            "qdevbotDiagnosticsDetail",
+          ]],
+        ]));
+        write(join(appRoot, "out", "nls.messages.json"), JSON.stringify([
+          "QDevBot Desktop needs recovery",
+          "Recovery never replays a notebook cell, measurement, or hardware action.",
+        ]));
         cpSync(join(tree, "extensions"), join(appRoot, "extensions"), { recursive: true });
         for (const extra of ["theme-defaults", "theme-seti", "github-authentication"]) {
           const identity = extra === "theme-seti"
@@ -232,6 +249,13 @@ describe("SHELL: controlled macOS package pipeline", () => {
     });
 
     expect(observedEnvironment?.BUILD_SOURCEVERSION).toBe(item.commit);
+    expect(observedTasks).toEqual([
+      "compile-build-pr",
+      "compile-extensions-build-pr",
+      "compile-extension-media-build",
+      "minify-vscode",
+      "vscode-darwin-arm64-min-ci",
+    ]);
     expect(signedApp).toBe(result.appPath);
     expect(result.manifest.codeOssCommit).toBe(item.commit);
     expect(result.manifest.appDirectory).toBe("VSCode-darwin-arm64/QDevBot Desktop.app");
@@ -249,6 +273,7 @@ describe("SHELL: controlled macOS package pipeline", () => {
       "mainSafetySha256",
       "mainSupervisorClientSha256",
       "backgroundNotificationsSha256",
+      "rendererRecoverySha256",
       "webAppSha256",
       "extensionSha256",
       "adapterSha256",

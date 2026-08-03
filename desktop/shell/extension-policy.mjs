@@ -135,7 +135,7 @@ export function verifyBuiltHostPolicy(appRoot) {
   const main = readFileSync(mainPath, "utf8");
   if (
     !main.includes("QDevBot Desktop does not permit extension injection or mutation:")
-    || !/[\w$]+\s*\[\s*["']disable-extensions["']\s*\]\s*=\s*true/.test(main)
+    || !/[\w$]+\s*\[\s*["']disable-extensions["']\s*\]\s*=\s*(?:true|!0)/.test(main)
   ) {
     throw new Error("Packaged Code-OSS host does not contain the compiled QDevBot extension policy.");
   }
@@ -174,5 +174,47 @@ export function verifyPackagedQdevbotBundles(appRoot) {
       if (!bytes.includes(marker)) throw new Error(`Packaged QDevBot ${bundle.label} bundle is missing compiled behavior.`);
     }
   }
-  return { workbench, main };
+  const rendererRecovery = join(appRoot, "out", "nls.keys.json");
+  const recoveryMessages = join(appRoot, "out", "nls.messages.json");
+  for (const path of [rendererRecovery, recoveryMessages]) {
+    if (!existsSync(path)) throw new Error("Packaged QDevBot renderer recovery catalog is missing.");
+    const info = lstatSync(path);
+    if (!info.isFile() || info.isSymbolicLink()) {
+      throw new Error("Packaged QDevBot renderer recovery catalog is not a regular file.");
+    }
+  }
+  let keys;
+  let messages;
+  try {
+    keys = JSON.parse(readFileSync(rendererRecovery, "utf8"));
+    messages = JSON.parse(readFileSync(recoveryMessages, "utf8"));
+  } catch {
+    throw new Error("Packaged QDevBot renderer recovery catalog is invalid JSON.");
+  }
+  const recoveryModule = Array.isArray(keys)
+    ? keys.find((entry) => Array.isArray(entry) && entry[0] === "vs/platform/windows/electron-main/windowImpl")
+    : undefined;
+  const recoveryKeys = [
+    "qdevbotRetry",
+    "qdevbotDiagnostics",
+    "qdevbotQuit",
+    "qdevbotRecoveryTitle",
+    "qdevbotRecoveryMessage",
+    "qdevbotRecoveryDetail",
+    "qdevbotRetryAfterDiagnostics",
+    "qdevbotQuitAfterDiagnostics",
+    "qdevbotDiagnosticsTitle",
+    "qdevbotDiagnosticsMessage",
+    "qdevbotDiagnosticsDetail",
+  ];
+  if (
+    !Array.isArray(recoveryModule?.[1])
+    || recoveryKeys.some((key) => !recoveryModule[1].includes(key))
+    || !Array.isArray(messages)
+    || !messages.includes("QDevBot Desktop needs recovery")
+    || !messages.some((message) => typeof message === "string" && message.includes("Recovery never replays a notebook cell, measurement, or hardware action."))
+  ) {
+    throw new Error("Packaged QDevBot renderer recovery catalog is missing compiled behavior.");
+  }
+  return { workbench, main, rendererRecovery };
 }

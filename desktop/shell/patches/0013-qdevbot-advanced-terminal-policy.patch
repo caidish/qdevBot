@@ -1,0 +1,190 @@
+--- a/src/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.ts
++++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.ts
+@@ -8,10 +8,12 @@
+ 
+ export function createQdevbotTerminalLaunch(input: Record<string, unknown>): Result<{ cwd: string; env: Record<string, string> }> {
+ 	const project = input.projectPath;
++	const active = input.activeProjectPath;
+ 	const canonical = input.canonicalProjectPath;
+ 	const home = input.home;
+ 	const state = input.productState;
+-	if (![project, canonical, home, state].every(value => typeof value === 'string') || project !== canonical || canonical === '/' || canonical === home || contains(String(state), String(canonical)) || canonical === `${home}/.qdevbot/workspace`) return { ok: false, code: 'INVALID_TERMINAL_CWD' };
++	if (![project, active, canonical, home, state].every(value => typeof value === 'string') || project !== active || active !== canonical || canonical === '/' || canonical === home || contains(String(state), String(canonical)) || canonical === `${home}/.qdevbot/workspace`) return { ok: false, code: 'INVALID_TERMINAL_CWD' };
+ 	const source = input.environment && typeof input.environment === 'object' ? input.environment as Record<string, unknown> : {};
+ 	const env = Object.fromEntries(Object.entries(source).filter(([key, value]) => SAFE_ENVIRONMENT.has(key) && typeof value === 'string')) as Record<string, string>;
++	if (typeof env.SHELL !== 'string' || !env.SHELL.startsWith('/')) return { ok: false, code: 'INVALID_TERMINAL_ENVIRONMENT' };
+ 	return { ok: true, value: { cwd: String(canonical), env } };
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -137,9 +137,9 @@
+ 				terminalLauncher.hidden = true;
+ 				terminalBack.hidden = false;
+ 				root.setAttribute('data-qdevbot-state', 'terminal');
+-				if (terminalProjectPath === project.path) await services.executeCommand('workbench.action.terminal.focus', {});
++				if (terminalProjectPath === project.path) await services.focusAdvancedTerminal();
+ 				else {
+-					await services.executeCommand('workbench.action.terminal.newWithCwd', { cwd: project.path });
++					await services.launchAdvancedTerminal(project.path);
+ 					terminalProjectPath = project.path;
+ 				}
+ 			} catch (error) {
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
+@@ -1,3 +1,5 @@
++import { createQdevbotTerminalLaunch } from '../common/qdevbotTerminalPolicy.js';
++
+ export interface QdevbotWebviewElement {
+ 	readonly cspSource: string;
+ 	contentOptions: {
+@@ -22,6 +24,8 @@
+ 	readonly scriptUri: string;
+ 	readonly styleUri: string;
+ 	readonly webviewService: { createWebviewElement(input: Record<string, unknown>): QdevbotWebviewElement };
++	launchAdvancedTerminal(activeProjectPath: string): Promise<void>;
++	focusAdvancedTerminal(): Promise<void>;
+ 	executeCommand(command: string, input: unknown): Promise<unknown>;
+ 	invokeMainSafety(action: 'refresh' | 'stop' | 'emergencyStop', input: Record<string, unknown>): Promise<unknown>;
+ 	registerCommand(command: string, handler: () => void | Promise<void>): { dispose(): void };
+@@ -33,6 +37,47 @@
+ 	pickFile(title: string, filters: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
+ }
+ 
++interface QdevbotTerminalInstance { readonly instanceId?: number }
++interface QdevbotTerminalService {
++	createTerminal(options: { config: Record<string, unknown> }): Promise<QdevbotTerminalInstance>;
++	setActiveInstance(instance: QdevbotTerminalInstance): void;
++}
++
++export async function launchQdevbotAdvancedTerminal(
++	input: {
++		activeProjectPath: string;
++		canonicalProjectPath: string;
++		home: string;
++		productState: string;
++		environment: Record<string, string | undefined>;
++	},
++	terminalService: QdevbotTerminalService,
++	focus: () => Promise<void>,
++): Promise<void> {
++	const launch = createQdevbotTerminalLaunch({
++		projectPath: input.activeProjectPath,
++		activeProjectPath: input.activeProjectPath,
++		canonicalProjectPath: input.canonicalProjectPath,
++		home: input.home,
++		productState: input.productState,
++		environment: input.environment,
++	});
++	if (!launch.ok) throw new Error(launch.code);
++	const instance = await terminalService.createTerminal({
++		config: {
++			cwd: launch.value.cwd,
++			env: launch.value.env,
++			executable: launch.value.env.SHELL,
++			strictEnv: true,
++			useShellEnvironment: false,
++			ignoreConfigurationCwd: true,
++			isExtensionOwnedTerminal: true,
++		},
++	});
++	terminalService.setActiveInstance(instance);
++	await focus();
++}
++
+ type ServiceAccessor = { get<T>(identifier: unknown): T };
+ type InstantiationService = { invokeFunction<T>(callback: (accessor: ServiceAccessor) => T): T };
+ 
+@@ -42,7 +87,7 @@
+  * ownership while still using the concrete Code OSS webview implementation.
+  */
+ export async function resolveQdevbotWorkbenchServices(value: unknown): Promise<QdevbotWorkbenchServices> {
+-	const [webviewApi, commandApi, environmentApi, dialogApi, webviewUriApi, uriApi, resourceApi, windowApi, urlApi, sandboxApi, storageApi, extensionApi] = await Promise.all([
++	const [webviewApi, commandApi, environmentApi, dialogApi, webviewUriApi, uriApi, resourceApi, windowApi, urlApi, sandboxApi, storageApi, extensionApi, terminalApi] = await Promise.all([
+ 		import('../../webview/browser/webview.js'),
+ 		import('../../../../platform/commands/common/commands.js'),
+ 		import('../../../services/environment/electron-sandbox/environmentService.js'),
+@@ -55,22 +100,27 @@
+ 		import('../../../../base/parts/sandbox/electron-sandbox/globals.js'),
+ 		import('../../../../platform/storage/common/storage.js'),
+ 		import('../../../services/extensions/common/extensions.js'),
++		import('../../terminal/browser/terminal.js'),
+ 	]);
+ 	const instantiationService = value as InstantiationService;
+ 	return instantiationService.invokeFunction((accessor) => {
+ 		const webviewService = accessor.get<{ createWebviewElement(input: Record<string, unknown>): QdevbotWebviewElement }>(webviewApi.IWebviewService);
+ 		const commandService = accessor.get<{ executeCommand(command: string, input: unknown): Promise<unknown> }>(commandApi.ICommandService);
+-		const environmentService = accessor.get<{ appRoot: string }>(environmentApi.INativeWorkbenchEnvironmentService);
++		const environmentService = accessor.get<{ appRoot: string; userHome: { fsPath: string } }>(environmentApi.INativeWorkbenchEnvironmentService);
+ 		const fileDialogService = accessor.get<{ showOpenDialog(options: Record<string, unknown>): Promise<Array<{ fsPath: string }> | undefined> }>(dialogApi.IFileDialogService);
+ 		const urlService = accessor.get<{ registerHandler(handler: { handleURL(uri: Parameters<typeof urlApi.isQdevbotDesktopURL>[0]): Promise<boolean> }): { dispose(): void } }>(urlApi.IURLService);
+ 		const storageService = accessor.get<{ remove(key: string, scope: unknown): void }>(storageApi.IStorageService);
++		const terminalService = accessor.get<QdevbotTerminalService>(terminalApi.ITerminalService);
+ 		const extensionService = accessor.get<{
+ 			onDidChangeExtensionsStatus(listener: (identifiers: Array<{ value: string }>) => void): { dispose(): void };
+ 			getExtensionsStatus(): Record<string, { activationStarted: boolean }>;
+ 		}>(extensionApi.IExtensionService);
+ 		storageService.remove('qdevbot.primaryWorkbench.restore', storageApi.StorageScope.PROFILE);
+ 		const extensionRoot = uriApi.URI.file(`${environmentService.appRoot}/extensions/qdevbot-desktop`);
+ 		const asset = (name: string) => webviewUriApi.asWebviewUri(resourceApi.joinPath(extensionRoot, 'webview-ui', 'assets', name)).toString(true);
++		const focusAdvancedTerminal = async (): Promise<void> => {
++			await commandService.executeCommand('workbench.action.terminal.focus', {});
++		};
+ 		return {
+ 			windowId: String(windowApi.mainWindow.vscodeWindowId),
+ 			targetWindow: windowApi.mainWindow,
+@@ -78,6 +128,20 @@
+ 			scriptUri: asset('index.js'),
+ 			styleUri: asset('index.css'),
+ 			webviewService,
++			async launchAdvancedTerminal(activeProjectPath) {
++				const home = environmentService.userHome.fsPath;
++				await launchQdevbotAdvancedTerminal({
++					// DesktopProjectStore exposes only its realpath-normalized path in desktop.state.get.
++					activeProjectPath,
++					canonicalProjectPath: await sandboxApi.ipcRenderer.invoke('vscode:qdevbotCanonicalProjectPath', activeProjectPath) as string,
++					home,
++					productState: typeof sandboxApi.process.env['QDEVBOT_HOME'] === 'string'
++						? sandboxApi.process.env['QDEVBOT_HOME']
++						: `${home}/.qdevbot`,
++					environment: sandboxApi.process.env,
++				}, terminalService, focusAdvancedTerminal);
++			},
++			focusAdvancedTerminal,
+ 			executeCommand: (command, input) => commandService.executeCommand(command, input),
+ 			invokeMainSafety: (action, input) => sandboxApi.ipcRenderer.invoke('vscode:qdevbotSafety', action, input),
+ 			registerCommand: (command, handler) => commandApi.CommandsRegistry.registerCommand(command, () => handler()),
+--- a/src/vs/code/electron-main/app.ts
++++ b/src/vs/code/electron-main/app.ts
+@@ -4,6 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { app, BrowserWindow, Notification, protocol, session, Session, systemPreferences, WebFrameMain } from 'electron';
++import { lstatSync, realpathSync } from 'node:fs';
+ import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
+ import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
+ import { hostname, release } from 'os';
+@@ -189,6 +190,17 @@
+ 			now: () => Date.now(),
+ 			attestSender: senderId => BrowserWindow.getAllWindows().some(window => window.webContents.id === senderId),
+ 			currentOwner: () => this.qdevbotSafetyOwner,
+ 			dispatch: input => this.dispatchQdevbotSafety(input),
+ 		});
++		validatedIpcMain.handle('vscode:qdevbotCanonicalProjectPath', async (event, projectPath: unknown) => {
++			if (!BrowserWindow.getAllWindows().some(window => window.webContents.id === event.sender.id)) throw new Error('Unattested QDevBot terminal sender.');
++			if (typeof projectPath !== 'string' || !projectPath.startsWith('/')) throw new Error('Invalid QDevBot terminal Project path.');
++			const state = this.unwrapQdevbotResponse(await this.qdevbotSupervisorClient!.request('desktop.state.get', {}));
++			const activeProjectPath = (state.project as { path?: unknown } | null | undefined)?.path;
++			if (activeProjectPath !== projectPath) throw new Error('QDevBot terminal Project path is not the active Project.');
++			const canonical = realpathSync(projectPath);
++			const info = lstatSync(canonical);
++			if (canonical !== projectPath || !info.isDirectory() || info.isSymbolicLink()) throw new Error('QDevBot terminal Project path is not canonical.');
++			return canonical;
++		});
+ 		validatedIpcMain.handle('vscode:qdevbotSafety', async (event, action: unknown, input: unknown) => {
+@@ -208,6 +220,7 @@
+ 			return operation;
+ 		});
+ 		this._register({ dispose: () => {
+ 			validatedIpcMain.removeHandler('vscode:qdevbotSafety');
++			validatedIpcMain.removeHandler('vscode:qdevbotCanonicalProjectPath');
+ 			client.dispose();
+ 		} });

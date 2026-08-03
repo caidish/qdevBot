@@ -23,6 +23,7 @@ import {
 } from "./extension-policy.mjs";
 import { computeInstallSourceInputs, install, verifyInstalledExtension } from "./install-extension.mjs";
 import { preparedSourceSha256, sha256File, sha256Text, sha256Tree } from "./integrity.mjs";
+import { attestCompiled } from "./attest-compiled.mjs";
 import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
 import { readManagedRuntimeBuildLock } from "../runtime/build-managed-runtime.mjs";
 import { prepareNativeRuntime, verifyNativeRuntime } from "./prepare-native.mjs";
@@ -95,13 +96,15 @@ function validatePreparedInputs(options) {
   return { repoRoot, cacheDir, pin, stamp, tree, product, policy, policyPath, preparedSourceSha256: preparedHash };
 }
 
-function defaultBuild({ gulpPath, task, tree, environment }) {
-  execFileSync(gulpPath, [task], {
-    cwd: tree,
-    env: environment,
-    stdio: "inherit",
-    timeout: 60 * 60 * 1000,
-  });
+function defaultBuild({ gulpPath, tasks, tree, environment }) {
+  for (const task of tasks) {
+    execFileSync(gulpPath, [task], {
+      cwd: tree,
+      env: environment,
+      stdio: "inherit",
+      timeout: 60 * 60 * 1000,
+    });
+  }
 }
 
 function verifyExtensionTypeIsolation(tree) {
@@ -235,11 +238,18 @@ export function packageMacOS(options = {}) {
   } else {
     rmSync(outputDirectory, { recursive: true, force: true });
     const environment = { ...process.env, BUILD_SOURCEVERSION: prepared.pin.commit };
-    const task = `vscode-darwin-${requestedArch}`;
-    (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, task, gulpPath });
+    const tasks = [
+      "compile-build-pr",
+      "compile-extensions-build-pr",
+      "compile-extension-media-build",
+      "minify-vscode",
+      `vscode-darwin-${requestedArch}-min-ci`,
+    ];
+    (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, tasks, gulpPath });
   }
 
   if (!existsSync(appPath)) throw new Error(`Code - OSS build did not produce the expected app: ${appPath}`);
+  if (options.runBuild === undefined) attestCompiled({ cacheDir: prepared.cacheDir });
   const appRoot = join(appPath, "Contents", "Resources", "app");
   const packagedNativeRuntime = options.runBuild === undefined
     ? verifyNativeRuntime({
@@ -301,6 +311,7 @@ export function packageMacOS(options = {}) {
     mainSafetySha256: sha256File(qdevbotBundles.main),
     mainSupervisorClientSha256: sha256File(qdevbotBundles.main),
     backgroundNotificationsSha256: sha256File(qdevbotBundles.main),
+    rendererRecoverySha256: sha256File(qdevbotBundles.rendererRecovery),
     webAppSha256: sha256Tree(join(packagedQdevbot, "webview-ui"), { rejectSymlinks: true }),
     adapterSha256: sha256Tree(join(packagedQdevbot, "adapter"), { rejectSymlinks: true }),
     extensionSha256: sha256Tree(packagedQdevbot),

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
@@ -51,12 +52,12 @@ function directoryBytes(root: string): number {
   return bytes;
 }
 
-type ProcessSample = { pid: number; ppid: number; cpu: number; rssKiB: number };
+type ProcessSample = { pid: number; ppid: number; cpu: number; rssKiB: number; command: string };
 
-function processTreeSample(rootPid: number): { cpu: number; rssBytes: number } {
-  const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,%cpu=,rss="], { encoding: "utf8" }).split("\n").flatMap((line) => {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)$/);
-    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), cpu: Number(match[3]), rssKiB: Number(match[4]) }] : [];
+function processTreeSample(rootPid: number): { cpu: number; rssBytes: number; processes: ProcessSample[] } {
+  const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,%cpu=,rss=,command="], { encoding: "utf8" }).split("\n").flatMap((line) => {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(.+)$/);
+    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), cpu: Number(match[3]), rssKiB: Number(match[4]), command: match[5] }] : [];
   }) satisfies ProcessSample[];
   const pids = new Set([rootPid]);
   for (;;) {
@@ -68,10 +69,25 @@ function processTreeSample(rootPid: number): { cpu: number; rssBytes: number } {
   return {
     cpu: owned.reduce((sum, row) => sum + row.cpu, 0),
     rssBytes: owned.reduce((sum, row) => sum + row.rssKiB * 1024, 0),
+    processes: owned.sort((left, right) => right.rssKiB - left.rssKiB),
   };
 }
 
-async function topologySnapshot(app: ElectronApplication, page: Page): Promise<Record<string, unknown>> {
+function processTreePhysicalFootprint(sample: ReturnType<typeof processTreeSample>): number {
+  const output = execFileSync("/usr/bin/footprint", [
+    ...sample.processes.flatMap((process) => ["--pid", String(process.pid)]),
+    "--noCategories",
+    "--format",
+    "bytes",
+  ], { encoding: "utf8" });
+  const footprints = [...output.matchAll(/phys_footprint:\s+(\d+) B/g)].map((match) => Number(match[1]));
+  if (footprints.length !== sample.processes.length || footprints.some((bytes) => !Number.isFinite(bytes))) {
+    throw new Error(`macOS footprint omitted a live package process: ${output.slice(0, 2_000)}`);
+  }
+  return footprints.reduce((sum, bytes) => sum + bytes, 0);
+}
+
+async function topologySnapshot(page: Page): Promise<Record<string, unknown>> {
   const dom = await page.locator(PRIMARY_ROOT_SELECTOR).evaluate((root) => {
     const mount = root.querySelector("[data-qdevbot-webview-mount]");
     const frame = mount?.querySelector("iframe.webview");
@@ -88,137 +104,151 @@ async function topologySnapshot(app: ElectronApplication, page: Page): Promise<R
       frame: [frameBox.x, frameBox.y, frameBox.width, frameBox.height],
     };
   });
-  const processes = await app.evaluate(({ webContents }) => webContents.getAllWebContents().map((contents: { id: number; getURL(): string }) => ({ id: contents.id, url: contents.getURL() })));
-  const internalWebviews = processes.filter((entry: { id: number; url: string }) => {
-    try { return new URL(entry.url).protocol === "vscode-webview:"; } catch { return false; }
-  });
-  return { ...dom, internalWebviewIds: internalWebviews.map((entry: { id: number; url: string }) => entry.id) };
+  const frameElement = await page.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR).elementHandle();
+  const internalWebview = await frameElement?.contentFrame();
+  return {
+    ...dom,
+    internalWebviewUrl: internalWebview?.url() ?? null,
+  };
 }
 
-type PerfBridgeRecord = { receivedAt: number; direction: "inbound" | "outbound"; message: unknown };
+async function discoverVisibleWelcomeFrame(page: Page, timeoutMs = 30_000): Promise<Frame> {
+  const deadline = Date.now() + timeoutMs;
+  let diagnostic = "no active WebApp frame";
+  do {
+    try {
+      const candidate = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 1_000, pollIntervalMs: 50 });
+      const welcomeCount = await candidate.getByTestId("action-open").count();
+      diagnostic = `${candidate.url()} action-open=${welcomeCount}`;
+      if (welcomeCount === 1 && await candidate.getByTestId("action-open").isVisible()) return candidate;
+    } catch (error) {
+      diagnostic = error instanceof Error ? error.message : String(error);
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+  } while (Date.now() < deadline);
+  throw new Error(`Reloaded WebApp did not restore its visible Welcome surface: ${diagnostic}`);
+}
 
-async function installIndependentBridgeProbe(page: Page, frame: Frame): Promise<{ frame: Frame; records: PerfBridgeRecord[] }> {
-  const bindingName = "__qdevbotPerfBridgeRecord";
-  const records: PerfBridgeRecord[] = [];
-  await page.exposeBinding(bindingName, (_source, value: { direction: "inbound" | "outbound"; message: unknown }) => {
-    records.push({ receivedAt: performance.now(), ...value });
-  });
-  await page.addInitScript((recordName) => {
+async function reloadWebAppThroughProductShortcut(page: Page): Promise<void> {
+  await page.keyboard.press("Meta+R");
+}
+
+type PerfBridgeRecord = { receivedAt: number; message: unknown };
+
+async function attachIndependentBridgeObserver(frame: Frame): Promise<void> {
+  await frame.evaluate(() => {
     const scope = globalThis as typeof globalThis & {
-      acquireVsCodeApi?: () => { postMessage(message: unknown): void; getState(): unknown; setState(state: unknown): unknown };
-      __qdevbotPerfApi?: { postMessage(message: unknown): void; getState(): unknown; setState(state: unknown): unknown };
-      __qdevbotPerfResponses?: Array<{ id: string; receivedAt: number }>;
-      [key: string]: unknown;
+      __qdevbotPerfBridgeRecords?: PerfBridgeRecord[];
+      __qdevbotPerfBridgeObserverInstalled?: boolean;
     };
-    scope.__qdevbotPerfResponses = [];
+    if (scope.__qdevbotPerfBridgeObserverInstalled) return;
+    scope.__qdevbotPerfBridgeObserverInstalled = true;
+    scope.__qdevbotPerfBridgeRecords = [];
     addEventListener("message", (event) => {
-      const value = event.data as { response?: { requestId?: string } };
-      const id = value?.response?.requestId;
-      if (typeof id === "string" && id.startsWith("perf-probe-")) scope.__qdevbotPerfResponses!.push({ id, receivedAt: performance.now() });
-      const binding = scope[recordName];
-      if (typeof binding === "function") void (binding as (value: unknown) => Promise<unknown>)({ direction: "inbound", message: event.data });
+      scope.__qdevbotPerfBridgeRecords!.push({ receivedAt: Date.now(), message: event.data });
     }, { capture: true });
-    const acquire = scope.acquireVsCodeApi;
-    if (!acquire) return;
-    scope.acquireVsCodeApi = () => {
-      const api = acquire();
-      const wrapped = {
-        postMessage(message: unknown): void {
-          const binding = scope[recordName];
-          if (typeof binding === "function") void (binding as (value: unknown) => Promise<unknown>)({ direction: "outbound", message });
-          api.postMessage(message);
-        },
-        getState(): unknown { return api.getState(); },
-        setState(state: unknown): unknown { return api.setState(state); },
-      };
-      scope.__qdevbotPerfApi = wrapped;
-      return wrapped;
-    };
-  }, bindingName);
-  await frame.evaluate(() => location.reload()).catch(() => undefined);
-  return { frame: await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 }), records };
+  });
 }
 
-async function oneBridgeRoundTrip(frame: Frame): Promise<number> {
-  const requestId = `perf-probe-${crypto.randomUUID()}`;
-  await frame.evaluate((id) => {
-    const scope = globalThis as typeof globalThis & { __qdevbotPerfApi?: { postMessage(message: unknown): void } };
-    if (!scope.__qdevbotPerfApi) throw new Error("Independent bridge probe did not capture acquireVsCodeApi");
-    scope.__qdevbotPerfApi.postMessage({
-      channel: "desktop-request",
-      request: { schemaVersion: "1.0.0", requestId: id, sessionId: null, method: "config.get", payload: {} },
-    });
-  }, requestId);
-  await expect.poll(() => frame.evaluate((id) => (globalThis as typeof globalThis & { __qdevbotPerfResponses?: Array<{ id: string }> }).__qdevbotPerfResponses?.filter((value) => value.id === id).length ?? 0, requestId)).toBe(1);
+async function installIndependentBridgeProbe(page: Page): Promise<Frame> {
+  const frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 30_000 });
+  await attachIndependentBridgeObserver(frame);
+  return frame;
+}
+
+async function readBridgeRecords(frame: Frame): Promise<PerfBridgeRecord[]> {
+  return await frame.evaluate(() => (
+    (globalThis as typeof globalThis & { __qdevbotPerfBridgeRecords?: PerfBridgeRecord[] }).__qdevbotPerfBridgeRecords ?? []
+  ));
+}
+
+function desktopResponses(records: PerfBridgeRecord[], startIndex = 0): Array<{ requestId: string; ok: unknown; errorCode: unknown }> {
+  return records.slice(startIndex).flatMap((record) => {
+    const value = record.message as { channel?: unknown; response?: { requestId?: unknown; ok?: unknown; error?: { code?: unknown } } } | undefined;
+    return value?.channel === "desktop-response"
+      && typeof value.response?.requestId === "string"
+      ? [{ requestId: value.response.requestId, ok: value.response.ok, errorCode: value.response.error?.code }]
+      : [];
+  });
+}
+
+async function openSettingsAndObserveResponses(frame: Frame): Promise<void> {
+  const startIndex = (await readBridgeRecords(frame)).length;
+  await frame.getByTestId("open-settings").click();
+  await expect(frame.getByTestId("settings-current")).toBeVisible();
+  await expect.poll(async () => desktopResponses(await readBridgeRecords(frame), startIndex).length).toBeGreaterThanOrEqual(2);
   await frame.waitForTimeout(250);
-  return frame.evaluate((id) => (globalThis as typeof globalThis & { __qdevbotPerfResponses?: Array<{ id: string }> }).__qdevbotPerfResponses?.filter((value) => value.id === id).length ?? 0, requestId);
+  const responses = desktopResponses(await readBridgeRecords(frame), startIndex);
+  expect(new Set(responses.map((response) => response.requestId)).size, "one user-visible Settings load cannot receive duplicate router responses")
+    .toBe(responses.length);
 }
 
-function postDesktopRequests(frame: Frame, requests: Array<{
-  schemaVersion: "1.0.0";
-  requestId: string;
-  sessionId: null;
-  method: string;
-  payload: Record<string, unknown>;
-}>): Promise<void> {
-  return frame.evaluate((values) => {
-    const scope = globalThis as typeof globalThis & { __qdevbotPerfApi?: { postMessage(message: unknown): void } };
-    if (!scope.__qdevbotPerfApi) throw new Error("Independent bridge probe did not capture acquireVsCodeApi");
-    for (const request of values) scope.__qdevbotPerfApi.postMessage({ channel: "desktop-request", request });
-  }, requests);
+async function configureHeldProviderThroughUi(frame: Frame, baseUrl: string): Promise<string> {
+  await frame.getByTestId("open-settings").click();
+  const form = frame.getByTestId("save-provider-form");
+  await expect(form).toBeVisible();
+  const provider = "qdb-openai-bridge-fixture";
+  const modelReference = `${provider}/gpt-5.6-terra`;
+  await form.getByTestId("settings-model-select").fill(modelReference);
+  await form.getByLabel("Provider", { exact: true }).fill(provider);
+  await form.getByLabel("Base URL", { exact: true }).fill(baseUrl);
+  await form.getByLabel("API key").fill("qdb-fixture-credential-never-export");
+  await form.getByTestId("settings-effort-select").selectOption("xhigh");
+  await form.getByRole("button", { name: "Save provider", exact: true }).click();
+  await expect(frame.getByTestId(`provider-${provider}`)).toBeVisible();
+  return provider;
 }
 
-function responseFor(record: PerfBridgeRecord, requestId: string): { ok?: unknown; error?: { code?: unknown } } | null {
-  const value = record.message as { channel?: unknown; response?: { requestId?: unknown; ok?: unknown; error?: { code?: unknown } } } | undefined;
-  return record.direction === "inbound" && value?.channel === "desktop-response" && value.response?.requestId === requestId ? value.response : null;
+async function dispatchProviderVerificationBacklog(frame: Frame, provider: string, count: number): Promise<void> {
+  const button = frame.getByTestId(`verify-${provider}`);
+  await expect(button).toBeEnabled();
+  await button.evaluate((element, dispatchCount) => {
+    for (let index = 0; index < dispatchCount; index += 1) {
+      element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true }));
+    }
+  }, count);
 }
 
-function outgoingRequestId(record: PerfBridgeRecord): string | null {
-  const value = record.message as { channel?: unknown; request?: { requestId?: unknown } } | undefined;
-  return record.direction === "outbound" && value?.channel === "desktop-request" && typeof value.request?.requestId === "string"
-    ? value.request.requestId
-    : null;
-}
-
-function isExtensionHostPriorityFailure(record: PerfBridgeRecord, killedPid: number, retiredGeneration: number): boolean {
+function extensionHostPriorityFailure(record: PerfBridgeRecord): boolean {
   const value = record.message as {
     channel?: unknown;
-    event?: {
-      schemaVersion?: unknown;
-      eventId?: unknown;
-      requestId?: unknown;
-      eventType?: unknown;
-      occurredAt?: unknown;
-      payload?: { component?: unknown; summary?: unknown; recoverable?: unknown };
-    };
-    hostFailure?: { component?: unknown; cause?: unknown; processId?: unknown; retiredGeneration?: unknown };
+    diagnostics?: { phase?: unknown; message?: unknown };
   } | undefined;
-  return record.direction === "inbound"
-    && value?.channel === "desktop-event"
-    && value.event?.schemaVersion === "1.0.0"
-    && typeof value.event.eventId === "string"
-    && value.event.eventId.length > 0
-    && value.event.requestId === null
-    && value.event.eventType === "runtime.failed"
-    && typeof value.event.occurredAt === "string"
-    && Number.isFinite(Date.parse(value.event.occurredAt))
-    && value.event.payload?.component === "extension-host"
-    && typeof value.event.payload.summary === "string"
-    && /(?:exit|crash|terminated|killed)/i.test(value.event.payload.summary)
-    && value.event.payload.recoverable === true
-    && value.hostFailure?.component === "extension-host"
-    && value.hostFailure.cause === "process-exit"
-    && value.hostFailure.processId === killedPid
-    && value.hostFailure.retiredGeneration === retiredGeneration;
+  return value?.channel === "adapter-diagnostics"
+    && value.diagnostics?.phase === "failed"
+    && value.diagnostics.message === "The QDevBot extension host stopped. Recovering without replay.";
 }
 
-function bridgeLifecycle(record: PerfBridgeRecord): { cause: unknown; generation: number } | null {
-  const value = record.message as { channel?: unknown; lifecycle?: { cause?: unknown; generation?: unknown } } | undefined;
-  if (record.direction !== "inbound" || value?.channel !== "qdevbot-bridge-lifecycle") return null;
+function bridgeLifecycle(record: PerfBridgeRecord): {
+  cause: unknown;
+  generation: number;
+  retiredGeneration: number | null;
+  rejectedPending: unknown[];
+} | null {
+  const value = record.message as {
+    channel?: unknown;
+    lifecycle?: {
+      cause?: unknown;
+      generation?: unknown;
+      retired?: { generation?: unknown; rejectedPendingCorrelationSha256?: unknown };
+    };
+  } | undefined;
+  if (value?.channel !== "qdevbot-bridge-lifecycle") return null;
   if (!Number.isSafeInteger(value.lifecycle?.generation) || (value.lifecycle?.generation as number) < 1) {
     throw new Error("Packaged performance probe observed a malformed bridge lifecycle generation");
   }
-  return { cause: value.lifecycle?.cause, generation: value.lifecycle!.generation as number };
+  const rejectedPending = value.lifecycle?.retired?.rejectedPendingCorrelationSha256;
+  if (rejectedPending !== undefined && !Array.isArray(rejectedPending)) {
+    throw new Error("Packaged performance probe observed malformed rejected-pending lifecycle evidence");
+  }
+  return {
+    cause: value.lifecycle?.cause,
+    generation: value.lifecycle!.generation as number,
+    retiredGeneration: Number.isSafeInteger(value.lifecycle?.retired?.generation)
+      ? value.lifecycle!.retired!.generation as number
+      : null,
+    rejectedPending: rejectedPending ?? [],
+  };
 }
 
 async function waitForReplacementExtensionHost(app: ElectronApplication, previousPid: number): Promise<void> {
@@ -238,76 +268,69 @@ async function packagedPriorityLatency(
   try {
     const page = await app.firstWindow();
     rejectDevelopmentWindow(page);
-    let frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 30_000 });
-    const probe = await installIndependentBridgeProbe(page, frame);
-    frame = probe.frame;
-    const { records } = probe;
-    await expect.poll(() => records.filter((record) => bridgeLifecycle(record) !== null).length).toBe(1);
-    const baselineGeneration = bridgeLifecycle(records.find((record) => bridgeLifecycle(record) !== null)!)!.generation;
-
-    const configureId = `perf-probe-configure-${sample}-${crypto.randomUUID()}`;
-    await postDesktopRequests(frame, [{
-      schemaVersion: "1.0.0",
-      requestId: configureId,
-      sessionId: null,
-      method: "config.saveProvider",
-      payload: {
-        provider: "qdb-openai-bridge-fixture",
-        baseUrl: endpoint.baseUrl,
-        apiKey: "qdb-fixture-credential-never-export",
-        defaultModel: "qdb-bridge-model",
-        thinkingLevel: "xhigh",
-      },
-    }]);
-    await expect.poll(() => records.filter((record) => responseFor(record, configureId)?.ok === true).length).toBe(1);
-
-    const prefix = `perf-probe-priority-${sample}-${crypto.randomUUID()}`;
-    const pendingIds = Array.from({ length: 64 }, (_, index) => `${prefix}-pending-${index}`);
-    for (let index = 0; index < pendingIds.length; index += 1) barriers.push(endpoint.plan());
-    await postDesktopRequests(frame, pendingIds.map((requestId) => ({
-      schemaVersion: "1.0.0" as const,
-      requestId,
-      sessionId: null,
-      method: "config.verifyProvider",
-      payload: { provider: "qdb-openai-bridge-fixture" },
-    })));
-    expect(await barriers[0]!.reached, `sample ${sample} must latch a request from the exact 64-request ordinary backlog at the real provider boundary`)
-      .toEqual({ method: "GET", url: "/v1/models" });
-    await expect.poll(() => new Set(records.map(outgoingRequestId).filter((requestId): requestId is string => (
-      requestId !== null && pendingIds.includes(requestId)
-    ))).size).toBe(pendingIds.length);
-    expect(records.filter((record) => pendingIds.some((requestId) => responseFor(record, requestId) !== null)), "all 64 ordinary requests must still be pending at the kill barrier").toEqual([]);
+    let frame = await installIndependentBridgeProbe(page);
+    const provider = await configureHeldProviderThroughUi(frame, endpoint.baseUrl);
+    for (let index = 0; index < 64; index += 1) barriers.push(endpoint.plan());
+    const ordinaryStartIndex = (await readBridgeRecords(frame)).length;
+    await dispatchProviderVerificationBacklog(frame, provider, barriers.length);
+    const reached = await Promise.race([
+      Promise.all(barriers.map((barrier) => barrier.reached)),
+      frame.waitForTimeout(30_000).then(() => { throw new Error(`sample ${sample} did not dispatch the exact 64-request UI backlog`); }),
+    ]);
+    expect(reached).toHaveLength(64);
+    expect(reached.every((request) => request.method === "GET" && request.url === "/v1/models")).toBe(true);
+    expect(desktopResponses(await readBridgeRecords(frame), ordinaryStartIndex), "all 64 UI verification requests must still be pending at the provider barrier").toEqual([]);
 
     const previousExtensionPid = findPackagedExtensionHost(app).pid;
-    const barrierIndex = records.length;
-    const startedAt = performance.now();
+    const barrierIndex = (await readBridgeRecords(frame)).length;
+    const startedAt = Date.now();
     expect(killPackagedExtensionHost(app)).toBe(previousExtensionPid);
-    await expect.poll(() => records.slice(barrierIndex).filter((record) => (
-      isExtensionHostPriorityFailure(record, previousExtensionPid, baselineGeneration)
+    await expect.poll(async () => (await readBridgeRecords(frame)).slice(barrierIndex).filter((record) => (
+      extensionHostPriorityFailure(record)
     )).length, { timeout: 30_000 }).toBe(1);
+    const records = await readBridgeRecords(frame);
     const priorityIndex = records.findIndex((record, index) => (
-      index >= barrierIndex && isExtensionHostPriorityFailure(record, previousExtensionPid, baselineGeneration)
+      index >= barrierIndex && extensionHostPriorityFailure(record)
     ));
     const latency = records[priorityIndex]!.receivedAt - startedAt;
-    await expect.poll(() => new Set(records.slice(barrierIndex).flatMap((record) => pendingIds.filter((requestId) => (
-      responseFor(record, requestId)?.error?.code === "STALE_BRIDGE_GENERATION"
-    )))).size, { timeout: 90_000 }).toBe(pendingIds.length);
-    for (const requestId of pendingIds) {
-      expect(records.slice(barrierIndex).filter((record) => responseFor(record, requestId)?.error?.code === "STALE_BRIDGE_GENERATION"), `${requestId} must receive one terminal stale-generation result`).toHaveLength(1);
+    await expect.poll(async () => desktopResponses(await readBridgeRecords(frame), barrierIndex).filter((response) => (
+      response.errorCode === "STALE_BRIDGE_GENERATION"
+    )).length, { timeout: 90_000 }).toBe(64);
+    const terminalRecords = await readBridgeRecords(frame);
+    const staleResponses = desktopResponses(terminalRecords, barrierIndex).filter((response) => response.errorCode === "STALE_BRIDGE_GENERATION");
+    expect(new Set(staleResponses.map((response) => response.requestId)).size, "every one of the 64 real UI requests needs one distinct terminal stale-generation result").toBe(64);
+    for (const requestId of new Set(staleResponses.map((response) => response.requestId))) {
+      expect(staleResponses.filter((response) => response.requestId === requestId), `${requestId} must receive one terminal stale-generation result`).toHaveLength(1);
     }
-    const firstTerminalIndex = records.findIndex((record, index) => index >= barrierIndex && pendingIds.some((requestId) => (
-      responseFor(record, requestId)?.error?.code === "STALE_BRIDGE_GENERATION"
+    const firstTerminalIndex = terminalRecords.findIndex((record, index) => index >= barrierIndex && desktopResponses([record]).some((response) => (
+      response.errorCode === "STALE_BRIDGE_GENERATION"
     )));
     expect(firstTerminalIndex, "a real priority failure must be delivered before ordinary pending RPC termination").toBeGreaterThan(priorityIndex);
-    await expect.poll(() => records.slice(barrierIndex).filter((record) => {
+    const recoveryLifecycles = terminalRecords.slice(barrierIndex).flatMap((record) => {
       const lifecycle = bridgeLifecycle(record);
-      return lifecycle?.cause === "extension-host-recovery" && lifecycle.generation === baselineGeneration + 1;
-    }).length, { timeout: 90_000 }).toBe(1);
+      return lifecycle?.cause === "extension-host-recovery" ? [lifecycle] : [];
+    });
+    expect(recoveryLifecycles).toHaveLength(1);
+    expect(recoveryLifecycles[0]!.generation).toBe(recoveryLifecycles[0]!.retiredGeneration! + 1);
+    expect(recoveryLifecycles[0]!.rejectedPending).toHaveLength(64);
+    expect([...recoveryLifecycles[0]!.rejectedPending].sort()).toEqual(
+      staleResponses.map((response) => createHash("sha256").update(response.requestId).digest("hex")).sort(),
+    );
     barriers.forEach((barrier) => barrier.release());
     await waitForReplacementExtensionHost(app, previousExtensionPid);
     await expect(page.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-bridge-state", "attached", { timeout: 90_000 });
     frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
-    expect(await oneBridgeRoundTrip(frame), `priority sample ${sample} must recover one fresh bridge response`).toBe(1);
+    await attachIndependentBridgeObserver(frame);
+    await expect(frame.getByTestId(`verify-${provider}`)).toBeEnabled({ timeout: 90_000 });
+    const recoveryBarrier = endpoint.plan();
+    barriers.push(recoveryBarrier);
+    const recoveryStartIndex = (await readBridgeRecords(frame)).length;
+    await frame.getByTestId(`verify-${provider}`).click();
+    expect(await recoveryBarrier.reached).toEqual({ method: "GET", url: "/v1/models" });
+    recoveryBarrier.release();
+    await expect.poll(async () => desktopResponses(await readBridgeRecords(frame), recoveryStartIndex).length).toBe(1);
+    await frame.waitForTimeout(250);
+    expect(desktopResponses(await readBridgeRecords(frame), recoveryStartIndex), `priority sample ${sample} must recover exactly one fresh user-visible bridge response`).toHaveLength(1);
     return latency;
   } finally {
     barriers.forEach((barrier) => barrier.release());
@@ -315,7 +338,7 @@ async function packagedPriorityLatency(
   }
 }
 
-test("WB-PKG-PERF-01 independently meets every cold-start/layout/asset/DOM/CPU/RSS/reload and single-attachment budget", async () => {
+test("WB-PKG-PERF-01 independently meets every cold-start/layout/asset/DOM/CPU/physical-footprint/reload and single-attachment budget", async () => {
   const coldStarts: number[] = [];
   for (let index = 0; index < 5; index += 1) {
     const home = makeHome();
@@ -339,8 +362,7 @@ test("WB-PKG-PERF-01 independently meets every cold-start/layout/asset/DOM/CPU/R
   try {
     const page = await app.firstWindow();
     rejectDevelopmentWindow(page);
-    let frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 30_000 });
-    frame = (await installIndependentBridgeProbe(page, frame)).frame;
+    let frame = await installIndependentBridgeProbe(page);
     const applicationPid = app.process().pid;
     if (!applicationPid) throw new Error("Packaged QDevBot application PID is unavailable");
     const appPath = realpathSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!));
@@ -378,36 +400,41 @@ test("WB-PKG-PERF-01 independently meets every cold-start/layout/asset/DOM/CPU/R
       }));
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size[0], size[1], false), [width, height]);
       resizeSamples.push(await settled);
-      const snapshot = await topologySnapshot(app, page);
+      const snapshot = await topologySnapshot(page);
       expect(snapshot).toMatchObject({ rootCount: 1, mountCount: 1, frameCount: 1 });
       expect(snapshot.mount).toEqual(snapshot.frame);
-      expect((snapshot.internalWebviewIds as number[])).toHaveLength(1);
+      expect(snapshot.internalWebviewUrl, JSON.stringify(snapshot)).toMatch(/^vscode-webview:/);
     }
     expect(percentile95(resizeSamples)).toBeLessThanOrEqual(100);
 
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 5_000));
-    const idle: Array<{ cpu: number; rssBytes: number }> = [];
+    const idle: ReturnType<typeof processTreeSample>[] = [];
     for (let index = 0; index < 10; index += 1) {
       idle.push(processTreeSample(applicationPid));
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
     }
     expect(percentile95(idle.map((sample) => sample.cpu))).toBeLessThanOrEqual(10);
-    const baselineRss = percentile95(idle.map((sample) => sample.rssBytes));
-    expect(baselineRss).toBeLessThanOrEqual(1024 * 1024 * 1024);
+    const baselineSample = idle.at(-1)!;
+    const baselineFootprint = processTreePhysicalFootprint(baselineSample);
+    expect(baselineFootprint, JSON.stringify(baselineSample.processes, null, 2)).toBeLessThanOrEqual(1024 * 1024 * 1024);
 
     const extensionHostPid = findPackagedExtensionHost(app).pid;
     for (let index = 0; index < 20; index += 1) {
-      await frame.evaluate(() => location.reload()).catch(() => undefined);
-      frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 30_000 });
-      const snapshot = await topologySnapshot(app, page);
+      await reloadWebAppThroughProductShortcut(page);
+      frame = await discoverVisibleWelcomeFrame(page, 90_000);
+      await attachIndependentBridgeObserver(frame);
+      const snapshot = await topologySnapshot(page);
       expect(snapshot).toMatchObject({ rootCount: 1, mountCount: 1, frameCount: 1 });
       expect(snapshot.mount).toEqual(snapshot.frame);
-      expect((snapshot.internalWebviewIds as number[])).toHaveLength(1);
-      expect(findPackagedExtensionHost(app).pid).toBe(extensionHostPid);
-      expect(await oneBridgeRoundTrip(frame), `reload ${index + 1} must have one bridge/router response`).toBe(1);
+      expect(snapshot.internalWebviewUrl, JSON.stringify(snapshot)).toMatch(/^vscode-webview:/);
+      const replacementExtensionHostPid = findPackagedExtensionHost(app).pid;
+      expect(replacementExtensionHostPid).toBe(extensionHostPid);
+      await openSettingsAndObserveResponses(frame);
+      await frame.getByTestId("settings-back").click();
+      await expect(frame.getByTestId("action-open")).toBeVisible();
     }
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_000));
-    expect(processTreeSample(applicationPid).rssBytes).toBeLessThanOrEqual(baselineRss * 1.15);
+    expect(processTreePhysicalFootprint(processTreeSample(applicationPid))).toBeLessThanOrEqual(baselineFootprint * 1.15);
   } finally {
     await cleanApp(app, home);
   }

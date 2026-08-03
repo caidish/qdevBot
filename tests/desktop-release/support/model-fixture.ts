@@ -88,31 +88,13 @@ function messageText(content: unknown): string {
 }
 
 function tutorialCell(prompt: string): string {
+  const match = prompt.match(/Use this Python source byte-for-byte[^\n]*:\n```python\n([\s\S]+?)\n```/);
+  const source = match?.[1];
   const runId = prompt.match(/guided Tutorial run:\s*([0-9a-f-]{36})/i)?.[1];
-  const measurementId = prompt.match(/Use measurementId\s+(\S+)\./)?.[1];
-  const relativePath = prompt.match(/Project-relative path\s+(\S+)\./)?.[1];
-  if (!runId || !measurementId || !relativePath) throw new Error("deterministic provider did not receive the authoritative Tutorial prompt");
-  const payload = (value: unknown) => JSON.stringify(value);
-  return [
-    `# qdevbot-tutorial-run: ${runId}`,
-    "from pathlib import Path",
-    `measurement_id = ${payload(measurementId)}`,
-    `relative_path = ${payload(relativePath)}`,
-    "output = Path.cwd().parents[1] / relative_path",
-    "output.parent.mkdir(parents=True, exist_ok=True)",
-    "rows = ['gate,current', '-0.2,-2e-9', '0.0,0.0', '0.2,2e-9']",
-    "demo_gate.dac1(-0.2)",
-    "qdevbot_publish_observability({'measurements': [{'measurementId': measurement_id, 'completed': 1, 'total': 3, 'unit': 'points', 'status': 'running', 'series': {'current': [{'x': -0.2, 'y': -2e-9}]}}], 'outputs': []})",
-    "demo_gate.dac1(0.2)",
-    // InstrMCP intentionally normalizes literal \n sequences in Agent-authored
-    // cell content. chr(10) keeps this deterministic fixture valid across that
-    // normalization boundary instead of turning a quoted escape into a line
-    // break inside the Python string literal.
-    "output.write_text(chr(10).join(rows) + chr(10), encoding='utf-8')",
-    "demo_gate.dac1(0.0)",
-    "qdevbot_publish_observability({'measurements': [{'measurementId': measurement_id, 'completed': 3, 'total': 3, 'unit': 'points', 'status': 'completed', 'series': {'current': [{'x': -0.2, 'y': -2e-9}, {'x': 0.0, 'y': 0.0}, {'x': 0.2, 'y': 2e-9}]}, 'map': {'xChannel': 'gate', 'yChannel': 'repeat', 'valueChannel': 'current', 'width': 3, 'height': 1, 'values': [-2e-9, 0.0, 2e-9]}}], 'outputs': [{'outputId': measurement_id + '-csv', 'measurementId': measurement_id, 'relativePath': relative_path, 'sourceKind': 'qdevbot'}]})",
-    "print('Tutorial simulated scan complete:', measurement_id, relative_path)",
-  ].join("\n");
+  if (!source || !runId || !source.startsWith(`# qdevbot-tutorial-run: ${runId}\n`)) {
+    throw new Error("deterministic provider did not receive the authoritative Tutorial cell source");
+  }
+  return source;
 }
 
 function completionChunk(model: string, delta: Record<string, unknown>, finishReason: string | null) {
@@ -251,7 +233,8 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
           if (message.role === "user" && content.includes("guided Tutorial run:")) authoritativePrompt = content;
         }
         if (!authoritativePrompt) throw new Error("deterministic provider received no Tutorial prompt");
-        const payload = deterministicResponse(model, deterministicStep++, authoritativePrompt);
+        const payload = deterministicResponse(model, deterministicStep, authoritativePrompt);
+        deterministicStep += 1;
         observation.responseModels.push(model);
         observation.statuses.push(200);
         response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });

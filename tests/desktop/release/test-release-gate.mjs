@@ -47,12 +47,27 @@ function packageFixture(t) {
   for (const theme of ["theme-defaults", "theme-seti"]) write(join(appRoot, "extensions", theme, "package.json"), "{}\n");
   const primary = join(appRoot, "out", "vs", "workbench", "workbench.desktop.main.js");
   const main = join(appRoot, "out", "main.js");
+  const rendererRecovery = join(appRoot, "out", "nls.keys.json");
   write(primary, "QDevBot Desktop supervisor attachment has not started.\n");
   write(main, [
     "QDevBot supervisor socket is unavailable.",
     "Unknown QDevBot safety dispatch.",
     "QDevBot: approval needed",
+    "QDevBot Desktop needs recovery",
+    "Recovery never replays a notebook cell, measurement, or hardware action.",
   ].join("\n"));
+  write(rendererRecovery, JSON.stringify([
+    ["vs/platform/windows/electron-main/windowImpl", [
+      "qdevbotRetry", "qdevbotDiagnostics", "qdevbotQuit", "qdevbotRecoveryTitle",
+      "qdevbotRecoveryMessage", "qdevbotRecoveryDetail", "qdevbotRetryAfterDiagnostics",
+      "qdevbotQuitAfterDiagnostics", "qdevbotDiagnosticsTitle", "qdevbotDiagnosticsMessage",
+      "qdevbotDiagnosticsDetail",
+    ]],
+  ]));
+  write(join(appRoot, "out", "nls.messages.json"), JSON.stringify([
+    "QDevBot Desktop needs recovery",
+    "Recovery never replays a notebook cell, measurement, or hardware action.",
+  ]));
   write(join(extension, "webview-ui", "index.html"), "<!doctype html>\n");
   write(join(extension, "dist", "extension.js"), "export {};\n");
   write(join(extension, "adapter", "cli.js"), "export {};\n");
@@ -89,6 +104,7 @@ function packageFixture(t) {
     mainSafetySha256: sha256File(main),
     mainSupervisorClientSha256: sha256File(main),
     backgroundNotificationsSha256: sha256File(main),
+    rendererRecoverySha256: sha256File(rendererRecovery),
     webAppSha256: sha256Tree(join(extension, "webview-ui"), { rejectSymlinks: true }),
     adapterSha256: sha256Tree(join(extension, "adapter"), { rejectSymlinks: true }),
     extensionSha256: sha256Tree(extension),

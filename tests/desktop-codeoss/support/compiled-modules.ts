@@ -14,7 +14,7 @@ export function preparedCompiledPath(relativePath: string): string {
   const pin = JSON.parse(readFileSync(join(root, "desktop", "shell", "UPSTREAM.json"), "utf8")) as { commit: string };
   const cache = resolve(process.env.QDEVBOT_SHELL_CACHE ?? join(root, ".cache", "qdevbot-desktop-shell"));
   const tree = realpathSync(join(cache, `vscode-${pin.commit}`));
-  const path = resolve(tree, "out", relativePath);
+  const path = resolve(tree, "out-build", relativePath);
   const back = relative(tree, path);
   if (back === ".." || back.startsWith(`..${sep}`) || !existsSync(path)) {
     throw new Error(`Compiled prepared Code OSS module is missing: ${path}`);

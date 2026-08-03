@@ -1,10 +1,10 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { importPreparedModule } from "./support/compiled-modules.js";
+import { importPreparedModule, preparedCompiledPath } from "./support/compiled-modules.js";
 
 type BridgeHandle = {
   generation: number;
@@ -478,11 +478,76 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
     const { createQdevbotTerminalLaunch } = await importPreparedModule<{
       createQdevbotTerminalLaunch(input: Record<string, unknown>): PolicyResult<{ cwd: string; env: Record<string, string> }>;
     }>("vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.js");
-    const environment = { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8", OPENAI_API_KEY: "secret", TOKEN: "secret", QDEVBOT_CAPABILITY: "secret", NODE_OPTIONS: "--require bad", PYTHONPATH: "/tmp/bad" };
-    const valid = createQdevbotTerminalLaunch({ projectPath: "/Users/tester/work/p1", canonicalProjectPath: "/Users/tester/work/p1", home: "/Users/tester", productState: "/Users/tester/.qdevbot", environment });
-    expect(valid).toEqual({ ok: true, value: { cwd: "/Users/tester/work/p1", env: { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" } } });
+    const environment = { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", LANG: "en_US.UTF-8", OPENAI_API_KEY: "secret", TOKEN: "secret", QDEVBOT_CAPABILITY: "secret", NODE_OPTIONS: "--require bad", PYTHONPATH: "/tmp/bad" };
+    const validInput = { projectPath: "/Users/tester/work/p1", activeProjectPath: "/Users/tester/work/p1", canonicalProjectPath: "/Users/tester/work/p1", home: "/Users/tester", productState: "/Users/tester/.qdevbot", environment };
+    const valid = createQdevbotTerminalLaunch(validInput);
+    expect(valid).toEqual({ ok: true, value: { cwd: "/Users/tester/work/p1", env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", LANG: "en_US.UTF-8" } } });
     for (const path of ["/", "/Users/tester", "/Users/tester/.qdevbot", "/Users/tester/.qdevbot/workspace", "/private/etc"]) {
-      expect(createQdevbotTerminalLaunch({ projectPath: "/Users/tester/work/link", canonicalProjectPath: path, home: "/Users/tester", productState: "/Users/tester/.qdevbot", environment })).toMatchObject({ ok: false });
+      expect(createQdevbotTerminalLaunch({ ...validInput, projectPath: "/Users/tester/work/link", canonicalProjectPath: path })).toMatchObject({ ok: false });
     }
+    expect(createQdevbotTerminalLaunch({ ...validInput, activeProjectPath: "/Users/tester/work/p2" })).toEqual({ ok: false, code: "INVALID_TERMINAL_CWD" });
+    expect(createQdevbotTerminalLaunch({ ...validInput, environment: { PATH: "/usr/bin:/bin" } })).toEqual({ ok: false, code: "INVALID_TERMINAL_ENVIRONMENT" });
+
+    const { launchQdevbotAdvancedTerminal } = await importPreparedModule<{
+      launchQdevbotAdvancedTerminal(
+        input: Omit<typeof validInput, "projectPath">,
+        terminalService: { createTerminal(options: unknown): Promise<{ instanceId: number }>; setActiveInstance(instance: unknown): void },
+        focus: () => Promise<void>,
+      ): Promise<void>;
+    }>("vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.js");
+    const instance = { instanceId: 73 };
+    const createTerminal = vi.fn(async () => instance);
+    const setActiveInstance = vi.fn();
+    const focus = vi.fn(async () => undefined);
+    await launchQdevbotAdvancedTerminal({
+      activeProjectPath: validInput.activeProjectPath,
+      canonicalProjectPath: validInput.canonicalProjectPath,
+      home: validInput.home,
+      productState: validInput.productState,
+      environment,
+    }, { createTerminal, setActiveInstance }, focus);
+    expect(createTerminal).toHaveBeenCalledTimes(1);
+    expect(createTerminal).toHaveBeenCalledWith({
+      config: {
+        cwd: "/Users/tester/work/p1",
+        env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", LANG: "en_US.UTF-8" },
+        executable: "/bin/zsh",
+        strictEnv: true,
+        useShellEnvironment: false,
+        ignoreConfigurationCwd: true,
+        isExtensionOwnedTerminal: true,
+      },
+    });
+    expect(setActiveInstance).toHaveBeenCalledWith(instance);
+    expect(focus).toHaveBeenCalledTimes(1);
+    await expect(launchQdevbotAdvancedTerminal({
+      activeProjectPath: "/Users/tester/work/p2",
+      canonicalProjectPath: validInput.canonicalProjectPath,
+      home: validInput.home,
+      productState: validInput.productState,
+      environment,
+    }, { createTerminal, setActiveInstance }, focus)).rejects.toThrow("INVALID_TERMINAL_CWD");
+    expect(createTerminal).toHaveBeenCalledTimes(1);
+
+    const sourcePath = (modulePath: string) => preparedCompiledPath(modulePath)
+      .replace(`${sep}out-build${sep}`, `${sep}src${sep}`)
+      .replace(/\.js$/, ".ts");
+    const hostSourcePath = sourcePath("vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.js");
+    const servicesSourcePath = sourcePath("vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.js");
+    const preparedRoot = servicesSourcePath.slice(0, servicesSourcePath.indexOf(`${sep}src${sep}`));
+    const hostSource = readFileSync(hostSourcePath, "utf8");
+    const servicesSource = readFileSync(servicesSourcePath, "utf8");
+    const mainSource = readFileSync(join(preparedRoot, "src/vs/code/electron-main/app.ts"), "utf8");
+    expect(hostSource).toContain("services.launchAdvancedTerminal(project.path)");
+    expect(hostSource).not.toContain("workbench.action.terminal.newWithCwd");
+    expect(servicesSource).toContain("strictEnv: true");
+    expect(servicesSource).toContain("environment: sandboxApi.process.env");
+    expect(servicesSource).toContain("ipcRenderer.invoke('vscode:qdevbotCanonicalProjectPath', activeProjectPath)");
+    expect(servicesSource).not.toContain("canonicalProjectPath: activeProjectPath,");
+    expect(mainSource).toContain("validatedIpcMain.handle('vscode:qdevbotCanonicalProjectPath'");
+    expect(mainSource).toContain("qdevbotSupervisorClient!.request('desktop.state.get', {})");
+    expect(mainSource).toContain("activeProjectPath !== projectPath");
+    expect(mainSource).toContain("const canonical = realpathSync(projectPath)");
+    expect(mainSource).toContain("canonical !== projectPath");
   });
 });

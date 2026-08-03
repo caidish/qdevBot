@@ -1,0 +1,49 @@
+diff --git a/src/vs/platform/windows/electron-main/windowImpl.ts b/src/vs/platform/windows/electron-main/windowImpl.ts
+index 7d78ff1..ac0802e 100644
+--- a/src/vs/platform/windows/electron-main/windowImpl.ts
++++ b/src/vs/platform/windows/electron-main/windowImpl.ts
+@@ -857,7 +857,44 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
+ 					} else {
+ 						message = localize('appGoneDetails', "The window terminated unexpectedly (reason: '{0}', code: '{1}')", details.reason, details.exitCode ?? '<unknown>');
+ 					}
++
++					if (this.productService.applicationName === 'qdevbot-desktop') {
++						const recoveryResponse = electron.dialog.showMessageBoxSync(this._win, {
++							type: 'error',
++							buttons: [
++								localize('qdevbotRetry', "Retry"),
++								localize('qdevbotDiagnostics', "Diagnostics"),
++								localize('qdevbotQuit', "Quit")
++							],
++							defaultId: 0,
++							cancelId: 2,
++							title: localize('qdevbotRecoveryTitle', "QDevBot Desktop"),
++							message: localize('qdevbotRecoveryMessage', "QDevBot Desktop needs recovery"),
++							detail: localize('qdevbotRecoveryDetail', "{0}\n\nYour Project data remains on disk. Retry opens a fresh QDevBot window without replaying interrupted work.", message)
++						});
+ 
++						let retry = recoveryResponse === 0;
++						if (recoveryResponse === 1) {
++							const diagnosticsResponse = electron.dialog.showMessageBoxSync(this._win, {
++								type: 'info',
++								buttons: [
++									localize('qdevbotRetryAfterDiagnostics', "Retry"),
++									localize('qdevbotQuitAfterDiagnostics', "Quit")
++								],
++								defaultId: 0,
++								cancelId: 1,
++								title: localize('qdevbotDiagnosticsTitle', "QDevBot Desktop Diagnostics"),
++								message: localize('qdevbotDiagnosticsMessage', "The QDevBot window renderer stopped"),
++								detail: localize('qdevbotDiagnosticsDetail', "{0}\n\nWindow: {1}\nRecovery never replays a notebook cell, measurement, or hardware action.", message, String(this.id))
++							});
++							retry = diagnosticsResponse === 0;
++						}
++
++						await this.destroyWindow(retry, false);
++						if (!retry) this.lifecycleMainService.quit();
++						return;
++					}
++
+ 					// Show Dialog
+ 					const { response, checkboxChecked } = await this.dialogMainService.showMessageBox({
+ 						type: 'warning',

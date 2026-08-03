@@ -461,7 +461,7 @@
   ],
   "oracles": [
     { "id": "WB-PIN-01", "suite": "contracts", "file": "tests/desktop-ui/test-shell-prepare.ts", "test": "WB-PIN-01 pins the exact source, Electron runtime, and audited anchors" },
-    { "id": "WB-PATCH-01", "suite": "contracts", "file": "tests/desktop-ui/test-shell-prepare.ts", "test": "WB-PATCH-01 uses exactly the ordered ten-patch queue" },
+    { "id": "WB-PATCH-01", "suite": "contracts", "file": "tests/desktop-ui/test-shell-prepare.ts", "test": "WB-PATCH-01 uses exactly the ordered thirteen-patch queue" },
     { "id": "WB-PATCH-02", "suite": "contracts", "file": "tests/desktop-ui/test-shell-prepare.ts", "test": "WB-PATCH-02 fails a tampered preimage and reordered dependent queue" },
     { "id": "WB-MOUNT-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-MOUNT-01 constructs one body-direct primary root and one distinct descendant mount slot" },
     { "id": "WB-MOUNT-02", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-MOUNT-02 passes only the distinct slot to upstream mountTo before its ID overwrite" },
@@ -470,7 +470,7 @@
     { "id": "WB-IVW-03", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-IVW-03 exposes only the three internal command-router activations in the built-in extension manifest" },
     { "id": "WB-HOST-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-HOST-01 synchronously creates skeleton before async startup and fatal exposes only Retry, Diagnostics, and Quit" },
     { "id": "WB-STOCK-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-STOCK-01 enforces the native menu allowlist and prohibited shortcut corpus" },
-    { "id": "WB-STOCK-02", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-STOCK-02 cold launch sanitizes argv and seeded restore before first-window resolution" },
+    { "id": "WB-STOCK-02", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-STOCK-02 cold launch sanitizes stock inputs and rejects extension injection before first-window resolution" },
     { "id": "WB-BRIDGE-01", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-BRIDGE-01 rotates a 256-bit host-only capability on reload, crash, and extension recovery" },
     { "id": "WB-BRIDGE-02", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-BRIDGE-02 executes size, ID, JSON-shape, duplicate, and 64-in-flight guards" },
     { "id": "WB-BRIDGE-03", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-BRIDGE-03 prioritizes critical events over bounded observation batches" },
@@ -491,7 +491,7 @@
     { "id": "WB-NOTIFY-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-NOTIFY-SRC-01 subscribes Electron main directly and opens notification clicks through the URL service" },
     { "id": "WB-DEEP-SRC-02", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-DEEP-SRC-02 sends rejected OS URLs only to the fixed branded safe-state channel" },
     { "id": "WB-CSP-INV-01", "suite": "contracts", "file": "tests/desktop-ui/test-workbench-csp-inventory.ts", "test": "WB-CSP-INV-01 AST-audits the exact seven styles, fifteen forms, and unconditional submit cancellation" },
-    { "id": "WB-CSP-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-CSP-SRC-01 emits the exact nonce policy and explicit scripts-without-forms content options" },
+    { "id": "WB-CSP-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-CSP-SRC-01 emits the exact nonce policy and explicit form-capable content options" },
 
     { "id": "WB-FIX-PREP-01", "suite": "codeoss-fixture", "file": "tests/desktop-codeoss/workbench-fixture.spec.ts", "test": "WB-FIX-PREP-01 launches the compiled 2.6GB pinned tree on actual Electron 32.2.6" },
     { "id": "WB-FIX-MOUNT-01", "suite": "codeoss-fixture", "file": "tests/desktop-codeoss/workbench-fixture.spec.ts", "test": "WB-FIX-MOUNT-01 proves upstream mountTo overwrites only the inner slot ID" },
@@ -505,7 +505,7 @@
     { "id": "WB-CSP-FIX-01", "suite": "codeoss-fixture", "file": "tests/desktop-codeoss/workbench-fixture.spec.ts", "test": "WB-CSP-FIX-01 enforces the exact Electron 32.2.6 policy with one deliberate violation" },
     { "id": "WB-CSP-FIX-02", "suite": "codeoss-fixture", "file": "tests/desktop-codeoss/workbench-fixture.spec.ts", "test": "WB-CSP-FIX-02 uses an identical _defaultStyles nonce, form-capable sandbox, and zero unexpected violations" },
 
-    { "id": "WB-PKG-IDENT-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-PKG-IDENT-01 attests the six-patch host, safety, notification, WebApp, extension, adapter, and runtime" },
+    { "id": "WB-PKG-IDENT-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-PKG-IDENT-01 attests the thirteen-patch host, safety, notification, WebApp, extension, adapter, and runtime" },
     { "id": "WB-PKG-DOM-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco" },
     { "id": "WB-PKG-FIRSTFRAME-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and a real fatal fault" },
     { "id": "WB-PKG-STOCK-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-PKG-STOCK-01 blocks drag/drop and open-file delivery in the live exact-menu product" },
@@ -527,7 +527,7 @@
     { "id": "WB-CSP-PKG-03", "suite": "native-security", "file": "tests/desktop-release/security/csp-forms.spec.ts", "test": "WB-CSP-PKG-03 blocks requestSubmit and submit to every prohibited target" },
     { "id": "WB-CSP-PKG-04", "suite": "native-security", "file": "tests/desktop-release/security/csp-forms.spec.ts", "test": "WB-CSP-PKG-04 survives a submit handler that throws before cancellation" },
     { "id": "WB-CSP-PKG-05", "suite": "native-simulated-csp", "file": "tests/desktop-release/e2e/csp-product-journeys.spec.ts", "test": "WB-CSP-PKG-05 keeps form navigation blocked while real Jupyter and Terminal execute" },
-    { "id": "WB-PKG-PERF-01", "suite": "native-performance", "file": "tests/desktop-release/package/performance.spec.ts", "test": "WB-PKG-PERF-01 independently meets every cold-start/layout/asset/DOM/CPU/RSS/reload and single-attachment budget" },
+    { "id": "WB-PKG-PERF-01", "suite": "native-performance", "file": "tests/desktop-release/package/performance.spec.ts", "test": "WB-PKG-PERF-01 independently meets every cold-start/layout/asset/DOM/CPU/physical-footprint/reload and single-attachment budget" },
     { "id": "WB-PKG-SEC-01", "suite": "native-security", "file": "tests/desktop-release/security/package-boundaries.spec.ts", "test": "WB-PKG-SEC-01 cryptographically attests the package, process, frame, and product-oracle-hook boundary" },
 
     { "id": "WB-A11Y-AXE-01", "suite": "native-accessibility", "file": "tests/desktop-release/a11y/primary-workbench-a11y.spec.ts", "test": "WB-A11Y-AXE-01 has zero serious/critical axe findings across every required product state" },

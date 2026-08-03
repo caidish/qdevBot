@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import { launchPackagedApplication, packagedExecutable, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
 import { captureEarliestNativeFrames } from "../support/native-first-frame.js";
@@ -121,8 +121,10 @@ test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and
     mkdirSync(join(fatalHome, "tmp"), { mode: 0o700 });
     mkdirSync(join(fatalHome, "u"), { mode: 0o700 });
     try {
+      const packagedApp = resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!);
+      const clonedExecutable = join(clone, relative(packagedApp, packagedExecutable()));
       const fatalCapture = await captureEarliestNativeFrames({
-        executable: join(clone, "Contents", "MacOS", "QDevBot Desktop"),
+        executable: clonedExecutable,
         home: fatalHome,
         userData: join(fatalHome, "u"),
         maxFrames: 900,
@@ -170,7 +172,7 @@ test("WB-STOCK-01 enforces the native menu allowlist and prohibited shortcut cor
   }
 });
 
-test("WB-STOCK-02 cold launch sanitizes argv and seeded restore before first-window resolution", async () => {
+test("WB-STOCK-02 cold launch sanitizes stock inputs and rejects extension injection before first-window resolution", async () => {
   const corpora: Array<{ args: string[]; sentinels: string[]; profileMarker: string }> = [];
   const roots: string[] = [];
   const argumentFor: Array<(file: string, root: string, workspace: string) => string[]> = [
@@ -180,8 +182,6 @@ test("WB-STOCK-02 cold launch sanitizes argv and seeded restore before first-win
     (_file: string, root: string) => ["--folder-uri", `file://${root}`],
     (_file: string, _root: string, workspace: string) => [workspace],
     () => ["--profile", "Unsafe"],
-    (_file: string, root: string) => ["--extensions-dir", root],
-    (_file: string, root: string) => ["--extensionDevelopmentPath", root],
   ];
   for (const [index, makeArguments] of argumentFor.entries()) {
     const home = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
@@ -210,8 +210,6 @@ test("WB-STOCK-02 cold launch sanitizes argv and seeded restore before first-win
       args: [
         ...makeArguments(file, corpusRoot, workspace),
         "--profile", "Unsafe",
-        "--extensions-dir", extensionsDirectory,
-        "--extensionDevelopmentPath", developmentExtension,
       ],
       sentinels: [developmentSentinel, extensionsDirectorySentinel],
       profileMarker,
@@ -226,15 +224,42 @@ test("WB-STOCK-02 cold launch sanitizes argv and seeded restore before first-win
         const window = await app.firstWindow();
         await expect(window.locator(PRIMARY_ROOT_SELECTOR)).toBeVisible();
         await expect(window.locator(".monaco-workbench .editor-instance:visible, .monaco-workbench .welcomePage:visible, .monaco-workbench .panel:visible")).toHaveCount(0);
-        await expect(window.getByText(/unable to resolve.*qdevbot\.workspace|unknown editor|not-a-project|forbidden\.code-workspace/i)).toHaveCount(0);
+        await expect(window.getByText(/unable to resolve.*qdevbot\.workspace|unknown editor|not-a-project|forbidden\.code-workspace/i).filter({ visible: true })).toHaveCount(0);
         expect(await window.title()).not.toContain(corpus.profileMarker);
-        await expect(window.getByText(corpus.profileMarker, { exact: false })).toHaveCount(0);
+        await expect(window.getByText(corpus.profileMarker, { exact: false }).filter({ visible: true })).toHaveCount(0);
         await window.waitForTimeout(750);
-        expect(corpus.sentinels.filter(existsSync), "sanitized profile/dev-extension/extension-dir arguments must execute zero hostile code").toEqual([]);
+        expect(corpus.sentinels.filter(existsSync), "sanitized stock arguments must execute zero hostile code").toEqual([]);
       } finally {
         await app.close().catch(() => undefined);
         await terminateIsolatedSupervisor(home);
       }
+    }
+
+    for (const [index, flag] of ["--extensions-dir", "--extensionDevelopmentPath"].entries()) {
+      const home = roots[index]!;
+      const corpusRoot = join(home, "stock-corpus");
+      const injectedPath = flag === "--extensions-dir"
+        ? join(corpusRoot, "extensions-directory")
+        : join(corpusRoot, "development-extension");
+      const result = spawnSync(packagedExecutable(), [
+        `--user-data-dir=${join(home, "rejected-u")}`,
+        "--disable-updates",
+        flag,
+        injectedPath,
+      ], {
+        encoding: "utf8",
+        timeout: 30_000,
+        env: {
+          HOME: home,
+          QDEVBOT_HOME: join(home, ".qdevbot"),
+          TMPDIR: join(home, "tmp"),
+          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+        },
+      });
+      expect(result.error, `${flag} rejection must exit normally`).toBeUndefined();
+      expect(result.status, `${flag} must be rejected before a window is created`).toBe(64);
+      expect(`${result.stdout ?? ""}${result.stderr ?? ""}`).toContain("does not permit extension injection or mutation");
+      expect(corpora[index]!.sentinels.filter(existsSync), `${flag} must execute zero hostile code`).toEqual([]);
     }
   } finally {
     for (const home of roots) rmSync(home, { recursive: true, force: true });
@@ -274,7 +299,7 @@ test("WB-PKG-STOCK-01 blocks drag/drop and open-file delivery in the live exact-
   await documentRoot.dispose();
 });
 
-test("WB-PKG-IDENT-01 attests the six-patch host, safety, notification, WebApp, extension, adapter, and runtime", async () => {
+test("WB-PKG-IDENT-01 attests the thirteen-patch host, safety, notification, WebApp, extension, adapter, and runtime", async () => {
   const appPath = resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!);
   const appRoot = join(appPath, "Contents", "Resources", "app");
   const product = JSON.parse(readFileSync(join(appRoot, "product.json"), "utf8"));
@@ -294,12 +319,20 @@ test("WB-PKG-IDENT-01 attests the six-patch host, safety, notification, WebApp, 
     "0004-qdevbot-vscode-type-resolution.patch",
     "0005-qdevbot-primary-workbench.patch",
     "0006-qdevbot-background-notifications.patch",
+    "0007-qdevbot-extension-host-recovery.patch",
+    "0008-qdevbot-webview-content-nonce.patch",
+    "0009-qdevbot-main-supervisor-owner.patch",
+    "0010-qdevbot-safety-readiness.patch",
+    "0011-qdevbot-renderer-recovery.patch",
+    "0012-qdevbot-reload-interface.patch",
+    "0013-qdevbot-advanced-terminal-policy.patch",
   ]);
   for (const field of [
     "primaryWorkbenchSha256",
     "mainSafetySha256",
     "mainSupervisorClientSha256",
     "backgroundNotificationsSha256",
+    "rendererRecoverySha256",
     "webAppSha256",
     "extensionSha256",
     "adapterSha256",

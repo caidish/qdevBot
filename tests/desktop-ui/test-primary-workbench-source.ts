@@ -454,10 +454,20 @@ describe("primary Workbench executable source architecture", () => {
       && call.arguments[0].text === "vscode:qdevbotSafety"
     ));
     expect(handlers, "native safety must cross validated main-frame IPC exactly once").toHaveLength(1);
+    const terminalHandlers = calls(application, "handle").filter((call) => (
+      expressionName(call.expression) === "validatedIpcMain.handle"
+      && ts.isStringLiteral(call.arguments[0])
+      && call.arguments[0].text === "vscode:qdevbotCanonicalProjectPath"
+    ));
+    expect(terminalHandlers, "terminal Project authorization must cross its own validated main-frame IPC exactly once").toHaveLength(1);
+    expect(calls(terminalHandlers[0]!, "request").flatMap((call) => (
+      ts.isStringLiteral(call.arguments[0]) ? [call.arguments[0].text] : []
+    ))).toEqual(["desktop.state.get"]);
     const requestMethods = calls(application, "request").flatMap((call) => (
       ts.isStringLiteral(call.arguments[0]) ? [call.arguments[0].text] : []
     ));
     expect(requestMethods.sort()).toEqual([
+      "desktop.state.get",
       "desktop.state.get",
       "experiment.emergencyStop",
       "experiment.stop",
@@ -510,7 +520,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(literalStrings(host).filter((value) => value === "deep-link-safe-state")).toHaveLength(1);
   });
 
-  it("WB-CSP-SRC-01 emits the exact nonce policy and explicit scripts-without-forms content options", () => {
+  it("WB-CSP-SRC-01 emits the exact nonce policy and explicit form-capable content options", () => {
     const host = sourceFile(hostPath);
     const webviewCalls = calls(host, "createWebviewElement");
     expect(webviewCalls).toHaveLength(1);
@@ -520,7 +530,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(mountCalls, "the exact createWebviewElement value must be the sole mounted IWebviewElement").toHaveLength(1);
     const options = explicitContentOptions(host, webviewIdentifier);
     expect(objectBoolean(options, "allowScripts")).toBe(true);
-    expect(objectBoolean(options, "allowForms")).toBe(false);
+    expect(objectBoolean(options, "allowForms")).toBe(true);
     expect(objectBoolean(options, "enableCommandUris")).toBe(false);
     const policyTemplate = assignedTemplate(host, webviewIdentifier);
     const htmlAssignments = walk(host).filter((node): node is ts.BinaryExpression => (

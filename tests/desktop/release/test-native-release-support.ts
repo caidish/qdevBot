@@ -504,7 +504,17 @@ describe("native Code OSS release support", () => {
           role: "user",
           content: [{
             type: "input_text",
-            text: "QDevBot Desktop guided Tutorial run: 12345678-1234-1234-1234-123456789abc\nUse measurementId tutorial-12345678-1234-1234-1234-123456789abc. Save the CSV result at the Project-relative path data/exp/tutorial.csv.",
+            text: [
+              "QDevBot Desktop guided Tutorial run: 12345678-1234-1234-1234-123456789abc",
+              "Use this Python source byte-for-byte as the content argument (preserve newlines and do not add time.sleep):",
+              "```python",
+              "# qdevbot-tutorial-run: 12345678-1234-1234-1234-123456789abc",
+              "from pathlib import Path",
+              "relative_path = 'data/exp/tutorial.csv'",
+              "output = Path.cwd().parents[1] / relative_path",
+              "output.write_text(chr(10).join(rows) + chr(10), encoding='utf-8')",
+              "```",
+            ].join("\n"),
           }],
         }],
       });
@@ -517,6 +527,17 @@ describe("native Code OSS release support", () => {
       expect(response.ok).toBe(true);
       const responseText = await response.text();
       expect(responseText).toContain('"name":"todo_write"');
+      const malformedResponse = await fetch(`${config.providers.openai.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "qdevbot-deterministic",
+          reasoning_effort: "medium",
+          stream: true,
+          messages: [{ role: "user", content: "QDevBot Desktop guided Tutorial run: 12345678-1234-1234-1234-123456789abc" }],
+        }),
+      });
+      expect(malformedResponse.status).toBe(502);
       const cellResponse = await request();
       expect(cellResponse.ok).toBe(true);
       const cellResponseText = await cellResponse.text();
@@ -524,10 +545,10 @@ describe("native Code OSS release support", () => {
       expect(cellResponseText).toContain("Path.cwd().parents[1] / relative_path");
       expect(cellResponseText).not.toContain("time.sleep");
       expect(fixture.observation).toMatchObject({
-        requestCount: 2,
-        requestModels: ["qdevbot-deterministic", "qdevbot-deterministic"],
-        requestEfforts: ["medium", "medium"],
-        statuses: [200, 200],
+        requestCount: 3,
+        requestModels: ["qdevbot-deterministic", "qdevbot-deterministic", "qdevbot-deterministic"],
+        requestEfforts: ["medium", "medium", "medium"],
+        statuses: [200, 502, 200],
       });
     } finally {
       await fixture.close();

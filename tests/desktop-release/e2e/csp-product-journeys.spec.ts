@@ -123,6 +123,7 @@ async function fillForm(
       const value = formId === "save-provider-form" && /^Provider$/i.test(label.trim()) ? values.provider.name
         : formId === "save-provider-form" && /Base URL/i.test(label) ? values.provider.baseUrl
           : formId === "save-provider-form" && /API key/i.test(label) ? values.provider.apiKey
+            : formId === "save-provider-form" && testId === "settings-model-select" ? values.provider.defaultModel
       : formId === "experiment-create" ? `CSP Experiment ${suffix}`
         : formId === "assistant-resume-form" ? values.draftId ?? "missing-draft-id"
           : formId === "open-project-form" ? values.openPaths[activation]
@@ -165,8 +166,7 @@ async function fillForm(
     const options = await select.locator("option:not([disabled])").evaluateAll((nodes) => nodes.map((node) => (node as HTMLOptionElement).value).filter(Boolean));
     if (options.length === 0) throw new Error(`${formId}/${activation} rendered a required select without a selectable value`);
     const testId = await select.getAttribute("data-testid");
-    const desired = formId === "save-provider-form" && testId === "settings-model-select" ? values.provider.defaultModel
-      : formId === "save-provider-form" && testId === "settings-effort-select" ? values.provider.effort
+    const desired = formId === "save-provider-form" && testId === "settings-effort-select" ? values.provider.effort
         : options[0]!;
     if (!options.includes(desired)) throw new Error(`${formId}/${activation} cannot select required value ${desired}`);
     await select.selectOption(desired);

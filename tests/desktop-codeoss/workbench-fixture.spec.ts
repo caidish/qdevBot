@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Frame, Page } from "@playwright/test";
 import { PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR, discoverPrimaryWorkbenchFrame } from "../desktop-release/support/frame-discovery.js";
@@ -495,15 +495,20 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
         payload: { kind: "conda", path: dirname(dirname(pythonPath)) },
       }]);
       await waitForSuccessfulResponse(records, runtimeRequestId);
+      const canonicalBridgeProject = join(codeossHome, "bridge-project-real");
+      const bridgeProjectAlias = join(codeossHome, "bridge-project");
+      mkdirSync(canonicalBridgeProject, { mode: 0o700 });
+      symlinkSync(canonicalBridgeProject, bridgeProjectAlias, "dir");
       const projectRequestId = `runner-project-${Date.now()}`;
       await postRunnerRequests(frame, [{
         schemaVersion: "1.0.0",
         requestId: projectRequestId,
         sessionId: null,
         method: "project.create",
-        payload: { path: join(codeossHome, "bridge-project"), name: "Bridge Fixture" },
+        payload: { path: bridgeProjectAlias, name: "Bridge Fixture" },
       }]);
-      const projectPayload = successfulPayload<{ project: { projectId: string } }>(await waitForSuccessfulResponse(records, projectRequestId));
+      const projectPayload = successfulPayload<{ project: { projectId: string; path: string } }>(await waitForSuccessfulResponse(records, projectRequestId));
+      expect(projectPayload.project.path).toBe(realpathSync(bridgeProjectAlias));
       const experimentRequestId = `runner-experiment-${Date.now()}`;
       await postRunnerRequests(frame, [{
         schemaVersion: "1.0.0",
@@ -592,16 +597,30 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
   });
 
   test("WB-FIX-TERM-01 exposes only the real Terminal and preserves its PTY", async ({ codeossWindow, codeossHome }) => {
+    const otherCanonicalDirectory = join(codeossHome, "terminal-other-canonical-directory");
+    mkdirSync(otherCanonicalDirectory, { mode: 0o700 });
+    await expect(codeossWindow.locator(".monaco-workbench .terminal-instance")).toHaveCount(0);
+    const rejectedDirectory = await codeossWindow.evaluate(async (path) => {
+      try {
+        const globals = (globalThis as unknown as { vscode: { ipcRenderer: { invoke(channel: string, input: string): Promise<unknown> } } }).vscode;
+        await globals.ipcRenderer.invoke("vscode:qdevbotCanonicalProjectPath", path);
+        return "accepted";
+      } catch (error) {
+        return String((error as Error).message ?? error);
+      }
+    }, realpathSync(otherCanonicalDirectory));
+    expect(rejectedDirectory).toContain("not the active Project");
+    await expect(codeossWindow.locator(".monaco-workbench .terminal-instance")).toHaveCount(0);
     await codeossWindow.locator("[data-qdevbot-advanced-terminal]").click();
     await expect(codeossWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-state", "terminal");
     const input = codeossWindow.locator(".monaco-workbench .terminal-outer-container .xterm textarea");
     await expect(input).toBeFocused();
     const firstEvidence = join(codeossHome, "terminal-first.txt");
-    await input.pressSequentially(`QDB_FIXTURE_PTY=preserved; printf QDB_FIXTURE_SET > ${JSON.stringify(firstEvidence)}`);
+    await input.pressSequentially(`QDB_FIXTURE_PTY=preserved; printf '%s\\n%s\\n%s\\n' "$PWD" "\${QDEVBOT_CAPABILITY-unset}" "\${PYTHONPATH-unset}" > ${JSON.stringify(firstEvidence)}`);
     await input.press("Enter");
     await expect.poll(() => {
       try { return readFileSync(firstEvidence, "utf8"); } catch { return ""; }
-    }).toBe("QDB_FIXTURE_SET");
+    }).toBe(`${realpathSync(join(codeossHome, "bridge-project"))}\nunset\nunset\n`);
     await codeossWindow.locator("[data-qdevbot-terminal-back]").click();
     await assertNormalMonacoIsInert(codeossWindow);
     await codeossWindow.locator("[data-qdevbot-advanced-terminal]").click();
