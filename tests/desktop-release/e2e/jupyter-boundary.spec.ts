@@ -288,6 +288,26 @@ test("WB-PKG-JUPYTER-01 proves the real attested JupyterLab, kernel, InstrMCP co
   await expect(jupyter.locator(".jp-FileBrowser")).toHaveCount(1);
   await expect(jupyter.locator(".jp-FileBrowser")).toBeHidden();
 
+  const savedNotebook = JSON.parse(readFileSync(join(projectRoot, active.experiment.mainNotebook), "utf8")) as {
+    cells?: unknown[];
+  };
+  expect(savedNotebook.cells?.length).toBeGreaterThan(0);
+  await expect(qdevbotWebview.getByTestId("notebook-bound-path")).toHaveText(active.experiment.mainNotebook);
+  const embeddedNotebook = qdevbotWebview.getByTestId("jupyter-iframe");
+  const embeddedSource = await embeddedNotebook.getAttribute("src");
+  await qdevbotWebview.getByTestId("notebook-expand").click();
+  const compactFlow = qdevbotWebview.getByTestId("cell-flow");
+  await expect(compactFlow).toBeVisible();
+  await expect(compactFlow.locator(".qdb-cellcard")).toHaveCount(savedNotebook.cells!.length);
+  await expect(compactFlow).toContainText(/Tutorial simulated scan complete/i);
+  await expect(embeddedNotebook).toHaveAttribute("aria-hidden", "true");
+  expect(jupyter.isDetached()).toBe(false);
+
+  await compactFlow.locator(".qdb-cellcard").first().click();
+  await expect(embeddedNotebook).toHaveAttribute("aria-hidden", "false");
+  expect(await embeddedNotebook.getAttribute("src")).toBe(embeddedSource);
+  expect(jupyter.isDetached()).toBe(false);
+
   await expect(qdevbotWebview.getByTestId("tutorial-detail-approvalId")).toHaveText(/\S+/);
   await expect(qdevbotWebview.getByTestId("tutorial-detail-approvalActionId")).toHaveText(/^[a-f0-9]{64}$/);
   await expect(qdevbotWebview.getByTestId("tutorial-detail-approvalToolName")).toHaveText("notebook_execute_active_cell");
