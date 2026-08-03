@@ -33,6 +33,7 @@ const EXACT_MENU_LEAF_LABELS = [
   "Hide QDevBot Desktop",
   "Home",
   "Quit QDevBot Desktop",
+  "Reload Interface",
   "Reset Zoom",
   "Settings",
   "Show All",
