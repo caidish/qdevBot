@@ -32,6 +32,19 @@ export class DesktopRequestError extends Error {
 
 type EventListener = (event: DesktopEvent) => void;
 
+/**
+ * Desktop RPC is a JSON protocol. Browser objects can still contain optional
+ * properties whose value is `undefined`; structured-clone preserves those
+ * properties, while the trusted Code OSS bridge correctly rejects them as
+ * non-JSON. Normalize once at the typed client boundary so every transport
+ * observes the same wire payload that stdio JSON encoding would produce.
+ */
+function jsonWireValue<T>(value: T): T {
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) throw new Error("Desktop request payload is not JSON serializable.");
+  return JSON.parse(encoded) as T;
+}
+
 export class DesktopClient {
   private requestSeq = 0;
   private readonly listeners = new Set<EventListener>();
@@ -98,7 +111,7 @@ export class DesktopClient {
       requestId: `wv-${this.requestSeq}`,
       sessionId: this.currentSessionId,
       method,
-      payload,
+      payload: jsonWireValue(payload),
     };
     const response = (await this.transport.request(request)) as DesktopResponse<M>;
     if (!response.ok || response.payload === undefined) {

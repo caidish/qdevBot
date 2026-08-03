@@ -41,6 +41,7 @@ export function AuditDataPane() {
   const [preview, setPreview] = useState<{ path: string; content: string; note?: string } | null>(null);
   const [outputKind, setOutputKind] = useState<"measureit" | "qdevbot" | "instrmcp">("measureit");
   const [outputPath, setOutputPath] = useState("");
+  const [outputPickerError, setOutputPickerError] = useState<string | null>(null);
 
   useEffect(() => {
     const experimentId = selection.experimentId;
@@ -270,7 +271,7 @@ export function AuditDataPane() {
           <button className="qdb-button" type="button" onClick={async () => {
             const path = await store.pickFile("Choose external measurement data");
             if (path) store.setExternalDataSource(path);
-          }}>Browse…</button>
+          }} data-testid="external-data-browse">Browse…</button>
         </div>
         <div className="qdb-panel-actions">
           <button className="qdb-button" disabled={externalData.loading || !externalData.sourcePath.trim()} onClick={() => void store.discoverExternalData()} data-testid="external-discover">Discover</button>
@@ -300,8 +301,27 @@ export function AuditDataPane() {
             <option value="instrmcp">InstrMCP</option>
           </select>
           <input className="qdb-input qdb-field--grow" value={outputPath} onChange={(event) => setOutputPath(event.target.value)} placeholder="data/<experiment>/run-42.db" data-testid="output-path" />
+          <button
+            className="qdb-button"
+            type="button"
+            data-testid="record-output-browse"
+            onClick={async () => {
+              const picked = await store.pickFile("Choose a Project-owned output");
+              if (!picked || !project) return;
+              const projectRoot = project.path.replace(/\/+$/, "");
+              if (!picked.startsWith(`${projectRoot}/`)) {
+                setOutputPickerError("Choose a file inside the current Project.");
+                return;
+              }
+              setOutputPickerError(null);
+              setOutputPath(picked.slice(projectRoot.length + 1));
+            }}
+          >
+            Browse…
+          </button>
           <button className="qdb-button" type="submit" disabled={!outputPath.trim()} data-testid="output-record">Record output</button>
         </div>
+        {outputPickerError && <p className="qdb-error-text" role="alert" data-testid="output-picker-error">{outputPickerError}</p>}
       </form>
 
       <h3 className="qdb-settings-subhead">Provenance</h3>

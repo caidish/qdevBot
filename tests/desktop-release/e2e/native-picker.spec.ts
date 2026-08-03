@@ -1,7 +1,7 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test, expect } from "../support/native-app.js";
-import { cancelQdevbotNativePanel, saveInQdevbotNativePanel, selectInQdevbotNativePanel } from "../support/macos-native-dialog.js";
+import { cancelQdevbotNativePanel, selectInQdevbotNativePanel } from "../support/macos-native-dialog.js";
 
 test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagnostics, and output paths", async ({
   nativeApp,
@@ -24,12 +24,24 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
     const stationDirectory = join(releaseHome, "picker-fixtures");
     mkdirSync(stationDirectory, { recursive: true, mode: 0o700 });
     const stationPath = join(stationDirectory, "station.yaml");
-    writeFileSync(stationPath, "instruments: {}\n", { mode: 0o600 });
+    writeFileSync(
+      stationPath,
+      "instruments:\n  mock_dac:\n    type: qcodes.instrument_drivers.mock_instruments.MockDAC\n    init:\n      num_channels: 1\n",
+      { mode: 0o600 },
+    );
     await qdevbotWebview.getByTestId("action-stations").click();
     await qdevbotWebview.getByTestId("station-peer-import").click();
     await qdevbotWebview.getByTestId("import-browse").click();
     selectInQdevbotNativePanel(pid, stationPath);
-    await expect(qdevbotWebview.getByRole("textbox", { name: "Station file path" })).toHaveValue(stationPath);
+    await expect(qdevbotWebview.getByRole("textbox", { name: "Station file path" })).toHaveValue(realpathSync(stationPath));
+    await qdevbotWebview.getByRole("textbox", { name: "Endpoint name" }).fill("Native picker endpoint");
+    await qdevbotWebview.getByRole("textbox", { name: "Endpoint URL" }).fill("http://192.168.1.20:3000");
+    await qdevbotWebview.getByRole("button", { name: "Add endpoint", exact: true }).click();
+    const endpointRow = qdevbotWebview.getByRole("button", { name: "Native picker endpoint", exact: true });
+    const endpointErrors = qdevbotWebview.getByTestId("toast-error");
+    await expect(endpointRow.or(endpointErrors).first()).toBeVisible();
+    if (await endpointErrors.count()) throw new Error((await endpointErrors.allInnerTexts()).join("\n"));
+    await expect(endpointRow).toBeVisible();
   });
 
   await test.step("every product-owned path family exposes a native browse action", async () => {
@@ -47,25 +59,24 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
     const fixtures = join(releaseHome, "native-picker-all-families");
     const openProject = join(fixtures, "open-project");
     const newProject = join(fixtures, "new-project");
-    const runtime = join(fixtures, "runtime.tar.gz");
-    const diagnostics = join(fixtures, "diagnostics.json.gz");
+    const runtime = join(fixtures, "runtime-env");
+    const diagnosticsDirectory = join(fixtures, "diagnostics-output");
     const output = join(fixtures, "external.csv");
     const driver = join(fixtures, "driver.py");
-    for (const directory of [fixtures, openProject, newProject]) mkdirSync(directory, { recursive: true, mode: 0o700 });
-    for (const [path, contents] of [[runtime, "runtime"], [output, "x,y\n1,2\n"], [driver, "from qcodes import Instrument\n"]]) {
+    for (const directory of [fixtures, openProject, newProject, runtime, diagnosticsDirectory]) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    for (const [path, contents] of [[output, "x,y\n1,2\n"], [driver, "from qcodes import Instrument\n"]]) {
       writeFileSync(path, contents, { mode: 0o600 });
     }
 
-    const choose = async (buttonId: string, fieldId: string, path: string, mode: "open" | "save" = "open") => {
+    const choose = async (buttonId: string, fieldId: string, path: string) => {
       const field = qdevbotWebview.getByTestId(fieldId);
       const before = await field.inputValue();
       await qdevbotWebview.getByTestId(buttonId).click();
       cancelQdevbotNativePanel(pid);
       await expect(field).toHaveValue(before);
       await qdevbotWebview.getByTestId(buttonId).click();
-      if (mode === "save") saveInQdevbotNativePanel(pid, path);
-      else selectInQdevbotNativePanel(pid, path);
-      await expect(field).toHaveValue(path);
+      selectInQdevbotNativePanel(pid, path);
+      await expect(field).toHaveValue(realpathSync(path));
     };
 
     await qdevbotWebview.getByTestId("action-open").click();
@@ -78,15 +89,39 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
     await qdevbotWebview.getByTestId("assistant-create-draft").click();
     await expect(qdevbotWebview.getByTestId("assistant-draft-identity")).toBeVisible();
     await qdevbotWebview.getByTestId("stage-open").click();
-    await choose("driver-source-browse", "driver-source-path", driver);
+    const driverInput = qdevbotWebview.getByTestId("stage-source-file");
+    await driverInput.click();
+    selectInQdevbotNativePanel(pid, driver);
+    await expect(qdevbotWebview.getByTestId("stage-source")).toHaveValue(/from qcodes import Instrument/);
+    await expect(qdevbotWebview.getByTestId("stage-source-attribution")).toContainText("file driver.py");
     await qdevbotWebview.getByTestId("open-settings").click();
     await choose("runtime-location-browse", "runtime-location-path", runtime);
-    await choose("diagnostics-export-browse", "diagnostics-export-path", diagnostics, "save");
+    const diagnosticsField = qdevbotWebview.getByTestId("diagnostics-export-path");
+    await qdevbotWebview.getByTestId("diagnostics-export-browse").click();
+    cancelQdevbotNativePanel(pid);
+    await expect(diagnosticsField).toHaveValue("");
+    await qdevbotWebview.getByTestId("diagnostics-export-browse").click();
+    selectInQdevbotNativePanel(pid, diagnosticsDirectory);
+    await expect(diagnosticsField).toHaveValue(`${realpathSync(diagnosticsDirectory)}/qdevbot-diagnostics.json.gz`);
     await qdevbotWebview.getByTestId("settings-back").click();
 
-    await qdevbotWebview.getByTestId("action-tutorial").click();
-    await qdevbotWebview.getByTestId("run-tutorial-button").click();
-    await expect(qdevbotWebview.getByTestId("tutorial-phase")).toContainText(/sample Project is ready/i, { timeout: 60_000 });
+    await qdevbotWebview.getByTestId("action-new").click();
+    await choose("new-project-browse", "new-project-path", newProject);
+    await qdevbotWebview.getByRole("textbox", { name: "New project name" }).fill("Native picker Project");
+    await qdevbotWebview.getByRole("button", { name: "Review", exact: true }).click();
+    await qdevbotWebview.getByTestId("new-project-confirm").click();
+    await expect(qdevbotWebview.getByTestId("agent-pane")).toBeVisible();
+    await qdevbotWebview.getByTestId("exp-new").click();
+    await qdevbotWebview.getByTestId("exp-create-name").fill("Picker Experiment");
+    const endpointOption = qdevbotWebview
+      .getByTestId("exp-create-station")
+      .locator("option")
+      .filter({ hasText: "Native picker endpoint" });
+    const endpointStationId = await endpointOption.getAttribute("value");
+    expect(endpointStationId).toBeTruthy();
+    await qdevbotWebview.getByTestId("exp-create-station").selectOption(endpointStationId!);
+    await qdevbotWebview.getByTestId("exp-create-submit").click();
+    await expect(qdevbotWebview.getByTestId("experiment-current")).toContainText("Picker Experiment");
     await qdevbotWebview.getByTestId("tab-audit").click();
     await choose("external-data-browse", "external-data-path", output);
     const crumb = (await qdevbotWebview.getByTestId("topbar-crumb").innerText()).trim();
@@ -116,10 +151,12 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
     for (const candidate of ["/", releaseHome, join(releaseHome, ".qdevbot"), join(releaseHome, ".qdevbot", "workspace"), escaped]) {
       await qdevbotWebview.getByTestId("open-browse").click();
       selectInQdevbotNativePanel(pid, candidate);
+      const canonicalCandidate = realpathSync(candidate);
+      await expect(field).toHaveValue(canonicalCandidate);
       await qdevbotWebview.getByTestId("open-project-submit").click();
-      await expect(qdevbotWebview.getByTestId("native-path-error")).toBeVisible();
+      await expect(qdevbotWebview.getByTestId("welcome-error")).toBeVisible();
       await expect(qdevbotWebview.getByTestId("active-project-card")).toHaveCount(0);
-      await expect(field).not.toHaveValue(candidate);
+      await expect(field).toHaveValue(canonicalCandidate);
     }
   });
 });

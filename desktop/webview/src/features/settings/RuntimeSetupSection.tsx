@@ -21,6 +21,8 @@ export function RuntimeSetupSection() {
   const store = useDesktopStore();
   const { runtimeSetup, runtime } = useDesktopState();
   const [confirmingRepair, setConfirmingRepair] = useState(false);
+  const [customKind, setCustomKind] = useState<"conda" | "venv">("venv");
+  const [customPath, setCustomPath] = useState("");
   const { managed, environments, installing, progress, loading, error } = runtimeSetup;
 
   useEffect(() => {
@@ -150,6 +152,57 @@ export function RuntimeSetupSection() {
           {error}
         </p>
       )}
+
+      <div className="qdb-panel-subform" data-testid="runtime-custom-environment">
+        <label className="qdb-field">
+          <span>Existing environment type</span>
+          <select
+            className="qdb-select"
+            value={customKind}
+            onChange={(event) => setCustomKind(event.target.value as "conda" | "venv")}
+            aria-label="Existing environment type"
+          >
+            <option value="venv">Virtual environment</option>
+            <option value="conda">Conda environment</option>
+          </select>
+        </label>
+        <label className="qdb-field qdb-field--grow">
+          <span>Existing environment path</span>
+          <input
+            className="qdb-input"
+            value={customPath}
+            onChange={(event) => setCustomPath(event.target.value)}
+            placeholder="/Users/you/miniforge3/envs/instrMCP"
+            aria-label="Existing environment path"
+            data-testid="runtime-location-path"
+          />
+        </label>
+        <button
+          className="qdb-button"
+          type="button"
+          disabled={runtimeActive}
+          title={runtimeActive ? activeReason : undefined}
+          onClick={async () => {
+            const picked = await store.pickDirectory("Choose an existing Conda or virtual environment");
+            if (!picked) return;
+            setCustomPath(picked);
+            await store.probeEnvironment(customKind, picked);
+          }}
+          data-testid="runtime-location-browse"
+        >
+          Browse…
+        </button>
+        <button
+          className="qdb-button"
+          type="button"
+          disabled={runtimeActive || !customPath.trim()}
+          title={runtimeActive ? activeReason : undefined}
+          onClick={() => store.probeEnvironment(customKind, customPath.trim())}
+          data-testid="runtime-location-probe"
+        >
+          Probe
+        </button>
+      </div>
 
       {environments.length > 0 && (
         <>

@@ -41,7 +41,7 @@ import {
   type DesktopStationSummary,
   type DesktopTutorialJourneyState,
 } from "./contract.js";
-import { DesktopProjectStore } from "./project-store.js";
+import { DesktopProjectStore, validateDesktopProjectPath } from "./project-store.js";
 import { DesktopProjectDataService } from "./project-data-service.js";
 import { DesktopConfigService } from "./config-service.js";
 import {
@@ -946,6 +946,7 @@ export class DesktopAdapter {
         }
         case "project.create": {
           const payload = request.payload as { path: string; name: string };
+          validateDesktopProjectPath(payload.path);
           await this.closeCurrentProject(false);
           this.setProject(DesktopProjectStore.create(payload.path, payload.name));
           await this.requireLifecycle().openProject();
@@ -954,6 +955,7 @@ export class DesktopAdapter {
         }
         case "project.open": {
           const payload = request.payload as { path: string; initializeIfNeeded?: boolean };
+          validateDesktopProjectPath(payload.path);
           await this.closeCurrentProject(false);
           this.setProject(payload.initializeIfNeeded
             ? DesktopProjectStore.create(payload.path, basename(payload.path), { confirmExisting: true })
@@ -2342,14 +2344,27 @@ export class DesktopAdapter {
     this.recentProjects.record(this.requireProject().getProject());
     this.experimentId = payload.experimentId ?? null;
     this.sessionId = payload.sessionId ?? null;
-    const binding = await this.replaceProjectAgent({
-      cwd: payload.projectPath,
-      model: payload.modelOverride,
-      thinkingLevel: payload.thinkingLevel,
-      profile: payload.profile ?? "measurement",
-      instrumentAccess: "disabled",
-    }, payload.experimentId ?? null);
-    this.emitHarnessState(binding, request.requestId);
+    try {
+      const binding = await this.replaceProjectAgent({
+        cwd: payload.projectPath,
+        model: payload.modelOverride,
+        thinkingLevel: payload.thinkingLevel,
+        profile: payload.profile ?? "measurement",
+        instrumentAccess: "disabled",
+      }, payload.experimentId ?? null);
+      this.emitHarnessState(binding, request.requestId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const expectedConfigurationFailure = /^Exact model .* is not configured and available; fallback is disabled/.test(message)
+        || /^Exact model provider .* has no configured credential; cross-provider credential fallback is disabled/.test(message);
+      if (!expectedConfigurationFailure) throw error;
+      this.emit("agent.error", { message, recoverable: true }, request.requestId);
+      this.emit("notification", {
+        severity: "warning",
+        title: "Agent unavailable",
+        body: "The local Project remains available. Configure an exact model in Settings before starting Agent work.",
+      }, request.requestId);
+    }
     return this.success(request, {
       capabilities: [...DESKTOP_ADAPTER_CAPABILITIES],
       project: this.requireProject().getProject(),

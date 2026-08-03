@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { DesktopProjectStore } from "../../src/desktop/project-store.js";
+import { DesktopProjectStore, validateDesktopProjectPath } from "../../src/desktop/project-store.js";
 
 const roots: string[] = [];
 
@@ -17,6 +17,18 @@ afterEach(() => {
 });
 
 describe("DesktopProjectStore", () => {
+  it("rejects root, HOME, private state, and user-selected symlinks before Project mutation", () => {
+    expect(() => validateDesktopProjectPath("/")).toThrow(/root or HOME/i);
+    expect(() => validateDesktopProjectPath(homedir())).toThrow(/root or HOME/i);
+    expect(() => validateDesktopProjectPath(join(homedir(), ".qdevbot", "workspace"))).toThrow(/private state/i);
+
+    const root = tempProject();
+    const escaped = join(root, "escaped");
+    symlinkSync("/private/etc", escaped);
+    expect(() => validateDesktopProjectPath(escaped)).toThrow(/symbolic link/i);
+    expect(existsSync(join(escaped, ".qdevbot", "project.json"))).toBe(false);
+  });
+
   it("creates a bound notebook with one usable initial code cell", () => {
     const path = tempProject();
     const store = DesktopProjectStore.create(path, "Project");

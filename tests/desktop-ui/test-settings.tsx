@@ -134,7 +134,12 @@ describe("SET: Settings information architecture", () => {
   });
 
   it("SET-5 exports a local-only diagnostics bundle with explicit destination", async () => {
-    await renderSettings();
+    const { transport } = await renderSettings();
+    transport.nextPickedPath = "/tmp/qdevbot-diagnostics";
+    fireEvent.click(screen.getByTestId("diagnostics-export-browse"));
+    await waitFor(() => expect((screen.getByTestId("diagnostics-export-path") as HTMLInputElement).value).toBe(
+      "/tmp/qdevbot-diagnostics/qdevbot-diagnostics.json.gz",
+    ));
     fireEvent.change(await screen.findByTestId("diagnostics-export-path"), { target: { value: "/tmp/qdevbot-diagnostics.json.gz" } });
     fireEvent.click(screen.getByTestId("diagnostics-export"));
     const result = await screen.findByTestId("diagnostics-export-result");

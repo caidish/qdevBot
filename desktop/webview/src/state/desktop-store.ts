@@ -2982,6 +2982,26 @@ export class DesktopStore {
     }
   };
 
+  probeEnvironment = async (kind: "conda" | "venv", path: string): Promise<boolean> => {
+    try {
+      const { environment } = await this.client.call("runtime.environment.probe", { kind, path });
+      const environments = this.state.runtimeSetup.environments.filter((candidate) => (
+        candidate.kind !== environment.kind || candidate.path !== environment.path
+      ));
+      this.set({
+        runtimeSetup: {
+          ...this.state.runtimeSetup,
+          environments: [...environments, environment],
+          error: environment.status === "ready" ? null : environment.issues.join(" "),
+        },
+      });
+      return environment.status === "ready";
+    } catch (error) {
+      this.set({ runtimeSetup: { ...this.state.runtimeSetup, error: describeError(error) } });
+      return false;
+    }
+  };
+
   /** Prepare the default isolated runtime on a clean profile. An advanced
    * user's explicit ready Conda/venv selection remains authoritative. */
   private async ensureRuntimeReady(): Promise<void> {

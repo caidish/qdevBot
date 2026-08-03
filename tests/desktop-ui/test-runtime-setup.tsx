@@ -133,4 +133,16 @@ describe("RUN: Runtime Setup", () => {
     expect(store.getState().runtimeSetup.environments.find((e) => e.kind === "conda")?.selected).toBe(true);
     expect(screen.getByTestId("env-managed").textContent).not.toContain("selected");
   });
+
+  it("RUN-7 browses and probes an existing environment through the runtime contract", async () => {
+    const { store, transport } = await renderIdleSettings();
+    transport.nextPickedPath = "/Users/scientist/venvs/custom-runtime";
+    fireEvent.click(screen.getByTestId("runtime-location-browse"));
+    await waitFor(() => expect((screen.getByTestId("runtime-location-path") as HTMLInputElement).value).toBe(
+      "/Users/scientist/venvs/custom-runtime",
+    ));
+    expect(store.getState().runtimeSetup.environments.some((environment) => (
+      environment.kind === "venv" && environment.path === "/Users/scientist/venvs/custom-runtime" && environment.status === "ready"
+    ))).toBe(true);
+  });
 });

@@ -1,6 +1,8 @@
 import {
+  accessSync,
   closeSync,
   chmodSync,
+  constants,
   existsSync,
   fstatSync,
   fsyncSync,
@@ -16,7 +18,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type {
   DesktopAgentProfile,
   DesktopExperimentSummary,
@@ -47,6 +50,55 @@ export interface CreateSessionInput {
 
 const METADATA_PATH = join(".qdevbot", "project.json");
 const LOCK_PATH = join(".qdevbot", "project.lock");
+
+function pathContains(parent: string, child: string): boolean {
+  const remainder = relative(parent, child);
+  return remainder === "" || (remainder !== ".." && !remainder.startsWith(`..${sep}`) && !isAbsolute(remainder));
+}
+
+function trustedDarwinSystemAlias(path: string): boolean {
+  if (process.platform !== "darwin") return false;
+  if (path === "/var") return realpathSync(path) === "/private/var";
+  if (path === "/tmp") return realpathSync(path) === "/private/tmp";
+  return false;
+}
+
+/** Validate before any Project filesystem mutation. Existing user-selected
+ * symlinks are rejected; only macOS's fixed /var and /tmp system aliases are
+ * tolerated so ordinary canonical temporary paths remain usable. */
+export function validateDesktopProjectPath(projectPath: string): string {
+  const requested = resolve(projectPath);
+  const chain: string[] = [];
+  for (let current = requested; current !== dirname(current); current = dirname(current)) chain.push(current);
+  chain.reverse();
+  for (const component of chain) {
+    if (!existsSync(component)) break;
+    const status = lstatSync(component);
+    if (status.isSymbolicLink() && !trustedDarwinSystemAlias(component)) {
+      throw new Error("Project directory cannot be or traverse a symbolic link.");
+    }
+  }
+
+  const existing = existsSync(requested);
+  if (existing && !lstatSync(requested).isDirectory()) throw new Error("Project path must be a directory.");
+  const canonical = existing ? realpathSync(requested) : requested;
+  const canonicalHome = realpathSync(resolve(homedir()));
+  const privateState = resolve(canonicalHome, ".qdevbot");
+  if (canonical === parse(canonical).root || canonical === canonicalHome) {
+    throw new Error("Project directory cannot be the filesystem root or HOME directory.");
+  }
+  if (pathContains(privateState, canonical)) {
+    throw new Error("Project directory cannot be inside QDevBot private state.");
+  }
+  if (existing) {
+    try {
+      accessSync(canonical, constants.W_OK | constants.X_OK);
+    } catch {
+      throw new Error("Project directory must be writable by the current user.");
+    }
+  }
+  return canonical;
+}
 
 function now(): string {
   return new Date().toISOString();
@@ -192,8 +244,9 @@ export class DesktopProjectStore {
     options: { confirmExisting?: boolean } = {},
   ): DesktopProjectStore {
     const normalizedName = requireNonEmptyName(name, "Project name");
-    mkdirSync(resolve(projectPath), { recursive: true });
-    const canonicalProjectPath = realpathSync(resolve(projectPath));
+    const validatedProjectPath = validateDesktopProjectPath(projectPath);
+    mkdirSync(validatedProjectPath, { recursive: true });
+    const canonicalProjectPath = validateDesktopProjectPath(validatedProjectPath);
     const metadataPath = join(canonicalProjectPath, METADATA_PATH);
     if (existsSync(metadataPath)) return DesktopProjectStore.open(canonicalProjectPath);
 
@@ -222,7 +275,7 @@ export class DesktopProjectStore {
   }
 
   static open(projectPath: string): DesktopProjectStore {
-    const canonicalProjectPath = realpathSync(resolve(projectPath));
+    const canonicalProjectPath = validateDesktopProjectPath(projectPath);
     const metadataPath = join(canonicalProjectPath, METADATA_PATH);
     if (!existsSync(metadataPath)) {
       throw new Error("Directory is not an initialized QDevBot Desktop Project.");

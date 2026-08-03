@@ -108,6 +108,32 @@ describe("AUD: audit timeline and data browsing", () => {
     await waitFor(() => expect(screen.getByTestId("provenance-list").textContent).toContain("run-42.db"));
   });
 
+  it("AUD-6b uses native file pickers and keeps recorded outputs inside the current Project", async () => {
+    const { transport } = await renderWorkspace();
+    const picks = [
+      "/Volumes/instrument/run-43.csv",
+      "/Users/scientist/Projects/auto-tip/data/squid-tip-vi-sweep-a1b2c3d4/run-43.db",
+      "/tmp/outside-project.db",
+    ];
+    Object.assign(transport, { pickDirectory: async () => null, pickFile: async () => picks.shift() ?? null });
+    fireEvent.click(screen.getByTestId("tab-audit"));
+    await screen.findByTestId("external-data-controls");
+
+    fireEvent.click(screen.getByTestId("external-data-browse"));
+    await waitFor(() => expect((screen.getByTestId("external-data-path") as HTMLInputElement).value).toBe("/Volumes/instrument/run-43.csv"));
+
+    fireEvent.click(screen.getByTestId("record-output-browse"));
+    await waitFor(() => expect((screen.getByTestId("output-path") as HTMLInputElement).value).toBe(
+      "data/squid-tip-vi-sweep-a1b2c3d4/run-43.db",
+    ));
+
+    fireEvent.click(screen.getByTestId("record-output-browse"));
+    expect((await screen.findByTestId("output-picker-error")).textContent).toContain("inside the current Project");
+    expect((screen.getByTestId("output-path") as HTMLInputElement).value).toBe(
+      "data/squid-tip-vi-sweep-a1b2c3d4/run-43.db",
+    );
+  });
+
   it("AUD-7 browses redacted per-component raw logs for the selected Experiment", async () => {
     await renderWorkspace();
     fireEvent.click(screen.getByTestId("tab-audit"));

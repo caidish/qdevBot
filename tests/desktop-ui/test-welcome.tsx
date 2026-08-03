@@ -162,6 +162,10 @@ describe("WEL: Welcome information architecture", () => {
     await renderWelcome();
     fireEvent.click(screen.getByTestId("action-new"));
     await screen.findByTestId("new-project-form");
+    fireEvent.click(screen.getByTestId("new-project-browse"));
+    await waitFor(() => expect((screen.getByLabelText("New project directory") as HTMLInputElement).value).toBe(
+      "/Users/scientist/Projects/picked-from-picker",
+    ));
     fireEvent.click(screen.getByText("Review"));
     await screen.findByTestId("welcome-error");
 
@@ -223,6 +227,19 @@ describe("WEL: Welcome information architecture", () => {
     fireEvent.change(within(panel).getByLabelText("Endpoint URL"), { target: { value: "http://192.168.1.20:3000" } });
     fireEvent.click(within(panel).getByText("Add endpoint"));
     await within(panel).findByText("Bluefors rack PC");
+  });
+
+  it("WEL-8b does not initialize the advanced Station YAML assistant while its disclosure is closed", async () => {
+    const { transport } = await renderWelcome();
+    const requests = vi.spyOn(transport, "request");
+    requests.mockClear();
+
+    fireEvent.click(screen.getByTestId("action-stations"));
+    await screen.findByTestId("welcome-stations");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(requests.mock.calls.some(([request]) => request.method === "station.assistant.catalog")).toBe(false);
+    expect(screen.queryByTestId("station-builder")).toBeNull();
   });
 
   it("WEL-9 old-style stacked forms are gone: sections toggle progressively", async () => {

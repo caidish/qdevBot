@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { basename, dirname } from "node:path";
 
 function requirePid(pid: number | undefined): string {
   if (!Number.isSafeInteger(pid) || (pid ?? 0) <= 1) throw new Error(`Exact packaged application PID is unavailable: ${String(pid)}`);
@@ -33,13 +32,32 @@ on waitForPanel(processId)
 end waitForPanel
 `;
 
+const waitForPanelDismissal = `
+on waitForPanelDismissal(processId)
+  repeat with attempt from 1 to 150
+    set processRef to exactProcess(processId)
+    tell application "System Events"
+      tell processRef
+        if not (exists window 1) then return
+        set hasSheet to exists sheet 1 of window 1
+        set hasDialog to exists window 1 whose subrole is "AXDialog"
+      end tell
+    end tell
+    if not hasSheet and not hasDialog then return
+    delay 0.1
+  end repeat
+  error "QDevBot native panel did not dismiss"
+end waitForPanelDismissal
+`;
+
 export function cancelQdevbotNativePanel(pid: number | undefined): void {
-  const script = `${waitForPanel}
+  const script = `${waitForPanel}${waitForPanelDismissal}
 on run argv
   set processId to (item 1 of argv) as integer
   set processRef to exactProcess(processId)
   waitForPanel(processId)
   tell application "System Events" to tell processRef to key code 53
+  waitForPanelDismissal(processId)
 end run
 `;
   execFileSync("/usr/bin/osascript", ["-e", script, requirePid(pid)], { stdio: "pipe", timeout: 20_000 });
@@ -47,7 +65,7 @@ end run
 
 export function selectInQdevbotNativePanel(pid: number | undefined, path: string): void {
   const canonical = realpathSync(path);
-  const script = `${waitForPanel}
+  const script = `${waitForPanel}${waitForPanelDismissal}
 on run argv
   set processId to (item 1 of argv) as integer
   set targetPath to item 2 of argv
@@ -57,42 +75,18 @@ on run argv
     tell processRef
       keystroke "g" using {command down, shift down}
       delay 0.3
-      keystroke targetPath
-      key code 36
+      set focusedElement to value of attribute "AXFocusedUIElement"
+      set value of focusedElement to targetPath
       delay 0.5
+      key code 36
+      delay 0.75
       key code 36
     end tell
   end tell
+  waitForPanelDismissal(processId)
 end run
 `;
   execFileSync("/usr/bin/osascript", ["-e", script, requirePid(pid), canonical], { stdio: "pipe", timeout: 20_000 });
-}
-
-export function saveInQdevbotNativePanel(pid: number | undefined, path: string): void {
-  const parent = realpathSync(dirname(path));
-  const name = basename(path);
-  const script = `${waitForPanel}
-on run argv
-  set processId to (item 1 of argv) as integer
-  set targetDirectory to item 2 of argv
-  set targetName to item 3 of argv
-  set processRef to exactProcess(processId)
-  waitForPanel(processId)
-  tell application "System Events"
-    tell processRef
-      keystroke "g" using {command down, shift down}
-      delay 0.3
-      keystroke targetDirectory
-      key code 36
-      delay 0.5
-      keystroke "a" using {command down}
-      keystroke targetName
-      key code 36
-    end tell
-  end tell
-end run
-`;
-  execFileSync("/usr/bin/osascript", ["-e", script, requirePid(pid), parent, name], { stdio: "pipe", timeout: 20_000 });
 }
 
 const waitForAlert = `${exactProcess}

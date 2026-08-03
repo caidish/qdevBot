@@ -152,6 +152,30 @@ describe("DesktopClient", () => {
     expect(envelope.requestId).toMatch(/^wv-\d+$/);
   });
 
+  it("normalizes optional undefined fields to the JSON wire shape before reaching any transport", async () => {
+    const { sent, transport } = fakeTransport((request) => okResponse(request, { station: {} }));
+    const client = new DesktopClient(transport);
+
+    await client.call("station.endpoint.add", {
+      name: "Remote Station",
+      endpoint: {
+        url: "http://192.168.1.20:3000",
+        transport: "http",
+        local: false,
+        headers: undefined,
+      },
+    });
+
+    expect(sent[0]?.payload).toEqual({
+      name: "Remote Station",
+      endpoint: {
+        url: "http://192.168.1.20:3000",
+        transport: "http",
+        local: false,
+      },
+    });
+  });
+
   it("throws DesktopRequestError with code and recoverability on error envelopes", async () => {
     const { transport } = fakeTransport((request) => ({
       schemaVersion: DESKTOP_SCHEMA_VERSION,

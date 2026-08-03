@@ -305,6 +305,7 @@ function OpenProjectPanel({ onDone }: { onDone: () => void }) {
             onChange={(event) => setPath(event.target.value)}
             placeholder="/Users/you/Projects/auto-tip"
             aria-label="Project directory"
+            data-testid="open-project-path"
             autoFocus
           />
         </label>
@@ -319,7 +320,7 @@ function OpenProjectPanel({ onDone }: { onDone: () => void }) {
         >
           Browse…
         </button>
-        <button className="qdb-button qdb-button--primary" type="submit" disabled={busy}>
+        <button className="qdb-button qdb-button--primary" type="submit" disabled={busy} data-testid="open-project-submit">
           Open
         </button>
       </div>
@@ -395,9 +396,21 @@ function NewProjectPanel({ onDone }: { onDone: () => void }) {
             onChange={(event) => setPath(event.target.value)}
             placeholder="/Users/you/Projects/field-calibration"
             aria-label="New project directory"
+            data-testid="new-project-path"
             autoFocus
           />
         </label>
+        <button
+          className="qdb-button"
+          type="button"
+          onClick={async () => {
+            const picked = await store.pickDirectory("Choose a directory for the new Project");
+            if (picked) setPath(picked);
+          }}
+          data-testid="new-project-browse"
+        >
+          Browse…
+        </button>
         <label className="qdb-field qdb-field--grow">
           <span>Project name</span>
           <input
@@ -494,6 +507,7 @@ function StationsPanel() {
   const [endpointHeaderName, setEndpointHeaderName] = useState("X-API-Key");
   const [endpointSecret, setEndpointSecret] = useState("");
   const [stationQuery, setStationQuery] = useState("");
+  const [advancedBuilderOpen, setAdvancedBuilderOpen] = useState(false);
   const visibleStations = stations.filter((station) =>
     `${station.name} ${station.profilePath} ${station.stationType} ${station.controlReadiness}`
       .toLowerCase()
@@ -863,9 +877,13 @@ function StationsPanel() {
         </p>
       </form>
 
-      <details className="qdb-advanced" data-testid="advanced-builder">
+      <details
+        className="qdb-advanced"
+        data-testid="advanced-builder"
+        onToggle={(event) => setAdvancedBuilderOpen(event.currentTarget.open)}
+      >
         <summary>Advanced: raw Station YAML</summary>
-        <StationBuilder />
+        {advancedBuilderOpen && <StationBuilder />}
       </details>
 
       {trustStation && (

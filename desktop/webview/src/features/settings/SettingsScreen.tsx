@@ -376,6 +376,17 @@ export function SettingsScreen() {
               <span>Local export path</span>
               <input className="qdb-input" value={diagnosticsPath} onChange={(event) => setDiagnosticsPath(event.target.value)} placeholder="/Users/you/Desktop/qdevbot-diagnostics.json.gz" data-testid="diagnostics-export-path" />
             </label>
+            <button
+              className="qdb-button"
+              type="button"
+              onClick={async () => {
+                const directory = await store.pickDirectory("Choose a diagnostics export directory");
+                if (directory) setDiagnosticsPath(`${directory.replace(/\/+$/, "")}/qdevbot-diagnostics.json.gz`);
+              }}
+              data-testid="diagnostics-export-browse"
+            >
+              Browse…
+            </button>
             <button className="qdb-button" type="submit" disabled={!diagnosticsPath.trim() || diagnostics.exporting} data-testid="diagnostics-export">
               {diagnostics.exporting ? "Exporting…" : "Export local diagnostics"}
             </button>

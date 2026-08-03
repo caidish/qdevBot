@@ -169,6 +169,40 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
     expect(harness.model.provider).toBe("anthropic");
   });
 
+  it("opens a local Project in named offline mode when exact model configuration is absent", async () => {
+    const offlineEvents: DesktopEvent[] = [];
+    let offlineAdapter!: DesktopAdapter;
+    const offlineTransport = createInProcessTransport({
+      handle: (request) => offlineAdapter.handle(request),
+    });
+    offlineAdapter = new DesktopAdapter({
+      createAgentBridge: async () => {
+        throw new Error("Exact model anthropic/claude-sonnet-4-5 is not configured and available; fallback is disabled for Desktop Sessions.");
+      },
+      emitEvent: (event) => offlineTransport.emitEvent(event),
+      configService: new DesktopConfigService(join(root, "offline-config")),
+      recentProjects: new DesktopRecentProjects(join(root, "offline-recent.json")),
+      stationRegistry: new DesktopStationRegistry(join(root, "offline-stations")),
+    });
+    const offlineClient = new DesktopClient(offlineTransport);
+    offlineClient.onAny((event) => offlineEvents.push(event));
+    try {
+      const projectPath = join(root, "offline-project");
+      const { project } = await offlineClient.call("project.create", { path: projectPath, name: "Offline" });
+      const initialized = await offlineClient.call("initialize", { projectPath });
+      expect(initialized.project.projectId).toBe(project.projectId);
+      expect(initialized.runtime.agent).toBe("stopped");
+      expect(offlineEvents.find((event) => event.eventType === "agent.error")?.payload).toMatchObject({
+        recoverable: true,
+      });
+      expect(offlineEvents.find((event) => event.eventType === "notification")?.payload).toMatchObject({
+        title: "Agent unavailable",
+      });
+    } finally {
+      await offlineAdapter.dispose();
+    }
+  });
+
   it("streams agent events as contract envelopes and completes slash prefixes with the real harness registry", async () => {
     const projectPath = join(root, "proj");
     await client.call("project.create", { path: projectPath, name: "Integration" });
