@@ -359,6 +359,29 @@ export class DesktopLifecycleSupervisor {
     };
   }
 
+  /** Refresh read-only Station connectivity through the exact active control authority. */
+  async checkActiveControlStation(
+    experimentId: string,
+    allowIdentityQueries: boolean,
+  ): Promise<DesktopStationHealth> {
+    const active = this.control;
+    if (!active || active.experimentId !== experimentId) {
+      throw new Error("The requested Experiment is not the active control Session.");
+    }
+    if (!active.identityQueryConsentScope) {
+      throw new Error("The active control Session has no Station health authority.");
+    }
+    if (this.runtime.instrMcp !== "connected" || this.runtime.kernel !== "ready") {
+      throw new Error("The active control runtime is not ready for a Station health check.");
+    }
+    const health = await this.driver.checkStation(
+      active.identityQueryConsentScope,
+      allowIdentityQueries ? active.identityQueryConsentReceipt : undefined,
+    );
+    this.lastControlHealth = structuredClone(health);
+    return health;
+  }
+
   async resolveSafetyLock(
     experimentId: string,
     confirmVerifiedRecovery: boolean,

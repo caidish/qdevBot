@@ -2033,7 +2033,13 @@ export class DesktopAdapter {
           const payload = request.payload as { projectId: string; stationId: string; allowIdentityQueries: boolean };
           this.requireProject(payload.projectId);
           const station = this.requireStationRegistry().get(payload.stationId);
-          const health = await this.checkStation(station, payload.allowIdentityQueries);
+          const activeControl = this.lifecycle?.getControlSession();
+          const activeExperiment = activeControl
+            ? this.requireProject().getProject().experiments.find((candidate) => candidate.experimentId === activeControl.experimentId)
+            : undefined;
+          const health = activeControl && activeExperiment?.stationId === station.stationId
+            ? await this.lifecycle!.checkActiveControlStation(activeControl.experimentId, payload.allowIdentityQueries)
+            : await this.checkStation(station, payload.allowIdentityQueries);
           const frozenExperiment = this.requireProject().getProject().experiments.find(
             (candidate) => candidate.stationId === station.stationId && candidate.stationSnapshotId,
           );

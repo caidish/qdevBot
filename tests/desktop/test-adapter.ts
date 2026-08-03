@@ -2417,6 +2417,46 @@ describe("DesktopAdapter", () => {
     expect(vi.mocked(runtimeDriver.checkStation).mock.calls[0][1]).toBeUndefined();
   });
 
+  it("refreshes local connectivity through the exact active control Session and reuses identity consent only when requested", async () => {
+    const {
+      adapter,
+      experiment,
+      issueIdentityQueryConsentReceipt,
+      projectPath,
+      runtimeDriver,
+      station,
+    } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(typedRequest("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    }));
+    expect(started.ok).toBe(true);
+    const internalReceipt = issueIdentityQueryConsentReceipt.mock.results[0]?.value;
+    const scope = vi.mocked(runtimeDriver.checkStation).mock.calls[0]?.[0];
+    vi.mocked(runtimeDriver.checkStation).mockClear();
+
+    expect((await adapter.handle(typedRequest("station.health", {
+      projectId,
+      stationId: station.stationId,
+      allowIdentityQueries: false,
+    }))).ok).toBe(true);
+    expect((await adapter.handle(typedRequest("station.health", {
+      projectId,
+      stationId: station.stationId,
+      allowIdentityQueries: true,
+    }))).ok).toBe(true);
+    expect(vi.mocked(runtimeDriver.checkStation).mock.calls).toEqual([
+      [scope, undefined],
+      [scope, internalReceipt],
+    ]);
+  });
+
   it("routes Stop and runtime recovery through the lifecycle without replay", async () => {
     const {
       adapter,
