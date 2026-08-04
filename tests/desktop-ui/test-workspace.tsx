@@ -99,6 +99,27 @@ describe("Workspace", () => {
     });
   });
 
+  it("restores Send when a local harness command completes without Agent turn events", async () => {
+    const { store, transport } = await renderWorkspace();
+    const original = transport.request.bind(transport);
+    vi.spyOn(transport, "request").mockImplementation((request) => request.method === "prompt"
+      ? Promise.resolve({
+          schemaVersion: request.schemaVersion,
+          requestId: request.requestId,
+          sessionId: request.sessionId,
+          ok: true,
+          payload: { accepted: true },
+        })
+      : original(request));
+
+    const input = screen.getByTestId("composer-input");
+    fireEvent.change(input, { target: { value: "/goal queue add verify wiring" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+
+    await screen.findByTestId("send-button");
+    expect(store.getState().turnActive).toBe(false);
+  });
+
   it("aborts an in-flight turn through the abort request", async () => {
     await renderWorkspace(40);
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "long scan" } });

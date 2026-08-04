@@ -4895,6 +4895,10 @@ export class DesktopStore {
     this.syncCurrentBucket();
     try {
       await this.client.call("prompt", { text: trimmed });
+      if (!wasTurnActive && trimmed.startsWith("/")) {
+        this.set({ turnActive: false });
+        this.syncCurrentBucket();
+      }
       return true;
     } catch (error) {
       this.set({ agentError: describeError(error), turnActive: wasTurnActive });
