@@ -171,15 +171,14 @@ export class DesktopStationConnectivityService {
     if (resource.resourceId !== reviewedVisaResourceId(resource.address)) {
       throw new Error("The reviewed VISA resource identity does not match its immutable address.");
     }
-    const boundInstruments = bundle.normalizedModel.instruments
+    const driverInstruments = bundle.normalizedModel.instruments
       .filter((instrument) => instrument.driverRevisionId === input.driverRevisionId);
-    if (boundInstruments.length !== 1) {
-      throw new Error("Read-only connectivity requires exactly one Station instrument bound to this reviewed driver resource.");
+    if (driverInstruments.length === 0) throw new Error("The reviewed driver is not bound to a Station instrument.");
+    const matchingInstruments = driverInstruments.filter((instrument) => instrument.address === resource.address);
+    if (matchingInstruments.length !== 1) {
+      throw new Error("Read-only connectivity requires exactly one Station instrument address matching the reviewed driver resource.");
     }
-    const [instrument] = boundInstruments;
-    if (!instrument || instrument.address !== resource.address) {
-      throw new Error("The Station instrument address does not match the reviewed driver resource.");
-    }
+    const instrument = matchingInstruments[0]!;
     const authority: DesktopStationConnectivityAuthority = {
       stationId: input.stationId,
       stationRevisionId: input.stationRevisionId,

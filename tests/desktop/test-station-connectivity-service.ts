@@ -179,6 +179,23 @@ describe("DesktopStationConnectivityService", () => {
     expect(sourceDrift.query).not.toHaveBeenCalled();
   });
 
+  it("CONNECT-3b scopes a shared driver revision to the unique instrument whose address matches its reviewed resource", () => {
+    const { service, query, setBundle } = setup();
+    const sharedDriverBundle = bundle();
+    sharedDriverBundle.normalizedModel.instruments.push({
+      ...sharedDriverBundle.normalizedModel.instruments[0]!,
+      name: "other-meter",
+      address: "USB0::2::INSTR",
+    });
+    setBundle(sharedDriverBundle);
+
+    const review = service.review(request);
+
+    expect(review.operation.instrumentNames).toEqual(["meter"]);
+    expect(review.operation.resource.address).toBe("USB0::1::INSTR");
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it("CONNECT-4 sanitizes provider identity evidence again at the public service boundary", async () => {
     const { service, query } = setup();
     query.mockResolvedValueOnce({
