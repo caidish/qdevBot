@@ -43,8 +43,10 @@ import {
 } from "../../src/desktop/station-safety-provider-registry.js";
 import { DesktopStationSafetyProviderAuthorizationService } from "../../src/desktop/station-safety-provider-authorization-service.js";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
+import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "../../src/desktop/station-promotion-service.js";
+import type { DesktopDriverProbeSandbox } from "../../src/desktop/macos-driver-probe-sandbox.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
 import {
   type FakeRuntimeAttestationMode,
@@ -965,12 +967,13 @@ async function driverWithAuthorizedPreserveProvider(
         : undefined;
     },
   };
+  let revisionAuthorityNow = new Date("2026-07-30T00:00:00.000Z");
   const revisionService = new DesktopStationProfileRevisionService({
     storagePath: stationStoragePath,
     driverAssistant,
     stationDraftService,
     runtimeEnvironmentService,
-    now: () => new Date("2026-07-30T00:00:00.000Z"),
+    now: () => new Date(revisionAuthorityNow),
     randomTokenBytes: () => Buffer.alloc(32, 7),
   });
   const preview = await revisionService.preview({
@@ -1026,10 +1029,70 @@ async function driverWithAuthorizedPreserveProvider(
   });
   const promoted = await promotionService.promote({ stationRevisionId: revision.stationRevisionId });
   expect(promoted.station).toMatchObject({
-    controlReadiness: "ready",
+    controlReadiness: "driver-unverified",
     executionTrustStatus: "authorized",
     driverExecutionAuthorization: { authorizationId: executionAuthorization.authorizationId },
     driverExecutionAuthorizationReceipt: { recordMac: expect.stringMatching(/^[a-f0-9]{64}$/) },
+  });
+  const probeSandbox = {
+    async selfTest(runtime: Omit<DesktopRuntimeFingerprint, "createdAt">) {
+      return {
+        schemaVersion: "qdevbot.driver-probe-sandbox-attestation/1" as const,
+        providerId: "qdevbot.macos-seatbelt" as const,
+        policyRevision: "qdevbot.macos-seatbelt/1",
+        sandboxExecutablePath: "/usr/bin/sandbox-exec" as const,
+        sandboxExecutableSha256: sha256("test-sandbox-executable"),
+        profileSha256: sha256("test-sandbox-profile"),
+        workerSha256: sha256("test-sandbox-worker"),
+        runtimeFingerprintHash: runtime.fingerprintHash,
+        selfTestHash: sha256(`test-sandbox-self-test\0${runtime.fingerprintHash}`),
+        verifiedAt: "2026-07-30T00:01:30.000Z",
+      };
+    },
+    async probeDriver(input) {
+      return {
+        driverRevisionId: input.driver.driverRevisionId,
+        sourceSha256: input.driver.sourceSha256,
+        moduleName: input.driver.moduleName,
+        className: input.driver.className,
+        staticInspection: "verified" as const,
+        sandboxObservation: "clean-exit" as const,
+        status: "observed" as const,
+        durationMs: 1,
+        userDriverCodeExecuted: true,
+        trustedImportCompletion: false as const,
+      };
+    },
+  } satisfies DesktopDriverProbeSandbox;
+  const probeService = new DesktopStationDriverProbeService({
+    revisionService,
+    runtimeEnvironmentService,
+    stationRegistry,
+    sandbox: probeSandbox,
+    now: () => new Date("2026-07-30T00:02:00.000Z"),
+    createProbeId: () => "77777777-7777-4777-8777-777777777777",
+  });
+  revisionAuthorityNow = new Date("2026-07-30T00:02:01.000Z");
+  const probed = await probeService.probe({
+    stationId: promoted.station.stationId,
+    stationRevisionId: revision.stationRevisionId,
+  });
+  expect(probed).toMatchObject({
+    station: {
+      controlReadiness: "ready",
+      executionTrustStatus: "authorized",
+      driverProbe: { status: "observed" },
+      driverProbeReceipt: { recordMac: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    },
+    probe: {
+      status: "observed",
+      runtimeFingerprintHash: revision.runtimeFingerprintHash,
+      drivers: [{
+        driverRevisionId: staged.driver.driverRevisionId,
+        sourceSha256: staged.driver.sourceSha256,
+        status: "observed",
+      }],
+    },
   });
   const runtime = runtimeEnvironmentService.fingerprint(["lab-sdk==1.0.0"]);
   const snapshot = stationRegistry.snapshot(projectPath, promoted.station.stationId, {
