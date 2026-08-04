@@ -131,4 +131,4 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
 - Passed: 0 / 12
 - Failed: 0 / 12
 - Skipped: 12 / 12 (human or approved laboratory hardware required)
-- Date: 2026-08-04
+- Date: 2026-08-05
