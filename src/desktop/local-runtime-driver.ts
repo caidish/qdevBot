@@ -87,6 +87,7 @@ const CODE_OSS_WEBVIEW_FRAME_ANCESTORS = [
   "https://*.vscode-cdn.net",
 ] as const;
 const CONTROL_STARTUP_STATUS_MAX_BYTES = 64 * 1024;
+const NOTEBOOK_SAVE_STATUS_MAX_BYTES = 16 * 1024;
 const FRESH_READBACK_TIMEOUT_MS = 3_000;
 const FRESH_READBACK_RETRY_MS = 100;
 const MEASUREIT_STOP_POLL_MS = 500;
@@ -147,6 +148,33 @@ interface ControlStartupStatus {
   snapshotId: string;
   binding: string;
   error?: { type: string; message: string };
+}
+
+interface NotebookSaveStatus {
+  schemaVersion: 1;
+  requestId: string;
+  success: true;
+  notebookPath: string;
+}
+
+export function validateNotebookSaveStatus(
+  value: unknown,
+  expectedRequestId: string,
+  expectedNotebookPath: string,
+): NotebookSaveStatus {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("JupyterLab notebook-save evidence is malformed.");
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    record.schemaVersion !== 1
+    || record.requestId !== expectedRequestId
+    || record.success !== true
+    || record.notebookPath !== expectedNotebookPath
+  ) {
+    throw new Error("JupyterLab notebook-save evidence does not match the selected Experiment notebook.");
+  }
+  return record as unknown as NotebookSaveStatus;
 }
 
 const CONTROL_STARTUP_PHASES = new Set<ControlStartupPhase>([
@@ -2588,6 +2616,99 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
   }
 
+  async flushNotebook(
+    projectPath: string,
+    experimentId: string,
+  ): Promise<{ notebookPath: string; saved: true }> {
+    if (
+      !this.runtimePath
+      || !this.projectPath
+      || !this.baseUrl
+      || realpathSync(resolve(projectPath)) !== this.projectPath
+    ) {
+      throw new Error("The Project-scoped JupyterLab server is not ready.");
+    }
+    const notebookPath = experimentNotebook(projectPath, experimentId);
+    const sessions = await this.jupyterFetch<JupyterSessionResponse[]>("/api/sessions");
+    if (!Array.isArray(sessions)) throw new Error("Jupyter API returned an invalid Session list.");
+    const matching = sessions.filter((session) => session.path === notebookPath);
+    if (matching.some((session) => (
+      typeof session.id !== "string"
+      || session.id.length === 0
+      || typeof session.kernel?.id !== "string"
+      || !/^[A-Za-z0-9-]{1,180}$/.test(session.kernel.id)
+    ))) {
+      throw new Error("Jupyter API returned an invalid Session for the selected Experiment notebook.");
+    }
+    const ownedSessionIds = new Set(this.sessions.values());
+    const owned = matching.filter((session) => ownedSessionIds.has(session.id));
+    const candidates = owned.length > 0 ? owned : matching;
+    if (candidates.length !== 1) {
+      throw new Error(candidates.length === 0
+        ? "The selected Experiment notebook is not open in JupyterLab yet."
+        : "More than one JupyterLab frontend owns the selected Experiment notebook; save is ambiguous.");
+    }
+
+    const selected = candidates[0]!;
+    const requestId = randomBytes(32).toString("hex");
+    const statusPath = join(this.runtimePath, `notebook-save-${randomBytes(16).toString("hex")}.json`);
+    const sourceName = `qdevbot-notebook-save-${requestId}.py`;
+    const source = [
+      "import json, os, threading",
+      `__qdb_save_status_path = ${JSON.stringify(statusPath)}`,
+      `__qdb_save_request_id = ${JSON.stringify(requestId)}`,
+      `__qdb_save_notebook_path = ${JSON.stringify(notebookPath)}`,
+      "def __qdb_save_worker():",
+      "    try:",
+      "        from instrmcp.servers.jupyter_qcodes.active_cell_bridge import save_active_notebook",
+      "        result = save_active_notebook(timeout_s=10.0)",
+      "        if not isinstance(result, dict) or result.get('success') is not True:",
+      "            detail = result.get('message') if isinstance(result, dict) else repr(result)",
+      "            raise RuntimeError(str(detail or 'JupyterLab frontend did not confirm notebook save'))",
+      "        if result.get('notebook_path') != __qdb_save_notebook_path:",
+      "            raise RuntimeError('JupyterLab frontend saved a different notebook')",
+      "        payload = {'schemaVersion': 1, 'requestId': __qdb_save_request_id, 'success': True, 'notebookPath': __qdb_save_notebook_path}",
+      "    except Exception as error:",
+      "        payload = {'schemaVersion': 1, 'requestId': __qdb_save_request_id, 'success': False, 'notebookPath': __qdb_save_notebook_path, 'error': f'{type(error).__name__}: {error}'[:1000]}",
+      "    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)",
+      "    descriptor = os.open(__qdb_save_status_path, flags, 0o600)",
+      "    with os.fdopen(descriptor, 'wb') as output:",
+      "        output.write(json.dumps(payload, separators=(',', ':')).encode('utf-8'))",
+      "        output.flush()",
+      "        os.fsync(output.fileno())",
+      "threading.Thread(target=__qdb_save_worker, name='qdevbot-notebook-save', daemon=True).start()",
+    ].join("\n");
+
+    try {
+      await this.executeKernelSource(selected.kernel.id, sourceName, source, 10_000, "Notebook-save kernel client");
+      const deadline = Date.now() + 15_000;
+      while (!lstatIfPresent(statusPath) && Date.now() < deadline) await sleep(50);
+      const entry = lstatIfPresent(statusPath);
+      if (!entry || entry.isSymbolicLink() || !entry.isFile() || entry.size <= 0 || entry.size > NOTEBOOK_SAVE_STATUS_MAX_BYTES) {
+        throw new Error("JupyterLab notebook-save evidence is missing or unsafe.");
+      }
+      const descriptor = openSync(statusPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      let status: unknown;
+      try {
+        const opened = fstatSync(descriptor);
+        if (!opened.isFile() || opened.size !== entry.size) {
+          throw new Error("JupyterLab notebook-save evidence changed while it was opened.");
+        }
+        status = JSON.parse(readFileSync(descriptor, "utf8")) as unknown;
+      } finally {
+        closeSync(descriptor);
+      }
+      const record = status as Record<string, unknown>;
+      if (record.success !== true) {
+        throw new Error(`JupyterLab could not save the selected Experiment notebook: ${String(record.error ?? "unknown error")}`);
+      }
+      validateNotebookSaveStatus(status, requestId, notebookPath);
+      return { notebookPath, saved: true };
+    } finally {
+      rmSync(statusPath, { force: true });
+    }
+  }
+
   async stopKernel(
     kernelId: string,
     options: { preserveSessionAuthority?: boolean } = {},
@@ -3772,32 +3893,48 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   }
 
   private async executeControlBootstrap(kernelId: string, startupPath: string, startupSha256: string): Promise<void> {
-    if (!this.runtimePath) throw new Error("Control runtime path is unavailable.");
-    const connectionPath = join(this.runtimePath, "jupyter-runtime", `kernel-${kernelId}.json`);
-    const timeoutSeconds = Math.max(15, Math.ceil(this.startTimeoutMs / 1_000));
     const startupSource = readPinnedRegularFile(
       startupPath,
       startupSha256,
       "Generated control bootstrap",
     );
+    await this.executeKernelSource(
+      kernelId,
+      startupPath,
+      startupSource,
+      this.startTimeoutMs,
+      "Control-kernel bootstrap client",
+    );
+  }
+
+  private async executeKernelSource(
+    kernelId: string,
+    sourceName: string,
+    source: string,
+    timeoutMs: number,
+    label: string,
+  ): Promise<void> {
+    if (!this.runtimePath) throw new Error("Project runtime path is unavailable.");
+    const connectionPath = join(this.runtimePath, "jupyter-runtime", `kernel-${kernelId}.json`);
+    const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1_000));
     const runner = [
       "import pathlib, queue, sys, time",
       "from jupyter_client import BlockingKernelClient",
       "connection_path = pathlib.Path(sys.argv[1])",
-      "startup_name = sys.argv[2]",
+      "source_name = sys.argv[2]",
       "timeout = float(sys.argv[3])",
       "deadline = time.monotonic() + timeout",
       "while not connection_path.is_file() and time.monotonic() < deadline:",
       "    time.sleep(0.05)",
       "if not connection_path.is_file():",
-      "    raise RuntimeError('control kernel connection file did not appear')",
+      "    raise RuntimeError('kernel connection file did not appear')",
       "source = sys.stdin.read()",
       "client = BlockingKernelClient(connection_file=str(connection_path))",
       "client.load_connection_file()",
       "client.start_channels()",
       "try:",
       "    client.wait_for_ready(timeout=max(1.0, deadline - time.monotonic()))",
-      "    code = f\"exec(compile({source!r}, {startup_name!r}, 'exec'), globals(), globals())\"",
+      "    code = f\"exec(compile({source!r}, {source_name!r}, 'exec'), globals(), globals())\"",
       "    message_id = client.execute(code, store_history=False, allow_stdin=False)",
       "    while time.monotonic() < deadline:",
       "        try:",
@@ -3808,15 +3945,15 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "            continue",
       "        content = reply.get('content', {})",
       "        if reply.get('header', {}).get('msg_type') != 'execute_reply' or content.get('status') != 'ok':",
-      "            raise RuntimeError(f\"{content.get('ename', 'BootstrapError')}: {content.get('evalue', 'control bootstrap failed')}\")",
+      "            raise RuntimeError(f\"{content.get('ename', 'KernelExecutionError')}: {content.get('evalue', 'kernel command failed')}\")",
       "        break",
       "    else:",
-      "        raise RuntimeError('control bootstrap did not return an execute reply')",
+      "        raise RuntimeError('kernel command did not return an execute reply')",
       "finally:",
       "    client.stop_channels()",
     ].join("\n");
     await new Promise<void>((resolvePromise, rejectPromise) => {
-      const child = spawn(this.pythonPath, ["-c", runner, connectionPath, startupPath, String(timeoutSeconds)], {
+      const child = spawn(this.pythonPath, ["-c", runner, connectionPath, sourceName, String(timeoutSeconds)], {
         cwd: this.projectPath ?? undefined,
         env: {
           HOME: process.env.HOME,
@@ -3834,16 +3971,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         child.kill("SIGTERM");
         const force = setTimeout(() => child.kill("SIGKILL"), 2_000);
         force.unref?.();
-      }, this.startTimeoutMs + 5_000);
+      }, timeoutMs + 5_000);
       child.stderr?.setEncoding("utf8");
       child.stderr?.on("data", (chunk: string) => {
         stderr = `${stderr}${chunk}`.slice(-16_000);
       });
       child.stdin?.on("error", () => {});
-      child.stdin?.end(startupSource, "utf8");
+      child.stdin?.end(source, "utf8");
       child.once("error", (error) => {
         clearTimeout(timer);
-        rejectPromise(new Error(`Could not launch the control-kernel bootstrap client: ${error.message}`));
+        rejectPromise(new Error(`Could not launch the ${label.toLowerCase()}: ${error.message}`));
       });
       child.once("exit", (code, signal) => {
         clearTimeout(timer);
@@ -3852,7 +3989,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           return;
         }
         const detail = stderr.trim() || `exit=${String(code)}, signal=${String(signal)}`;
-        rejectPromise(new Error(`Control-kernel bootstrap client ${timedOut ? "timed out" : "failed"}: ${detail}`));
+        rejectPromise(new Error(`${label} ${timedOut ? "timed out" : "failed"}: ${detail}`));
       });
     });
   }

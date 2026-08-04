@@ -2846,15 +2846,21 @@ export class DesktopStore {
 
   // ---------- notebook & files ----------
 
-  loadNotebook = async (experimentId: string): Promise<void> => {
+  loadNotebook = async (
+    experimentId: string,
+    options: { flushFrontend?: boolean } = {},
+  ): Promise<boolean> => {
     const project = this.state.project;
-    if (!project) return;
+    if (!project) return false;
     const projectId = project.projectId;
     const expectedPath = project.experiments.find((experiment) => experiment.experimentId === experimentId)?.mainNotebook;
     const keepCurrent = expectedPath !== undefined && this.state.notebook?.path === expectedPath;
     const sequence = (this.notebookLoadSequence += 1);
     this.set({ notebookLoading: true, ...(keepCurrent ? {} : { notebook: null }) });
     try {
+      if (options.flushFrontend) {
+        await this.client.call("notebook.flush", { projectId, experimentId });
+      }
       const { notebook } = await this.client.call("notebook.summary", {
         projectId,
         experimentId,
@@ -2863,16 +2869,22 @@ export class DesktopStore {
         sequence !== this.notebookLoadSequence ||
         this.state.project?.projectId !== projectId ||
         this.state.selection.experimentId !== experimentId
-      ) return;
+      ) return false;
       this.set({ notebook, notebookLoading: false });
+      return true;
     } catch (error) {
       if (
         sequence !== this.notebookLoadSequence ||
         this.state.project?.projectId !== projectId ||
         this.state.selection.experimentId !== experimentId
-      ) return;
+      ) return false;
       this.set({ notebookLoading: false, ...(keepCurrent ? {} : { notebook: null }) });
-      this.pushToast("error", "Notebook summary unavailable", describeError(error));
+      this.pushToast(
+        "error",
+        options.flushFrontend ? "Notebook synchronization failed" : "Notebook summary unavailable",
+        describeError(error),
+      );
+      return false;
     }
   };
 

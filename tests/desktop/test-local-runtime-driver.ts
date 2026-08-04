@@ -15,6 +15,7 @@ import {
   type LocalDesktopRuntimeDriverOptions,
   matchesActiveCellFrontendSnapshot,
   normalizeQcodesParameterBounds,
+  validateNotebookSaveStatus,
 } from "../../src/desktop/local-runtime-driver.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import type {
@@ -1811,6 +1812,35 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     })).toBe(false);
     expect(matchesActiveCellFrontendSnapshot({ message: "No editing cell captured from frontend." })).toBe(false);
     expect(matchesActiveCellFrontendSnapshot(null)).toBe(false);
+  });
+
+  it("binds notebook-save evidence to the exact request and Experiment path", () => {
+    const requestId = "a".repeat(64);
+    const notebookPath = "experiments/exp-1/experiment.ipynb";
+    expect(validateNotebookSaveStatus({
+      schemaVersion: 1,
+      requestId,
+      success: true,
+      notebookPath,
+    }, requestId, notebookPath)).toMatchObject({ success: true, notebookPath });
+    expect(() => validateNotebookSaveStatus({
+      schemaVersion: 1,
+      requestId: "b".repeat(64),
+      success: true,
+      notebookPath,
+    }, requestId, notebookPath)).toThrow(/does not match/);
+    expect(() => validateNotebookSaveStatus({
+      schemaVersion: 1,
+      requestId,
+      success: true,
+      notebookPath: "experiments/other/experiment.ipynb",
+    }, requestId, notebookPath)).toThrow(/does not match/);
+    expect(() => validateNotebookSaveStatus({
+      schemaVersion: 1,
+      requestId,
+      success: false,
+      notebookPath,
+    }, requestId, notebookPath)).toThrow(/does not match/);
   });
 
   it("uses the exact canonical Project Jupyter workspace and rejects pre-existing symlink escapes", async () => {

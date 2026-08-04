@@ -257,10 +257,6 @@ test("WB-PKG-JUPYTER-01 proves the real attested JupyterLab, kernel, InstrMCP co
   expect(active.session.kernelMode).toBe("control");
   expect(["starting", "running"]).toContain(active.session.status);
   expect(active.experiment.stationSnapshotId).toMatch(/^[a-z0-9][a-z0-9_-]{0,127}$/);
-  expect(frameUrl.pathname).toBe(
-    `/doc/workspaces/qdevbot-${active.experiment.experimentId}/tree/${active.experiment.mainNotebook}`,
-  );
-
   const serverSessions = await authenticatedJson<JupyterSession[]>(frameUrl.origin, "/api/sessions", configToken);
   const notebookSessions = serverSessions.filter((session) => (
     session.path === active.experiment.mainNotebook
@@ -269,6 +265,9 @@ test("WB-PKG-JUPYTER-01 proves the real attested JupyterLab, kernel, InstrMCP co
   ));
   expect(notebookSessions).toHaveLength(1);
   const managedSession = notebookSessions[0];
+  expect(frameUrl.pathname).toBe(
+    `/doc/workspaces/qdevbot-kernel-${managedSession.kernel.id}/tree/${active.experiment.mainNotebook}`,
+  );
   const kernels = await authenticatedJson<JupyterKernel[]>(frameUrl.origin, "/api/kernels", configToken);
   const kernel = kernels.filter((candidate) => candidate.id === managedSession.kernel.id);
   expect(kernel).toHaveLength(1);
@@ -306,14 +305,28 @@ test("WB-PKG-JUPYTER-01 proves the real attested JupyterLab, kernel, InstrMCP co
     cells?: unknown[];
   };
   expect(savedNotebook.cells?.length).toBeGreaterThan(0);
+  const initialCellCount = savedNotebook.cells!.length;
+  const liveCells = jupyter.locator(".jp-NotebookPanel .jp-Cell");
+  await liveCells.last().click();
+  await liveCells.last().press("Escape");
+  await liveCells.last().press("b");
+  await expect(liveCells).toHaveCount(initialCellCount + 1);
+  const unsavedMarker = `compact-flow-live-${randomUUID()}`;
+  const newCellEditor = liveCells.last().locator(".cm-content");
+  await newCellEditor.click();
+  await newCellEditor.fill(unsavedMarker);
+  expect(readFileSync(join(projectRoot, active.experiment.mainNotebook), "utf8")).not.toContain(unsavedMarker);
+
   await expect(qdevbotWebview.getByTestId("notebook-bound-path")).toHaveText(active.experiment.mainNotebook);
   const embeddedNotebook = qdevbotWebview.getByTestId("jupyter-iframe");
   const embeddedSource = await embeddedNotebook.getAttribute("src");
   await qdevbotWebview.getByTestId("notebook-expand").click();
   const compactFlow = qdevbotWebview.getByTestId("cell-flow");
   await expect(compactFlow).toBeVisible();
-  await expect(compactFlow.locator(".qdb-cellcard")).toHaveCount(savedNotebook.cells!.length);
+  await expect(compactFlow.locator(".qdb-cellcard")).toHaveCount(initialCellCount + 1);
   await expect(compactFlow).toContainText(/Tutorial simulated scan complete/i);
+  await expect(compactFlow).toContainText(unsavedMarker);
+  expect(readFileSync(join(projectRoot, active.experiment.mainNotebook), "utf8")).toContain(unsavedMarker);
   await expect(embeddedNotebook).toHaveAttribute("aria-hidden", "true");
   expect(jupyter.isDetached()).toBe(false);
 

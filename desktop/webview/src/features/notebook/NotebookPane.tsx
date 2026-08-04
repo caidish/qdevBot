@@ -52,6 +52,7 @@ export function NotebookPane() {
     notebookTab: tab,
   } = useDesktopState();
   const [compactFlowByExperiment, setCompactFlowByExperiment] = useState<Record<string, boolean>>({});
+  const [compactFlowPending, setCompactFlowPending] = useState(false);
   const [labPath, setLabPath] = useState<{ experimentId: string; path: string } | null>(null);
   const [fileWorkspaces, setFileWorkspaces] = useState<Record<string, ExperimentFileWorkspace>>({});
 
@@ -292,15 +293,37 @@ export function NotebookPane() {
         {tab === "notebook" && (controlSrc || selectedNotebookSrc) && !consentVisible && (
           <button
             className="qdb-button"
-            onClick={() => {
-              setLabPath(null);
-              if (!showCompactFlow && selection.experimentId) void store.loadNotebook(selection.experimentId);
-              setCompactFlow(!showCompactFlow);
+            onClick={async () => {
+              if (activeLabPath) {
+                setLabPath(null);
+                return;
+              }
+              if (showCompactFlow) {
+                setCompactFlow(false);
+                return;
+              }
+              const experimentId = selection.experimentId;
+              if (!experimentId || compactFlowPending) return;
+              setCompactFlowPending(true);
+              try {
+                if (await store.loadNotebook(experimentId, { flushFrontend: true })) {
+                  setCompactFlow(true);
+                }
+              } finally {
+                setCompactFlowPending(false);
+              }
             }}
             data-testid="notebook-expand"
             aria-expanded={!showCompactFlow}
+            disabled={compactFlowPending}
           >
-            {showCompactFlow ? "Open Notebook ↗" : "Compact Flow"}
+            {activeLabPath
+              ? "Back to Notebook"
+              : compactFlowPending
+                ? "Synchronizing…"
+                : showCompactFlow
+                  ? "Open Notebook ↗"
+                  : "Compact Flow"}
           </button>
         )}
       </div>
@@ -315,11 +338,14 @@ export function NotebookPane() {
         <div className="qdb-cellflow" data-testid="cell-flow">
           <div className="qdb-cellflow-toolbar">
             <span className="qdb-tree-meta">
-              Saved notebook · {notebookLoading && notebook ? "syncing…" : "auto-refreshing"}
+              Synchronized notebook · {notebookLoading && notebook ? "syncing…" : "auto-refreshing"}
             </span>
             <button
               className="qdb-button"
-              onClick={() => selection.experimentId && void store.loadNotebook(selection.experimentId)}
+              onClick={() => selection.experimentId && void store.loadNotebook(
+                selection.experimentId,
+                { flushFrontend: true },
+              )}
               data-testid="cell-flow-refresh"
             >
               Refresh

@@ -168,7 +168,7 @@ describe("SAFE/REC: safety reconcile and runtime recovery", () => {
 });
 
 describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
-  it("NB-1 opens the selected Experiment's exact notebook by default; Compact Flow remains an optional saved snapshot", async () => {
+  it("NB-1 opens the exact notebook by default and flushes its Jupyter frontend before Compact Flow", async () => {
     const { transport } = await renderWorkspace();
     const iframe = (await screen.findByTestId("jupyter-iframe")) as HTMLIFrameElement;
     expect(iframe.getAttribute("aria-hidden")).toBe("false");
@@ -186,7 +186,10 @@ describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
     fireEvent.click(screen.getByTestId("notebook-expand"));
     const flow = await screen.findByTestId("cell-flow");
     await waitFor(() => {
-      expect(requestSpy.mock.calls.some(([request]) => request.method === "notebook.summary")).toBe(true);
+      const notebookMethods = requestSpy.mock.calls
+        .map(([request]) => request.method)
+        .filter((method) => method === "notebook.flush" || method === "notebook.summary");
+      expect(notebookMethods.slice(0, 2)).toEqual(["notebook.flush", "notebook.summary"]);
     });
     expect(screen.getByTestId("jupyter-iframe")).toBe(iframe);
     expect(iframe.getAttribute("aria-hidden")).toBe("true");

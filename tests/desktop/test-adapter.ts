@@ -306,6 +306,10 @@ function setup(options: {
     startProjectServer: vi.fn(async () => ({ url: "http://127.0.0.1:9999/lab" })),
     stopProjectServer: vi.fn(async () => {}),
     startKernel: vi.fn(async () => ({ kernelId: `kernel-${++kernelCount}` })),
+    flushNotebook: vi.fn(async (_projectPath, experimentId) => ({
+      notebookPath: projectStore.getProject().experiments.find((candidate) => candidate.experimentId === experimentId)!.mainNotebook,
+      saved: true as const,
+    })),
     stopKernel: vi.fn(async () => {}),
     bindInstrMcp: vi.fn(async () => ({ url: "http://127.0.0.1:8123/mcp", transport: "http", local: true })),
     waitForControlFrontend: vi.fn(async () => {}),
@@ -1861,14 +1865,18 @@ describe("DesktopAdapter", () => {
     expect(credentialStore.hasStationEndpoint("station-cred-00000000-0000-4000-8000-000000000000")).toBe(false);
   });
 
-  it("serves Project files, notebook summaries, and Dashboard persistence from the open Project", async () => {
-    const { adapter, experiment, projectPath } = setup();
+  it("flushes the exact open Jupyter frontend before serving Project notebook summaries", async () => {
+    const { adapter, experiment, projectPath, runtimeDriver } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
     const files = await adapter.handle(request("project.files.list", { projectId }));
     const projectFile = await adapter.handle(request("project.files.read", {
       projectId,
       relativePath: experiment.mainNotebook,
+    }));
+    const flushed = await adapter.handle(request("notebook.flush", {
+      projectId,
+      experimentId: experiment.experimentId,
     }));
     const notebook = await adapter.handle(request("notebook.summary", {
       projectId,
@@ -1888,6 +1896,11 @@ describe("DesktopAdapter", () => {
     expect(projectFile).toMatchObject({
       ok: true,
       payload: { file: { path: experiment.mainNotebook, encoding: "utf8", sha256: expect.stringMatching(/^[a-f0-9]{64}$/) } },
+    });
+    expect(runtimeDriver.flushNotebook).toHaveBeenCalledWith(projectPath, experiment.experimentId);
+    expect(flushed).toMatchObject({
+      ok: true,
+      payload: { notebookPath: experiment.mainNotebook, saved: true },
     });
     expect(notebook).toMatchObject({ ok: true, payload: { notebook: { path: experiment.mainNotebook } } });
     expect(restored).toMatchObject({ ok: true, payload: { layout: { name: "Live" } } });

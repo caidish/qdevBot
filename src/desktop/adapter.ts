@@ -2208,6 +2208,12 @@ export class DesktopAdapter {
           this.requireProject(payload.projectId);
           return this.success(request, { file: this.requireProjectData().readTextFile(payload.relativePath) }) as DesktopResponse<M>;
         }
+        case "notebook.flush": {
+          const payload = request.payload as { projectId: string; experimentId: string };
+          this.requireProject(payload.projectId);
+          if (!this.lifecycle) throw new Error("Desktop lifecycle is not initialized.");
+          return this.success(request, await this.lifecycle.flushNotebook(payload.experimentId)) as DesktopResponse<M>;
+        }
         case "notebook.summary": {
           const payload = request.payload as { projectId: string; experimentId: string };
           this.requireProject(payload.projectId);

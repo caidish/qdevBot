@@ -56,6 +56,7 @@ describe("Desktop contract", () => {
       "station.assistant.draft.list",
       "station.assistant.driver.capability.list",
       "station.assistant.driver.capability.get",
+      "notebook.flush",
       "notebook.summary",
       "dashboard.layout.get",
       "dashboard.layout.save",

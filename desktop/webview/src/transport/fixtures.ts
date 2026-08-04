@@ -522,6 +522,7 @@ export const ADAPTER_CAPABILITIES: DesktopRequestMethod[] = [
   "station.resource.discover",
   "station.resource.identityQuery",
   "station.health",
+  "notebook.flush",
   "notebook.summary",
   "project.files.list",
   "project.files.read",

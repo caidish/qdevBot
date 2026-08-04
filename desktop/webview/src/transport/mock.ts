@@ -1422,6 +1422,12 @@ export class MockTransport implements DesktopTransport {
           operationId: `op-${(this.sessionCounter += 1)}`,
         });
       }
+      case "notebook.flush": {
+        const payload = request.payload as { experimentId: string };
+        const experiment = this.project.experiments.find((candidate) => candidate.experimentId === payload.experimentId);
+        if (!experiment) return this.failure(request, "UNKNOWN_EXPERIMENT", "Unknown Experiment.", true);
+        return this.success(request, { notebookPath: experiment.mainNotebook, saved: true as const });
+      }
       case "notebook.summary": {
         const payload = request.payload as { experimentId: string };
         const experiment = this.project.experiments.find((candidate) => candidate.experimentId === payload.experimentId);

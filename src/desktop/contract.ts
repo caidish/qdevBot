@@ -1237,6 +1237,7 @@ export interface DesktopRequestPayloads {
   };
   "station.detail.get": { stationId: string };
   "station.health": { projectId: string; stationId: string; allowIdentityQueries: boolean };
+  "notebook.flush": { projectId: string; experimentId: string };
   "notebook.summary": { projectId: string; experimentId: string };
   "project.files.list": { projectId: string; relativePath?: string };
   "project.files.read": { projectId: string; relativePath: string };
@@ -1456,6 +1457,7 @@ export interface DesktopResponsePayloads {
   "station.create": { station: DesktopStationSummary };
   "station.detail.get": DesktopStationDetail;
   "station.health": { station: DesktopStationSummary; health: DesktopStationHealth };
+  "notebook.flush": { notebookPath: string; saved: true };
   "notebook.summary": { notebook: DesktopNotebookSummary };
   "project.files.list": {
     entries: Array<{ name: string; path: string; type: "file" | "directory"; modifiedAt: string }>;
@@ -1835,6 +1837,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.create": true,
   "station.detail.get": true,
   "station.health": true,
+  "notebook.flush": true,
   "notebook.summary": true,
   "project.files.list": true,
   "project.files.read": true,

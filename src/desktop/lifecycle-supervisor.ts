@@ -84,6 +84,7 @@ export interface DesktopRuntimeDriver {
     stationSnapshotId?: string,
     sessionScope?: DesktopKernelSessionScope,
   ): Promise<{ kernelId: string }>;
+  flushNotebook?(projectPath: string, experimentId: string): Promise<{ notebookPath: string; saved: true }>;
   stopKernel(kernelId: string, options?: { preserveSessionAuthority?: boolean }): Promise<void>;
   bindInstrMcp(kernelId: string, stationSnapshotId: string): Promise<DesktopMcpEndpoint | void>;
   waitForControlFrontend(
@@ -523,6 +524,22 @@ export class DesktopLifecycleSupervisor {
       this.emitRuntimeFailure("jupyterlab", error, true);
       throw error;
     }
+  }
+
+  async flushNotebook(experimentId: string): Promise<{ notebookPath: string; saved: true }> {
+    const experiment = this.store.getProject().experiments.find(
+      (candidate) => candidate.experimentId === experimentId,
+    );
+    if (!experiment) throw new Error(`Unknown Desktop Experiment: ${experimentId}`);
+    if (this.runtime.projectServer !== "ready") await this.openProject();
+    if (!this.driver.flushNotebook) {
+      throw new Error("The selected runtime cannot synchronize an open JupyterLab notebook.");
+    }
+    const result = await this.driver.flushNotebook(this.store.projectPath, experimentId);
+    if (result.saved !== true || result.notebookPath !== experiment.mainNotebook) {
+      throw new Error("JupyterLab saved a different notebook than the selected Experiment binding.");
+    }
+    return result;
   }
 
   async startExperiment(input: StartExperimentInput): Promise<{
