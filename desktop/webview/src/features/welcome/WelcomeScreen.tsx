@@ -584,6 +584,22 @@ function StationsPanel() {
                   </code>
                 )}
               </span>
+              {station.stationType === "local" && station.origin === "import" && !station.promotion && (
+                <span className="qdb-station-subrow" data-testid={`station-import-setup-${station.stationId}`}>
+                  <span className="qdb-panel-note">
+                    Imported source · control stays blocked until its drivers, capabilities, and safety provider are reviewed.
+                  </span>
+                  <button
+                    className="qdb-button"
+                    onClick={async () => {
+                      if (await store.continueImportedStationSetup(station.stationId)) setPeer("assistant");
+                    }}
+                    data-testid={`station-import-continue-${station.stationId}`}
+                  >
+                    Continue setup…
+                  </button>
+                </span>
+              )}
               {station.promotion && (
                 <span className="qdb-station-subrow" data-testid={`station-promoted-${station.stationId}`}>
                   <span className="qdb-tag">promoted revision</span>
@@ -722,14 +738,15 @@ function StationsPanel() {
         onSubmit={async (event) => {
           event.preventDefault();
           if (!importPath.trim()) return;
-          const imported = await store.importStation({
+          const result = await store.importStation({
             sourcePath: importPath.trim(),
             name: importName.trim() || undefined,
           });
-          if (imported) {
+          if (result.imported) {
             setImportPath("");
             setImportName("");
           }
+          if (result.assistantOpened) setPeer("assistant");
         }}
         data-testid="import-station-form"
       >
@@ -748,8 +765,8 @@ function StationsPanel() {
             className="qdb-button"
             type="button"
             onClick={async () => {
-              const picked = await store.pickFile("Choose a station.yaml or InstrMCP config", [
-                { name: "Station config", extensions: ["yaml", "yml", "json"] },
+              const picked = await store.pickFile("Choose a QCoDeS station.yaml", [
+                { name: "QCoDeS Station YAML", extensions: ["yaml", "yml"] },
               ]);
               if (picked) setImportPath(picked);
             }}

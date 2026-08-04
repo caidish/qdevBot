@@ -3677,9 +3677,11 @@ export class DesktopStore {
     this.set({ notebookTab: tab });
   };
 
-  /** Import an existing station.yaml into the global Station Registry. */
-  importStation = async (input: { sourcePath: string; name?: string }): Promise<boolean> => {
-    if (!this.allowRecoveredAction("Importing a Station")) return false;
+  /** Import an existing station.yaml, then open its adapter-owned resumable
+   * Assistant draft. The Library record remains a retryable source if opening
+   * the Assistant is temporarily unavailable. */
+  importStation = async (input: { sourcePath: string; name?: string }): Promise<{ imported: boolean; assistantOpened: boolean }> => {
+    if (!this.allowRecoveredAction("Importing a Station")) return { imported: false, assistantOpened: false };
     try {
       const { station } = await this.client.call("station.import", {
         sourcePath: input.sourcePath,
@@ -3687,9 +3689,25 @@ export class DesktopStore {
       });
       this.set({ stations: [...this.state.stations, station] });
       this.pushToast("success", "Station imported", station.name);
-      return true;
+      const assistantOpened = await this.continueImportedStationSetup(station.stationId);
+      return { imported: true, assistantOpened };
     } catch (error) {
       this.pushToast("error", "Station import failed", describeError(error));
+      return { imported: false, assistantOpened: false };
+    }
+  };
+
+  continueImportedStationSetup = async (stationId: string): Promise<boolean> => {
+    if (!this.allowRecoveredAction("Opening an imported Station in the Assistant")) return false;
+    try {
+      const { draft } = await this.client.call("station.assistant.import.open", { stationId });
+      const loaded = await this.wizardLoadDraft(draft.draftId);
+      if (loaded) {
+        this.pushToast("info", "Station setup resumed", "Review the imported drivers and complete the safety configuration before control.");
+      }
+      return loaded;
+    } catch (error) {
+      this.pushToast("error", "Station setup could not open", `${describeError(error)} The imported Library Station is preserved; use Continue setup to retry.`);
       return false;
     }
   };

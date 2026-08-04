@@ -8,7 +8,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -315,7 +315,22 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
       name: "External Lab",
     });
     expect(imported.station.name).toBe("External Lab");
+    expect(imported.station.origin).toBe("import");
     expect(imported.station.controlReadiness).toBe("missing-safety");
+    const opened = await client.call("station.assistant.import.open", { stationId: imported.station.stationId });
+    const reopened = await client.call("station.assistant.import.open", { stationId: imported.station.stationId });
+    expect(reopened.draft).toEqual(opened.draft);
+    expect(opened.draft).toMatchObject({
+      name: "External Lab",
+      revision: 1,
+      importSource: {
+        stationId: imported.station.stationId,
+        stationProfileSha256: imported.station.profileHash,
+        controlReadiness: "missing-safety",
+        instruments: [{ name: "mock_dac", driverType: "qcodes.instrument_drivers.mock_instruments.MockDAC" }],
+      },
+    });
+    expect((await client.call("station.assistant.draft.list", {})).drafts).toContainEqual(opened.draft);
     let after = (await client.call("station.list", {})).stations;
     expect(after).toHaveLength(before.length + 1);
 
@@ -326,6 +341,67 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
     ).rejects.toMatchObject({ name: "DesktopRequestError" });
     after = (await client.call("station.list", {})).stations;
     expect(after).toHaveLength(before.length + 1);
+  });
+
+  it("station.import rejects linked, oversized, and ambiguous inputs before any Library or draft mutation", async () => {
+    const validYaml = [
+      "instruments:",
+      "  mock_dac:",
+      "    type: qcodes.instrument_drivers.mock_instruments.MockDAC",
+      "    init:",
+      "      num_channels: 1",
+      "",
+    ].join("\n");
+    const beforeStations = (await client.call("station.list", {})).stations;
+    const beforeDrafts = (await client.call("station.assistant.draft.list", {})).drafts;
+
+    const target = join(root, "linked-target.yaml");
+    const linked = join(root, "linked-station.yaml");
+    writeFileSync(target, validYaml, "utf8");
+    symlinkSync(target, linked);
+    await expect(client.call("station.import", { sourcePath: linked, name: "Linked" }))
+      .rejects.toMatchObject({ name: "DesktopRequestError", message: expect.stringMatching(/linked|unsafe/i) });
+
+    const oversized = join(root, "oversized.yaml");
+    writeFileSync(oversized, `#${"x".repeat(256 * 1024)}\n`, "utf8");
+    await expect(client.call("station.import", { sourcePath: oversized, name: "Oversized" }))
+      .rejects.toMatchObject({ name: "DesktopRequestError", message: expect.stringMatching(/262144 bytes/i) });
+
+    const ambiguous = join(root, "ambiguous.yaml");
+    writeFileSync(ambiguous, validYaml, "utf8");
+    writeFileSync(join(root, "station.control.json"), "{}\n", "utf8");
+    writeFileSync(join(root, "ambiguous.control.json"), "{}\n", "utf8");
+    await expect(client.call("station.import", { sourcePath: ambiguous, name: "Ambiguous" }))
+      .rejects.toMatchObject({ name: "DesktopRequestError", message: expect.stringMatching(/multiple companion/i) });
+
+    expect((await client.call("station.list", {})).stations).toEqual(beforeStations);
+    expect((await client.call("station.assistant.draft.list", {})).drafts).toEqual(beforeDrafts);
+  });
+
+  it("station.assistant.import.open rejects a changed Library copy before creating a hash-mismatched draft", async () => {
+    const profile = join(root, "tamper-source.yaml");
+    writeFileSync(profile, [
+      "instruments:",
+      "  original:",
+      "    type: qcodes.instrument_drivers.mock_instruments.MockDAC",
+      "    init:",
+      "      num_channels: 1",
+      "",
+    ].join("\n"), "utf8");
+    const imported = await client.call("station.import", { sourcePath: profile, name: "Tamper source" });
+    const beforeDrafts = (await client.call("station.assistant.draft.list", {})).drafts;
+    writeFileSync(imported.station.profilePath, [
+      "instruments:",
+      "  substituted:",
+      "    type: qcodes.instrument_drivers.mock_instruments.MockDAC",
+      "    init:",
+      "      num_channels: 1",
+      "",
+    ].join("\n"), "utf8");
+
+    await expect(client.call("station.assistant.import.open", { stationId: imported.station.stationId }))
+      .rejects.toMatchObject({ name: "DesktopRequestError", message: expect.stringMatching(/changed after Library validation/i) });
+    expect((await client.call("station.assistant.draft.list", {})).drafts).toEqual(beforeDrafts);
   });
 
   it("STA-INT: assistant catalog → draft.validate → station.create through the real adapter", async () => {
@@ -388,6 +464,9 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
       validatedHash: good.validation.validatedHash!,
     });
     expect(created.station.controlReadiness).toBe("missing-safety");
+    expect(created.station.origin).toBe("legacy-create");
+    await expect(client.call("station.assistant.import.open", { stationId: created.station.stationId }))
+      .rejects.toMatchObject({ name: "DesktopRequestError", message: expect.stringMatching(/imported local Library Station/i) });
     const { stations } = await client.call("station.list", {});
     expect(stations.map((station) => station.stationId)).toContain(created.station.stationId);
   });

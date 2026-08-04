@@ -127,6 +127,50 @@ describe("DesktopStationDriverAssistantService", () => {
     expect(() => service.listDrafts()).toThrow(/unsafe/i);
   });
 
+  it("opens one durable resumable draft for an immutable imported Library Station", () => {
+    const { root, service } = setup();
+    const source = {
+      schemaVersion: "qdevbot.station-assistant-import/1" as const,
+      stationId: randomUUID(),
+      stationProfileSha256: "a".repeat(64),
+      importedAt: "2026-08-05T00:00:00.000Z",
+      controlReadiness: "missing-safety" as const,
+      instruments: [
+        { name: "source_meter", driverType: "lab_drivers.SourceMeter" },
+        { name: "magnet", driverType: "lab_drivers.Magnet" },
+      ],
+    };
+
+    const opened = service.openImportedDraft({ name: "Imported lab", source });
+    const reopened = service.openImportedDraft({ name: "Ignored retry name", source });
+    expect(reopened).toEqual(opened);
+    expect(opened).toMatchObject({
+      revision: 1,
+      name: "Imported lab",
+      importSource: {
+        stationId: source.stationId,
+        stationProfileSha256: source.stationProfileSha256,
+        instruments: [
+          { name: "magnet", driverType: "lab_drivers.Magnet" },
+          { name: "source_meter", driverType: "lab_drivers.SourceMeter" },
+        ],
+      },
+    });
+    expect(new DesktopStationDriverAssistantService(join(root, "stations"), () => pythonPath).getDraft(opened.draftId)).toEqual(opened);
+    expect(service.listAudit(opened.draftId)).toEqual([
+      expect.objectContaining({
+        action: "draft.created",
+        details: expect.objectContaining({ importedStationId: source.stationId, stationProfileSha256: source.stationProfileSha256 }),
+      }),
+    ]);
+
+    expect(() => service.openImportedDraft({
+      name: "Wrong source",
+      source: { ...source, stationProfileSha256: "b".repeat(64) },
+    })).not.toThrow();
+    expect(service.listDrafts()).toHaveLength(2);
+  });
+
   it("stages a content-addressed driver with device/SDK evidence using AST only", async () => {
     const { root, service } = setup();
     const draft = service.saveDraft({ name: "Reviewed Station" });

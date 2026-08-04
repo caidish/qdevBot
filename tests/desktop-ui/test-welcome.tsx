@@ -214,6 +214,7 @@ describe("WEL: Welcome information architecture", () => {
     fireEvent.click(screen.getByTestId("action-stations"));
     const panel = await screen.findByTestId("welcome-stations");
     await within(panel).findByTestId("station-station-sim-01");
+    expect(within(panel).queryByTestId("station-import-setup-station-real-02")).toBeNull();
 
     fireEvent.click(within(panel).getByTestId("station-peer-import"));
     fireEvent.change(within(panel).getByLabelText("Station file path"), {
@@ -222,6 +223,9 @@ describe("WEL: Welcome information architecture", () => {
     fireEvent.change(within(panel).getByLabelText("Import station name"), { target: { value: "SQUID Lab Station" } });
     fireEvent.click(within(panel).getByText("Import"));
     await within(panel).findByText("SQUID Lab Station");
+    const importSource = await within(panel).findByTestId("assistant-import-source");
+    expect(importSource.textContent).toContain("lab_drivers.ImportedInstrument");
+    expect(importSource.textContent).toContain("cannot control hardware");
 
     fireEvent.change(within(panel).getByLabelText("Endpoint name"), { target: { value: "Bluefors rack PC" } });
     fireEvent.change(within(panel).getByLabelText("Endpoint URL"), { target: { value: "http://192.168.1.20:3000" } });
@@ -262,6 +266,13 @@ describe("WEL: Welcome information architecture", () => {
     fireEvent.change(within(panel).getByLabelText("Import station name"), { target: { value: "Picked Station" } });
     fireEvent.click(within(panel).getByText("Import"));
     await within(panel).findByText("Picked Station");
+    const source = await within(panel).findByTestId("assistant-import-source");
+    const draftId = within(panel).getByTestId("assistant-draft-identity").textContent;
+    expect(source).toBeTruthy();
+    fireEvent.click(within(panel).getByTestId("assistant-exit"));
+    fireEvent.click(within(panel).getAllByText("Continue setup…").at(-1)!);
+    await within(panel).findByTestId("assistant-import-source");
+    expect(within(panel).getByTestId("assistant-draft-identity").textContent).toBe(draftId);
   });
 
   it("WEL-12 Station detail uses the exact payload and never presents a registry summary as live health", async () => {

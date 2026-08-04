@@ -500,6 +500,7 @@ export const ADAPTER_CAPABILITIES: DesktopRequestMethod[] = [
   "station.endpoint.add",
   "station.assistant.catalog",
   "station.assistant.draft.save",
+  "station.assistant.import.open",
   "station.assistant.draft.list",
   "station.assistant.draft.get",
   "station.assistant.audit.list",

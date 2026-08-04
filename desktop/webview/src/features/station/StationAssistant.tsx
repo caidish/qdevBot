@@ -85,6 +85,27 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
           Draft “{wizard.draft.name}” · id <code>{wizard.draft.draftId}</code> · revision {wizard.draft.revision}
         </p>
       )}
+      {wizard.draft?.importSource && (
+        <section className="qdb-import-source" data-testid="assistant-import-source" aria-label="Imported Station source">
+          <strong>Imported Station inventory</strong>
+          <p className="qdb-panel-note">
+            This draft is bound to Library Station <code>{wizard.draft.importSource.stationId}</code> at profile hash{" "}
+            <code>{wizard.draft.importSource.stationProfileSha256}</code>. The original Station remains read-only and
+            cannot control hardware while setup is incomplete.
+          </p>
+          <ul className="qdb-compact-list">
+            {wizard.draft.importSource.instruments.map((instrument) => (
+              <li key={instrument.name}>
+                <code>{instrument.name}</code> · expected driver <code>{instrument.driverType}</code>
+              </li>
+            ))}
+          </ul>
+          <p className="qdb-panel-note">
+            Import or generate the exact driver sources below, review their capabilities, then create a new immutable
+            Station revision with an audited safety provider. Importing alone never proves control readiness.
+          </p>
+        </section>
+      )}
       {wizard.modelCandidateRestored && (
         <p className="qdb-panel-note" role="status" data-testid="assistant-model-candidate-restored">
           Restored a bounded local Station-model candidate for this exact draft revision and attachment set. It is

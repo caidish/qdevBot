@@ -28,6 +28,7 @@ import type {
   DesktopStationAssistantAuditEntry,
   DesktopStationAssistantCatalog,
   DesktopStationAssistantDraft,
+  DesktopStationAssistantImportSource,
   DesktopStationControlDescriptorV1,
   DesktopStationConnectivityEvidence,
   DesktopStationConnectivityReview,
@@ -150,6 +151,7 @@ interface MockAssistantStoredDraft {
   draftId: string;
   revision: number;
   name: string;
+  importSource?: DesktopStationAssistantImportSource;
   attachments: MockAssistantStoredAttachment[];
   createdAt: string;
   updatedAt: string;
@@ -1037,11 +1039,12 @@ export class MockTransport implements DesktopTransport {
           return this.failure(request, "UNKNOWN_PROJECT", "Import target Project is not known.", true);
         }
         const station = {
-          stationId: `station-import-${this.stations.length + 1}`,
+          stationId: mockUuid(),
           name: payload.name ?? payload.sourcePath.split("/").pop() ?? "Imported station",
           profilePath: payload.sourcePath,
-          profileHash: "sha256:imported",
+          profileHash: fixtureHash(`imported:${payload.sourcePath}`),
           stationType: "local" as const,
+          origin: "import" as const,
           health: "unknown" as const,
           safetyLock: false,
           controlReadiness: "missing-safety" as const,
@@ -1054,6 +1057,39 @@ export class MockTransport implements DesktopTransport {
       case "station.assistant.draft.save":
         return this.assistantResponse(request, () =>
           ({ draft: this.assistantSaveDraft(request.payload as DesktopRequestPayloads["station.assistant.draft.save"]) }));
+      case "station.assistant.import.open":
+        return this.assistantResponse(request, () => {
+          const payload = request.payload as DesktopRequestPayloads["station.assistant.import.open"];
+          const station = this.stations.find((candidate) => candidate.stationId === payload.stationId);
+          if (!station || station.stationType !== "local" || station.origin !== "import" || station.promotion) {
+            throw new MockAssistantError("Only an imported local Library Station can open an import Assistant draft.", "INVALID_IMPORT_SOURCE");
+          }
+          const existing = [...this.assistantDrafts.values()].find((draft) => draft.importSource?.stationId === station.stationId);
+          if (existing) return { draft: this.presentAssistantDraft(existing) };
+          const now = new Date().toISOString();
+          const stored: MockAssistantStoredDraft = {
+            draftId: mockUuid(),
+            revision: 1,
+            name: station.name,
+            importSource: {
+              schemaVersion: "qdevbot.station-assistant-import/1",
+              stationId: station.stationId,
+              stationProfileSha256: station.profileHash,
+              importedAt: now,
+              controlReadiness: station.controlReadiness,
+              instruments: [{ name: "imported_instrument", driverType: "lab_drivers.ImportedInstrument" }],
+            },
+            attachments: [],
+            createdAt: now,
+            updatedAt: now,
+          };
+          this.assistantDrafts.set(stored.draftId, stored);
+          this.appendAssistantAudit(stored.draftId, "draft.created", {
+            draftRevision: stored.revision,
+            importedStationId: station.stationId,
+          });
+          return { draft: this.presentAssistantDraft(stored) };
+        });
       case "station.assistant.draft.list":
         return this.assistantResponse(request, () => {
           if (Object.keys(request.payload as Record<string, unknown>).length > 0) {
@@ -2203,6 +2239,7 @@ export class MockTransport implements DesktopTransport {
       draftId: stored.draftId,
       revision: stored.revision,
       name: stored.name,
+      ...(stored.importSource ? { importSource: structuredClone(stored.importSource) } : {}),
       driverAttachments,
       ...(singular ? { driverRevisionId: singular.driverRevisionId } : {}),
       ...(singular?.driverReview ? { driverReview: structuredClone(singular.driverReview) } : {}),

@@ -68,6 +68,7 @@ export interface DesktopStationSummary {
   profilePath: string;
   profileHash: string;
   stationType: "local" | "remote" | "simulated";
+  origin?: "import" | "legacy-create" | "promotion" | "simulated" | "remote-endpoint";
   health: "unknown" | "checking" | "healthy" | "degraded" | "failed";
   safetyLock: boolean;
   controlReadiness: "missing-safety" | "invalid" | "provider-unavailable" | "driver-unverified" | "ready";
@@ -617,6 +618,10 @@ export interface DesktopStationAssistantDraft {
   draftId: string;
   revision: number;
   name: string;
+  /** Immutable origin for a draft opened from an imported Library Station.
+   * The source path and YAML bytes are deliberately excluded: the Station
+   * registry's content hash remains the authority. */
+  importSource?: DesktopStationAssistantImportSource;
   driverAttachments: DesktopStationDriverAttachment[];
   /** Compatibility view for the legacy singular RPCs; present only for exactly one attachment. */
   driverRevisionId?: string;
@@ -624,6 +629,15 @@ export interface DesktopStationAssistantDraft {
   driverReview?: DesktopStationDriverReview;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DesktopStationAssistantImportSource {
+  schemaVersion: "qdevbot.station-assistant-import/1";
+  stationId: string;
+  stationProfileSha256: string;
+  importedAt: string;
+  controlReadiness: DesktopStationSummary["controlReadiness"];
+  instruments: Array<{ name: string; driverType: string }>;
 }
 
 export interface DesktopStationAssistantAuditEntry {
@@ -1161,6 +1175,7 @@ export interface DesktopRequestPayloads {
   "station.endpoint.add": { name: string; endpoint: DesktopMcpEndpoint };
   "station.assistant.catalog": Record<string, never>;
   "station.assistant.draft.save": { draftId?: string; expectedRevision?: number; name: string };
+  "station.assistant.import.open": { stationId: string };
   "station.assistant.draft.list": Record<string, never>;
   "station.assistant.draft.get": { draftId: string };
   "station.assistant.audit.list": { draftId: string };
@@ -1452,6 +1467,7 @@ export interface DesktopResponsePayloads {
   "station.endpoint.add": { station: DesktopStationSummary };
   "station.assistant.catalog": { catalog: DesktopStationAssistantCatalog };
   "station.assistant.draft.save": { draft: DesktopStationAssistantDraft };
+  "station.assistant.import.open": { draft: DesktopStationAssistantDraft };
   "station.assistant.draft.list": { drafts: DesktopStationAssistantDraft[] };
   "station.assistant.draft.get": { draft: DesktopStationAssistantDraft };
   "station.assistant.audit.list": { entries: DesktopStationAssistantAuditEntry[] };
@@ -1847,6 +1863,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.endpoint.add": true,
   "station.assistant.catalog": true,
   "station.assistant.draft.save": true,
+  "station.assistant.import.open": true,
   "station.assistant.draft.list": true,
   "station.assistant.draft.get": true,
   "station.assistant.audit.list": true,

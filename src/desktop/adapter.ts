@@ -1,8 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  readdirSync,
+  renameSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-agent";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
@@ -540,7 +553,61 @@ export interface DesktopAdapterOptions {
 function controlDescriptorCandidates(profilePath: string): string[] {
   const extension = extname(profilePath);
   const base = extension ? profilePath.slice(0, -extension.length) : profilePath;
-  return [join(dirname(profilePath), "station.control.json"), `${base}.control.json`];
+  return [...new Set([join(dirname(profilePath), "station.control.json"), `${base}.control.json`])];
+}
+
+function pathEntryExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function readPinnedImportFile(path: string, maxBytes: number, label: string): string {
+  if (!isAbsolute(path)) throw new Error(`${label} path must be absolute.`);
+  let canonicalPath: string;
+  try {
+    canonicalPath = join(realpathSync(dirname(path)), basename(path));
+  } catch {
+    throw new Error(`${label} parent is unavailable or unsafe.`);
+  }
+  let descriptor: number;
+  try {
+    descriptor = openSync(canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    throw new Error(`${label} is unavailable, linked, or unsafe.`);
+  }
+  try {
+    const before = fstatSync(descriptor);
+    if (!before.isFile() || before.nlink !== 1 || before.size < 1 || before.size > maxBytes) {
+      throw new Error(`${label} must be one regular file from 1 byte to ${maxBytes} bytes.`);
+    }
+    const bytes = Buffer.alloc(before.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(descriptor, bytes, offset, bytes.length - offset, offset);
+      if (count === 0) break;
+      offset += count;
+    }
+    const after = fstatSync(descriptor);
+    if (
+      offset !== before.size || after.dev !== before.dev || after.ino !== before.ino || after.nlink !== before.nlink ||
+      after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs
+    ) throw new Error(`${label} changed while it was read.`);
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, offset));
+    } catch {
+      throw new Error(`${label} must be valid UTF-8 text.`);
+    }
+    if (text.includes("\0")) throw new Error(`${label} must not contain NUL bytes.`);
+    return text;
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
@@ -1735,11 +1802,32 @@ export class DesktopAdapter {
         }
         case "station.import": {
           const payload = request.payload as { projectId?: string; sourcePath: string; name?: string };
+          if (
+            Object.keys(payload).some((key) => !["projectId", "sourcePath", "name"].includes(key)) ||
+            typeof payload.sourcePath !== "string" ||
+            (payload.projectId !== undefined && typeof payload.projectId !== "string") ||
+            (payload.name !== undefined && typeof payload.name !== "string")
+          ) throw new Error("Station import request contains unknown or invalid fields.");
           if (payload.projectId) this.requireProject(payload.projectId);
-          if (!existsSync(payload.sourcePath)) throw new Error(`Station Profile does not exist: ${payload.sourcePath}`);
-          const stationYaml = readFileSync(payload.sourcePath, "utf8");
-          const descriptorPath = controlDescriptorCandidates(payload.sourcePath).find((candidate) => existsSync(candidate));
-          const controlDescriptorJson = descriptorPath ? readFileSync(descriptorPath, "utf8") : undefined;
+          if (!isAbsolute(payload.sourcePath)) throw new Error("Station Profile path must be absolute.");
+          let canonicalSourcePath: string;
+          try {
+            canonicalSourcePath = join(realpathSync(dirname(payload.sourcePath)), basename(payload.sourcePath));
+          } catch {
+            throw new Error("Station Profile parent is unavailable or unsafe.");
+          }
+          const stationYaml = readPinnedImportFile(canonicalSourcePath, 256 * 1024, "Station Profile");
+          const descriptorPaths = controlDescriptorCandidates(canonicalSourcePath).filter(pathEntryExists);
+          if (descriptorPaths.length > 1) {
+            throw new Error("Station import found multiple companion control descriptors; keep exactly one unambiguous station.control.json.");
+          }
+          const controlDescriptorJson = descriptorPaths[0]
+            ? readPinnedImportFile(descriptorPaths[0], 256 * 1024, "Station control descriptor")
+            : undefined;
+          const descriptorPathsAfterRead = controlDescriptorCandidates(canonicalSourcePath).filter(pathEntryExists);
+          if (JSON.stringify(descriptorPathsAfterRead) !== JSON.stringify(descriptorPaths)) {
+            throw new Error("Station control descriptor candidates changed while the import was read.");
+          }
           const name = payload.name ?? basename(payload.sourcePath, extname(payload.sourcePath));
           const validation = await this.stationDraftService.validate({ name, stationYaml, controlDescriptorJson });
           if (!validation.importable || !validation.validatedHash) {
@@ -1756,6 +1844,7 @@ export class DesktopAdapter {
             name,
             stationYaml,
             stationType: "local",
+            origin: "import",
             controlReadiness: validation.controlReadiness,
             controlDescriptor,
           });
@@ -1802,6 +1891,64 @@ export class DesktopAdapter {
           const payload = request.payload as DesktopRequest<"station.assistant.draft.save">["payload"];
           const draft = this.stationDriverAssistantService.saveDraft(payload);
           this.appendAudit("station", payload.draftId ? "Station Assistant draft saved" : "Station Assistant draft created", {
+            draftId: draft.draftId,
+            draftRevision: draft.revision,
+          });
+          return this.success(request, { draft }) as DesktopResponse<M>;
+        }
+        case "station.assistant.import.open": {
+          const payload = request.payload as DesktopRequest<"station.assistant.import.open">["payload"];
+          if (Object.keys(payload).length !== 1 || typeof payload.stationId !== "string") {
+            throw new Error("Imported Station Assistant request contains unknown or invalid fields.");
+          }
+          const registry = this.requireStationRegistry();
+          const station = registry.get(payload.stationId);
+          if (station.stationType !== "local" || station.origin !== "import" || station.promotion) {
+            throw new Error("Only an imported local Library Station can open an import Assistant draft.");
+          }
+          const expectedStationRoot = join(registry.registryPath, station.stationId);
+          const expectedProfilePath = join(expectedStationRoot, "station.yaml");
+          const expectedDescriptorPath = join(expectedStationRoot, "station.control.json");
+          if (
+            station.profilePath !== expectedProfilePath ||
+            (station.controlDescriptorPath !== undefined && station.controlDescriptorPath !== expectedDescriptorPath) ||
+            (station.controlDescriptorPath === undefined) !== (station.controlDescriptorHash === undefined)
+          ) throw new Error("Imported Station Library paths are inconsistent.");
+          const stationYaml = readPinnedImportFile(station.profilePath, 256 * 1024, "Imported Library Station Profile");
+          if (createHash("sha256").update(stationYaml).digest("hex") !== station.profileHash) {
+            throw new Error("Imported Station Profile changed after Library validation.");
+          }
+          const controlDescriptorJson = station.controlDescriptorPath
+            ? readPinnedImportFile(station.controlDescriptorPath, 256 * 1024, "Imported Library Station control descriptor")
+            : undefined;
+          if (
+            controlDescriptorJson !== undefined &&
+            createHash("sha256").update(controlDescriptorJson).digest("hex") !== station.controlDescriptorHash
+          ) throw new Error("Imported Station control descriptor changed after Library validation.");
+          const validation = await this.stationDraftService.validate({
+            name: station.name,
+            stationYaml,
+            controlDescriptorJson,
+          });
+          if (
+            !validation.importable ||
+            validation.controlReadiness !== station.controlReadiness ||
+            validation.instruments.length < 1
+          ) throw new Error("Imported Station no longer matches its validated Library record.");
+          const draft = this.stationDriverAssistantService.openImportedDraft({
+            name: station.name,
+            source: {
+              schemaVersion: "qdevbot.station-assistant-import/1",
+              stationId: station.stationId,
+              stationProfileSha256: station.profileHash,
+              importedAt: station.importedAt,
+              controlReadiness: station.controlReadiness,
+              instruments: validation.instruments.map(({ name, driverType }) => ({ name, driverType })),
+            },
+          });
+          this.appendAudit("station", "Imported Station opened in Station Assistant", {
+            stationId: station.stationId,
+            stationProfileSha256: station.profileHash,
             draftId: draft.draftId,
             draftRevision: draft.revision,
           });
@@ -2221,6 +2368,7 @@ export class DesktopAdapter {
             name: validation.stationName,
             stationYaml: payload.stationYaml,
             stationType: "local",
+            origin: "legacy-create",
             controlReadiness: validation.controlReadiness,
             controlDescriptor,
           });
@@ -3590,6 +3738,7 @@ export class DesktopAdapter {
       profilePath: station.profilePath,
       profileHash: station.profileHash,
       stationType: station.stationType,
+      origin: station.origin,
       health: station.health,
       safetyLock: station.safetyLock,
       controlReadiness: station.controlReadiness,

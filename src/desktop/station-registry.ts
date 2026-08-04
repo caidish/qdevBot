@@ -78,6 +78,7 @@ export interface PersistValidatedStationInput {
   name: string;
   stationYaml: string;
   stationType: DesktopStationSummary["stationType"];
+  origin?: DesktopStationSummary["origin"];
   controlReadiness: DesktopStationSummary["controlReadiness"];
   controlDescriptor?: DesktopStationControlDescriptorV1;
   driverSources?: Array<{ relativePath: string; source: string }>;
@@ -135,6 +136,9 @@ export interface DesktopStationRegistryOptions {
 }
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const STATION_ORIGINS = new Set<NonNullable<DesktopStationSummary["origin"]>>([
+  "import", "legacy-create", "promotion", "simulated", "remote-endpoint",
+]);
 const STATION_ID_PATTERN = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|qdst_[a-f0-9]{64})$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const DRIVER_PROBE_FAILURE_CODES = new Set([
@@ -638,6 +642,7 @@ export class DesktopStationRegistry {
         profilePath: join(stationPath, "station.yaml"),
         profileHash: hashFile(profilePath),
         stationType: input.stationType,
+        origin: input.origin ?? (stationId.startsWith("qdst_") ? "promotion" : undefined),
         controlReadiness: input.controlReadiness,
         controlDescriptorPath: controlDescriptorPath ? join(stationPath, "station.control.json") : undefined,
         controlDescriptorHash,
@@ -812,6 +817,7 @@ export class DesktopStationRegistry {
     return this.persistValidatedProfile({
       name: stationName,
       stationType: "remote",
+      origin: "remote-endpoint",
       stationYaml: "# User-managed remote endpoint; Station metadata is obtained during an explicit health check.\ninstruments: {}\n",
       controlReadiness: "missing-safety",
       endpoint: {
@@ -831,6 +837,7 @@ export class DesktopStationRegistry {
     return this.persistValidatedProfile({
       name,
       stationType: "simulated",
+      origin: "simulated",
       stationYaml: SIMULATED_STATION_PROFILE_YAML,
       controlReadiness,
       controlDescriptor: descriptor,
@@ -869,7 +876,10 @@ export class DesktopStationRegistry {
       !recordStatus.isFile() || recordStatus.isSymbolicLink() || recordStatus.size > 1024 * 1024
     ) throw new Error(`Station registry record is unsafe: ${stationId}`);
     const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<DesktopStationRecord>;
-    if (!raw.stationId || raw.stationId !== stationId || !raw.name || !raw.profilePath || !raw.profileHash) {
+    if (
+      !raw.stationId || raw.stationId !== stationId || !raw.name || !raw.profilePath || !raw.profileHash ||
+      (raw.origin !== undefined && !STATION_ORIGINS.has(raw.origin))
+    ) {
       throw new Error(`Station registry record is invalid: ${stationId}`);
     }
     const record: DesktopStationRecord = {

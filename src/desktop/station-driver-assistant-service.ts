@@ -21,6 +21,7 @@ import { promisify } from "node:util";
 import type {
   DesktopStationAssistantDraft,
   DesktopStationAssistantAuditEntry,
+  DesktopStationAssistantImportSource,
   DesktopStationDriverAttachment,
   DesktopStationDriverEvidence,
   DesktopStationDriverReview,
@@ -92,6 +93,7 @@ interface StoredStationAssistantDraftV2 {
   draftId: string;
   revision: number;
   name: string;
+  importSource?: DesktopStationAssistantImportSource;
   driverAttachments: StoredStationDriverAttachmentV2[];
   createdAt: string;
   updatedAt: string;
@@ -369,12 +371,41 @@ function validateStoredDraftBase(value: Record<string, unknown>, expectedDraftId
   ) throw new Error("Station Assistant draft is corrupt.");
 }
 
+function normalizeImportSource(value: DesktopStationAssistantImportSource): DesktopStationAssistantImportSource {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Imported Station source is invalid.");
+  exactKeys(value as unknown as Record<string, unknown>, [
+    "schemaVersion", "stationId", "stationProfileSha256", "importedAt", "controlReadiness", "instruments",
+  ], "Imported Station source");
+  if (
+    value.schemaVersion !== "qdevbot.station-assistant-import/1" ||
+    !/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|qdst_[a-f0-9]{64})$/.test(value.stationId) ||
+    !/^[a-f0-9]{64}$/.test(value.stationProfileSha256) ||
+    typeof value.importedAt !== "string" || !Number.isFinite(Date.parse(value.importedAt)) ||
+    !["missing-safety", "invalid", "provider-unavailable", "driver-unverified", "ready"].includes(value.controlReadiness) ||
+    !Array.isArray(value.instruments) || value.instruments.length < 1 || value.instruments.length > 64
+  ) throw new Error("Imported Station source is invalid.");
+  const names = new Set<string>();
+  const instruments = value.instruments.map((instrument) => {
+    if (!instrument || typeof instrument !== "object" || Array.isArray(instrument)) throw new Error("Imported Station instrument is invalid.");
+    exactKeys(instrument as unknown as Record<string, unknown>, ["name", "driverType"], "Imported Station instrument");
+    const name = boundedText(instrument.name, "Imported Station instrument name", 200);
+    const driverType = boundedText(instrument.driverType, "Imported Station driver type", 500);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || !/^[A-Za-z_][A-Za-z0-9_.]*\.[A-Za-z_][A-Za-z0-9_]*$/.test(driverType) || names.has(name)) {
+      throw new Error("Imported Station instrument identity is invalid.");
+    }
+    names.add(name);
+    return { name, driverType };
+  }).sort((left, right) => left.name.localeCompare(right.name));
+  return { ...structuredClone(value), instruments };
+}
+
 function parseDraft(path: string, expectedDraftId: string): StoredStationAssistantDraft {
   const value = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Station Assistant draft is corrupt.");
   if (value.schemaVersion === "qdevbot.station-assistant-draft/2") {
-    exactKeys(value, ["schemaVersion", "draftId", "revision", "name", "driverAttachments", "createdAt", "updatedAt"], "Station Assistant draft");
+    exactKeys(value, ["schemaVersion", "draftId", "revision", "name", "importSource", "driverAttachments", "createdAt", "updatedAt"], "Station Assistant draft");
     validateStoredDraftBase(value, expectedDraftId);
+    if (value.importSource !== undefined) normalizeImportSource(value.importSource as DesktopStationAssistantImportSource);
     if (!Array.isArray(value.driverAttachments) || value.driverAttachments.length > 64) {
       throw new Error("Station Assistant draft attachments are corrupt.");
     }
@@ -427,6 +458,14 @@ function parseDraft(path: string, expectedDraftId: string): StoredStationAssista
 function deterministicLegacyAttachmentId(draftId: string, driverRevisionId: string): string {
   const hex = sha256(`legacy-attachment:${draftId}:${driverRevisionId}`).slice(0, 32).split("");
   hex[12] = "4";
+  hex[16] = "8";
+  const value = hex.join("");
+  return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
+}
+
+function deterministicImportDraftId(stationId: string, stationProfileSha256: string): string {
+  const hex = sha256(`station-import:${stationId}:${stationProfileSha256}`).slice(0, 32).split("");
+  hex[12] = "5";
   hex[16] = "8";
   const value = hex.join("");
   return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
@@ -499,6 +538,41 @@ export class DesktopStationDriverAssistantService {
       const updated = { ...current, name, revision: current.revision + 1, updatedAt: new Date().toISOString() };
       this.commitDraft(current, updated, "draft.saved", { draftRevision: updated.revision });
       return this.presentDraft(updated);
+    } finally {
+      release();
+    }
+  }
+
+  openImportedDraft(input: { name: string; source: DesktopStationAssistantImportSource }): DesktopStationAssistantDraft {
+    const name = boundedText(input.name, "Station draft name");
+    const source = normalizeImportSource(input.source);
+    const draftId = deterministicImportDraftId(source.stationId, source.stationProfileSha256);
+    const release = this.acquireDraftLock(draftId);
+    try {
+      if (existsSync(this.draftPath(draftId))) {
+        const current = this.requireDraft(draftId);
+        if (!current.importSource || canonicalJson(current.importSource) !== canonicalJson(source)) {
+          throw new Error("Imported Station draft no longer matches its immutable Library source.");
+        }
+        return this.presentDraft(current);
+      }
+      const now = new Date().toISOString();
+      const draft: StoredStationAssistantDraftV2 = {
+        schemaVersion: "qdevbot.station-assistant-draft/2",
+        draftId,
+        revision: 1,
+        name,
+        importSource: source,
+        driverAttachments: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.commitDraft(null, draft, "draft.created", {
+        draftRevision: draft.revision,
+        importedStationId: source.stationId,
+        stationProfileSha256: source.stationProfileSha256,
+      });
+      return this.presentDraft(draft);
     } finally {
       release();
     }
@@ -1095,6 +1169,7 @@ export class DesktopStationDriverAssistantService {
       draftId: draft.draftId,
       revision: draft.revision,
       name: draft.name,
+      ...(draft.importSource ? { importSource: structuredClone(draft.importSource) } : {}),
       driverAttachments,
       ...(singular ? { driverRevisionId: singular.driverRevisionId } : {}),
       ...(singular?.driverReview ? { driverReview: structuredClone(singular.driverReview) } : {}),
