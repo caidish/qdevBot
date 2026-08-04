@@ -17,6 +17,7 @@ import { sha256HexUtf8 } from "../../desktop/webview/src/state/sha256";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
 import { fixtureDriverSourceDmm, fixtureDriverSourceLockin } from "../../desktop/webview/src/transport/fixtures";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
+import type { DesktopRequest, DesktopResponse } from "../../src/desktop/contract";
 
 afterEach(() => cleanup());
 
@@ -615,6 +616,123 @@ describe("GEN: deterministic Driver Assistant generation", () => {
     expect(staged.driver.sourceOrigin).toBe("generated");
     expect(staged.driver.source).toContain("class GeneratedDmm(VisaInstrument)");
     expect(store.getState().assistant.wizard.audit.map((entry) => entry.action)).toContain("driver.staged");
+  });
+});
+
+describe("DISC: in-flow resource identity consent", () => {
+  class HeldIdentityTransport extends MockTransport {
+    private releaseIdentity!: () => void;
+    private readonly identityGate = new Promise<void>((resolve) => { this.releaseIdentity = resolve; });
+    private markIdentityStarted!: () => void;
+    readonly identityStarted = new Promise<void>((resolve) => { this.markIdentityStarted = resolve; });
+
+    override async request(request: DesktopRequest): Promise<DesktopResponse> {
+      if (request.method === "station.resource.identityQuery") {
+        this.markIdentityStarted();
+        await this.identityGate;
+      }
+      return super.request(request);
+    }
+
+    release(): void {
+      this.releaseIdentity();
+    }
+  }
+
+  async function openResourceStage(transport?: MockTransport) {
+    const result = await renderStations(transport ? { transport } : undefined);
+    const assistant = await openAssistant(result.panel);
+    await createDraft(assistant);
+    fireEvent.click(within(assistant).getByTestId("stage-open"));
+    const form = await within(assistant).findByTestId("driver-stage-form");
+    fireEvent.click(within(form).getByTestId("stage-discover"));
+    await within(form).findByTestId("stage-discovery-select");
+    return { ...result, assistant, form };
+  }
+
+  it("DISC-1 keeps *IDN? at zero I/O until a separate selected-resource confirmation, then binds its evidence", async () => {
+    const { store, transport, form, assistant } = await openResourceStage();
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.change(within(form).getByTestId("stage-discovery-select"), { target: { value: "visa-192250643fd49346f07d" } });
+    await within(form).findByTestId("stage-resource-review");
+
+    fireEvent.click(within(form).getByTestId("stage-identity-query"));
+    const review = await within(form).findByTestId("stage-identity-review");
+    expect(review.textContent).toContain("*IDN?");
+    expect(review.textContent).toContain("USB0::0x1AB1::0x0615::INSTR");
+    expect(requestSpy.mock.calls.filter(([request]) => request.method === "station.resource.identityQuery")).toHaveLength(0);
+    fireEvent.click(within(review).getByTestId("stage-identity-cancel"));
+    expect(requestSpy.mock.calls.filter(([request]) => request.method === "station.resource.identityQuery")).toHaveLength(0);
+
+    fireEvent.click(within(form).getByTestId("stage-identity-query"));
+    fireEvent.click(within(form).getByTestId("stage-identity-confirm"));
+    const identity = await within(form).findByTestId("stage-resource-identity");
+    expect(identity.textContent).toContain("Simulated Instruments, USB DAQ");
+    const identityCalls = requestSpy.mock.calls.filter(([request]) => request.method === "station.resource.identityQuery");
+    expect(identityCalls).toHaveLength(1);
+    expect(identityCalls[0]![0].payload).toMatchObject({ resourceId: "visa-192250643fd49346f07d", confirmed: true });
+
+    fireEvent.change(within(form).getByTestId("stage-module"), { target: { value: "discovered_dmm" } });
+    fireEvent.change(within(form).getByTestId("stage-class"), { target: { value: "DiscoveredDmm" } });
+    fireEvent.change(within(form).getByTestId("stage-manufacturer"), { target: { value: "Example Instruments" } });
+    fireEvent.change(within(form).getByTestId("stage-model"), { target: { value: "USB DAQ" } });
+    fireEvent.change(within(form).getByTestId("stage-source"), {
+      target: { value: FILE_DRIVER_SOURCE.replace("MockDmm", "DiscoveredDmm") },
+    });
+    fireEvent.click(within(form).getByTestId("stage-submit"));
+    await within(assistant).findByTestId("attachment-list");
+
+    expect(store.getState().assistant.wizard.attachments[0]!.driver.evidence.resource).toMatchObject({
+      kind: "visa",
+      resourceId: "visa-192250643fd49346f07d",
+      address: "USB0::0x1AB1::0x0615::INSTR",
+      sanitizedIdentity: "Simulated Instruments, USB DAQ, SN-001, FW-1.0",
+    });
+    expect(store.getState().assistant.wizard.attachments[0]!.driver.evidence.resource?.identityOperationId).toMatch(/^op-/);
+  });
+
+  it("DISC-2 clears prior identity authority on rediscovery and requires a fresh confirmation", async () => {
+    const { store, form } = await openResourceStage();
+    fireEvent.change(within(form).getByTestId("stage-discovery-select"), { target: { value: "visa-192250643fd49346f07d" } });
+    fireEvent.click(within(form).getByTestId("stage-identity-query"));
+    fireEvent.click(within(form).getByTestId("stage-identity-confirm"));
+    await within(form).findByTestId("stage-resource-identity");
+    const firstDiscoveryId = store.getState().discovery.result!.discoveryId;
+
+    fireEvent.click(within(form).getByTestId("stage-discover"));
+    await waitFor(() => expect(store.getState().discovery.result?.discoveryId).not.toBe(firstDiscoveryId));
+    expect(store.getState().discovery.identities).toEqual({});
+    expect(within(form).queryByTestId("stage-resource-identity")).toBeNull();
+
+    fireEvent.change(within(form).getByTestId("stage-discovery-select"), { target: { value: "visa-192250643fd49346f07d" } });
+    await within(form).findByTestId("stage-identity-query");
+  });
+
+  it("DISC-3 does not invent a generic identity command for explicit TCP resources", async () => {
+    const { form } = await openResourceStage();
+    fireEvent.change(within(form).getByTestId("stage-discovery-select"), { target: { value: "tcp-d1ce54c487646edbd04a" } });
+
+    const unsupported = await within(form).findByTestId("stage-identity-unsupported");
+    expect(unsupported.textContent).toContain("No generic identity command");
+    expect(within(form).queryByTestId("stage-identity-query")).toBeNull();
+  });
+
+  it("DISC-4 discards a late identity response when a fresh discovery replaces its authority", async () => {
+    const transport = new HeldIdentityTransport({ latency: 0 });
+    const { store, form } = await openResourceStage(transport);
+    fireEvent.change(within(form).getByTestId("stage-discovery-select"), { target: { value: "visa-192250643fd49346f07d" } });
+    fireEvent.click(within(form).getByTestId("stage-identity-query"));
+    fireEvent.click(within(form).getByTestId("stage-identity-confirm"));
+    await transport.identityStarted;
+    await within(form).findByTestId("stage-identity-querying");
+
+    const firstDiscoveryId = store.getState().discovery.result!.discoveryId;
+    fireEvent.click(within(form).getByTestId("stage-discover"));
+    await waitFor(() => expect(store.getState().discovery.result?.discoveryId).not.toBe(firstDiscoveryId));
+    transport.release();
+
+    await waitFor(() => expect(store.getState().discovery.identities).toEqual({}));
+    expect(within(form).queryByTestId("stage-resource-identity")).toBeNull();
   });
 });
 

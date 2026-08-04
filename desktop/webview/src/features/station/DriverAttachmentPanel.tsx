@@ -59,6 +59,7 @@ export function DriverAttachmentPanel() {
   const [resourceDiscoveryId, setResourceDiscoveryId] = useState("");
   const [resourceIdentityOperationId, setResourceIdentityOperationId] = useState("");
   const [resourceSanitizedIdentity, setResourceSanitizedIdentity] = useState("");
+  const [identityReviewResourceId, setIdentityReviewResourceId] = useState<string | null>(null);
   const [source, setSource] = useState("");
   const [sourceFromFile, setSourceFromFile] = useState<{ name: string; bytes: number } | null>(null);
   const [sourceGenerated, setSourceGenerated] = useState(false);
@@ -92,6 +93,7 @@ export function DriverAttachmentPanel() {
     setResourceDiscoveryId("");
     setResourceIdentityOperationId("");
     setResourceSanitizedIdentity("");
+    setIdentityReviewResourceId(null);
     setSource("");
     setSourceFromFile(null);
     setSourceGenerated(false);
@@ -136,6 +138,28 @@ export function DriverAttachmentPanel() {
     const identity = discovery.identities[resource.resourceId];
     setResourceIdentityOperationId(identity?.operationId ?? "");
     setResourceSanitizedIdentity(identity?.identity ?? "");
+    setIdentityReviewResourceId(null);
+  };
+
+  const selectedDiscoveredResource = discovery.result?.resources.find((candidate) => (
+    candidate.resourceId === resourceId && resourceDiscoveryId === discovery.result?.discoveryId
+  ));
+  const selectedIdentity = selectedDiscoveredResource
+    ? discovery.identities[selectedDiscoveredResource.resourceId]
+    : undefined;
+
+  useEffect(() => {
+    if (!selectedIdentity) return;
+    setResourceIdentityOperationId(selectedIdentity.operationId);
+    setResourceSanitizedIdentity(selectedIdentity.identity);
+  }, [selectedIdentity]);
+
+  const beginDiscovery = () => {
+    setResourceDiscoveryId("");
+    setResourceIdentityOperationId("");
+    setResourceSanitizedIdentity("");
+    setIdentityReviewResourceId(null);
+    void store.discoverResources();
   };
 
   const submitStage = async () => {
@@ -507,7 +531,7 @@ export function DriverAttachmentPanel() {
             <button
               type="button"
               className="qdb-button"
-              onClick={() => void store.discoverResources()}
+              onClick={beginDiscovery}
               disabled={discovery.loading}
               data-testid="stage-discover"
             >
@@ -535,10 +559,56 @@ export function DriverAttachmentPanel() {
             )}
           </div>
           {discovery.result && (
-            <p className="qdb-panel-note">
-              Discovery policy: no network scan, no device commands. Identity is attached only when you confirmed the
-              *IDN? query per resource (use the Advanced raw-YAML panel's discovery flow to confirm).
-            </p>
+            <>
+              <p className="qdb-panel-note">
+                Discovery policy: no network scan, no device commands. A fixed <code>*IDN?</code> is sent only after a
+                separate confirmation for the selected supported VISA resource.
+              </p>
+              {selectedDiscoveredResource && (
+                <div className="qdb-review" data-testid="stage-resource-review">
+                  <div className="qdb-inst-reading"><span className="qdb-inst-key">selected</span><code>{selectedDiscoveredResource.address}</code></div>
+                  {selectedIdentity ? (
+                    <div className="qdb-discovery-identity" data-testid="stage-resource-identity">
+                      {selectedIdentity.identity} <code>({selectedIdentity.operationId})</code>
+                    </div>
+                  ) : discovery.confirming === selectedDiscoveredResource.resourceId ? (
+                    <p className="qdb-home-hint" data-testid="stage-identity-querying">Waiting for the single identity response…</p>
+                  ) : identityReviewResourceId === selectedDiscoveredResource.resourceId ? (
+                    <div className="qdb-discovery-confirm" data-testid="stage-identity-review">
+                      Send exactly <code>*IDN?</code> once to <code>{selectedDiscoveredResource.address}</code>?
+                      <button
+                        type="button"
+                        className="qdb-button qdb-button--primary"
+                        onClick={async () => {
+                          setIdentityReviewResourceId(null);
+                          await store.confirmIdentityQuery(selectedDiscoveredResource.resourceId);
+                        }}
+                        data-testid="stage-identity-confirm"
+                      >
+                        Send once
+                      </button>
+                      <button type="button" className="qdb-button" onClick={() => setIdentityReviewResourceId(null)} data-testid="stage-identity-cancel">
+                        Cancel
+                      </button>
+                    </div>
+                  ) : selectedDiscoveredResource.identityQuerySupported ? (
+                    <button
+                      type="button"
+                      className="qdb-button"
+                      disabled={discovery.confirming !== null}
+                      onClick={() => setIdentityReviewResourceId(selectedDiscoveredResource.resourceId)}
+                      data-testid="stage-identity-query"
+                    >
+                      Review identity query…
+                    </button>
+                  ) : (
+                    <p className="qdb-panel-note" data-testid="stage-identity-unsupported">
+                      No generic identity command is claimed for this transport. Add only evidence from the reviewed device protocol.
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
           <label className="qdb-field">

@@ -81,8 +81,13 @@ product implementation. **Blocked**: needs a contract/backend change (listed at 
    structured model → per-instrument capability inspect + exact observed-parameter
    review → preview → immutable commit → restart-safe discovery → promote), probe
    v2 honesty, execution trust review/confirm with re-promote, `station.health`
-   gate. AST-1..12, FILE-1..4, SHA256, CAP-1..11, HAPPY-1, PROBE-1..5, TRUST-1..6,
-   SRC-GRAPH-1, STA-HEALTH-1, AST-INT + AST-INT-2 (real adapter + real sandbox).
+   gate. The driver-staging form now owns selected-resource `*IDN?` review,
+   confirmation and immutable evidence attachment without routing users through
+   Advanced raw YAML; rediscovery clears old authority and late identity results
+   are discarded. AST-1..12, FILE-1..4, DISC-1..4, SHA256, CAP-1..11, HAPPY-1,
+   PROBE-1..5, TRUST-1..6, CONNECT-1..5, CONNECT-RESOURCE-1..2,
+   CONNECT-ADAPTER-1, CONNECT-UI-1..2, SRC-GRAPH-1, STA-HEALTH-1,
+   AST-INT + AST-INT-2 (real adapter + real sandbox).
 3. **Control attestation + analysis (UI-017/021/024/036)** — mock mirrors the real
    required→attested→ready sequence; store consumes events + durable projection
    (reload auto-attaches the exact notebook, token preserved); iframe load never

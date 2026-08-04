@@ -1375,7 +1375,7 @@ export class MockTransport implements DesktopTransport {
             discoveredAt: new Date().toISOString(),
             resources: [
               {
-                resourceId: "visa-usb0-1",
+                resourceId: "visa-192250643fd49346f07d",
                 kind: "visa" as const,
                 displayName: "USB0::0x1AB1::0x0615",
                 address: "USB0::0x1AB1::0x0615::INSTR",
@@ -1383,12 +1383,12 @@ export class MockTransport implements DesktopTransport {
                 identityQuerySupported: true,
               },
               {
-                resourceId: "tcp-user-1",
+                resourceId: "tcp-d1ce54c487646edbd04a",
                 kind: "tcp" as const,
                 displayName: "User TCP endpoint",
                 address: "192.168.1.20:3000",
                 source: "explicit",
-                identityQuerySupported: true,
+                identityQuerySupported: false,
               },
             ],
             unavailable: [{ kind: "serial" as const, reason: "no serial adapters enumerated" }],
@@ -1404,6 +1404,9 @@ export class MockTransport implements DesktopTransport {
         const payload = request.payload as { discoveryId: string; resourceId: string; confirmed: boolean };
         if (!payload.confirmed) {
           return this.failure(request, "CONFIRMATION_REQUIRED", "Identity queries require explicit per-resource confirmation.", true);
+        }
+        if (payload.resourceId !== "visa-192250643fd49346f07d") {
+          return this.failure(request, "UNSUPPORTED_RESOURCE", "This resource has no generic reviewed identity query.", true);
         }
         return this.success(request, {
           resource: {

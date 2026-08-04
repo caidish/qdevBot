@@ -678,6 +678,7 @@ export class DesktopStore {
   private dashboardTemplateApplySequence = 0;
   private stationDetailSequence = 0;
   private connectivitySequence = 0;
+  private resourceDiscoverySequence = 0;
   private wizardDraftListSequence = 0;
   private wizardCapabilityRecoverySequence = 0;
   private wizardCapabilityRecoveryPromise: Promise<boolean> | null = null;
@@ -3036,12 +3037,15 @@ export class DesktopStore {
   }
 
   discoverResources = async (explicitTcp?: { host: string; port: number }): Promise<void> => {
-    this.set({ discovery: { ...this.state.discovery, loading: true } });
+    const sequence = ++this.resourceDiscoverySequence;
+    this.set({ discovery: { result: null, loading: true, identities: {}, confirming: null } });
     try {
       const { discovery } = await this.client.call("station.resource.discover", explicitTcp ? { explicitTcp } : {});
-      this.set({ discovery: { ...this.state.discovery, result: discovery, loading: false } });
+      if (sequence !== this.resourceDiscoverySequence) return;
+      this.set({ discovery: { result: discovery, loading: false, identities: {}, confirming: null } });
     } catch (error) {
-      this.set({ discovery: { ...this.state.discovery, loading: false } });
+      if (sequence !== this.resourceDiscoverySequence) return;
+      this.set({ discovery: { result: null, loading: false, identities: {}, confirming: null } });
       this.pushToast("error", "Resource discovery failed", describeError(error));
     }
   };
@@ -3050,6 +3054,7 @@ export class DesktopStore {
   confirmIdentityQuery = async (resourceId: string): Promise<void> => {
     const discovery = this.state.discovery.result;
     if (!discovery) return;
+    const sequence = this.resourceDiscoverySequence;
     this.set({ discovery: { ...this.state.discovery, confirming: resourceId } });
     try {
       const result = await this.client.call("station.resource.identityQuery", {
@@ -3057,6 +3062,10 @@ export class DesktopStore {
         resourceId,
         confirmed: true,
       });
+      if (
+        sequence !== this.resourceDiscoverySequence ||
+        this.state.discovery.result?.discoveryId !== discovery.discoveryId
+      ) return;
       this.set({
         discovery: {
           ...this.state.discovery,
@@ -3068,6 +3077,10 @@ export class DesktopStore {
         },
       });
     } catch (error) {
+      if (
+        sequence !== this.resourceDiscoverySequence ||
+        this.state.discovery.result?.discoveryId !== discovery.discoveryId
+      ) return;
       this.set({ discovery: { ...this.state.discovery, confirming: null } });
       this.pushToast("error", "Identity query failed", describeError(error));
     }

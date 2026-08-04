@@ -370,9 +370,9 @@ describe("DISC: resource discovery with per-resource identity confirmation", () 
     fireEvent.click(await screen.findByTestId("discover-resources"));
     await screen.findByTestId("discovery-resources");
 
-    fireEvent.click(screen.getByTestId("identity-query-visa-usb0-1"));
-    fireEvent.click(await screen.findByTestId("identity-confirm-visa-usb0-1"));
-    const identity = await screen.findByTestId("identity-visa-usb0-1");
+    fireEvent.click(screen.getByTestId("identity-query-visa-192250643fd49346f07d"));
+    fireEvent.click(await screen.findByTestId("identity-confirm-visa-192250643fd49346f07d"));
+    const identity = await screen.findByTestId("identity-visa-192250643fd49346f07d");
     expect(identity.textContent).toContain("Simulated Instruments");
     expect(identity.textContent).toContain("op-");
   });
