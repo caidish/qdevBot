@@ -17,7 +17,7 @@ import { StreamingBar } from "./components/StreamingBar.js";
 import { tuiReducer, initialState } from "./reducer.js";
 import { subscribeToSession } from "../events.js";
 import { runSessionMaintenance } from "../session-maintenance.js";
-import { isQuitCommand, formatHelpText, formatMemoryText, formatContextText, buildContextSections, formatMCPText, formatModelText, formatIndexText, formatSearchText } from "./commands.js";
+import { isQuitCommand, isSlashCommandWithArgs, formatHelpText, formatMemoryText, formatContextText, buildContextSections, formatMCPText, formatModelText, formatIndexText, formatSearchText } from "./commands.js";
 import { parseLoopCommand, parseGoalCommand, formatGoalStatus, buildBudgetParsePrompt, type GoalCommand } from "./mode-commands.js";
 import type { QdevBotSession } from "../agent.js";
 
@@ -458,10 +458,10 @@ export function App({ botSession }: AppProps) {
         }
 
         if (text === "/context") {
-          const config = botSession.config;
+          const model = botSession.session.model;
           const contextInfo = {
-            modelName: config.agent.defaultModel || "unknown",
-            thinkingLevel: config.agent.thinkingLevel || "off",
+            modelName: model ? `${model.provider}/${model.id}` : botSession.config.agent.defaultModel || "unknown",
+            thinkingLevel: botSession.session.thinkingLevel || "off",
             mcpToolNames: botSession.instrMCPAdapter?.getToolNames() ?? [],
             activeToolNames: botSession.session.getActiveToolNames?.() ?? [],
             contextUsage: botSession.getContextUsage() ?? state.contextUsage,
@@ -601,7 +601,7 @@ export function App({ botSession }: AppProps) {
           return;
         }
 
-        if (text.startsWith("/mcp")) {
+        if (isSlashCommandWithArgs(text, "/mcp")) {
           const sub = text.slice(4).trim();
           const result = await formatMCPText(botSession.instrMCPAdapter, sub || undefined);
           dispatch({ type: "SYSTEM_MESSAGE", text: result });

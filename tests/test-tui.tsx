@@ -10,7 +10,7 @@ import { Text, Box, useInput } from "ink";
 import { tuiReducer, initialState } from "../src/tui/reducer.js";
 import { renderMarkdown } from "../src/tui/markdown.js";
 import { bufferReducer, initialBufferState } from "../src/tui/hooks/useInputBuffer.js";
-import { matchCommands, matchCommandsWithInfo, isQuitCommand, isKnownCommand, formatHelpText, formatContextText, buildContextSections, formatModelText, SLASH_COMMANDS } from "../src/tui/commands.js";
+import { matchCommands, matchCommandsWithInfo, isQuitCommand, isKnownCommand, isSlashCommandWithArgs, formatHelpText, formatContextText, buildContextSections, formatModelText, SLASH_COMMANDS } from "../src/tui/commands.js";
 import type { ModelInfo } from "../src/tui/commands.js";
 import { SystemMessage } from "../src/tui/components/SystemMessage.js";
 import { CompletionList } from "../src/tui/components/CompletionList.js";
@@ -1250,6 +1250,12 @@ describe("command registry", () => {
     expect(isQuitCommand("/exit")).toBe(true);
     expect(isQuitCommand("/quit")).toBe(true);
     expect(isQuitCommand("/help")).toBe(false);
+  });
+
+  it("matches slash arguments without accepting lookalike command prefixes", () => {
+    expect(isSlashCommandWithArgs("/mcp", "/mcp")).toBe(true);
+    expect(isSlashCommandWithArgs("/mcp tools", "/mcp")).toBe(true);
+    expect(isSlashCommandWithArgs("/mcpfoo", "/mcp")).toBe(false);
   });
 
   it("isKnownCommand recognizes all commands", () => {

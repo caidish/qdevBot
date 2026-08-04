@@ -9,6 +9,7 @@ import {
   formatModelText,
   formatSearchText,
   isQuitCommand,
+  isSlashCommandWithArgs,
 } from "../tui/commands.js";
 import {
   buildBudgetParsePrompt,
@@ -187,7 +188,7 @@ export class DesktopHarnessCommandExecutor {
       this.callbacks.requestSettings("instrmcp");
       return;
     }
-    if (text === "/mcp" || text.startsWith("/mcp ")) {
+    if (isSlashCommandWithArgs(text, "/mcp")) {
       this.callbacks.emitText(await formatMCPText(this.bot.instrMCPAdapter, text.slice(4).trim() || undefined));
       this.callbacks.emitState();
       return;

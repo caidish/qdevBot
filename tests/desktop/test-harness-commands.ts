@@ -319,6 +319,15 @@ describe("Desktop harness command parity", () => {
     expect(item.prompt).toHaveBeenCalledWith("/future-command exact payload");
   });
 
+  it("does not misroute an /mcp lookalike prefix", async () => {
+    const item = fixture();
+
+    await item.executor.submit("/mcpfoo exact payload");
+
+    expect(item.prompt).toHaveBeenCalledWith("/mcpfoo exact payload");
+    expect(item.emitText).not.toHaveBeenCalled();
+  });
+
   it.each(["/instrmcp-config", "/params"])("routes %s to the real Desktop InstrMCP settings without UI-side slash parsing", async (command) => {
     const item = fixture();
 
