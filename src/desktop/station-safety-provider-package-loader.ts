@@ -6,6 +6,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -31,7 +32,19 @@ export type ReviewedStationSafetyProviderPackageInspection = Readonly<Pick<
 
 interface ReviewedStationSafetyProviderPackageContents {
   manifest: ReviewedProviderPackageManifest;
+  manifestBytes: Buffer;
   source: Buffer;
+  packageRealPath: string;
+}
+
+export interface ReviewedStationSafetyProviderPackageSourceSnapshot
+  extends ReviewedStationSafetyProviderPackageInspection {
+  readonly entrypoint: "provider.mjs";
+  readonly packageRealPath: string;
+  readonly manifestSha256: string;
+  readonly entrypointSha256: string;
+  readonly manifestBytes: Buffer;
+  readonly entrypointBytes: Buffer;
 }
 
 function readStablePrivateFile(path: string, label: string): Buffer {
@@ -46,7 +59,14 @@ function readStablePrivateFile(path: string, label: string): Buffer {
     if (opened.dev !== before.dev || opened.ino !== before.ino) throw new Error(`${label} changed while opened.`);
     const bytes = readFileSync(descriptor);
     const after = fstatSync(descriptor);
-    if (after.size !== opened.size || after.mtimeMs !== opened.mtimeMs) throw new Error(`${label} changed while read.`);
+    const selectedAfter = lstatSync(path);
+    if (
+      after.dev !== opened.dev || after.ino !== opened.ino || after.size !== opened.size
+      || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs
+      || selectedAfter.dev !== opened.dev || selectedAfter.ino !== opened.ino
+      || selectedAfter.nlink !== 1 || selectedAfter.isSymbolicLink()
+      || (selectedAfter.mode & 0o777) !== 0o600
+    ) throw new Error(`${label} changed while read.`);
     return bytes;
   } finally {
     closeSync(descriptor);
@@ -85,6 +105,66 @@ function exactManifest(value: unknown): ReviewedProviderPackageManifest {
   return manifest as ReviewedProviderPackageManifest;
 }
 
+function readReviewedStationSafetyProviderPackageAtPath(packagePath: string): ReviewedStationSafetyProviderPackageContents {
+  const selectedPath = resolve(packagePath);
+  const packageBefore = lstatSync(selectedPath);
+  if (
+    !packageBefore.isDirectory()
+    || packageBefore.isSymbolicLink()
+    || (packageBefore.mode & 0o777) !== 0o700
+  ) {
+    throw new Error("Reviewed Station safety provider package must be a non-symbolic private directory with exact 0700 permissions.");
+  }
+  const packageRealPath = realpathSync(selectedPath);
+  const entries = readdirSync(packageRealPath).sort();
+  if (entries.length !== 2 || entries[0] !== "manifest.json" || entries[1] !== "provider.mjs") {
+    throw new Error("Reviewed Station safety provider package contains unknown files or is incomplete.");
+  }
+  const manifestBytes = readStablePrivateFile(join(packageRealPath, "manifest.json"), "Reviewed provider manifest");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(manifestBytes.toString("utf8"));
+  } catch (error) {
+    throw new Error("Reviewed Station safety provider manifest is invalid JSON.", { cause: error });
+  }
+  const manifest = exactManifest(parsed);
+  const source = readStablePrivateFile(join(packageRealPath, manifest.entrypoint), "Reviewed provider entrypoint");
+  const sourceSha256 = createHash("sha256").update(source).digest("hex");
+  if (sourceSha256 !== manifest.providerRevision || sourceSha256 !== manifest.implementationSha256) {
+    throw new Error("Reviewed Station safety provider entrypoint no longer matches its exact reviewed hash.");
+  }
+  const packageAfter = lstatSync(selectedPath);
+  if (
+    !packageAfter.isDirectory() || packageAfter.isSymbolicLink()
+    || (packageAfter.mode & 0o777) !== 0o700
+    || packageAfter.dev !== packageBefore.dev
+    || packageAfter.ino !== packageBefore.ino
+    || packageAfter.mtimeMs !== packageBefore.mtimeMs
+    || packageAfter.ctimeMs !== packageBefore.ctimeMs
+    || realpathSync(selectedPath) !== packageRealPath
+  ) throw new Error("Reviewed Station safety provider package changed while read.");
+  return { manifest, manifestBytes, source, packageRealPath };
+}
+
+/** Reads and validates a user-selected package without importing its source. */
+export function inspectReviewedStationSafetyProviderPackageSource(
+  packagePath: string,
+): ReviewedStationSafetyProviderPackageSourceSnapshot {
+  const { manifest, manifestBytes, source, packageRealPath } = readReviewedStationSafetyProviderPackageAtPath(packagePath);
+  return Object.freeze({
+    providerId: manifest.providerId,
+    providerRevision: manifest.providerRevision,
+    implementationSha256: manifest.implementationSha256,
+    provenance: manifest.provenance,
+    entrypoint: manifest.entrypoint,
+    packageRealPath,
+    manifestSha256: createHash("sha256").update(manifestBytes).digest("hex"),
+    entrypointSha256: createHash("sha256").update(source).digest("hex"),
+    manifestBytes: Buffer.from(manifestBytes),
+    entrypointBytes: Buffer.from(source),
+  });
+}
+
 function readReviewedStationSafetyProviderPackage(input: {
   configDirectory: string;
   providerId: string;
@@ -95,6 +175,17 @@ function readReviewedStationSafetyProviderPackage(input: {
     throw new Error("Reviewed Station safety provider package identity is invalid.");
   }
   const configRoot = realpathSync(resolve(input.configDirectory));
+  const packageParents = [
+    join(configRoot, "station-safety"),
+    join(configRoot, "station-safety", "providers"),
+    join(configRoot, "station-safety", "providers", input.providerId),
+  ];
+  for (const parentPath of packageParents) {
+    const parentInfo = lstatSync(parentPath);
+    if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || (parentInfo.mode & 0o777) !== 0o700) {
+      throw new Error("Reviewed Station safety provider package hierarchy must use private non-symbolic directories with exact 0700 permissions.");
+    }
+  }
   const packagePath = join(
     configRoot,
     "station-safety",
@@ -102,34 +193,33 @@ function readReviewedStationSafetyProviderPackage(input: {
     input.providerId,
     input.providerRevision,
   );
+  const selectedPackageInfo = lstatSync(packagePath);
+  if (!selectedPackageInfo.isDirectory() || selectedPackageInfo.isSymbolicLink()) {
+    throw new Error("Reviewed Station safety provider package directory must not be symbolic or linked.");
+  }
   const canonicalPackagePath = realpathSync(packagePath);
   const contained = relative(configRoot, canonicalPackagePath);
   if (contained === "" || contained === ".." || contained.startsWith(`..${sep}`) || isAbsolute(contained)) {
     throw new Error("Reviewed Station safety provider package escapes trusted QDevBot config.");
   }
-  const packageInfo = lstatSync(packagePath);
-  if (!packageInfo.isDirectory() || packageInfo.isSymbolicLink() || (packageInfo.mode & 0o777) !== 0o700) {
-    throw new Error("Reviewed Station safety provider package directory must have exact 0700 permissions.");
-  }
-  const manifestBytes = readStablePrivateFile(join(canonicalPackagePath, "manifest.json"), "Reviewed provider manifest");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(manifestBytes.toString("utf8"));
-  } catch (error) {
-    throw new Error("Reviewed Station safety provider manifest is invalid JSON.", { cause: error });
-  }
-  const manifest = exactManifest(parsed);
+  const contents = readReviewedStationSafetyProviderPackageAtPath(canonicalPackagePath);
+  const { manifest, source } = contents;
   if (
     manifest.providerId !== input.providerId
     || manifest.providerRevision !== input.providerRevision
     || manifest.implementationSha256 !== input.implementationSha256
   ) throw new Error("Reviewed Station safety provider manifest does not match its frozen authority.");
-  const source = readStablePrivateFile(join(canonicalPackagePath, manifest.entrypoint), "Reviewed provider entrypoint");
-  const sourceSha256 = createHash("sha256").update(source).digest("hex");
-  if (sourceSha256 !== manifest.providerRevision || sourceSha256 !== manifest.implementationSha256) {
-    throw new Error("Reviewed Station safety provider entrypoint no longer matches its exact reviewed hash.");
-  }
-  return { manifest, source };
+  const selectedPackageAfter = lstatSync(packagePath);
+  if (
+    !selectedPackageAfter.isDirectory() || selectedPackageAfter.isSymbolicLink()
+    || (selectedPackageAfter.mode & 0o777) !== 0o700
+    || selectedPackageAfter.dev !== selectedPackageInfo.dev
+    || selectedPackageAfter.ino !== selectedPackageInfo.ino
+    || selectedPackageAfter.mtimeMs !== selectedPackageInfo.mtimeMs
+    || selectedPackageAfter.ctimeMs !== selectedPackageInfo.ctimeMs
+    || realpathSync(packagePath) !== canonicalPackagePath
+  ) throw new Error("Reviewed Station safety provider package path changed while read.");
+  return contents;
 }
 
 /**

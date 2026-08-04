@@ -1,20 +1,29 @@
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopAdapter } from "../../src/desktop/adapter.js";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
 import { DESKTOP_SCHEMA_VERSION, type DesktopRuntimeFingerprint, type DesktopStationControlDescriptorV1, type DesktopStationDraftValidation } from "../../src/desktop/contract.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
+import { DesktopStationSafetyProviderPackageService } from "../../src/desktop/station-safety-provider-package-service.js";
+import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStationVerifiedRevisionBundle } from "../../src/desktop/station-profile-revision-service.js";
 
 const roots: string[] = [];
@@ -23,7 +32,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function sha256(value: string): string {
+function sha256(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
@@ -46,6 +55,16 @@ function request(method: "station.revision.promote", payload: { stationRevisionI
     method,
     payload,
   } as const;
+}
+
+function packageRequest(method: string, payload: Record<string, unknown>) {
+  return {
+    schemaVersion: DESKTOP_SCHEMA_VERSION,
+    requestId: `provider-package-${method}`,
+    sessionId: null,
+    method,
+    payload,
+  } as never;
 }
 
 function runtime(): DesktopRuntimeFingerprint {
@@ -281,6 +300,66 @@ function writeProviderPackage(input: {
   }
 }
 
+function writeReviewSourcePackage(input: {
+  root: string;
+  providerId: string;
+  providerRevision: string;
+  source: string;
+  manifest?: Partial<{
+    providerId: string;
+    providerRevision: string;
+    implementationSha256: string;
+    provenance: string;
+  }>;
+}): string {
+  const sourcePath = join(input.root, "selected-provider-package");
+  mkdirSync(sourcePath, { recursive: true, mode: 0o700 });
+  chmodSync(sourcePath, 0o700);
+  const manifest = {
+    schemaVersion: "qdevbot.station-safety-provider-package/1",
+    providerId: input.providerId,
+    providerRevision: input.providerRevision,
+    implementationSha256: sha256(input.source),
+    provenance: "station-owned-reviewed-package",
+    entrypoint: "provider.mjs",
+    reviewed: true,
+    ...input.manifest,
+  };
+  writeFileSync(join(sourcePath, "manifest.json"), JSON.stringify(manifest));
+  chmodSync(join(sourcePath, "manifest.json"), 0o600);
+  writeFileSync(join(sourcePath, "provider.mjs"), input.source);
+  chmodSync(join(sourcePath, "provider.mjs"), 0o600);
+  return sourcePath;
+}
+
+async function reviewProviderPackage(adapter: DesktopAdapter, sourcePath: string) {
+  return adapter.handle(packageRequest("station.safetyProvider.package.review", { sourcePath }));
+}
+
+function providerControlDescriptor(providerId: string, providerRevision: string): DesktopStationControlDescriptorV1 {
+  return {
+    schemaVersion: "qdevbot.station-control/1",
+    health: { readbacks: [{ instrument: "source", parameter: "voltage" }], identityQueries: [] },
+    safetyProvider: {
+      providerId,
+      providerRevision,
+      abortSummary: "Abort the reviewed source.",
+      finalizationSummary: "Return the reviewed source to its declared safe state.",
+      finalReadbacks: [{ instrument: "source", parameter: "voltage" }],
+      preserveStateSupported: false,
+    },
+  };
+}
+
+const productionValidationStationYaml = [
+  "instruments:",
+  "  source:",
+  "    type: qcodes.instrument_drivers.mock_instruments.DummyInstrument",
+  "    init:",
+  "      gates: [voltage]",
+  "",
+].join("\n");
+
 function createProductionAdapter(input: {
   configDirectory: string;
   bundle: DesktopStationVerifiedRevisionBundle;
@@ -420,6 +499,659 @@ describe("reviewed Station safety provider package promotion", () => {
         promotion: { providerResolved: false, controlReadiness: "provider-unavailable" },
       },
     });
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
+describe("public reviewed Station safety provider package management", () => {
+  it("exposes package RPCs and the manifest-last install fault phase in typed public contracts", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-contract-"));
+    roots.push(root);
+    const sourcePath = join(root, "provider-package-contract.ts");
+    const contractPath = join(process.cwd(), "src", "desktop", "contract.js");
+    const servicePath = join(process.cwd(), "src", "desktop", "station-safety-provider-package-service.js");
+    writeFileSync(sourcePath, [
+      `import type { DesktopRequestPayloads, DesktopResponsePayloads } from ${JSON.stringify(contractPath)};`,
+      `import { DesktopStationSafetyProviderPackageService } from ${JSON.stringify(servicePath)};`,
+      `const review: DesktopRequestPayloads["station.safetyProvider.package.review"] = { sourcePath: "/selected/provider" };`,
+      `const install: DesktopRequestPayloads["station.safetyProvider.package.install"] = { reviewToken: "exact-token", confirmed: true };`,
+      `const list: DesktopRequestPayloads["station.safetyProvider.package.list"] = {};`,
+      `declare const reviewed: DesktopResponsePayloads["station.safetyProvider.package.review"];`,
+      `declare const installed: DesktopResponsePayloads["station.safetyProvider.package.install"];`,
+      `declare const listed: DesktopResponsePayloads["station.safetyProvider.package.list"];`,
+      `const service = new DesktopStationSafetyProviderPackageService({ configDirectory: "/tmp/qdevbot-provider-contract", faultInjector: (phase) => { const exact: "after-provider-publish" = phase; void exact; } });`,
+      "void review; void install; void list; void reviewed; void installed; void listed; void service;",
+      "",
+    ].join("\n"));
+    try {
+      execFileSync(
+        join(process.cwd(), "node_modules", ".bin", "tsc"),
+        [
+          "--noEmit", "--strict", "--target", "ES2022", "--module", "NodeNext",
+          "--moduleResolution", "NodeNext", "--skipLibCheck", sourcePath,
+        ],
+        { cwd: process.cwd(), encoding: "utf8", stdio: "pipe" },
+      );
+    } catch (error) {
+      const compile = error as { stdout?: string; stderr?: string };
+      throw new Error(`${compile.stdout ?? ""}\n${compile.stderr ?? ""}`.trim());
+    }
+  });
+
+  it("reviews, atomically installs, lists, and resolves an exact package without executing provider.mjs", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-public-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const marker = join(root, "provider-source-executed.txt");
+    const source = providerSource(marker);
+    const providerId = "reviewed.public-provider";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const fingerprint = runtime();
+    const bundle = verifiedBundle({ providerId, providerRevision, runtimeFingerprint: fingerprint });
+    const adapter = createProductionAdapter({
+      configDirectory,
+      bundle,
+      runtimeFingerprint: fingerprint,
+      staticReadiness: "driver-unverified",
+    });
+
+    const reviewed = await reviewProviderPackage(adapter, sourcePath);
+    expect(reviewed).toMatchObject({
+      ok: true,
+      payload: {
+        review: {
+          schemaVersion: "qdevbot.station-safety-provider-package-review/1",
+          providerId,
+          providerRevision,
+          implementationSha256: providerRevision,
+          provenance: "station-owned-reviewed-package",
+          entrypoint: "provider.mjs",
+          source: {
+            packageRealPath: realpathSync(sourcePath),
+            manifestSha256: sha256(readFileSync(join(sourcePath, "manifest.json"))),
+            entrypointSha256: providerRevision,
+          },
+          target: {
+            providerId,
+            providerRevision,
+            implementationSha256: providerRevision,
+            packageRelativePath: `station-safety/providers/${providerId}/${providerRevision}`,
+          },
+          reviewToken: expect.any(String),
+          expiresAt: expect.any(String),
+        },
+      },
+    });
+    expect(existsSync(marker)).toBe(false);
+    const review = (reviewed.payload as any).review;
+    expect(Date.parse(review.expiresAt)).toBeGreaterThan(Date.now());
+
+    const installed = await adapter.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    }));
+    expect(installed).toMatchObject({
+      ok: true,
+      payload: {
+        package: {
+          providerId,
+          providerRevision,
+          implementationSha256: providerRevision,
+          provenance: "station-owned-reviewed-package",
+          packageRelativePath: `station-safety/providers/${providerId}/${providerRevision}`,
+          valid: true,
+          activeResolvable: true,
+        },
+      },
+    });
+    const targetPath = join(configDirectory, "station-safety", "providers", providerId, providerRevision);
+    expect(lstatSync(targetPath).isSymbolicLink()).toBe(false);
+    expect(statSync(targetPath).mode & 0o777).toBe(0o700);
+    expect(statSync(join(targetPath, "manifest.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(targetPath, "provider.mjs")).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(targetPath, "manifest.json"))).toEqual(readFileSync(join(sourcePath, "manifest.json")));
+    expect(readFileSync(join(targetPath, "provider.mjs"))).toEqual(readFileSync(join(sourcePath, "provider.mjs")));
+    expect(readdirSync(join(configDirectory, "station-safety", "providers", providerId)))
+      .toEqual([providerRevision]);
+    expect(existsSync(marker)).toBe(false);
+
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.list", {}))).toMatchObject({
+      ok: true,
+      payload: {
+        packages: [{
+          providerId,
+          providerRevision,
+          implementationSha256: providerRevision,
+          provenance: "station-owned-reviewed-package",
+          packageRelativePath: `station-safety/providers/${providerId}/${providerRevision}`,
+          valid: true,
+          activeResolvable: true,
+          issues: [],
+        }],
+      },
+    });
+    expect(await adapter.handle(request("station.revision.promote", {
+      stationRevisionId: bundle.revision.stationRevisionId,
+    }))).toMatchObject({
+      ok: true,
+      payload: {
+        station: { controlReadiness: "driver-unverified" },
+        promotion: { providerResolved: true, controlReadiness: "driver-unverified" },
+      },
+    });
+    expect(existsSync(marker)).toBe(false);
+
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/used|replay|expired|invalid/i) } });
+    expect(readFileSync(join(targetPath, "provider.mjs"))).toEqual(Buffer.from(source));
+  });
+
+  it("rejects symlink-selected packages and entrypoints at the public review boundary without execution", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-public-symlink-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const marker = join(root, "provider-source-executed.txt");
+    const source = providerSource(marker);
+    const providerId = "reviewed.symlink-provider";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const fingerprint = runtime();
+    const bundle = verifiedBundle({ providerId, providerRevision, runtimeFingerprint: fingerprint });
+    const adapter = createProductionAdapter({ configDirectory, bundle, runtimeFingerprint: fingerprint, staticReadiness: "driver-unverified" });
+    const linkedPackage = join(root, "selected-provider-link");
+    symlinkSync(sourcePath, linkedPackage);
+
+    expect(await reviewProviderPackage(adapter, linkedPackage)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/symbolic|symlink|regular.*directory|unsafe/i) },
+    });
+    const linkedEntrypointTarget = join(root, "linked-provider.mjs");
+    writeFileSync(linkedEntrypointTarget, source);
+    chmodSync(linkedEntrypointTarget, 0o600);
+    rmSync(join(sourcePath, "provider.mjs"));
+    symlinkSync(linkedEntrypointTarget, join(sourcePath, "provider.mjs"));
+    expect(await reviewProviderPackage(adapter, sourcePath)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/linked|symbolic|symlink|regular/i) },
+    });
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(join(configDirectory, "station-safety", "providers", providerId, providerRevision))).toBe(false);
+  });
+
+  it("requires literal confirmation and exact request shapes without consuming a valid review token", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-public-shape-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const source = providerSource(join(root, "provider-source-executed.txt"));
+    const providerId = "reviewed.shape-provider";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const fingerprint = runtime();
+    const bundle = verifiedBundle({ providerId, providerRevision, runtimeFingerprint: fingerprint });
+    const adapter = createProductionAdapter({ configDirectory, bundle, runtimeFingerprint: fingerprint, staticReadiness: "driver-unverified" });
+
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.review", {
+      sourcePath,
+      trusted: true,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown fields|invalid/i) } });
+    const reviewed = await reviewProviderPackage(adapter, sourcePath);
+    expect(reviewed.ok).toBe(true);
+    const reviewToken = (reviewed.payload as any).review.reviewToken as string;
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken: `${reviewToken}x`,
+      confirmed: true,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/token|unknown|invalid/i) } });
+    for (const payload of [
+      { reviewToken, confirmed: false },
+      { reviewToken },
+      { reviewToken, confirmed: "true" },
+      { reviewToken, confirmed: true, providerId },
+    ]) {
+      expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", payload))).toMatchObject({
+        ok: false,
+        error: { message: expect.stringMatching(/confirm|unknown fields|invalid/i) },
+      });
+    }
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.list", { includeInvalid: false })))
+      .toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown fields|invalid/i) } });
+
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken,
+      confirmed: true,
+    }))).toMatchObject({ ok: true, payload: { package: { providerId, valid: true } } });
+  });
+
+  it("rejects review-token replay by another Adapter without consuming the issuing Adapter token", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-public-cross-adapter-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const source = providerSource(join(root, "provider-source-executed.txt"));
+    const providerId = "reviewed.adapter-bound-provider";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const fingerprint = runtime();
+    const bundle = verifiedBundle({ providerId, providerRevision, runtimeFingerprint: fingerprint });
+    const issuer = createProductionAdapter({ configDirectory, bundle, runtimeFingerprint: fingerprint, staticReadiness: "driver-unverified" });
+    const other = createProductionAdapter({ configDirectory, bundle, runtimeFingerprint: fingerprint, staticReadiness: "driver-unverified" });
+    const reviewed = await reviewProviderPackage(issuer, sourcePath);
+    expect(reviewed.ok).toBe(true);
+    const reviewToken = (reviewed.payload as any).review.reviewToken as string;
+
+    expect(await other.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken,
+      confirmed: true,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown|invalid|replay/i) } });
+    expect(existsSync(join(configDirectory, "station-safety", "providers", providerId, providerRevision))).toBe(false);
+    expect(await issuer.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken,
+      confirmed: true,
+    }))).toMatchObject({ ok: true, payload: { package: { providerId, valid: true } } });
+  });
+
+  it("expires review tokens and leaves no partial target package", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-08-05T00:00:00.000Z"));
+      const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-public-expiry-"));
+      roots.push(root);
+      const configDirectory = join(root, "config");
+      mkdirSync(configDirectory, { recursive: true });
+      const source = providerSource(join(root, "provider-source-executed.txt"));
+      const providerId = "reviewed.expiring-provider";
+      const providerRevision = sha256(source);
+      const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+      const fingerprint = runtime();
+      const bundle = verifiedBundle({ providerId, providerRevision, runtimeFingerprint: fingerprint });
+      const adapter = createProductionAdapter({ configDirectory, bundle, runtimeFingerprint: fingerprint, staticReadiness: "driver-unverified" });
+      const reviewed = await reviewProviderPackage(adapter, sourcePath);
+      expect(reviewed.ok).toBe(true);
+      const reviewToken = (reviewed.payload as any).review.reviewToken as string;
+      vi.setSystemTime(new Date("2026-08-06T00:00:00.000Z"));
+
+      expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", {
+        reviewToken,
+        confirmed: true,
+      }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/expired|invalid/i) } });
+      expect(existsSync(join(configDirectory, "station-safety", "providers", providerId, providerRevision))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["entrypoint source", "source"],
+    ["manifest tuple", "tuple"],
+    ["manifest implementation hash", "hash"],
+  ] as const)("fails closed when the reviewed %s drifts before install", async (_label, mutation) => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-public-drift-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const marker = join(root, "provider-source-executed.txt");
+    const source = providerSource(marker);
+    const providerId = "reviewed.drift-provider";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const fingerprint = runtime();
+    const bundle = verifiedBundle({ providerId, providerRevision, runtimeFingerprint: fingerprint });
+    const adapter = createProductionAdapter({ configDirectory, bundle, runtimeFingerprint: fingerprint, staticReadiness: "driver-unverified" });
+    const reviewed = await reviewProviderPackage(adapter, sourcePath);
+    expect(reviewed.ok).toBe(true);
+    const reviewToken = (reviewed.payload as any).review.reviewToken as string;
+    if (mutation === "source") {
+      writeFileSync(join(sourcePath, "provider.mjs"), `${source}\n// drifted after review\n`);
+      chmodSync(join(sourcePath, "provider.mjs"), 0o600);
+    } else {
+      const manifest = JSON.parse(readFileSync(join(sourcePath, "manifest.json"), "utf8"));
+      if (mutation === "tuple") manifest.providerId = "reviewed.other-provider";
+      else manifest.implementationSha256 = sha256("wrong implementation");
+      writeFileSync(join(sourcePath, "manifest.json"), JSON.stringify(manifest));
+      chmodSync(join(sourcePath, "manifest.json"), 0o600);
+    }
+
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken,
+      confirmed: true,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/changed|drift|stale|hash|identity|invalid/i) } });
+    const targetPath = join(configDirectory, "station-safety", "providers", providerId, providerRevision);
+    expect(existsSync(targetPath)).toBe(false);
+    const providerRoot = join(configDirectory, "station-safety", "providers", providerId);
+    if (existsSync(providerRoot)) expect(readdirSync(providerRoot).filter((name) => name.startsWith(".install-"))).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("revalidates installed packages for list and promotion instead of trusting stale catalog state", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-public-list-drift-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const marker = join(root, "provider-source-executed.txt");
+    const source = providerSource(marker);
+    const providerId = "reviewed.list-provider";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const fingerprint = runtime();
+    const bundle = verifiedBundle({ providerId, providerRevision, runtimeFingerprint: fingerprint });
+    const adapter = createProductionAdapter({ configDirectory, bundle, runtimeFingerprint: fingerprint, staticReadiness: "provider-unavailable" });
+    const reviewed = await reviewProviderPackage(adapter, sourcePath);
+    expect(reviewed.ok).toBe(true);
+    const reviewToken = (reviewed.payload as any).review.reviewToken as string;
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken,
+      confirmed: true,
+    }))).toMatchObject({ ok: true });
+    const targetPath = join(configDirectory, "station-safety", "providers", providerId, providerRevision);
+    writeFileSync(join(targetPath, "provider.mjs"), `${source}\n// installed package drift\n`);
+    chmodSync(join(targetPath, "provider.mjs"), 0o600);
+
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.list", {}))).toMatchObject({
+      ok: true,
+      payload: {
+        packages: [{
+          providerId,
+          providerRevision,
+          valid: false,
+          activeResolvable: false,
+          issues: [expect.stringMatching(/hash|changed|drift|invalid/i)],
+        }],
+      },
+    });
+    expect(await adapter.handle(request("station.revision.promote", {
+      stationRevisionId: bundle.revision.stationRevisionId,
+    }))).toMatchObject({
+      ok: true,
+      payload: {
+        station: { controlReadiness: "provider-unavailable" },
+        promotion: { providerResolved: false, controlReadiness: "provider-unavailable" },
+      },
+    });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("feeds public package installation into the production default Station draft validator and revokes it after drift", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-production-validator-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const marker = join(root, "provider-source-executed.txt");
+    const source = providerSource(marker);
+    const providerId = "reviewed.production-validator";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const selectedPython = process.env.QDEVBOT_DESKTOP_PYTHON
+      ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const condaPath = dirname(dirname(selectedPython));
+    const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({
+      configDirectory,
+      processEnvironment: {},
+      condaEnvironmentRunner: () => [condaPath],
+    });
+    const adapter = new DesktopAdapter({
+      configService: new DesktopConfigService(configDirectory),
+      runtimeEnvironmentService,
+    });
+    expect(await adapter.handle(packageRequest("runtime.environment.select", {
+      kind: "conda",
+      path: condaPath,
+    }))).toMatchObject({ ok: true, payload: { environment: { selected: true, status: "ready" } } });
+    const reviewed = await reviewProviderPackage(adapter, sourcePath);
+    expect(reviewed.ok).toBe(true);
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken: (reviewed.payload as any).review.reviewToken,
+      confirmed: true,
+    }))).toMatchObject({ ok: true, payload: { package: { activeResolvable: true } } });
+
+    const validationPayload = {
+      name: "Production provider validator",
+      stationYaml: productionValidationStationYaml,
+      controlDescriptorJson: JSON.stringify(providerControlDescriptor(providerId, providerRevision)),
+    };
+    expect(await adapter.handle(packageRequest("station.draft.validate", validationPayload))).toMatchObject({
+      ok: true,
+      payload: {
+        validation: {
+          importable: true,
+          controlReady: false,
+          controlReadiness: "driver-unverified",
+          userDriverCodeExecuted: false,
+        },
+      },
+    });
+    expect(existsSync(marker)).toBe(false);
+
+    const installedEntrypoint = join(
+      configDirectory,
+      "station-safety",
+      "providers",
+      providerId,
+      providerRevision,
+      "provider.mjs",
+    );
+    writeFileSync(installedEntrypoint, `${source}\n// drift after successful validation\n`);
+    chmodSync(installedEntrypoint, 0o600);
+    expect(await adapter.handle(packageRequest("station.draft.validate", validationPayload))).toMatchObject({
+      ok: true,
+      payload: {
+        validation: {
+          importable: true,
+          controlReady: false,
+          controlReadiness: "provider-unavailable",
+          userDriverCodeExecuted: false,
+        },
+      },
+    });
+    expect(existsSync(marker)).toBe(false);
+  }, 30_000);
+
+  it("never overwrites an existing exact target when a fresh public review token is installed", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-existing-target-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const marker = join(root, "provider-source-executed.txt");
+    const source = providerSource(marker);
+    const providerId = "reviewed.existing-target";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const fingerprint = runtime();
+    const bundle = verifiedBundle({ providerId, providerRevision, runtimeFingerprint: fingerprint });
+    const adapter = createProductionAdapter({ configDirectory, bundle, runtimeFingerprint: fingerprint, staticReadiness: "driver-unverified" });
+    const firstReview = await reviewProviderPackage(adapter, sourcePath);
+    const firstToken = (firstReview.payload as any).review.reviewToken as string;
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken: firstToken,
+      confirmed: true,
+    }))).toMatchObject({ ok: true });
+    const targetPath = join(configDirectory, "station-safety", "providers", providerId, providerRevision);
+    const targetSnapshot = () => ({
+      entries: readdirSync(targetPath).sort(),
+      directoryIdentity: (() => {
+        const value = statSync(targetPath);
+        return { dev: value.dev, ino: value.ino, nlink: value.nlink, mode: value.mode & 0o777, mtimeMs: value.mtimeMs, ctimeMs: value.ctimeMs };
+      })(),
+      manifest: readFileSync(join(targetPath, "manifest.json")),
+      manifestIdentity: (() => {
+        const value = statSync(join(targetPath, "manifest.json"));
+        return { dev: value.dev, ino: value.ino, nlink: value.nlink, mode: value.mode & 0o777, size: value.size, mtimeMs: value.mtimeMs, ctimeMs: value.ctimeMs };
+      })(),
+      entrypoint: readFileSync(join(targetPath, "provider.mjs")),
+      entrypointIdentity: (() => {
+        const value = statSync(join(targetPath, "provider.mjs"));
+        return { dev: value.dev, ino: value.ino, nlink: value.nlink, mode: value.mode & 0o777, size: value.size, mtimeMs: value.mtimeMs, ctimeMs: value.ctimeMs };
+      })(),
+    });
+    const before = targetSnapshot();
+    const freshReview = await reviewProviderPackage(adapter, sourcePath);
+    const freshToken = (freshReview.payload as any).review.reviewToken as string;
+    expect(freshToken).not.toBe(firstToken);
+
+    expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", {
+      reviewToken: freshToken,
+      confirmed: true,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/exists|overwrite|target/i) } });
+    expect(targetSnapshot()).toEqual(before);
+    const providerRoot = join(configDirectory, "station-safety", "providers", providerId);
+    expect(readdirSync(providerRoot).filter((name) => name.startsWith(".install-") || name.endsWith(".temp"))).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it.each([
+    ["package directory permissions", "directory-permissions"],
+    ["manifest permissions", "manifest-permissions"],
+    ["entrypoint permissions", "entrypoint-permissions"],
+    ["manifest hardlink", "manifest-hardlink"],
+    ["entrypoint hardlink", "entrypoint-hardlink"],
+  ] as const)("rejects unsafe public review source %s without execution or installation", async (_label, mutation) => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-public-source-negative-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const marker = join(root, "provider-source-executed.txt");
+    const source = providerSource(marker);
+    const providerId = "reviewed.source-negative";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    if (mutation === "directory-permissions") chmodSync(sourcePath, 0o755);
+    if (mutation === "manifest-permissions") chmodSync(join(sourcePath, "manifest.json"), 0o644);
+    if (mutation === "entrypoint-permissions") chmodSync(join(sourcePath, "provider.mjs"), 0o644);
+    if (mutation === "manifest-hardlink") linkSync(join(sourcePath, "manifest.json"), join(root, "manifest-hardlink.json"));
+    if (mutation === "entrypoint-hardlink") linkSync(join(sourcePath, "provider.mjs"), join(root, "provider-hardlink.mjs"));
+    const fingerprint = runtime();
+    const bundle = verifiedBundle({ providerId, providerRevision, runtimeFingerprint: fingerprint });
+    const adapter = createProductionAdapter({ configDirectory, bundle, runtimeFingerprint: fingerprint, staticReadiness: "driver-unverified" });
+
+    expect(await reviewProviderPackage(adapter, sourcePath)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/private|permission|0600|0700|linked|link/i) },
+    });
+    expect(existsSync(join(configDirectory, "station-safety", "providers", providerId, providerRevision))).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("keeps a manifest-last partial target fail-closed while cleaning only random staging after a provider-publish fault", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-publish-fault-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const marker = join(root, "provider-source-executed.txt");
+    const source = providerSource(marker);
+    const providerId = "reviewed.publish-fault";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const observedPhases: string[] = [];
+    const service = new DesktopStationSafetyProviderPackageService({
+      configDirectory,
+      faultInjector: (phase) => {
+        observedPhases.push(phase);
+        if (phase === "after-provider-publish") throw new Error("injected after provider publish");
+      },
+    });
+    const review = service.review(sourcePath);
+
+    expect(() => service.install(review.reviewToken)).toThrow(/injected after provider publish/i);
+    expect(observedPhases).toContain("after-provider-publish");
+    const providerRoot = join(configDirectory, "station-safety", "providers", providerId);
+    const targetPath = join(providerRoot, providerRevision);
+    expect(readdirSync(targetPath)).toEqual(["provider.mjs"]);
+    expect(readFileSync(join(targetPath, "provider.mjs"))).toEqual(Buffer.from(source));
+    expect(existsSync(join(targetPath, "manifest.json"))).toBe(false);
+    expect(readdirSync(providerRoot).filter((name) => name.startsWith(".install-") || name.endsWith(".temp"))).toEqual([]);
+    expect(service.list()).toEqual([expect.objectContaining({
+      providerId,
+      providerRevision,
+      valid: false,
+      activeResolvable: false,
+      issues: [expect.any(String)],
+    })]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("preserves foreign content injected into a claimed target while cleaning only its own manifest-last files", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-foreign-publish-fault-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const marker = join(root, "provider-source-executed.txt");
+    const source = providerSource(marker);
+    const providerId = "reviewed.foreign-publish-fault";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const targetPath = join(configDirectory, "station-safety", "providers", providerId, providerRevision);
+    const sentinelPath = join(targetPath, "foreign-sentinel.txt");
+    const service = new DesktopStationSafetyProviderPackageService({
+      configDirectory,
+      faultInjector: (phase) => {
+        if (phase !== "after-provider-publish") return;
+        writeFileSync(sentinelPath, "foreign content must survive\n", { mode: 0o600 });
+        chmodSync(sentinelPath, 0o600);
+        throw new Error("injected foreign sentinel after provider publish");
+      },
+    });
+    const review = service.review(sourcePath);
+
+    expect(() => service.install(review.reviewToken)).toThrow(/foreign sentinel/i);
+    expect(existsSync(targetPath)).toBe(true);
+    expect(readdirSync(targetPath).sort()).toEqual(["foreign-sentinel.txt", "provider.mjs"]);
+    expect(readFileSync(sentinelPath, "utf8")).toBe("foreign content must survive\n");
+    expect(readFileSync(join(targetPath, "provider.mjs"))).toEqual(Buffer.from(source));
+    expect(existsSync(join(targetPath, "manifest.json"))).toBe(false);
+    const providerRoot = join(configDirectory, "station-safety", "providers", providerId);
+    expect(readdirSync(providerRoot).filter((name) => name.startsWith(".install-") || name.endsWith(".temp"))).toEqual([]);
+    expect(service.list()).toEqual([expect.objectContaining({
+      providerId,
+      providerRevision,
+      valid: false,
+      activeResolvable: false,
+      issues: [expect.any(String)],
+    })]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("never unlinks a foreign same-name provider replacement after the target publish boundary", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-provider-package-same-name-replacement-"));
+    roots.push(root);
+    const configDirectory = join(root, "config");
+    mkdirSync(configDirectory, { recursive: true });
+    const marker = join(root, "provider-source-executed.txt");
+    const source = providerSource(marker);
+    const providerId = "reviewed.same-name-replacement";
+    const providerRevision = sha256(source);
+    const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
+    const targetPath = join(configDirectory, "station-safety", "providers", providerId, providerRevision);
+    const installedEntrypoint = join(targetPath, "provider.mjs");
+    const foreignSource = "foreign same-name content must survive\n";
+    const service = new DesktopStationSafetyProviderPackageService({
+      configDirectory,
+      faultInjector: (phase) => {
+        if (phase !== "after-provider-publish") return;
+        rmSync(installedEntrypoint);
+        writeFileSync(installedEntrypoint, foreignSource, { mode: 0o600 });
+        chmodSync(installedEntrypoint, 0o600);
+        throw new Error("injected same-name foreign replacement");
+      },
+    });
+    const review = service.review(sourcePath);
+
+    expect(() => service.install(review.reviewToken)).toThrow(/same-name foreign replacement|changed ownership.*preserved/i);
+    expect(readdirSync(targetPath)).toEqual(["provider.mjs"]);
+    expect(readFileSync(installedEntrypoint, "utf8")).toBe(foreignSource);
+    expect(existsSync(join(targetPath, "manifest.json"))).toBe(false);
+    const providerRoot = join(configDirectory, "station-safety", "providers", providerId);
+    expect(readdirSync(providerRoot).filter((name) => name.startsWith(".install-") || name.endsWith(".temp"))).toEqual([]);
+    expect(service.list()).toEqual([expect.objectContaining({
+      providerId,
+      providerRevision,
+      valid: false,
+      activeResolvable: false,
+      issues: [expect.any(String)],
+    })]);
     expect(existsSync(marker)).toBe(false);
   });
 });

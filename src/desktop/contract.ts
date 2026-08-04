@@ -1056,6 +1056,39 @@ export interface DesktopInitializePayload {
   stationHealth?: DesktopStationHealth;
 }
 
+export interface DesktopStationSafetyProviderPackageReview {
+  schemaVersion: "qdevbot.station-safety-provider-package-review/1";
+  providerId: string;
+  providerRevision: string;
+  implementationSha256: string;
+  provenance: "station-owned-reviewed-package";
+  entrypoint: "provider.mjs";
+  source: {
+    packageRealPath: string;
+    manifestSha256: string;
+    entrypointSha256: string;
+  };
+  target: {
+    providerId: string;
+    providerRevision: string;
+    implementationSha256: string;
+    packageRelativePath: string;
+  };
+  reviewToken: string;
+  expiresAt: string;
+}
+
+export interface DesktopStationSafetyProviderPackageSummary {
+  providerId: string;
+  providerRevision: string;
+  implementationSha256: string;
+  provenance: "station-owned-reviewed-package";
+  packageRelativePath: string;
+  valid: boolean;
+  activeResolvable: boolean;
+  issues: string[];
+}
+
 export interface DesktopRequestPayloads {
   initialize: DesktopInitializePayload;
   prompt: { text: string };
@@ -1201,6 +1234,9 @@ export interface DesktopRequestPayloads {
   "station.revision.list": Record<string, never>;
   "station.revision.get": { stationRevisionId: string };
   "station.revision.promote": { stationRevisionId: string };
+  "station.safetyProvider.package.review": { sourcePath: string };
+  "station.safetyProvider.package.install": { reviewToken: string; confirmed: true };
+  "station.safetyProvider.package.list": Record<string, never>;
   "station.revision.executionTrust.review": { stationRevisionId: string };
   "station.revision.executionTrust.confirm": {
     stationRevisionId: string;
@@ -1440,6 +1476,9 @@ export interface DesktopResponsePayloads {
   "station.revision.list": { revisions: DesktopStationRevision[] };
   "station.revision.get": { revision: DesktopStationRevision };
   "station.revision.promote": { station: DesktopStationSummary; promotion: DesktopStationPromotionEvidence };
+  "station.safetyProvider.package.review": { review: DesktopStationSafetyProviderPackageReview };
+  "station.safetyProvider.package.install": { package: DesktopStationSafetyProviderPackageSummary };
+  "station.safetyProvider.package.list": { packages: DesktopStationSafetyProviderPackageSummary[] };
   "station.revision.executionTrust.review": { review: DesktopStationDriverExecutionTrustReview };
   "station.revision.executionTrust.confirm": { authorization: DesktopStationDriverExecutionAuthorization };
   "station.driver.probe": { station: DesktopStationSummary; probe: DesktopStationDriverProbeEvidence };
@@ -1825,6 +1864,9 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.revision.list": true,
   "station.revision.get": true,
   "station.revision.promote": true,
+  "station.safetyProvider.package.review": true,
+  "station.safetyProvider.package.install": true,
+  "station.safetyProvider.package.list": true,
   "station.revision.executionTrust.review": true,
   "station.revision.executionTrust.confirm": true,
   "station.driver.probe": true,

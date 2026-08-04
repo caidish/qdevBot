@@ -61,6 +61,7 @@ import { DesktopStationDriverAssistantService } from "./station-driver-assistant
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "./station-promotion-service.js";
 import { isReviewedStationSafetyProviderPackageAvailable } from "./station-safety-provider-package-loader.js";
+import { DesktopStationSafetyProviderPackageService } from "./station-safety-provider-package-service.js";
 import { DesktopStationDriverProbeService } from "./station-driver-probe-service.js";
 import { DesktopStationConnectivityService } from "./station-connectivity-service.js";
 import {
@@ -801,6 +802,7 @@ export class DesktopAdapter {
   private readonly stationDriverAssistantService: DesktopStationDriverAssistantService;
   private readonly stationDriverCapabilityService: DesktopStationDriverCapabilityService;
   private readonly stationProfileRevisionService: DesktopStationProfileRevisionService;
+  private readonly stationSafetyProviderPackageService: DesktopStationSafetyProviderPackageService;
   private readonly stationDriverProbeReceiptVerifier: DesktopStationDriverProbeReceiptVerifier;
   private readonly stationDriverProbeRuntimeVerifier: DesktopStationDriverProbeRuntimeVerifier;
   private readonly stationDriverExecutionAuthorizationReceiptVerifier: DesktopStationDriverExecutionAuthorizationReceiptVerifier;
@@ -873,6 +875,9 @@ export class DesktopAdapter {
       stationDraftService: this.stationDraftService,
       runtimeEnvironmentService: this.runtimeEnvironmentService,
       driverCapabilityService: this.stationDriverCapabilityService,
+    });
+    this.stationSafetyProviderPackageService = new DesktopStationSafetyProviderPackageService({
+      configDirectory: this.configService.configDirectory,
     });
     this.stationDriverProbeReceiptVerifier = (evidence, receipt) =>
       this.stationProfileRevisionService.verifyDriverProbeReceipt(evidence, receipt);
@@ -2035,6 +2040,38 @@ export class DesktopAdapter {
           const revision = this.stationProfileRevisionService
             .getVerifiedCommittedRevisionBundle(payload.stationRevisionId).revision;
           return this.success(request, { revision }) as DesktopResponse<M>;
+        }
+        case "station.safetyProvider.package.review": {
+          const payload = request.payload as Record<string, unknown>;
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload)
+            || Object.keys(payload).length !== 1
+            || Object.keys(payload)[0] !== "sourcePath"
+            || typeof payload.sourcePath !== "string"
+          ) throw new Error("Station safety provider package review request is invalid or contains unknown fields.");
+          const review = this.stationSafetyProviderPackageService.review(payload.sourcePath);
+          return this.success(request, { review }) as DesktopResponse<M>;
+        }
+        case "station.safetyProvider.package.install": {
+          const payload = request.payload as Record<string, unknown>;
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload)
+            || Object.keys(payload).length !== 2
+            || Object.keys(payload).some((key) => !["reviewToken", "confirmed"].includes(key))
+            || typeof payload.reviewToken !== "string"
+            || payload.confirmed !== true
+          ) throw new Error("Station safety provider package install requires exact fields and literal confirmation.");
+          const installedPackage = this.stationSafetyProviderPackageService.install(payload.reviewToken);
+          return this.success(request, { package: installedPackage }) as DesktopResponse<M>;
+        }
+        case "station.safetyProvider.package.list": {
+          const payload = request.payload as Record<string, unknown>;
+          if (!payload || typeof payload !== "object" || Array.isArray(payload) || Object.keys(payload).length !== 0) {
+            throw new Error("Station safety provider package list request is invalid or contains unknown fields.");
+          }
+          return this.success(request, {
+            packages: this.stationSafetyProviderPackageService.list(),
+          }) as DesktopResponse<M>;
         }
         case "station.revision.executionTrust.review": {
           const payload = request.payload as DesktopRequest<"station.revision.executionTrust.review">["payload"];
