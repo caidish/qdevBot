@@ -220,6 +220,49 @@ export interface DesktopStationDriverExecutionAuthorizationReceipt {
   recordMac: string;
 }
 
+export interface DesktopStationConnectivityAuthority {
+  stationId: string;
+  stationRevisionId: string;
+  manifestSha256: string;
+  runtimeFingerprintHash: string;
+  driverRevisionId: string;
+  sourceSha256: string;
+}
+
+export interface DesktopStationConnectivityReview {
+  schemaVersion: "qdevbot.station-connectivity-review/1";
+  confirmationToken: string;
+  expiresAt: string;
+  authority: DesktopStationConnectivityAuthority;
+  operation: {
+    instrumentNames: string[];
+    resource: { kind: "visa"; resourceId: string; address: string; discoveryId?: string };
+    query: "*IDN?";
+    readOnly: true;
+  };
+  policy: {
+    driverCodeExecuted: false;
+    settingCommandAllowed: false;
+    resetCommandAllowed: false;
+    networkScanAllowed: false;
+  };
+}
+
+export interface DesktopStationConnectivityEvidence {
+  schemaVersion: "qdevbot.station-connectivity-evidence/1";
+  authority: DesktopStationConnectivityAuthority;
+  operationId: string;
+  checkedAt: string;
+  query: "*IDN?";
+  identity: string;
+  connectivity: "reachable";
+  driverCodeExecuted: false;
+  deviceCommandSent: true;
+  settingCommandSent: false;
+  resetCommandSent: false;
+  networkScanPerformed: false;
+}
+
 export type DesktopStationDriverProbeFailureCode =
   | "sandbox-unavailable"
   | "sandbox-attestation-failed"
@@ -1165,6 +1208,14 @@ export interface DesktopRequestPayloads {
     confirmed: boolean;
   };
   "station.driver.probe": { stationId: string; stationRevisionId: string };
+  "station.connectivity.review": { stationId: string; stationRevisionId: string; driverRevisionId: string };
+  "station.connectivity.confirm": {
+    stationId: string;
+    stationRevisionId: string;
+    driverRevisionId: string;
+    confirmationToken: string;
+    confirmed: boolean;
+  };
   "station.assistant.driver.review.confirm": {
     draftId: string;
     expectedRevision: number;
@@ -1391,6 +1442,8 @@ export interface DesktopResponsePayloads {
   "station.revision.executionTrust.review": { review: DesktopStationDriverExecutionTrustReview };
   "station.revision.executionTrust.confirm": { authorization: DesktopStationDriverExecutionAuthorization };
   "station.driver.probe": { station: DesktopStationSummary; probe: DesktopStationDriverProbeEvidence };
+  "station.connectivity.review": { review: DesktopStationConnectivityReview };
+  "station.connectivity.confirm": { evidence: DesktopStationConnectivityEvidence };
   "station.assistant.driver.review.confirm": { draft: DesktopStationAssistantDraft };
   "station.resource.discover": { discovery: DesktopStationResourceDiscovery };
   "station.resource.identityQuery": {
@@ -1773,6 +1826,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.revision.executionTrust.review": true,
   "station.revision.executionTrust.confirm": true,
   "station.driver.probe": true,
+  "station.connectivity.review": true,
+  "station.connectivity.confirm": true,
   "station.assistant.driver.review.confirm": true,
   "station.resource.discover": true,
   "station.resource.identityQuery": true,

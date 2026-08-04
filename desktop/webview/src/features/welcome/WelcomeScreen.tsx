@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import type { DesktopStationSummary } from "../../../../../src/desktop/contract";
 import { useDesktopState, useDesktopStore, type WelcomeSection } from "../../state/desktop-store";
 import { ExecutionTrustDialog } from "../station/ExecutionTrustDialog";
+import { ConnectivityDialog } from "../station/ConnectivityDialog";
 import { StationAssistant } from "../station/StationAssistant";
 import { StationBuilder } from "./StationBuilder";
 
@@ -497,6 +498,10 @@ function StationsPanel() {
   const trustStation = trustStationId
     ? stations.find((station) => station.stationId === trustStationId) ?? null
     : null;
+  const [connectivityTarget, setConnectivityTarget] = useState<{ stationId: string; driverRevisionId: string } | null>(null);
+  const connectivityStation = connectivityTarget
+    ? stations.find((station) => station.stationId === connectivityTarget.stationId) ?? null
+    : null;
   const [peer, setPeer] = useState<"assistant" | "import" | "simulated" | null>(null);
   const [importPath, setImportPath] = useState("");
   const [importName, setImportName] = useState("");
@@ -587,13 +592,23 @@ function StationsPanel() {
                     providerResolved: {String(station.promotion.providerResolved)}
                   </span>
                   {(station.drivers ?? []).map((driver) => (
-                    <span
-                      key={driver.driverRevisionId}
-                      className={`qdb-tag${driver.probeStatus === "failed" ? " qdb-tag--danger" : driver.probeStatus === "observed" ? " qdb-tag--warn" : ""}`}
-                      title={`Driver runtime probe status: ${driver.probeStatus}`}
-                      data-testid={`station-driver-${station.stationId}-${driver.moduleName}`}
-                    >
-                      {driver.moduleName} probe:{driver.probeStatus}
+                    <span key={driver.driverRevisionId}>
+                      <span
+                        className={`qdb-tag${driver.probeStatus === "failed" ? " qdb-tag--danger" : driver.probeStatus === "observed" ? " qdb-tag--warn" : ""}`}
+                        title={`Driver runtime probe status: ${driver.probeStatus}`}
+                        data-testid={`station-driver-${station.stationId}-${driver.moduleName}`}
+                      >
+                        {driver.moduleName} probe:{driver.probeStatus}
+                      </span>
+                      {station.executionTrustStatus === "authorized" && (
+                        <button
+                          className="qdb-button"
+                          onClick={() => setConnectivityTarget({ stationId: station.stationId, driverRevisionId: driver.driverRevisionId })}
+                          data-testid={`station-connectivity-review-${station.stationId}-${driver.moduleName}`}
+                        >
+                          Read-only connectivity…
+                        </button>
+                      )}
                     </span>
                   ))}
                   <button
@@ -888,6 +903,13 @@ function StationsPanel() {
 
       {trustStation && (
         <ExecutionTrustDialog station={trustStation} onClose={() => setTrustStationId(null)} />
+      )}
+      {connectivityStation && connectivityTarget && (
+        <ConnectivityDialog
+          station={connectivityStation}
+          driverRevisionId={connectivityTarget.driverRevisionId}
+          onClose={() => setConnectivityTarget(null)}
+        />
       )}
     </section>
   );

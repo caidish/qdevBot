@@ -29,6 +29,8 @@ import type {
   DesktopStationAssistantCatalog,
   DesktopStationAssistantDraft,
   DesktopStationControlDescriptorV1,
+  DesktopStationConnectivityEvidence,
+  DesktopStationConnectivityReview,
   DesktopStationDriverAttachment,
   DesktopStationDriverEvidence,
   DesktopStationDriverExecutionAuthorization,
@@ -1107,6 +1109,18 @@ export class MockTransport implements DesktopTransport {
       case "station.driver.probe":
         return this.assistantResponse(request, () =>
           this.stationDriverProbe(request.payload as DesktopRequestPayloads["station.driver.probe"]));
+      case "station.connectivity.review":
+        return this.assistantResponse(request, () => ({
+          review: this.stationConnectivityReview(
+            request.payload as DesktopRequestPayloads["station.connectivity.review"],
+          ),
+        }));
+      case "station.connectivity.confirm":
+        return this.assistantResponse(request, () => ({
+          evidence: this.stationConnectivityConfirm(
+            request.payload as DesktopRequestPayloads["station.connectivity.confirm"],
+          ),
+        }));
       case "station.revision.executionTrust.review":
         return this.assistantResponse(request, () => ({
           review: this.executionTrustReview(
@@ -2972,6 +2986,63 @@ export class MockTransport implements DesktopTransport {
     };
     this.stations[index] = updated;
     return { station: structuredClone(updated), probe: evidence };
+  }
+
+  private stationConnectivityReview(
+    payload: DesktopRequestPayloads["station.connectivity.review"],
+  ): DesktopStationConnectivityReview {
+    const station = this.stations.find((candidate) => candidate.stationId === payload.stationId);
+    const driver = station?.drivers?.find((candidate) => candidate.driverRevisionId === payload.driverRevisionId);
+    if (!station?.promotion || station.stationRevisionId !== payload.stationRevisionId || !driver || station.executionTrustStatus !== "authorized") {
+      throw new MockAssistantError("Station connectivity authority is unavailable.", "UNKNOWN_STATION_REVISION");
+    }
+    return {
+      schemaVersion: "qdevbot.station-connectivity-review/1",
+      confirmationToken: `qdsct1_${"A".repeat(43)}`,
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      authority: {
+        stationId: station.stationId,
+        stationRevisionId: payload.stationRevisionId,
+        manifestSha256: station.stationRevisionManifestSha256!,
+        runtimeFingerprintHash: station.runtimeFingerprintHash!,
+        driverRevisionId: driver.driverRevisionId,
+        sourceSha256: driver.sourceSha256,
+      },
+      operation: {
+        instrumentNames: [driver.moduleName],
+        resource: {
+          kind: "visa",
+          resourceId: "visa-2adaf32e8cad79655a71",
+          address: "USB0::QDEVBOT::INSTR",
+        },
+        query: "*IDN?",
+        readOnly: true,
+      },
+      policy: { driverCodeExecuted: false, settingCommandAllowed: false, resetCommandAllowed: false, networkScanAllowed: false },
+    };
+  }
+
+  private stationConnectivityConfirm(
+    payload: DesktopRequestPayloads["station.connectivity.confirm"],
+  ): DesktopStationConnectivityEvidence {
+    if (!payload.confirmed || !payload.confirmationToken.startsWith("qdsct1_")) {
+      throw new MockAssistantError("Explicit connectivity confirmation is required.", "CONFIRMATION_REQUIRED");
+    }
+    const review = this.stationConnectivityReview(payload);
+    return {
+      schemaVersion: "qdevbot.station-connectivity-evidence/1",
+      authority: review.authority,
+      operationId: mockUuid(),
+      checkedAt: new Date().toISOString(),
+      query: "*IDN?",
+      identity: "QDevBot,Reviewed VISA fixture,1,1.0",
+      connectivity: "reachable",
+      driverCodeExecuted: false,
+      deviceCommandSent: true,
+      settingCommandSent: false,
+      resetCommandSent: false,
+      networkScanPerformed: false,
+    };
   }
 
   /** Fixture runtime fingerprint (identity fields only, no timestamp). */

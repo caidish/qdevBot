@@ -34,6 +34,7 @@ import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "../../src/desktop/station-promotion-service.js";
 import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
+import { DesktopStationConnectivityService } from "../../src/desktop/station-connectivity-service.js";
 import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support.mjs";
 import { GoalStore } from "../../src/goal/store.js";
 import { TodoStore } from "../../src/planning/store.js";
@@ -207,6 +208,7 @@ function setup(options: {
   stationProfileRevisionService?: DesktopStationProfileRevisionService;
   stationPromotionService?: DesktopStationPromotionService;
   stationDriverProbeService?: DesktopStationDriverProbeService;
+  stationConnectivityService?: DesktopStationConnectivityService;
   frozenControlDescriptor?: DesktopStationControlDescriptorV1;
   liveObservability?: DesktopLiveObservabilitySnapshot;
   eventObserver?: (event: DesktopEvent) => void;
@@ -340,6 +342,7 @@ function setup(options: {
     stationProfileRevisionService: options.stationProfileRevisionService,
     stationPromotionService: options.stationPromotionService,
     stationDriverProbeService: options.stationDriverProbeService,
+    stationConnectivityService: options.stationConnectivityService,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
     agentStateDirectory,
@@ -4259,6 +4262,69 @@ describe("DesktopAdapter", () => {
       rawOutput: "must-not-be-accepted",
     } as never))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/invalid|unknown/i) } });
     expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it("CONNECT-ADAPTER-1 routes exact-revision Station connectivity review and confirmation through the public adapter", async () => {
+    const stationRevisionId = "a".repeat(64);
+    const driverRevisionId = "b".repeat(64);
+    const sourceSha256 = "c".repeat(64);
+    const stationId = `qdst_${stationRevisionId}`;
+    const review = {
+      schemaVersion: "qdevbot.station-connectivity-review/1" as const,
+      confirmationToken: `qdsct1_${"A".repeat(43)}`,
+      expiresAt: "2026-08-04T12:10:00.000Z",
+      authority: {
+        stationId,
+        stationRevisionId,
+        manifestSha256: "d".repeat(64),
+        runtimeFingerprintHash: "e".repeat(64),
+        driverRevisionId,
+        sourceSha256,
+      },
+      operation: {
+        instrumentNames: ["meter"],
+        resource: { kind: "visa" as const, resourceId: "visa-reviewed", address: "USB0::1::INSTR" },
+        query: "*IDN?" as const,
+        readOnly: true as const,
+      },
+      policy: { driverCodeExecuted: false as const, settingCommandAllowed: false as const, resetCommandAllowed: false as const, networkScanAllowed: false as const },
+    };
+    const evidence = {
+      schemaVersion: "qdevbot.station-connectivity-evidence/1" as const,
+      authority: review.authority,
+      operationId: "00000000-0000-4000-8000-000000000099",
+      checkedAt: "2026-08-04T12:00:01.000Z",
+      query: "*IDN?" as const,
+      identity: "QDEV,METER,1,1.0",
+      connectivity: "reachable" as const,
+      driverCodeExecuted: false as const,
+      deviceCommandSent: true as const,
+      settingCommandSent: false as const,
+      resetCommandSent: false as const,
+      networkScanPerformed: false as const,
+    };
+    const connectivityReview = vi.fn(() => review);
+    const connectivityConfirm = vi.fn(async () => evidence);
+    const stationConnectivityService = {
+      review: connectivityReview,
+      confirm: connectivityConfirm,
+    } as unknown as DesktopStationConnectivityService;
+    const { adapter } = setup({ stationConnectivityService });
+
+    const target = { stationId, stationRevisionId, driverRevisionId };
+    expect(await adapter.handle(request("station.connectivity.review", target))).toMatchObject({
+      ok: true,
+      payload: { review: { authority: target, operation: { query: "*IDN?", readOnly: true } } },
+    });
+    const confirmation = { ...target, confirmationToken: review.confirmationToken, confirmed: true };
+    expect(await adapter.handle(request("station.connectivity.confirm", confirmation))).toMatchObject({
+      ok: true,
+      payload: { evidence: { operationId: evidence.operationId, identity: evidence.identity, networkScanPerformed: false } },
+    });
+    expect(connectivityReview).toHaveBeenCalledOnce();
+    expect(connectivityReview).toHaveBeenCalledWith(target);
+    expect(connectivityConfirm).toHaveBeenCalledOnce();
+    expect(connectivityConfirm).toHaveBeenCalledWith(confirmation);
   });
 
   it("routes Station resource discovery and a separately confirmed fixed identity query", async () => {

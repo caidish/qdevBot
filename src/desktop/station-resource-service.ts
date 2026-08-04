@@ -112,12 +112,48 @@ export class DesktopStationResourceService {
     if (resource.kind !== "visa" || !resource.identityQuerySupported) {
       throw new Error("This resource has no generic reviewed identity query; use driver-specific review instead.");
     }
+    return this.executeVisaIdentityQuery(resource, { source: "discovery" });
+  }
+
+  /** Execute the same fixed read-only query against an immutable resource
+   * already bound to a reviewed Station driver revision. No discovery or
+   * caller-provided command is accepted at this boundary. */
+  queryReviewedVisaIdentity(input: {
+    resource: { kind: "visa"; resourceId: string; address: string };
+    stationId: string;
+    stationRevisionId: string;
+    driverRevisionId: string;
+    sourceSha256: string;
+    query: "*IDN?";
+  }) {
+    if (input.query !== "*IDN?") throw new Error("Only the fixed reviewed VISA identity query is allowed.");
+    if (input.resource.resourceId !== resourceId("visa", input.resource.address)) {
+      throw new Error("Reviewed VISA resource identity does not match its immutable address.");
+    }
+    return this.executeVisaIdentityQuery({
+      ...input.resource,
+      displayName: input.resource.address,
+      source: "immutable reviewed Station driver evidence",
+      identityQuerySupported: true,
+    }, {
+      source: "station-driver",
+      stationId: input.stationId,
+      stationRevisionId: input.stationRevisionId,
+      driverRevisionId: input.driverRevisionId,
+      sourceSha256: input.sourceSha256,
+    });
+  }
+
+  private executeVisaIdentityQuery(
+    resource: DesktopStationResource,
+    context: Record<string, unknown>,
+  ) {
     const operationId = randomUUID();
     this.ledger.append({
       operationId,
       kind: "identity-query",
       phase: "before-send",
-      details: { resourceId: resource.resourceId, address: resource.address, query: "*IDN?" },
+      details: { resourceId: resource.resourceId, address: resource.address, query: "*IDN?", ...context },
     });
     try {
       this.ledger.append({ operationId, kind: "identity-query", phase: "sent" });

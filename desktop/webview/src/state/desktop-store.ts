@@ -413,6 +413,15 @@ export interface DesktopState {
     authorization: DesktopResponsePayloads["station.revision.executionTrust.confirm"]["authorization"] | null;
     error: string | null;
   };
+  /** Exact Station/driver read-only connectivity review and confirmation. */
+  connectivity: {
+    busy: boolean;
+    stationId: string | null;
+    driverRevisionId: string | null;
+    review: DesktopResponsePayloads["station.connectivity.review"]["review"] | null;
+    evidence: DesktopResponsePayloads["station.connectivity.confirm"]["evidence"] | null;
+    error: string | null;
+  };
   instruments: InstrumentReadingState;
   instrumentsByExperiment: Record<string, InstrumentReadingState>;
   measurements: MeasurementState;
@@ -560,6 +569,7 @@ const initialState: DesktopState = {
   stationDetail: { stationId: null, loading: false, detail: null, error: null },
   driverProbe: { busy: false, stationId: null, error: null },
   executionTrust: { busy: false, stationRevisionId: null, review: null, authorization: null, error: null },
+  connectivity: { busy: false, stationId: null, driverRevisionId: null, review: null, evidence: null, error: null },
   instruments: { checkedAt: null, byId: {} },
   instrumentsByExperiment: {},
   measurements: {},
@@ -667,6 +677,7 @@ export class DesktopStore {
   private dashboardTemplateLoadSequence = 0;
   private dashboardTemplateApplySequence = 0;
   private stationDetailSequence = 0;
+  private connectivitySequence = 0;
   private wizardDraftListSequence = 0;
   private wizardCapabilityRecoverySequence = 0;
   private wizardCapabilityRecoveryPromise: Promise<boolean> | null = null;
@@ -3362,6 +3373,61 @@ export class DesktopStore {
       this.pushToast("error", "Execution authorization failed", describeError(error));
       return false;
     }
+  };
+
+  loadConnectivityReview = async (station: DesktopStationSummary, driverRevisionId: string): Promise<boolean> => {
+    if (this.state.connectivity.busy || !station.stationRevisionId) return false;
+    const sequence = ++this.connectivitySequence;
+    this.set({
+      connectivity: { busy: true, stationId: station.stationId, driverRevisionId, review: null, evidence: null, error: null },
+    });
+    try {
+      const { review } = await this.client.call("station.connectivity.review", {
+        stationId: station.stationId,
+        stationRevisionId: station.stationRevisionId,
+        driverRevisionId,
+      });
+      if (sequence !== this.connectivitySequence) return false;
+      this.set({ connectivity: { busy: false, stationId: station.stationId, driverRevisionId, review, evidence: null, error: null } });
+      return true;
+    } catch (error) {
+      if (sequence !== this.connectivitySequence) return false;
+      this.set({
+        connectivity: { busy: false, stationId: station.stationId, driverRevisionId, review: null, evidence: null, error: describeError(error) },
+      });
+      return false;
+    }
+  };
+
+  confirmConnectivity = async (): Promise<boolean> => {
+    const current = this.state.connectivity;
+    const review = current.review;
+    if (current.busy || !review || !current.stationId || !current.driverRevisionId) return false;
+    const sequence = ++this.connectivitySequence;
+    this.set({ connectivity: { ...current, busy: true, error: null } });
+    try {
+      const { evidence } = await this.client.call("station.connectivity.confirm", {
+        stationId: review.authority.stationId,
+        stationRevisionId: review.authority.stationRevisionId,
+        driverRevisionId: review.authority.driverRevisionId,
+        confirmationToken: review.confirmationToken,
+        confirmed: true,
+      });
+      if (sequence !== this.connectivitySequence) return false;
+      this.set({ connectivity: { ...this.state.connectivity, busy: false, evidence } });
+      this.pushToast("success", "Read-only connectivity confirmed", evidence.identity);
+      return true;
+    } catch (error) {
+      if (sequence !== this.connectivitySequence) return false;
+      this.set({ connectivity: { ...this.state.connectivity, busy: false, review: null, evidence: null, error: describeError(error) } });
+      this.pushToast("error", "Connectivity check failed", describeError(error));
+      return false;
+    }
+  };
+
+  clearConnectivity = (): void => {
+    this.connectivitySequence += 1;
+    this.set({ connectivity: { busy: false, stationId: null, driverRevisionId: null, review: null, evidence: null, error: null } });
   };
 
   /** Reopen a recent Project. Unavailable paths are refused before any call. */

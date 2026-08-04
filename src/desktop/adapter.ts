@@ -61,6 +61,7 @@ import { DesktopStationDriverAssistantService } from "./station-driver-assistant
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "./station-promotion-service.js";
 import { DesktopStationDriverProbeService } from "./station-driver-probe-service.js";
+import { DesktopStationConnectivityService } from "./station-connectivity-service.js";
 import {
   DesktopStationDriverCapabilityService,
   type DesktopStationDriverReviewedCapability,
@@ -440,6 +441,7 @@ export interface DesktopAdapterOptions {
   stationProfileRevisionService?: DesktopStationProfileRevisionService;
   stationPromotionService?: DesktopStationPromotionService;
   stationDriverProbeService?: DesktopStationDriverProbeService;
+  stationConnectivityService?: DesktopStationConnectivityService;
   driverProbeSandbox?: DesktopDriverProbeSandbox;
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
   recentProjects?: DesktopRecentProjects;
@@ -721,6 +723,7 @@ export class DesktopAdapter {
   private readonly stationDriverExecutionAuthorizationRuntimeVerifier: DesktopStationDriverExecutionAuthorizationRuntimeVerifier;
   private stationPromotionService: DesktopStationPromotionService | null;
   private stationDriverProbeService: DesktopStationDriverProbeService | null;
+  private stationConnectivityService: DesktopStationConnectivityService | null;
   private driverProbeSandbox: DesktopDriverProbeSandbox | null;
   private readonly stationHealthService: DesktopStationHealthService;
   private stationRegistry: DesktopStationRegistry | null;
@@ -804,6 +807,7 @@ export class DesktopAdapter {
     };
     this.stationPromotionService = options.stationPromotionService ?? null;
     this.stationDriverProbeService = options.stationDriverProbeService ?? null;
+    this.stationConnectivityService = options.stationConnectivityService ?? null;
     this.driverProbeSandbox = options.driverProbeSandbox ?? null;
     this.stationRegistry = options.stationRegistry ?? null;
     if (this.stationRegistry && !this.stationRegistry.hasDriverProbeReceiptVerifier()) {
@@ -2013,6 +2017,30 @@ export class DesktopAdapter {
             probe: result.probe,
           }) as DesktopResponse<M>;
         }
+        case "station.connectivity.review": {
+          const payload = request.payload as DesktopRequest<"station.connectivity.review">["payload"];
+          const review = this.requireStationConnectivityService().review(payload);
+          return this.success(request, { review }) as DesktopResponse<M>;
+        }
+        case "station.connectivity.confirm": {
+          const payload = request.payload as DesktopRequest<"station.connectivity.confirm">["payload"];
+          const evidence = await this.requireStationConnectivityService().confirm(payload);
+          this.appendAudit("station", "Confirmed exact-revision read-only Station connectivity query completed", {
+            operationId: evidence.operationId,
+            stationId: evidence.authority.stationId,
+            stationRevisionId: evidence.authority.stationRevisionId,
+            manifestSha256: evidence.authority.manifestSha256,
+            driverRevisionId: evidence.authority.driverRevisionId,
+            sourceSha256: evidence.authority.sourceSha256,
+            query: evidence.query,
+            responseLength: evidence.identity.length,
+            driverCodeExecuted: false,
+            settingCommandSent: false,
+            resetCommandSent: false,
+            networkScanPerformed: false,
+          });
+          return this.success(request, { evidence }) as DesktopResponse<M>;
+        }
         case "station.assistant.driver.review.confirm": {
           const payload = request.payload as DesktopRequest<"station.assistant.driver.review.confirm">["payload"];
           const draft = this.stationDriverAssistantService.confirmDriverReview(payload);
@@ -2900,6 +2928,17 @@ export class DesktopAdapter {
       });
     }
     return this.stationDriverProbeService;
+  }
+
+  private requireStationConnectivityService(): DesktopStationConnectivityService {
+    if (!this.stationConnectivityService) {
+      this.stationConnectivityService = new DesktopStationConnectivityService({
+        revisionService: this.stationProfileRevisionService,
+        stationRegistry: this.requireStationRegistry(),
+        queryReviewedVisaIdentity: (input) => this.stationResourceService.queryReviewedVisaIdentity(input),
+      });
+    }
+    return this.stationConnectivityService;
   }
 
   private setProject(project: DesktopProjectStore): void {

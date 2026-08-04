@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -127,6 +128,53 @@ describe("DesktopStationResourceService", () => {
       "committed",
     ]);
     expect(readLedger(ledgerPath)[0].details.query).toBe("*IDN?");
+  });
+
+  it("CONNECT-RESOURCE-1 executes a reviewed Station VISA identity query with exact immutable authority in the operation ledger", () => {
+    const { service, identity, ledgerPath } = makeService();
+    const address = "USB0::0x1234::0x5678::SERIAL::INSTR";
+    const resourceId = `visa-${createHash("sha256").update(address).digest("hex").slice(0, 20)}`;
+    const authority = {
+      stationId: `qdst_${"1".repeat(64)}`,
+      stationRevisionId: "1".repeat(64),
+      driverRevisionId: "2".repeat(64),
+      sourceSha256: "3".repeat(64),
+    };
+
+    const result = service.queryReviewedVisaIdentity({
+      resource: { kind: "visa", resourceId, address },
+      ...authority,
+      query: "*IDN?",
+    });
+
+    expect(identity).toHaveBeenCalledOnce();
+    expect(identity).toHaveBeenCalledWith(address);
+    expect(result).toMatchObject({ identity: "QDEV,SAFE-SIM,1,1.0", query: "*IDN?" });
+    const entries = readLedger(ledgerPath);
+    expect(entries.map((entry) => entry.phase)).toEqual(["before-send", "sent", "result-received", "committed"]);
+    expect(entries[0].details).toMatchObject({
+      source: "station-driver",
+      resourceId,
+      address,
+      query: "*IDN?",
+      ...authority,
+    });
+  });
+
+  it("CONNECT-RESOURCE-2 rejects forged reviewed resource identity and non-fixed commands before I/O or ledger mutation", () => {
+    const { service, identity, ledgerPath } = makeService();
+    const base = {
+      resource: { kind: "visa" as const, resourceId: "visa-forged", address: "USB0::1::INSTR" },
+      stationId: `qdst_${"1".repeat(64)}`,
+      stationRevisionId: "1".repeat(64),
+      driverRevisionId: "2".repeat(64),
+      sourceSha256: "3".repeat(64),
+    };
+
+    expect(() => service.queryReviewedVisaIdentity({ ...base, query: "*IDN?" })).toThrow(/immutable address/i);
+    expect(() => service.queryReviewedVisaIdentity({ ...base, query: "*RST" as "*IDN?" })).toThrow(/fixed/i);
+    expect(identity).not.toHaveBeenCalled();
+    expect(readLedger(ledgerPath)).toEqual([]);
   });
 
   it("rejects expired, foreign, and unsupported resources without any device command", () => {
