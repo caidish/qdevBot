@@ -13,6 +13,8 @@ export function ExperimentBar() {
   const store = useDesktopStore();
   const { project, selection, runtime, settings, stations } = useDesktopState();
   const [creating, setCreating] = useState(false);
+  const [confirmStartControl, setConfirmStartControl] = useState(false);
+  const [confirmIdentityQueries, setConfirmIdentityQueries] = useState(false);
   const [confirmAnalysis, setConfirmAnalysis] = useState(false);
   const [suppressAnalysisWarning, setSuppressAnalysisWarning] = useState(false);
   const [suppressionScope, setSuppressionScope] = useState<"project" | "session">("project");
@@ -57,13 +59,15 @@ export function ExperimentBar() {
     if (!experiment) return;
     const owner = runtime?.controlExperimentId;
     if (!owner) {
-      await store.startExperiment(experiment, "control");
+      setConfirmIdentityQueries(false);
+      setConfirmStartControl(true);
       return;
     }
     setSwitchLoading(true);
     const preview = await store.previewStop(owner);
     setSwitchLoading(false);
     if (preview) {
+      setConfirmIdentityQueries(false);
       setSwitchPlan({
         ownerExperimentId: owner,
         targetExperimentId: experiment.experimentId,
@@ -119,6 +123,43 @@ export function ExperimentBar() {
       </div>
 
       {creating && <NewExperimentDialog onClose={() => setCreating(false)} />}
+
+      {confirmStartControl && experiment && (
+        <div className="qdb-dialog-backdrop" role="presentation">
+          <div className="qdb-dialog" role="alertdialog" aria-label="Start control Session" data-testid="control-start-confirm">
+            <h3>Start control Session?</h3>
+            <p>
+              Desktop will start the frozen Station, attach the JupyterLab consent frontend, and run its required
+              read-only health checks before the Agent receives instrument access.
+            </p>
+            <label className="qdb-dialog-check">
+              <input
+                type="checkbox"
+                checked={confirmIdentityQueries}
+                onChange={(event) => setConfirmIdentityQueries(event.target.checked)}
+                data-testid="control-identity-consent"
+              />
+              Allow this Session to execute the Station&apos;s declared read-only identity/status queries.
+            </label>
+            <p className="qdb-panel-note">
+              Off by default. Consent is bound to this exact Session and frozen Station. It permits no setting,
+              reset, or network-scan commands.
+            </p>
+            <div className="qdb-panel-actions">
+              <button className="qdb-button qdb-button--primary" onClick={async () => {
+                const consent = confirmIdentityQueries;
+                setConfirmStartControl(false);
+                setConfirmIdentityQueries(false);
+                await store.startExperiment(experiment, "control", undefined, false, consent);
+              }} data-testid="control-start-yes">Start control</button>
+              <button className="qdb-button" onClick={() => {
+                setConfirmStartControl(false);
+                setConfirmIdentityQueries(false);
+              }} data-testid="control-start-no">Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {confirmAnalysis && experiment && (
         <div className="qdb-dialog-backdrop" role="presentation">
@@ -185,21 +226,36 @@ export function ExperimentBar() {
                 Preserve the Station-declared state instead of its default finalization
               </label>
             )}
+            <label className="qdb-dialog-check">
+              <input
+                type="checkbox"
+                checked={confirmIdentityQueries}
+                onChange={(event) => setConfirmIdentityQueries(event.target.checked)}
+                data-testid="switch-identity-consent"
+              />
+              Allow the new control Session to execute its Station&apos;s declared read-only identity/status queries.
+            </label>
+            <p className="qdb-panel-note">
+              Off by default; this never permits setting, reset, or network-scan commands.
+            </p>
             <div className="qdb-panel-actions">
               <button className="qdb-button qdb-button--danger" onClick={async () => {
                 const plan = switchPlan;
+                const consent = confirmIdentityQueries;
                 const target = store.getState().project?.experiments.find(
                   (candidate) => candidate.experimentId === plan.targetExperimentId,
                 );
                 setSwitchPlan(null);
                 if (target && await store.stopExperiment(plan.ownerExperimentId, preserveState)) {
-                  await store.startExperiment(target, "control");
+                  await store.startExperiment(target, "control", undefined, false, consent);
                 }
                 setPreserveState(false);
+                setConfirmIdentityQueries(false);
               }} data-testid="switch-control-yes">Stop safely and {switchPlan.ownerExperimentId === switchPlan.targetExperimentId ? "restart" : "switch"}</button>
               <button className="qdb-button" onClick={() => {
                 setSwitchPlan(null);
                 setPreserveState(false);
+                setConfirmIdentityQueries(false);
               }} data-testid="switch-control-no">Cancel</button>
             </div>
           </div>

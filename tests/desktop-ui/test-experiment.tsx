@@ -76,16 +76,47 @@ describe("EXP: Experiment lifecycle", () => {
   });
 
   it("EXP-2 starts a control session and shows running state in the tree", async () => {
-    const { store } = await renderWorkspace();
+    const { store, transport } = await renderWorkspace();
+    const requestSpy = vi.spyOn(transport, "request");
     fireEvent.click(screen.getByTestId("exp-start-control"));
     const switchDialog = await screen.findByTestId("switch-control-confirm");
     expect(switchDialog.textContent).toContain("Ramp field to 0 T");
+    fireEvent.click(within(switchDialog).getByTestId("switch-identity-consent"));
     fireEvent.click(within(switchDialog).getByTestId("switch-control-yes"));
     await waitFor(() => {
       const experiment = store.getState().project?.experiments.find((e) => e.experimentId === "squid-tip-vi-sweep-a1b2c3d4");
       expect(experiment?.sessions.at(-1)?.status).toBe("running");
     });
+    const start = requestSpy.mock.calls.find(([request]) => request.method === "experiment.start")?.[0];
+    expect(start?.payload).toMatchObject({ confirmIdentityQueries: true });
     expect(store.getState().selection.sessionId).toBeTruthy();
+  });
+
+  it("EXP-2c keeps declared identity/status queries denied until the user explicitly consents for this control Session", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experimentId = store.getState().runtime!.controlExperimentId!;
+    expect(await store.stopExperiment(experimentId)).toBe(true);
+    await waitFor(() => expect(store.getState().runtime?.controlExperimentId).toBeUndefined());
+    const requestSpy = vi.spyOn(transport, "request");
+    requestSpy.mockClear();
+
+    fireEvent.click(screen.getByTestId("exp-start-control"));
+    const dialog = await screen.findByTestId("control-start-confirm");
+    expect(dialog.textContent).toContain("declared read-only identity/status queries");
+    expect(dialog.textContent).toContain("no setting, reset, or network-scan commands");
+    expect(requestSpy.mock.calls.some(([request]) => request.method === "experiment.start")).toBe(false);
+
+    fireEvent.click(within(dialog).getByTestId("control-identity-consent"));
+    fireEvent.click(within(dialog).getByTestId("control-start-yes"));
+
+    await waitFor(() => {
+      const start = requestSpy.mock.calls.find(([request]) => request.method === "experiment.start")?.[0];
+      expect(start?.payload).toMatchObject({
+        experimentId,
+        kernelMode: "control",
+        confirmIdentityQueries: true,
+      });
+    });
   });
 
   it("EXP-2b cancels a stale switch confirmation without stopping the new owner", async () => {

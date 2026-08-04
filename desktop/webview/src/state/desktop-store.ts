@@ -2287,6 +2287,7 @@ export class DesktopStore {
     kernelMode: "control" | "analysis",
     model?: string,
     confirmConcurrentAnalysis = false,
+    confirmIdentityQueries = false,
   ): Promise<boolean> => {
     const project = this.state.project;
     if (!project) return false;
@@ -2329,6 +2330,7 @@ export class DesktopStore {
         model: effectiveModel,
         thinkingLevel: this.state.settings.thinkingLevel,
         ...(confirmConcurrentAnalysis ? { confirmConcurrentAnalysis: true } : {}),
+        ...(confirmIdentityQueries ? { confirmIdentityQueries: true } : {}),
       });
       const currentProject = this.state.project;
       if (!currentProject || currentProject.projectId !== project.projectId) return false;
@@ -4678,6 +4680,7 @@ export class DesktopStore {
     experiment: DesktopExperimentSummary,
     session: DesktopSessionSummary,
     confirmConcurrentAnalysis = false,
+    confirmIdentityQueries = false,
   ): Promise<boolean> => {
     const project = this.state.project;
     if (!project || !session.qdevbotSessionRef || session.status === "running") return false;
@@ -4695,6 +4698,7 @@ export class DesktopStore {
         experimentId: experiment.experimentId,
         ...(session.profile ? { profile: session.profile } : {}),
         ...(confirmConcurrentAnalysis ? { confirmConcurrentAnalysis: true } : {}),
+        ...(confirmIdentityQueries ? { confirmIdentityQueries: true } : {}),
       });
       const updatedProject: DesktopProjectSummary = {
         ...project,

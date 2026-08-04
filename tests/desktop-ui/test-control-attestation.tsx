@@ -8,7 +8,7 @@
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopRequest, DesktopResponse } from "../../src/desktop/contract";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
@@ -400,7 +400,10 @@ describe("ATT: control attestation honesty", () => {
       (candidate) => candidate.sessionId === sourceSessionId,
     )!;
 
-    expect(await store.resumeSession(stoppedExperiment, stoppedSession)).toBe(true);
+    const requestSpy = vi.spyOn(transport, "request");
+    expect(await store.resumeSession(stoppedExperiment, stoppedSession, false, true)).toBe(true);
+    const resumeRequest = requestSpy.mock.calls.find(([request]) => request.method === "session.resume")?.[0];
+    expect(resumeRequest?.payload).toMatchObject({ confirmIdentityQueries: true });
     expect(store.getState().controlFrontend).toMatchObject({
       sessionId: store.getState().selection.sessionId,
       controlKernelId: "kernel-control-resumed",

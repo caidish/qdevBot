@@ -313,6 +313,8 @@ export function AgentPane() {
   const store = useDesktopStore();
   const { stream, agentError, harness, selection, project, agentUnavailable, sessionViewUnavailable, runtime, viewBySession, analysisKernel } = useDesktopState();
   const [confirmResume, setConfirmResume] = useState(false);
+  const [confirmControlResume, setConfirmControlResume] = useState(false);
+  const [confirmIdentityQueries, setConfirmIdentityQueries] = useState(false);
   const experiment = project?.experiments.find((item) => item.experimentId === selection.experimentId);
   const session = experiment?.sessions.find((item) => item.sessionId === selection.sessionId);
   const view = selection.sessionId ? viewBySession[selection.sessionId] : undefined;
@@ -321,6 +323,11 @@ export function AgentPane() {
     if (!experiment || !session) return;
     if (session.kernelMode === "analysis" && runtime?.controlExperimentId) {
       setConfirmResume(true);
+      return;
+    }
+    if (session.kernelMode === "control") {
+      setConfirmIdentityQueries(false);
+      setConfirmControlResume(true);
       return;
     }
     await store.resumeSession(experiment, session);
@@ -376,6 +383,38 @@ export function AgentPane() {
                 await store.resumeSession(experiment, session, true);
               }} data-testid="resume-analysis-yes">Resume without instruments</button>
               <button className="qdb-button" onClick={() => setConfirmResume(false)} data-testid="resume-analysis-no">Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirmControlResume && experiment && session && (
+        <div className="qdb-dialog-backdrop" role="presentation">
+          <div className="qdb-dialog" role="alertdialog" aria-label="Resume control Session" data-testid="resume-control-confirm">
+            <h3>Resume control Session?</h3>
+            <p>A fresh control kernel and Station health check will run; interrupted hardware actions are never replayed.</p>
+            <label className="qdb-dialog-check">
+              <input
+                type="checkbox"
+                checked={confirmIdentityQueries}
+                onChange={(event) => setConfirmIdentityQueries(event.target.checked)}
+                data-testid="resume-control-identity-consent"
+              />
+              Allow this resumed Session to execute the Station&apos;s declared read-only identity/status queries.
+            </label>
+            <p className="qdb-panel-note">
+              Off by default. This consent is bound to the new Session and permits no setting, reset, or network-scan commands.
+            </p>
+            <div className="qdb-panel-actions">
+              <button className="qdb-button qdb-button--primary" onClick={async () => {
+                const consent = confirmIdentityQueries;
+                setConfirmControlResume(false);
+                setConfirmIdentityQueries(false);
+                await store.resumeSession(experiment, session, false, consent);
+              }} data-testid="resume-control-yes">Resume control</button>
+              <button className="qdb-button" onClick={() => {
+                setConfirmControlResume(false);
+                setConfirmIdentityQueries(false);
+              }} data-testid="resume-control-no">Cancel</button>
             </div>
           </div>
         </div>
