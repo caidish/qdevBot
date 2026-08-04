@@ -498,6 +498,13 @@ button:disabled {
   margin-left: auto;
 }
 
+.qdb-expbar-warning {
+  flex-basis: 100%;
+  max-width: 520px;
+  color: var(--qdb-warning);
+  white-space: normal;
+}
+
 .qdb-button--estop {
   border-color: var(--qdb-danger);
   background: var(--qdb-danger);

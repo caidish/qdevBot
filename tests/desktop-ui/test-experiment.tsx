@@ -47,6 +47,22 @@ describe("EXP: Experiment lifecycle", () => {
     expect(screen.getByTestId("experiment-current").textContent).toContain("Field sweep");
   });
 
+  it("EXP-1b blocks control honestly when an unfrozen Station is not control-ready", async () => {
+    const { store } = await renderWorkspace();
+    expect(await store.addStationEndpoint({
+      name: "Remote rack",
+      endpoint: { url: "https://station.example.test/mcp", transport: "http", local: false },
+    })).toBe(true);
+    const station = store.getState().stations.find((candidate) => candidate.name === "Remote rack")!;
+
+    expect(await store.createExperiment({ name: "Remote analysis", stationId: station.stationId })).toBe(true);
+
+    const blocked = await screen.findByTestId("exp-control-blocked");
+    expect(blocked.textContent).toContain("Remote rack is missing-safety");
+    expect((screen.getByTestId("exp-start-control") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("exp-start-analysis") as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("STA-HEALTH-1 the create dialog runs a real station.health check and shows the honest gate", async () => {
     await renderWorkspace();
     fireEvent.click(screen.getByTestId("exp-new"));

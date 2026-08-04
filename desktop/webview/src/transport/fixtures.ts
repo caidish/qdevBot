@@ -119,6 +119,8 @@ export function fixtureProject(): DesktopProjectSummary {
         experimentId: "tip-conditioning-e5f6a7b8",
         name: "Tip conditioning",
         mainNotebook: "experiments/tip-conditioning-e5f6a7b8/experiment.ipynb",
+        stationId: "station-sim-01",
+        stationSnapshotId: "snap-station-02",
         createdAt: "2026-07-22T10:00:00.000Z",
         sessions: [
           {

@@ -1981,7 +1981,7 @@ export class MockTransport implements DesktopTransport {
           experimentId: `${slug}-mock01`,
           name: payload.name,
           mainNotebook: `experiments/${slug}-mock01/${payload.mainNotebook ?? "experiment.ipynb"}`,
-          stationSnapshotId: payload.stationId ? `snap-${payload.stationId}` : undefined,
+          stationId: payload.stationId,
           createdAt: new Date().toISOString(),
           sessions: [],
         };

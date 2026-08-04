@@ -11,7 +11,7 @@ import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
  */
 export function ExperimentBar() {
   const store = useDesktopStore();
-  const { project, selection, runtime, settings } = useDesktopState();
+  const { project, selection, runtime, settings, stations } = useDesktopState();
   const [creating, setCreating] = useState(false);
   const [confirmAnalysis, setConfirmAnalysis] = useState(false);
   const [suppressAnalysisWarning, setSuppressAnalysisWarning] = useState(false);
@@ -26,6 +26,19 @@ export function ExperimentBar() {
 
   const experiment = project?.experiments.find((candidate) => candidate.experimentId === selection.experimentId) ?? null;
   if (!project) return null;
+
+  const selectedStation = experiment?.stationId
+    ? stations.find((station) => station.stationId === experiment.stationId) ?? null
+    : null;
+  const controlBlockedReason = experiment && !experiment.stationSnapshotId
+    ? !experiment.stationId
+      ? "This Experiment has no Station."
+      : !selectedStation
+        ? "The selected Station is no longer available in the Station Library."
+        : selectedStation.controlReadiness !== "ready"
+          ? `${selectedStation.name} is ${selectedStation.controlReadiness}; complete its safety and execution-trust review before starting control.`
+          : null
+    : null;
 
   const controlRunning = runtime?.controlExperimentId != null;
   const controlSessionId = project.experiments
@@ -87,11 +100,17 @@ export function ExperimentBar() {
             <button
               className="qdb-button"
               onClick={() => void startControl()}
-              disabled={switchLoading}
+              disabled={switchLoading || Boolean(controlBlockedReason)}
+              title={controlBlockedReason ?? undefined}
               data-testid="exp-start-control"
             >
               {controlRunning ? (runtime?.controlExperimentId === experiment.experimentId ? "Restart control…" : "Switch control…") : "Start control"}
             </button>
+            {controlBlockedReason && (
+              <span className="qdb-expbar-meta qdb-expbar-warning" role="status" data-testid="exp-control-blocked">
+                {controlBlockedReason}
+              </span>
+            )}
             <button className="qdb-button" onClick={startAnalysis} data-testid="exp-start-analysis">
               Start analysis
             </button>
