@@ -1782,8 +1782,33 @@ afterEach(() => {
 
 describe("LocalDesktopRuntimeDriver validator projection", () => {
   it("requires a real active-cell snapshot before treating the consent frontend as ready", () => {
-    expect(matchesActiveCellFrontendSnapshot({ cell_type: "code", cell_index: 0, cell_content: "" })).toBe(true);
-    expect(matchesActiveCellFrontendSnapshot({ cell_type: "code", cell_index: 0, cell_content: null })).toBe(false);
+    expect(matchesActiveCellFrontendSnapshot({
+      cell_type: "code",
+      cell_index: 0,
+      cell_content: "",
+      notebook_path: "experiments/live/experiment.ipynb",
+      is_stale: false,
+    }, "experiments/live/experiment.ipynb")).toBe(true);
+    expect(matchesActiveCellFrontendSnapshot({
+      cell_type: "code",
+      cell_index: 0,
+      cell_content: "",
+      notebook_path: "experiments/live/experiment.ipynb",
+      is_stale: true,
+    }, "experiments/live/experiment.ipynb")).toBe(false);
+    expect(matchesActiveCellFrontendSnapshot({
+      cell_type: "code",
+      cell_index: 0,
+      cell_content: "",
+      notebook_path: "experiments/old/experiment.ipynb",
+      is_stale: false,
+    }, "experiments/live/experiment.ipynb")).toBe(false);
+    expect(matchesActiveCellFrontendSnapshot({
+      cell_type: "code",
+      cell_index: 0,
+      cell_content: null,
+      is_stale: false,
+    })).toBe(false);
     expect(matchesActiveCellFrontendSnapshot({ message: "No editing cell captured from frontend." })).toBe(false);
     expect(matchesActiveCellFrontendSnapshot(null)).toBe(false);
   });

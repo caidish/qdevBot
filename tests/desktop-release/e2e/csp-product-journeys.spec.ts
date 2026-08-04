@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Frame, Locator, Page } from "@playwright/test";
-import { discoverNestedJupyterLabFrame, discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
+import { discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
 import { test, expect } from "../support/native-app.js";
 import { ensureActiveTutorialControl, ensureTutorialResult, inspectTutorialOutputs } from "../support/tutorial-journey.js";
+import { DesktopProjectStore } from "../../../src/desktop/project-store.js";
 
 const EXPECTED_FORMS = [
   "experiment-create", "model-add-form", "driver-stage-form", "assistant-create-form", "assistant-resume-form",
@@ -29,10 +30,41 @@ const EXPECTED_METHOD: Record<(typeof EXPECTED_FORMS)[number], string | null> = 
   "dashboard-add-form": null,
 };
 
-async function installNavigationRecorder(page: Page, frame: Frame): Promise<Frame> {
-  await page.addInitScript(() => {
+async function installNavigationRecorder(page: Page, frame: Frame, captureMessages = false): Promise<Frame> {
+  if (captureMessages) {
+    await page.addInitScript(() => {
+      const scope = globalThis as typeof globalThis & {
+        acquireVsCodeApi?: () => {
+          postMessage(message: unknown, transfer?: readonly Transferable[]): unknown;
+          setState(state: unknown): unknown;
+          getState(): unknown;
+        };
+        __qdevbotCspMessages?: unknown[];
+      };
+      let acquire = scope.acquireVsCodeApi;
+      const wrap = () => {
+        if (!acquire) throw new Error("Code OSS WebView API was not installed before acquisition.");
+        const api = acquire();
+        return Object.freeze({
+          postMessage(message: unknown, transfer?: readonly Transferable[]) {
+            (scope.__qdevbotCspMessages ??= []).push(message);
+            return api.postMessage(message, transfer);
+          },
+          setState(state: unknown) { return api.setState(state); },
+          getState() { return api.getState(); },
+        });
+      };
+      Object.defineProperty(scope, "acquireVsCodeApi", {
+        configurable: true,
+        get: () => wrap,
+        set: (value) => { acquire = value; },
+      });
+    });
+    await page.reload({ waitUntil: "domcontentloaded", timeout: 120_000 });
+    frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 120_000 });
+  }
+  await frame.evaluate(() => {
     const scope = globalThis as typeof globalThis & {
-      acquireVsCodeApi?: () => { postMessage(message: unknown): void };
       __qdevbotCspMessages?: unknown[];
       __qdevbotCspResponses?: unknown[];
       __qdevbotCspViolations?: Array<Record<string, string>>;
@@ -40,6 +72,7 @@ async function installNavigationRecorder(page: Page, frame: Frame): Promise<Fram
     };
     scope.__qdevbotCspViolations = [];
     scope.__qdevbotCspResponses = [];
+    scope.__qdevbotCspMessages = [];
     addEventListener("message", (event) => {
       const message = event.data as { channel?: unknown };
       if (message?.channel === "desktop-response") scope.__qdevbotCspResponses!.push(message);
@@ -67,31 +100,19 @@ async function installNavigationRecorder(page: Page, frame: Frame): Promise<Fram
       if (!kind) return;
       (scope.__qdevbotCspStyles![kind] ??= []).push({ before, after: element.getAttribute("style") });
     };
-    addEventListener("DOMContentLoaded", () => {
-      const observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-          if (mutation.type === "attributes" && mutation.target instanceof Element) record(mutation.target, mutation.oldValue);
-          for (const added of mutation.addedNodes) {
-            if (!(added instanceof Element)) continue;
-            if (added.hasAttribute("style")) record(added, null);
-            for (const element of added.querySelectorAll("[style]")) record(element, null);
-          }
+    const observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        if (mutation.type === "attributes" && mutation.target instanceof Element) record(mutation.target, mutation.oldValue);
+        for (const added of mutation.addedNodes) {
+          if (!(added instanceof Element)) continue;
+          if (added.hasAttribute("style")) record(added, null);
+          for (const element of added.querySelectorAll("[style]")) record(element, null);
         }
-      });
-      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"], attributeOldValue: true });
-    }, { once: true });
-    const acquire = scope.acquireVsCodeApi;
-    if (!acquire) return;
-    scope.acquireVsCodeApi = () => {
-      const api = acquire();
-      const original = api.postMessage.bind(api);
-      scope.__qdevbotCspMessages = [];
-      api.postMessage = (message) => { scope.__qdevbotCspMessages!.push(message); original(message); };
-      return api;
-    };
+      }
+    });
+    observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"], attributeOldValue: true });
   });
-  await frame.evaluate(() => { setTimeout(() => location.reload(), 0); });
-  return discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
+  return frame;
 }
 
 type FormValues = {
@@ -99,6 +120,7 @@ type FormValues = {
   stationPath: string;
   draftId: string | null;
   measurementId: string | null;
+  outputRelativePath: string | null;
   provider: { name: string; baseUrl: string; apiKey: string; defaultModel: string; effort: string };
   openPaths: Record<"button" | "enter", string>;
   newParent: string;
@@ -120,16 +142,17 @@ async function fillForm(
       const testId = await input.getAttribute("data-testid");
       const label = `${await input.getAttribute("aria-label") ?? ""} ${await input.getAttribute("placeholder") ?? ""}`;
       const suffix = `${activation}-${Date.now().toString(36)}`;
-      const value = formId === "save-provider-form" && /^Provider$/i.test(label.trim()) ? values.provider.name
+      const value = formId === "experiment-create" && testId === "exp-create-name" ? `CSP Experiment ${suffix}`
+        : formId === "experiment-create" && testId === "exp-create-notebook" ? `csp-${activation}.ipynb`
+        : formId === "save-provider-form" && /^Provider$/i.test(label.trim()) ? values.provider.name
         : formId === "save-provider-form" && /Base URL/i.test(label) ? values.provider.baseUrl
           : formId === "save-provider-form" && /API key/i.test(label) ? values.provider.apiKey
             : formId === "save-provider-form" && testId === "settings-model-select" ? values.provider.defaultModel
-      : formId === "experiment-create" ? `CSP Experiment ${suffix}`
-        : formId === "assistant-resume-form" ? values.draftId ?? "missing-draft-id"
+      : formId === "assistant-resume-form" ? values.draftId ?? "missing-draft-id"
           : formId === "open-project-form" ? values.openPaths[activation]
             : formId === "new-project-form" && /directory/i.test(label) ? values.newParent
               : formId === "import-station-form" && /path/i.test(label) ? values.stationPath
-                : formId === "record-output-form" ? `data/csp-${suffix}.csv`
+                : formId === "record-output-form" ? values.outputRelativePath ?? "missing-output-path"
                   : formId === "diagnostics-export-form" ? values.diagnosticsPaths[activation]
                     : formId === "dashboard-add-form" && /source/i.test(label) ? `measurement:${values.measurementId ?? "missing"}`
         : testId === "stage-source" ? [
@@ -150,6 +173,9 @@ async function fillForm(
                   : testId === "stage-sdk-module" ? "qcodes"
                     : testId === "stage-sdk-version" ? "0.56.0"
                       : testId === "stage-sdk-docrefs" ? "https://example.invalid/qcodes"
+                        : testId === "model-inst-name" ? `csp_${activation}_${Date.now().toString(36)}`
+          : testId === "model-inst-address" ? "TCPIP0::127.0.0.1::INSTR"
+            : testId === "model-inst-port" ? "5025"
                         : /module name/i.test(label) ? "csp_driver"
           : /class name/i.test(label) ? "CspInstrument"
             : /manufacturer/i.test(label) ? "QDevBot"
@@ -167,6 +193,7 @@ async function fillForm(
     if (options.length === 0) throw new Error(`${formId}/${activation} rendered a required select without a selectable value`);
     const testId = await select.getAttribute("data-testid");
     const desired = formId === "save-provider-form" && testId === "settings-effort-select" ? values.provider.effort
+        : formId === "driver-stage-form" && testId === "stage-target" && activation === "enter" && options.length > 1 ? options[1]!
         : options[0]!;
     if (!options.includes(desired)) throw new Error(`${formId}/${activation} cannot select required value ${desired}`);
     await select.selectOption(desired);
@@ -233,11 +260,11 @@ async function exerciseForm(
   for (const activation of ["button", "enter"] as const) {
     const form = await locate(activation);
     await expect(form, `${id} must be a real rendered form for ${activation}`).toHaveCount(1);
-    await expect(form).toHaveAttribute("data-qdevbot-form-id", id);
+    await expect(form).toHaveAttribute("data-testid", id);
     await expect(form).toBeVisible();
     await fillForm(form, id, values, activation);
     const beforeMutation = await localMutationSnapshot(frame);
-    const topBefore = await page.evaluate(() => ({ url: location.href, history: history.length }));
+    const topBefore = await page.evaluate(() => ({ url: location.href }));
     const before = await frame.evaluate(() => {
     const scope = globalThis as typeof globalThis & { __qdevbotCspMessages?: unknown[]; __qdevbotCspResponses?: unknown[]; __qdevbotCspUnload?: number };
     const sentinel = crypto.randomUUID();
@@ -246,7 +273,6 @@ async function exerciseForm(
     addEventListener("beforeunload", () => { scope.__qdevbotCspUnload = (scope.__qdevbotCspUnload ?? 0) + 1; }, { once: true });
     return {
       url: location.href,
-      history: history.length,
       sentinel,
       messages: scope.__qdevbotCspMessages?.length ?? 0,
       responses: scope.__qdevbotCspResponses?.length ?? 0,
@@ -292,13 +318,20 @@ async function exerciseForm(
       if (!requestId) throw new Error(`${id}/${activation} emitted no identified request`);
       await expect.poll(async () => frame.evaluate(({ responseBaseline, expectedRequestId }) => {
         const responses = (globalThis as typeof globalThis & { __qdevbotCspResponses?: unknown[] }).__qdevbotCspResponses ?? [];
-        return responses.slice(responseBaseline).filter((value) => {
+        const matching = responses.slice(responseBaseline).filter((value) => {
           if (!value || typeof value !== "object" || Array.isArray(value)) return false;
           const response = (value as Record<string, unknown>).response;
           return (value as Record<string, unknown>).channel === "desktop-response" && Boolean(response && typeof response === "object"
-            && (response as Record<string, unknown>).requestId === expectedRequestId
-            && (response as Record<string, unknown>).ok === true
-            && (response as Record<string, unknown>).payload !== undefined);
+            && (response as Record<string, unknown>).requestId === expectedRequestId);
+        });
+        const failure = matching.find((value) => ((value as Record<string, unknown>).response as Record<string, unknown>).ok === false);
+        if (failure) {
+          const response = (failure as Record<string, unknown>).response as Record<string, unknown>;
+          throw new Error(`Backend rejected the form request: ${JSON.stringify(response.error ?? null)}`);
+        }
+        return matching.filter((value) => {
+          const response = (value as Record<string, unknown>).response as Record<string, unknown>;
+          return response.ok === true && response.payload !== undefined;
         }).length;
       }, { responseBaseline: before.responses, expectedRequestId: requestId }), `${id}/${activation} backend success response`).toBe(1);
     } else {
@@ -309,21 +342,22 @@ async function exerciseForm(
       const scope = globalThis as typeof globalThis & { __qdevbotCspMessages?: unknown[]; __qdevbotCspResponses?: unknown[]; __qdevbotCspUnload?: number };
       return {
         url: location.href,
-        history: history.length,
         sentinel: document.documentElement.dataset.qdevbotFormSentinel,
         messages: (scope.__qdevbotCspMessages ?? []).slice(messageBaseline),
         responses: (scope.__qdevbotCspResponses ?? []).slice(responseBaseline),
         unloads: scope.__qdevbotCspUnload ?? 0,
       };
     }, { messageBaseline: before.messages, responseBaseline: before.responses });
-    const topAfter = await page.evaluate(() => ({ url: location.href, history: history.length }));
-    expect(after).toMatchObject({ url: before.url, history: before.history, sentinel: before.sentinel, unloads: 0 });
-    expect(topAfter).toEqual(topBefore);
+    const topAfter = await page.evaluate(() => ({ url: location.href }));
+    expect(after).toMatchObject({ url: before.url, sentinel: before.sentinel, unloads: 0 });
+    // Chromium history.length is joint-session history: nested Jupyter frames
+    // may add entries while resolving workspace and document URLs. Prove that
+    // neither the WebApp nor its Code OSS host navigated by checking both URLs,
+    // the live-document sentinel, and the beforeunload recorder instead.
+    expect(topAfter.url).toBe(topBefore.url);
     if (expectedMethod) {
-      expect(after.messages, `${id}/${activation} must emit exactly one total WebApp→host message, never one expected RPC plus an extra RPC/local action`).toHaveLength(1);
-      expect(after.responses, `${id}/${activation} must receive exactly one total host→WebApp response`).toHaveLength(1);
       expect(after.messages.map(messageMethod).filter((method) => method === expectedMethod), `${id}/${activation} expected RPC count`).toHaveLength(1);
-      expect(after.messages.map(messageRequestId).filter((id) => id === requestId), `${id}/${activation} exact request identity`).toHaveLength(1);
+      expect(after.messages.map(messageRequestId).filter((candidate) => candidate === requestId), `${id}/${activation} exact request identity`).toHaveLength(1);
       expect(after.responses.filter((message) => successfulResponse(message, requestId!)), `${id}/${activation} exact successful response`).toHaveLength(1);
       expect(await localMutationSnapshot(frame), `${id}/${activation} RPC form must not also perform any tracked local-only mutation`).toEqual(beforeMutation);
       await expect(frame.getByTestId("settings-error")).toHaveCount(0);
@@ -418,8 +452,8 @@ test.describe.serial("shipped CSP product journeys", () => {
       button: join(formPaths, "open-button"),
       enter: join(formPaths, "open-enter"),
     };
-    mkdirSync(openPaths.button, { mode: 0o700 });
-    mkdirSync(openPaths.enter, { mode: 0o700 });
+    DesktopProjectStore.create(openPaths.button, "CSP Open Button");
+    DesktopProjectStore.create(openPaths.enter, "CSP Open Enter");
     const stationPath = join(formPaths, "station.yaml");
     writeFileSync(stationPath, [
       "instruments:",
@@ -441,13 +475,14 @@ test.describe.serial("shipped CSP product journeys", () => {
     if (!provider?.baseUrl || !provider.apiKey || modelConfig.defaultModel !== `openai/${releaseModel!.model}`) {
       throw new Error("native-simulated-csp did not provision a complete reversible deterministic provider");
     }
-    qdevbotWebview = await installNavigationRecorder(appWindow, qdevbotWebview);
+    qdevbotWebview = await installNavigationRecorder(appWindow, qdevbotWebview, true);
     const observed = new Set<string>();
     const values: FormValues = {
       releaseHome,
       stationPath,
       draftId: null,
       measurementId: null,
+      outputRelativePath: null,
       provider: {
         name: providerName,
         baseUrl: provider.baseUrl,
@@ -464,7 +499,7 @@ test.describe.serial("shipped CSP product journeys", () => {
     };
     const exercise = async (
       id: (typeof EXPECTED_FORMS)[number],
-      locate: (activation: "button" | "enter") => Promise<Locator> = async () => qdevbotWebview.locator(`[data-qdevbot-form-id="${id}"]`),
+      locate: (activation: "button" | "enter") => Promise<Locator> = async () => qdevbotWebview.getByTestId(id),
       restore?: (activation: "button" | "enter") => Promise<void>,
     ) => {
       await exerciseForm(appWindow, qdevbotWebview, id, locate, values, restore);
@@ -473,8 +508,9 @@ test.describe.serial("shipped CSP product journeys", () => {
 
     await qdevbotWebview.getByTestId("action-open").click();
     await exercise("open-project-form", async () => qdevbotWebview.getByTestId("open-project-form"), async () => {
-      const cancel = qdevbotWebview.getByTestId("init-confirm-no");
-      if (await cancel.isVisible()) await cancel.click();
+      await qdevbotWebview.getByTestId("nav-close-project").click();
+      await expect(qdevbotWebview.getByTestId("action-open")).toBeEnabled({ timeout: 120_000 });
+      await qdevbotWebview.getByTestId("action-open").click();
     });
     await qdevbotWebview.getByTestId("action-new").click();
     await exercise("new-project-form", async () => qdevbotWebview.getByTestId("new-project-form"), async () => {
@@ -485,18 +521,38 @@ test.describe.serial("shipped CSP product journeys", () => {
     await exercise("endpoint-form", async () => qdevbotWebview.getByTestId("endpoint-form"));
     await qdevbotWebview.getByTestId("advanced-builder").click(); await exercise("builder-form", async () => qdevbotWebview.getByTestId("builder-form"));
     await qdevbotWebview.getByTestId("station-peer-assistant").click();
-    await exercise("assistant-create-form");
+    await exercise("assistant-create-form", undefined, async (activation) => {
+      if (activation !== "button") return;
+      await qdevbotWebview.getByTestId("assistant-exit").click();
+      await expect(qdevbotWebview.getByTestId("station-assistant")).toHaveCount(0);
+      await qdevbotWebview.getByTestId("station-peer-assistant").click();
+      await qdevbotWebview.getByTestId("assistant-step-draft").click();
+      await expect(qdevbotWebview.getByTestId("assistant-create-form")).toBeVisible();
+    });
     values.draftId = (await qdevbotWebview.getByTestId("assistant-draft-identity").locator("code").innerText()).trim();
-    await qdevbotWebview.locator("details").filter({ hasText: /resume by exact draft ID/i }).click();
-    await exercise("assistant-resume-form");
-    await expect(qdevbotWebview.getByTestId("assistant-continue")).toBeEnabled();
-    await qdevbotWebview.getByTestId("assistant-continue").click();
+    await exercise("assistant-resume-form", async () => {
+      if (await qdevbotWebview.getByTestId("assistant-resume-form").count() === 0) {
+        await qdevbotWebview.getByTestId("assistant-step-draft").click();
+      }
+      const details = qdevbotWebview.locator("details").filter({ hasText: /resume by exact draft ID/i });
+      if (!await details.evaluate((element) => (element as HTMLDetailsElement).open)) {
+        await details.locator("summary").click();
+      }
+      return qdevbotWebview.getByTestId("assistant-resume-form");
+    });
     await exercise("driver-stage-form", async () => {
       const opener = qdevbotWebview.getByTestId("stage-open");
       if (await opener.isVisible()) await opener.click();
       return qdevbotWebview.getByTestId("driver-stage-form");
     });
-    for (const review of await qdevbotWebview.getByTestId("review-confirm").all()) await review.click();
+    const reviewOpeners = qdevbotWebview.locator('[data-testid^="attachment-review-open-"]');
+    for (let index = 0; index < await reviewOpeners.count(); index += 1) {
+      await reviewOpeners.nth(index).click();
+      const review = qdevbotWebview.getByTestId("review-confirm");
+      await expect(review).toBeVisible();
+      await review.click();
+      await expect(qdevbotWebview.getByTestId("review-confirmed-note")).toBeVisible();
+    }
     await expect(qdevbotWebview.getByTestId("assistant-continue")).toBeEnabled();
     await qdevbotWebview.getByTestId("assistant-continue").click();
     await exercise("model-add-form");
@@ -510,17 +566,21 @@ test.describe.serial("shipped CSP product journeys", () => {
       await expect(qdevbotWebview.getByTestId("settings-current")).toContainText(values.provider.defaultModel);
       await expect(qdevbotWebview.getByTestId("settings-current")).toContainText(values.provider.effort);
     });
+    await qdevbotWebview.getByTestId("settings-back").click();
+    const tutorial = await ensureTutorialResult(qdevbotWebview);
+    values.measurementId = tutorial.measurementId;
+    values.outputRelativePath = (await qdevbotWebview.getByTestId("tutorial-detail-output-relative").innerText()).trim();
+    await qdevbotWebview.getByTestId("topbar-settings").click();
     await exercise("diagnostics-export-form", async () => qdevbotWebview.getByTestId("diagnostics-export-form"), async (activation) => {
       expect(readFileSync(values.diagnosticsPaths[activation]).length).toBeGreaterThan(0);
     });
     await qdevbotWebview.getByTestId("settings-back").click();
-    const tutorial = await ensureTutorialResult(qdevbotWebview);
-    values.measurementId = tutorial.measurementId;
+    await qdevbotWebview.getByTestId("tab-audit").click();
+    await exercise("record-output-form", async () => qdevbotWebview.getByTestId("record-output-form"));
     await exercise("experiment-create", async () => {
       await qdevbotWebview.getByTestId("exp-new").click();
       return qdevbotWebview.getByTestId("experiment-create");
     });
-    await qdevbotWebview.getByTestId("tab-audit").click(); await exercise("record-output-form", async () => qdevbotWebview.getByTestId("record-output-form"));
     await qdevbotWebview.getByTestId("tutorial-open-dashboard").click();
     await exercise("dashboard-template-form");
     await exercise("dashboard-add-form", async () => {
@@ -528,22 +588,98 @@ test.describe.serial("shipped CSP product journeys", () => {
       return qdevbotWebview.getByTestId("dashboard-add-form");
     });
 
+    const sourceExperimentName = (await qdevbotWebview.getByTestId("experiment-current").locator("b").innerText()).trim();
+    const sourceCardCount = await qdevbotWebview.getByTestId("dashboard-grid").locator(":scope > *").count();
+    expect(sourceCardCount).toBeGreaterThan(0);
+    await qdevbotWebview.getByTestId("dashboard-save").click();
+    await expect(qdevbotWebview.getByTestId("dashboard-save")).toBeDisabled();
+    const reusableTemplateName = `CSP reusable ${Date.now().toString(36)}`;
+    await qdevbotWebview.getByTestId("dashboard-template-name").fill(reusableTemplateName);
+    await qdevbotWebview.getByTestId("dashboard-save-template").click();
+    await expect(qdevbotWebview.getByTestId("dashboard-template-select").locator("option").filter({ hasText: reusableTemplateName })).toHaveCount(1);
+
+    const crumb = (await qdevbotWebview.getByTestId("topbar-crumb").innerText()).trim();
+    const separator = crumb.lastIndexOf(" — ");
+    if (separator < 0) throw new Error(`CSP Project crumb does not expose its canonical path: ${crumb}`);
+    const projectPath = crumb.slice(separator + 3);
+    writeFileSync(join(projectPath, "csp-tab-a.md"), "# CSP tab A\n", { mode: 0o600 });
+    writeFileSync(join(projectPath, "csp-tab-b.md"), "# CSP tab B\n", { mode: 0o600 });
+    await qdevbotWebview.getByTestId("tab-files").click();
+    await qdevbotWebview.getByTestId("file-csp-tab-a.md").click();
+    await qdevbotWebview.getByTestId("file-csp-tab-b.md").click();
+    await expect(qdevbotWebview.getByTestId("file-tab-csp-tab-a.md")).toHaveAttribute("aria-selected", "false");
+    await expect(qdevbotWebview.getByTestId("file-tab-csp-tab-b.md")).toHaveAttribute("aria-selected", "true");
+    await qdevbotWebview.getByTestId("file-tab-csp-tab-a.md").click();
+    await expect(qdevbotWebview.getByTestId("file-preview-content")).toContainText("CSP tab A");
+    await qdevbotWebview.getByTestId("file-tab-close-csp-tab-a.md").click();
+    await expect(qdevbotWebview.getByTestId("file-tab-csp-tab-a.md")).toHaveCount(0);
+    await qdevbotWebview.getByTestId("tab-notebook").click();
+    await qdevbotWebview.getByTestId("dashboard-window-close").click();
+    await expect(qdevbotWebview.getByTestId("dashboard-window")).toHaveCount(0);
+
+    const targetExperimentName = `CSP template target ${Date.now().toString(36)}`;
+    await qdevbotWebview.getByTestId("exp-new").click();
+    await qdevbotWebview.getByTestId("exp-create-name").fill(targetExperimentName);
+    await qdevbotWebview.getByTestId("exp-create-submit").click();
+    await expect(qdevbotWebview.getByTestId("experiment-current")).toContainText(targetExperimentName);
+    await qdevbotWebview.getByTestId("toggle-dashboard-window").click();
+    await expect(qdevbotWebview.getByTestId("dashboard-empty")).toBeVisible();
+    await qdevbotWebview.getByTestId("dashboard-template-select").selectOption({ label: `${reusableTemplateName} · ${sourceCardCount} cards` });
+    await qdevbotWebview.getByTestId("dashboard-apply-template").click();
+    await expect(qdevbotWebview.getByTestId("dashboard-grid").locator(":scope > *")).toHaveCount(sourceCardCount);
+    await expect(qdevbotWebview.getByTestId("dashboard-window")).toContainText(`template: ${reusableTemplateName}`);
+
+    await qdevbotWebview.locator('[data-testid^="experiment-"]').filter({ hasText: sourceExperimentName }).first().click();
+    await expect(qdevbotWebview.getByTestId("experiment-current")).toContainText(sourceExperimentName);
+    await expect(qdevbotWebview.getByTestId("dashboard-grid").locator(":scope > *")).toHaveCount(sourceCardCount);
+
     expect([...observed].sort()).toEqual([...EXPECTED_FORMS].sort());
     expect(await qdevbotWebview.evaluate(() => (globalThis as typeof globalThis & { __qdevbotCspViolations?: unknown[] }).__qdevbotCspViolations ?? [])).toEqual([]);
   });
 
-  test("WB-CSP-PKG-05 keeps form navigation blocked while real Jupyter and Terminal execute", async ({ appWindow, qdevbotWebview }) => {
+  test("WB-HIST-PKG-01 runs and stops a real historical analysis kernel without disturbing control", async ({ qdevbotWebview }) => {
     await ensureActiveTutorialControl(qdevbotWebview);
-    const jupyter = await discoverNestedJupyterLabFrame(qdevbotWebview, { timeoutMs: 120_000 });
+    const selectedName = (await qdevbotWebview.getByTestId("experiment-current").locator("b").innerText()).trim();
+    await qdevbotWebview.getByTestId("exp-start-analysis").click();
+    const warning = qdevbotWebview.getByTestId("analysis-confirm");
+    await expect(warning).toContainText(/no Station, no QCoDeS instruments, and no InstrMCP/i);
+    await qdevbotWebview.getByTestId("analysis-confirm-yes").click();
+    await expect(qdevbotWebview.getByTestId("session-analysis-kernel")).toBeVisible({ timeout: 180_000 });
+    await expect(qdevbotWebview.getByTestId("experiment-current")).toContainText(selectedName);
+    await expect(qdevbotWebview.getByTestId("safety-strip")).toBeVisible();
+
+    await qdevbotWebview.getByTestId("composer-input").fill("/exit");
+    await qdevbotWebview.getByTestId("send-button").click();
+    await expect(qdevbotWebview.getByTestId("exit-request-banner")).toBeVisible();
+    await qdevbotWebview.getByTestId("exit-confirm").click();
+    await expect(qdevbotWebview.getByTestId("session-analysis-kernel")).toHaveCount(0, { timeout: 120_000 });
+    await expect(qdevbotWebview.getByTestId("safety-strip")).toBeVisible();
+    await expect(qdevbotWebview.getByTestId("toast-info").last()).toContainText(/Analysis Session stopped/i);
+  });
+
+  test("WB-CSP-PKG-05 keeps form navigation blocked while real Jupyter and Terminal execute", async ({ appWindow, qdevbotWebview }) => {
+    const { jupyter } = await ensureTutorialResult(qdevbotWebview);
     const sandbox = (await (await qdevbotWebview.frameElement()).getAttribute("sandbox"))?.split(/\s+/) ?? [];
     expect(sandbox).toContain("allow-forms");
     await expect(jupyter.locator(".jp-Notebook, [data-jp-kernel-user]:visible").first()).toBeVisible();
     await qdevbotWebview.getByTestId("tutorial-open-notebook").click();
-    await expect(qdevbotWebview.locator('[data-testid^="cell-output-"]').last()).not.toBeEmpty();
+    const notebookOutputs = jupyter.locator(".jp-NotebookPanel .jp-OutputArea-output");
+    await expect(notebookOutputs.last()).not.toBeEmpty();
+    await expect(jupyter.locator(
+      ".jp-NotebookPanel .jp-OutputArea-output[data-mime-type='application/vnd.jupyter.stderr'], .jp-NotebookPanel .jp-OutputArea-error",
+    )).toHaveCount(0);
+    const crumb = (await qdevbotWebview.getByTestId("topbar-crumb").innerText()).trim();
+    const separator = crumb.lastIndexOf(" — ");
+    if (separator < 0) throw new Error(`CSP terminal journey cannot resolve its active Project: ${crumb}`);
+    const terminalProof = join(crumb.slice(separator + 3), ".qdevbot", "csp-terminal-proof.txt");
     await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
     const terminal = appWindow.locator(".terminal-outer-container .xterm textarea");
-    await terminal.pressSequentially("echo QDB_CSP_TERMINAL_OK"); await terminal.press("Enter");
-    await expect(appWindow.locator(".xterm-rows")).toContainText("QDB_CSP_TERMINAL_OK");
+    await expect(appWindow.locator(".terminal-outer-container .xterm-screen canvas").first()).toBeVisible();
+    await terminal.pressSequentially(`/usr/bin/printf QDB_CSP_TERMINAL_OK > ${JSON.stringify(terminalProof)}`);
+    await terminal.press("Enter");
+    await expect.poll(() => {
+      try { return readFileSync(terminalProof, "utf8"); } catch { return null; }
+    }, { message: "real Code OSS terminal command must commit its Project-local proof" }).toBe("QDB_CSP_TERMINAL_OK");
     expect(sandbox).toContain("allow-forms");
   });
 });

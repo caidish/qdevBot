@@ -527,6 +527,7 @@
     { "id": "WB-CSP-PKG-03", "suite": "native-security", "file": "tests/desktop-release/security/csp-forms.spec.ts", "test": "WB-CSP-PKG-03 blocks requestSubmit and submit to every prohibited target" },
     { "id": "WB-CSP-PKG-04", "suite": "native-security", "file": "tests/desktop-release/security/csp-forms.spec.ts", "test": "WB-CSP-PKG-04 survives a submit handler that throws before cancellation" },
     { "id": "WB-CSP-PKG-05", "suite": "native-simulated-csp", "file": "tests/desktop-release/e2e/csp-product-journeys.spec.ts", "test": "WB-CSP-PKG-05 keeps form navigation blocked while real Jupyter and Terminal execute" },
+    { "id": "WB-HIST-PKG-01", "suite": "native-simulated-csp", "file": "tests/desktop-release/e2e/csp-product-journeys.spec.ts", "test": "WB-HIST-PKG-01 runs and stops a real historical analysis kernel without disturbing control" },
     { "id": "WB-PKG-PERF-01", "suite": "native-performance", "file": "tests/desktop-release/package/performance.spec.ts", "test": "WB-PKG-PERF-01 independently meets every cold-start/layout/asset/DOM/CPU/physical-footprint/reload and single-attachment budget" },
     { "id": "WB-PKG-SEC-01", "suite": "native-security", "file": "tests/desktop-release/security/package-boundaries.spec.ts", "test": "WB-PKG-SEC-01 cryptographically attests the package, process, frame, and product-oracle-hook boundary" },
 

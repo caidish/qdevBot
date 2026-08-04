@@ -126,6 +126,14 @@ class AuthorityBridge implements DesktopAgentBridge {
     this.publish({ eventType: "harness.state", payload: this.getHarnessState() });
   }
 
+  publishTutorialChecklist(items: DesktopHarnessState["todos"]): void {
+    this.harness = { ...baseHarnessState(), todos: structuredClone(items) };
+    this.publish({
+      eventType: "agent.tool.completed",
+      payload: { toolCallId: "tutorial-plan", name: "todo_write", output: {}, isError: false },
+    });
+  }
+
   publishApprovalPending(approvalId: string): void {
     this.publish({
       eventType: "approval.pending",
@@ -336,6 +344,9 @@ describe("DesktopAdapter Tutorial authority integration", () => {
     expect(controlBridge.prompt).toHaveBeenCalledWith(expect.stringContaining(
       "do not call any notebook or instrmcp tool until todo_write succeeds",
     ));
+    expect(controlBridge.prompt).toHaveBeenCalledWith(expect.stringContaining(
+      "This checklist is Tutorial evidence, not the CLI Plan artifact",
+    ));
     const submittedPrompt = vi.mocked(controlBridge.prompt).mock.calls[0]?.[0] ?? "";
     expect(submittedPrompt).toContain("tool=notebook_add_cell");
     expect(submittedPrompt).toContain("args={cell_type:'code', position:'end', content:<the exact source below>}");
@@ -397,7 +408,7 @@ describe("DesktopAdapter Tutorial authority integration", () => {
     otherExperimentBridge.publishApprovalPending("wrong-experiment-approval");
     expect(await tutorialStatus(adapter, projectId)).toMatchObject({ phase: "control-ready", sessionId });
 
-    controlBridge.publishHarness({ steps: [{ text: "Scan the simulated gate", status: "pending" }] });
+    controlBridge.publishTutorialChecklist([{ content: "Scan the simulated gate", status: "pending" }]);
     expect((await tutorialStatus(adapter, projectId)).phase).toBe("plan-observed");
     controlBridge.publishApprovalPending("agent-spoofed-approval");
     expect((await tutorialStatus(adapter, projectId)).phase).toBe("plan-observed");

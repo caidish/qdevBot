@@ -87,6 +87,8 @@ test("WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco", 
   await assertNormalMonacoIsInert(appWindow);
   await assertNoStockQdevbotSurface(appWindow);
   await assertNativeSafetyChrome(appWindow);
+  await expect.poll(async () => appWindow.locator("[data-qdevbot-safety-chrome]").evaluate((node) => getComputedStyle(node).paddingLeft))
+    .toBe("84px");
   await expect(qdevbotWebview.getByRole("heading", { name: "QDevBot Desktop", exact: true })).toHaveCount(1);
   await expect(qdevbotWebview.getByRole("navigation", { name: "Get started" })).toBeVisible();
   await expect(qdevbotWebview.getByTestId("boot-fatal")).toHaveCount(0);

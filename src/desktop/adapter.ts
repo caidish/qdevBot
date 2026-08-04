@@ -153,8 +153,8 @@ function publicTutorialPrompt(journey: DesktopTutorialJourneyState): string {
   const cellSource = publicTutorialCellSource(journey);
   return [
     `QDevBot Desktop guided Tutorial run: ${journey.runId}`,
-    "Your first action must be a todo_write tool call that publishes a concise, non-empty multi-step plan. This CLI todo state is the authoritative Desktop Plan: do not merely describe the plan in prose, and do not call any notebook or instrmcp tool until todo_write succeeds.",
-    "Keep the plan current with todo_write as work progresses. Do not claim success before every item below has authoritative evidence.",
+    "Your first action must be a todo_write tool call that publishes a concise, non-empty multi-step Tutorial task plan. This checklist is Tutorial evidence, not the CLI Plan artifact: do not merely describe it in prose, and do not call any notebook or instrmcp tool until todo_write succeeds.",
+    "Keep the Tutorial checklist current with todo_write as work progresses. Do not claim success before every item below has authoritative evidence.",
     `Work only in the already-open control notebook ${journey.notebookPath}. This Tutorial is scripted: do not inspect tools, variables, files, schemas, instruments, or the notebook, and do not redesign the scan.`,
     "After todo_write succeeds, call the instrmcp proxy with exactly tool=notebook_add_cell and args={cell_type:'code', position:'end', content:<the exact source below>}. These are the complete accepted argument names; do not use code, source, execute, or any other field.",
     "Use this Python source byte-for-byte as the content argument (preserve newlines and do not add time.sleep):",
@@ -2617,13 +2617,21 @@ export class DesktopAdapter {
       }
       if (binding.mode === "control" && binding.experimentId && binding.sessionId) {
         const projectId = this.project?.getProject().projectId ?? "";
-        if (
-          event.eventType === "harness.state" &&
-          (event.payload as DesktopHarnessState).plan?.steps.some((step) => step.text.trim().length > 0)
-        ) {
-          const steps = (event.payload as DesktopHarnessState).plan!.steps
-            .filter((step) => step.text.trim().length > 0)
-            .map((step) => ({ text: step.text.trim(), status: step.status }));
+        const harness = event.eventType === "harness.state"
+          ? event.payload as DesktopHarnessState
+          : event.eventType === "agent.tool.completed"
+            && (event.payload as DesktopEventPayloads["agent.tool.completed"]).name === "todo_write"
+            && !(event.payload as DesktopEventPayloads["agent.tool.completed"]).isError
+            ? binding.agent.getHarnessState()
+            : null;
+        const planSteps = harness?.plan?.steps
+          .filter((step) => step.text.trim().length > 0)
+          .map((step) => ({ text: step.text.trim(), status: step.status })) ?? [];
+        const tutorialChecklist = harness?.todos
+          .filter((todo) => todo.content.trim().length > 0)
+          .map((todo) => ({ text: todo.content.trim(), status: todo.status })) ?? [];
+        const steps = planSteps.length > 0 ? planSteps : tutorialChecklist;
+        if (steps.length > 0) {
           this.observeTutorialAuthority({
             type: "plan-observed",
             projectId,

@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { LIVE_MEASUREMENT_LIMIT, useDesktopState, useDesktopStore, type DashboardCard } from "../../state/desktop-store";
 import { DashboardCardView } from "./DashboardCard";
 import { FloatingWindow } from "./FloatingWindow";
@@ -29,8 +29,6 @@ export function DashboardWindow() {
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [overwriteTemplateName, setOverwriteTemplateName] = useState<string | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
-  const addFormRef = useRef<HTMLFormElement>(null);
-
   const commitCard = (element: HTMLFormElement | null) => {
     if (!element) return;
     const form = new FormData(element);
@@ -137,7 +135,7 @@ export function DashboardWindow() {
           </div>
 
           {adding && (
-            <form ref={addFormRef} className="qdb-dash-add" onSubmit={submitCard} data-testid="dashboard-add-form">
+            <form className="qdb-dash-add" onSubmit={submitCard} data-testid="dashboard-add-form">
               <select
                 className="qdb-input"
                 name="kind"
@@ -170,7 +168,7 @@ export function DashboardWindow() {
                 aria-label="Card source"
                 data-testid="dashboard-add-source"
               />
-              <button className="qdb-button qdb-button--primary" type="button" onClick={() => commitCard(addFormRef.current)}>
+              <button className="qdb-button qdb-button--primary" type="submit">
                 Add
               </button>
               {cardError && <p className="qdb-error-text" role="alert" data-testid="dashboard-add-error">{cardError}</p>}

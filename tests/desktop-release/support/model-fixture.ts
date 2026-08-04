@@ -120,6 +120,15 @@ function deterministicRecoveryResponse(model: string): string {
   ].map((event) => `${event}\n\n`).join("");
 }
 
+function deterministicExitResponse(model: string): string {
+  return [
+    `data: ${JSON.stringify(completionChunk(model, { role: "assistant" }, null))}`,
+    `data: ${JSON.stringify(completionChunk(model, { role: "assistant", content: "**YES EXIT**" }, null))}`,
+    `data: ${JSON.stringify(completionChunk(model, {}, "stop"))}`,
+    "data: [DONE]",
+  ].map((event) => `${event}\n\n`).join("");
+}
+
 function deterministicResponse(model: string, step: number, prompt: string): string {
   let delta: Record<string, unknown>;
   if (step === 0) {
@@ -249,20 +258,28 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
       if (kind === "deterministic") {
         const messages = Array.isArray(parsed.messages) ? parsed.messages as Array<{ role?: unknown; content?: unknown }> : [];
         let recoveryPrompt = false;
+        let exitPrompt = false;
         for (const message of messages) {
           const content = messageText(message.content);
           if (message.role === "user" && content.includes("guided Tutorial run:")) authoritativePrompt = content;
           if (message.role === "user" && content.includes("QDevBot Desktop resumed this persistent Session.")) {
             recoveryPrompt = true;
           }
+          if (
+            message.role === "user"
+            && content.includes("The user wants to exit.")
+            && content.includes("**YES EXIT**")
+          ) exitPrompt = true;
         }
-        if (!authoritativePrompt && !recoveryPrompt) {
-          throw new Error("deterministic provider received neither an authoritative Tutorial nor recovery prompt");
+        if (!authoritativePrompt && !recoveryPrompt && !exitPrompt) {
+          throw new Error("deterministic provider received neither an authoritative Tutorial, recovery, nor exit prompt");
         }
-        const payload = authoritativePrompt
-          ? deterministicResponse(model, deterministicStep, authoritativePrompt)
-          : deterministicRecoveryResponse(model);
-        if (authoritativePrompt) deterministicStep += 1;
+        const payload = exitPrompt
+          ? deterministicExitResponse(model)
+          : authoritativePrompt
+            ? deterministicResponse(model, deterministicStep, authoritativePrompt)
+            : deterministicRecoveryResponse(model);
+        if (authoritativePrompt && !exitPrompt) deterministicStep += 1;
         observation.responseModels.push(model);
         observation.statuses.push(200);
         response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });

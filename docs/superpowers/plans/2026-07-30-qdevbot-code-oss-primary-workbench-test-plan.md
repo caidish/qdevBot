@@ -546,6 +546,7 @@ Planned support and spec locations:
 | `WB-CSP-PKG-03` | Injected forms targeting HTTPS, loopback, file, custom scheme, `_top`, and `_blank`, using `requestSubmit` and `submit`, produce zero navigation/window-open and preserve sentinel state. |
 | `WB-CSP-PKG-04` | A disposable form that throws before `preventDefault` still cannot navigate because `form-action 'none'` blocks it. |
 | `WB-CSP-PKG-05` | Managed JupyterLab opens the pinned notebook and executes a simulator cell while the outer form-capable sandbox remains constrained by `form-action 'none'`; no Jupyter-specific relaxation is added. |
+| `WB-HIST-PKG-01` | With a separate control Experiment still running, a historical Experiment starts a real analysis kernel with no Station, QCoDeS instruments, or InstrMCP, and `/exit` stops only that analysis Session. |
 | `WB-PKG-PERF-01` | Meets every budget in section 10.1 with exactly one host/frame/router/mount throughout reload sampling. |
 | `WB-PKG-SEC-01` | Fresh isolated HOME/user-data, extension lockdown, process/env/argv containment, real frame boundaries, package hashes, and credential scan pass. |
 

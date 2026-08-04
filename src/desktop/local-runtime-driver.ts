@@ -127,6 +127,7 @@ export function matchesActiveCellFrontendSnapshot(
   return typeof record.cell_type === "string"
     && Number.isInteger(record.cell_index)
     && typeof record.cell_content === "string"
+    && record.is_stale === false
     && (expectedNotebookPath === undefined || record.notebook_path === expectedNotebookPath);
 }
 
@@ -2505,7 +2506,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const createdKernel = await this.jupyterFetch<JupyterKernelResponse>("/api/kernels", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: kernelName }),
+        // Jupyter's kernel endpoint uses `path` as the kernel working
+        // directory. Preserve the standard notebook-session semantics even
+        // though Desktop creates the kernel first to pin a fresh identity.
+        // Without this, the kernel starts at the Project root instead of the
+        // bound notebook directory and relative notebook outputs diverge from
+        // the files the Project/audit boundary later verifies.
+        body: JSON.stringify({ name: kernelName, path: dirname(path) }),
       });
       if (!createdKernel || typeof createdKernel.id !== "string" || createdKernel.id.length === 0) {
         throw new Error("Jupyter API returned an invalid fresh kernel identity.");
@@ -2705,8 +2712,14 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         if (!matchesFrontendAttestation(frontend, this.controlBinding.frontendAttestationNonce)) {
           lastError = new Error("JupyterLab is running, but its InstrMCP consent toolbar has not attached to this control kernel.");
         } else {
+          // The bridge can retain a valid-looking snapshot briefly after its
+          // owning iframe/comm has gone away. Let any attach-time snapshot age
+          // out, then require a fresh frontend round-trip. Otherwise a cached
+          // cell can authorize Control while the first real add/execute request
+          // is already destined for a dead comm.
+          await sleep(300);
           const activeCell = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_read_active_cell", {
-            fresh_ms: 2_000,
+            fresh_ms: 100,
             detailed: true,
           }));
           if (matchesActiveCellFrontendSnapshot(activeCell, this.controlBinding.notebookPath)) {
