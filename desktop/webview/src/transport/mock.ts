@@ -1092,6 +1092,12 @@ export class MockTransport implements DesktopTransport {
           });
           return { draft: this.presentAssistantDraft(stored) };
         });
+      case "station.assistant.import.migration.get":
+        return this.assistantResponse(request, () =>
+          this.assistantGetImportMigration(request.payload as DesktopRequestPayloads["station.assistant.import.migration.get"]));
+      case "station.assistant.import.migration.apply":
+        return this.assistantResponse(request, () =>
+          this.assistantApplyImportMigration(request.payload as DesktopRequestPayloads["station.assistant.import.migration.apply"]));
       case "station.assistant.candidate.get":
         return this.assistantResponse(request, () =>
           this.assistantGetCandidate(request.payload as DesktopRequestPayloads["station.assistant.candidate.get"]));
@@ -2287,6 +2293,9 @@ export class MockTransport implements DesktopTransport {
         candidateRevision: candidate.candidateRevision,
         model: candidate.model,
         controlDescriptor: candidate.controlDescriptor,
+        importAuthority: candidate.schemaVersion === "qdevbot.station-assistant-candidate/2"
+          ? candidate.importAuthority
+          : null,
         candidateSha256: candidate.candidateSha256,
       } : null,
     }));
@@ -2320,6 +2329,9 @@ export class MockTransport implements DesktopTransport {
       ].includes(key))
     ) throw new MockAssistantError("Station profile candidate save request is invalid or contains unknown fields.", "INVALID_CANDIDATE");
     const stored = this.requireAssistantDraft(payload.draftId);
+    if (stored.importSource) {
+      throw new MockAssistantError("Imported Station profiles must be created through the hash-bound import migration workflow.", "INVALID_CANDIDATE");
+    }
     if (payload.expectedDraftRevision !== stored.revision) {
       throw new MockAssistantError("Station draft changed; reload it before saving the profile candidate.", "DRAFT_CHANGED");
     }
@@ -2335,12 +2347,13 @@ export class MockTransport implements DesktopTransport {
       throw new MockAssistantError("Unknown or missing control descriptor schemaVersion.", "INVALID_MODEL");
     }
     const authority = {
-      schemaVersion: "qdevbot.station-assistant-candidate/1" as const,
+      schemaVersion: "qdevbot.station-assistant-candidate/2" as const,
       draftId: stored.draftId,
       draftRevision: stored.revision,
       candidateRevision: (current?.candidateRevision ?? 0) + 1,
       model: structuredClone(payload.model),
       controlDescriptor: payload.controlDescriptor ? structuredClone(payload.controlDescriptor) : null,
+      importAuthority: null,
       updatedAt: new Date().toISOString(),
     };
     const candidate: DesktopStationAssistantProfileCandidate = {
@@ -2349,6 +2362,136 @@ export class MockTransport implements DesktopTransport {
     };
     this.assistantCandidates.set(stored.draftId, candidate);
     return { draft: this.presentAssistantDraft(stored), candidate: structuredClone(candidate) };
+  }
+
+  private assistantGetImportMigration(payload: DesktopRequestPayloads["station.assistant.import.migration.get"]):
+    DesktopResponsePayloads["station.assistant.import.migration.get"] {
+    if (Object.keys(payload as Record<string, unknown>).length !== 1 || typeof payload.draftId !== "string") {
+      throw new MockAssistantError("Imported Station migration get request is invalid or contains unknown fields.", "INVALID_MIGRATION");
+    }
+    const stored = this.requireAssistantDraft(payload.draftId);
+    if (!stored.importSource) throw new MockAssistantError("Only an imported Station draft has a migration projection.", "INVALID_MIGRATION");
+    const draft = this.presentAssistantDraft(stored);
+    const instruments = stored.importSource.instruments.map((source) => {
+      const matches = draft.driverAttachments
+        .map((attachment) => ({ attachment, driver: this.assistantDrivers.get(attachment.driverRevisionId)! }))
+        .filter(({ driver }) => `${driver.moduleName}.${driver.className}` === source.driverType);
+      const confirmed = matches.filter(({ attachment }) => attachment.reviewStatus === "confirmed");
+      return {
+        name: source.name,
+        driverType: source.driverType,
+        bindingStatus: matches.length === 0
+          ? "missing" as const
+          : confirmed.length === 0
+            ? "review-required" as const
+            : confirmed.length > 1
+              ? "ambiguous" as const
+              : "bound" as const,
+        matches: matches.map(({ attachment, driver }) => ({
+          attachmentId: attachment.attachmentId,
+          driverRevisionId: driver.driverRevisionId,
+          ...(attachment.driverReview ? { reviewId: attachment.driverReview.reviewId } : {}),
+          reviewStatus: attachment.reviewStatus,
+        })),
+      };
+    });
+    const bindings = instruments.flatMap((instrument) => {
+      if (instrument.bindingStatus !== "bound") return [];
+      const match = instrument.matches[0]!;
+      const driver = this.assistantDrivers.get(match.driverRevisionId)!;
+      const review = this.assistantReviews.get(match.reviewId!)!;
+      return [{
+        instrumentName: instrument.name,
+        importedDriverType: instrument.driverType,
+        attachmentId: match.attachmentId,
+        driverRevisionId: match.driverRevisionId,
+        sourceSha256: driver.sourceSha256,
+        reviewId: review.reviewId,
+        reviewedDigest: review.reviewedDigest,
+      }];
+    });
+    const ready = instruments.length > 0 && instruments.every((instrument) => instrument.bindingStatus === "bound");
+    const model: DesktopStructuredStationV1 | null = ready ? {
+      schemaVersion: "qdevbot.station-yaml-builder/1",
+      instruments: bindings.map((binding) => ({
+        name: binding.instrumentName,
+        driverRevisionId: binding.driverRevisionId,
+        init: [],
+        parameters: [],
+      })),
+    } : null;
+    const projection = {
+      draftId: draft.draftId,
+      draftRevision: draft.revision,
+      stationId: stored.importSource.stationId,
+      stationProfileSha256: stored.importSource.stationProfileSha256,
+      instruments,
+      bindings,
+      model,
+    };
+    return {
+      draft,
+      migration: {
+        schemaVersion: "qdevbot.station-import-migration/1",
+        ...projection,
+        controlDescriptorSha256: null,
+        migrationSha256: fixtureHash(canonicalJson(projection)),
+        status: ready ? "ready" : instruments.some((instrument) => instrument.bindingStatus === "ambiguous") ? "blocked" : "waiting-for-drivers",
+        issues: [],
+        userDriverCodeExecuted: false,
+      },
+    };
+  }
+
+  private assistantApplyImportMigration(payload: DesktopRequestPayloads["station.assistant.import.migration.apply"]):
+    DesktopResponsePayloads["station.assistant.import.migration.apply"] {
+    if (Object.keys(payload as Record<string, unknown>).some((key) => ![
+      "draftId", "expectedDraftRevision", "expectedCandidateRevision", "expectedMigrationSha256", "bindings",
+    ].includes(key))) throw new MockAssistantError("Imported Station migration apply request contains unknown fields.", "INVALID_MIGRATION");
+    const current = this.assistantGetImportMigration({ draftId: payload.draftId });
+    const stored = this.requireAssistantDraft(payload.draftId);
+    const existing = this.assistantCandidates.get(payload.draftId);
+    if (
+      stored.revision !== payload.expectedDraftRevision ||
+      (existing?.candidateRevision ?? null) !== payload.expectedCandidateRevision ||
+      current.migration.migrationSha256 !== payload.expectedMigrationSha256
+    ) throw new MockAssistantError("Imported Station migration changed; reload it before applying.", "DRAFT_CHANGED");
+    if (current.migration.status !== "ready" || !current.migration.model) {
+      throw new MockAssistantError("Imported Station migration is unsupported or not ready.", "INVALID_MIGRATION");
+    }
+    const expectedBindings = current.migration.bindings.map(({ instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId }) => ({
+      instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId,
+    }));
+    if (canonicalJson(payload.bindings) !== canonicalJson(expectedBindings)) {
+      throw new MockAssistantError("Imported Station migration bindings changed; reload them before applying.", "DRAFT_CHANGED");
+    }
+    const authority = {
+      schemaVersion: "qdevbot.station-assistant-candidate/2" as const,
+      draftId: stored.draftId,
+      draftRevision: stored.revision,
+      candidateRevision: (existing?.candidateRevision ?? 0) + 1,
+      model: structuredClone(current.migration.model),
+      controlDescriptor: null,
+      importAuthority: {
+        schemaVersion: "qdevbot.station-import-authority/1" as const,
+        stationId: current.migration.stationId,
+        stationProfileSha256: current.migration.stationProfileSha256,
+        controlDescriptorSha256: null,
+        migrationPolicyRevision: "qdevbot.station-import-migration/1" as const,
+        migrationSha256: current.migration.migrationSha256,
+        qcodesVersion: "0.56.0",
+        qcodesSchemaSha256: fixtureHash("mock-qcodes-schema"),
+        pythonExecutableSha256: fixtureHash("mock-python"),
+        bindings: structuredClone(current.migration.bindings),
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    const candidate: DesktopStationAssistantProfileCandidate = {
+      ...authority,
+      candidateSha256: fixtureHash(canonicalJson(authority)),
+    };
+    this.assistantCandidates.set(stored.draftId, candidate);
+    return { draft: current.draft, candidate: structuredClone(candidate), migration: current.migration };
   }
 
   private assistantSaveDraft(payload: DesktopRequestPayloads["station.assistant.draft.save"]): DesktopStationAssistantDraft {

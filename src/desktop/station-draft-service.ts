@@ -38,6 +38,7 @@ import {
   isolatedPythonEnvironmentBootstrap,
   resolveSelectedPythonLayout,
 } from "./runtime-environment-service.js";
+import { buildStationImportTemplate } from "./station-yaml-builder-service.js";
 
 const execFileAsync = promisify(execFile);
 const AUDITED_QCODES_VERSION = "0.56.0";
@@ -56,6 +57,7 @@ interface PythonValidationResult {
   qcodesSchemaHash: string;
   pythonExecutableRealPath: string;
   pythonExecutableSha256: string;
+  stationConfig?: unknown;
 }
 
 export interface DesktopStationValidationRuntimeEvidence {
@@ -410,6 +412,18 @@ export class DesktopStationDraftService {
       issues,
       userDriverCodeExecuted: false,
       source: await this.sourceInfo(checked),
+      assistantMigration: checked?.stationConfig === undefined
+        ? {
+            schemaVersion: "qdevbot.station-import-projection/1",
+            template: null,
+            issues: [{
+              severity: "error",
+              code: "IMPORT_CONFIG_UNAVAILABLE",
+              path: "$.stationYaml",
+              message: "The selected QCoDeS parser did not produce a migration-safe Station mapping.",
+            }],
+          }
+        : buildStationImportTemplate(checked.stationConfig),
     };
   }
 
@@ -475,6 +489,7 @@ export class DesktopStationDraftService {
       "        warnings.simplefilter('error', ValidationWarning)",
       "        station = Station(config_file=sys.argv[1], default=False)",
       "    walk(station.config)",
+      "    out['stationConfig'] = station.config",
       "    for name, spec in station.config.get('instruments', {}).items():",
       "        out['instruments'].append({'name': str(name), 'driverType': str(spec.get('type', ''))})",
       "except Exception as exc:",

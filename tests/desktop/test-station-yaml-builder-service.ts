@@ -7,6 +7,7 @@ import {
   DesktopStationYamlBuilderService,
   type DesktopStationValueV1,
 } from "../../src/desktop/station-yaml-builder-service.js";
+import * as stationYamlBuilderModule from "../../src/desktop/station-yaml-builder-service.js";
 import { DesktopStationDraftService } from "../../src/desktop/station-draft-service.js";
 
 const SOURCE_DRIVER_ID = "a".repeat(64);
@@ -434,6 +435,174 @@ describe("DesktopStationYamlBuilderService", () => {
       }],
     };
     expect(() => service.preview(oversized)).toThrow(/global text budget/i);
+  });
+
+  it("builds a safe driver-unbound import template from QCoDeS-validated plain config", () => {
+    const buildStationImportTemplate = (stationYamlBuilderModule as unknown as {
+      buildStationImportTemplate(config: unknown): any;
+    }).buildStationImportTemplate;
+    const result = buildStationImportTemplate({
+      instruments: {
+        source: {
+          type: "simple_driver.Source",
+          address: "TCPIP::192.0.2.20::INSTR",
+          port: 5025,
+          init: {
+            gain: 2,
+            mode: "voltage",
+            channels: [1, 2],
+            nested: { enabled: false },
+          },
+          parameters: {
+            voltage: {
+              alias: "gate_voltage",
+              label: "Gate voltage",
+              unit: "V",
+              limits: [-1, 1],
+              inter_delay: 0.01,
+              post_delay: 0.02,
+              offset: 0,
+              scale: 1,
+              step: 0.001,
+            },
+          },
+        },
+      },
+    });
+
+    expect(result.template).toEqual({
+      schemaVersion: "qdevbot.station-import-template/1",
+      instruments: [{
+        name: "source",
+        driverType: "simple_driver.Source",
+        address: "TCPIP::192.0.2.20::INSTR",
+        port: 5025,
+        init: [
+          { name: "channels", value: { kind: "list", items: [{ kind: "number", value: 1 }, { kind: "number", value: 2 }] } },
+          { name: "gain", value: { kind: "number", value: 2 } },
+          { name: "mode", value: { kind: "string", value: "voltage" } },
+          { name: "nested", value: { kind: "map", entries: [{ key: "enabled", value: { kind: "boolean", value: false } }] } },
+        ],
+        parameters: [{
+          path: "voltage",
+          alias: "gate_voltage",
+          label: "Gate voltage",
+          unit: "V",
+          limits: [-1, 1],
+          interDelay: 0.01,
+          postDelay: 0.02,
+          offset: 0,
+          scale: 1,
+          step: 0.001,
+        }],
+      }],
+    });
+    expect(JSON.stringify(result.template)).not.toContain("driverRevisionId");
+    expect(result.issues).toEqual([]);
+  });
+
+  it.each([
+    [
+      "initial_value",
+      { parameters: { voltage: { initial_value: 0 } } },
+      "IMPLICIT_STARTUP_WRITE",
+      "$.stationYaml.instruments.source.parameters.voltage.initial_value",
+    ],
+    [
+      "monitor true",
+      { parameters: { voltage: { monitor: true } } },
+      "IMPLICIT_MONITORING",
+      "$.stationYaml.instruments.source.parameters.voltage.monitor",
+    ],
+    [
+      "monitor false",
+      { parameters: { voltage: { monitor: false } } },
+      "IMPLICIT_MONITORING",
+      "$.stationYaml.instruments.source.parameters.voltage.monitor",
+    ],
+    [
+      "forced reconnect",
+      { enable_forced_reconnect: true },
+      "FORCED_RECONNECT_UNSUPPORTED",
+      "$.stationYaml.instruments.source.enable_forced_reconnect",
+    ],
+    [
+      "add_parameters",
+      { add_parameters: { voltage: { source: "get_voltage" } } },
+      "ADD_PARAMETERS_UNSUPPORTED",
+      "$.stationYaml.instruments.source.add_parameters",
+    ],
+    [
+      "unknown field",
+      { metadata: { owner: "lab" } },
+      "IMPORT_FIELD_UNSUPPORTED",
+      "$.stationYaml.instruments.source.metadata",
+    ],
+    [
+      "credential-like init",
+      { init: { api_key: "must-not-be-stored" } },
+      "IMPORT_CREDENTIAL_MATERIAL",
+      "$.stationYaml.instruments.source.init.api_key",
+    ],
+    [
+      "non-numeric limits",
+      { parameters: { voltage: { limits: ["low", 1] } } },
+      "IMPORT_LIMITS_UNSUPPORTED",
+      "$.stationYaml.instruments.source.parameters.voltage.limits",
+    ],
+  ])("refuses an applicable import template for %s and returns an exact issue", (_label, unsafe, code, path) => {
+    const buildStationImportTemplate = (stationYamlBuilderModule as unknown as {
+      buildStationImportTemplate(config: unknown): any;
+    }).buildStationImportTemplate;
+    const result = buildStationImportTemplate({
+      instruments: {
+        source: {
+          type: "simple_driver.Source",
+          ...unsafe,
+        },
+      },
+    });
+    expect(result.template).toBeNull();
+    expect(result.issues).toContainEqual(expect.objectContaining({ severity: "error", code, path }));
+  });
+
+  it("does not guess source bindings for installed-package dotted driver types", () => {
+    const buildStationImportTemplate = (stationYamlBuilderModule as unknown as {
+      buildStationImportTemplate(config: unknown): any;
+    }).buildStationImportTemplate;
+    const result = buildStationImportTemplate({
+      instruments: {
+        dac: {
+          type: "qcodes.instrument_drivers.mock_instruments.MockDAC",
+          init: { num_channels: 1 },
+        },
+      },
+    });
+    expect(result.template).toBeNull();
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      severity: "error",
+      code: "IMPORT_UNSUPPORTED_PACKAGE_DRIVER",
+      path: "$.stationYaml.instruments.dac.type",
+    }));
+  });
+
+  it("fails closed on cyclic or globally oversized parsed import mappings", () => {
+    const buildStationImportTemplate = (stationYamlBuilderModule as unknown as {
+      buildStationImportTemplate(config: unknown): any;
+    }).buildStationImportTemplate;
+    const cyclicInit: Record<string, unknown> = {};
+    cyclicInit.self = cyclicInit;
+    const cyclic = buildStationImportTemplate({
+      instruments: { source: { type: "simple_driver.Source", init: cyclicInit } },
+    });
+    expect(cyclic.template).toBeNull();
+    expect(cyclic.issues).toContainEqual(expect.objectContaining({ code: "IMPORT_CONFIG_LIMIT", path: "$.stationYaml" }));
+
+    const oversized = buildStationImportTemplate({
+      instruments: { source: { type: "simple_driver.Source", init: { note: "x".repeat(128 * 1024 + 1) } } },
+    });
+    expect(oversized.template).toBeNull();
+    expect(oversized.issues).toContainEqual(expect.objectContaining({ code: "IMPORT_CONFIG_LIMIT", path: "$.stationYaml" }));
   });
 });
 

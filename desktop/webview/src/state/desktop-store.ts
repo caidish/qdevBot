@@ -238,6 +238,7 @@ export interface DashboardState {
 
 export type StationCatalog = DesktopResponsePayloads["station.assistant.catalog"]["catalog"];
 export type StationDraftValidation = DesktopResponsePayloads["station.draft.validate"]["validation"];
+export type StationImportMigration = DesktopResponsePayloads["station.assistant.import.migration.get"]["migration"];
 
 export type StationAssistantWizardStep = "draft" | "drivers" | "model" | "capability" | "preview" | "done";
 
@@ -283,6 +284,10 @@ export interface StationAssistantWizardState {
   /** True only when model came from the current adapter-owned candidate. */
   modelCandidateRestored: boolean;
   profileCandidate: DesktopStationAssistantProfileCandidate | null;
+  /** Backend-rederived projection for an imported Library Station. */
+  importMigration: StationImportMigration | null;
+  importMigrationLoading: boolean;
+  importMigrationApplying: boolean;
   candidateStale: boolean;
   candidateSaving: boolean;
   /** Capability inspect/review state per model instrument name. */
@@ -336,6 +341,9 @@ export function emptyStationAssistantWizard(lastDraftId: string | null = null): 
     model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
     modelCandidateRestored: false,
     profileCandidate: null,
+    importMigration: null,
+    importMigrationLoading: false,
+    importMigrationApplying: false,
     candidateStale: false,
     candidateSaving: false,
     capabilities: {},
@@ -3976,6 +3984,9 @@ export class DesktopStore {
     // would mismatch server-side, so review state fails closed to unknown.
     this.invalidateWizardCapabilityRecovery();
     this.clearWizardModelCandidate(draft.draftId);
+    const importMigration = freshDraft.importSource
+      ? (await this.client.call("station.assistant.import.migration.get", { draftId: freshDraft.draftId })).migration
+      : null;
     this.setWizard({
       draft: freshDraft,
       attachments,
@@ -3985,6 +3996,9 @@ export class DesktopStore {
         ? structuredClone(candidateState.candidate.model)
         : { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
       profileCandidate: candidateState.candidate,
+      importMigration,
+      importMigrationLoading: false,
+      importMigrationApplying: false,
       candidateStale: candidateState.stale,
       candidateSaving: false,
       modelCandidateRestored: Boolean(candidateState.candidate && !candidateState.stale),
@@ -4024,6 +4038,9 @@ export class DesktopStore {
         model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
         modelCandidateRestored: false,
         profileCandidate: null,
+        importMigration: null,
+        importMigrationLoading: false,
+        importMigrationApplying: false,
         candidateStale: false,
         candidateSaving: false,
         controlDescriptorDraft: "",
@@ -4054,6 +4071,9 @@ export class DesktopStore {
       }
       const attachments = attachmentState.attachments;
       const modelCandidate = candidate && !stale ? candidate.model : null;
+      const importMigration = draft.importSource
+        ? (await this.client.call("station.assistant.import.migration.get", { draftId: draft.draftId })).migration
+        : null;
       this.invalidateWizardCapabilityRecovery();
       this.clearWizardModelCandidate(draft.draftId);
       this.prefs.save({ assistantLastDraftId: draft.draftId });
@@ -4074,6 +4094,9 @@ export class DesktopStore {
         model: modelCandidate ?? { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
         modelCandidateRestored: Boolean(modelCandidate),
         profileCandidate: candidate,
+        importMigration,
+        importMigrationLoading: false,
+        importMigrationApplying: false,
         candidateStale: stale,
         candidateSaving: false,
       });
@@ -4098,6 +4121,9 @@ export class DesktopStore {
         throw new Error("Station draft changed while it was being reloaded.");
       }
       const attachments = attachmentState.attachments;
+      const importMigration = freshDraft.importSource
+        ? (await this.client.call("station.assistant.import.migration.get", { draftId: freshDraft.draftId })).migration
+        : null;
       const changed = freshDraft.revision !== draft.revision;
       const candidateChanged = candidate?.candidateSha256 !== this.state.assistant.wizard.profileCandidate?.candidateSha256;
       if (changed || candidateChanged) {
@@ -4107,6 +4133,9 @@ export class DesktopStore {
       this.setWizard({
         draft: freshDraft,
         attachments,
+        importMigration,
+        importMigrationLoading: false,
+        importMigrationApplying: false,
         loading: false,
         ...((changed || candidateChanged)
           ? {
@@ -4143,6 +4172,76 @@ export class DesktopStore {
       this.setWizard({ audit: entries });
     } catch (error) {
       this.wizardFail("Audit load failed", error);
+    }
+  };
+
+  wizardRefreshImportMigration = async (): Promise<boolean> => {
+    const draft = this.state.assistant.wizard.draft;
+    if (!draft?.importSource) return false;
+    this.setWizard({ importMigrationLoading: true, error: null });
+    try {
+      const { draft: freshDraft, migration } = await this.client.call("station.assistant.import.migration.get", {
+        draftId: draft.draftId,
+      });
+      if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;
+      this.setWizard({
+        draft: freshDraft,
+        importMigration: migration,
+        importMigrationLoading: false,
+        error: null,
+      });
+      return true;
+    } catch (error) {
+      if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;
+      this.setWizard({ importMigrationLoading: false, error: describeError(error) });
+      return false;
+    }
+  };
+
+  wizardApplyImportMigration = async (): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    const migration = wizard.importMigration;
+    if (!draft?.importSource || !migration || migration.status !== "ready" || !migration.model || wizard.importMigrationApplying) {
+      return false;
+    }
+    this.setWizard({ importMigrationApplying: true, error: null });
+    try {
+      const result = await this.client.call("station.assistant.import.migration.apply", {
+        draftId: draft.draftId,
+        expectedDraftRevision: draft.revision,
+        expectedCandidateRevision: wizard.profileCandidate?.candidateRevision ?? null,
+        expectedMigrationSha256: migration.migrationSha256,
+        bindings: migration.bindings.map(({ instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId }) => ({
+          instrumentName,
+          importedDriverType,
+          attachmentId,
+          driverRevisionId,
+          reviewId,
+        })),
+      });
+      if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;
+      this.setWizard({
+        draft: result.draft,
+        model: structuredClone(result.candidate.model),
+        modelCandidateRestored: true,
+        profileCandidate: result.candidate,
+        candidateStale: false,
+        candidateSaving: false,
+        importMigration: result.migration,
+        importMigrationApplying: false,
+        controlDescriptorDraft: result.candidate.controlDescriptor
+          ? JSON.stringify(result.candidate.controlDescriptor, null, 2)
+          : "",
+      });
+      this.pushToast("success", "Imported profile prepared", "The exact Library profile and reviewed driver bindings are now locked into the candidate.");
+      return true;
+    } catch (error) {
+      if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;
+      this.setWizard({ importMigrationApplying: false });
+      if (await this.recoverWizardCasConflict(error)) return false;
+      this.wizardFail("Imported profile could not be prepared", error);
+      return false;
     }
   };
 
@@ -4535,6 +4634,10 @@ export class DesktopStore {
    * the preview is dropped and the user is told to re-preview. Model changes
    * also invalidate every capability review (model hash binds the review). */
   wizardSetModel = (model: DesktopStructuredStationV1): void => {
+    if (this.state.assistant.wizard.draft?.importSource) {
+      this.pushToast("warning", "Imported profile is source-bound", "Edit the Library source and reopen migration instead of changing the derived model.");
+      return;
+    }
     const hadPreview = Boolean(this.state.assistant.wizard.preview);
     this.wizardPreviewSequence += 1;
     this.wizardCandidateSequence += 1;
@@ -4554,6 +4657,10 @@ export class DesktopStore {
   };
 
   wizardSetControlDescriptorDraft = (controlDescriptorDraft: string): void => {
+    if (this.state.assistant.wizard.draft?.importSource) {
+      this.pushToast("warning", "Imported safety configuration is source-bound", "The migrated descriptor must remain byte-bound to the imported Library Station.");
+      return;
+    }
     const hadPreview = Boolean(this.state.assistant.wizard.preview);
     this.wizardPreviewSequence += 1;
     this.wizardCandidateSequence += 1;
@@ -4573,6 +4680,14 @@ export class DesktopStore {
     const wizard = this.state.assistant.wizard;
     const draft = wizard.draft;
     if (!draft || wizard.candidateSaving) return false;
+    if (draft.importSource) {
+      if (
+        wizard.profileCandidate?.schemaVersion === "qdevbot.station-assistant-candidate/2" &&
+        wizard.profileCandidate.importAuthority?.migrationSha256 === wizard.importMigration?.migrationSha256 &&
+        !wizard.candidateStale
+      ) return true;
+      return this.wizardApplyImportMigration();
+    }
     let controlDescriptor: DesktopStationControlDescriptorV1 | null;
     if (explicitControlDescriptor !== undefined) {
       controlDescriptor = explicitControlDescriptor;

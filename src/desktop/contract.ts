@@ -5,7 +5,10 @@
  * envelope stays identical so the UI never depends on a transport detail.
  */
 
-import type { DesktopStructuredStationV1 } from "./station-yaml-builder-service.js";
+import type {
+  DesktopStationImportTemplateProjection,
+  DesktopStructuredStationV1,
+} from "./station-yaml-builder-service.js";
 import type {
   DesktopStationDriverCapabilityInventoryV1,
   DesktopStationDriverObservedParameterReviewV1,
@@ -361,6 +364,7 @@ export interface DesktopStationDraftValidation {
   issues: DesktopStationDraftIssue[];
   userDriverCodeExecuted: false;
   source: DesktopStationAssistantSource;
+  assistantMigration?: DesktopStationImportTemplateProjection;
 }
 
 export interface DesktopStationControlDescriptorV1 {
@@ -640,7 +644,30 @@ export interface DesktopStationAssistantImportSource {
   instruments: Array<{ name: string; driverType: string }>;
 }
 
-export interface DesktopStationAssistantProfileCandidate {
+export interface DesktopStationAssistantImportBindingV1 {
+  instrumentName: string;
+  importedDriverType: string;
+  attachmentId: string;
+  driverRevisionId: string;
+  sourceSha256: string;
+  reviewId: string;
+  reviewedDigest: string;
+}
+
+export interface DesktopStationAssistantImportAuthorityV1 {
+  schemaVersion: "qdevbot.station-import-authority/1";
+  stationId: string;
+  stationProfileSha256: string;
+  controlDescriptorSha256: string | null;
+  migrationPolicyRevision: "qdevbot.station-import-migration/1";
+  migrationSha256: string;
+  qcodesVersion: string;
+  qcodesSchemaSha256: string;
+  pythonExecutableSha256: string;
+  bindings: DesktopStationAssistantImportBindingV1[];
+}
+
+export interface DesktopStationAssistantProfileCandidateV1 {
   schemaVersion: "qdevbot.station-assistant-candidate/1";
   draftId: string;
   draftRevision: number;
@@ -649,6 +676,50 @@ export interface DesktopStationAssistantProfileCandidate {
   controlDescriptor: DesktopStationControlDescriptorV1 | null;
   candidateSha256: string;
   updatedAt: string;
+}
+
+export interface DesktopStationAssistantProfileCandidateV2 {
+  schemaVersion: "qdevbot.station-assistant-candidate/2";
+  draftId: string;
+  draftRevision: number;
+  candidateRevision: number;
+  model: DesktopStructuredStationV1;
+  controlDescriptor: DesktopStationControlDescriptorV1 | null;
+  importAuthority: DesktopStationAssistantImportAuthorityV1 | null;
+  candidateSha256: string;
+  updatedAt: string;
+}
+
+export type DesktopStationAssistantProfileCandidate =
+  | DesktopStationAssistantProfileCandidateV1
+  | DesktopStationAssistantProfileCandidateV2;
+
+export interface DesktopStationAssistantImportMigrationInstrument {
+  name: string;
+  driverType: string;
+  bindingStatus: "missing" | "review-required" | "ambiguous" | "unsupported-package-driver" | "bound";
+  matches: Array<{
+    attachmentId: string;
+    driverRevisionId: string;
+    reviewId?: string;
+    reviewStatus: DesktopStationDriverAttachment["reviewStatus"];
+  }>;
+}
+
+export interface DesktopStationAssistantImportMigration {
+  schemaVersion: "qdevbot.station-import-migration/1";
+  draftId: string;
+  draftRevision: number;
+  stationId: string;
+  stationProfileSha256: string;
+  controlDescriptorSha256: string | null;
+  migrationSha256: string;
+  status: "blocked" | "waiting-for-drivers" | "ready";
+  instruments: DesktopStationAssistantImportMigrationInstrument[];
+  bindings: DesktopStationAssistantImportBindingV1[];
+  model: DesktopStructuredStationV1 | null;
+  issues: DesktopStationDraftIssue[];
+  userDriverCodeExecuted: false;
 }
 
 export interface DesktopStationAssistantAuditEntry {
@@ -1187,6 +1258,15 @@ export interface DesktopRequestPayloads {
   "station.assistant.catalog": Record<string, never>;
   "station.assistant.draft.save": { draftId?: string; expectedRevision?: number; name: string };
   "station.assistant.import.open": { stationId: string };
+  "station.assistant.import.migration.get": { draftId: string };
+  "station.assistant.import.migration.apply": {
+    draftId: string;
+    expectedDraftRevision: number;
+    expectedCandidateRevision: number | null;
+    expectedMigrationSha256: string;
+    bindings: Array<Pick<DesktopStationAssistantImportBindingV1,
+      "instrumentName" | "importedDriverType" | "attachmentId" | "driverRevisionId" | "reviewId">>;
+  };
   "station.assistant.candidate.get": { draftId: string };
   "station.assistant.candidate.save": {
     draftId: string;
@@ -1485,6 +1565,15 @@ export interface DesktopResponsePayloads {
   "station.assistant.catalog": { catalog: DesktopStationAssistantCatalog };
   "station.assistant.draft.save": { draft: DesktopStationAssistantDraft };
   "station.assistant.import.open": { draft: DesktopStationAssistantDraft };
+  "station.assistant.import.migration.get": {
+    draft: DesktopStationAssistantDraft;
+    migration: DesktopStationAssistantImportMigration;
+  };
+  "station.assistant.import.migration.apply": {
+    draft: DesktopStationAssistantDraft;
+    candidate: DesktopStationAssistantProfileCandidate;
+    migration: DesktopStationAssistantImportMigration;
+  };
   "station.assistant.candidate.get": {
     draft: DesktopStationAssistantDraft;
     candidate: DesktopStationAssistantProfileCandidate | null;
@@ -1890,6 +1979,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.assistant.catalog": true,
   "station.assistant.draft.save": true,
   "station.assistant.import.open": true,
+  "station.assistant.import.migration.get": true,
+  "station.assistant.import.migration.apply": true,
   "station.assistant.candidate.get": true,
   "station.assistant.candidate.save": true,
   "station.assistant.draft.list": true,

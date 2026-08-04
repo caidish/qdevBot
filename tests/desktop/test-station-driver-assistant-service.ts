@@ -238,12 +238,13 @@ describe("DesktopStationDriverAssistantService", () => {
     const saved = savedResult.candidate;
     expect(savedResult.draft).toMatchObject({ draftId: created.draftId, revision: reviewed.revision });
     expect(saved).toMatchObject({
-      schemaVersion: "qdevbot.station-assistant-candidate/1",
+      schemaVersion: "qdevbot.station-assistant-candidate/2",
       draftId: created.draftId,
       draftRevision: reviewed.revision,
       candidateRevision: 1,
       model,
       controlDescriptor,
+      importAuthority: null,
     });
     expect(saved.candidateSha256).toMatch(/^[a-f0-9]{64}$/);
 

@@ -61,6 +61,28 @@ export function StationModelEditor() {
 
   const selectedDriver = driverRevisionId || confirmed[0]?.driver.driverRevisionId || "";
 
+  if (wizard.draft?.importSource) {
+    return (
+      <div data-testid="model-editor">
+        <h4 className="qdb-panel-title">Source-bound Station model</h4>
+        <p className="qdb-panel-note" data-testid="model-import-locked">
+          This model was derived from the exact imported Library profile and its reviewed driver attachments. It is
+          read-only here; changing it would break the recorded migration authority.
+        </p>
+        <ul className="qdb-station-list" data-testid="model-instruments">
+          {model.instruments.map((instrument) => (
+            <li key={instrument.name} className="qdb-station-row">
+              <span className="qdb-station-name"><code>{instrument.name}</code></span>
+              <code>{instrument.driverRevisionId.slice(0, 12)}</code>
+              <span className="qdb-tag">{instrument.parameters.length} parameters</span>
+              <span className="qdb-station-health">{instrument.address ?? "no address"}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+
   const addInstrument = () => {
     setFormError(null);
     const trimmed = name.trim();

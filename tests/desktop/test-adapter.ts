@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   DesktopAdapter,
   type CreateDesktopAgentBridgeOptions,
@@ -36,6 +36,7 @@ import { DesktopStationPromotionService } from "../../src/desktop/station-promot
 import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
 import { DesktopStationConnectivityService } from "../../src/desktop/station-connectivity-service.js";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
+import { DesktopStationDraftService } from "../../src/desktop/station-draft-service.js";
 import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support.mjs";
 import { GoalStore } from "../../src/goal/store.js";
 import { TodoStore } from "../../src/planning/store.js";
@@ -4086,7 +4087,14 @@ describe("DesktopAdapter", () => {
     };
     const commit = vi.fn(async () => revision);
     const stationProfileRevisionService = { preview, commit } as unknown as DesktopStationProfileRevisionService;
-    const { adapter, events, stationRegistry } = setup({ stationProfileRevisionService });
+    const stationDriverAssistantService = {
+      getProfileCandidate: () => ({
+        draft: { draftId, revision: 3, name: "Reviewed Station" },
+        candidate: null,
+        stale: false,
+      }),
+    } as unknown as DesktopStationDriverAssistantService;
+    const { adapter, events, stationRegistry } = setup({ stationProfileRevisionService, stationDriverAssistantService });
     const stationCount = stationRegistry.list().length;
 
     expect(await adapter.handle({
@@ -4207,6 +4215,522 @@ describe("DesktopAdapter", () => {
     } as DesktopRequest);
     expect(response).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown|invalid|caller/i) } });
     expect(preview).not.toHaveBeenCalled();
+  });
+
+  it("migrates an imported source-backed Station only through explicit hash-bound public authority", async () => {
+    const { adapter, projectPath, stationRegistry, trustedConfigDirectory } = setup();
+    const rawRequest = (method: string, payload: unknown): DesktopRequest => ({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: `request-${method}-${Math.random()}`,
+      sessionId: null,
+      method,
+      payload,
+    } as DesktopRequest);
+    const stationYaml = [
+      "instruments:",
+      "  source:",
+      "    type: simple_driver.ImportedDriver",
+      "    address: \"TCPIP::192.0.2.30::INSTR\"",
+      "    port: 5025",
+      "    init:",
+      "      gain: 2",
+      "    parameters:",
+      "      voltage:",
+      "        label: \"Gate voltage\"",
+      "        unit: \"V\"",
+      "        limits: [-1, 1]",
+      "        step: 0.001",
+      "",
+    ].join("\n");
+    const descriptor = {
+      schemaVersion: "qdevbot.station-control/1" as const,
+      health: { readbacks: [{ instrument: "source", parameter: "voltage" }], identityQueries: [] },
+      safetyProvider: {
+        providerId: "reviewed-provider",
+        providerRevision: "1".repeat(64),
+        abortSummary: "Abort pending operations.",
+        finalizationSummary: "Verify final voltage.",
+        finalReadbacks: [{ instrument: "source", parameter: "voltage" }],
+        preserveStateSupported: false,
+      },
+    };
+    const sourcePath = join(projectPath, "migration-source.yaml");
+    writeFileSync(sourcePath, stationYaml, "utf8");
+    writeFileSync(join(projectPath, "migration-source.control.json"), `${JSON.stringify(descriptor)}\n`, "utf8");
+    const importedResponse = await adapter.handle(request("station.import", { sourcePath, name: "Migration source" }));
+    expect(importedResponse, JSON.stringify(importedResponse)).toMatchObject({ ok: true, payload: { station: { origin: "import" } } });
+    const importedStation = (importedResponse.payload as any).station;
+    const openedResponse = await adapter.handle(request("station.assistant.import.open", { stationId: importedStation.stationId }));
+    const opened = (openedResponse.payload as any).draft;
+    const libraryRecord = stationRegistry.get(importedStation.stationId);
+
+    expect(await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }))).toMatchObject({
+      ok: true,
+      payload: {
+        migration: {
+          draftId: opened.draftId,
+          draftRevision: opened.revision,
+          status: "waiting-for-drivers",
+          stationProfileSha256: importedStation.profileHash,
+          instruments: [{ name: "source", driverType: "simple_driver.ImportedDriver", bindingStatus: "missing" }],
+        },
+      },
+    });
+
+    const stationRoot = dirname(libraryRecord.profilePath);
+    const stationRootBackup = `${stationRoot}.swap-backup`;
+    const escapedStationRoot = join(projectPath, "escaped-station-root");
+    mkdirSync(escapedStationRoot);
+    writeFileSync(join(escapedStationRoot, "station.yaml"), stationYaml, "utf8");
+    writeFileSync(join(escapedStationRoot, "station.control.json"), `${JSON.stringify(descriptor)}\n`, "utf8");
+    const originalRegistryGet = stationRegistry.get.bind(stationRegistry);
+    let stationDirectorySwapped = false;
+    const registryGetSpy = vi.spyOn(stationRegistry, "get").mockImplementation((stationId) => {
+      const record = originalRegistryGet(stationId);
+      if (stationId === importedStation.stationId && !stationDirectorySwapped) {
+        renameSync(stationRoot, stationRootBackup);
+        symlinkSync(escapedStationRoot, stationRoot, "dir");
+        stationDirectorySwapped = true;
+      }
+      return record;
+    });
+    try {
+      expect(await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }))).toMatchObject({
+        ok: false,
+        error: { message: expect.stringMatching(/escape|canonical|unsafe|parent/i) },
+      });
+    } finally {
+      registryGetSpy.mockRestore();
+      if (stationDirectorySwapped) {
+        rmSync(stationRoot);
+        renameSync(stationRootBackup, stationRoot);
+      }
+    }
+
+    const driverSource = [
+      "class ImportedDriver:",
+      "    def __init__(self, name, address=None, port=None, gain=1, **kwargs):",
+      "        self.add_parameter('voltage')",
+      "",
+    ].join("\n");
+    const stagedResponse = await adapter.handle(request("station.assistant.driver.attachment.stage", {
+      draftId: opened.draftId,
+      expectedRevision: opened.revision,
+      target: { kind: "add" },
+      sourceOrigin: "imported",
+      sourceFileName: "simple_driver.py",
+      source: driverSource,
+      moduleName: "simple_driver",
+      className: "ImportedDriver",
+      dependencies: [],
+      evidence: { manufacturer: "Example", model: "Migrated", transport: "other" },
+    }));
+    expect(stagedResponse).toMatchObject({ ok: true, payload: { draft: { revision: opened.revision + 1 } } });
+    const staged = stagedResponse.payload as any;
+    expect(await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }))).toMatchObject({
+      ok: true,
+      payload: { migration: { status: "waiting-for-drivers", instruments: [{ name: "source", bindingStatus: "review-required" }] } },
+    });
+    const reviewedResponse = await adapter.handle(request("station.assistant.driver.review.confirm", {
+      draftId: opened.draftId,
+      expectedRevision: staged.draft.revision,
+      attachmentId: staged.attachment.attachmentId,
+      driverRevisionId: staged.driver.driverRevisionId,
+      sourceSha256: staged.driver.sourceSha256,
+      reviewedDigest: staged.driver.reviewedDigest,
+      policyRevision: staged.driver.reviewPolicyRevision,
+      confirmed: true,
+    }));
+    const reviewed = (reviewedResponse.payload as any).draft;
+    const readyResponse = await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }));
+    expect(readyResponse).toMatchObject({
+      ok: true,
+      payload: {
+        draft: { revision: reviewed.revision },
+        migration: {
+          status: "ready",
+          migrationSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+          model: {
+            schemaVersion: "qdevbot.station-yaml-builder/1",
+            instruments: [{
+              name: "source",
+              driverRevisionId: staged.driver.driverRevisionId,
+              address: "TCPIP::192.0.2.30::INSTR",
+              port: 5025,
+              init: [{ name: "gain", value: { kind: "number", value: 2 } }],
+              parameters: [{ path: "voltage", label: "Gate voltage", unit: "V", limits: [-1, 1], step: 0.001 }],
+            }],
+          },
+          bindings: [{
+            instrumentName: "source",
+            importedDriverType: "simple_driver.ImportedDriver",
+            attachmentId: staged.attachment.attachmentId,
+            driverRevisionId: staged.driver.driverRevisionId,
+            sourceSha256: staged.driver.sourceSha256,
+            reviewId: expect.any(String),
+          }],
+        },
+      },
+    });
+    const migration = (readyResponse.payload as any).migration;
+    const applyPayload = {
+      draftId: opened.draftId,
+      expectedDraftRevision: reviewed.revision,
+      expectedCandidateRevision: null,
+      expectedMigrationSha256: migration.migrationSha256,
+      bindings: migration.bindings.map(({ instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId }: any) => ({
+        instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId,
+      })),
+    };
+
+    expect(await adapter.handle(rawRequest("station.assistant.import.migration.apply", {
+      ...applyPayload,
+      model: migration.model,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown|invalid|model/i) } });
+    expect(await adapter.handle(request("station.assistant.candidate.get", { draftId: opened.draftId }))).toMatchObject({
+      ok: true,
+      payload: { candidate: null },
+    });
+
+    writeFileSync(libraryRecord.profilePath, `${stationYaml}# drift\n`, "utf8");
+    expect(await adapter.handle(rawRequest("station.assistant.import.migration.apply", applyPayload))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/profile|source|hash|changed/i) },
+    });
+    expect(await adapter.handle(request("station.assistant.candidate.get", { draftId: opened.draftId }))).toMatchObject({
+      ok: true,
+      payload: { candidate: null },
+    });
+    writeFileSync(libraryRecord.profilePath, stationYaml, "utf8");
+
+    const renamedResponse = await adapter.handle(request("station.assistant.draft.save", {
+      draftId: opened.draftId,
+      expectedRevision: reviewed.revision,
+      name: "Migration source renamed",
+    }));
+    const renamed = (renamedResponse.payload as any).draft;
+    expect(await adapter.handle(rawRequest("station.assistant.import.migration.apply", applyPayload))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/draft changed|reload/i) },
+    });
+    const refreshed = await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }));
+    const refreshedMigration = (refreshed.payload as any).migration;
+    const refreshedApplyPayload = {
+      draftId: opened.draftId,
+      expectedDraftRevision: renamed.revision,
+      expectedCandidateRevision: null,
+      expectedMigrationSha256: refreshedMigration.migrationSha256,
+      bindings: refreshedMigration.bindings.map(({ instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId }: any) => ({
+        instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId,
+      })),
+    };
+
+    const originalValidate = DesktopStationDraftService.prototype.validate;
+    let releaseApplyValidation!: () => void;
+    let markApplyValidationEntered!: () => void;
+    const applyValidationRelease = new Promise<void>((resolve) => { releaseApplyValidation = resolve; });
+    const applyValidationEntered = new Promise<void>((resolve) => { markApplyValidationEntered = resolve; });
+    const validateSpy = vi.spyOn(DesktopStationDraftService.prototype, "validate").mockImplementation(async function(input, runtimeOverride) {
+      const result = await originalValidate.call(this, input, runtimeOverride);
+      markApplyValidationEntered();
+      await applyValidationRelease;
+      return result;
+    });
+    const racedApplyPromise = adapter.handle(rawRequest("station.assistant.import.migration.apply", refreshedApplyPayload));
+    await applyValidationEntered;
+    writeFileSync(libraryRecord.profilePath, `${stationYaml}# drift-during-apply\n`, "utf8");
+    releaseApplyValidation();
+    expect(await racedApplyPromise).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/profile|source|changed|pinned/i) },
+    });
+    validateSpy.mockRestore();
+    expect(await adapter.handle(request("station.assistant.candidate.get", { draftId: opened.draftId }))).toMatchObject({
+      ok: true,
+      payload: { candidate: null },
+    });
+    writeFileSync(libraryRecord.profilePath, stationYaml, "utf8");
+
+    const appliedResponse = await adapter.handle(rawRequest("station.assistant.import.migration.apply", refreshedApplyPayload));
+    expect(appliedResponse).toMatchObject({
+      ok: true,
+      payload: {
+        candidate: {
+          schemaVersion: "qdevbot.station-assistant-candidate/2",
+          model: refreshedMigration.model,
+          controlDescriptor: descriptor,
+          importAuthority: {
+            stationId: importedStation.stationId,
+            stationProfileSha256: importedStation.profileHash,
+            controlDescriptorSha256: importedStation.controlDescriptorHash,
+            migrationPolicyRevision: expect.any(String),
+            migrationSha256: refreshedMigration.migrationSha256,
+            bindings: refreshedMigration.bindings.map((binding: any) => expect.objectContaining(binding)),
+          },
+        },
+      },
+    });
+
+    const appliedCandidate = (appliedResponse.payload as any).candidate;
+    const renamedModel = structuredClone(appliedCandidate.model);
+    renamedModel.instruments[0].name = "substitute";
+    expect(await adapter.handle(request("station.assistant.candidate.save", {
+      draftId: opened.draftId,
+      expectedDraftRevision: renamed.revision,
+      expectedCandidateRevision: appliedCandidate.candidateRevision,
+      model: renamedModel,
+      controlDescriptor: descriptor,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/import|inventory|source|name/i) } });
+    const omittedModel = structuredClone(appliedCandidate.model);
+    omittedModel.instruments = [];
+    expect(await adapter.handle(request("station.assistant.candidate.save", {
+      draftId: opened.draftId,
+      expectedDraftRevision: renamed.revision,
+      expectedCandidateRevision: appliedCandidate.candidateRevision,
+      model: omittedModel,
+      controlDescriptor: descriptor,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/import|inventory|instrument/i) } });
+    const substituteModel = structuredClone(appliedCandidate.model);
+    substituteModel.instruments[0].driverRevisionId = "e".repeat(64);
+    expect(await adapter.handle(request("station.assistant.candidate.save", {
+      draftId: opened.draftId,
+      expectedDraftRevision: renamed.revision,
+      expectedCandidateRevision: appliedCandidate.candidateRevision,
+      model: substituteModel,
+      controlDescriptor: descriptor,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/import|inventory|source|driver/i) } });
+    expect(await adapter.handle(request("station.assistant.candidate.get", { draftId: opened.draftId }))).toMatchObject({
+      ok: true,
+      payload: { candidate: { candidateSha256: appliedCandidate.candidateSha256, importAuthority: appliedCandidate.importAuthority } },
+    });
+
+    const tokenDirectory = join(trustedConfigDirectory, "stations", ".preview-tokens");
+    const originalPreview = DesktopStationProfileRevisionService.prototype.preview;
+    let releasePreview!: () => void;
+    let markPreviewEntered!: () => void;
+    const previewRelease = new Promise<void>((resolve) => { releasePreview = resolve; });
+    const previewEntered = new Promise<void>((resolve) => { markPreviewEntered = resolve; });
+    const previewSpy = vi.spyOn(DesktopStationProfileRevisionService.prototype, "preview").mockImplementation(async function(input, internalGuard) {
+      markPreviewEntered();
+      await previewRelease;
+      return originalPreview.call(this, input, internalGuard);
+    });
+    const racedPreviewPromise = adapter.handle(request("station.assistant.profile.preview", {
+      draftId: opened.draftId,
+      expectedRevision: renamed.revision,
+    }));
+    await previewEntered;
+    writeFileSync(libraryRecord.profilePath, `${stationYaml}# drift-during-preview\n`, "utf8");
+    releasePreview();
+    expect(await racedPreviewPromise).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/profile|source|changed|pinned/i) },
+    });
+    previewSpy.mockRestore();
+    expect(readdirSync(tokenDirectory)).toHaveLength(0);
+    writeFileSync(libraryRecord.profilePath, stationYaml, "utf8");
+
+    const authoritativePreview = await adapter.handle(request("station.assistant.profile.preview", {
+      draftId: opened.draftId,
+      expectedRevision: renamed.revision,
+    }));
+    expect(authoritativePreview).toMatchObject({
+      ok: true,
+      payload: { preview: { validationToken: expect.stringMatching(/^qdstp1_/), proposedStationRevisionId: expect.stringMatching(/^[a-f0-9]{64}$/) } },
+    });
+    const validationToken = (authoritativePreview.payload as any).preview.validationToken as string;
+
+    const tokenFilesBeforeCommitRace = readdirSync(tokenDirectory);
+    const tokenBytesBeforeCommitRace = tokenFilesBeforeCommitRace.map((name) => readFileSync(join(tokenDirectory, name), "utf8"));
+    const revisionRefsPath = join(trustedConfigDirectory, "stations", ".station-revision-refs");
+    const revisionRefsBeforeCommitRace = readdirSync(revisionRefsPath);
+    const originalCommit = DesktopStationProfileRevisionService.prototype.commit;
+    let releaseCommit!: () => void;
+    let markCommitEntered!: () => void;
+    const commitRelease = new Promise<void>((resolve) => { releaseCommit = resolve; });
+    const commitEntered = new Promise<void>((resolve) => { markCommitEntered = resolve; });
+    const commitSpy = vi.spyOn(DesktopStationProfileRevisionService.prototype, "commit").mockImplementation(async function(input, internalGuard) {
+      markCommitEntered();
+      await commitRelease;
+      return originalCommit.call(this, input, internalGuard);
+    });
+    const racedCommitPromise = adapter.handle(request("station.assistant.revision.commit", {
+      draftId: opened.draftId,
+      expectedRevision: renamed.revision,
+      validationToken,
+    }));
+    await commitEntered;
+    writeFileSync(libraryRecord.profilePath, `${stationYaml}# drift-during-commit\n`, "utf8");
+    releaseCommit();
+    expect(await racedCommitPromise).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/profile|source|changed|pinned/i) },
+    });
+    commitSpy.mockRestore();
+    expect(readdirSync(tokenDirectory)).toEqual(tokenFilesBeforeCommitRace);
+    expect(tokenFilesBeforeCommitRace.map((name) => readFileSync(join(tokenDirectory, name), "utf8"))).toEqual(tokenBytesBeforeCommitRace);
+    expect(readdirSync(revisionRefsPath)).toEqual(revisionRefsBeforeCommitRace);
+    writeFileSync(libraryRecord.profilePath, stationYaml, "utf8");
+
+    expect(await adapter.handle(request("station.assistant.revision.commit", {
+      draftId: opened.draftId,
+      expectedRevision: renamed.revision,
+      validationToken,
+    }))).toMatchObject({
+      ok: true,
+      payload: { revision: { stationRevisionId: (authoritativePreview.payload as any).preview.proposedStationRevisionId } },
+    });
+
+    writeFileSync(libraryRecord.profilePath, `${stationYaml}# post-apply drift\n`, "utf8");
+    expect(await adapter.handle(request("station.assistant.profile.preview", {
+      draftId: opened.draftId,
+      expectedRevision: renamed.revision,
+    }))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/import|profile|source|hash|changed/i) },
+    });
+    expect(await adapter.handle(request("station.assistant.revision.commit", {
+      draftId: opened.draftId,
+      expectedRevision: renamed.revision,
+      validationToken,
+    }))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/import|profile|source|hash|changed/i) },
+    });
+    expect(await adapter.handle(request("station.assistant.candidate.get", { draftId: opened.draftId }))).toMatchObject({
+      ok: true,
+      payload: { candidate: { candidateSha256: appliedCandidate.candidateSha256 } },
+    });
+  });
+
+  it("reports unsupported imported YAML without creating a candidate, including package drivers and monitor fields", async () => {
+    const { adapter, projectPath } = setup();
+    const rawRequest = (method: string, payload: unknown): DesktopRequest => ({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: `request-${method}`,
+      sessionId: null,
+      method,
+      payload,
+    } as DesktopRequest);
+    for (const [name, type, parameterLines, bindingStatus, expectedCode] of [
+      ["package", "qcodes.instrument_drivers.mock_instruments.MockDAC", [], "unsupported-package-driver", "IMPORT_UNSUPPORTED_PACKAGE_DRIVER"],
+      ["monitor", "simple_driver.ImportedDriver", ["    parameters:", "      voltage:", "        monitor: false"], "missing", "IMPLICIT_MONITORING"],
+    ] as const) {
+      const sourcePath = join(projectPath, `${name}-unsupported.yaml`);
+      writeFileSync(sourcePath, [
+        "instruments:",
+        "  device:",
+        `    type: ${type}`,
+        ...parameterLines,
+        "",
+      ].join("\n"), "utf8");
+      const imported = await adapter.handle(request("station.import", { sourcePath, name: `Unsupported ${name}` }));
+      const station = (imported.payload as any).station;
+      const opened = await adapter.handle(request("station.assistant.import.open", { stationId: station.stationId }));
+      const draft = (opened.payload as any).draft;
+      const migration = await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: draft.draftId }));
+      expect(migration).toMatchObject({
+        ok: true,
+        payload: { migration: {
+          status: "blocked",
+          instruments: [{ name: "device", bindingStatus }],
+          issues: [expect.objectContaining({ code: expectedCode })],
+        } },
+      });
+      expect(await adapter.handle(rawRequest("station.assistant.import.migration.apply", {
+        draftId: draft.draftId,
+        expectedDraftRevision: draft.revision,
+        expectedCandidateRevision: null,
+        expectedMigrationSha256: (migration.payload as any).migration.migrationSha256,
+        bindings: [],
+      }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unsupported|migration/i) } });
+      expect(await adapter.handle(request("station.assistant.candidate.get", { draftId: draft.draftId }))).toMatchObject({
+        ok: true,
+        payload: { candidate: null },
+      });
+    }
+  });
+
+  it("prevents a second attached revision from making an imported driver type ambiguous", async () => {
+    const { adapter, projectPath } = setup();
+    const rawRequest = (method: string, payload: unknown): DesktopRequest => ({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: `request-${method}`,
+      sessionId: null,
+      method,
+      payload,
+    } as DesktopRequest);
+    const sourcePath = join(projectPath, "ambiguous-migration.yaml");
+    writeFileSync(sourcePath, [
+      "instruments:",
+      "  device:",
+      "    type: simple_driver.AmbiguousDriver",
+      "",
+    ].join("\n"), "utf8");
+    const imported = await adapter.handle(request("station.import", { sourcePath, name: "Ambiguous migration" }));
+    const station = (imported.payload as any).station;
+    const opened = await adapter.handle(request("station.assistant.import.open", { stationId: station.stationId }));
+    let draft = (opened.payload as any).draft;
+
+    for (const marker of ["first", "second"]) {
+      const stagedResponse = await adapter.handle(request("station.assistant.driver.attachment.stage", {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        target: { kind: "add" },
+        sourceOrigin: "imported",
+        sourceFileName: "simple_driver.py",
+        source: [
+          "class AmbiguousDriver:",
+          "    def __init__(self, name, **kwargs):",
+          `        self.marker = ${JSON.stringify(marker)}`,
+          "",
+        ].join("\n"),
+        moduleName: "simple_driver",
+        className: "AmbiguousDriver",
+        dependencies: [],
+        evidence: { manufacturer: "Example", model: marker, transport: "other" },
+      }));
+      if (marker === "second") {
+        expect(stagedResponse).toMatchObject({
+          ok: false,
+          error: { message: expect.stringMatching(/module|collision|already|same/i) },
+        });
+        break;
+      }
+      expect(stagedResponse).toMatchObject({ ok: true });
+      const staged = stagedResponse.payload as any;
+      const reviewed = await adapter.handle(request("station.assistant.driver.review.confirm", {
+        draftId: draft.draftId,
+        expectedRevision: staged.draft.revision,
+        attachmentId: staged.attachment.attachmentId,
+        driverRevisionId: staged.driver.driverRevisionId,
+        sourceSha256: staged.driver.sourceSha256,
+        reviewedDigest: staged.driver.reviewedDigest,
+        policyRevision: staged.driver.reviewPolicyRevision,
+        confirmed: true,
+      }));
+      expect(reviewed).toMatchObject({ ok: true });
+      draft = (reviewed.payload as any).draft;
+    }
+
+    expect(await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: draft.draftId }))).toMatchObject({
+      ok: true,
+      payload: {
+        migration: {
+          status: "ready",
+          instruments: [{
+            name: "device",
+            driverType: "simple_driver.AmbiguousDriver",
+            bindingStatus: "bound",
+            matches: [{ driverRevisionId: expect.any(String) }],
+          }],
+        },
+      },
+    });
+    expect(await adapter.handle(request("station.assistant.candidate.get", { draftId: draft.draftId }))).toMatchObject({
+      ok: true,
+      payload: { candidate: null },
+    });
   });
 
   it("routes receipt-verified revision discovery and promotion into the real Station Library contract", async () => {

@@ -92,6 +92,31 @@ export interface DesktopStructuredStationV1 {
   }>;
 }
 
+export interface DesktopStationImportTemplateV1 {
+  schemaVersion: "qdevbot.station-import-template/1";
+  instruments: Array<{
+    name: string;
+    driverType: string;
+    address?: string;
+    port?: number;
+    init: Array<{ name: string; value: DesktopStationValueV1 }>;
+    parameters: DesktopStructuredStationV1["instruments"][number]["parameters"];
+  }>;
+}
+
+export interface DesktopStationImportTemplateIssue {
+  severity: "error" | "warning";
+  code: string;
+  path: string;
+  message: string;
+}
+
+export interface DesktopStationImportTemplateProjection {
+  schemaVersion: "qdevbot.station-import-projection/1";
+  template: DesktopStationImportTemplateV1 | null;
+  issues: DesktopStationImportTemplateIssue[];
+}
+
 export interface DesktopStationYamlResolvedDriver {
   driverRevisionId: string;
   capabilityRevisionId: string;
@@ -518,6 +543,193 @@ function normalizeInstrument(
     parameters: parameters.map((entry) => entry.model),
   };
   return { model, stationValue, binding };
+}
+
+function importValueFromPlain(
+  value: unknown,
+  path: string,
+  depth: number,
+  counter: ValueCounter,
+): DesktopStationValueV1 {
+  counter.nodes += 1;
+  if (counter.nodes > MAX_VALUE_NODES) throw new Error("Imported Station values exceed the bounded item count.");
+  if (depth > MAX_VALUE_DEPTH) throw new Error("Imported Station values exceed the bounded nesting depth.");
+  if (value === null) return { kind: "null" };
+  if (typeof value === "boolean") return { kind: "boolean", value };
+  if (typeof value === "number") return { kind: "number", value: normalizedNumber(value, path) };
+  if (typeof value === "string") return { kind: "string", value: materialText(value, path, true) };
+  if (Array.isArray(value)) {
+    if (value.length > MAX_VALUE_NODES) throw new Error(`${path} is too large.`);
+    return { kind: "list", items: value.map((entry, index) => importValueFromPlain(entry, `${path}[${index}]`, depth + 1, counter)) };
+  }
+  if (!isPlainRecord(value)) throw new Error(`${path} contains an unsupported YAML value.`);
+  const entries: Array<{ key: string; value: DesktopStationValueV1 }> = [];
+  for (const [rawKey, child] of Object.entries(value).sort(([left], [right]) => codeUnitCompare(left, right))) {
+    const key = normalizedText(rawKey, `${path} key`);
+    if (FORBIDDEN_MAP_KEYS.has(key) || isSensitiveMaterialName(key)) {
+      throw new Error(`${path} contains a forbidden or credential-like key.`);
+    }
+    entries.push({ key, value: importValueFromPlain(child, `${path}.${key}`, depth + 1, counter) });
+  }
+  return { kind: "map", entries };
+}
+
+/** Convert the exact plain mapping emitted by the selected QCoDeS schema
+ * parser into an unbound, non-executable Assistant template. Unsupported
+ * QCoDeS load behaviors are explicit hard issues; nothing is silently lost. */
+export function buildStationImportTemplate(value: unknown): DesktopStationImportTemplateProjection {
+  const issues: DesktopStationImportTemplateIssue[] = [];
+  const error = (code: string, path: string, message: string): void => {
+    issues.push({ severity: "error", code, path, message });
+  };
+  try {
+    enforceModelBudget(value);
+  } catch (caught) {
+    error(
+      "IMPORT_CONFIG_LIMIT",
+      "$.stationYaml",
+      caught instanceof Error ? caught.message : "Imported Station configuration exceeds the supported limits.",
+    );
+    return { schemaVersion: "qdevbot.station-import-projection/1", template: null, issues };
+  }
+  if (!isPlainRecord(value) || !isPlainRecord(value.instruments)) {
+    error("IMPORT_CONFIG_SHAPE", "$.stationYaml.instruments", "QCoDeS validation did not return an instrument mapping.");
+    return { schemaVersion: "qdevbot.station-import-projection/1", template: null, issues };
+  }
+  const rootFields = Object.keys(value).filter((key) => key !== "instruments");
+  for (const field of rootFields) error("IMPORT_ROOT_UNSUPPORTED", `$.stationYaml.${field}`, "This root field cannot be represented by the Station Assistant.");
+
+  const counter: ValueCounter = { nodes: 0 };
+  const instruments: DesktopStationImportTemplateV1["instruments"] = [];
+  const reservedInstrumentNames = new Set<string>(DEFAULT_RESERVED_STATION_INSTRUMENT_NAMES);
+  for (const [rawName, rawInstrument] of Object.entries(value.instruments).sort(([left], [right]) => codeUnitCompare(left, right))) {
+    const path = `$.stationYaml.instruments.${rawName}`;
+    try {
+      const name = normalizedText(rawName, "Imported instrument name");
+      if (!IDENTIFIER_PATTERN.test(name) || FORBIDDEN_MAP_KEYS.has(name) || reservedInstrumentNames.has(name) || isSensitiveMaterialName(name)) {
+        throw new Error("Instrument name cannot be represented safely by the Station Assistant.");
+      }
+      if (!isPlainRecord(rawInstrument)) throw new Error("Instrument configuration must be a mapping.");
+      const allowed = new Set(["type", "address", "port", "init", "parameters"]);
+      for (const field of Object.keys(rawInstrument)) {
+        if (allowed.has(field)) continue;
+        const code = field === "initial_value" ? "IMPLICIT_STARTUP_WRITE"
+          : field === "monitor" ? "IMPLICIT_MONITORING"
+            : field === "enable_forced_reconnect" ? "FORCED_RECONNECT_UNSUPPORTED"
+              : field === "add_parameters" ? "ADD_PARAMETERS_UNSUPPORTED"
+                : field === "driver" ? "DEPRECATED_DRIVER_FIELD"
+                  : "IMPORT_FIELD_UNSUPPORTED";
+        error(code, `${path}.${field}`, `QCoDeS field ${field} cannot be migrated without changing load semantics.`);
+      }
+      const driverType = materialText(rawInstrument.type, `Imported instrument ${name} driver type`);
+      if (!MODULE_PATTERN.test(driverType) || !driverType.includes(".")) throw new Error("Imported driver type must be a fully qualified Python class name.");
+      if (driverType.split(".").length !== 2) {
+        error(
+          "IMPORT_UNSUPPORTED_PACKAGE_DRIVER",
+          `${path}.type`,
+          "Installed-package driver types require a separately reviewed package attachment and cannot be guessed from source files.",
+        );
+      }
+      const instrument: DesktopStationImportTemplateV1["instruments"][number] = {
+        name,
+        driverType,
+        init: [],
+        parameters: [],
+      };
+      if (rawInstrument.address !== undefined) {
+        instrument.address = materialText(rawInstrument.address, `Imported instrument ${name} address`);
+        if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/\s]*@/.test(instrument.address)) {
+          throw new Error("Imported instrument address contains credentials.");
+        }
+      }
+      if (rawInstrument.port !== undefined) {
+        if (!Number.isInteger(rawInstrument.port) || Number(rawInstrument.port) < 1 || Number(rawInstrument.port) > 65_535) {
+          throw new Error("Imported instrument port must be an integer from 1 to 65535.");
+        }
+        instrument.port = Number(rawInstrument.port);
+      }
+      if (rawInstrument.init !== undefined) {
+        if (!isPlainRecord(rawInstrument.init)) throw new Error("Imported instrument init must be a mapping.");
+        for (const [rawKey, initValue] of Object.entries(rawInstrument.init).sort(([left], [right]) => codeUnitCompare(left, right))) {
+          const initName = normalizedText(rawKey, `Imported instrument ${name} init key`);
+          if (isSensitiveMaterialName(initName)) {
+            error("IMPORT_CREDENTIAL_MATERIAL", `${path}.init.${initName}`, "Credential-like init fields cannot be stored in a Station profile.");
+            continue;
+          }
+          if (!IDENTIFIER_PATTERN.test(initName) || ["name", "address", "port"].includes(initName) || FORBIDDEN_MAP_KEYS.has(initName)) {
+            throw new Error(`Imported init key ${initName} cannot be represented safely.`);
+          }
+          instrument.init.push({ name: initName, value: importValueFromPlain(initValue, `${path}.init.${initName}`, 0, counter) });
+        }
+      }
+      if (rawInstrument.parameters !== undefined) {
+        if (!isPlainRecord(rawInstrument.parameters)) throw new Error("Imported instrument parameters must be a mapping.");
+        for (const [parameterPath, rawParameter] of Object.entries(rawInstrument.parameters).sort(([left], [right]) => codeUnitCompare(left, right))) {
+          const parameterLocation = `${path}.parameters.${parameterPath}`;
+          if (!PARAMETER_PATH_PATTERN.test(parameterPath) || pathHasForbiddenSegment(parameterPath) || isSensitiveMaterialName(parameterPath)) {
+            error("IMPORT_PARAMETER_PATH", parameterLocation, "Parameter path cannot be represented safely.");
+            continue;
+          }
+          if (!isPlainRecord(rawParameter)) {
+            error("IMPORT_PARAMETER_SHAPE", parameterLocation, "Parameter configuration must be a mapping.");
+            continue;
+          }
+          const supported = new Set(["alias", "label", "unit", "limits", "inter_delay", "post_delay", "offset", "scale", "step"]);
+          for (const field of Object.keys(rawParameter)) {
+            if (supported.has(field)) continue;
+            const code = field === "initial_value" ? "IMPLICIT_STARTUP_WRITE"
+              : field === "monitor" ? "IMPLICIT_MONITORING"
+                : "IMPORT_PARAMETER_FIELD_UNSUPPORTED";
+            error(code, `${parameterLocation}.${field}`, `QCoDeS parameter field ${field} cannot be migrated without changing load semantics.`);
+          }
+          const parameter: DesktopStructuredStationV1["instruments"][number]["parameters"][number] = { path: parameterPath };
+          if (rawParameter.alias !== undefined) {
+            const alias = materialText(rawParameter.alias, `${parameterLocation}.alias`);
+            if (!IDENTIFIER_PATTERN.test(alias) || isSensitiveMaterialName(alias)) throw new Error("Imported parameter alias is invalid.");
+            parameter.alias = alias;
+          }
+          if (rawParameter.label !== undefined) parameter.label = materialText(rawParameter.label, `${parameterLocation}.label`, true);
+          if (rawParameter.unit !== undefined) parameter.unit = materialText(rawParameter.unit, `${parameterLocation}.unit`, true);
+          if (rawParameter.limits !== undefined) {
+            if (
+              !Array.isArray(rawParameter.limits) || rawParameter.limits.length !== 2 ||
+              rawParameter.limits.some((limit) => typeof limit !== "number" || !Number.isFinite(limit))
+            ) {
+              error("IMPORT_LIMITS_UNSUPPORTED", `${parameterLocation}.limits`, "Only a two-number limits array can be migrated.");
+            } else {
+              const lower = normalizedNumber(rawParameter.limits[0], `${parameterLocation}.limits[0]`);
+              const upper = normalizedNumber(rawParameter.limits[1], `${parameterLocation}.limits[1]`);
+              if (lower >= upper) throw new Error("Imported parameter limits must be ordered.");
+              parameter.limits = [lower, upper];
+            }
+          }
+          for (const [source, target] of [
+            ["inter_delay", "interDelay"], ["post_delay", "postDelay"], ["offset", "offset"],
+            ["scale", "scale"], ["step", "step"],
+          ] as const) {
+            if (rawParameter[source] === undefined) continue;
+            const number = normalizedNumber(rawParameter[source], `${parameterLocation}.${source}`);
+            if ((source === "inter_delay" || source === "post_delay") && number < 0) throw new Error("Imported parameter delay cannot be negative.");
+            if (source === "step" && number <= 0) throw new Error("Imported parameter step must be positive.");
+            if (source === "scale" && number === 0) throw new Error("Imported parameter scale cannot be zero.");
+            parameter[target] = number;
+          }
+          instrument.parameters.push(parameter);
+        }
+      }
+      instruments.push(instrument);
+    } catch (caught) {
+      error("IMPORT_INSTRUMENT_UNSUPPORTED", path, caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+  if (instruments.length === 0) error("IMPORT_NO_INSTRUMENTS", "$.stationYaml.instruments", "No Station instrument can be migrated.");
+  return {
+    schemaVersion: "qdevbot.station-import-projection/1",
+    template: issues.some((issue) => issue.severity === "error")
+      ? null
+      : { schemaVersion: "qdevbot.station-import-template/1", instruments },
+    issues,
+  };
 }
 
 export class DesktopStationYamlBuilderService {

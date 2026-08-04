@@ -26,6 +26,7 @@ import type {
   DesktopStationAssistantDraft,
   DesktopStationAssistantAuditEntry,
   DesktopStationAssistantImportSource,
+  DesktopStationAssistantImportAuthorityV1,
   DesktopStationAssistantProfileCandidate,
   DesktopStationControlDescriptorV1,
   DesktopStationDriverAttachment,
@@ -778,6 +779,42 @@ export class DesktopStationDriverAssistantService {
     draft: DesktopStationAssistantDraft;
     candidate: DesktopStationAssistantProfileCandidate;
   } {
+    if (this.getDraft(input.draftId).importSource) {
+      throw new Error("Imported Station profiles must be created through the hash-bound import migration workflow.");
+    }
+    return this.saveProfileCandidateWithAuthority(input, null);
+  }
+
+  saveImportedProfileCandidate(input: {
+    draftId: string;
+    expectedDraftRevision: number;
+    expectedCandidateRevision: number | null;
+    model: DesktopStructuredStationV1;
+    controlDescriptor: DesktopStationControlDescriptorV1 | null;
+    importAuthority: DesktopStationAssistantImportAuthorityV1;
+    assertSourceCurrent: () => void;
+  }): {
+    draft: DesktopStationAssistantDraft;
+    candidate: DesktopStationAssistantProfileCandidate;
+  } {
+    exactKeys(input as unknown as Record<string, unknown>, [
+      "draftId", "expectedDraftRevision", "expectedCandidateRevision", "model", "controlDescriptor", "importAuthority", "assertSourceCurrent",
+    ], "Imported Station profile candidate save request");
+    if (typeof input.assertSourceCurrent !== "function") throw new Error("Imported Station source guard is invalid.");
+    const { importAuthority, assertSourceCurrent, ...candidateInput } = input;
+    return this.saveProfileCandidateWithAuthority(candidateInput, importAuthority, assertSourceCurrent);
+  }
+
+  private saveProfileCandidateWithAuthority(input: {
+    draftId: string;
+    expectedDraftRevision: number;
+    expectedCandidateRevision: number | null;
+    model: DesktopStructuredStationV1;
+    controlDescriptor: DesktopStationControlDescriptorV1 | null;
+  }, importAuthority: DesktopStationAssistantImportAuthorityV1 | null, assertSourceCurrent?: () => void): {
+    draft: DesktopStationAssistantDraft;
+    candidate: DesktopStationAssistantProfileCandidate;
+  } {
     exactKeys(input as unknown as Record<string, unknown>, [
       "draftId", "expectedDraftRevision", "expectedCandidateRevision", "model", "controlDescriptor",
     ], "Station profile candidate save request");
@@ -839,18 +876,21 @@ export class DesktopStationDriverAssistantService {
       if (storedDraft.revision !== input.expectedDraftRevision) {
         throw new Error("Station draft changed; reload it before saving the profile candidate.");
       }
+      this.assertImportCandidateAuthority(storedDraft, normalizedModel, importAuthority);
       const current = this.readProfileCandidate(input.draftId);
       if ((current?.candidateRevision ?? null) !== input.expectedCandidateRevision) {
         throw new Error("Station profile candidate changed; reload it before saving.");
       }
+      assertSourceCurrent?.();
       const candidateRevision = (current?.candidateRevision ?? 0) + 1;
       const authority = {
-        schemaVersion: "qdevbot.station-assistant-candidate/1" as const,
+        schemaVersion: "qdevbot.station-assistant-candidate/2" as const,
         draftId: input.draftId,
         draftRevision: storedDraft.revision,
         candidateRevision,
         model: normalizedModel,
         controlDescriptor,
+        importAuthority: importAuthority ? structuredClone(importAuthority) : null,
         updatedAt: new Date().toISOString(),
       };
       const candidate: DesktopStationAssistantProfileCandidate = {
@@ -861,6 +901,65 @@ export class DesktopStationDriverAssistantService {
       return { draft: this.presentDraft(storedDraft), candidate: structuredClone(candidate) };
     } finally {
       release();
+    }
+  }
+
+  private assertImportCandidateAuthority(
+    draft: StoredStationAssistantDraftV2,
+    model: DesktopStructuredStationV1,
+    authority: DesktopStationAssistantImportAuthorityV1 | null,
+  ): void {
+    if (!draft.importSource) {
+      if (authority !== null) throw new Error("A non-imported Station draft cannot claim import authority.");
+      return;
+    }
+    if (!authority || authority.schemaVersion !== "qdevbot.station-import-authority/1") {
+      throw new Error("Imported Station profile candidate is missing its migration authority.");
+    }
+    exactKeys(authority as unknown as Record<string, unknown>, [
+      "schemaVersion", "stationId", "stationProfileSha256", "controlDescriptorSha256", "migrationPolicyRevision",
+      "migrationSha256", "qcodesVersion", "qcodesSchemaSha256", "pythonExecutableSha256", "bindings",
+    ], "Imported Station migration authority");
+    if (
+      authority.stationId !== draft.importSource.stationId ||
+      authority.stationProfileSha256 !== draft.importSource.stationProfileSha256 ||
+      authority.migrationPolicyRevision !== "qdevbot.station-import-migration/1" ||
+      !/^[a-f0-9]{64}$/.test(authority.migrationSha256) ||
+      !/^[a-f0-9]{64}$/.test(authority.qcodesSchemaSha256) ||
+      !/^[a-f0-9]{64}$/.test(authority.pythonExecutableSha256) ||
+      (authority.controlDescriptorSha256 !== null && !/^[a-f0-9]{64}$/.test(authority.controlDescriptorSha256)) ||
+      typeof authority.qcodesVersion !== "string" || !authority.qcodesVersion ||
+      !Array.isArray(authority.bindings)
+    ) throw new Error("Imported Station migration authority is invalid.");
+    const expectedInventory = [...draft.importSource.instruments]
+      .sort((left, right) => left.name.localeCompare(right.name));
+    const bindings = [...authority.bindings].sort((left, right) => left.instrumentName.localeCompare(right.instrumentName));
+    if (bindings.length !== expectedInventory.length || model.instruments.length !== expectedInventory.length) {
+      throw new Error("Imported Station migration must preserve every source instrument.");
+    }
+    const modelByName = new Map(model.instruments.map((instrument) => [instrument.name, instrument]));
+    for (let index = 0; index < expectedInventory.length; index += 1) {
+      const expected = expectedInventory[index]!;
+      const binding = bindings[index]!;
+      exactKeys(binding as unknown as Record<string, unknown>, [
+        "instrumentName", "importedDriverType", "attachmentId", "driverRevisionId", "sourceSha256", "reviewId", "reviewedDigest",
+      ], "Imported Station driver binding");
+      if (
+        binding.instrumentName !== expected.name || binding.importedDriverType !== expected.driverType ||
+        !UUID_PATTERN.test(binding.attachmentId) || !/^[a-f0-9]{64}$/.test(binding.driverRevisionId) ||
+        !/^[a-f0-9]{64}$/.test(binding.sourceSha256) || !UUID_PATTERN.test(binding.reviewId) ||
+        !/^[a-f0-9]{64}$/.test(binding.reviewedDigest)
+      ) throw new Error("Imported Station driver binding is invalid or incomplete.");
+      const attachment = draft.driverAttachments.find((candidate) => candidate.attachmentId === binding.attachmentId);
+      const review = attachment?.reviewId ? this.readReview(attachment.reviewId) : null;
+      const driver = attachment ? this.readDriver(attachment.driverRevisionId) : null;
+      if (
+        !attachment || !review || !driver || attachment.driverRevisionId !== binding.driverRevisionId ||
+        attachment.reviewId !== binding.reviewId || review.reviewedDigest !== binding.reviewedDigest ||
+        driver.sourceSha256 !== binding.sourceSha256 ||
+        `${driver.moduleName}.${driver.className}` !== binding.importedDriverType ||
+        modelByName.get(binding.instrumentName)?.driverRevisionId !== binding.driverRevisionId
+      ) throw new Error("Imported Station driver binding no longer matches its exact reviewed attachment.");
     }
   }
 
@@ -1388,9 +1487,11 @@ export class DesktopStationDriverAssistantService {
         }
         if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Station profile candidate is corrupt.");
         const candidate = value as DesktopStationAssistantProfileCandidate;
-        exactKeys(candidate as unknown as Record<string, unknown>, [
-          "schemaVersion", "draftId", "draftRevision", "candidateRevision", "model", "controlDescriptor", "candidateSha256", "updatedAt",
-        ], "Station profile candidate");
+        const isV2 = candidate.schemaVersion === "qdevbot.station-assistant-candidate/2";
+        exactKeys(candidate as unknown as Record<string, unknown>, isV2
+          ? ["schemaVersion", "draftId", "draftRevision", "candidateRevision", "model", "controlDescriptor", "importAuthority", "candidateSha256", "updatedAt"]
+          : ["schemaVersion", "draftId", "draftRevision", "candidateRevision", "model", "controlDescriptor", "candidateSha256", "updatedAt"],
+        "Station profile candidate");
         const authority = {
           schemaVersion: candidate.schemaVersion,
           draftId: candidate.draftId,
@@ -1398,10 +1499,11 @@ export class DesktopStationDriverAssistantService {
           candidateRevision: candidate.candidateRevision,
           model: candidate.model,
           controlDescriptor: candidate.controlDescriptor,
+          ...(isV2 ? { importAuthority: candidate.importAuthority } : {}),
           updatedAt: candidate.updatedAt,
         };
         if (
-          candidate.schemaVersion !== "qdevbot.station-assistant-candidate/1" || candidate.draftId !== draftId ||
+          (candidate.schemaVersion !== "qdevbot.station-assistant-candidate/1" && !isV2) || candidate.draftId !== draftId ||
           !Number.isInteger(candidate.draftRevision) || candidate.draftRevision < 1 ||
           !Number.isInteger(candidate.candidateRevision) || candidate.candidateRevision < 1 ||
           !/^[a-f0-9]{64}$/.test(candidate.candidateSha256) ||
@@ -1411,6 +1513,9 @@ export class DesktopStationDriverAssistantService {
         profileCandidateDriverRevisionIds(candidate.model);
         if (candidate.controlDescriptor !== null && (
           !candidate.controlDescriptor || typeof candidate.controlDescriptor !== "object" || Array.isArray(candidate.controlDescriptor)
+        )) throw new Error("Station profile candidate is corrupt.");
+        if (isV2 && candidate.importAuthority !== null && (
+          !candidate.importAuthority || typeof candidate.importAuthority !== "object" || Array.isArray(candidate.importAuthority)
         )) throw new Error("Station profile candidate is corrupt.");
         return candidate;
       } finally {

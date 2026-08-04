@@ -233,6 +233,45 @@ describe("WEL: Welcome information architecture", () => {
     await within(panel).findByText("Bluefors rack PC");
   });
 
+  it("WEL-8A prepares an imported profile from exact reviewed bindings without exposing an editable model", async () => {
+    const { store, transport } = await renderWelcome();
+    const requests = vi.spyOn(transport, "request");
+    fireEvent.click(screen.getByTestId("action-stations"));
+    const panel = await screen.findByTestId("welcome-stations");
+    fireEvent.click(within(panel).getByTestId("station-peer-import"));
+    fireEvent.change(within(panel).getByLabelText("Station file path"), {
+      target: { value: "/Users/scientist/stations/import-bound/station.yaml" },
+    });
+    fireEvent.click(within(panel).getByText("Import"));
+    await within(panel).findByTestId("assistant-import-source");
+    expect(within(panel).getByTestId("assistant-import-migration-status").textContent).toContain("waiting-for-drivers");
+
+    await act(async () => {
+      await store.wizardStage({
+        sourceOrigin: "imported",
+        sourceFileName: "lab_drivers.py",
+        source: "class ImportedInstrument:\n    def __init__(self, name, **kwargs):\n        pass\n",
+        moduleName: "lab_drivers",
+        className: "ImportedInstrument",
+        dependencies: [],
+        evidence: { manufacturer: "Example", model: "Imported", transport: "other" },
+      });
+    });
+    const attachmentId = store.getState().assistant.wizard.attachments[0]!.attachment.attachmentId;
+    await act(async () => {
+      await store.wizardConfirmReview(attachmentId);
+    });
+    await waitFor(() => expect(within(panel).getByTestId("assistant-import-migration-status").textContent).toContain("ready"));
+
+    fireEvent.click(within(panel).getByTestId("assistant-continue"));
+    await within(panel).findByTestId("model-import-locked");
+    expect(within(panel).queryByTestId("model-add-form")).toBeNull();
+    const apply = requests.mock.calls.find(([request]) => request.method === "station.assistant.import.migration.apply")?.[0];
+    expect(apply?.payload).toMatchObject({ bindings: [expect.objectContaining({ importedDriverType: "lab_drivers.ImportedInstrument" })] });
+    expect(apply?.payload).not.toHaveProperty("model");
+    expect(apply?.payload).not.toHaveProperty("controlDescriptor");
+  });
+
   it("WEL-8b does not initialize the advanced Station YAML assistant while its disclosure is closed", async () => {
     const { transport } = await renderWelcome();
     const requests = vi.spyOn(transport, "request");

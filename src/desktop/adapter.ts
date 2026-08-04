@@ -1,15 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
-  closeSync,
-  constants,
   existsSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  readSync,
   realpathSync,
   readdirSync,
   renameSync,
@@ -70,6 +65,8 @@ import {
   type DesktopStationRecord,
 } from "./station-registry.js";
 import { DesktopStationDraftService } from "./station-draft-service.js";
+import { readPinnedStationImportFile } from "./station-import-file.js";
+import { DesktopStationImportMigrationService } from "./station-import-migration-service.js";
 import { DesktopStationDriverAssistantService } from "./station-driver-assistant-service.js";
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "./station-promotion-service.js";
@@ -566,50 +563,6 @@ function pathEntryExists(path: string): boolean {
   }
 }
 
-function readPinnedImportFile(path: string, maxBytes: number, label: string): string {
-  if (!isAbsolute(path)) throw new Error(`${label} path must be absolute.`);
-  let canonicalPath: string;
-  try {
-    canonicalPath = join(realpathSync(dirname(path)), basename(path));
-  } catch {
-    throw new Error(`${label} parent is unavailable or unsafe.`);
-  }
-  let descriptor: number;
-  try {
-    descriptor = openSync(canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW);
-  } catch {
-    throw new Error(`${label} is unavailable, linked, or unsafe.`);
-  }
-  try {
-    const before = fstatSync(descriptor);
-    if (!before.isFile() || before.nlink !== 1 || before.size < 1 || before.size > maxBytes) {
-      throw new Error(`${label} must be one regular file from 1 byte to ${maxBytes} bytes.`);
-    }
-    const bytes = Buffer.alloc(before.size + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const count = readSync(descriptor, bytes, offset, bytes.length - offset, offset);
-      if (count === 0) break;
-      offset += count;
-    }
-    const after = fstatSync(descriptor);
-    if (
-      offset !== before.size || after.dev !== before.dev || after.ino !== before.ino || after.nlink !== before.nlink ||
-      after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs
-    ) throw new Error(`${label} changed while it was read.`);
-    let text: string;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, offset));
-    } catch {
-      throw new Error(`${label} must be valid UTF-8 text.`);
-    }
-    if (text.includes("\0")) throw new Error(`${label} must not contain NUL bytes.`);
-    return text;
-  } finally {
-    closeSync(descriptor);
-  }
-}
-
 class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
   readonly sessionRef?: string;
   private readonly listeners = new Set<(event: DesktopAgentBridgeEvent) => void>();
@@ -869,6 +822,7 @@ export class DesktopAdapter {
   private readonly stationDriverAssistantService: DesktopStationDriverAssistantService;
   private readonly stationDriverCapabilityService: DesktopStationDriverCapabilityService;
   private readonly stationProfileRevisionService: DesktopStationProfileRevisionService;
+  private readonly stationImportMigrationService: DesktopStationImportMigrationService;
   private readonly stationSafetyProviderPackageService: DesktopStationSafetyProviderPackageService;
   private readonly stationDriverProbeReceiptVerifier: DesktopStationDriverProbeReceiptVerifier;
   private readonly stationDriverProbeRuntimeVerifier: DesktopStationDriverProbeRuntimeVerifier;
@@ -936,12 +890,19 @@ export class DesktopAdapter {
     this.stationDriverCapabilityService = options.stationDriverCapabilityService ?? new DesktopStationDriverCapabilityService({
       storagePath: join(this.configService.configDirectory, "stations", ".capabilities"),
     });
+    this.stationImportMigrationService = new DesktopStationImportMigrationService({
+      stationRegistry: () => this.requireStationRegistry(),
+      stationDraftService: this.stationDraftService,
+      driverAssistant: this.stationDriverAssistantService,
+    });
     this.stationProfileRevisionService = options.stationProfileRevisionService ?? new DesktopStationProfileRevisionService({
       storagePath: join(this.configService.configDirectory, "stations"),
       driverAssistant: this.stationDriverAssistantService,
       stationDraftService: this.stationDraftService,
       runtimeEnvironmentService: this.runtimeEnvironmentService,
       driverCapabilityService: this.stationDriverCapabilityService,
+      assertImportedCandidateAuthority: (draftId, expectedDraftRevision) =>
+        this.stationImportMigrationService.assertCurrentCandidate(draftId, expectedDraftRevision),
     });
     this.stationSafetyProviderPackageService = new DesktopStationSafetyProviderPackageService({
       configDirectory: this.configService.configDirectory,
@@ -1816,13 +1777,13 @@ export class DesktopAdapter {
           } catch {
             throw new Error("Station Profile parent is unavailable or unsafe.");
           }
-          const stationYaml = readPinnedImportFile(canonicalSourcePath, 256 * 1024, "Station Profile");
+          const stationYaml = readPinnedStationImportFile(canonicalSourcePath, 256 * 1024, "Station Profile");
           const descriptorPaths = controlDescriptorCandidates(canonicalSourcePath).filter(pathEntryExists);
           if (descriptorPaths.length > 1) {
             throw new Error("Station import found multiple companion control descriptors; keep exactly one unambiguous station.control.json.");
           }
           const controlDescriptorJson = descriptorPaths[0]
-            ? readPinnedImportFile(descriptorPaths[0], 256 * 1024, "Station control descriptor")
+            ? readPinnedStationImportFile(descriptorPaths[0], 256 * 1024, "Station control descriptor")
             : undefined;
           const descriptorPathsAfterRead = controlDescriptorCandidates(canonicalSourcePath).filter(pathEntryExists);
           if (JSON.stringify(descriptorPathsAfterRead) !== JSON.stringify(descriptorPaths)) {
@@ -1914,12 +1875,12 @@ export class DesktopAdapter {
             (station.controlDescriptorPath !== undefined && station.controlDescriptorPath !== expectedDescriptorPath) ||
             (station.controlDescriptorPath === undefined) !== (station.controlDescriptorHash === undefined)
           ) throw new Error("Imported Station Library paths are inconsistent.");
-          const stationYaml = readPinnedImportFile(station.profilePath, 256 * 1024, "Imported Library Station Profile");
+          const stationYaml = readPinnedStationImportFile(station.profilePath, 256 * 1024, "Imported Library Station Profile");
           if (createHash("sha256").update(stationYaml).digest("hex") !== station.profileHash) {
             throw new Error("Imported Station Profile changed after Library validation.");
           }
           const controlDescriptorJson = station.controlDescriptorPath
-            ? readPinnedImportFile(station.controlDescriptorPath, 256 * 1024, "Imported Library Station control descriptor")
+            ? readPinnedStationImportFile(station.controlDescriptorPath, 256 * 1024, "Imported Library Station control descriptor")
             : undefined;
           if (
             controlDescriptorJson !== undefined &&
@@ -1953,6 +1914,28 @@ export class DesktopAdapter {
             draftRevision: draft.revision,
           });
           return this.success(request, { draft }) as DesktopResponse<M>;
+        }
+        case "station.assistant.import.migration.get": {
+          const payload = request.payload as DesktopRequest<"station.assistant.import.migration.get">["payload"];
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload) ||
+            Object.keys(payload).length !== 1 || Object.keys(payload)[0] !== "draftId" ||
+            typeof payload.draftId !== "string"
+          ) throw new Error("Imported Station migration get request is invalid or contains unknown fields.");
+          return this.success(request, await this.stationImportMigrationService.inspect(payload.draftId)) as DesktopResponse<M>;
+        }
+        case "station.assistant.import.migration.apply": {
+          const payload = request.payload as DesktopRequest<"station.assistant.import.migration.apply">["payload"];
+          const result = await this.stationImportMigrationService.apply(payload);
+          this.appendAudit("station", "Imported Station migration applied", {
+            stationId: result.migration.stationId,
+            draftId: result.draft.draftId,
+            draftRevision: result.draft.revision,
+            migrationSha256: result.migration.migrationSha256,
+            candidateSha256: result.candidate.candidateSha256,
+            userDriverCodeExecuted: false,
+          });
+          return this.success(request, result) as DesktopResponse<M>;
         }
         case "station.assistant.candidate.get": {
           const payload = request.payload as DesktopRequest<"station.assistant.candidate.get">["payload"];
@@ -2189,7 +2172,13 @@ export class DesktopAdapter {
             typeof payload.draftId !== "string" || !Number.isInteger(payload.expectedRevision) ||
             (payload.expectedRuntimeFingerprintHash !== undefined && typeof payload.expectedRuntimeFingerprintHash !== "string")
           ) throw new Error("Station profile preview request is invalid or contains unknown fields.");
-          const preview = await this.stationProfileRevisionService.preview(payload);
+          const preview = await this.stationImportMigrationService.withCurrentCandidateGuard(
+            payload.draftId,
+            payload.expectedRevision,
+            (assertSourceCurrent) => assertSourceCurrent
+              ? this.stationProfileRevisionService.preview(payload, { assertSourceCurrent })
+              : this.stationProfileRevisionService.preview(payload),
+          );
           this.appendAudit("station", preview.validationToken ? "Station profile preview validated" : "Station profile preview rejected", {
             draftId: preview.draft.draftId,
             draftRevision: preview.draft.revision,
@@ -2204,7 +2193,13 @@ export class DesktopAdapter {
         }
         case "station.assistant.revision.commit": {
           const payload = request.payload as DesktopRequest<"station.assistant.revision.commit">["payload"];
-          const revision = await this.stationProfileRevisionService.commit(payload);
+          const revision = await this.stationImportMigrationService.withCurrentCandidateGuard(
+            payload.draftId,
+            payload.expectedRevision,
+            (assertSourceCurrent) => assertSourceCurrent
+              ? this.stationProfileRevisionService.commit(payload, { assertSourceCurrent })
+              : this.stationProfileRevisionService.commit(payload),
+          );
           this.appendAudit("station", "Immutable Station revision committed", {
             draftId: revision.draftId,
             draftRevision: revision.draftRevision,

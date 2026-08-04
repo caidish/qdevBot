@@ -224,6 +224,9 @@ export interface DesktopStationProfileRevisionServiceOptions {
   stationDraftService: DraftValidator;
   runtimeEnvironmentService: RuntimeEnvironment;
   driverCapabilityService?: Pick<DesktopStationDriverCapabilityService, "findReviewedParameterCapability">;
+  /** Re-derives imported Library authority before this service treats a
+   * candidate as preview/commit input. Non-imported drafts are a no-op. */
+  assertImportedCandidateAuthority?: (draftId: string, expectedDraftRevision: number) => Promise<void>;
   now?: () => Date;
   randomTokenBytes?: () => Buffer;
   faultInjector?: (stage:
@@ -444,6 +447,9 @@ function draftSnapshotSha256(
       candidateRevision: candidate.candidateRevision,
       model: candidate.model,
       controlDescriptor: candidate.controlDescriptor,
+      importAuthority: candidate.schemaVersion === "qdevbot.station-assistant-candidate/2"
+        ? candidate.importAuthority
+        : null,
       candidateSha256: candidate.candidateSha256,
     },
   }));
@@ -638,7 +644,7 @@ export class DesktopStationProfileRevisionService {
     draftId: string;
     expectedRevision: number;
     expectedRuntimeFingerprintHash?: string;
-  }): Promise<DesktopStationProfilePreview> {
+  }, internalGuard?: { assertSourceCurrent: () => void }): Promise<DesktopStationProfilePreview> {
     exactKeys(input as unknown as Record<string, unknown>, [
       "draftId", "expectedRevision", "expectedRuntimeFingerprintHash",
     ], "Station profile preview request");
@@ -646,6 +652,7 @@ export class DesktopStationProfileRevisionService {
       !UUID_PATTERN.test(input.draftId) || !Number.isInteger(input.expectedRevision) || input.expectedRevision < 1 ||
       (input.expectedRuntimeFingerprintHash !== undefined && !SHA256_PATTERN.test(input.expectedRuntimeFingerprintHash))
     ) throw new Error("Station profile preview identity is invalid.");
+    internalGuard?.assertSourceCurrent();
     const built = await this.buildAuthoritative(input);
     if (!built.identity || !built.proposedStationRevisionId) return built.preview;
 
@@ -680,6 +687,9 @@ export class DesktopStationProfileRevisionService {
       if (draftSnapshotSha256(draft, candidate) !== built.draftSnapshotSha256) {
         throw new Error("Station draft changed before the preview token could be issued.");
       }
+      internalGuard?.assertSourceCurrent();
+      // This assertion is the imported-source linearization point. Token
+      // publication below is synchronous while the candidate lock is held.
       this.assertRuntimeStillCurrent(built);
       this.writeTokenRecord(validationToken, payload, false);
     });
@@ -695,7 +705,7 @@ export class DesktopStationProfileRevisionService {
     draftId: string;
     expectedRevision: number;
     validationToken: string;
-  }): Promise<DesktopStationRevision> {
+  }, internalGuard?: { assertSourceCurrent: () => void }): Promise<DesktopStationRevision> {
     exactKeys(input as unknown as Record<string, unknown>, ["draftId", "expectedRevision", "validationToken"], "Station revision commit request");
     if (!UUID_PATTERN.test(input.draftId) || !Number.isInteger(input.expectedRevision) || input.expectedRevision < 1) {
       throw new Error("Station revision commit identity is invalid.");
@@ -703,6 +713,7 @@ export class DesktopStationProfileRevisionService {
     this.decodeToken(input.validationToken);
     const release = await this.acquireTokenLock(input.validationToken);
     try {
+      internalGuard?.assertSourceCurrent();
       const payload = this.readTokenRecord(input.validationToken);
       if (payload.draftId !== input.draftId || payload.expectedRevision !== input.expectedRevision) {
         throw new Error("Station validation token is unavailable or invalid for this draft.");
@@ -765,6 +776,10 @@ export class DesktopStationProfileRevisionService {
         if (draftSnapshotSha256(draft, candidate) !== built.draftSnapshotSha256) {
           throw new Error("Station draft changed before the immutable revision commit point.");
         }
+        internalGuard?.assertSourceCurrent();
+        // This is the imported-source linearization point for immutable
+        // revision publication; persistRevision and token publication below
+        // are synchronous under both the candidate and token locks.
         this.assertRuntimeStillCurrent(built);
         let committing: StoredPreviewTokenPayload = payload.state === "committing" ? payload : {
           ...payload,
@@ -1184,6 +1199,7 @@ export class DesktopStationProfileRevisionService {
       throw new Error("Station profile candidate is stale; review and save it again before previewing.");
     }
     const candidate = profileState.candidate;
+    await this.options.assertImportedCandidateAuthority?.(input.draftId, input.expectedRevision);
     const snapshotHash = draftSnapshotSha256(draft, candidate);
     const revisionIds = referencedDriverRevisionIds(candidate.model);
     const staticCapabilities = this.options.driverAssistant.resolveReviewedStaticCapabilities({

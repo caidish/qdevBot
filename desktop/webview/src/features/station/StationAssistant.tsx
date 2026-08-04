@@ -43,9 +43,10 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
 
   const stepIndex = STEPS.findIndex((step) => step.id === wizard.step);
   const capabilityProgress = store.wizardCapabilityReviewProgress();
+  const importedMigrationReady = wizard.importMigration?.status === "ready" && Boolean(wizard.importMigration.model);
   const canContinue =
     (wizard.step === "draft" && Boolean(wizard.draft)) ||
-    (wizard.step === "drivers" && wizard.attachments.length > 0) ||
+    (wizard.step === "drivers" && (wizard.draft?.importSource ? importedMigrationReady : wizard.attachments.length > 0)) ||
     (wizard.step === "model" && wizard.model.instruments.length > 0) ||
     (wizard.step === "capability" && capabilityProgress.reviewed === capabilityProgress.total && capabilityProgress.total > 0);
 
@@ -94,12 +95,42 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
             cannot control hardware while setup is incomplete.
           </p>
           <ul className="qdb-compact-list">
-            {wizard.draft.importSource.instruments.map((instrument) => (
+            {(wizard.importMigration?.instruments ?? wizard.draft.importSource.instruments).map((instrument) => (
               <li key={instrument.name}>
                 <code>{instrument.name}</code> · expected driver <code>{instrument.driverType}</code>
+                {"bindingStatus" in instrument
+                  ? <> · <span className="qdb-tag">{String(instrument.bindingStatus)}</span></>
+                  : null}
               </li>
             ))}
           </ul>
+          {wizard.importMigrationLoading ? (
+            <p className="qdb-panel-note" role="status">Revalidating the imported profile and driver bindings…</p>
+          ) : wizard.importMigration ? (
+            <>
+              <p className="qdb-panel-note" data-testid="assistant-import-migration-status">
+                Migration status: <strong>{wizard.importMigration.status}</strong> · authority <code>{wizard.importMigration.migrationSha256.slice(0, 12)}</code>
+              </p>
+              {wizard.importMigration.issues.length > 0 && (
+                <ul className="qdb-compact-list" data-testid="assistant-import-migration-issues">
+                  {wizard.importMigration.issues.map((issue) => (
+                    <li key={`${issue.code}:${issue.path}`} className={issue.severity === "error" ? "qdb-error-text" : undefined}>
+                      <code>{issue.code}</code> · {issue.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : null}
+          <button
+            type="button"
+            className="qdb-button"
+            onClick={() => void store.wizardRefreshImportMigration()}
+            disabled={wizard.importMigrationLoading || wizard.importMigrationApplying}
+            data-testid="assistant-import-migration-refresh"
+          >
+            {wizard.importMigrationLoading ? "Checking…" : "Recheck imported profile"}
+          </button>
           <p className="qdb-panel-note">
             Import or generate the exact driver sources below, review their capabilities, then create a new immutable
             Station revision with an audited safety provider. Importing alone never proves control readiness.
@@ -295,7 +326,7 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
         {wizard.step !== "preview" && wizard.step !== "done" && (
           <button
             className="qdb-button qdb-button--primary"
-            disabled={!canContinue || wizard.candidateSaving}
+            disabled={!canContinue || wizard.candidateSaving || wizard.importMigrationApplying}
             onClick={() => {
               const next = STEPS[stepIndex + 1]!.id;
               if (wizard.step === "model") {
@@ -304,11 +335,19 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
                 });
                 return;
               }
+              if (wizard.step === "drivers" && wizard.draft?.importSource) {
+                void store.wizardApplyImportMigration().then((applied) => {
+                  if (applied) store.wizardGoToStep(next);
+                });
+                return;
+              }
               store.wizardGoToStep(next);
             }}
             data-testid="assistant-continue"
           >
-            {wizard.step === "model" && wizard.candidateSaving ? "Saving profile…" : "Continue"}
+            {wizard.step === "drivers" && wizard.draft?.importSource
+              ? wizard.importMigrationApplying ? "Preparing imported profile…" : "Prepare imported profile"
+              : wizard.step === "model" && wizard.candidateSaving ? "Saving profile…" : "Continue"}
           </button>
         )}
         {wizard.step === "done" && (
