@@ -37,9 +37,11 @@ function ExecutionEvidenceBadges({ evidence }: { evidence: DesktopStationProfile
  */
 export function StationPreviewPanel() {
   const store = useDesktopStore();
-  const { assistant } = useDesktopState();
+  const { assistant, safetyProviderPackages } = useDesktopState();
   const wizard = assistant.wizard;
-  const [descriptorJson, setDescriptorJson] = useState("");
+  const [selectedProvider, setSelectedProvider] = useState("");
+  const [healthReadback, setHealthReadback] = useState("");
+  const [finalReadback, setFinalReadback] = useState("");
   const [descriptorError, setDescriptorError] = useState<string | null>(null);
   const [confirmingCommit, setConfirmingCommit] = useState(false);
   const commitConfirmRef = useRef<HTMLButtonElement | null>(null);
@@ -47,6 +49,11 @@ export function StationPreviewPanel() {
   useEffect(() => {
     if (confirmingCommit) commitConfirmRef.current?.focus();
   }, [confirmingCommit]);
+
+  useEffect(() => {
+    void store.loadSafetyProviderPackages();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (wizard.revision) {
     return <RevisionReceipt />;
@@ -57,6 +64,51 @@ export function StationPreviewPanel() {
   const capabilityProgress = store.wizardCapabilityReviewProgress();
   const capabilityGateOpen = capabilityProgress.reviewed === capabilityProgress.total && capabilityProgress.total > 0;
   const preview = wizard.preview;
+  const descriptorJson = wizard.controlDescriptorDraft;
+  const usableProviders = safetyProviderPackages.packages.filter(
+    (entry) => entry.valid && entry.activeResolvable,
+  );
+  const readbackCandidates = wizard.model.instruments.flatMap((instrument) => {
+    const reviewed = new Set(wizard.capabilities[instrument.name]?.review?.allowedParameterPaths ?? []);
+    const readable = new Set(
+      (wizard.capabilities[instrument.name]?.inventory?.parameters ?? [])
+        .filter((parameter) => parameter.gettable)
+        .map((parameter) => parameter.path),
+    );
+    return instrument.parameters
+      .filter((parameter) => reviewed.has(parameter.path) && readable.has(parameter.path))
+      .map((parameter) => ({
+        instrument: instrument.name,
+        parameter: parameter.path,
+        value: JSON.stringify([instrument.name, parameter.path]),
+      }));
+  });
+
+  const applySelectedProvider = () => {
+    const provider = usableProviders.find(
+      (entry) => `${entry.providerId}/${entry.providerRevision}` === selectedProvider,
+    );
+    const health = readbackCandidates.find((candidate) => candidate.value === healthReadback);
+    const final = readbackCandidates.find((candidate) => candidate.value === finalReadback);
+    if (!provider || !health || !final) return;
+    const descriptor: DesktopStationControlDescriptorV1 = {
+      schemaVersion: "qdevbot.station-control/1",
+      health: {
+        readbacks: [{ instrument: health.instrument, parameter: health.parameter }],
+        identityQueries: [],
+      },
+      safetyProvider: {
+        providerId: provider.providerId,
+        providerRevision: provider.providerRevision,
+        abortSummary: "Abort in-flight instrument operations.",
+        finalizationSummary: "Finalize the Station and verify final readbacks.",
+        finalReadbacks: [{ instrument: final.instrument, parameter: final.parameter }],
+        preserveStateSupported: false,
+      },
+    };
+    setDescriptorError(null);
+    store.wizardSetControlDescriptorDraft(JSON.stringify(descriptor, null, 2));
+  };
 
   const generate = () => {
     setDescriptorError(null);
@@ -89,15 +141,114 @@ export function StationPreviewPanel() {
         </p>
       )}
 
+      <div className="qdb-panel-subform" data-testid="preview-provider-picker">
+          <h5 className="qdb-panel-title">Start from an installed safety provider</h5>
+          {safetyProviderPackages.loading ? (
+            <p className="qdb-panel-note">Checking reviewed providers…</p>
+          ) : usableProviders.length === 0 ? (
+            <p className="qdb-panel-note" data-testid="preview-provider-empty">
+              No valid reviewed safety provider is available. Install one in Settings, or leave the descriptor blank
+              for an analysis-only Station.
+            </p>
+          ) : (
+            <label className="qdb-field">
+              <span>Reviewed provider</span>
+              <select
+                className="qdb-input"
+                value={selectedProvider}
+                onChange={(event) => setSelectedProvider(event.target.value)}
+                data-testid="preview-provider-select"
+              >
+                <option value="">Choose a provider…</option>
+                {usableProviders.map((provider) => (
+                  <option
+                    key={`${provider.providerId}/${provider.providerRevision}`}
+                    value={`${provider.providerId}/${provider.providerRevision}`}
+                  >
+                    {provider.providerId} · {provider.providerRevision.slice(0, 12)}…
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="qdb-settings-grid">
+            <label className="qdb-field">
+              <span>Health readback</span>
+              <select
+                className="qdb-input"
+                value={healthReadback}
+                onChange={(event) => setHealthReadback(event.target.value)}
+                disabled={readbackCandidates.length === 0}
+                data-testid="preview-health-readback"
+              >
+                <option value="">Choose a reviewed parameter…</option>
+                {readbackCandidates.map((candidate) => (
+                  <option key={candidate.value} value={candidate.value}>
+                    {candidate.instrument}.{candidate.parameter}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="qdb-field">
+              <span>Final safety readback</span>
+              <select
+                className="qdb-input"
+                value={finalReadback}
+                onChange={(event) => setFinalReadback(event.target.value)}
+                disabled={readbackCandidates.length === 0}
+                data-testid="preview-final-readback"
+              >
+                <option value="">Choose a reviewed parameter…</option>
+                {readbackCandidates.map((candidate) => (
+                  <option key={candidate.value} value={candidate.value}>
+                    {candidate.instrument}.{candidate.parameter}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {readbackCandidates.length === 0 && (
+            <p className="qdb-error-text" data-testid="preview-readback-empty">
+              No reviewed parameter is available. Return to Capability and review at least one readable parameter.
+            </p>
+          )}
+          <div className="qdb-panel-actions">
+            <button
+              className="qdb-button"
+              type="button"
+              disabled={!selectedProvider || !healthReadback || !finalReadback}
+              onClick={applySelectedProvider}
+              data-testid="preview-provider-use"
+            >
+              Use provider in descriptor
+            </button>
+            <button
+              className="qdb-button"
+              type="button"
+              onClick={store.showSettings}
+              data-testid="preview-provider-settings"
+            >
+              Manage providers…
+            </button>
+          </div>
+          {safetyProviderPackages.error && (
+            <p className="qdb-error-text" role="alert" data-testid="preview-provider-error">
+              {safetyProviderPackages.error}
+            </p>
+          )}
+      </div>
+
       <details className="qdb-advanced" data-testid="preview-descriptor-details">
-        <summary>Optional control descriptor (JSON)</summary>
+        <summary>Advanced: edit station.control.json</summary>
         <label className="qdb-field">
           <span>station.control.json content</span>
           <textarea
             className="qdb-input qdb-builder-yaml"
             rows={6}
             value={descriptorJson}
-            onChange={(event) => setDescriptorJson(event.target.value)}
+            onChange={(event) => {
+              store.wizardSetControlDescriptorDraft(event.target.value);
+            }}
             placeholder={'{\n  "schemaVersion": "qdevbot.station-control/1",\n  ...\n}'}
             aria-label="Control descriptor JSON"
             data-testid="preview-descriptor"

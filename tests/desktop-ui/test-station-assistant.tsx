@@ -8,7 +8,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
@@ -374,6 +374,117 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
     // No token, nothing to commit.
     expect(within(preview).getByTestId("preview-no-token")).toBeTruthy();
     expect((within(preview).getByTestId("preview-commit") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("AST-9B builds an exact control descriptor from a valid installed provider and invalidates stale preview evidence", async () => {
+    const providerRevision = "f".repeat(64);
+    const transport = new MockTransport({
+      latency: 0,
+      safetyProviderPackages: [
+        {
+          providerId: "lab-safety",
+          providerRevision,
+          implementationSha256: providerRevision,
+          provenance: "station-owned-reviewed-package",
+          packageRelativePath: `station-safety/providers/lab-safety/${providerRevision}`,
+          valid: true,
+          activeResolvable: true,
+          issues: [],
+        },
+        {
+          providerId: "damaged-safety",
+          providerRevision: "e".repeat(64),
+          implementationSha256: "e".repeat(64),
+          provenance: "station-owned-reviewed-package",
+          packageRelativePath: `station-safety/providers/damaged-safety/${"e".repeat(64)}`,
+          valid: false,
+          activeResolvable: true,
+          issues: ["Manifest drifted."],
+        },
+      ],
+    });
+    const { store, panel } = await renderStations({ transport });
+    const assistant = await driveToCapability(store, panel);
+    fireEvent.click(within(assistant).getByTestId("assistant-back"));
+    await within(assistant).findByTestId("model-editor");
+    fireEvent.change(within(assistant).getByTestId("model-param-path-dmm"), { target: { value: "current" } });
+    fireEvent.change(within(assistant).getByTestId("model-param-label-dmm"), { target: { value: "Current" } });
+    fireEvent.change(within(assistant).getByTestId("model-param-unit-dmm"), { target: { value: "A" } });
+    fireEvent.click(within(assistant).getByTestId("model-param-add-dmm"));
+    await within(assistant).findByTestId("model-param-entry-dmm-current");
+    transport.nextCapabilitySetOnlyPaths = ["current"];
+    await continueTo(assistant);
+    await within(assistant).findByTestId("capability-panel");
+    await reviewCapabilityViaUi(assistant);
+    await continueTo(assistant);
+    const previewPanel = await within(assistant).findByTestId("preview-panel");
+    const providerPicker = within(previewPanel).getByTestId("preview-provider-picker");
+    const descriptorDetails = within(previewPanel).getByTestId("preview-descriptor-details");
+    fireEvent.click(within(descriptorDetails).getByText("Advanced: edit station.control.json"));
+    const providerSelect = await within(providerPicker).findByTestId("preview-provider-select") as HTMLSelectElement;
+    expect([...providerSelect.options].map((option) => option.textContent).join(" ")).toContain("lab-safety");
+    expect([...providerSelect.options].map((option) => option.textContent).join(" ")).not.toContain("damaged-safety");
+    const readbackOptions = [
+      ...(within(providerPicker).getByTestId("preview-health-readback") as HTMLSelectElement).options,
+    ].map((option) => option.textContent).join(" ");
+    expect(readbackOptions).toContain("dmm.voltage");
+    expect(readbackOptions).not.toContain("dmm.current");
+
+    const reviewedParameter = store.getState().assistant.wizard.model.instruments[0]!.parameters[0]!.path;
+    const readbackValue = JSON.stringify(["dmm", reviewedParameter]);
+    fireEvent.change(providerSelect, { target: { value: `lab-safety/${providerRevision}` } });
+    fireEvent.change(within(providerPicker).getByTestId("preview-health-readback"), {
+      target: { value: readbackValue },
+    });
+    fireEvent.change(within(providerPicker).getByTestId("preview-final-readback"), {
+      target: { value: readbackValue },
+    });
+    fireEvent.click(within(providerPicker).getByTestId("preview-provider-use"));
+    const descriptorInput = within(descriptorDetails).getByTestId("preview-descriptor") as HTMLTextAreaElement;
+    expect(JSON.parse(descriptorInput.value)).toEqual({
+      schemaVersion: "qdevbot.station-control/1",
+      health: { readbacks: [{ instrument: "dmm", parameter: reviewedParameter }], identityQueries: [] },
+      safetyProvider: {
+        providerId: "lab-safety",
+        providerRevision,
+        abortSummary: "Abort in-flight instrument operations.",
+        finalizationSummary: "Finalize the Station and verify final readbacks.",
+        finalReadbacks: [{ instrument: "dmm", parameter: reviewedParameter }],
+        preserveStateSupported: false,
+      },
+    });
+
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.click(within(previewPanel).getByTestId("preview-generate"));
+    const generated = await within(previewPanel).findByTestId("preview-result");
+    expect(within(generated).queryByTestId("preview-issues")).toBeNull();
+    expect(within(generated).getByTestId("preview-token-note")).toBeTruthy();
+    const previewCall = requestSpy.mock.calls.find(
+      ([request]) => request.method === "station.assistant.profile.preview",
+    )?.[0];
+    expect((previewCall?.payload as { controlDescriptor?: unknown }).controlDescriptor).toEqual(JSON.parse(descriptorInput.value));
+
+    fireEvent.change(descriptorInput, { target: { value: `${descriptorInput.value}\n` } });
+    expect(within(previewPanel).queryByTestId("preview-result")).toBeNull();
+    expect(store.getState().assistant.wizard.preview).toBeNull();
+
+    requestSpy.mockRestore();
+    const originalRequest = transport.request.bind(transport);
+    let releasePreview: (() => void) | null = null;
+    vi.spyOn(transport, "request").mockImplementation((request) => {
+      if (request.method !== "station.assistant.profile.preview") return originalRequest(request);
+      return new Promise((resolve) => {
+        releasePreview = () => void originalRequest(request).then(resolve);
+      });
+    });
+    fireEvent.click(within(previewPanel).getByTestId("preview-generate"));
+    await waitFor(() => expect(store.getState().assistant.wizard.previewLoading).toBe(true));
+    fireEvent.change(descriptorInput, { target: { value: `${descriptorInput.value}\n` } });
+    expect(store.getState().assistant.wizard.previewLoading).toBe(false);
+    await act(async () => releasePreview?.());
+    await Promise.resolve();
+    expect(store.getState().assistant.wizard.preview).toBeNull();
+    expect(within(previewPanel).queryByTestId("preview-token-note")).toBeNull();
   });
 
   it("AST-10 the receipt audit trail renders every event in order", async () => {

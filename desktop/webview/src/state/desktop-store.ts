@@ -292,6 +292,8 @@ export interface StationAssistantWizardState {
     error: string | null;
   };
   preview: DesktopStationProfilePreview | null;
+  /** UI-owned candidate persisted across wizard step/screen navigation; backend preview remains authoritative. */
+  controlDescriptorDraft: string;
   previewLoading: boolean;
   committing: boolean;
   revision: DesktopStationRevision | null;
@@ -333,6 +335,7 @@ export function emptyStationAssistantWizard(lastDraftId: string | null = null): 
     capabilities: {},
     capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
     preview: null,
+    controlDescriptorDraft: "",
     previewLoading: false,
     committing: false,
     revision: null,
@@ -701,6 +704,7 @@ export class DesktopStore {
   private resourceDiscoverySequence = 0;
   private wizardDraftListSequence = 0;
   private wizardCapabilityRecoverySequence = 0;
+  private wizardPreviewSequence = 0;
   private wizardCapabilityRecoveryPromise: Promise<boolean> | null = null;
   private dashboardEditGeneration = 0;
   private notebookLoadSequence = 0;
@@ -3940,9 +3944,13 @@ export class DesktopStore {
 
   /** Staging/detaching/reviewing invalidates any issued preview token. */
   private invalidateWizardPreview(): void {
-    if (!this.state.assistant.wizard.preview) return;
-    this.setWizard({ preview: null });
-    this.pushToast("info", "Preview invalidated", "The draft changed after the preview was generated; generate a fresh preview before committing.");
+    this.wizardPreviewSequence += 1;
+    const wizard = this.state.assistant.wizard;
+    if (!wizard.preview && !wizard.previewLoading) return;
+    this.setWizard({ preview: null, previewLoading: false });
+    if (wizard.preview) {
+      this.pushToast("info", "Preview invalidated", "The draft changed after the preview was generated; generate a fresh preview before committing.");
+    }
   }
 
   private invalidateWizardCapabilityRecovery(): void {
@@ -3998,6 +4006,7 @@ export class DesktopStore {
         capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
         model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
         modelCandidateRestored: false,
+        controlDescriptorDraft: "",
       });
       await Promise.all([this.wizardRefresh(), this.wizardLoadAudit()]);
       void this.wizardListDrafts();
@@ -4030,6 +4039,7 @@ export class DesktopStore {
         loading: false,
         step: "drivers",
         preview: null,
+        controlDescriptorDraft: "",
         revision: null,
         capabilities: {},
         capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
@@ -4072,6 +4082,7 @@ export class DesktopStore {
               },
               model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
               modelCandidateRestored: false,
+              controlDescriptorDraft: "",
             }
           : {}),
       });
@@ -4481,17 +4492,32 @@ export class DesktopStore {
    * also invalidate every capability review (model hash binds the review). */
   wizardSetModel = (model: DesktopStructuredStationV1): void => {
     const hadPreview = Boolean(this.state.assistant.wizard.preview);
+    this.wizardPreviewSequence += 1;
     this.invalidateWizardCapabilityRecovery();
     this.setWizard({
       model,
       modelCandidateRestored: false,
       preview: null,
+      previewLoading: false,
       capabilities: {},
       capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
     });
     this.persistWizardModelCandidate(model);
     if (hadPreview) {
       this.pushToast("info", "Preview cleared", "The Station model changed after the preview was generated; generate a fresh preview before committing.");
+    }
+  };
+
+  wizardSetControlDescriptorDraft = (controlDescriptorDraft: string): void => {
+    const hadPreview = Boolean(this.state.assistant.wizard.preview);
+    this.wizardPreviewSequence += 1;
+    this.setWizard({ controlDescriptorDraft, preview: null, previewLoading: false });
+    if (hadPreview) {
+      this.pushToast(
+        "info",
+        "Preview cleared",
+        "The control descriptor changed after preview; generate a fresh preview before committing.",
+      );
     }
   };
 
@@ -4510,6 +4536,7 @@ export class DesktopStore {
       );
       return false;
     }
+    const sequence = (this.wizardPreviewSequence += 1);
     this.setWizard({ previewLoading: true, error: null });
     try {
       const { preview } = await this.client.call("station.assistant.profile.preview", {
@@ -4518,9 +4545,11 @@ export class DesktopStore {
         model: wizard.model,
         ...(controlDescriptor ? { controlDescriptor } : {}),
       });
+      if (sequence !== this.wizardPreviewSequence) return false;
       this.setWizard({ preview, previewLoading: false, step: "preview" });
       return true;
     } catch (error) {
+      if (sequence !== this.wizardPreviewSequence) return false;
       if (await this.recoverWizardCasConflict(error)) return false;
       this.wizardFail("Preview failed", error);
       return false;

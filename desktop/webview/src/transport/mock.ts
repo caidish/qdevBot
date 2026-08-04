@@ -476,6 +476,8 @@ export class MockTransport implements DesktopTransport {
   nextSafetyProviderReviewFailure: string | null = null;
   /** Test hook: capability observation variant — clean, failed, or IO-attempt contaminated. */
   nextCapabilityOutcome: "observed" | "failed" | "attempts" = "observed";
+  /** Capability paths that are observed and reviewable but cannot be used as readbacks. */
+  nextCapabilitySetOnlyPaths: string[] = [];
   /** Test hook: force the capability review confirm to fail with this verbatim message. */
   nextCapabilityConfirmFailure: string | null = null;
   /** Test hooks for honest reconnect/drift paths in the newly wired discovery RPCs. */
@@ -3459,7 +3461,7 @@ export class MockTransport implements DesktopTransport {
           name: hint,
           kind: "parameter" as const,
           label: hint.replace(/_/g, " "),
-          gettable: true,
+          gettable: !this.nextCapabilitySetOnlyPaths.includes(hint),
           settable: true,
           snapshotGet: true,
           snapshotValue: true,
