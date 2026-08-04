@@ -165,6 +165,12 @@ function fixture() {
     runtime,
     managedRuntimeBundlePath: runtime.bundle,
     managedRuntimeProbeRunner: runtime.probe,
+    qdevbotSourceEvidence: {
+      commit: "c".repeat(40),
+      tree: "d".repeat(40),
+      releaseRegistrySha256: "e".repeat(64),
+      releaseOraclePlanSha256: "f".repeat(64),
+    },
     installOptions: { cacheDir, extensionSrc, webviewDist, adapterDist, adapterNodeModulesPath },
   };
 }
@@ -258,6 +264,10 @@ describe("SHELL: controlled macOS package pipeline", () => {
     ]);
     expect(signedApp).toBe(result.appPath);
     expect(result.manifest.codeOssCommit).toBe(item.commit);
+    expect(result.manifest.qdevbotCommit).toBe(item.qdevbotSourceEvidence.commit);
+    expect(result.manifest.qdevbotTree).toBe(item.qdevbotSourceEvidence.tree);
+    expect(result.manifest.releaseRegistrySha256).toBe(item.qdevbotSourceEvidence.releaseRegistrySha256);
+    expect(result.manifest.releaseOraclePlanSha256).toBe(item.qdevbotSourceEvidence.releaseOraclePlanSha256);
     expect(result.manifest.appDirectory).toBe("VSCode-darwin-arm64/QDevBot Desktop.app");
     expect(result.manifest.universal).toBe(false);
     expect(result.manifest.managedRuntimeBundled).toBe(true);
@@ -366,6 +376,11 @@ describe("SHELL: controlled macOS package pipeline", () => {
     const missing = fixture();
     rmSync(join(missing.tree, "node_modules", ".bin", "gulp"), { force: true });
     expect(() => packageMacOS({ ...missing, platform: "darwin", hostArch: "arm64", runBuild: () => {} })).toThrow(/upstream.*gulp/i);
+
+    const malformedSource = fixture();
+    malformedSource.qdevbotSourceEvidence.commit = "not-a-git-object";
+    expect(() => packageMacOS({ ...malformedSource, platform: "darwin", hostArch: "arm64", runBuild: () => {} }))
+      .toThrow(/source evidence.*malformed/i);
   });
 
   it("rejects a packaged host that retains only a source comment instead of compiled policy behavior", () => {

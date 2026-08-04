@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -89,6 +89,8 @@ function packageFixture(t) {
   const runtimeLockPath = join(repoRoot, "desktop", "runtime", "managed-runtime.lock.json");
   const runtimeConstraintsPath = join(repoRoot, "desktop", "runtime", "managed-runtime.constraints.txt");
   const runtimeLock = JSON.parse(readFileSync(runtimeLockPath, "utf8"));
+  const releaseRegistryPath = join(repoRoot, "tests", "desktop", "release-test-registry.json");
+  const releaseRegistry = JSON.parse(readFileSync(releaseRegistryPath, "utf8"));
   const manifest = {
     schemaVersion: 1,
     kind: "qdevbot-code-oss-macos-phase-one",
@@ -96,6 +98,10 @@ function packageFixture(t) {
     universal: false,
     appDirectory: "QDevBot Desktop.app",
     codeOssCommit: "fabdb6a30b49f79a7aba0f2ad9df9b399473380f",
+    qdevbotCommit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim(),
+    qdevbotTree: execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: repoRoot, encoding: "utf8" }).trim(),
+    releaseRegistrySha256: sha256File(releaseRegistryPath),
+    releaseOraclePlanSha256: sha256File(join(repoRoot, releaseRegistry.oraclePlan)),
     patches: EXPECTED_PATCHES,
     preparedSourceSha256: "b".repeat(64),
     policySha256: sha256File(join(repoRoot, "desktop", "shell", "extensions.allowlist.json")),
@@ -130,7 +136,7 @@ function packageFixture(t) {
 test("the checked-in release registry is valid and complete", () => {
   const result = validateReleaseRegistry(registry, repoRoot);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.counts, { requirements: 50, suites: 19, files: 106, oracles: 80 });
+  assert.deepEqual(result.counts, { requirements: 50, suites: 19, files: 108, oracles: 82 });
 });
 
 test("registry validation fails closed on a missing registered file", () => {
@@ -397,6 +403,16 @@ test("package evidence fails closed on a tampered module, app hash, or manifest 
   buildInputTamper.manifest.policySha256 = "0".repeat(64);
   write(buildInputTamper.manifestPath, JSON.stringify(buildInputTamper.manifest));
   assert.throws(() => verifyPackageEvidence({ appPath: buildInputTamper.appPath, manifestPath: buildInputTamper.manifestPath, repoRoot, runtimeVerifier: () => buildInputTamper.runtime }), /policySha256/);
+
+  const sourceCommitTamper = packageFixture(t);
+  sourceCommitTamper.manifest.qdevbotCommit = "0".repeat(40);
+  write(sourceCommitTamper.manifestPath, JSON.stringify(sourceCommitTamper.manifest));
+  assert.throws(() => verifyPackageEvidence({ appPath: sourceCommitTamper.appPath, manifestPath: sourceCommitTamper.manifestPath, repoRoot, runtimeVerifier: () => sourceCommitTamper.runtime }), /QDevBot commit/);
+
+  const oracleTamper = packageFixture(t);
+  oracleTamper.manifest.releaseOraclePlanSha256 = "0".repeat(64);
+  write(oracleTamper.manifestPath, JSON.stringify(oracleTamper.manifest));
+  assert.throws(() => verifyPackageEvidence({ appPath: oracleTamper.appPath, manifestPath: oracleTamper.manifestPath, repoRoot, runtimeVerifier: () => oracleTamper.runtime }), /releaseOraclePlanSha256/);
 });
 
 test("process evidence requires the actual executable and named real components", (t) => {

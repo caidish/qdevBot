@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -88,6 +89,18 @@ function exactSha(manifest, field, actual) {
   if (manifest[field] !== actual) fail(`${field} does not match packaged bytes`);
 }
 
+function git(repoRoot, ...args) {
+  try {
+    return execFileSync("git", args, {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch (error) {
+    fail(`QDevBot source provenance is unavailable: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 function packagedExecutable(appPath) {
   const macos = realDirectory(join(appPath, "Contents", "MacOS"), "Contents/MacOS");
   const candidates = readdirSync(macos).map((name) => join(macos, name)).filter((path) => {
@@ -123,6 +136,14 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
     fail("manifest appDirectory does not resolve beside the manifest");
   }
   if (manifestApp !== app) fail("manifest and QDEVBOT_DESKTOP_APP_PATH identify different bundles");
+
+  if (manifest.qdevbotCommit !== git(repoRoot, "rev-parse", "HEAD")) fail("QDevBot commit does not match the verifier checkout");
+  if (manifest.qdevbotTree !== git(repoRoot, "rev-parse", "HEAD^{tree}")) fail("QDevBot tree does not match the verifier checkout");
+  const releaseRegistryPath = regularFile(join(repoRoot, "tests", "desktop", "release-test-registry.json"), "release registry");
+  const releaseRegistry = json(releaseRegistryPath, "release registry");
+  if (typeof releaseRegistry.oraclePlan !== "string") fail("release registry does not identify its oracle plan");
+  exactSha(manifest, "releaseRegistrySha256", sha256File(releaseRegistryPath));
+  exactSha(manifest, "releaseOraclePlanSha256", sha256File(regularFile(join(repoRoot, releaseRegistry.oraclePlan), "release oracle plan")));
 
   const upstream = json(join(repoRoot, "desktop", "shell", "UPSTREAM.json"), "Code OSS pin");
   if (manifest.codeOssCommit !== upstream.commit || upstream.commit !== "fabdb6a30b49f79a7aba0f2ad9df9b399473380f") {
@@ -210,6 +231,7 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
       "primaryWorkbenchSha256", "mainSafetySha256", "mainSupervisorClientSha256", "backgroundNotificationsSha256", "rendererRecoverySha256",
       "webAppSha256", "extensionSha256", "adapterSha256", "managedRuntimeManifestSha256",
       "preparedSourceSha256", "policySha256", "managedRuntimeBuildLockSha256", "managedRuntimeConstraintsSha256",
+      "qdevbotCommit", "qdevbotTree", "releaseRegistrySha256", "releaseOraclePlanSha256",
     ].map((field) => [field, manifest[field]])),
   };
 }

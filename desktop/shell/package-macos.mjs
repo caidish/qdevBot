@@ -175,6 +175,41 @@ function atomicJson(path, value) {
   }
 }
 
+function validateSourceEvidence(evidence) {
+  const gitObject = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+  const sha256 = /^[a-f0-9]{64}$/;
+  if (
+    !evidence
+    || !gitObject.test(evidence.commit ?? "")
+    || !gitObject.test(evidence.tree ?? "")
+    || !sha256.test(evidence.releaseRegistrySha256 ?? "")
+    || !sha256.test(evidence.releaseOraclePlanSha256 ?? "")
+  ) {
+    throw new Error("QDevBot source evidence is incomplete or malformed.");
+  }
+  return evidence;
+}
+
+function qdevbotSourceEvidence(repoRoot, injected) {
+  if (injected) return validateSourceEvidence(injected);
+  const git = (...args) => execFileSync("git", args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  const dirty = git("status", "--porcelain=v1", "--untracked-files=no");
+  if (dirty) throw new Error("QDevBot tracked source is dirty; commit the exact release source before packaging.");
+  const releaseRegistryPath = join(repoRoot, "tests", "desktop", "release-test-registry.json");
+  const releaseRegistry = json(releaseRegistryPath, "Release test registry");
+  if (typeof releaseRegistry.oraclePlan !== "string") throw new Error("Release test registry does not identify its oracle plan.");
+  return validateSourceEvidence({
+    commit: git("rev-parse", "HEAD"),
+    tree: git("rev-parse", "HEAD^{tree}"),
+    releaseRegistrySha256: sha256File(releaseRegistryPath),
+    releaseOraclePlanSha256: sha256File(join(repoRoot, releaseRegistry.oraclePlan)),
+  });
+}
+
 function verifyReusableBuiltHost({ appPath, cacheDir, manifestPath, prepared }) {
   const previous = json(manifestPath, "Previous package manifest");
   if (
@@ -236,6 +271,7 @@ export function packageMacOS(options = {}) {
   }
 
   const prepared = validatePreparedInputs(options);
+  const sourceEvidence = qdevbotSourceEvidence(prepared.repoRoot, options.qdevbotSourceEvidence);
   const gulpPath = ensurePreparedDependencies(prepared.tree, options.runBuild === undefined);
   if (options.runBuild === undefined) {
     verifyBuildNodeVersion(prepared.tree);
@@ -322,6 +358,10 @@ export function packageMacOS(options = {}) {
     kind: "qdevbot-code-oss-macos-phase-one",
     arch: requestedArch,
     codeOssCommit: prepared.pin.commit,
+    qdevbotCommit: sourceEvidence.commit,
+    qdevbotTree: sourceEvidence.tree,
+    releaseRegistrySha256: sourceEvidence.releaseRegistrySha256,
+    releaseOraclePlanSha256: sourceEvidence.releaseOraclePlanSha256,
     appDirectory: relative(prepared.cacheDir, appPath),
     appSha256: sha256Tree(appPath),
     patches: prepared.stamp.patches,
