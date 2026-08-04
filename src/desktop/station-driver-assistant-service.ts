@@ -5,11 +5,14 @@ import {
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -17,11 +20,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
+import { promisify, TextDecoder } from "node:util";
+import koffi from "koffi";
 import type {
   DesktopStationAssistantDraft,
   DesktopStationAssistantAuditEntry,
   DesktopStationAssistantImportSource,
+  DesktopStationAssistantProfileCandidate,
+  DesktopStationControlDescriptorV1,
   DesktopStationDriverAttachment,
   DesktopStationDriverEvidence,
   DesktopStationDriverReview,
@@ -32,16 +38,48 @@ import type {
   DesktopStationDriverStaticScanV1,
   DesktopStationDriverStaticScanV2,
 } from "./contract.js";
-import type { DesktopStationYamlResolvedDriver } from "./station-yaml-builder-service.js";
+import { validateControlDescriptor } from "./station-draft-service.js";
+import {
+  DesktopStationYamlBuilderService,
+  type DesktopStructuredStationV1,
+  type DesktopStationYamlResolvedDriver,
+} from "./station-yaml-builder-service.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
 const MAX_DRIVER_MANIFEST_BYTES = 256 * 1024;
 const MAX_AUDIT_BYTES = 16 * 1024 * 1024;
+const MAX_PROFILE_CANDIDATE_BYTES = 512 * 1024;
+const POSIX_ENOENT = 2;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const DRIVER_REVIEW_POLICY_REVISION = "qdevbot.driver-review/1" as const;
 export const LEGACY_DRIVER_STATIC_SCAN_POLICY_REVISION = "qdevbot.driver-static-scan/1" as const;
 export const DRIVER_STATIC_SCAN_POLICY_REVISION = "qdevbot.driver-static-scan/2" as const;
+
+interface PosixAtApi {
+  openAt: (directoryDescriptor: number, name: string, flags: number, mode: number) => number;
+  renameAt: (sourceDirectoryDescriptor: number, sourceName: string, targetDirectoryDescriptor: number, targetName: string) => number;
+  unlinkAt: (directoryDescriptor: number, name: string, flags: number) => number;
+}
+
+let posixAtApi: PosixAtApi | null = null;
+
+/** Node does not expose openat/renameat. Use the process C library so every
+ * candidate child lookup stays relative to one already-open, verified
+ * directory descriptor; pathname re-checks alone leave a symlink-swap race. */
+function getPosixAtApi(): PosixAtApi {
+  if (posixAtApi) return posixAtApi;
+  if (process.platform !== "darwin" && process.platform !== "linux") {
+    throw new Error("Secure Station profile candidate storage is unavailable on this platform.");
+  }
+  const library = koffi.load(null);
+  posixAtApi = {
+    openAt: library.func("int openat(int, const char *, int, int)") as PosixAtApi["openAt"],
+    renameAt: library.func("int renameat(int, const char *, int, const char *)") as PosixAtApi["renameAt"],
+    unlinkAt: library.func("int unlinkat(int, const char *, int)") as PosixAtApi["unlinkAt"],
+  };
+  return posixAtApi;
+}
 
 interface StaticScanResult {
   error?: string;
@@ -399,6 +437,28 @@ function normalizeImportSource(value: DesktopStationAssistantImportSource): Desk
   return { ...structuredClone(value), instruments };
 }
 
+function profileCandidateDriverRevisionIds(model: DesktopStructuredStationV1): string[] {
+  if (!model || typeof model !== "object" || Array.isArray(model)) {
+    throw new Error("Station profile candidate model must be an object.");
+  }
+  exactKeys(model as unknown as Record<string, unknown>, ["schemaVersion", "instruments"], "Station profile candidate model");
+  if (
+    model.schemaVersion !== "qdevbot.station-yaml-builder/1" ||
+    !Array.isArray(model.instruments) || model.instruments.length < 1 || model.instruments.length > 64
+  ) throw new Error("Station profile candidate model has an invalid schema or instrument count.");
+  const revisionIds = new Set<string>();
+  for (const instrument of model.instruments) {
+    if (!instrument || typeof instrument !== "object" || Array.isArray(instrument)) {
+      throw new Error("Station profile candidate instrument is invalid.");
+    }
+    if (typeof instrument.driverRevisionId !== "string" || !/^[a-f0-9]{64}$/.test(instrument.driverRevisionId)) {
+      throw new Error("Station profile candidate driver revision is invalid.");
+    }
+    revisionIds.add(instrument.driverRevisionId);
+  }
+  return [...revisionIds].sort();
+}
+
 function parseDraft(path: string, expectedDraftId: string): StoredStationAssistantDraft {
   const value = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Station Assistant draft is corrupt.");
@@ -491,6 +551,8 @@ function normalizeStoredDraft(value: StoredStationAssistantDraft): StoredStation
 
 export class DesktopStationDriverAssistantService {
   private readonly draftsPath: string;
+  private readonly candidatesPath: string;
+  private readonly candidatesDirectoryIdentity: { dev: number; ino: number };
   private readonly objectsPath: string;
   private readonly reviewsPath: string;
   private readonly auditPath: string;
@@ -502,6 +564,7 @@ export class DesktopStationDriverAssistantService {
     private readonly pythonPath: () => string,
   ) {
     this.draftsPath = join(storagePath, ".drafts");
+    this.candidatesPath = join(storagePath, ".candidates");
     this.objectsPath = join(storagePath, ".objects", "drivers");
     this.reviewsPath = join(storagePath, ".objects", "reviews");
     this.auditPath = join(storagePath, ".audit");
@@ -511,6 +574,9 @@ export class DesktopStationDriverAssistantService {
     if (!existsSync(parent)) mkdirSync(parent, { recursive: true, mode: 0o700 });
     ensureSafeDirectory(storagePath);
     ensureSafeDirectory(this.draftsPath);
+    ensureSafeDirectory(this.candidatesPath);
+    const candidatesStatus = lstatSync(this.candidatesPath);
+    this.candidatesDirectoryIdentity = { dev: candidatesStatus.dev, ino: candidatesStatus.ino };
     ensureSafeDirectory(join(storagePath, ".objects"));
     ensureSafeDirectory(this.objectsPath);
     ensureSafeDirectory(this.reviewsPath);
@@ -678,6 +744,145 @@ export class DesktopStationDriverAssistantService {
     try {
       this.requireDraft(draftId);
       return this.readAudit(draftId);
+    } finally {
+      release();
+    }
+  }
+
+  getProfileCandidate(draftId: string): {
+    draft: DesktopStationAssistantDraft;
+    candidate: DesktopStationAssistantProfileCandidate | null;
+    stale: boolean;
+  } {
+    const release = this.acquireDraftLock(draftId);
+    try {
+      const draft = this.presentDraft(this.requireDraft(draftId));
+      const candidate = this.readProfileCandidate(draftId);
+      return {
+        draft,
+        candidate: candidate ? structuredClone(candidate) : null,
+        stale: candidate !== null && candidate.draftRevision !== draft.revision,
+      };
+    } finally {
+      release();
+    }
+  }
+
+  saveProfileCandidate(input: {
+    draftId: string;
+    expectedDraftRevision: number;
+    expectedCandidateRevision: number | null;
+    model: DesktopStructuredStationV1;
+    controlDescriptor: DesktopStationControlDescriptorV1 | null;
+  }): {
+    draft: DesktopStationAssistantDraft;
+    candidate: DesktopStationAssistantProfileCandidate;
+  } {
+    exactKeys(input as unknown as Record<string, unknown>, [
+      "draftId", "expectedDraftRevision", "expectedCandidateRevision", "model", "controlDescriptor",
+    ], "Station profile candidate save request");
+    if (
+      !UUID_PATTERN.test(input.draftId) ||
+      !Number.isInteger(input.expectedDraftRevision) || input.expectedDraftRevision < 1 ||
+      (input.expectedCandidateRevision !== null && (
+        !Number.isInteger(input.expectedCandidateRevision) || input.expectedCandidateRevision < 1
+      ))
+    ) throw new Error("Station profile candidate identity is invalid.");
+
+    const driverRevisionIds = profileCandidateDriverRevisionIds(input.model);
+    const capabilities = this.resolveReviewedStaticCapabilities({
+      draftId: input.draftId,
+      expectedRevision: input.expectedDraftRevision,
+      driverRevisionIds,
+    });
+    const candidateParameterPaths = new Map<string, Set<string>>();
+    for (const instrument of input.model.instruments) {
+      const paths = candidateParameterPaths.get(instrument.driverRevisionId) ?? new Set<string>();
+      for (const parameter of instrument.parameters ?? []) paths.add(parameter.path);
+      candidateParameterPaths.set(instrument.driverRevisionId, paths);
+    }
+    const capabilityMap = new Map(capabilities.map((capability) => [
+      capability.driver.driverRevisionId,
+      {
+        ...capability.binding,
+        // A candidate is not execution or preview authority. Preserve bounded
+        // model paths so runtime capability inspection can review dynamic
+        // parameters; the authoritative preview later requires exact reviewed
+        // capability evidence before accepting any such path.
+        allowedParameterPaths: [...new Set([
+          ...capability.binding.allowedParameterPaths,
+          ...(candidateParameterPaths.get(capability.driver.driverRevisionId) ?? []),
+        ])].sort(),
+      },
+    ]));
+    const normalizedModel = new DesktopStationYamlBuilderService((driverRevisionId) => {
+      const capability = capabilityMap.get(driverRevisionId);
+      if (!capability) throw new Error("Station model references an unresolved reviewed driver capability.");
+      return capability;
+    }).preview(input.model).normalizedModel;
+    let controlDescriptor: DesktopStationControlDescriptorV1 | null = null;
+    if (input.controlDescriptor !== null) {
+      const result = validateControlDescriptor(
+        input.controlDescriptor,
+        new Set(normalizedModel.instruments.map((instrument) => instrument.name)),
+      );
+      const firstError = result.issues.find((issue) => issue.severity === "error");
+      if (!result.descriptor || firstError) {
+        throw new Error(`Station control descriptor is invalid${firstError ? ` at ${firstError.path}: ${firstError.message}` : "."}`);
+      }
+      controlDescriptor = structuredClone(result.descriptor);
+    }
+
+    const release = this.acquireDraftLock(input.draftId);
+    try {
+      const storedDraft = this.requireDraft(input.draftId);
+      if (storedDraft.revision !== input.expectedDraftRevision) {
+        throw new Error("Station draft changed; reload it before saving the profile candidate.");
+      }
+      const current = this.readProfileCandidate(input.draftId);
+      if ((current?.candidateRevision ?? null) !== input.expectedCandidateRevision) {
+        throw new Error("Station profile candidate changed; reload it before saving.");
+      }
+      const candidateRevision = (current?.candidateRevision ?? 0) + 1;
+      const authority = {
+        schemaVersion: "qdevbot.station-assistant-candidate/1" as const,
+        draftId: input.draftId,
+        draftRevision: storedDraft.revision,
+        candidateRevision,
+        model: normalizedModel,
+        controlDescriptor,
+        updatedAt: new Date().toISOString(),
+      };
+      const candidate: DesktopStationAssistantProfileCandidate = {
+        ...authority,
+        candidateSha256: sha256(canonicalJson(authority)),
+      };
+      this.writeProfileCandidate(input.draftId, `${JSON.stringify(candidate, null, 2)}\n`);
+      return { draft: this.presentDraft(storedDraft), candidate: structuredClone(candidate) };
+    } finally {
+      release();
+    }
+  }
+
+  withProfileCandidateLock<T>(
+    draftId: string,
+    expectedDraftRevision: number,
+    expectedCandidateSha256: string,
+    operation: (authority: {
+      draft: DesktopStationAssistantDraft;
+      candidate: DesktopStationAssistantProfileCandidate;
+    }) => T,
+  ): T {
+    const release = this.acquireDraftLock(draftId);
+    try {
+      const draft = this.presentDraft(this.requireDraft(draftId));
+      if (draft.revision !== expectedDraftRevision) throw new Error("Station draft changed; reload it before continuing.");
+      const candidate = this.readProfileCandidate(draftId);
+      if (
+        !candidate || candidate.draftRevision !== draft.revision ||
+        candidate.candidateSha256 !== expectedCandidateSha256
+      ) throw new Error("Station profile candidate changed; create a new preview.");
+      return operation({ draft, candidate: structuredClone(candidate) });
     } finally {
       release();
     }
@@ -1115,6 +1320,155 @@ export class DesktopStationDriverAssistantService {
       throw new Error("Station draft ID is invalid.");
     }
     return join(this.draftsPath, draftId, "draft.json");
+  }
+
+  private withProfileCandidateDirectory<T>(draftId: string, operation: (directoryDescriptor: number, name: string) => T): T {
+    if (!UUID_PATTERN.test(draftId)) throw new Error("Station draft ID is invalid.");
+    let directoryDescriptor: number | null = null;
+    try {
+      directoryDescriptor = openSync(
+        this.candidatesPath,
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+      );
+      const status = fstatSync(directoryDescriptor);
+      if (
+        !status.isDirectory() || status.dev !== this.candidatesDirectoryIdentity.dev ||
+        status.ino !== this.candidatesDirectoryIdentity.ino || (status.mode & 0o077) !== 0 ||
+        (typeof process.getuid === "function" && status.uid !== process.getuid())
+      ) throw new Error("Station profile candidate directory is unavailable or unsafe.");
+      return operation(directoryDescriptor, `${draftId}.json`);
+    } catch (error) {
+      if (error instanceof Error && /Station profile candidate/.test(error.message)) throw error;
+      throw new Error("Station profile candidate directory is unavailable or unsafe.");
+    } finally {
+      if (directoryDescriptor !== null) closeSync(directoryDescriptor);
+    }
+  }
+
+  private openProfileCandidateAt(directoryDescriptor: number, name: string): number | null {
+    const descriptor = getPosixAtApi().openAt(
+      directoryDescriptor,
+      name,
+      constants.O_RDONLY | constants.O_NOFOLLOW,
+      0,
+    );
+    if (descriptor >= 0) return descriptor;
+    if (koffi.errno() === POSIX_ENOENT) return null;
+    throw new Error("Station profile candidate is unavailable or unsafe.");
+  }
+
+  private readProfileCandidate(draftId: string): DesktopStationAssistantProfileCandidate | null {
+    return this.withProfileCandidateDirectory(draftId, (directoryDescriptor, name) => {
+      const descriptor = this.openProfileCandidateAt(directoryDescriptor, name);
+      if (descriptor === null) return null;
+      try {
+        const before = fstatSync(descriptor);
+        if (
+          !before.isFile() || before.nlink !== 1 || before.size < 1 || before.size > MAX_PROFILE_CANDIDATE_BYTES ||
+          (before.mode & 0o077) !== 0 || (typeof process.getuid === "function" && before.uid !== process.getuid())
+        ) throw new Error("Station profile candidate is unsafe or corrupt.");
+        const buffer = Buffer.alloc(before.size + 1);
+        let offset = 0;
+        while (offset < buffer.length) {
+          const count = readSync(descriptor, buffer, offset, buffer.length - offset, offset);
+          if (count === 0) break;
+          offset += count;
+        }
+        const after = fstatSync(descriptor);
+        if (
+          offset !== before.size || after.size !== before.size || after.dev !== before.dev || after.ino !== before.ino ||
+          after.nlink !== before.nlink || after.mode !== before.mode || after.uid !== before.uid ||
+          after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs
+        ) throw new Error("Station profile candidate changed while it was being read.");
+        let value: unknown;
+        try {
+          value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, offset)));
+        } catch {
+          throw new Error("Station profile candidate is corrupt.");
+        }
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Station profile candidate is corrupt.");
+        const candidate = value as DesktopStationAssistantProfileCandidate;
+        exactKeys(candidate as unknown as Record<string, unknown>, [
+          "schemaVersion", "draftId", "draftRevision", "candidateRevision", "model", "controlDescriptor", "candidateSha256", "updatedAt",
+        ], "Station profile candidate");
+        const authority = {
+          schemaVersion: candidate.schemaVersion,
+          draftId: candidate.draftId,
+          draftRevision: candidate.draftRevision,
+          candidateRevision: candidate.candidateRevision,
+          model: candidate.model,
+          controlDescriptor: candidate.controlDescriptor,
+          updatedAt: candidate.updatedAt,
+        };
+        if (
+          candidate.schemaVersion !== "qdevbot.station-assistant-candidate/1" || candidate.draftId !== draftId ||
+          !Number.isInteger(candidate.draftRevision) || candidate.draftRevision < 1 ||
+          !Number.isInteger(candidate.candidateRevision) || candidate.candidateRevision < 1 ||
+          !/^[a-f0-9]{64}$/.test(candidate.candidateSha256) ||
+          typeof candidate.updatedAt !== "string" || !Number.isFinite(Date.parse(candidate.updatedAt)) ||
+          candidate.candidateSha256 !== sha256(canonicalJson(authority))
+        ) throw new Error("Station profile candidate is corrupt.");
+        profileCandidateDriverRevisionIds(candidate.model);
+        if (candidate.controlDescriptor !== null && (
+          !candidate.controlDescriptor || typeof candidate.controlDescriptor !== "object" || Array.isArray(candidate.controlDescriptor)
+        )) throw new Error("Station profile candidate is corrupt.");
+        return candidate;
+      } finally {
+        closeSync(descriptor);
+      }
+    });
+  }
+
+  private writeProfileCandidate(draftId: string, contents: string): void {
+    const bytes = Buffer.byteLength(contents, "utf8");
+    if (bytes < 1 || bytes > MAX_PROFILE_CANDIDATE_BYTES) {
+      throw new Error("Station profile candidate is too large.");
+    }
+    this.withProfileCandidateDirectory(draftId, (directoryDescriptor, name) => {
+      // Refuse an already-unsafe entry. renameat never follows a replacement
+      // symlink, so a swap after this check is replaced rather than traversed.
+      const existingDescriptor = this.openProfileCandidateAt(directoryDescriptor, name);
+      if (existingDescriptor !== null) {
+        try {
+          const existing = fstatSync(existingDescriptor);
+          if (
+            !existing.isFile() || existing.nlink !== 1 || (existing.mode & 0o077) !== 0 ||
+            (typeof process.getuid === "function" && existing.uid !== process.getuid())
+          ) throw new Error("Station profile candidate is unavailable or unsafe.");
+        } finally {
+          closeSync(existingDescriptor);
+        }
+      }
+
+      const api = getPosixAtApi();
+      const temporaryName = `.${draftId}.${randomUUID()}.tmp`;
+      let temporaryDescriptor: number | null = api.openAt(
+        directoryDescriptor,
+        temporaryName,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        0o600,
+      );
+      if (temporaryDescriptor < 0) {
+        temporaryDescriptor = null;
+        throw new Error("Station profile candidate could not be stored safely.");
+      }
+      let renamed = false;
+      try {
+        fchmodSync(temporaryDescriptor, 0o600);
+        writeFileSync(temporaryDescriptor, contents, "utf8");
+        fsyncSync(temporaryDescriptor);
+        closeSync(temporaryDescriptor);
+        temporaryDescriptor = null;
+        if (api.renameAt(directoryDescriptor, temporaryName, directoryDescriptor, name) !== 0) {
+          throw new Error("Station profile candidate could not be stored safely.");
+        }
+        renamed = true;
+        fsyncSync(directoryDescriptor);
+      } finally {
+        if (temporaryDescriptor !== null) closeSync(temporaryDescriptor);
+        if (!renamed) api.unlinkAt(directoryDescriptor, temporaryName, 0);
+      }
+    });
   }
 
   private requireDraft(draftId: string): StoredStationAssistantDraftV2 {

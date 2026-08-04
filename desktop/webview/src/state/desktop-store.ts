@@ -9,7 +9,6 @@ import {
   createPrefsStore,
   sanitizeLayoutPrefs,
   type PrefsStore,
-  type StationAssistantModelCandidatePrefs,
 } from "./persistence";
 import type {
   DesktopExperimentSummary,
@@ -24,6 +23,7 @@ import type {
   DesktopSessionSummary,
   DesktopStationAssistantAuditEntry,
   DesktopStationAssistantDraft,
+  DesktopStationAssistantProfileCandidate,
   DesktopStationControlDescriptorV1,
   DesktopStationDetail,
   DesktopStationDriverAttachment,
@@ -280,8 +280,11 @@ export interface StationAssistantWizardState {
   mutating: boolean;
   attachments: StationAssistantWizardAttachment[];
   model: DesktopStructuredStationV1;
-  /** True only when model came from the bounded local candidate cache. */
+  /** True only when model came from the current adapter-owned candidate. */
   modelCandidateRestored: boolean;
+  profileCandidate: DesktopStationAssistantProfileCandidate | null;
+  candidateStale: boolean;
+  candidateSaving: boolean;
   /** Capability inspect/review state per model instrument name. */
   capabilities: Record<string, StationCapabilityState>;
   /** Exact durable-review recovery for the current draft revision + structured model + runtime. */
@@ -332,6 +335,9 @@ export function emptyStationAssistantWizard(lastDraftId: string | null = null): 
     attachments: [],
     model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
     modelCandidateRestored: false,
+    profileCandidate: null,
+    candidateStale: false,
+    candidateSaving: false,
     capabilities: {},
     capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
     preview: null,
@@ -705,6 +711,7 @@ export class DesktopStore {
   private wizardDraftListSequence = 0;
   private wizardCapabilityRecoverySequence = 0;
   private wizardPreviewSequence = 0;
+  private wizardCandidateSequence = 0;
   private wizardCapabilityRecoveryPromise: Promise<boolean> | null = null;
   private dashboardEditGeneration = 0;
   private notebookLoadSequence = 0;
@@ -3821,71 +3828,11 @@ export class DesktopStore {
     this.set({ assistant: { ...this.state.assistant, wizard: { ...this.state.assistant.wizard, ...patch } } });
   }
 
-  private wizardAttachmentBindings(
-    attachments: StationAssistantWizardAttachment[],
-  ): StationAssistantModelCandidatePrefs["attachmentBindings"] {
-    return attachments
-      .map((entry) => ({
-        attachmentId: entry.attachment.attachmentId,
-        driverRevisionId: entry.driver.driverRevisionId,
-        sourceSha256: entry.driver.sourceSha256,
-        sourceReviewId: entry.attachment.driverReview?.reviewId ?? null,
-      }))
-      .sort((left, right) => left.attachmentId.localeCompare(right.attachmentId));
-  }
-
   private clearWizardModelCandidate(draftId: string): void {
     const candidates = { ...(this.prefs.load().assistantModelsByDraft ?? {}) };
     if (!(draftId in candidates)) return;
     delete candidates[draftId];
     this.prefs.save({ assistantModelsByDraft: candidates });
-  }
-
-  private persistWizardModelCandidate(model: DesktopStructuredStationV1): void {
-    const wizard = this.state.assistant.wizard;
-    const draft = wizard.draft;
-    if (!draft) return;
-    if (model.instruments.length === 0) {
-      this.clearWizardModelCandidate(draft.draftId);
-      return;
-    }
-    const candidate: StationAssistantModelCandidatePrefs = {
-      draftRevision: draft.revision,
-      attachmentBindings: this.wizardAttachmentBindings(wizard.attachments),
-      model: structuredClone(model),
-    };
-    // Reuse the persistence boundary's full size/shape/credential sanitizer;
-    // an invalid candidate is deleted rather than written optimistically.
-    const accepted = sanitizeLayoutPrefs({
-      assistantModelsByDraft: { [draft.draftId]: candidate },
-    }).assistantModelsByDraft?.[draft.draftId];
-    if (!accepted) {
-      this.clearWizardModelCandidate(draft.draftId);
-      return;
-    }
-    const previous = this.prefs.load().assistantModelsByDraft ?? {};
-    const orderedIds = Object.keys(previous).filter((id) => id !== draft.draftId).slice(-15);
-    const next = Object.fromEntries(orderedIds.map((id) => [id, previous[id]!]));
-    this.prefs.save({ assistantModelsByDraft: { ...next, [draft.draftId]: accepted } });
-  }
-
-  private restoreWizardModelCandidate(
-    draft: DesktopStationAssistantDraft,
-    attachments: StationAssistantWizardAttachment[],
-  ): DesktopStructuredStationV1 | null {
-    const candidate = this.prefs.load().assistantModelsByDraft?.[draft.draftId];
-    if (!candidate) return null;
-    const exact =
-      candidate.draftRevision === draft.revision &&
-      canonicalJson(candidate.attachmentBindings) === canonicalJson(this.wizardAttachmentBindings(attachments)) &&
-      candidate.model.instruments.every((instrument) =>
-        attachments.some((entry) => entry.driver.driverRevisionId === instrument.driverRevisionId),
-      );
-    if (!exact) {
-      this.clearWizardModelCandidate(draft.draftId);
-      return null;
-    }
-    return structuredClone(candidate.model);
   }
 
   /** Adapter-authoritative durable draft discovery. Local prefs are only a
@@ -3940,7 +3887,7 @@ export class DesktopStore {
    * authoritative draft, then tell the user their state was refreshed. */
   private async recoverWizardCasConflict(error: unknown): Promise<boolean> {
     if (!(error instanceof DesktopRequestError)) return false;
-    if (!/draft changed|create a new preview|expectedRevision|unavailable or invalid/i.test(error.message)) return false;
+    if (!/draft changed|candidate changed|candidate is stale|create a new preview|expectedRevision|unavailable or invalid/i.test(error.message)) return false;
     const message = describeError(error);
     this.setWizard({
       loading: false,
@@ -3958,6 +3905,45 @@ export class DesktopStore {
     }
     this.pushToast("warning", "Draft changed — reloaded latest", message);
     return true;
+  }
+
+  /** Candidate CAS is independent from the draft graph. When another writer
+   * wins on the same graph revision, advance only the backend CAS pointer and
+   * keep the user's unsaved model/descriptor edits intact. */
+  private async recoverWizardCandidateCasConflict(
+    error: unknown,
+    draftId: string,
+    expectedDraftRevision: number,
+  ): Promise<boolean> {
+    if (!(error instanceof DesktopRequestError) || !/profile candidate changed/i.test(error.message)) return false;
+    const message = describeError(error);
+    try {
+      const latest = await this.client.call("station.assistant.candidate.get", { draftId });
+      const current = this.state.assistant.wizard;
+      if (current.draft?.draftId !== draftId) return true;
+      if (latest.draft.revision !== expectedDraftRevision || current.draft.revision !== expectedDraftRevision) {
+        await this.wizardRefresh();
+        this.pushToast("warning", "Draft changed — reloaded latest", message);
+        return true;
+      }
+      this.setWizard({
+        profileCandidate: latest.candidate,
+        candidateStale: true,
+        candidateSaving: false,
+        modelCandidateRestored: false,
+        error: message,
+      });
+      this.pushToast(
+        "warning",
+        "Profile changed — latest edits kept",
+        "Another save won the profile revision. Your current edits were kept; save them again.",
+      );
+      return true;
+    } catch (refreshError) {
+      this.setWizard({ candidateSaving: false, error: describeError(refreshError) });
+      this.pushToast("error", "Profile save recovery failed", describeError(refreshError));
+      return true;
+    }
   }
 
   /** Staging/detaching/reviewing invalidates any issued preview token. */
@@ -3979,9 +3965,13 @@ export class DesktopStore {
   private async refreshWizardAttachments(): Promise<void> {
     const draft = this.state.assistant.wizard.draft;
     if (!draft) return;
-    const { draft: freshDraft, attachments } = await this.client.call("station.assistant.driver.attachment.list", {
-      draftId: draft.draftId,
-    });
+    const [{ draft: freshDraft, attachments }, candidateState] = await Promise.all([
+      this.client.call("station.assistant.driver.attachment.list", { draftId: draft.draftId }),
+      this.client.call("station.assistant.candidate.get", { draftId: draft.draftId }),
+    ]);
+    if (candidateState.draft.revision !== freshDraft.revision) {
+      throw new Error("Station draft changed while its attachments were refreshed.");
+    }
     // Every attachment mutation bumps the draft revision — capability hashes
     // would mismatch server-side, so review state fails closed to unknown.
     this.invalidateWizardCapabilityRecovery();
@@ -3991,7 +3981,16 @@ export class DesktopStore {
       attachments,
       capabilities: {},
       capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
-      modelCandidateRestored: false,
+      model: !candidateState.stale && candidateState.candidate
+        ? structuredClone(candidateState.candidate.model)
+        : { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
+      profileCandidate: candidateState.candidate,
+      candidateStale: candidateState.stale,
+      candidateSaving: false,
+      modelCandidateRestored: Boolean(candidateState.candidate && !candidateState.stale),
+      controlDescriptorDraft: !candidateState.stale && candidateState.candidate?.controlDescriptor
+        ? JSON.stringify(candidateState.candidate.controlDescriptor, null, 2)
+        : "",
     });
   }
 
@@ -4024,6 +4023,9 @@ export class DesktopStore {
         capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
         model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
         modelCandidateRestored: false,
+        profileCandidate: null,
+        candidateStale: false,
+        candidateSaving: false,
         controlDescriptorDraft: "",
       });
       await Promise.all([this.wizardRefresh(), this.wizardLoadAudit()]);
@@ -4041,13 +4043,19 @@ export class DesktopStore {
     if (!trimmed) return false;
     this.setWizard({ loading: true, error: null });
     try {
-      const [{ draft }, { attachments }, { entries }] = await Promise.all([
-        this.client.call("station.assistant.draft.get", { draftId: trimmed }),
+      const [candidateState, attachmentState, { entries }] = await Promise.all([
+        this.client.call("station.assistant.candidate.get", { draftId: trimmed }),
         this.client.call("station.assistant.driver.attachment.list", { draftId: trimmed }),
         this.client.call("station.assistant.audit.list", { draftId: trimmed }),
       ]);
-      const modelCandidate = this.restoreWizardModelCandidate(draft, attachments);
+      const { draft, candidate, stale } = candidateState;
+      if (attachmentState.draft.revision !== draft.revision) {
+        throw new Error("Station draft changed while it was being loaded.");
+      }
+      const attachments = attachmentState.attachments;
+      const modelCandidate = candidate && !stale ? candidate.model : null;
       this.invalidateWizardCapabilityRecovery();
+      this.clearWizardModelCandidate(draft.draftId);
       this.prefs.save({ assistantLastDraftId: draft.draftId });
       this.setWizard({
         draft,
@@ -4057,12 +4065,17 @@ export class DesktopStore {
         loading: false,
         step: "drivers",
         preview: null,
-        controlDescriptorDraft: "",
+        controlDescriptorDraft: candidate && !stale && candidate.controlDescriptor
+          ? JSON.stringify(candidate.controlDescriptor, null, 2)
+          : "",
         revision: null,
         capabilities: {},
         capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
         model: modelCandidate ?? { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
         modelCandidateRestored: Boolean(modelCandidate),
+        profileCandidate: candidate,
+        candidateStale: stale,
+        candidateSaving: false,
       });
       return true;
     } catch (error) {
@@ -4076,12 +4089,18 @@ export class DesktopStore {
     if (!draft) return;
     this.setWizard({ loading: true, error: null });
     try {
-      const [{ draft: freshDraft }, { attachments }] = await Promise.all([
-        this.client.call("station.assistant.draft.get", { draftId: draft.draftId }),
+      const [candidateState, attachmentState] = await Promise.all([
+        this.client.call("station.assistant.candidate.get", { draftId: draft.draftId }),
         this.client.call("station.assistant.driver.attachment.list", { draftId: draft.draftId }),
       ]);
+      const { draft: freshDraft, candidate, stale } = candidateState;
+      if (attachmentState.draft.revision !== freshDraft.revision) {
+        throw new Error("Station draft changed while it was being reloaded.");
+      }
+      const attachments = attachmentState.attachments;
       const changed = freshDraft.revision !== draft.revision;
-      if (changed) {
+      const candidateChanged = candidate?.candidateSha256 !== this.state.assistant.wizard.profileCandidate?.candidateSha256;
+      if (changed || candidateChanged) {
         this.invalidateWizardCapabilityRecovery();
         this.clearWizardModelCandidate(draft.draftId);
       }
@@ -4089,7 +4108,7 @@ export class DesktopStore {
         draft: freshDraft,
         attachments,
         loading: false,
-        ...(changed
+        ...((changed || candidateChanged)
           ? {
               capabilities: {},
               capabilityRecovery: {
@@ -4098,9 +4117,16 @@ export class DesktopStore {
                 recovered: 0,
                 error: "The draft revision changed. Exact capability reviews must be recovered again or re-inspected.",
               },
-              model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
-              modelCandidateRestored: false,
-              controlDescriptorDraft: "",
+              model: candidate && !stale
+                ? structuredClone(candidate.model)
+                : { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
+              modelCandidateRestored: Boolean(candidate && !stale),
+              profileCandidate: candidate,
+              candidateStale: stale,
+              candidateSaving: false,
+              controlDescriptorDraft: candidate && !stale && candidate.controlDescriptor
+                ? JSON.stringify(candidate.controlDescriptor, null, 2)
+                : "",
             }
           : {}),
       });
@@ -4511,16 +4537,17 @@ export class DesktopStore {
   wizardSetModel = (model: DesktopStructuredStationV1): void => {
     const hadPreview = Boolean(this.state.assistant.wizard.preview);
     this.wizardPreviewSequence += 1;
+    this.wizardCandidateSequence += 1;
     this.invalidateWizardCapabilityRecovery();
     this.setWizard({
       model,
       modelCandidateRestored: false,
+      candidateStale: true,
       preview: null,
       previewLoading: false,
       capabilities: {},
       capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
     });
-    this.persistWizardModelCandidate(model);
     if (hadPreview) {
       this.pushToast("info", "Preview cleared", "The Station model changed after the preview was generated; generate a fresh preview before committing.");
     }
@@ -4529,13 +4556,87 @@ export class DesktopStore {
   wizardSetControlDescriptorDraft = (controlDescriptorDraft: string): void => {
     const hadPreview = Boolean(this.state.assistant.wizard.preview);
     this.wizardPreviewSequence += 1;
-    this.setWizard({ controlDescriptorDraft, preview: null, previewLoading: false });
+    this.wizardCandidateSequence += 1;
+    this.setWizard({ controlDescriptorDraft, preview: null, previewLoading: false, candidateStale: true });
     if (hadPreview) {
       this.pushToast(
         "info",
         "Preview cleared",
         "The control descriptor changed after preview; generate a fresh preview before committing.",
       );
+    }
+  };
+
+  wizardSaveCandidate = async (
+    explicitControlDescriptor?: DesktopStationControlDescriptorV1 | null,
+  ): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    if (!draft || wizard.candidateSaving) return false;
+    let controlDescriptor: DesktopStationControlDescriptorV1 | null;
+    if (explicitControlDescriptor !== undefined) {
+      controlDescriptor = explicitControlDescriptor;
+    } else if (!wizard.controlDescriptorDraft.trim()) {
+      controlDescriptor = null;
+    } else {
+      try {
+        controlDescriptor = JSON.parse(wizard.controlDescriptorDraft) as DesktopStationControlDescriptorV1;
+      } catch {
+        this.pushToast("warning", "Control descriptor needs attention", "Fix the control descriptor JSON before saving the Station profile.");
+        return false;
+      }
+    }
+    const sequence = ++this.wizardCandidateSequence;
+    this.setWizard({ candidateSaving: true, error: null });
+    try {
+      const result = await this.client.call("station.assistant.candidate.save", {
+        draftId: draft.draftId,
+        expectedDraftRevision: draft.revision,
+        expectedCandidateRevision: wizard.profileCandidate?.candidateRevision ?? null,
+        model: wizard.model,
+        controlDescriptor,
+      });
+      const current = this.state.assistant.wizard;
+      if (sequence !== this.wizardCandidateSequence) {
+        if (current.draft?.draftId === draft.draftId) {
+          this.setWizard(current.draft.revision === result.draft.revision
+            ? {
+                profileCandidate: result.candidate,
+                candidateStale: true,
+                candidateSaving: false,
+                modelCandidateRestored: false,
+              }
+            : { candidateSaving: false });
+        }
+        return false;
+      }
+      if (current.draft?.draftId !== draft.draftId) return false;
+      this.setWizard({
+        draft: result.draft,
+        model: structuredClone(result.candidate.model),
+        controlDescriptorDraft: result.candidate.controlDescriptor
+          ? JSON.stringify(result.candidate.controlDescriptor, null, 2)
+          : "",
+        profileCandidate: result.candidate,
+        candidateStale: false,
+        candidateSaving: false,
+        modelCandidateRestored: true,
+      });
+      return true;
+    } catch (error) {
+      const current = this.state.assistant.wizard;
+      if (current.draft?.draftId !== draft.draftId) return false;
+      if (await this.recoverWizardCandidateCasConflict(error, draft.draftId, draft.revision)) return false;
+      if (sequence !== this.wizardCandidateSequence) {
+        const message = describeError(error);
+        this.setWizard({ candidateSaving: false, error: message });
+        this.pushToast("error", "Profile save failed — latest edits kept", message);
+        return false;
+      }
+      this.setWizard({ candidateSaving: false });
+      if (await this.recoverWizardCasConflict(error)) return false;
+      this.wizardFail("Profile save failed", error);
+      return false;
     }
   };
 
@@ -4557,11 +4658,13 @@ export class DesktopStore {
     const sequence = (this.wizardPreviewSequence += 1);
     this.setWizard({ previewLoading: true, error: null });
     try {
+      if (!await this.wizardSaveCandidate(controlDescriptor ?? null)) {
+        if (sequence === this.wizardPreviewSequence) this.setWizard({ previewLoading: false });
+        return false;
+      }
       const { preview } = await this.client.call("station.assistant.profile.preview", {
         draftId: draft.draftId,
         expectedRevision: draft.revision,
-        model: wizard.model,
-        ...(controlDescriptor ? { controlDescriptor } : {}),
       });
       if (sequence !== this.wizardPreviewSequence) return false;
       this.setWizard({ preview, previewLoading: false, step: "preview" });

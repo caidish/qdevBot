@@ -150,6 +150,13 @@ async function setup(hooks: FixtureHooks = {}) {
       parameters: [{ path: "voltage", label: "Voltage", unit: "V" }],
     }],
   };
+  assistant.saveProfileCandidate({
+    draftId: draft.draftId,
+    expectedDraftRevision: draft.revision,
+    expectedCandidateRevision: null,
+    model,
+    controlDescriptor: null,
+  });
   let now = new Date("2026-07-29T12:00:00.000Z");
   let tokenCounter = 0;
   const fingerprintCalls: string[][] = [];
@@ -217,6 +224,20 @@ async function setup(hooks: FixtureHooks = {}) {
     staged,
     source,
     model,
+    saveCandidate(
+      candidateModel: DesktopStructuredStationV1 = model,
+      controlDescriptor: DesktopStationControlDescriptorV1 | null = null,
+      targetDraft = assistant.getDraft(draft.draftId),
+    ) {
+      const current = assistant.getProfileCandidate(targetDraft.draftId).candidate;
+      return assistant.saveProfileCandidate({
+        draftId: targetDraft.draftId,
+        expectedDraftRevision: targetDraft.revision,
+        expectedCandidateRevision: current?.candidateRevision ?? null,
+        model: candidateModel,
+        controlDescriptor,
+      }).candidate;
+    },
     fingerprintCalls,
     validationPythonPaths,
     setNow(value: string) { now = new Date(value); },
@@ -275,7 +296,6 @@ describe("DesktopStationProfileRevisionService", () => {
     const preview = await fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
     });
 
     expect(preview).toMatchObject({
@@ -333,7 +353,7 @@ describe("DesktopStationProfileRevisionService", () => {
 
   it("produces unique bearer tokens for the same deterministic revision and safely deduplicates both commits", async () => {
     const fixture = await setup();
-    const request = { draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model };
+    const request = { draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision };
     const first = await fixture.service.preview(request);
     const second = await fixture.service.preview(request);
     expect(second.validationToken).not.toBe(first.validationToken);
@@ -357,7 +377,7 @@ describe("DesktopStationProfileRevisionService", () => {
 
   it("rejects token forgery, cross-draft use, expiry, payload injection, and HMAC-invalid record tampering", async () => {
     const fixture = await setup();
-    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model });
+    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision });
     expect(fixture.service.listVerifiedCommittedRevisions()).toEqual([]);
     const commit = { draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, validationToken: preview.validationToken! };
     await expect(fixture.service.commit({ ...commit, validationToken: `${preview.validationToken!.slice(0, -1)}A` })).rejects.toThrow(/unavailable or invalid/i);
@@ -366,7 +386,6 @@ describe("DesktopStationProfileRevisionService", () => {
     await expect(fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
       stationYaml: "caller supplied",
     } as never)).rejects.toThrow(/unknown fields/i);
 
@@ -381,7 +400,7 @@ describe("DesktopStationProfileRevisionService", () => {
     await expect(fixture.service.commit(commit)).rejects.toThrow(/unavailable or invalid/i);
 
     const expiring = await setup();
-    const expiringPreview = await expiring.service.preview({ draftId: expiring.draft.draftId, expectedRevision: expiring.draft.revision, model: expiring.model });
+    const expiringPreview = await expiring.service.preview({ draftId: expiring.draft.draftId, expectedRevision: expiring.draft.revision });
     expiring.setNow("2026-07-29T12:15:00.000Z");
     await expect(expiring.service.commit({
       draftId: expiring.draft.draftId,
@@ -393,7 +412,7 @@ describe("DesktopStationProfileRevisionService", () => {
 
   it("rejects a draft change after preview and returns a committed receipt idempotently after later draft edits", async () => {
     const fixture = await setup();
-    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model });
+    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision });
     fixture.assistant.saveDraft({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, name: "Changed" });
     await expect(fixture.service.commit({
       draftId: fixture.draft.draftId,
@@ -402,7 +421,7 @@ describe("DesktopStationProfileRevisionService", () => {
     })).rejects.toThrow(/changed/i);
 
     const clean = await setup();
-    const cleanPreview = await clean.service.preview({ draftId: clean.draft.draftId, expectedRevision: clean.draft.revision, model: clean.model });
+    const cleanPreview = await clean.service.preview({ draftId: clean.draft.draftId, expectedRevision: clean.draft.revision });
     const committed = await clean.service.commit({
       draftId: clean.draft.draftId,
       expectedRevision: clean.draft.revision,
@@ -421,7 +440,7 @@ describe("DesktopStationProfileRevisionService", () => {
     const fixture = await setup({ fault: (stage) => {
       if (fail && stage === "after-revision-publish") throw new Error("injected crash after revision publication");
     } });
-    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model });
+    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision });
     const request = { draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, validationToken: preview.validationToken! };
     await expect(fixture.service.commit(request)).rejects.toThrow(/injected crash/i);
     expect(committedRevisionIds(fixture.storagePath)).toEqual([preview.proposedStationRevisionId]);
@@ -439,12 +458,10 @@ describe("DesktopStationProfileRevisionService", () => {
     const winnerPreview = await fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
     });
     const loserPreview = await fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
     });
     const winner = await fixture.service.commit({
       draftId: fixture.draft.draftId,
@@ -480,7 +497,6 @@ describe("DesktopStationProfileRevisionService", () => {
     const preview = await fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
     });
     const request = {
       draftId: fixture.draft.draftId,
@@ -499,7 +515,7 @@ describe("DesktopStationProfileRevisionService", () => {
 
   it("reclaims a private token lock owned by a dead process before retrying commit", async () => {
     const fixture = await setup();
-    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model });
+    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision });
     const tokenFileName = readdirSync(join(fixture.storagePath, ".preview-tokens"))[0]!;
     const lockPath = join(fixture.storagePath, ".preview-token-locks", tokenFileName.replace(/\.json$/, ".lock"));
     const lockPublication = join(fixture.storagePath, ".preview-token-locks", `.${tokenFileName.replace(/\.json$/, ".lock")}.crashed.publish`);
@@ -539,14 +555,13 @@ describe("DesktopStationProfileRevisionService", () => {
     await expect(fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
     })).rejects.toThrow(/changed/i);
     expect(readdirSync(join(fixture.storagePath, ".preview-tokens"))).toEqual([]);
 
     let commitMutated = false;
     const raceHooks: FixtureHooks = {};
     const racing = await setup(raceHooks);
-    const racingPreview = await racing.service.preview({ draftId: racing.draft.draftId, expectedRevision: racing.draft.revision, model: racing.model });
+    const racingPreview = await racing.service.preview({ draftId: racing.draft.draftId, expectedRevision: racing.draft.revision });
     raceHooks.afterValidate = () => {
       if (!commitMutated) {
         commitMutated = true;
@@ -564,7 +579,7 @@ describe("DesktopStationProfileRevisionService", () => {
   it("rejects runtime drift, unknown control parameters, and immutable revision tampering", async () => {
     let suffix = "";
     const fixture = await setup({ runtimeSuffix: () => suffix });
-    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model });
+    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision });
     suffix = "-changed";
     await expect(fixture.service.commit({
       draftId: fixture.draft.draftId,
@@ -584,7 +599,6 @@ describe("DesktopStationProfileRevisionService", () => {
     await expect(swapped.service.preview({
       draftId: swapped.draft.draftId,
       expectedRevision: swapped.draft.revision,
-      model: swapped.model,
     })).rejects.toThrow(/changed during QCoDeS validation/i);
     expect(readdirSync(join(swapped.storagePath, ".preview-tokens"))).toEqual([]);
 
@@ -592,7 +606,6 @@ describe("DesktopStationProfileRevisionService", () => {
     const transientPreview = await transient.service.preview({
       draftId: transient.draft.draftId,
       expectedRevision: transient.draft.revision,
-      model: transient.model,
     });
     expect(transientPreview.validationToken).toBeUndefined();
     expect(transientPreview.issues).toContainEqual(expect.objectContaining({ code: "RUNTIME_QCODES_EVIDENCE_MISMATCH" }));
@@ -610,32 +623,30 @@ describe("DesktopStationProfileRevisionService", () => {
         preserveStateSupported: false,
       },
     };
+    descriptorFixture.saveCandidate(descriptorFixture.model, descriptor);
     const rejected = await descriptorFixture.service.preview({
       draftId: descriptorFixture.draft.draftId,
       expectedRevision: descriptorFixture.draft.revision,
-      model: descriptorFixture.model,
-      controlDescriptor: descriptor,
     });
     expect(rejected.validationToken).toBeUndefined();
     expect(rejected.issues).toContainEqual(expect.objectContaining({ code: "CONTROL_UNKNOWN_PARAMETER" }));
 
+    descriptorFixture.saveCandidate({
+      ...descriptorFixture.model,
+      instruments: descriptorFixture.model.instruments.map((instrument) => ({ ...instrument, parameters: [] })),
+    }, {
+      ...descriptor,
+      health: { readbacks: [{ instrument: "meter", parameter: "voltage" }], identityQueries: [] },
+    });
     const staticHintOnly = await descriptorFixture.service.preview({
       draftId: descriptorFixture.draft.draftId,
       expectedRevision: descriptorFixture.draft.revision,
-      model: {
-        ...descriptorFixture.model,
-        instruments: descriptorFixture.model.instruments.map((instrument) => ({ ...instrument, parameters: [] })),
-      },
-      controlDescriptor: {
-        ...descriptor,
-        health: { readbacks: [{ instrument: "meter", parameter: "voltage" }], identityQueries: [] },
-      },
     });
     expect(staticHintOnly.validationToken).toBeUndefined();
     expect(staticHintOnly.issues).toContainEqual(expect.objectContaining({ code: "CONTROL_UNKNOWN_PARAMETER" }));
 
     const tamperFixture = await setup();
-    const valid = await tamperFixture.service.preview({ draftId: tamperFixture.draft.draftId, expectedRevision: tamperFixture.draft.revision, model: tamperFixture.model });
+    const valid = await tamperFixture.service.preview({ draftId: tamperFixture.draft.draftId, expectedRevision: tamperFixture.draft.revision });
     const revision = await tamperFixture.service.commit({ draftId: tamperFixture.draft.draftId, expectedRevision: tamperFixture.draft.revision, validationToken: valid.validationToken! });
     const yamlPath = join(revisionRoot(tamperFixture.storagePath, revision.stationRevisionId), "station.yaml");
     writeFileSync(yamlPath, `${readFileSync(yamlPath, "utf8")}# tampered\n`, "utf8");
@@ -645,7 +656,7 @@ describe("DesktopStationProfileRevisionService", () => {
 
   it("fails closed on token, revision-directory, and fixed-artifact symlinks", async () => {
     const tokenFixture = await setup();
-    const tokenPreview = await tokenFixture.service.preview({ draftId: tokenFixture.draft.draftId, expectedRevision: tokenFixture.draft.revision, model: tokenFixture.model });
+    const tokenPreview = await tokenFixture.service.preview({ draftId: tokenFixture.draft.draftId, expectedRevision: tokenFixture.draft.revision });
     const tokenName = readdirSync(join(tokenFixture.storagePath, ".preview-tokens"))[0]!;
     const tokenPath = join(tokenFixture.storagePath, ".preview-tokens", tokenName);
     const outside = join(tokenFixture.root, "outside.json");
@@ -659,7 +670,7 @@ describe("DesktopStationProfileRevisionService", () => {
     })).rejects.toThrow(/unavailable|unsafe|corrupt/i);
 
     const directoryFixture = await setup();
-    const directoryPreview = await directoryFixture.service.preview({ draftId: directoryFixture.draft.draftId, expectedRevision: directoryFixture.draft.revision, model: directoryFixture.model });
+    const directoryPreview = await directoryFixture.service.preview({ draftId: directoryFixture.draft.draftId, expectedRevision: directoryFixture.draft.revision });
     const revisionPath = join(directoryFixture.storagePath, ".station-revision-refs", `${directoryPreview.proposedStationRevisionId!}.json`);
     symlinkSync(directoryFixture.root, revisionPath);
     await expect(directoryFixture.service.commit({
@@ -672,7 +683,6 @@ describe("DesktopStationProfileRevisionService", () => {
     const noReplacePreview = await noReplaceFixture.service.preview({
       draftId: noReplaceFixture.draft.draftId,
       expectedRevision: noReplaceFixture.draft.revision,
-      model: noReplaceFixture.model,
     });
     const occupiedReference = join(noReplaceFixture.storagePath, ".station-revision-refs", `${noReplacePreview.proposedStationRevisionId!}.json`);
     writeFileSync(occupiedReference, "", { encoding: "utf8", mode: 0o600 });
@@ -684,7 +694,7 @@ describe("DesktopStationProfileRevisionService", () => {
     expect(readFileSync(occupiedReference, "utf8")).toBe("");
 
     const artifactFixture = await setup();
-    const artifactPreview = await artifactFixture.service.preview({ draftId: artifactFixture.draft.draftId, expectedRevision: artifactFixture.draft.revision, model: artifactFixture.model });
+    const artifactPreview = await artifactFixture.service.preview({ draftId: artifactFixture.draft.draftId, expectedRevision: artifactFixture.draft.revision });
     const artifactRevision = await artifactFixture.service.commit({ draftId: artifactFixture.draft.draftId, expectedRevision: artifactFixture.draft.revision, validationToken: artifactPreview.validationToken! });
     const modelPath = join(revisionRoot(artifactFixture.storagePath, artifactRevision.stationRevisionId), "model.json");
     unlinkSync(modelPath);
@@ -694,7 +704,7 @@ describe("DesktopStationProfileRevisionService", () => {
 
   it("rejects tampering of runtime, driver source, and driver review artifacts", async () => {
     const fixture = await setup();
-    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model });
+    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision });
     const revision = await fixture.service.commit({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
@@ -735,7 +745,7 @@ describe("DesktopStationProfileRevisionService", () => {
         if (advance) fixture.setNow("2026-07-29T12:15:00.000Z");
       },
     });
-    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model });
+    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision });
     expect(preview.readiness).toMatchObject({ controlReady: false, controlReadiness: "driver-unverified" });
     advance = true;
     await expect(fixture.service.commit({
@@ -754,7 +764,6 @@ describe("DesktopStationProfileRevisionService", () => {
     const preview = await fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
     });
     await expect(fixture.service.commit({
       draftId: fixture.draft.draftId,
@@ -773,7 +782,6 @@ describe("DesktopStationProfileRevisionService", () => {
     const runtimePreview = await runtime.service.preview({
       draftId: runtime.draft.draftId,
       expectedRevision: runtime.draft.revision,
-      model: runtime.model,
     });
     await expect(runtime.service.commit({
       draftId: runtime.draft.draftId,
@@ -806,17 +814,16 @@ describe("DesktopStationProfileRevisionService", () => {
     const first = await fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
     });
     const nextDraft = fixture.assistant.saveDraft({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
       name: fixture.draft.name,
     });
+    fixture.saveCandidate(fixture.model, null, nextDraft);
     const second = await fixture.service.preview({
       draftId: nextDraft.draftId,
       expectedRevision: nextDraft.revision,
-      model: fixture.model,
     });
     expect(second.proposedStationRevisionId).toBe(first.proposedStationRevisionId);
 
@@ -843,10 +850,10 @@ describe("DesktopStationProfileRevisionService", () => {
       policyRevision: otherStaged.driver.reviewPolicyRevision,
       confirmed: true,
     });
+    fixture.saveCandidate(fixture.model, null, otherDraft);
     const other = await fixture.service.preview({
       draftId: otherDraft.draftId,
       expectedRevision: otherDraft.revision,
-      model: fixture.model,
     });
     expect(other.proposedStationRevisionId).toBe(second.proposedStationRevisionId);
 
@@ -874,34 +881,32 @@ describe("DesktopStationProfileRevisionService", () => {
       health: { ...descriptorA.health },
       schemaVersion: descriptorA.schemaVersion,
     } as DesktopStationControlDescriptorV1;
+    fixture.saveCandidate(fixture.model, descriptorA, nextDraft);
     const orderedA = await fixture.service.preview({
       draftId: nextDraft.draftId,
       expectedRevision: nextDraft.revision,
-      model: fixture.model,
-      controlDescriptor: descriptorA,
     });
+    fixture.saveCandidate(fixture.model, descriptorB, nextDraft);
     const orderedB = await fixture.service.preview({
       draftId: nextDraft.draftId,
       expectedRevision: nextDraft.revision,
-      model: fixture.model,
-      controlDescriptor: descriptorB,
     });
     expect(orderedB.proposedStationRevisionId).toBe(orderedA.proposedStationRevisionId);
-    await fixture.service.commit({
+    await expect(fixture.service.commit({
       draftId: nextDraft.draftId,
       expectedRevision: nextDraft.revision,
       validationToken: orderedA.validationToken!,
-    });
+    })).rejects.toThrow(/candidate changed|authority changed/i);
     await expect(fixture.service.commit({
       draftId: nextDraft.draftId,
       expectedRevision: nextDraft.revision,
       validationToken: orderedB.validationToken!,
-    })).rejects.toThrow(/committing authority record/i);
+    })).resolves.toMatchObject({ stationRevisionId: orderedB.proposedStationRevisionId });
   });
 
   it("requires an untampered host-signed receipt before a revision can be consumed as committed", async () => {
     const fixture = await setup();
-    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model });
+    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision });
     const revision = await fixture.service.commit({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
@@ -935,7 +940,7 @@ describe("DesktopStationProfileRevisionService", () => {
 
   it("preserves the host trust domain across service restart and refuses silent key replacement", async () => {
     const fixture = await setup();
-    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision, model: fixture.model });
+    const preview = await fixture.service.preview({ draftId: fixture.draft.draftId, expectedRevision: fixture.draft.revision });
     const restarted = fixture.createService();
     const revision = await restarted.commit({
       draftId: fixture.draft.draftId,
@@ -953,7 +958,6 @@ describe("DesktopStationProfileRevisionService", () => {
     const preview = await fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
     });
     const revision = await fixture.service.commit({
       draftId: fixture.draft.draftId,
@@ -1013,7 +1017,6 @@ describe("DesktopStationProfileRevisionService", () => {
     const preview = await fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
     });
     const revision = await fixture.service.commit({
       draftId: fixture.draft.draftId,
@@ -1066,7 +1069,6 @@ describe("DesktopStationProfileRevisionService", () => {
     const preview = await fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
-      model: fixture.model,
     });
     const revision = await fixture.service.commit({
       draftId: fixture.draft.draftId,
@@ -1100,7 +1102,6 @@ describe("DesktopStationProfileRevisionService", () => {
     const racedPreview = await raced.service.preview({
       draftId: raced.draft.draftId,
       expectedRevision: raced.draft.revision,
-      model: raced.model,
     });
     const racedRevision = await raced.service.commit({
       draftId: raced.draft.draftId,

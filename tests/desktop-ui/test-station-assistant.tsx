@@ -268,6 +268,108 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
     await within(assistant).findByTestId("preview-generate");
   });
 
+  it("serializes candidate saves and keeps newer model edits when an older committed response arrives late", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const { store, client, panel } = await renderStations({ transport });
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    await stageDriver(assistant);
+    await confirmFirstReview(store, assistant);
+    await continueTo(assistant);
+    await within(assistant).findByTestId("model-editor");
+    await addInstrument(assistant);
+    await addInitAndParameter(assistant);
+
+    const originalRequest = transport.request.bind(transport);
+    let candidateSaveCalls = 0;
+    let releaseFirstResponse: (() => void) | null = null;
+    let markBackendCommitted: (() => void) | null = null;
+    const backendCommitted = new Promise<void>((resolve) => { markBackendCommitted = resolve; });
+    vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      if (request.method !== "station.assistant.candidate.save" || candidateSaveCalls > 0) {
+        return originalRequest(request);
+      }
+      candidateSaveCalls += 1;
+      const committedResponse = await originalRequest(request);
+      markBackendCommitted?.();
+      await new Promise<void>((resolve) => { releaseFirstResponse = resolve; });
+      return committedResponse;
+    });
+
+    fireEvent.click(within(assistant).getByTestId("assistant-continue"));
+    await backendCommitted;
+    expect(store.getState().assistant.wizard.candidateSaving).toBe(true);
+    expect((within(assistant).getByTestId("assistant-continue") as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(within(assistant).getByTestId("model-param-path-dmm"), { target: { value: "current" } });
+    fireEvent.change(within(assistant).getByTestId("model-param-label-dmm"), { target: { value: "Current" } });
+    fireEvent.change(within(assistant).getByTestId("model-param-unit-dmm"), { target: { value: "A" } });
+    fireEvent.click(within(assistant).getByTestId("model-param-add-dmm"));
+    await within(assistant).findByTestId("model-param-entry-dmm-current");
+    expect(store.getState().assistant.wizard.candidateSaving).toBe(true);
+    expect(await store.wizardSaveCandidate()).toBe(false);
+    expect(candidateSaveCalls).toBe(1);
+
+    await act(async () => releaseFirstResponse?.());
+    await waitFor(() => expect(store.getState().assistant.wizard.candidateSaving).toBe(false));
+    const afterLateResponse = store.getState().assistant.wizard;
+    expect(afterLateResponse.step).toBe("model");
+    expect(afterLateResponse.model.instruments[0]!.parameters.map((parameter) => parameter.path)).toEqual(["voltage", "current"]);
+    expect(afterLateResponse.profileCandidate?.candidateRevision).toBe(1);
+    expect(afterLateResponse.profileCandidate?.model.instruments[0]!.parameters.map((parameter) => parameter.path)).toEqual(["voltage"]);
+    expect(afterLateResponse.candidateStale).toBe(true);
+
+    fireEvent.click(within(assistant).getByTestId("assistant-continue"));
+    await within(assistant).findByTestId("capability-panel");
+    const durable = await client.call("station.assistant.candidate.get", {
+      draftId: afterLateResponse.draft!.draftId,
+    });
+    expect(durable.candidate?.candidateRevision).toBe(2);
+    expect(durable.candidate?.model.instruments[0]!.parameters.map((parameter) => parameter.path)).toEqual(["voltage", "current"]);
+  });
+
+  it("keeps local edits across an external candidate CAS winner and saves them on retry", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const { store, client, panel } = await renderStations({ transport });
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+    await stageDriver(assistant);
+    await confirmFirstReview(store, assistant);
+    await continueTo(assistant);
+    await within(assistant).findByTestId("model-editor");
+    await addInstrument(assistant);
+    await addInitAndParameter(assistant);
+    expect(await store.wizardSaveCandidate()).toBe(true);
+
+    fireEvent.change(within(assistant).getByTestId("model-param-path-dmm"), { target: { value: "current" } });
+    fireEvent.click(within(assistant).getByTestId("model-param-add-dmm"));
+    await within(assistant).findByTestId("model-param-entry-dmm-current");
+    const localModel = structuredClone(store.getState().assistant.wizard.model);
+    const draft = store.getState().assistant.wizard.draft!;
+    const firstCandidate = store.getState().assistant.wizard.profileCandidate!;
+    const externalModel = structuredClone(firstCandidate.model);
+    externalModel.instruments[0]!.address = "USB0::external::INSTR";
+    const externalWinner = await client.call("station.assistant.candidate.save", {
+      draftId: draft.draftId,
+      expectedDraftRevision: draft.revision,
+      expectedCandidateRevision: firstCandidate.candidateRevision,
+      model: externalModel,
+      controlDescriptor: firstCandidate.controlDescriptor,
+    });
+
+    expect(await store.wizardSaveCandidate()).toBe(false);
+    const recovered = store.getState().assistant.wizard;
+    expect(recovered.model).toEqual(localModel);
+    expect(recovered.profileCandidate?.candidateRevision).toBe(externalWinner.candidate.candidateRevision);
+    expect(recovered.candidateStale).toBe(true);
+    expect((await screen.findByTestId("toast-warning")).textContent).toContain("latest edits kept");
+
+    expect(await store.wizardSaveCandidate()).toBe(true);
+    const durable = await client.call("station.assistant.candidate.get", { draftId: draft.draftId });
+    expect(durable.candidate?.candidateRevision).toBe(3);
+    expect(durable.candidate?.model).toEqual(localModel);
+  });
+
   it("AST-6 commit produces the immutable receipt and converts the commit action", async () => {
     const { store, panel } = await renderStations();
     const assistant = await driveToCommit(store, panel);
@@ -459,10 +561,10 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
     const generated = await within(previewPanel).findByTestId("preview-result");
     expect(within(generated).queryByTestId("preview-issues")).toBeNull();
     expect(within(generated).getByTestId("preview-token-note")).toBeTruthy();
-    const previewCall = requestSpy.mock.calls.find(
-      ([request]) => request.method === "station.assistant.profile.preview",
+    const candidateCall = [...requestSpy.mock.calls].reverse().find(
+      ([request]) => request.method === "station.assistant.candidate.save",
     )?.[0];
-    expect((previewCall?.payload as { controlDescriptor?: unknown }).controlDescriptor).toEqual(JSON.parse(descriptorInput.value));
+    expect((candidateCall?.payload as { controlDescriptor?: unknown }).controlDescriptor).toEqual(JSON.parse(descriptorInput.value));
 
     fireEvent.change(descriptorInput, { target: { value: `${descriptorInput.value}\n` } });
     expect(within(previewPanel).queryByTestId("preview-result")).toBeNull();
@@ -1002,7 +1104,7 @@ describe("CAP: capability inspect and review", () => {
     expect(prefs.dump().assistantModelsByDraft?.[draft.draftId]).toBeUndefined();
   });
 
-  it("CAP-6 reload restores a bounded model candidate, then list/get recover only the exact durable review", async () => {
+  it("CAP-6 reload restores the adapter-owned profile candidate, then list/get recover only the exact durable review", async () => {
     const transport = new MockTransport({ latency: 0 });
     const prefs = createMemoryPrefsStore();
     const first = await renderStations({ transport, prefs });
@@ -1018,11 +1120,11 @@ describe("CAP: capability inspect and review", () => {
     const draftId = first.store.getState().assistant.wizard.draft!.draftId;
     fireEvent.click(await within(reopened).findByTestId(`assistant-draft-${draftId}`));
     await within(reopened).findByTestId("attachment-list");
-    expect(within(reopened).getByTestId("assistant-model-candidate-restored").textContent).toContain("not trusted evidence");
+    expect(within(reopened).getByTestId("assistant-model-candidate-restored").textContent).toContain("adapter-owned Station profile");
     expect(second.store.getState().assistant.wizard.model.instruments.map((instrument) => instrument.name)).toEqual(["dmm"]);
 
-    // The local model candidate carries zero trust. Only entering Capability
-    // triggers exact adapter list/get recovery for that full payload.
+    // Restoring the candidate does not restore capability authority by itself.
+    // Entering Capability triggers exact adapter list/get recovery.
     await continueTo(reopened); // drivers → model
     await within(reopened).findByTestId("model-inst-dmm");
     await continueTo(reopened); // model → capability
@@ -1192,6 +1294,7 @@ describe("HAPPY: full assistant journey", () => {
     await addInstrument(assistant);
     await addInitAndParameter(assistant);
     await continueTo(assistant); // model → capability
+    await within(assistant).findByTestId("capability-panel");
     await reviewCapabilityViaUi(assistant);
     await continueTo(assistant); // capability → preview
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
@@ -169,6 +169,240 @@ describe("DesktopStationDriverAssistantService", () => {
       source: { ...source, stationProfileSha256: "b".repeat(64) },
     })).not.toThrow();
     expect(service.listDrafts()).toHaveLength(2);
+  });
+
+  it("persists one adapter-owned profile candidate with independent CAS and restart-safe exact authority", async () => {
+    const { root, service } = setup();
+    const created = service.saveDraft({ name: "Durable candidate" });
+    const staged = await service.stageDriverAttachment({
+      draftId: created.draftId,
+      expectedRevision: created.revision,
+      target: { kind: "add" },
+      ...driverMaterial("candidate_driver", "CandidateDriver"),
+    });
+    const reviewed = service.confirmDriverReview({
+      draftId: created.draftId,
+      expectedRevision: staged.draft.revision,
+      attachmentId: staged.attachment.attachmentId,
+      driverRevisionId: staged.driver.driverRevisionId,
+      sourceSha256: staged.driver.sourceSha256,
+      reviewedDigest: staged.driver.reviewedDigest,
+      policyRevision: staged.driver.reviewPolicyRevision,
+      confirmed: true,
+    });
+    const model = {
+      schemaVersion: "qdevbot.station-yaml-builder/1" as const,
+      instruments: [{
+        name: "meter",
+        driverRevisionId: staged.driver.driverRevisionId,
+        address: "USB0::1::INSTR",
+        init: [],
+        parameters: [{ path: "voltage", label: "Voltage", unit: "V" }],
+      }],
+    };
+    const controlDescriptor = {
+      schemaVersion: "qdevbot.station-control/1" as const,
+      health: { readbacks: [{ instrument: "meter", parameter: "voltage" }], identityQueries: [] },
+      safetyProvider: {
+        providerId: "reviewed-provider",
+        providerRevision: "1".repeat(64),
+        abortSummary: "Abort pending operations.",
+        finalizationSummary: "Verify final voltage.",
+        finalReadbacks: [{ instrument: "meter", parameter: "voltage" }],
+        preserveStateSupported: false,
+      },
+    };
+    const candidateService = service as unknown as {
+      getProfileCandidate(draftId: string): { draft: unknown; candidate: any | null; stale: boolean };
+      saveProfileCandidate(input: {
+        draftId: string;
+        expectedDraftRevision: number;
+        expectedCandidateRevision: number | null;
+        model: typeof model;
+        controlDescriptor: typeof controlDescriptor | null;
+      }): { draft: unknown; candidate: any };
+    };
+
+    expect(candidateService.getProfileCandidate(created.draftId)).toMatchObject({
+      draft: { draftId: created.draftId, revision: reviewed.revision },
+      candidate: null,
+      stale: false,
+    });
+    const savedResult = candidateService.saveProfileCandidate({
+      draftId: created.draftId,
+      expectedDraftRevision: reviewed.revision,
+      expectedCandidateRevision: null,
+      model,
+      controlDescriptor,
+    });
+    const saved = savedResult.candidate;
+    expect(savedResult.draft).toMatchObject({ draftId: created.draftId, revision: reviewed.revision });
+    expect(saved).toMatchObject({
+      schemaVersion: "qdevbot.station-assistant-candidate/1",
+      draftId: created.draftId,
+      draftRevision: reviewed.revision,
+      candidateRevision: 1,
+      model,
+      controlDescriptor,
+    });
+    expect(saved.candidateSha256).toMatch(/^[a-f0-9]{64}$/);
+
+    const candidatePath = join(root, "stations", ".candidates", `${created.draftId}.json`);
+    expect(statSync(candidatePath).mode & 0o777).toBe(0o600);
+    const restarted = new DesktopStationDriverAssistantService(join(root, "stations"), () => pythonPath) as unknown as {
+      getProfileCandidate(draftId: string): { draft: unknown; candidate: unknown; stale: boolean };
+    };
+    expect(restarted.getProfileCandidate(created.draftId)).toEqual({ draft: reviewed, candidate: saved, stale: false });
+
+    const changedModel = structuredClone(model);
+    changedModel.instruments[0]!.address = "USB0::2::INSTR";
+    const winner = candidateService.saveProfileCandidate({
+      draftId: created.draftId,
+      expectedDraftRevision: reviewed.revision,
+      expectedCandidateRevision: saved.candidateRevision,
+      model: changedModel,
+      controlDescriptor,
+    }).candidate;
+    expect(winner.candidateRevision).toBe(2);
+    const committedBytes = readFileSync(candidatePath, "utf8");
+    expect(() => candidateService.saveProfileCandidate({
+      draftId: created.draftId,
+      expectedDraftRevision: reviewed.revision,
+      expectedCandidateRevision: saved.candidateRevision,
+      model,
+      controlDescriptor,
+    })).toThrow(/candidate changed|reload/i);
+    expect(readFileSync(candidatePath, "utf8")).toBe(committedBytes);
+    expect(service.getDraft(created.draftId).revision).toBe(reviewed.revision);
+
+    const outside = join(root, "outside-candidate.json");
+    writeFileSync(outside, "outside-sentinel\n", "utf8");
+    rmSync(candidatePath);
+    symlinkSync(outside, candidatePath);
+    expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/unavailable|unsafe/i);
+    expect(() => candidateService.saveProfileCandidate({
+      draftId: created.draftId,
+      expectedDraftRevision: reviewed.revision,
+      expectedCandidateRevision: winner.candidateRevision,
+      model,
+      controlDescriptor,
+    })).toThrow(/unavailable|unsafe/i);
+    expect(readFileSync(outside, "utf8")).toBe("outside-sentinel\n");
+    expect(service.getDraft(created.draftId).revision).toBe(reviewed.revision);
+
+    rmSync(candidatePath);
+    writeFileSync(candidatePath, committedBytes, { mode: 0o600 });
+    chmodSync(candidatePath, 0o644);
+    expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/unsafe|corrupt/i);
+
+    rmSync(candidatePath);
+    const hardlinkSource = join(root, "candidate-hardlink-source.json");
+    writeFileSync(hardlinkSource, committedBytes, { mode: 0o600 });
+    linkSync(hardlinkSource, candidatePath);
+    expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/unsafe|corrupt/i);
+
+    rmSync(candidatePath);
+    writeFileSync(candidatePath, Buffer.alloc(512 * 1024 + 1, 0x20), { mode: 0o600 });
+    expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/unsafe|corrupt/i);
+
+    rmSync(candidatePath);
+    writeFileSync(candidatePath, Buffer.from([0xc3, 0x28]), { mode: 0o600 });
+    expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/corrupt/i);
+
+    rmSync(candidatePath);
+    const corruptHash = JSON.parse(committedBytes) as { candidateSha256: string };
+    corruptHash.candidateSha256 = "0".repeat(64);
+    writeFileSync(candidatePath, `${JSON.stringify(corruptHash)}\n`, { mode: 0o600 });
+    expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/corrupt/i);
+
+    rmSync(candidatePath);
+    writeFileSync(candidatePath, committedBytes, { mode: 0o600 });
+    const candidatesPath = join(root, "stations", ".candidates");
+    const heldCandidatesPath = join(root, "held-candidates");
+    const outsideCandidatesPath = join(root, "outside-candidates");
+    mkdirSync(outsideCandidatesPath, { mode: 0o700 });
+    writeFileSync(join(outsideCandidatesPath, "sentinel"), "outside-directory\n", { mode: 0o600 });
+    renameSync(candidatesPath, heldCandidatesPath);
+    symlinkSync(outsideCandidatesPath, candidatesPath);
+    expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/directory.*unsafe|directory.*unavailable/i);
+    expect(() => candidateService.saveProfileCandidate({
+      draftId: created.draftId,
+      expectedDraftRevision: reviewed.revision,
+      expectedCandidateRevision: winner.candidateRevision,
+      model,
+      controlDescriptor,
+    })).toThrow(/directory.*unsafe|directory.*unavailable/i);
+    expect(readdirSync(outsideCandidatesPath)).toEqual(["sentinel"]);
+    expect(readFileSync(join(outsideCandidatesPath, "sentinel"), "utf8")).toBe("outside-directory\n");
+  });
+
+  it("keeps a profile candidate bound to its exact graph revision and rejects graph-drift writes without mutation", async () => {
+    const { root, service } = setup();
+    const created = service.saveDraft({ name: "Candidate graph CAS" });
+    const staged = await service.stageDriverAttachment({
+      draftId: created.draftId,
+      expectedRevision: created.revision,
+      target: { kind: "add" },
+      ...driverMaterial("graph_candidate", "GraphCandidate"),
+    });
+    const reviewed = service.confirmDriverReview({
+      draftId: created.draftId,
+      expectedRevision: staged.draft.revision,
+      attachmentId: staged.attachment.attachmentId,
+      driverRevisionId: staged.driver.driverRevisionId,
+      sourceSha256: staged.driver.sourceSha256,
+      reviewedDigest: staged.driver.reviewedDigest,
+      policyRevision: staged.driver.reviewPolicyRevision,
+      confirmed: true,
+    });
+    const model = {
+      schemaVersion: "qdevbot.station-yaml-builder/1" as const,
+      instruments: [{
+        name: "meter",
+        driverRevisionId: staged.driver.driverRevisionId,
+        init: [],
+        parameters: [{ path: "voltage" }],
+      }],
+    };
+    const candidateService = service as unknown as {
+      getProfileCandidate(draftId: string): { draft: unknown; candidate: any | null; stale: boolean };
+      saveProfileCandidate(input: {
+        draftId: string;
+        expectedDraftRevision: number;
+        expectedCandidateRevision: number | null;
+        model: typeof model;
+        controlDescriptor: null;
+      }): { draft: unknown; candidate: any };
+    };
+    const candidate = candidateService.saveProfileCandidate({
+      draftId: created.draftId,
+      expectedDraftRevision: reviewed.revision,
+      expectedCandidateRevision: null,
+      model,
+      controlDescriptor: null,
+    }).candidate;
+    const candidatePath = join(root, "stations", ".candidates", `${created.draftId}.json`);
+    const before = readFileSync(candidatePath, "utf8");
+    const renamed = service.saveDraft({
+      draftId: created.draftId,
+      expectedRevision: reviewed.revision,
+      name: "Candidate graph changed",
+    });
+
+    expect(candidateService.getProfileCandidate(created.draftId)).toMatchObject({
+      draft: { revision: renamed.revision },
+      candidate: { candidateRevision: candidate.candidateRevision, draftRevision: reviewed.revision },
+      stale: true,
+    });
+    expect(() => candidateService.saveProfileCandidate({
+      draftId: created.draftId,
+      expectedDraftRevision: reviewed.revision,
+      expectedCandidateRevision: candidate.candidateRevision,
+      model,
+      controlDescriptor: null,
+    })).toThrow(/draft changed|reload/i);
+    expect(readFileSync(candidatePath, "utf8")).toBe(before);
+    expect(service.getDraft(created.draftId)).toEqual(renamed);
   });
 
   it("stages a content-addressed driver with device/SDK evidence using AST only", async () => {

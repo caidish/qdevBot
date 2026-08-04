@@ -108,9 +108,14 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
       )}
       {wizard.modelCandidateRestored && (
         <p className="qdb-panel-note" role="status" data-testid="assistant-model-candidate-restored">
-          Restored a bounded local Station-model candidate for this exact draft revision and attachment set. It is
-          not trusted evidence: persisted capability reviews count only after the adapter revalidates the exact
-          model, runtime, driver source, and source review through capability.list/get.
+          Restored the adapter-owned Station profile for this exact draft revision. Capability reviews count only
+          after the adapter revalidates the exact model, runtime, driver source, and source review.
+        </p>
+      )}
+      {wizard.candidateStale && wizard.draft && (
+        <p className="qdb-panel-note" role="status" data-testid="assistant-candidate-stale">
+          The Station profile has unsaved edits or belongs to an older driver-graph revision. Save it before
+          capability review; the previous profile cannot be previewed or committed.
         </p>
       )}
 
@@ -290,11 +295,20 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
         {wizard.step !== "preview" && wizard.step !== "done" && (
           <button
             className="qdb-button qdb-button--primary"
-            disabled={!canContinue}
-            onClick={() => store.wizardGoToStep(STEPS[stepIndex + 1]!.id)}
+            disabled={!canContinue || wizard.candidateSaving}
+            onClick={() => {
+              const next = STEPS[stepIndex + 1]!.id;
+              if (wizard.step === "model") {
+                void store.wizardSaveCandidate().then((saved) => {
+                  if (saved) store.wizardGoToStep(next);
+                });
+                return;
+              }
+              store.wizardGoToStep(next);
+            }}
             data-testid="assistant-continue"
           >
-            Continue
+            {wizard.step === "model" && wizard.candidateSaving ? "Saving profile…" : "Continue"}
           </button>
         )}
         {wizard.step === "done" && (

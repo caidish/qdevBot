@@ -35,6 +35,7 @@ import { DesktopStationProfileRevisionService } from "../../src/desktop/station-
 import { DesktopStationPromotionService } from "../../src/desktop/station-promotion-service.js";
 import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
 import { DesktopStationConnectivityService } from "../../src/desktop/station-connectivity-service.js";
+import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
 import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support.mjs";
 import { GoalStore } from "../../src/goal/store.js";
 import { TodoStore } from "../../src/planning/store.js";
@@ -208,6 +209,7 @@ function setup(options: {
   stationPromotionService?: DesktopStationPromotionService;
   stationDriverProbeService?: DesktopStationDriverProbeService;
   stationConnectivityService?: DesktopStationConnectivityService;
+  stationDriverAssistantService?: DesktopStationDriverAssistantService;
   frozenControlDescriptor?: DesktopStationControlDescriptorV1;
   liveObservability?: DesktopLiveObservabilitySnapshot;
   eventObserver?: (event: DesktopEvent) => void;
@@ -354,6 +356,7 @@ function setup(options: {
     stationPromotionService: options.stationPromotionService,
     stationDriverProbeService: options.stationDriverProbeService,
     stationConnectivityService: options.stationConnectivityService,
+    stationDriverAssistantService: options.stationDriverAssistantService,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
     agentStateDirectory,
@@ -468,6 +471,8 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).capabilities).toContain("station.assistant.draft.list");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.list");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.get");
+    expect((response.payload as any).capabilities).toContain("station.assistant.candidate.get");
+    expect((response.payload as any).capabilities).toContain("station.assistant.candidate.save");
     expect((response.payload as any).capabilities).toContain("station.detail.get");
     expect((response.payload as any).capabilities).toContain("station.assistant.profile.preview");
     expect((response.payload as any).capabilities).toContain("station.assistant.revision.commit");
@@ -4084,11 +4089,13 @@ describe("DesktopAdapter", () => {
     const { adapter, events, stationRegistry } = setup({ stationProfileRevisionService });
     const stationCount = stationRegistry.list().length;
 
-    expect(await adapter.handle(request("station.assistant.profile.preview", {
-      draftId,
-      expectedRevision: 3,
-      model,
-    }))).toMatchObject({ ok: true, payload: { preview: { validationToken, proposedStationRevisionId: stationRevisionId } } });
+    expect(await adapter.handle({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: "request-station.assistant.profile.preview",
+      sessionId: null,
+      method: "station.assistant.profile.preview",
+      payload: { draftId, expectedRevision: 3, expectedRuntimeFingerprintHash: "d".repeat(64) },
+    } as DesktopRequest)).toMatchObject({ ok: true, payload: { preview: { validationToken, proposedStationRevisionId: stationRevisionId } } });
     const committed = await adapter.handle(request("station.assistant.revision.commit", {
       draftId,
       expectedRevision: 3,
@@ -4096,10 +4103,110 @@ describe("DesktopAdapter", () => {
     }));
     expect(committed).toMatchObject({ ok: true, payload: { revision: { stationRevisionId } } });
     expect(JSON.stringify(committed)).not.toContain(validationToken);
-    expect(preview).toHaveBeenCalledWith({ draftId, expectedRevision: 3, model });
+    expect(preview).toHaveBeenCalledWith({ draftId, expectedRevision: 3, expectedRuntimeFingerprintHash: "d".repeat(64) });
     expect(commit).toHaveBeenCalledWith({ draftId, expectedRevision: 3, validationToken });
     expect(stationRegistry.list()).toHaveLength(stationCount);
     expect(JSON.stringify(events.filter((event) => event.eventType === "audit.appended"))).not.toContain(validationToken);
+  });
+
+  it("routes exact profile-candidate CAS requests and rejects caller-forged public fields before service mutation", async () => {
+    const draftId = "11111111-1111-4111-8111-111111111111";
+    const model = {
+      schemaVersion: "qdevbot.station-yaml-builder/1" as const,
+      instruments: [{
+        name: "meter",
+        driverRevisionId: "a".repeat(64),
+        init: [],
+        parameters: [{ path: "voltage" }],
+      }],
+    };
+    const candidate = {
+      schemaVersion: "qdevbot.station-assistant-candidate/1" as const,
+      draftId,
+      draftRevision: 3,
+      candidateRevision: 2,
+      model,
+      controlDescriptor: null,
+      candidateSha256: "b".repeat(64),
+      updatedAt: "2026-08-05T00:01:00.000Z",
+    };
+    const draft = {
+      schemaVersion: "qdevbot.station-assistant-draft/2" as const,
+      draftId,
+      revision: 3,
+      name: "Candidate Station",
+      driverAttachments: [],
+      createdAt: "2026-08-05T00:00:00.000Z",
+      updatedAt: "2026-08-05T00:00:00.000Z",
+    };
+    const getProfileCandidate = vi.fn(() => ({ draft, candidate, stale: false }));
+    const saveProfileCandidate = vi.fn(() => ({ draft, candidate }));
+    const stationDriverAssistantService = {
+      getProfileCandidate,
+      saveProfileCandidate,
+    } as unknown as DesktopStationDriverAssistantService;
+    const { adapter } = setup({ stationDriverAssistantService });
+    const rawRequest = (method: string, payload: unknown): DesktopRequest => ({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: `request-${method}`,
+      sessionId: null,
+      method,
+      payload,
+    } as DesktopRequest);
+
+    expect(await adapter.handle(rawRequest("station.assistant.candidate.get", { draftId }))).toMatchObject({
+      ok: true,
+      payload: { draft, candidate, stale: false },
+    });
+    expect(getProfileCandidate).toHaveBeenCalledWith(draftId);
+
+    const savePayload = {
+      draftId,
+      expectedDraftRevision: 3,
+      expectedCandidateRevision: 1,
+      model,
+      controlDescriptor: null,
+    };
+    expect(await adapter.handle(rawRequest("station.assistant.candidate.save", savePayload))).toMatchObject({
+      ok: true,
+      payload: { draft, candidate },
+    });
+    expect(saveProfileCandidate).toHaveBeenCalledWith(savePayload);
+
+    saveProfileCandidate.mockClear();
+    expect(await adapter.handle(rawRequest("station.assistant.candidate.save", {
+      ...savePayload,
+      forged: true,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown|invalid/i) } });
+    expect(saveProfileCandidate).not.toHaveBeenCalled();
+    getProfileCandidate.mockClear();
+    expect(await adapter.handle(rawRequest("station.assistant.candidate.get", { draftId, mutate: true }))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/unknown|invalid/i) },
+    });
+    expect(getProfileCandidate).not.toHaveBeenCalled();
+  });
+
+  it("rejects caller-supplied profile bytes at preview instead of permitting them to bypass the durable candidate", async () => {
+    const preview = vi.fn(async () => {
+      throw new Error("must not reach preview");
+    });
+    const { adapter } = setup({
+      stationProfileRevisionService: { preview, commit: vi.fn() } as unknown as DesktopStationProfileRevisionService,
+    });
+    const response = await adapter.handle({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: "request-forged-preview",
+      sessionId: null,
+      method: "station.assistant.profile.preview",
+      payload: {
+        draftId: "11111111-1111-4111-8111-111111111111",
+        expectedRevision: 3,
+        model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
+      },
+    } as DesktopRequest);
+    expect(response).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown|invalid|caller/i) } });
+    expect(preview).not.toHaveBeenCalled();
   });
 
   it("routes receipt-verified revision discovery and promotion into the real Station Library contract", async () => {

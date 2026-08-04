@@ -118,7 +118,7 @@ const driverSource = [
 
 async function stageAndReview(adapter: DesktopAdapter) {
   const saved = await rpc(adapter, "station.assistant.draft.save", { name: "Observed capability Station" });
-  expect(saved.ok).toBe(true);
+  expect(saved.ok, JSON.stringify(saved)).toBe(true);
   const draft = saved.payload.draft;
   const staged = await rpc(adapter, "station.assistant.driver.stage", {
     draftId: draft.draftId,
@@ -160,6 +160,23 @@ function modelFor(driverRevisionId: string): DesktopStructuredStationV1 {
       parameters: [{ path: "voltage", unit: "V" }],
     })),
   };
+}
+
+async function saveCandidate(
+  adapter: DesktopAdapter,
+  draft: { draftId: string; revision: number },
+  model: DesktopStructuredStationV1,
+): Promise<void> {
+  const current = await rpc(adapter, "station.assistant.candidate.get", { draftId: draft.draftId });
+  expect(current.ok).toBe(true);
+  const saved = await rpc(adapter, "station.assistant.candidate.save", {
+    draftId: draft.draftId,
+    expectedDraftRevision: draft.revision,
+    expectedCandidateRevision: current.payload.candidate?.candidateRevision ?? null,
+    model,
+    controlDescriptor: null,
+  });
+  expect(saved.ok, JSON.stringify(saved)).toBe(true);
 }
 
 async function inspectInstrument(
@@ -286,12 +303,12 @@ describe.sequential("Station capability observation adapter and profile wiring",
     const model = modelFor(staged.driver.driverRevisionId);
     const firstInventory = await inspectInstrument(first.adapter, staged.draft, model, "meter_a");
     await confirmInventory(first.adapter, firstInventory);
+    await saveCandidate(first.adapter, staged.draft, model);
 
     const afterFirstRestart = createAdapter(first.configDirectory);
     const missingOne = await rpc(afterFirstRestart.adapter, "station.assistant.profile.preview", {
       draftId: staged.draft.draftId,
       expectedRevision: staged.draft.revision,
-      model,
     });
     expect(missingOne).toMatchObject({
       ok: false,
@@ -304,7 +321,6 @@ describe.sequential("Station capability observation adapter and profile wiring",
     const exactPreview = await rpc(afterSecondRestart.adapter, "station.assistant.profile.preview", {
       draftId: staged.draft.draftId,
       expectedRevision: staged.draft.revision,
-      model,
     });
     expect(exactPreview).toMatchObject({
       ok: true,
@@ -396,10 +412,10 @@ describe.sequential("Station capability observation adapter and profile wiring",
         parameters: [{ path: "current", unit: "A" }],
       })),
     };
+    await saveCandidate(fixture.adapter, staged.draft, modelDrift);
     expect(await rpc(fixture.adapter, "station.assistant.profile.preview", {
       draftId: staged.draft.draftId,
       expectedRevision: staged.draft.revision,
-      model: modelDrift,
     })).toMatchObject({ ok: false, error: { message: expect.stringMatching(/capability|parameter/i) } });
 
     const instrumentDrift: DesktopStructuredStationV1 = {
@@ -408,17 +424,17 @@ describe.sequential("Station capability observation adapter and profile wiring",
         ? { ...instrument, name: "renamed_meter" }
         : instrument),
     };
+    await saveCandidate(fixture.adapter, staged.draft, instrumentDrift);
     expect(await rpc(fixture.adapter, "station.assistant.profile.preview", {
       draftId: staged.draft.draftId,
       expectedRevision: staged.draft.revision,
-      model: instrumentDrift,
     })).toMatchObject({ ok: false, error: { message: expect.stringMatching(/capability|parameter/i) } });
 
+    await saveCandidate(fixture.adapter, staged.draft, model);
     fixture.runtime.setDrifted(true);
     expect(await rpc(fixture.adapter, "station.assistant.profile.preview", {
       draftId: staged.draft.draftId,
       expectedRevision: staged.draft.revision,
-      model,
     })).toMatchObject({ ok: false, error: { message: expect.stringMatching(/capability|parameter|runtime/i) } });
     fixture.runtime.setDrifted(false);
 
@@ -450,10 +466,10 @@ describe.sequential("Station capability observation adapter and profile wiring",
     });
     expect(reconfirmed.ok).toBe(true);
     expect(reconfirmed.payload.draft.driverReview.reviewId).not.toBe(staged.draft.driverReview.reviewId);
+    await saveCandidate(fixture.adapter, reconfirmed.payload.draft, model);
     expect(await rpc(fixture.adapter, "station.assistant.profile.preview", {
       draftId: staged.draft.draftId,
       expectedRevision: reconfirmed.payload.draft.revision,
-      model,
     })).toMatchObject({ ok: false, error: { message: expect.stringMatching(/capability|parameter/i) } });
 
     const sourcePath = join(

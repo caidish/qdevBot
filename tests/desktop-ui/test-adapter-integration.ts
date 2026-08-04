@@ -693,10 +693,17 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
         },
       ],
     };
+    const { candidate } = await client.call("station.assistant.candidate.save", {
+      draftId: draft.draftId,
+      expectedDraftRevision: reviewed.draft.revision,
+      expectedCandidateRevision: null,
+      model,
+      controlDescriptor: null,
+    });
+    expect(candidate.draftRevision).toBe(reviewed.draft.revision);
     const { preview } = await client.call("station.assistant.profile.preview", {
       draftId: draft.draftId,
       expectedRevision: reviewed.draft.revision,
-      model,
     });
     expect(
       preview.issues.filter((issue) => issue.severity === "error"),

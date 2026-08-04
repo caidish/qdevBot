@@ -968,6 +968,13 @@ async function driverWithAuthorizedPreserveProvider(
     },
   };
   let revisionAuthorityNow = new Date("2026-07-30T00:00:00.000Z");
+  driverAssistant.saveProfileCandidate({
+    draftId: draft.draftId,
+    expectedDraftRevision: draft.revision,
+    expectedCandidateRevision: null,
+    model,
+    controlDescriptor: descriptor,
+  });
   const revisionService = new DesktopStationProfileRevisionService({
     storagePath: stationStoragePath,
     driverAssistant,
@@ -979,8 +986,6 @@ async function driverWithAuthorizedPreserveProvider(
   const preview = await revisionService.preview({
     draftId: draft.draftId,
     expectedRevision: draft.revision,
-    model,
-    controlDescriptor: descriptor,
   });
   const revision = await revisionService.commit({
     draftId: draft.draftId,

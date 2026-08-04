@@ -29,6 +29,7 @@ import type {
   DesktopStationAssistantCatalog,
   DesktopStationAssistantDraft,
   DesktopStationAssistantImportSource,
+  DesktopStationAssistantProfileCandidate,
   DesktopStationControlDescriptorV1,
   DesktopStationConnectivityEvidence,
   DesktopStationConnectivityReview,
@@ -377,6 +378,7 @@ export class MockTransport implements DesktopTransport {
   private readonly assistantDrivers = new Map<string, DesktopStationDriverRevisionWithSource>();
   private readonly assistantReviews = new Map<string, DesktopStationDriverReview>();
   private readonly assistantAudit = new Map<string, DesktopStationAssistantAuditEntry[]>();
+  private readonly assistantCandidates = new Map<string, DesktopStationAssistantProfileCandidate>();
   private readonly assistantTokens = new Map<string, MockAssistantPreviewToken>();
   /** Execution-trust challenges (token → pending confirmation) and recorded authorizations. */
   private readonly executionTrustChallenges = new Map<
@@ -1090,6 +1092,12 @@ export class MockTransport implements DesktopTransport {
           });
           return { draft: this.presentAssistantDraft(stored) };
         });
+      case "station.assistant.candidate.get":
+        return this.assistantResponse(request, () =>
+          this.assistantGetCandidate(request.payload as DesktopRequestPayloads["station.assistant.candidate.get"]));
+      case "station.assistant.candidate.save":
+        return this.assistantResponse(request, () =>
+          this.assistantSaveCandidate(request.payload as DesktopRequestPayloads["station.assistant.candidate.save"]));
       case "station.assistant.draft.list":
         return this.assistantResponse(request, () => {
           if (Object.keys(request.payload as Record<string, unknown>).length > 0) {
@@ -2258,8 +2266,9 @@ export class MockTransport implements DesktopTransport {
     this.assistantAudit.set(draftId, entries);
   }
 
-  /** Hash of everything a preview token binds: draft + attachments + reviews. */
+  /** Hash of everything a preview token binds: draft + attachments + reviews + profile candidate. */
   private assistantDraftSnapshotHash(draft: DesktopStationAssistantDraft): string {
+    const candidate = this.assistantCandidates.get(draft.draftId) ?? null;
     return fixtureHash(canonicalJson({
       draftId: draft.draftId,
       revision: draft.revision,
@@ -2271,7 +2280,75 @@ export class MockTransport implements DesktopTransport {
         reviewId: attachment.driverReview?.reviewId ?? null,
         reviewedDigest: attachment.driverReview?.reviewedDigest ?? null,
       })),
+      candidate: candidate ? {
+        schemaVersion: candidate.schemaVersion,
+        draftId: candidate.draftId,
+        draftRevision: candidate.draftRevision,
+        candidateRevision: candidate.candidateRevision,
+        model: candidate.model,
+        controlDescriptor: candidate.controlDescriptor,
+        candidateSha256: candidate.candidateSha256,
+      } : null,
     }));
+  }
+
+  private assistantGetCandidate(payload: DesktopRequestPayloads["station.assistant.candidate.get"]): {
+    draft: DesktopStationAssistantDraft;
+    candidate: DesktopStationAssistantProfileCandidate | null;
+    stale: boolean;
+  } {
+    if (Object.keys(payload as Record<string, unknown>).length !== 1 || typeof payload.draftId !== "string") {
+      throw new MockAssistantError("Station profile candidate get request is invalid or contains unknown fields.", "INVALID_CANDIDATE");
+    }
+    const draft = this.presentAssistantDraft(this.requireAssistantDraft(payload.draftId));
+    const candidate = this.assistantCandidates.get(payload.draftId) ?? null;
+    return {
+      draft,
+      candidate: candidate ? structuredClone(candidate) : null,
+      stale: candidate !== null && candidate.draftRevision !== draft.revision,
+    };
+  }
+
+  private assistantSaveCandidate(payload: DesktopRequestPayloads["station.assistant.candidate.save"]): {
+    draft: DesktopStationAssistantDraft;
+    candidate: DesktopStationAssistantProfileCandidate;
+  } {
+    if (
+      Object.keys(payload as Record<string, unknown>).length !== 5 ||
+      Object.keys(payload as Record<string, unknown>).some((key) => ![
+        "draftId", "expectedDraftRevision", "expectedCandidateRevision", "model", "controlDescriptor",
+      ].includes(key))
+    ) throw new MockAssistantError("Station profile candidate save request is invalid or contains unknown fields.", "INVALID_CANDIDATE");
+    const stored = this.requireAssistantDraft(payload.draftId);
+    if (payload.expectedDraftRevision !== stored.revision) {
+      throw new MockAssistantError("Station draft changed; reload it before saving the profile candidate.", "DRAFT_CHANGED");
+    }
+    const current = this.assistantCandidates.get(payload.draftId);
+    if ((current?.candidateRevision ?? null) !== payload.expectedCandidateRevision) {
+      throw new MockAssistantError("Station profile candidate changed; reload it before saving.", "CANDIDATE_CHANGED");
+    }
+    if (
+      !payload.model || payload.model.schemaVersion !== "qdevbot.station-yaml-builder/1" ||
+      !Array.isArray(payload.model.instruments) || payload.model.instruments.length < 1 || payload.model.instruments.length > 64
+    ) throw new MockAssistantError("Station profile candidate model has an invalid schema or instrument count.", "INVALID_MODEL");
+    if (payload.controlDescriptor !== null && payload.controlDescriptor.schemaVersion !== "qdevbot.station-control/1") {
+      throw new MockAssistantError("Unknown or missing control descriptor schemaVersion.", "INVALID_MODEL");
+    }
+    const authority = {
+      schemaVersion: "qdevbot.station-assistant-candidate/1" as const,
+      draftId: stored.draftId,
+      draftRevision: stored.revision,
+      candidateRevision: (current?.candidateRevision ?? 0) + 1,
+      model: structuredClone(payload.model),
+      controlDescriptor: payload.controlDescriptor ? structuredClone(payload.controlDescriptor) : null,
+      updatedAt: new Date().toISOString(),
+    };
+    const candidate: DesktopStationAssistantProfileCandidate = {
+      ...authority,
+      candidateSha256: fixtureHash(canonicalJson(authority)),
+    };
+    this.assistantCandidates.set(stored.draftId, candidate);
+    return { draft: this.presentAssistantDraft(stored), candidate: structuredClone(candidate) };
   }
 
   private assistantSaveDraft(payload: DesktopRequestPayloads["station.assistant.draft.save"]): DesktopStationAssistantDraft {
@@ -2587,11 +2664,21 @@ export class MockTransport implements DesktopTransport {
   }
 
   private assistantProfilePreview(payload: DesktopRequestPayloads["station.assistant.profile.preview"]): DesktopStationProfilePreview {
+    if (
+      Object.keys(payload as Record<string, unknown>).some((key) => ![
+        "draftId", "expectedRevision", "expectedRuntimeFingerprintHash",
+      ].includes(key))
+    ) throw new MockAssistantError("Station profile preview request is invalid or contains unknown fields.", "INVALID_MODEL");
     const stored = this.requireAssistantDraft(payload.draftId);
     if (payload.expectedRevision !== stored.revision) {
       throw new MockAssistantError("Station draft changed; reload it before previewing.", "DRAFT_CHANGED");
     }
-    const model = payload.model;
+    const candidate = this.assistantCandidates.get(stored.draftId);
+    if (!candidate) throw new MockAssistantError("Save the Station profile candidate before previewing.", "CANDIDATE_REQUIRED");
+    if (candidate.draftRevision !== stored.revision) {
+      throw new MockAssistantError("Station profile candidate is stale; review and save it again before previewing.", "CANDIDATE_CHANGED");
+    }
+    const model = candidate.model;
     if (!model || model.schemaVersion !== "qdevbot.station-yaml-builder/1" || !Array.isArray(model.instruments) ||
         model.instruments.length < 1 || model.instruments.length > 64) {
       throw new MockAssistantError("Station structured model has an invalid schema or instrument count.", "INVALID_MODEL");
@@ -2716,7 +2803,7 @@ export class MockTransport implements DesktopTransport {
       );
       capability.capabilityEvidence = "reviewed-runtime-observation";
     }
-    const controlDescriptor = payload.controlDescriptor;
+    const controlDescriptor = candidate.controlDescriptor ?? undefined;
     if (controlDescriptor !== undefined && controlDescriptor?.schemaVersion !== "qdevbot.station-control/1") {
       throw new MockAssistantError("Unknown or missing control descriptor schemaVersion.", "INVALID_MODEL");
     }

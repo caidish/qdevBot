@@ -762,10 +762,16 @@ describe("DesktopStationPromotionService", () => {
         parameters: [],
       }],
     };
+    assistant.saveProfileCandidate({
+      draftId: draft.draftId,
+      expectedDraftRevision: draft.revision,
+      expectedCandidateRevision: null,
+      model,
+      controlDescriptor: null,
+    });
     const preview = await revisionService.preview({
       draftId: draft.draftId,
       expectedRevision: draft.revision,
-      model,
     });
     expect(preview.validationToken).toMatch(/^qdstp1_/);
     expect(existsSync(markerPath)).toBe(false);

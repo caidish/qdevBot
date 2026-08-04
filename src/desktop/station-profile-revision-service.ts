@@ -21,6 +21,7 @@ import { basename, dirname, join } from "node:path";
 import type {
   DesktopRuntimeFingerprint,
   DesktopStationAssistantDraft,
+  DesktopStationAssistantProfileCandidate,
   DesktopStationControlDescriptorV1,
   DesktopStationDraftIssue,
   DesktopStationDraftValidation,
@@ -74,7 +75,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3
 const BUNDLE_NAME_PATTERN = /^([a-f0-9]{64})\.([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.bundle$/;
 
 type DriverAssistant = Pick<DesktopStationDriverAssistantService,
-  "getDraft" | "resolveReviewedStaticCapabilities" | "withDraftRevisionLock">;
+  "getProfileCandidate" | "resolveReviewedStaticCapabilities" | "withProfileCandidateLock">;
 type DraftValidator = Pick<DesktopStationDraftService, "validate" | "parseValidatedControlDescriptor">;
 type RuntimeEnvironment = Pick<DesktopRuntimeEnvironmentService, "fingerprint">;
 
@@ -204,6 +205,7 @@ interface StoredRevisionReference {
 
 interface AuthoritativeBuild {
   draft: DesktopStationAssistantDraft;
+  candidate: DesktopStationAssistantProfileCandidate;
   draftSnapshotSha256: string;
   builder: DesktopStationYamlBuilderPreview;
   capabilities: DesktopReviewedStaticDriverCapability[];
@@ -419,11 +421,15 @@ function readPrivateFile(path: string, maxBytes: number, label: string): string 
   }
 }
 
-function draftSnapshotSha256(draft: DesktopStationAssistantDraft): string {
+function draftSnapshotSha256(
+  draft: DesktopStationAssistantDraft,
+  candidate: DesktopStationAssistantProfileCandidate,
+): string {
   return sha256(canonicalJson({
     draftId: draft.draftId,
     revision: draft.revision,
     name: draft.name,
+    importSource: draft.importSource ?? null,
     driverAttachments: draft.driverAttachments.map((attachment) => ({
       attachmentId: attachment.attachmentId,
       driverRevisionId: attachment.driverRevisionId,
@@ -431,6 +437,15 @@ function draftSnapshotSha256(draft: DesktopStationAssistantDraft): string {
       reviewId: attachment.driverReview?.reviewId ?? null,
       reviewedDigest: attachment.driverReview?.reviewedDigest ?? null,
     })),
+    candidate: {
+      schemaVersion: candidate.schemaVersion,
+      draftId: candidate.draftId,
+      draftRevision: candidate.draftRevision,
+      candidateRevision: candidate.candidateRevision,
+      model: candidate.model,
+      controlDescriptor: candidate.controlDescriptor,
+      candidateSha256: candidate.candidateSha256,
+    },
   }));
 }
 
@@ -622,12 +637,10 @@ export class DesktopStationProfileRevisionService {
   async preview(input: {
     draftId: string;
     expectedRevision: number;
-    model: DesktopStructuredStationV1;
     expectedRuntimeFingerprintHash?: string;
-    controlDescriptor?: DesktopStationControlDescriptorV1;
   }): Promise<DesktopStationProfilePreview> {
     exactKeys(input as unknown as Record<string, unknown>, [
-      "draftId", "expectedRevision", "model", "expectedRuntimeFingerprintHash", "controlDescriptor",
+      "draftId", "expectedRevision", "expectedRuntimeFingerprintHash",
     ], "Station profile preview request");
     if (
       !UUID_PATTERN.test(input.draftId) || !Number.isInteger(input.expectedRevision) || input.expectedRevision < 1 ||
@@ -659,8 +672,12 @@ export class DesktopStationProfileRevisionService {
       },
       proposedStationRevisionId: built.proposedStationRevisionId,
     };
-    this.options.driverAssistant.withDraftRevisionLock(input.draftId, input.expectedRevision, (current) => {
-      if (draftSnapshotSha256(current) !== built.draftSnapshotSha256) {
+    this.options.driverAssistant.withProfileCandidateLock(
+      input.draftId,
+      input.expectedRevision,
+      built.candidate.candidateSha256,
+      ({ draft, candidate }) => {
+      if (draftSnapshotSha256(draft, candidate) !== built.draftSnapshotSha256) {
         throw new Error("Station draft changed before the preview token could be issued.");
       }
       this.assertRuntimeStillCurrent(built);
@@ -721,8 +738,6 @@ export class DesktopStationProfileRevisionService {
       const built = await this.buildAuthoritative({
         draftId: input.draftId,
         expectedRevision: input.expectedRevision,
-        model: payload.previewIdentity.normalizedModel,
-        controlDescriptor: payload.previewIdentity.controlDescriptor ?? undefined,
         expectedRuntimeFingerprintHash: payload.previewIdentity.runtimeFingerprint.fingerprintHash,
       });
       if (!built.identity || !built.proposedStationRevisionId || built.proposedStationRevisionId !== payload.proposedStationRevisionId) {
@@ -742,8 +757,12 @@ export class DesktopStationProfileRevisionService {
         throw new Error("Station validation token is unavailable or invalid for this draft.");
       }
       let revision!: DesktopStationRevision;
-      this.options.driverAssistant.withDraftRevisionLock(input.draftId, input.expectedRevision, (current) => {
-        if (draftSnapshotSha256(current) !== built.draftSnapshotSha256) {
+      this.options.driverAssistant.withProfileCandidateLock(
+        input.draftId,
+        input.expectedRevision,
+        built.candidate.candidateSha256,
+        ({ draft, candidate }) => {
+        if (draftSnapshotSha256(draft, candidate) !== built.draftSnapshotSha256) {
           throw new Error("Station draft changed before the immutable revision commit point.");
         }
         this.assertRuntimeStillCurrent(built);
@@ -1155,14 +1174,18 @@ export class DesktopStationProfileRevisionService {
   private async buildAuthoritative(input: {
     draftId: string;
     expectedRevision: number;
-    model: DesktopStructuredStationV1;
     expectedRuntimeFingerprintHash?: string;
-    controlDescriptor?: DesktopStationControlDescriptorV1;
   }): Promise<AuthoritativeBuild> {
-    const draft = this.options.driverAssistant.getDraft(input.draftId);
+    const profileState = this.options.driverAssistant.getProfileCandidate(input.draftId);
+    const draft = profileState.draft;
     if (draft.revision !== input.expectedRevision) throw new Error("Station draft changed; reload it before previewing.");
-    const snapshotHash = draftSnapshotSha256(draft);
-    const revisionIds = referencedDriverRevisionIds(input.model);
+    if (!profileState.candidate) throw new Error("Save the Station profile candidate before previewing.");
+    if (profileState.stale || profileState.candidate.draftRevision !== draft.revision) {
+      throw new Error("Station profile candidate is stale; review and save it again before previewing.");
+    }
+    const candidate = profileState.candidate;
+    const snapshotHash = draftSnapshotSha256(draft, candidate);
+    const revisionIds = referencedDriverRevisionIds(candidate.model);
     const staticCapabilities = this.options.driverAssistant.resolveReviewedStaticCapabilities({
       draftId: input.draftId,
       expectedRevision: input.expectedRevision,
@@ -1174,9 +1197,9 @@ export class DesktopStationProfileRevisionService {
     if (input.expectedRuntimeFingerprintHash && input.expectedRuntimeFingerprintHash !== fingerprintBeforeValidation.fingerprintHash) {
       throw new Error("Selected runtime environment changed after the expected fingerprint was recorded.");
     }
-    const structuredModelSha256 = sha256(canonicalJson(input.model));
+    const structuredModelSha256 = sha256(canonicalJson(candidate.model));
     const capabilities = staticCapabilities.map((capability) => {
-      const instrumentModels = input.model.instruments.filter((instrument) => (
+      const instrumentModels = candidate.model.instruments.filter((instrument) => (
         instrument.driverRevisionId === capability.driver.driverRevisionId
       ));
       const reviewed = this.options.driverCapabilityService && instrumentModels.length > 0
@@ -1225,11 +1248,11 @@ export class DesktopStationProfileRevisionService {
       const capability = capabilityMap.get(driverRevisionId);
       if (!capability) throw new Error("Station model references an unresolved reviewed driver capability.");
       return capability.binding;
-    }).preview(input.model);
+    }).preview(candidate.model);
     const validation = await this.options.stationDraftService.validate({
       name: draft.name,
       stationYaml: builder.stationYaml,
-      ...(input.controlDescriptor ? { controlDescriptorJson: JSON.stringify(input.controlDescriptor) } : {}),
+      ...(candidate.controlDescriptor ? { controlDescriptorJson: JSON.stringify(candidate.controlDescriptor) } : {}),
     }, {
       pythonPath: fingerprintBeforeValidation.environment.pythonPath,
       executableRealPath: fingerprintBeforeValidation.python.executableRealPath,
@@ -1260,7 +1283,7 @@ export class DesktopStationProfileRevisionService {
       controlDescriptor = this.options.stationDraftService.parseValidatedControlDescriptor({
         name: draft.name,
         stationYaml: builder.stationYaml,
-        ...(input.controlDescriptor ? { controlDescriptorJson: JSON.stringify(input.controlDescriptor) } : {}),
+        ...(candidate.controlDescriptor ? { controlDescriptorJson: JSON.stringify(candidate.controlDescriptor) } : {}),
         validatedHash: validation.validatedHash,
         instrumentNames: validation.instruments.map((instrument) => instrument.name),
       }) ?? null;
@@ -1321,7 +1344,7 @@ export class DesktopStationProfileRevisionService {
       executionEvidence: executionEvidence(),
     };
     if (!importable || !qcodesValidation) {
-      return { draft, draftSnapshotSha256: snapshotHash, builder, capabilities, driverArtifacts, runtimeFingerprint, validation, controlDescriptor, preview };
+      return { draft, candidate, draftSnapshotSha256: snapshotHash, builder, capabilities, driverArtifacts, runtimeFingerprint, validation, controlDescriptor, preview };
     }
     const runtimeIdentity = withoutRuntimeTimestamp(runtimeFingerprint);
     const identity: StationRevisionIdentity = {
@@ -1351,6 +1374,7 @@ export class DesktopStationProfileRevisionService {
     const proposedStationRevisionId = sha256(canonicalJson(identity));
     return {
       draft,
+      candidate,
       draftSnapshotSha256: snapshotHash,
       builder,
       capabilities,

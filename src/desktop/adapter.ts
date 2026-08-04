@@ -1954,6 +1954,42 @@ export class DesktopAdapter {
           });
           return this.success(request, { draft }) as DesktopResponse<M>;
         }
+        case "station.assistant.candidate.get": {
+          const payload = request.payload as DesktopRequest<"station.assistant.candidate.get">["payload"];
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload) ||
+            Object.keys(payload).length !== 1 || Object.keys(payload)[0] !== "draftId" ||
+            typeof payload.draftId !== "string"
+          ) throw new Error("Station profile candidate get request is invalid or contains unknown fields.");
+          return this.success(request, this.stationDriverAssistantService.getProfileCandidate(payload.draftId)) as DesktopResponse<M>;
+        }
+        case "station.assistant.candidate.save": {
+          const payload = request.payload as DesktopRequest<"station.assistant.candidate.save">["payload"];
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload) ||
+            Object.keys(payload).length !== 5 ||
+            Object.keys(payload).some((key) => ![
+              "draftId", "expectedDraftRevision", "expectedCandidateRevision", "model", "controlDescriptor",
+            ].includes(key)) ||
+            typeof payload.draftId !== "string" ||
+            !Number.isInteger(payload.expectedDraftRevision) ||
+            (payload.expectedCandidateRevision !== null && !Number.isInteger(payload.expectedCandidateRevision)) ||
+            !payload.model || typeof payload.model !== "object" || Array.isArray(payload.model) ||
+            (payload.controlDescriptor !== null && (
+              !payload.controlDescriptor || typeof payload.controlDescriptor !== "object" || Array.isArray(payload.controlDescriptor)
+            ))
+          ) throw new Error("Station profile candidate save request is invalid or contains unknown fields.");
+          const result = this.stationDriverAssistantService.saveProfileCandidate(payload);
+          this.appendAudit("station", "Station profile candidate saved", {
+            draftId: result.draft.draftId,
+            draftRevision: result.draft.revision,
+            candidateRevision: result.candidate.candidateRevision,
+            candidateSha256: result.candidate.candidateSha256,
+            controlDescriptorPresent: result.candidate.controlDescriptor !== null,
+            userDriverCodeExecuted: false,
+          });
+          return this.success(request, result) as DesktopResponse<M>;
+        }
         case "station.assistant.draft.list": {
           const payload = request.payload as Record<string, unknown>;
           if (Object.keys(payload).length > 0) throw new Error("Station Assistant draft list request contains unknown fields.");
@@ -2146,6 +2182,13 @@ export class DesktopAdapter {
         }
         case "station.assistant.profile.preview": {
           const payload = request.payload as DesktopRequest<"station.assistant.profile.preview">["payload"];
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload) ||
+            Object.keys(payload).some((key) => !["draftId", "expectedRevision", "expectedRuntimeFingerprintHash"].includes(key)) ||
+            Object.keys(payload).length < 2 || Object.keys(payload).length > 3 ||
+            typeof payload.draftId !== "string" || !Number.isInteger(payload.expectedRevision) ||
+            (payload.expectedRuntimeFingerprintHash !== undefined && typeof payload.expectedRuntimeFingerprintHash !== "string")
+          ) throw new Error("Station profile preview request is invalid or contains unknown fields.");
           const preview = await this.stationProfileRevisionService.preview(payload);
           this.appendAudit("station", preview.validationToken ? "Station profile preview validated" : "Station profile preview rejected", {
             draftId: preview.draft.draftId,

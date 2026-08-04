@@ -242,7 +242,7 @@ function validateReferences(
   return valid;
 }
 
-function validateControlDescriptor(
+export function validateControlDescriptor(
   value: unknown,
   instrumentNames: ReadonlySet<string>,
 ): { descriptor?: DesktopStationControlDescriptorV1; issues: DesktopStationDraftIssue[] } {

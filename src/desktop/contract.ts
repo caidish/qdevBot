@@ -640,6 +640,17 @@ export interface DesktopStationAssistantImportSource {
   instruments: Array<{ name: string; driverType: string }>;
 }
 
+export interface DesktopStationAssistantProfileCandidate {
+  schemaVersion: "qdevbot.station-assistant-candidate/1";
+  draftId: string;
+  draftRevision: number;
+  candidateRevision: number;
+  model: DesktopStructuredStationV1;
+  controlDescriptor: DesktopStationControlDescriptorV1 | null;
+  candidateSha256: string;
+  updatedAt: string;
+}
+
 export interface DesktopStationAssistantAuditEntry {
   eventId: string;
   draftId: string;
@@ -1176,6 +1187,14 @@ export interface DesktopRequestPayloads {
   "station.assistant.catalog": Record<string, never>;
   "station.assistant.draft.save": { draftId?: string; expectedRevision?: number; name: string };
   "station.assistant.import.open": { stationId: string };
+  "station.assistant.candidate.get": { draftId: string };
+  "station.assistant.candidate.save": {
+    draftId: string;
+    expectedDraftRevision: number;
+    expectedCandidateRevision: number | null;
+    model: DesktopStructuredStationV1;
+    controlDescriptor: DesktopStationControlDescriptorV1 | null;
+  };
   "station.assistant.draft.list": Record<string, never>;
   "station.assistant.draft.get": { draftId: string };
   "station.assistant.audit.list": { draftId: string };
@@ -1237,9 +1256,7 @@ export interface DesktopRequestPayloads {
   "station.assistant.profile.preview": {
     draftId: string;
     expectedRevision: number;
-    model: DesktopStructuredStationV1;
     expectedRuntimeFingerprintHash?: string;
-    controlDescriptor?: DesktopStationControlDescriptorV1;
   };
   "station.assistant.revision.commit": {
     draftId: string;
@@ -1468,6 +1485,15 @@ export interface DesktopResponsePayloads {
   "station.assistant.catalog": { catalog: DesktopStationAssistantCatalog };
   "station.assistant.draft.save": { draft: DesktopStationAssistantDraft };
   "station.assistant.import.open": { draft: DesktopStationAssistantDraft };
+  "station.assistant.candidate.get": {
+    draft: DesktopStationAssistantDraft;
+    candidate: DesktopStationAssistantProfileCandidate | null;
+    stale: boolean;
+  };
+  "station.assistant.candidate.save": {
+    draft: DesktopStationAssistantDraft;
+    candidate: DesktopStationAssistantProfileCandidate;
+  };
   "station.assistant.draft.list": { drafts: DesktopStationAssistantDraft[] };
   "station.assistant.draft.get": { draft: DesktopStationAssistantDraft };
   "station.assistant.audit.list": { entries: DesktopStationAssistantAuditEntry[] };
@@ -1864,6 +1890,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.assistant.catalog": true,
   "station.assistant.draft.save": true,
   "station.assistant.import.open": true,
+  "station.assistant.candidate.get": true,
+  "station.assistant.candidate.save": true,
   "station.assistant.draft.list": true,
   "station.assistant.draft.get": true,
   "station.assistant.audit.list": true,
