@@ -115,6 +115,14 @@ async function installNavigationRecorder(page: Page, frame: Frame, captureMessag
   return frame;
 }
 
+async function sendHarnessCommand(frame: Frame, command: string) {
+  const input = frame.getByTestId("composer-input");
+  await expect(frame.getByTestId("send-button")).toBeVisible({ timeout: 120_000 });
+  await input.fill(command);
+  await frame.getByTestId("send-button").click();
+  await expect(input).toHaveValue("", { timeout: 120_000 });
+}
+
 type FormValues = {
   releaseHome: string;
   stationPath: string;
@@ -635,6 +643,45 @@ test.describe.serial("shipped CSP product journeys", () => {
 
     expect([...observed].sort()).toEqual([...EXPECTED_FORMS].sort());
     expect(await qdevbotWebview.evaluate(() => (globalThis as typeof globalThis & { __qdevbotCspViolations?: unknown[] }).__qdevbotCspViolations ?? [])).toEqual([]);
+  });
+
+  test("WB-HAR-PKG-01 maps the real CLI harness into the packaged Desktop state panel", async ({ qdevbotWebview, releaseHome }) => {
+    await ensureActiveTutorialControl(qdevbotWebview);
+    const harness = qdevbotWebview.getByTestId("harness-panel");
+    await expect(harness).toBeVisible();
+    if (!await harness.evaluate((element) => (element as HTMLDetailsElement).open)) {
+      await harness.locator("summary").click();
+    }
+
+    await sendHarnessCommand(qdevbotWebview, "/goal Packaged harness accounting proof --turn-budget 1");
+    await expect(qdevbotWebview.getByTestId("harness-goal")).toContainText("Packaged harness accounting proof", { timeout: 120_000 });
+    await expect(qdevbotWebview.getByTestId("harness-goal")).toContainText("1/1 turns");
+    await sendHarnessCommand(qdevbotWebview, "/goal cancel");
+    await expect(qdevbotWebview.getByTestId("harness-goal")).toContainText("none");
+
+    await sendHarnessCommand(qdevbotWebview, "/goal queue add Calibrate exact gate authority");
+    await sendHarnessCommand(qdevbotWebview, "/goal queue add Fit the verified trace");
+    await expect(qdevbotWebview.getByTestId("harness-queue")).toContainText("1. Calibrate exact gate authority");
+    await expect(qdevbotWebview.getByTestId("harness-queue")).toContainText("2. Fit the verified trace");
+
+    const plans = join(releaseHome, ".qdevbot", "workspace", "plans");
+    mkdirSync(plans, { recursive: true, mode: 0o700 });
+    writeFileSync(join(plans, "2026-08-05-packaged-harness-v1.md"), [
+      "- [x] Bind the exact Session",
+      "- [>] Verify Desktop projection",
+      "- [ ] Preserve immutable evidence",
+      "",
+    ].join("\n"), { mode: 0o600 });
+    await sendHarnessCommand(qdevbotWebview, "/model thinking xhigh");
+    await expect(qdevbotWebview.getByTestId("harness-model")).toContainText("openai/qdevbot-release-model · thinking xhigh");
+    await expect(qdevbotWebview.getByTestId("harness-plan")).toContainText("packaged-harness · v1");
+    await expect(qdevbotWebview.getByTestId("harness-plan")).toContainText("[completed] Bind the exact Session");
+    await expect(qdevbotWebview.getByTestId("harness-plan")).toContainText("[in_progress] Verify Desktop projection");
+    await expect(qdevbotWebview.getByTestId("harness-todos")).toContainText("Run the consented simulated gate scan");
+
+    await sendHarnessCommand(qdevbotWebview, "/model thinking medium");
+    await sendHarnessCommand(qdevbotWebview, "/goal queue clear");
+    await expect(qdevbotWebview.getByTestId("harness-queue")).toContainText("empty");
   });
 
   test("WB-HIST-PKG-01 runs and stops a real historical analysis kernel without disturbing control", async ({ qdevbotWebview }) => {

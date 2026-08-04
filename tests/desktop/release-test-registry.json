@@ -411,7 +411,7 @@
       "requiresRealComponents": ["packaged-app", "primary-workbench", "adapter", "jupyterlab", "advanced-terminal"],
       "paid": false,
       "trace": "retain-on-failure",
-      "requirements": ["UI-017", "UI-021", "UI-030", "UI-043", "GATE-ATTEST-001"]
+      "requirements": ["UI-017", "UI-021", "UI-024", "UI-025", "UI-030", "UI-043", "GATE-PARITY-001", "GATE-ATTEST-001"]
     },
     {
       "id": "native-accessibility",
@@ -529,6 +529,7 @@
     { "id": "WB-CSP-PKG-03", "suite": "native-security", "file": "tests/desktop-release/security/csp-forms.spec.ts", "test": "WB-CSP-PKG-03 blocks requestSubmit and submit to every prohibited target" },
     { "id": "WB-CSP-PKG-04", "suite": "native-security", "file": "tests/desktop-release/security/csp-forms.spec.ts", "test": "WB-CSP-PKG-04 survives a submit handler that throws before cancellation" },
     { "id": "WB-CSP-PKG-05", "suite": "native-simulated-csp", "file": "tests/desktop-release/e2e/csp-product-journeys.spec.ts", "test": "WB-CSP-PKG-05 keeps form navigation blocked while real Jupyter and Terminal execute" },
+    { "id": "WB-HAR-PKG-01", "suite": "native-simulated-csp", "file": "tests/desktop-release/e2e/csp-product-journeys.spec.ts", "test": "WB-HAR-PKG-01 maps the real CLI harness into the packaged Desktop state panel" },
     { "id": "WB-HIST-PKG-01", "suite": "native-simulated-csp", "file": "tests/desktop-release/e2e/csp-product-journeys.spec.ts", "test": "WB-HIST-PKG-01 runs and stops a real historical analysis kernel without disturbing control" },
     { "id": "WB-PKG-PERF-01", "suite": "native-performance", "file": "tests/desktop-release/package/performance.spec.ts", "test": "WB-PKG-PERF-01 independently meets every cold-start/layout/asset/DOM/CPU/physical-footprint/reload and single-attachment budget" },
     { "id": "WB-PKG-SEC-01", "suite": "native-security", "file": "tests/desktop-release/security/package-boundaries.spec.ts", "test": "WB-PKG-SEC-01 cryptographically attests the package, process, frame, and product-oracle-hook boundary" },
@@ -571,8 +572,8 @@
     { "id": "UI-021", "title": "Embedded JupyterLab 4.2+", "coveredBy": ["codeoss-unit", "real-runtime", "native-simulated-journey", "native-simulated-boundaries", "native-simulated-csp"] },
     { "id": "UI-022", "title": "Project file tabs", "coveredBy": ["integration"] },
     { "id": "UI-023", "title": "Agent transcript", "coveredBy": ["contracts", "integration", "native-simulated-journey", "native-paid"] },
-    { "id": "UI-024", "title": "Harness state presentation", "coveredBy": ["contracts", "integration"] },
-    { "id": "UI-025", "title": "CLI command parity UX", "coveredBy": ["contracts", "integration"] },
+    { "id": "UI-024", "title": "Harness state presentation", "coveredBy": ["contracts", "integration", "native-simulated-csp"] },
+    { "id": "UI-025", "title": "CLI command parity UX", "coveredBy": ["contracts", "integration", "native-simulated-csp"] },
     { "id": "UI-026", "title": "Instrument List floating window", "coveredBy": ["integration", "native-simulated-journey"] },
     { "id": "UI-027", "title": "Measurement Dashboard floating window", "coveredBy": ["integration", "native-simulated-journey"] },
     { "id": "UI-028", "title": "Dashboard layout/template", "coveredBy": ["contracts", "integration"] },
@@ -591,7 +592,7 @@
     { "id": "UI-041", "title": "Notifications", "coveredBy": ["contracts", "integration", "codeoss-unit", "codeoss-fixture", "native-simulated-journey", "native-simulated-boundaries"] },
     { "id": "UI-042", "title": "Accessibility", "coveredBy": ["integration", "codeoss-fixture", "native-accessibility"] },
     { "id": "UI-043", "title": "Managed-runtime setup and packaging", "coveredBy": ["integration", "codeoss-unit", "real-runtime", "codeoss-fixture", "native-package", "native-simulated-journey", "native-simulated-boundaries", "native-simulated-csp", "native-security", "native-performance"] },
-    { "id": "GATE-PARITY-001", "title": "CLI/Desktop semantic parity", "coveredBy": ["compile", "contracts", "integration"] },
+    { "id": "GATE-PARITY-001", "title": "CLI/Desktop semantic parity", "coveredBy": ["compile", "contracts", "integration", "native-simulated-csp"] },
     { "id": "GATE-NOREPLAY-001", "title": "Recovery never replays an uncertain hardware action", "coveredBy": ["contracts", "integration", "codeoss-unit", "real-runtime", "device-write-fence-runtime", "native-simulated-journey", "native-simulated-boundaries"] },
     { "id": "GATE-PAID-001", "title": "Exact paid model and xhigh effort", "coveredBy": ["native-paid"] },
     { "id": "GATE-SECRET-001", "title": "Credential containment and redaction", "coveredBy": ["contracts", "integration", "codeoss-unit", "native-security", "native-paid"] },

@@ -10,7 +10,7 @@ import { getQdevBotDir, initializeUserDir, isInitialized, type MCPServerConfig }
 import { subscribeToSession } from "../events.js";
 import { runSessionMaintenance } from "../session-maintenance.js";
 import { computeBudgetReport, GoalStore } from "../goal/store.js";
-import { readLatestPlanArtifact } from "../planning/plan-artifacts.js";
+import { readLatestPlanArtifact, readPlanArtifact } from "../planning/plan-artifacts.js";
 import { TodoStore } from "../planning/store.js";
 import { matchCommandsWithInfo } from "../tui/commands.js";
 import {
@@ -246,6 +246,39 @@ function currentSessionBranch(entries: SessionEntry[]): SessionEntry[] {
   return branch.reverse();
 }
 
+function historicalPlanArtifactPath(branch: SessionEntry[]): string | null {
+  const planCalls = new Set<string>();
+  let latest: string | null = null;
+  for (const entry of branch) {
+    if (entry.type !== "message") continue;
+    const message = entry.message as unknown as Record<string, unknown>;
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      for (const rawPart of message.content) {
+        if (!rawPart || typeof rawPart !== "object") continue;
+        const part = rawPart as Record<string, unknown>;
+        if (part.type === "toolCall" && part.name === "plan" && typeof part.id === "string") {
+          planCalls.add(part.id);
+        }
+      }
+      continue;
+    }
+    if (
+      message.role !== "toolResult"
+      || message.isError === true
+      || typeof message.toolCallId !== "string"
+      || !planCalls.has(message.toolCallId)
+    ) continue;
+    const text = sessionContentText(message.content);
+    try {
+      const result = JSON.parse(text) as Record<string, unknown>;
+      if (!("error" in result) && typeof result.filepath === "string") latest = result.filepath;
+    } catch {
+      // Only the plan tool's canonical JSON result is authoritative evidence.
+    }
+  }
+  return latest;
+}
+
 function sessionViewItems(entries: SessionEntry[]): { items: DesktopSessionViewItem[]; truncated: boolean } {
   const items: DesktopSessionViewItem[] = [];
   const toolItems = new Map<string, number>();
@@ -350,6 +383,7 @@ function historicalHarnessState(
   const todos = new TodoStore(agentSessionId, { todosDir: join(agentStateDirectory, "todos") }).load();
   const workspacePath = join(agentStateDirectory, "workspace");
   const branch = currentSessionBranch(entries);
+  const planArtifactPath = historicalPlanArtifactPath(branch);
   const modelChange = [...branch].reverse().find((entry) => entry.type === "model_change");
   const thinkingChange = [...branch].reverse().find((entry) => entry.type === "thinking_level_change");
   const fallbackSeparator = session.model.indexOf("/");
@@ -380,7 +414,7 @@ function historicalHarnessState(
     context: null,
     memory: { categories: [] },
     mcp: { connected: false, toolNames: [] },
-    plan: existsSync(workspacePath) ? readLatestPlanArtifact(workspacePath) : null,
+    plan: planArtifactPath ? readPlanArtifact(workspacePath, planArtifactPath) : null,
     workspace: { path: workspacePath },
     approval: { pending: false },
   };

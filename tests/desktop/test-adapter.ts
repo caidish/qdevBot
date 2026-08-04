@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -540,6 +540,10 @@ describe("DesktopAdapter", () => {
         { type: "toolCall", id: "call-1", name: "qcodes_get_parameter", arguments: { instrument: "gate", parameter: "voltage" } },
       ], timestamp: Date.parse("2026-07-29T00:00:02.000Z"), stopReason: "toolUse", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, provider: "openai", model: "gpt-5.6-terra", api: "openai-completions" } },
       { type: "message", id: "entry-tool", parentId: "entry-assistant", timestamp: "2026-07-29T00:00:03.000Z", message: { role: "toolResult", toolCallId: "call-1", toolName: "qcodes_get_parameter", content: [{ type: "text", text: "0.125 V" }], isError: false, timestamp: Date.parse("2026-07-29T00:00:03.000Z") } },
+      { type: "message", id: "entry-plan", parentId: "entry-tool", timestamp: "2026-07-29T00:00:04.000Z", message: { role: "assistant", content: [
+        { type: "toolCall", id: "call-plan", name: "plan", arguments: { plan_name: "gate map", version: "v3" } },
+      ], timestamp: Date.parse("2026-07-29T00:00:04.000Z"), stopReason: "toolUse", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, provider: "openai", model: "gpt-5.6-terra", api: "openai-completions" } },
+      { type: "message", id: "entry-plan-result", parentId: "entry-plan", timestamp: "2026-07-29T00:00:05.000Z", message: { role: "toolResult", toolCallId: "call-plan", toolName: "plan", content: [{ type: "text", text: JSON.stringify({ filepath: join(agentStateDirectory, "workspace", "plans", "2026-07-29-gate-map-v3.md"), plan_name: "gate map", version: "v3" }) }], isError: false, timestamp: Date.parse("2026-07-29T00:00:05.000Z") } },
     ];
     const goalStore = new GoalStore("pi-session", { goalsDir: join(agentStateDirectory, "goals") });
     goalStore.create({
@@ -556,7 +560,12 @@ describe("DesktopAdapter", () => {
     ]);
     const plansPath = join(agentStateDirectory, "workspace", "plans");
     mkdirSync(plansPath, { recursive: true });
-    writeFileSync(join(plansPath, "2026-07-29-gate-map-v3.md"), "- [x] Read gate\n- [>] Fit trace\n");
+    const historicalPlanPath = join(plansPath, "2026-07-29-gate-map-v3.md");
+    writeFileSync(historicalPlanPath, "- [x] Read gate\n- [>] Fit trace\n");
+    const unrelatedNewerPlanPath = join(plansPath, "2026-07-30-other-session-v1.md");
+    writeFileSync(unrelatedNewerPlanPath, "- [ ] Must not leak into this Session\n");
+    utimesSync(historicalPlanPath, new Date("2026-07-29T00:00:00.000Z"), new Date("2026-07-29T00:00:00.000Z"));
+    utimesSync(unrelatedNewerPlanPath, new Date("2026-07-30T00:00:00.000Z"), new Date("2026-07-30T00:00:00.000Z"));
     writeFileSync(sessionRef, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
     project.updateSession(sourceSession.sessionId, { qdevbotSessionRef: sessionRef });
     const initialized = await adapter.handle(request("initialize", { projectPath }));
@@ -579,6 +588,7 @@ describe("DesktopAdapter", () => {
           { kind: "thinking", text: "checking constraints" },
           { kind: "assistant", text: "Reading the gate." },
           { kind: "tool", toolCallId: "call-1", name: "qcodes_get_parameter", status: "done", isError: false },
+          { kind: "tool", toolCallId: "call-plan", name: "plan", status: "done", isError: false },
         ],
         harness: {
           goal: {
