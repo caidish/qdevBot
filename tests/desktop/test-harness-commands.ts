@@ -93,6 +93,18 @@ describe("Desktop harness command parity", () => {
     expect(item.prompt).toHaveBeenCalledWith("measure the device");
   });
 
+  it("reports the effective thinking level when the current model clamps xhigh", async () => {
+    const item = fixture();
+    (item.bot.session.setThinkingLevel as ReturnType<typeof vi.fn>).mockImplementation((level: string) => {
+      (item.bot.session as unknown as { thinkingLevel: string }).thinkingLevel = level === "xhigh" ? "high" : level;
+    });
+
+    await item.executor.submit("/model thinking xhigh");
+
+    expect(item.emitText).toHaveBeenCalledWith("Thinking level set to: high (xhigh is unavailable for the current model)");
+    expect(item.emitState).toHaveBeenCalledOnce();
+  });
+
   it("steers all input during an active Agent turn like the TUI", async () => {
     const item = fixture();
     item.executor.setAgentTurnRunning(true);
@@ -253,6 +265,9 @@ describe("Desktop harness command parity", () => {
 
   it("changes thinking through the existing AgentSession model surface", async () => {
     const item = fixture();
+    (item.bot.session.setThinkingLevel as ReturnType<typeof vi.fn>).mockImplementation((level: string) => {
+      (item.bot.session as unknown as { thinkingLevel: string }).thinkingLevel = level;
+    });
     await item.executor.submit("/model thinking xhigh");
     expect(item.bot.session.setThinkingLevel).toHaveBeenCalledWith("xhigh");
     expect(item.emitText).toHaveBeenCalledWith("Thinking level set to: xhigh");

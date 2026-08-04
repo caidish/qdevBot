@@ -527,8 +527,14 @@ export function App({ botSession }: AppProps) {
               return;
             }
             botSession.session.setThinkingLevel(level);
-            dispatch({ type: "SESSION_READY", modelName: state.modelName, thinkingLevel: level });
-            dispatch({ type: "SYSTEM_MESSAGE", text: `Thinking level set to: ${level}` });
+            const effectiveLevel = botSession.session.thinkingLevel;
+            dispatch({ type: "SESSION_READY", modelName: state.modelName, thinkingLevel: effectiveLevel });
+            dispatch({
+              type: "SYSTEM_MESSAGE",
+              text: effectiveLevel === level
+                ? `Thinking level set to: ${effectiveLevel}`
+                : `Thinking level set to: ${effectiveLevel} (${level} is unavailable for the current model)`,
+            });
             return;
           }
 

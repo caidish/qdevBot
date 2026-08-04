@@ -673,7 +673,8 @@ test.describe.serial("shipped CSP product journeys", () => {
       "",
     ].join("\n"), { mode: 0o600 });
     await sendHarnessCommand(qdevbotWebview, "/model thinking xhigh");
-    await expect(qdevbotWebview.getByTestId("harness-model")).toContainText("openai/qdevbot-release-model · thinking xhigh");
+    await expect(qdevbotWebview.getByTestId("harness-model")).toContainText("openai/qdevbot-deterministic · thinking high");
+    await expect(qdevbotWebview.getByTestId("agent-stream")).toContainText("xhigh is unavailable for the current model");
     await expect(qdevbotWebview.getByTestId("harness-plan")).toContainText("packaged-harness · v1");
     await expect(qdevbotWebview.getByTestId("harness-plan")).toContainText("[completed] Bind the exact Session");
     await expect(qdevbotWebview.getByTestId("harness-plan")).toContainText("[in_progress] Verify Desktop projection");

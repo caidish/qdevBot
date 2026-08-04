@@ -232,7 +232,10 @@ export class DesktopHarnessCommandExecutor {
         return;
       }
       this.bot.session.setThinkingLevel(level);
-      this.callbacks.emitText(`Thinking level set to: ${level}`);
+      const effectiveLevel = this.bot.session.thinkingLevel;
+      this.callbacks.emitText(effectiveLevel === level
+        ? `Thinking level set to: ${effectiveLevel}`
+        : `Thinking level set to: ${effectiveLevel} (${level} is unavailable for the current model)`);
       this.callbacks.emitState();
       return;
     }
