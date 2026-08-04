@@ -548,6 +548,8 @@ Planned support and spec locations:
 | `WB-CSP-PKG-05` | Managed JupyterLab opens the pinned notebook and executes a simulator cell while the outer form-capable sandbox remains constrained by `form-action 'none'`; no Jupyter-specific relaxation is added. |
 | `WB-HAR-PKG-01` | The packaged app sends raw `/goal`, Goal Queue, and `/model thinking` commands through the real CLI harness, then displays exact goal accounting, one-based queue order, Todo, immutable Plan, and Model/Thinking state in Desktop. |
 | `WB-HIST-PKG-01` | With a separate control Experiment still running, a historical Experiment starts a real analysis kernel with no Station, QCoDeS instruments, or InstrMCP, and `/exit` stops only that analysis Session. |
+| `WB-SIM-PKG-01` | The packaged simulator journey covers plan, real Jupyter consent and execution, live measurement/dashboard/data, recovery without replay, and authoritative Stop. |
+| `WB-PAID-PKG-01` | The packaged paid journey sends exactly `gpt-5.6-terra` with `xhigh`, receives the exact response model, and proves credential containment. |
 | `WB-PKG-PERF-01` | Meets every budget in section 10.1 with exactly one host/frame/router/mount throughout reload sampling. |
 | `WB-PKG-SEC-01` | Fresh isolated HOME/user-data, extension lockdown, process/env/argv containment, real frame boundaries, package hashes, and credential scan pass. |
 

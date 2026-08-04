@@ -285,6 +285,11 @@ export function validateReleaseRegistry(registry, repoRoot) {
   }
   for (const id of expectedOracleIds) if (!oracleIds.has(id)) errors.push(`approved oracle is missing: ${id}`);
   for (const id of oracleIds) if (!expectedOracleIds.includes(id)) errors.push(`oracle is not present in the approved plan: ${id}`);
+  for (const suite of suites) {
+    if (suite.finalProductEvidence && !oracles.some((oracle) => oracle?.manual !== true && oracle?.suite === suite.id)) {
+      errors.push(`${suite.id}: finalProductEvidence requires at least one exact automated oracle`);
+    }
+  }
   const executableDeclarations = new Map();
   for (const suite of suites) {
     for (const file of suite.files ?? []) {

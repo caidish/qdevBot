@@ -40,7 +40,7 @@ function packageProcessContainsSecret(rootPid: number, secret: string): boolean 
   });
 }
 
-test("the packaged journey sends exactly gpt-5.6-terra with xhigh and contains its credential", async ({ nativeApp, appWindow, qdevbotWebview, releaseHome, releaseModel }, testInfo) => {
+test("WB-PAID-PKG-01 sends exactly gpt-5.6-terra with xhigh and contains its credential", async ({ nativeApp, appWindow, qdevbotWebview, releaseHome, releaseModel }, testInfo) => {
   test.setTimeout(900_000);
   expect(process.env.QDEVBOT_NATIVE_TRACE_POLICY).toBe("off");
   expect(releaseModel?.kind).toBe("paid");

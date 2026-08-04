@@ -76,7 +76,7 @@ test.describe.serial("packaged simulated-Station journey", () => {
     await expect(qdevbotWebview.getByTestId("action-tutorial")).toBeVisible();
   });
 
-  test("runs plan, real Jupyter consent, simulated measurement, data, dashboard, recovery, and Stop", async ({ appWindow, qdevbotWebview, releaseHome, releaseModel }, testInfo) => {
+  test("WB-SIM-PKG-01 runs plan, real Jupyter consent, simulated measurement, data, dashboard, recovery, and Stop", async ({ appWindow, qdevbotWebview, releaseHome, releaseModel }, testInfo) => {
     expect(releaseModel?.kind).toBe("deterministic");
     let measurementId: string;
     try {

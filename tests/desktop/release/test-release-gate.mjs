@@ -136,7 +136,7 @@ function packageFixture(t) {
 test("the checked-in release registry is valid and complete", () => {
   const result = validateReleaseRegistry(registry, repoRoot);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.counts, { requirements: 50, suites: 19, files: 108, oracles: 82 });
+  assert.deepEqual(result.counts, { requirements: 50, suites: 19, files: 108, oracles: 84 });
 });
 
 test("registry validation fails closed on a missing registered file", () => {
@@ -191,6 +191,10 @@ test("registry validation rejects false final-product evidence and undeclared fi
   const productMock = clone();
   productMock.suites.find((entry) => entry.id === "native-simulated-journey").allowedProductMocks = ["fake-adapter"];
   assert.match(validateReleaseRegistry(productMock, repoRoot).errors.join("\n"), /forbids product mocks|product-authored mocks/);
+
+  const noExactFinalOracle = clone();
+  noExactFinalOracle.oracles = noExactFinalOracle.oracles.filter((entry) => entry.suite !== "native-paid");
+  assert.match(validateReleaseRegistry(noExactFinalOracle, repoRoot).errors.join("\n"), /native-paid: finalProductEvidence requires at least one exact automated oracle/);
 
   const externalFixture = clone();
   externalFixture.suites.find((entry) => entry.id === "native-security").allowedExternalBoundaryFixtures = ["deterministic-model-provider"];
