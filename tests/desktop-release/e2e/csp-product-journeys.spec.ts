@@ -646,7 +646,7 @@ test.describe.serial("shipped CSP product journeys", () => {
   });
 
   test("WB-HAR-PKG-01 maps the real CLI harness into the packaged Desktop state panel", async ({ qdevbotWebview, releaseHome }) => {
-    await ensureActiveTutorialControl(qdevbotWebview);
+    await ensureTutorialResult(qdevbotWebview);
     const harness = qdevbotWebview.getByTestId("harness-panel");
     await expect(harness).toBeVisible();
     if (!await harness.evaluate((element) => (element as HTMLDetailsElement).open)) {
