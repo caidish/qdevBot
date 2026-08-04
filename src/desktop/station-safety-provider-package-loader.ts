@@ -24,6 +24,16 @@ interface ReviewedProviderPackageManifest {
   reviewed: true;
 }
 
+export type ReviewedStationSafetyProviderPackageInspection = Readonly<Pick<
+  ReviewedProviderPackageManifest,
+  "providerId" | "providerRevision" | "implementationSha256" | "provenance"
+>>;
+
+interface ReviewedStationSafetyProviderPackageContents {
+  manifest: ReviewedProviderPackageManifest;
+  source: Buffer;
+}
+
 function readStablePrivateFile(path: string, label: string): Buffer {
   const before = lstatSync(path);
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
@@ -75,16 +85,12 @@ function exactManifest(value: unknown): ReviewedProviderPackageManifest {
   return manifest as ReviewedProviderPackageManifest;
 }
 
-export async function loadReviewedStationSafetyProviderPackage(input: {
+function readReviewedStationSafetyProviderPackage(input: {
   configDirectory: string;
   providerId: string;
   providerRevision: string;
   implementationSha256: string;
-}): Promise<{
-  provider: DesktopStationSafetyProvider;
-  implementationSha256: string;
-  provenance: "station-owned-reviewed-package";
-}> {
+}): ReviewedStationSafetyProviderPackageContents {
   if (!PROVIDER_ID.test(input.providerId) || !SHA256.test(input.providerRevision) || !SHA256.test(input.implementationSha256)) {
     throw new Error("Reviewed Station safety provider package identity is invalid.");
   }
@@ -123,6 +129,54 @@ export async function loadReviewedStationSafetyProviderPackage(input: {
   if (sourceSha256 !== manifest.providerRevision || sourceSha256 !== manifest.implementationSha256) {
     throw new Error("Reviewed Station safety provider entrypoint no longer matches its exact reviewed hash.");
   }
+  return { manifest, source };
+}
+
+/**
+ * Checks the exact reviewed package authority without importing or executing
+ * its entrypoint. Runtime loading remains a separate, explicitly authorized
+ * operation.
+ */
+export function inspectReviewedStationSafetyProviderPackage(input: {
+  configDirectory: string;
+  providerId: string;
+  providerRevision: string;
+  implementationSha256: string;
+}): ReviewedStationSafetyProviderPackageInspection {
+  const { manifest } = readReviewedStationSafetyProviderPackage(input);
+  return Object.freeze({
+    providerId: manifest.providerId,
+    providerRevision: manifest.providerRevision,
+    implementationSha256: manifest.implementationSha256,
+    provenance: manifest.provenance,
+  });
+}
+
+export function isReviewedStationSafetyProviderPackageAvailable(input: {
+  configDirectory: string;
+  providerId: string;
+  providerRevision: string;
+  implementationSha256: string;
+}): boolean {
+  try {
+    inspectReviewedStationSafetyProviderPackage(input);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadReviewedStationSafetyProviderPackage(input: {
+  configDirectory: string;
+  providerId: string;
+  providerRevision: string;
+  implementationSha256: string;
+}): Promise<{
+  provider: DesktopStationSafetyProvider;
+  implementationSha256: string;
+  provenance: "station-owned-reviewed-package";
+}> {
+  const { manifest, source } = readReviewedStationSafetyProviderPackage(input);
   const module = await import(`data:text/javascript;base64,${source.toString("base64")}`) as {
     default?: unknown;
   };

@@ -60,6 +60,7 @@ import { DesktopStationDraftService } from "./station-draft-service.js";
 import { DesktopStationDriverAssistantService } from "./station-driver-assistant-service.js";
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "./station-promotion-service.js";
+import { isReviewedStationSafetyProviderPackageAvailable } from "./station-safety-provider-package-loader.js";
 import { DesktopStationDriverProbeService } from "./station-driver-probe-service.js";
 import { DesktopStationConnectivityService } from "./station-connectivity-service.js";
 import {
@@ -853,6 +854,11 @@ export class DesktopAdapter {
     this.stationHealthService = new DesktopStationHealthService({ credentialStore: this.credentialStore });
     this.stationDraftService = options.stationDraftService ?? new DesktopStationDraftService(
       () => this.runtimeEnvironmentService.getSelectedPythonPath(),
+      undefined,
+      (providerId, providerRevision) => (
+        providerId === SIMULATED_STATION_PROVIDER_ID
+        && providerRevision === SIMULATED_STATION_PROVIDER_REVISION
+      ) || this.hasReviewedStationSafetyProviderPackage(providerId, providerRevision),
     );
     this.stationDriverAssistantService = options.stationDriverAssistantService ?? new DesktopStationDriverAssistantService(
       join(this.configService.configDirectory, "stations"),
@@ -3017,9 +3023,20 @@ export class DesktopAdapter {
         stationDraftService: this.stationDraftService,
         runtimeEnvironmentService: this.runtimeEnvironmentService,
         stationRegistry: this.requireStationRegistry(),
+        providerResolver: (providerId, providerRevision) =>
+          this.hasReviewedStationSafetyProviderPackage(providerId, providerRevision),
       });
     }
     return this.stationPromotionService;
+  }
+
+  private hasReviewedStationSafetyProviderPackage(providerId: string, providerRevision: string): boolean {
+    return isReviewedStationSafetyProviderPackageAvailable({
+      configDirectory: this.configService.configDirectory,
+      providerId,
+      providerRevision,
+      implementationSha256: providerRevision,
+    });
   }
 
   private requireStationDriverProbeService(): DesktopStationDriverProbeService {
