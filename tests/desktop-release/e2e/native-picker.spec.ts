@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test, expect } from "../support/native-app.js";
 import { cancelQdevbotNativePanel, selectInQdevbotNativePanel } from "../support/macos-native-dialog.js";
@@ -64,6 +64,8 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
     const output = join(fixtures, "external.csv");
     const driver = join(fixtures, "driver.py");
     for (const directory of [fixtures, openProject, newProject, runtime, diagnosticsDirectory]) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const preservedFile = join(openProject, "existing-lab-notes.txt");
+    writeFileSync(preservedFile, "preserve this existing content\n", { mode: 0o600 });
     for (const [path, contents] of [[output, "x,y\n1,2\n"], [driver, "from qcodes import Instrument\n"]]) {
       writeFileSync(path, contents, { mode: 0o600 });
     }
@@ -81,6 +83,16 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
 
     await qdevbotWebview.getByTestId("action-open").click();
     await choose("open-browse", "open-project-path", openProject);
+    await qdevbotWebview.getByTestId("open-project-submit").click();
+    await expect(qdevbotWebview.getByTestId("init-confirm")).toContainText("Existing contents are preserved");
+    await qdevbotWebview.getByTestId("init-confirm-yes").click();
+    await expect(qdevbotWebview.getByTestId("agent-pane")).toBeVisible();
+    expect(readFileSync(preservedFile, "utf8")).toBe("preserve this existing content\n");
+    for (const path of ["experiments", "data", "artifacts", ".qdevbot/project.json"]) {
+      expect(existsSync(join(openProject, path)), `${path} must be initialized without replacing existing content`).toBe(true);
+    }
+    await qdevbotWebview.getByTestId("nav-close-project").click();
+    await expect(qdevbotWebview.getByTestId("action-new")).toBeEnabled();
     await qdevbotWebview.getByTestId("action-new").click();
     await choose("new-project-browse", "new-project-path", newProject);
     await qdevbotWebview.getByTestId("action-stations").click();
