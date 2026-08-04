@@ -1,5 +1,5 @@
 import { createConnection, type Socket } from "node:net";
-import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -11,6 +11,7 @@ import {
   type DesktopResponse,
 } from "../../src/desktop/contract.js";
 import { startDesktopSupervisorServer } from "../../src/desktop/supervisor-server.js";
+import { DesktopConfigService } from "../../src/desktop/config-service.js";
 
 const roots: string[] = [];
 
@@ -22,6 +23,20 @@ function request(requestId: string): DesktopRequest {
     method: "project.recent.list",
     payload: {},
   };
+}
+
+function projectRequest(
+  requestId: string,
+  method: "project.create" | "project.recent.list",
+  payload: Record<string, unknown>,
+): DesktopRequest {
+  return {
+    schemaVersion: DESKTOP_SCHEMA_VERSION,
+    requestId,
+    sessionId: null,
+    method,
+    payload,
+  } as DesktopRequest;
 }
 
 async function connect(path: string): Promise<Socket> {
@@ -43,11 +58,63 @@ async function exchange(socket: Socket, envelope: unknown): Promise<DesktopRespo
   return message;
 }
 
+async function exchangeResponse(socket: Socket, envelope: unknown, requestId: string): Promise<DesktopResponse> {
+  const lines = createInterface({ input: socket, crlfDelay: Infinity, terminal: false });
+  const result = new Promise<DesktopResponse>((resolve) => {
+    lines.on("line", (line) => {
+      const message = JSON.parse(line) as DesktopResponse | DesktopEvent;
+      if ("requestId" in message && message.requestId === requestId) resolve(message);
+    });
+  });
+  socket.write(`${JSON.stringify(envelope)}\n`);
+  const message = await result;
+  lines.close();
+  return message;
+}
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 describe("Desktop supervisor socket server", () => {
+  it("keeps recent Projects inside an explicitly isolated config boundary", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-isolated-"));
+    roots.push(root);
+    const runtimeDirectory = join(root, "runtime");
+    const configDirectory = join(root, "config");
+    const projectPath = join(root, "project");
+    const canonicalProjectPath = realpathSync(root) + "/project";
+    mkdirSync(configDirectory, { recursive: true, mode: 0o700 });
+    const supervisor = await startDesktopSupervisorServer({
+      runtimeDirectory,
+      configService: new DesktopConfigService(configDirectory),
+    });
+    try {
+      const socket = await connect(supervisor.socketPath);
+      expect(await exchangeResponse(socket, projectRequest("create", "project.create", {
+        path: projectPath,
+        name: "Isolated Project",
+      }), "create")).toMatchObject({ ok: true, payload: { project: { path: canonicalProjectPath } } });
+      expect(await exchangeResponse(
+        socket,
+        projectRequest("recent", "project.recent.list", {}),
+        "recent",
+      )).toMatchObject({
+        ok: true,
+        payload: { projects: [{ name: "Isolated Project", path: canonicalProjectPath }] },
+      });
+      socket.destroy();
+
+      const recentPath = join(configDirectory, "recent-projects.json");
+      expect(existsSync(recentPath)).toBe(true);
+      expect(JSON.parse(readFileSync(recentPath, "utf8"))).toMatchObject([
+        { name: "Isolated Project", path: canonicalProjectPath },
+      ]);
+    } finally {
+      await supervisor.close();
+    }
+  });
+
   it("keeps one adapter alive across client disconnect and reattach", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-"));
     roots.push(runtimeDirectory);

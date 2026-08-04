@@ -35,6 +35,8 @@ import { DesktopStationProfileRevisionService } from "../../src/desktop/station-
 import { DesktopStationPromotionService } from "../../src/desktop/station-promotion-service.js";
 import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
 import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support.mjs";
+import { GoalStore } from "../../src/goal/store.js";
+import { TodoStore } from "../../src/planning/store.js";
 
 const roots: string[] = [];
 
@@ -208,12 +210,15 @@ function setup(options: {
   frozenControlDescriptor?: DesktopStationControlDescriptorV1;
   liveObservability?: DesktopLiveObservabilitySnapshot;
   eventObserver?: (event: DesktopEvent) => void;
+  agentStateDirectory?: string;
 } = {}) {
   const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-adapter-")));
   roots.push(projectPath);
   const trustedConfigDirectory = `${projectPath}-trusted-config`;
+  const agentStateDirectory = options.agentStateDirectory ?? join(projectPath, "agent-state");
   roots.push(trustedConfigDirectory);
   const projectStore = DesktopProjectStore.create(projectPath, "Adapter Project");
+  mkdirSync(join(agentStateDirectory, "workspace"), { recursive: true });
   const stationRegistry = new DesktopStationRegistry(join(projectPath, "test-stations"));
   const station = stationRegistry.createSimulated(simulatedStationControlDescriptor(), "ready");
   let stationSnapshotId: string | undefined;
@@ -337,10 +342,12 @@ function setup(options: {
     stationDriverProbeService: options.stationDriverProbeService,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
+    agentStateDirectory,
     createRuntimeDriver: createRuntimeDriver as unknown as NonNullable<DesktopAdapterOptions["createRuntimeDriver"]>,
   });
   return {
     adapter,
+    agentStateDirectory,
     backendStationHealth,
     bridgeOptions,
     bridges,
@@ -515,13 +522,15 @@ describe("DesktopAdapter", () => {
   });
 
   it("hydrates the current branch of a linked persistent Session without accepting caller paths", async () => {
-    const { adapter, experiment, projectPath } = setup();
+    const { adapter, agentStateDirectory, experiment, projectPath } = setup();
     const project = DesktopProjectStore.open(projectPath);
     const sourceSession = project.getProject().experiments[0]!.sessions[0]!;
     const sessionRef = join(projectPath, "agent-history.jsonl");
     const records = [
       { type: "session", version: 3, id: "pi-session", timestamp: "2026-07-29T00:00:00.000Z", cwd: projectPath },
-      { type: "message", id: "entry-user", parentId: null, timestamp: "2026-07-29T00:00:01.000Z", message: { role: "user", content: "measure gate", timestamp: Date.parse("2026-07-29T00:00:01.000Z") } },
+      { type: "model_change", id: "entry-model", parentId: null, timestamp: "2026-07-29T00:00:00.100Z", provider: "openai", modelId: "gpt-5.6-terra" },
+      { type: "thinking_level_change", id: "entry-thinking", parentId: "entry-model", timestamp: "2026-07-29T00:00:00.200Z", thinkingLevel: "xhigh" },
+      { type: "message", id: "entry-user", parentId: "entry-thinking", timestamp: "2026-07-29T00:00:01.000Z", message: { role: "user", content: "measure gate", timestamp: Date.parse("2026-07-29T00:00:01.000Z") } },
       { type: "message", id: "entry-assistant", parentId: "entry-user", timestamp: "2026-07-29T00:00:02.000Z", message: { role: "assistant", content: [
         { type: "thinking", thinking: "checking constraints" },
         { type: "text", text: "Reading the gate." },
@@ -529,6 +538,22 @@ describe("DesktopAdapter", () => {
       ], timestamp: Date.parse("2026-07-29T00:00:02.000Z"), stopReason: "toolUse", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, provider: "openai", model: "gpt-5.6-terra", api: "openai-completions" } },
       { type: "message", id: "entry-tool", parentId: "entry-assistant", timestamp: "2026-07-29T00:00:03.000Z", message: { role: "toolResult", toolCallId: "call-1", toolName: "qcodes_get_parameter", content: [{ type: "text", text: "0.125 V" }], isError: false, timestamp: Date.parse("2026-07-29T00:00:03.000Z") } },
     ];
+    const goalStore = new GoalStore("pi-session", { goalsDir: join(agentStateDirectory, "goals") });
+    goalStore.create({
+      objective: "finish the gate map",
+      completionCriterion: "trace is fitted",
+      budgetLimits: { turnBudget: 8, tokenBudget: 50_000 },
+    });
+    goalStore.incrementTurn();
+    goalStore.recordTokenUsage(1200);
+    goalStore.setRecap("Gate is stable.");
+    goalStore.enqueue("analyze the next cooldown");
+    new TodoStore("pi-session", { todosDir: join(agentStateDirectory, "todos") }).save([
+      { content: "Fit the trace", status: "in_progress" },
+    ]);
+    const plansPath = join(agentStateDirectory, "workspace", "plans");
+    mkdirSync(plansPath, { recursive: true });
+    writeFileSync(join(plansPath, "2026-07-29-gate-map-v3.md"), "- [x] Read gate\n- [>] Fit trace\n");
     writeFileSync(sessionRef, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
     project.updateSession(sourceSession.sessionId, { qdevbotSessionRef: sessionRef });
     const initialized = await adapter.handle(request("initialize", { projectPath }));
@@ -552,6 +577,23 @@ describe("DesktopAdapter", () => {
           { kind: "assistant", text: "Reading the gate." },
           { kind: "tool", toolCallId: "call-1", name: "qcodes_get_parameter", status: "done", isError: false },
         ],
+        harness: {
+          goal: {
+            objective: "finish the gate map",
+            completionCriterion: "trace is fitted",
+            turnsUsed: 1,
+            tokensUsed: 1200,
+            budgetLimits: { turnBudget: 8, tokenBudget: 50_000 },
+            lastRecap: "Gate is stable.",
+          },
+          queue: [{ objective: "analyze the next cooldown", position: 1 }],
+          todos: [{ content: "Fit the trace", status: "in_progress" }],
+          model: { provider: "openai", modelId: "gpt-5.6-terra", thinkingLevel: "xhigh" },
+          plan: { name: "gate-map", version: "v3", steps: [
+            { text: "Read gate", status: "completed" },
+            { text: "Fit trace", status: "in_progress" },
+          ] },
+        },
       },
     });
     expect(await adapter.handle(request("session.view.get", {

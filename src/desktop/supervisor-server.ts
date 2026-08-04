@@ -167,6 +167,7 @@ export async function startDesktopSupervisorServer(
     driverProbeSandbox: options.driverProbeSandbox,
     checkStation: options.checkStation,
     recentProjects: options.recentProjects,
+    agentStateDirectory: options.agentStateDirectory,
     createRuntimeDriver: options.createRuntimeDriver,
     // Supplying the complete service/bridge set is an explicit embedded
     // safety composition. A partial override is not enough to enable it.

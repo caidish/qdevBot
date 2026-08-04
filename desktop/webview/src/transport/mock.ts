@@ -665,7 +665,12 @@ export class MockTransport implements DesktopTransport {
           .find((experiment) => experiment.experimentId === payload.experimentId)
           ?.sessions.find((candidate) => candidate.sessionId === payload.sessionId);
         if (!session) return this.failure(request, "UNKNOWN_SESSION", "Unknown Session for session.view.get.", true);
-        return this.success(request, { sessionId: session.sessionId, items: [], truncated: false });
+        return this.success(request, {
+          sessionId: session.sessionId,
+          items: [],
+          truncated: false,
+          harness: structuredClone(this.authoritative.harness ?? fixtureHarnessState()),
+        });
       }
       case "project.recent.list":
         return this.success(request, { projects: this.recents });

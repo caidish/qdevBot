@@ -101,6 +101,7 @@ export async function startDesktopAdapterServer(options: DesktopAdapterServerOpt
     driverProbeSandbox: options.driverProbeSandbox,
     checkStation: options.checkStation,
     recentProjects: options.recentProjects,
+    agentStateDirectory: options.agentStateDirectory,
     createRuntimeDriver: options.createRuntimeDriver,
     adapterVersion: options.adapterVersion,
     codeOssRevision: options.codeOssRevision,

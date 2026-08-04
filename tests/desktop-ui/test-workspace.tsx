@@ -113,6 +113,22 @@ describe("Workspace", () => {
     expect(assistant?.textContent ?? "").not.toContain("Ready for the next step");
   });
 
+  it("maps Escape to the harness abort when completion choices are not open", async () => {
+    const { transport } = await renderWorkspace(40);
+    const requests = vi.spyOn(transport, "request");
+    const input = screen.getByTestId("composer-input");
+    fireEvent.change(input, { target: { value: "long scan" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("abort-button");
+
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    await waitFor(() => {
+      expect(requests.mock.calls.some(([request]) => request.method === "abort")).toBe(true);
+    });
+    await screen.findByTestId("send-button");
+  });
+
   it("keeps the composer available and steers the same live Agent turn", async () => {
     const { transport } = await renderWorkspace(40);
     const requests = vi.spyOn(transport, "request");

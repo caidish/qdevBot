@@ -29,6 +29,7 @@ function viewResponse(request: DesktopRequest, sessionId: string, text: string):
     payload: {
       sessionId,
       truncated: false,
+      harness: fixtureHarnessState(),
       items: [
         {
           kind: "assistant",

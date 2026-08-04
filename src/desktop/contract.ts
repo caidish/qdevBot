@@ -884,7 +884,18 @@ export interface DesktopManagedRuntimeSummary {
 }
 
 export interface DesktopHarnessState {
-  goal: { id: string; objective: string; status: string; turnsUsed?: number } | null;
+  goal: {
+    id: string;
+    objective: string;
+    completionCriterion?: string;
+    status: string;
+    turnsUsed: number;
+    tokensUsed: number;
+    wallClockMs: number;
+    budgetLimits: { turnBudget?: number; tokenBudget?: number; wallClockBudgetMs?: number };
+    terminalReason?: string;
+    lastRecap?: string;
+  } | null;
   queue: Array<{ id: string; objective: string; position: number }>;
   loop: { active: boolean; iteration: number; maxIterations?: number };
   todos: Array<{ content: string; status: string }>;
@@ -895,7 +906,12 @@ export interface DesktopHarnessState {
   context: { tokens: number; contextWindow: number; percent: number } | null;
   memory: { categories: string[]; updatedAt?: string };
   mcp: { connected: boolean; endpoint?: string; toolNames: string[] };
-  plan: { steps: Array<{ text: string; status: string }> } | null;
+  plan: {
+    path: string;
+    name: string;
+    version: string;
+    steps: Array<{ text: string; status: string }>;
+  } | null;
   workspace: { path: string; indexedFiles?: number };
   approval: {
     pending: boolean;
@@ -1269,6 +1285,7 @@ export interface DesktopResponsePayloads {
     sessionId: string;
     items: DesktopSessionViewItem[];
     truncated: boolean;
+    harness: DesktopHarnessState;
   };
   "session.resume": { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus };
   "session.stop": { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus };

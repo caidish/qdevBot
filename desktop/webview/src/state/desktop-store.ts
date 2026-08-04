@@ -4753,6 +4753,8 @@ export class DesktopStore {
       const merged: SessionViewState = {
         ...bucket,
         stream,
+        harness: bucket.harness ?? view.harness,
+        approval: bucket.approval.pending ? bucket.approval : view.harness.approval,
         generation: bucket.generation + 1,
         hydrated: true,
         hydrating: false,

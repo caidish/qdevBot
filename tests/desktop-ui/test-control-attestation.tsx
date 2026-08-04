@@ -442,7 +442,7 @@ describe("SES: analysis session readiness", () => {
 });
 
 describe("HAR: harness state presentation", () => {
-  it("HAR-1 renders all 12 facets with fixture values plus the summary line", async () => {
+  it("HAR-1 renders every harness facet with fixture values plus the summary line", async () => {
     await renderWorkspace();
     const panel = await screen.findByTestId("harness-panel");
     expect(panel.textContent).toContain("Session state · no goal · 1 open tasks");
@@ -455,9 +455,11 @@ describe("HAR: harness state presentation", () => {
     expect(facet("todos").textContent).toContain("Confirm B = 0 T configuration");
     expect(facet("subagents").textContent).toContain("none");
     expect(facet("background").textContent).toContain("none");
+    expect(facet("model").textContent).toContain("anthropic/claude-sonnet-4 · thinking medium");
     expect(facet("mcp").textContent).toContain("connected");
     expect(facet("mcp").textContent).toContain("read_station");
     expect(facet("plan").textContent).toContain("Confirm B = 0 T, then run the 201-point sweep");
+    expect(facet("plan").textContent).toContain("tip-vi · v2");
     expect(facet("context").textContent).toContain("41200/200000 tokens · 20.6%");
     expect(facet("memory").textContent).toContain("preferences, knowledge");
     expect(facet("workspace").textContent).toContain("/Users/scientist/.qdevbot/workspace");

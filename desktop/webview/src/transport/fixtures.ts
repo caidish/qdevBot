@@ -397,6 +397,9 @@ export function fixtureHarnessState(): DesktopHarnessState {
     memory: { categories: ["preferences", "knowledge"], updatedAt: "2026-07-28T08:00:00.000Z" },
     mcp: { connected: true, endpoint: "http://127.0.0.1:3000", toolNames: ["read_station", "run_measurement"] },
     plan: {
+      path: "/Users/scientist/.qdevbot/workspace/plans/2026-07-28-tip-vi-v2.md",
+      name: "tip-vi",
+      version: "v2",
       steps: [
         { text: "Read field, VTI, probe temperature, lock-in status", status: "completed" },
         { text: "Confirm B = 0 T, then run the 201-point sweep", status: "in_progress" },

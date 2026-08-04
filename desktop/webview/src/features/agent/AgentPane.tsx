@@ -37,15 +37,33 @@ function ToolItem({ item }: { item: Extract<StreamItem, { kind: "tool" }> }) {
 function HarnessPanel() {
   const { harness } = useDesktopState();
   if (!harness) return null;
+  const goal = harness.goal;
+  const goalUsage = goal
+    ? [
+      `${goal.turnsUsed}${goal.budgetLimits.turnBudget === undefined ? "" : `/${goal.budgetLimits.turnBudget}`} turns`,
+      `${goal.tokensUsed}${goal.budgetLimits.tokenBudget === undefined ? "" : `/${goal.budgetLimits.tokenBudget}`} tokens`,
+      `${Math.round(goal.wallClockMs / 1000)}${goal.budgetLimits.wallClockBudgetMs === undefined ? "" : `/${Math.round(goal.budgetLimits.wallClockBudgetMs / 1000)}`} sec`,
+    ].join(" · ")
+    : "";
   const rows: Array<{ id: string; label: string; value: React.ReactNode }> = [
-    { id: "goal", label: "Goal", value: harness.goal ? `${harness.goal.objective} · ${harness.goal.status}` : "none" },
+    { id: "goal", label: "Goal", value: goal ? [
+      `${goal.objective} · ${goal.status}`,
+      goal.completionCriterion ? `Done when: ${goal.completionCriterion}` : null,
+      goalUsage,
+      goal.terminalReason ? `Reason: ${goal.terminalReason}` : null,
+      goal.lastRecap ? `Recap: ${goal.lastRecap}` : null,
+    ].filter(Boolean).join("\n") : "none" },
     { id: "queue", label: "Queue", value: harness.queue.length ? harness.queue.map((item) => `${item.position}. ${item.objective} · ${item.id}`).join("\n") : "empty" },
     { id: "loop", label: "Loop", value: harness.loop.active ? `iteration ${harness.loop.iteration}${harness.loop.maxIterations ? `/${harness.loop.maxIterations}` : ""}` : "inactive" },
     { id: "todos", label: "Todos", value: harness.todos.length ? harness.todos.map((item) => `[${item.status}] ${item.content}`).join("\n") : "empty" },
     { id: "subagents", label: "Subagents", value: harness.subagents.length ? harness.subagents.map((item) => `${item.role}: ${item.task} · ${item.status}`).join("\n") : "none" },
     { id: "background", label: "Background", value: harness.backgroundTasks.length ? harness.backgroundTasks.map((item) => `${item.toolName} · ${item.status}`).join("\n") : "none" },
+    { id: "model", label: "Model", value: `${harness.model.provider}/${harness.model.modelId} · thinking ${harness.model.thinkingLevel}` },
     { id: "mcp", label: "MCP", value: `${harness.mcp.connected ? "connected" : "disconnected"}${harness.mcp.endpoint ? ` · ${harness.mcp.endpoint}` : ""}\n${harness.mcp.toolNames.join(", ") || "no tools"}` },
-    { id: "plan", label: "Plan", value: harness.plan?.steps.length ? harness.plan.steps.map((step) => `[${step.status}] ${step.text}`).join("\n") : "none" },
+    { id: "plan", label: "Plan", value: harness.plan ? [
+      `${harness.plan.name} · ${harness.plan.version}`,
+      ...harness.plan.steps.map((step) => `[${step.status}] ${step.text}`),
+    ].join("\n") : "none" },
     { id: "context", label: "Context", value: harness.context ? `${harness.context.tokens}/${harness.context.contextWindow} tokens · ${harness.context.percent}%` : "unavailable" },
     { id: "memory", label: "Memory", value: `${harness.memory.categories.join(", ") || "none"}${harness.memory.updatedAt ? ` · ${harness.memory.updatedAt}` : ""}` },
     { id: "workspace", label: "Workspace", value: `${harness.workspace.path}${harness.workspace.indexedFiles !== undefined ? ` · ${harness.workspace.indexedFiles} indexed files` : ""}` },
@@ -206,6 +224,11 @@ function Composer() {
         closeMenu();
         return;
       }
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      void store.abort();
+      return;
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();

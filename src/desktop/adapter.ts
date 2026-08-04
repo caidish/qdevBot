@@ -6,9 +6,12 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-agent";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
-import { initializeUserDir, isInitialized, type MCPServerConfig } from "../config.js";
+import { getQdevBotDir, initializeUserDir, isInitialized, type MCPServerConfig } from "../config.js";
 import { subscribeToSession } from "../events.js";
 import { runSessionMaintenance } from "../session-maintenance.js";
+import { computeBudgetReport, GoalStore } from "../goal/store.js";
+import { readLatestPlanArtifact } from "../planning/plan-artifacts.js";
+import { TodoStore } from "../planning/store.js";
 import { matchCommandsWithInfo } from "../tui/commands.js";
 import {
   DesktopHarnessCommandExecutor,
@@ -35,6 +38,7 @@ import {
   type DesktopRequestMethod,
   type DesktopRawLogSource,
   type DesktopResponse,
+  type DesktopSessionSummary,
   type DesktopSessionViewItem,
   type DesktopStationControlDescriptorV1,
   type DesktopStationHealth,
@@ -334,6 +338,53 @@ function sessionViewItems(entries: SessionEntry[]): { items: DesktopSessionViewI
   };
 }
 
+function historicalHarnessState(
+  session: DesktopSessionSummary,
+  entries: SessionEntry[],
+  agentSessionId: string,
+  agentStateDirectory: string,
+): DesktopHarnessState {
+  const goalState = new GoalStore(agentSessionId, { goalsDir: join(agentStateDirectory, "goals") }).list();
+  const goalBudget = goalState.active ? computeBudgetReport(goalState.active, Date.now()) : null;
+  const todos = new TodoStore(agentSessionId, { todosDir: join(agentStateDirectory, "todos") }).load();
+  const workspacePath = join(agentStateDirectory, "workspace");
+  const branch = currentSessionBranch(entries);
+  const modelChange = [...branch].reverse().find((entry) => entry.type === "model_change");
+  const thinkingChange = [...branch].reverse().find((entry) => entry.type === "thinking_level_change");
+  const fallbackSeparator = session.model.indexOf("/");
+  return {
+    goal: goalState.active ? {
+      id: goalState.active.goalId,
+      objective: goalState.active.objective,
+      completionCriterion: goalState.active.completionCriterion,
+      status: goalState.active.status,
+      turnsUsed: goalState.active.turnsUsed,
+      tokensUsed: goalState.active.tokensUsed,
+      wallClockMs: goalBudget!.wallClockMs,
+      budgetLimits: goalState.active.budgetLimits,
+      terminalReason: goalState.active.terminalReason,
+      lastRecap: goalState.active.lastRecap,
+    } : null,
+    queue: goalState.queue.map((item, index) => ({ id: item.id, objective: item.objective, position: index + 1 })),
+    loop: { active: false, iteration: 0 },
+    todos,
+    subagents: [],
+    backgroundTasks: [],
+    execution: { agentTurnRunning: false, modeRunning: false },
+    model: {
+      provider: modelChange?.provider ?? (fallbackSeparator >= 0 ? session.model.slice(0, fallbackSeparator) : "unknown"),
+      modelId: modelChange?.modelId ?? (fallbackSeparator >= 0 ? session.model.slice(fallbackSeparator + 1) : session.model),
+      thinkingLevel: thinkingChange?.thinkingLevel ?? "recorded default",
+    },
+    context: null,
+    memory: { categories: [] },
+    mcp: { connected: false, toolNames: [] },
+    plan: existsSync(workspacePath) ? readLatestPlanArtifact(workspacePath) : null,
+    workspace: { path: workspacePath },
+    approval: { pending: false },
+  };
+}
+
 export type DesktopAgentBridgeEvent = {
   [E in DesktopEventType]: { eventType: E; payload: DesktopEventPayloads[E] };
 }[DesktopEventType];
@@ -392,6 +443,7 @@ export interface DesktopAdapterOptions {
   driverProbeSandbox?: DesktopDriverProbeSandbox;
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
   recentProjects?: DesktopRecentProjects;
+  agentStateDirectory?: string;
   createRuntimeDriver?: (project: DesktopProjectStore) => DesktopRuntimeDriver;
   allowHeadlessSafetyProviderOnlyControl?: boolean;
   adapterVersion?: string;
@@ -522,6 +574,7 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
 
   getHarnessState(): DesktopHarnessState {
     const goalState = this.bot.goalController.listQueue();
+    const goalBudget = goalState.active ? computeBudgetReport(goalState.active, Date.now()) : null;
     const model = this.bot.session.model;
     const context = this.bot.getContextUsage() ?? null;
     const todos = this.bot.todoManager.getAll();
@@ -537,13 +590,19 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
       goal: goalState.active ? {
         id: goalState.active.goalId,
         objective: goalState.active.objective,
+        completionCriterion: goalState.active.completionCriterion,
         status: goalState.active.status,
         turnsUsed: goalState.active.turnsUsed,
+        tokensUsed: goalState.active.tokensUsed,
+        wallClockMs: goalBudget!.wallClockMs,
+        budgetLimits: goalState.active.budgetLimits,
+        terminalReason: goalState.active.terminalReason,
+        lastRecap: goalState.active.lastRecap,
       } : null,
       queue: goalState.queue.map((item, position) => ({
         id: item.id,
         objective: item.objective,
-        position,
+        position: position + 1,
       })),
       loop: this.loopState,
       todos,
@@ -571,7 +630,7 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
         connected: this.bot.instrMCPAdapter?.isConnected() ?? false,
         toolNames: this.bot.instrMCPAdapter?.getToolNames() ?? [],
       },
-      plan: todos.length > 0 ? { steps: todos.map((todo) => ({ text: todo.content, status: todo.status })) } : null,
+      plan: readLatestPlanArtifact(this.bot.workspaceDir),
       workspace: { path: this.bot.workspaceDir, indexedFiles },
       approval: { pending: false },
     };
@@ -667,6 +726,7 @@ export class DesktopAdapter {
   private stationRegistry: DesktopStationRegistry | null;
   private readonly checkStation: NonNullable<DesktopAdapterOptions["checkStation"]>;
   private readonly recentProjects: DesktopRecentProjects;
+  private readonly agentStateDirectory: string;
   private readonly createRuntimeDriver: NonNullable<DesktopAdapterOptions["createRuntimeDriver"]>;
   private readonly adapterVersion: string;
   private readonly codeOssRevision: string;
@@ -767,7 +827,12 @@ export class DesktopAdapter {
       this.requireProject().projectPath,
       allowIdentityQueries,
     ));
-    this.recentProjects = options.recentProjects ?? new DesktopRecentProjects();
+    this.recentProjects = options.recentProjects ?? (
+      options.configService
+        ? new DesktopRecentProjects(join(this.configService.configDirectory, "recent-projects.json"))
+        : new DesktopRecentProjects()
+    );
+    this.agentStateDirectory = options.agentStateDirectory ?? getQdevBotDir();
     this.createRuntimeDriver = options.createRuntimeDriver
       ?? ((project) => new LocalDesktopRuntimeDriver({
         projectPath: project.projectPath,
@@ -897,11 +962,13 @@ export class DesktopAdapter {
           if (!header || resolve(header.cwd) !== resolve(project.projectPath)) {
             throw new Error("The persistent Agent history does not belong to this Desktop Project.");
           }
-          const view = sessionViewItems(parsed.filter((entry): entry is SessionEntry => entry.type !== "session"));
+          const entries = parsed.filter((entry): entry is SessionEntry => entry.type !== "session");
+          const view = sessionViewItems(entries);
           return this.success(request, {
             sessionId: session.sessionId,
             items: view.items,
             truncated: view.truncated,
+            harness: historicalHarnessState(session, entries, header.id, this.agentStateDirectory),
           }, session.sessionId) as DesktopResponse<M>;
         }
         case "session.resume":
