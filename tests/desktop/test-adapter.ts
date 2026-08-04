@@ -536,7 +536,7 @@ describe("DesktopAdapter", () => {
       .toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown fields/i) } });
   });
 
-  it("hydrates the current branch of a linked persistent Session without accepting caller paths", async () => {
+  it("hydrates a real planner delegate result without accepting global or impossible parent-plan artifacts", async () => {
     const { adapter, agentStateDirectory, experiment, projectPath } = setup();
     const project = DesktopProjectStore.open(projectPath);
     const sourceSession = project.getProject().experiments[0]!.sessions[0]!;
@@ -553,9 +553,13 @@ describe("DesktopAdapter", () => {
       ], timestamp: Date.parse("2026-07-29T00:00:02.000Z"), stopReason: "toolUse", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, provider: "openai", model: "gpt-5.6-terra", api: "openai-completions" } },
       { type: "message", id: "entry-tool", parentId: "entry-assistant", timestamp: "2026-07-29T00:00:03.000Z", message: { role: "toolResult", toolCallId: "call-1", toolName: "qcodes_get_parameter", content: [{ type: "text", text: "0.125 V" }], isError: false, timestamp: Date.parse("2026-07-29T00:00:03.000Z") } },
       { type: "message", id: "entry-plan", parentId: "entry-tool", timestamp: "2026-07-29T00:00:04.000Z", message: { role: "assistant", content: [
-        { type: "toolCall", id: "call-plan", name: "plan", arguments: { plan_name: "gate map", version: "v3" } },
+        { type: "toolCall", id: "call-plan", name: "delegate", arguments: { tasks: [{ role: "planner", task: "Plan the gate map" }] } },
       ], timestamp: Date.parse("2026-07-29T00:00:04.000Z"), stopReason: "toolUse", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, provider: "openai", model: "gpt-5.6-terra", api: "openai-completions" } },
-      { type: "message", id: "entry-plan-result", parentId: "entry-plan", timestamp: "2026-07-29T00:00:05.000Z", message: { role: "toolResult", toolCallId: "call-plan", toolName: "plan", content: [{ type: "text", text: JSON.stringify({ filepath: join(agentStateDirectory, "workspace", "plans", "2026-07-29-gate-map-v3.md"), plan_name: "gate map", version: "v3" }) }], isError: false, timestamp: Date.parse("2026-07-29T00:00:05.000Z") } },
+      { type: "message", id: "entry-plan-result", parentId: "entry-plan", timestamp: "2026-07-29T00:00:05.000Z", message: { role: "toolResult", toolCallId: "call-plan", toolName: "delegate", content: [{ type: "text", text: JSON.stringify([{ role: "planner", status: "completed", findings: ["Gate-map plan created."], dataPaths: [join(agentStateDirectory, "workspace", "plans", "2026-07-29-gate-map-v3.md")], usage: "1.0k tokens, 2 turns" }]) }], isError: false, timestamp: Date.parse("2026-07-29T00:00:05.000Z") } },
+      { type: "message", id: "entry-impossible-parent-plan", parentId: "entry-plan-result", timestamp: "2026-07-29T00:00:06.000Z", message: { role: "assistant", content: [
+        { type: "toolCall", id: "call-impossible-plan", name: "plan", arguments: { plan_name: "other session", version: "v1" } },
+      ], timestamp: Date.parse("2026-07-29T00:00:06.000Z"), stopReason: "toolUse", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, provider: "openai", model: "gpt-5.6-terra", api: "openai-completions" } },
+      { type: "message", id: "entry-impossible-parent-plan-result", parentId: "entry-impossible-parent-plan", timestamp: "2026-07-29T00:00:07.000Z", message: { role: "toolResult", toolCallId: "call-impossible-plan", toolName: "plan", content: [{ type: "text", text: JSON.stringify({ filepath: join(agentStateDirectory, "workspace", "plans", "2026-07-30-other-session-v1.md") }) }], isError: false, timestamp: Date.parse("2026-07-29T00:00:07.000Z") } },
     ];
     const goalStore = new GoalStore("pi-session", { goalsDir: join(agentStateDirectory, "goals") });
     goalStore.create({
@@ -600,7 +604,8 @@ describe("DesktopAdapter", () => {
           { kind: "thinking", text: "checking constraints" },
           { kind: "assistant", text: "Reading the gate." },
           { kind: "tool", toolCallId: "call-1", name: "qcodes_get_parameter", status: "done", isError: false },
-          { kind: "tool", toolCallId: "call-plan", name: "plan", status: "done", isError: false },
+          { kind: "tool", toolCallId: "call-plan", name: "delegate", status: "done", isError: false },
+          { kind: "tool", toolCallId: "call-impossible-plan", name: "plan", status: "done", isError: false },
         ],
         harness: {
           goal: {

@@ -10,7 +10,7 @@ import { getQdevBotDir, initializeUserDir, isInitialized, type MCPServerConfig }
 import { subscribeToSession } from "../events.js";
 import { runSessionMaintenance } from "../session-maintenance.js";
 import { computeBudgetReport, GoalStore } from "../goal/store.js";
-import { readLatestPlanArtifact, readPlanArtifact } from "../planning/plan-artifacts.js";
+import { readPlanArtifact } from "../planning/plan-artifacts.js";
 import { TodoStore } from "../planning/store.js";
 import { matchCommandsWithInfo } from "../tui/commands.js";
 import {
@@ -248,9 +248,9 @@ function currentSessionBranch(entries: SessionEntry[], historyLeafId?: string): 
   return branch.reverse();
 }
 
-function historicalPlanArtifactPath(branch: SessionEntry[]): string | null {
-  const planCalls = new Set<string>();
-  let latest: string | null = null;
+function plannerArtifactPaths(branch: SessionEntry[]): string[] {
+  const plannerDelegateCalls = new Set<string>();
+  const paths: string[] = [];
   for (const entry of branch) {
     if (entry.type !== "message") continue;
     const message = entry.message as unknown as Record<string, unknown>;
@@ -258,8 +258,14 @@ function historicalPlanArtifactPath(branch: SessionEntry[]): string | null {
       for (const rawPart of message.content) {
         if (!rawPart || typeof rawPart !== "object") continue;
         const part = rawPart as Record<string, unknown>;
-        if (part.type === "toolCall" && part.name === "plan" && typeof part.id === "string") {
-          planCalls.add(part.id);
+        if (part.type !== "toolCall" || part.name !== "delegate" || typeof part.id !== "string") continue;
+        const args = part.arguments;
+        if (!args || typeof args !== "object" || Array.isArray(args)) continue;
+        const tasks = (args as Record<string, unknown>).tasks;
+        if (Array.isArray(tasks) && tasks.some((task) => (
+          task && typeof task === "object" && !Array.isArray(task) && (task as Record<string, unknown>).role === "planner"
+        ))) {
+          plannerDelegateCalls.add(part.id);
         }
       }
       continue;
@@ -268,17 +274,31 @@ function historicalPlanArtifactPath(branch: SessionEntry[]): string | null {
       message.role !== "toolResult"
       || message.isError === true
       || typeof message.toolCallId !== "string"
-      || !planCalls.has(message.toolCallId)
+      || !plannerDelegateCalls.has(message.toolCallId)
     ) continue;
     const text = sessionContentText(message.content);
     try {
-      const result = JSON.parse(text) as Record<string, unknown>;
-      if (!("error" in result) && typeof result.filepath === "string") latest = result.filepath;
+      const results = JSON.parse(text) as unknown;
+      if (!Array.isArray(results)) continue;
+      for (const result of results) {
+        if (!result || typeof result !== "object" || Array.isArray(result)) continue;
+        const record = result as Record<string, unknown>;
+        if (record.role !== "planner" || record.status !== "completed" || !Array.isArray(record.dataPaths)) continue;
+        for (const path of record.dataPaths) if (typeof path === "string") paths.push(path);
+      }
     } catch {
-      // Only the plan tool's canonical JSON result is authoritative evidence.
+      // Only the delegate tool's canonical structured planner result is evidence.
     }
   }
-  return latest;
+  return paths;
+}
+
+function sessionPlanFromBranch(workspacePath: string, branch: SessionEntry[]) {
+  for (const path of plannerArtifactPaths(branch).reverse()) {
+    const plan = readPlanArtifact(workspacePath, path);
+    if (plan) return plan;
+  }
+  return null;
 }
 
 function sessionViewItems(entries: SessionEntry[], historyLeafId?: string): { items: DesktopSessionViewItem[]; truncated: boolean } {
@@ -411,7 +431,6 @@ function historicalHarnessState(
   const todos = new TodoStore(agentSessionId, { todosDir: join(agentStateDirectory, "todos") }).load();
   const workspacePath = join(agentStateDirectory, "workspace");
   const branch = currentSessionBranch(entries);
-  const planArtifactPath = historicalPlanArtifactPath(branch);
   const modelChange = [...branch].reverse().find((entry) => entry.type === "model_change");
   const thinkingChange = [...branch].reverse().find((entry) => entry.type === "thinking_level_change");
   const fallbackSeparator = session.model.indexOf("/");
@@ -444,7 +463,7 @@ function historicalHarnessState(
     context: null,
     memory: { categories: [] },
     mcp: { connected: false, toolNames: [] },
-    plan: planArtifactPath ? readPlanArtifact(workspacePath, planArtifactPath) : null,
+    plan: sessionPlanFromBranch(workspacePath, branch),
     workspace: { path: workspacePath },
     approval: { pending: false },
   };
@@ -696,7 +715,7 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
         connected: this.bot.instrMCPAdapter?.isConnected() ?? false,
         toolNames: this.bot.instrMCPAdapter?.getToolNames() ?? [],
       },
-      plan: readLatestPlanArtifact(this.bot.workspaceDir),
+      plan: sessionPlanFromBranch(this.bot.workspaceDir, this.bot.sessionManager.getBranch()),
       workspace: { path: this.bot.workspaceDir, indexedFiles },
       approval: { pending: false },
     };

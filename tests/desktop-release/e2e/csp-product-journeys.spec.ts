@@ -645,7 +645,7 @@ test.describe.serial("shipped CSP product journeys", () => {
     expect(await qdevbotWebview.evaluate(() => (globalThis as typeof globalThis & { __qdevbotCspViolations?: unknown[] }).__qdevbotCspViolations ?? [])).toEqual([]);
   });
 
-  test("WB-HAR-PKG-01 maps the real CLI harness into the packaged Desktop state panel", async ({ qdevbotWebview, releaseHome }) => {
+  test("WB-HAR-PKG-01 maps the real CLI harness into the packaged Desktop state panel", async ({ qdevbotWebview }) => {
     await ensureTutorialResult(qdevbotWebview);
     const harness = qdevbotWebview.getByTestId("harness-panel");
     await expect(harness).toBeVisible();
@@ -664,14 +664,14 @@ test.describe.serial("shipped CSP product journeys", () => {
     await expect(qdevbotWebview.getByTestId("harness-queue")).toContainText("1. Calibrate exact gate authority");
     await expect(qdevbotWebview.getByTestId("harness-queue")).toContainText("2. Fit the verified trace");
 
-    const plans = join(releaseHome, ".qdevbot", "workspace", "plans");
-    mkdirSync(plans, { recursive: true, mode: 0o700 });
-    writeFileSync(join(plans, "2026-08-05-packaged-harness-v1.md"), [
-      "- [x] Bind the exact Session",
-      "- [>] Verify Desktop projection",
-      "- [ ] Preserve immutable evidence",
-      "",
-    ].join("\n"), { mode: 0o600 });
+    await sendHarnessCommand(
+      qdevbotWebview,
+      "QDEVBOT_PACKAGED_PLAN_REQUEST delegate to the planner and create the durable packaged harness plan.",
+    );
+    await expect(qdevbotWebview.getByTestId("agent-stream")).toContainText(
+      "The planner returned a durable Session-scoped plan artifact.",
+      { timeout: 180_000 },
+    );
     await sendHarnessCommand(qdevbotWebview, "/model thinking xhigh");
     await expect(qdevbotWebview.getByTestId("harness-model")).toContainText("openai/qdevbot-deterministic · thinking high");
     await expect(qdevbotWebview.getByTestId("agent-stream")).toContainText("xhigh is unavailable for the current model");

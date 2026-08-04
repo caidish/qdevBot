@@ -129,6 +129,116 @@ function deterministicExitResponse(model: string): string {
   ].map((event) => `${event}\n\n`).join("");
 }
 
+function streamedCompletion(model: string, delta: Record<string, unknown>): string {
+  const finish = "tool_calls" in delta ? "tool_calls" : "stop";
+  return [
+    `data: ${JSON.stringify(completionChunk(model, { role: "assistant" }, null))}`,
+    `data: ${JSON.stringify(completionChunk(model, delta, null))}`,
+    `data: ${JSON.stringify(completionChunk(model, {}, finish))}`,
+    "data: [DONE]",
+  ].map((event) => `${event}\n\n`).join("");
+}
+
+function deterministicPlanResponse(
+  model: string,
+  messages: Array<{ role?: unknown; content?: unknown }>,
+  toolNames: Set<string>,
+): string {
+  const toolText = messages
+    .filter((message) => message.role === "tool")
+    .map((message) => messageText(message.content))
+    .join("\n");
+  const planner = (toolNames.has("plan") && toolNames.has("submit_result")) || messages.some((message) => (
+    message.role === "system"
+    && /(?:Planner Subagent|You are the \*\*planner\*\*)/.test(messageText(message.content))
+  ));
+  if (!planner) {
+    if (toolText.includes('"role":"planner"') || toolText.includes('"role": "planner"')) {
+      return streamedCompletion(model, {
+        role: "assistant",
+        content: "The planner returned a durable Session-scoped plan artifact.",
+      });
+    }
+    return streamedCompletion(model, {
+      role: "assistant",
+      tool_calls: [{
+        index: 0,
+        id: "call_packaged_delegate_planner",
+        type: "function",
+        function: {
+          name: "delegate",
+          arguments: JSON.stringify({
+            tasks: [{
+              role: "planner",
+              task: "QDEVBOT_PACKAGED_PLAN_REQUEST create the deterministic packaged harness plan",
+            }],
+          }),
+        },
+      }],
+    });
+  }
+  if (toolText.includes('"acknowledged":true') || toolText.includes('"acknowledged": true')) {
+    return streamedCompletion(model, { role: "assistant", content: "Planner result submitted." });
+  }
+  if (toolText.includes('"filepath"')) {
+    const filepath = toolText.match(/"filepath"\s*:\s*"((?:[^"\\]|\\.)+)"/)?.[1];
+    if (!filepath) throw new Error("deterministic planner could not recover the plan filepath from the real tool result");
+    return streamedCompletion(model, {
+      role: "assistant",
+      tool_calls: [{
+        index: 0,
+        id: "call_packaged_submit_plan",
+        type: "function",
+        function: {
+          name: "submit_result",
+          arguments: JSON.stringify({
+            status: "completed",
+            findings: ["Created the deterministic packaged harness plan with three verifiable steps."],
+            warnings: [],
+            data_paths: [JSON.parse(`"${filepath}"`)],
+          }),
+        },
+      }],
+    });
+  }
+  return streamedCompletion(model, {
+    role: "assistant",
+    tool_calls: [{
+      index: 0,
+      id: "call_packaged_create_plan",
+      type: "function",
+      function: {
+        name: "plan",
+        arguments: JSON.stringify({
+          plan_name: "packaged-harness",
+          version: "v1",
+          content: [
+            "## Objective",
+            "Prove the packaged Desktop binds a durable planner artifact to the exact Agent Session.",
+            "",
+            "## Background",
+            "The simulated Tutorial is complete and no additional hardware action is required.",
+            "",
+            "## Implementation Plan",
+            "- [x] Bind the exact Session",
+            "- [>] Verify Desktop projection",
+            "- [ ] Preserve immutable evidence",
+            "",
+            "## Verification",
+            "Confirm the Desktop harness renders the exact three plan steps.",
+            "",
+            "## Risks",
+            "- Cross-Session artifact drift — bind only the planner delegate result path.",
+            "",
+            "## Alternative Approaches",
+            "Direct filesystem injection was rejected because it does not exercise the product path.",
+          ].join("\n"),
+        }),
+      },
+    }],
+  });
+}
+
 function deterministicResponse(model: string, step: number, prompt: string): string {
   let delta: Record<string, unknown>;
   if (step === 0) {
@@ -259,9 +369,11 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
         const messages = Array.isArray(parsed.messages) ? parsed.messages as Array<{ role?: unknown; content?: unknown }> : [];
         let recoveryPrompt = false;
         let exitPrompt = false;
+        let planPrompt = false;
         for (const message of messages) {
           const content = messageText(message.content);
           if (message.role === "user" && content.includes("guided Tutorial run:")) authoritativePrompt = content;
+          if (content.includes("QDEVBOT_PACKAGED_PLAN_REQUEST")) planPrompt = true;
           if (message.role === "user" && content.includes("QDevBot Desktop resumed this persistent Session.")) {
             recoveryPrompt = true;
           }
@@ -271,15 +383,24 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
             && content.includes("**YES EXIT**")
           ) exitPrompt = true;
         }
-        if (!authoritativePrompt && !recoveryPrompt && !exitPrompt) {
-          throw new Error("deterministic provider received neither an authoritative Tutorial, recovery, nor exit prompt");
+        if (!authoritativePrompt && !recoveryPrompt && !exitPrompt && !planPrompt) {
+          throw new Error("deterministic provider received neither an authoritative Tutorial, packaged plan, recovery, nor exit prompt");
         }
-        const payload = exitPrompt
+        const toolNames = new Set((Array.isArray(parsed.tools) ? parsed.tools : []).flatMap((tool) => {
+          if (!tool || typeof tool !== "object" || Array.isArray(tool)) return [];
+          const fn = (tool as Record<string, unknown>).function;
+          if (!fn || typeof fn !== "object" || Array.isArray(fn)) return [];
+          const name = (fn as Record<string, unknown>).name;
+          return typeof name === "string" ? [name] : [];
+        }));
+        const payload = planPrompt
+          ? deterministicPlanResponse(model, messages, toolNames)
+          : exitPrompt
           ? deterministicExitResponse(model)
           : authoritativePrompt
             ? deterministicResponse(model, deterministicStep, authoritativePrompt)
             : deterministicRecoveryResponse(model);
-        if (authoritativePrompt && !exitPrompt) deterministicStep += 1;
+        if (authoritativePrompt && !exitPrompt && !planPrompt) deterministicStep += 1;
         observation.responseModels.push(model);
         observation.statuses.push(200);
         response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
