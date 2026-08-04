@@ -16,18 +16,15 @@
  	return { ok: true, value: { cwd: String(canonical), env } };
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -137,9 +137,9 @@
- 				terminalLauncher.hidden = true;
- 				terminalBack.hidden = false;
+@@ -155,6 +155,6 @@
  				root.setAttribute('data-qdevbot-state', 'terminal');
--				if (terminalProjectPath === project.path) await services.executeCommand('workbench.action.terminal.focus', {});
-+				if (terminalProjectPath === project.path) await services.focusAdvancedTerminal();
+-				if (activeTerminalProjectPath === project.path) await services.executeCommand('workbench.action.terminal.focus', {});
++				if (activeTerminalProjectPath === project.path) await services.focusAdvancedTerminal();
  				else {
 -					await services.executeCommand('workbench.action.terminal.newWithCwd', { cwd: project.path });
 +					await services.launchAdvancedTerminal(project.path);
- 					terminalProjectPath = project.path;
+ 					activeTerminalProjectPath = project.path;
  				}
- 			} catch (error) {
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 @@ -1,3 +1,5 @@
