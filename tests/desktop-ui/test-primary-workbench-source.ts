@@ -134,6 +134,56 @@ function stableConstBinding(call: ts.CallExpression, file: ts.SourceFile, label:
   return { declaration: variable, identifier, name };
 }
 
+function stableSingleAssignmentBinding(call: ts.CallExpression, file: ts.SourceFile, label: string): StableBinding {
+  const assignment = call.parent;
+  expect(
+    ts.isBinaryExpression(assignment)
+      && assignment.right === call
+      && assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isIdentifier(assignment.left),
+    `${label} must be assigned directly to one named value`,
+  ).toBe(true);
+  const assignedIdentifier = (assignment as ts.BinaryExpression).left as ts.Identifier;
+  const name = assignedIdentifier.text;
+  const declarations = identifierDeclarations(file, name);
+  expect(declarations, `${label} binding name must not be shadowed or redeclared anywhere in the module`).toHaveLength(1);
+  const identifier = declarations[0]!;
+  const declaration = identifier.parent;
+  expect(
+    ts.isVariableDeclaration(declaration)
+      && declaration.initializer === undefined
+      && ts.isVariableDeclarationList(declaration.parent)
+      && (declaration.parent.flags & ts.NodeFlags.Let) !== 0,
+    `${label} late binding must be one uninitialized let declaration`,
+  ).toBe(true);
+  const writes = walk(file).filter((node): node is ts.Identifier => (
+    ts.isIdentifier(node) && node.text === name && isIdentifierWrite(node)
+  ));
+  expect(writes, `${label} late binding must have exactly one direct assignment and no later reassignment`).toEqual([assignedIdentifier]);
+  const aliases = walk(file).filter((node): node is ts.VariableDeclaration => (
+    ts.isVariableDeclaration(node)
+      && node !== declaration
+      && node.initializer !== undefined
+      && transparentIdentifier(node.initializer)?.text === name
+  ));
+  expect(aliases, `${label} binding must not escape through a variable alias`).toEqual([]);
+  return { declaration: declaration as ts.VariableDeclaration, identifier, name };
+}
+
+function transparentIdentifier(expression: ts.Expression): ts.Identifier | undefined {
+  let current = expression;
+  while (
+    ts.isParenthesizedExpression(current)
+    || ts.isAsExpression(current)
+    || ts.isTypeAssertionExpression(current)
+    || ts.isNonNullExpression(current)
+    || ts.isSatisfiesExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return ts.isIdentifier(current) ? current : undefined;
+}
+
 function containingFunction(node: ts.Node): ts.FunctionLikeDeclaration | undefined {
   for (let current = node.parent; current; current = current.parent) {
     if (ts.isFunctionDeclaration(current) || ts.isMethodDeclaration(current) || ts.isConstructorDeclaration(current)
@@ -487,7 +537,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(safetyClient).toContain("render({ state: 'checking', projectId: null, experimentId: null });");
   });
 
-  it("WB-NOTIFY-SRC-01 subscribes Electron main directly and opens notification clicks through the URL service", () => {
+  it("WB-NOTIFY-SRC-01 subscribes Electron main directly and delivers validated notification clicks through the fixed native channel", () => {
     const application = sourceFile(applicationPath);
     const imports = application.statements.filter(ts.isImportDeclaration).map((node) => (
       ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : ""
@@ -498,11 +548,11 @@ describe("primary Workbench executable source architecture", () => {
     ));
     expect(notifications, "Electron main must construct one background event mapper").toHaveLength(1);
     expect(calls(application, "onEvent").filter((call) => expressionName(call.expression) === "client.onEvent"), "the mapper must subscribe to the direct supervisor client").toHaveLength(1);
-    expect(calls(application, "open").filter((call) => (
-      expressionName(call.expression) === "urlService.open"
-      && ts.isCallExpression(call.arguments[0])
-      && expressionName(call.arguments[0].expression) === "URI.parse"
-    )), "notification activation must use the registered URL service with its fixed deep link").toHaveLength(1);
+    expect(calls(application, "send").filter((call) => (
+      expressionName(call.expression) === "window.webContents.send"
+      && ts.isStringLiteral(call.arguments[0])
+      && call.arguments[0].text === "vscode:qdevbotDeepLink"
+    )), "notification activation must use the one fixed native deep-link channel").toHaveLength(1);
     expect(walk(application).filter((node): node is ts.NewExpression => ts.isNewExpression(node) && node.expression.getText(application) === "Notification")).toHaveLength(1);
   });
 
@@ -524,7 +574,7 @@ describe("primary Workbench executable source architecture", () => {
     const host = sourceFile(hostPath);
     const webviewCalls = calls(host, "createWebviewElement");
     expect(webviewCalls).toHaveLength(1);
-    const webviewBinding = stableConstBinding(webviewCalls[0], host, "IWebviewElement");
+    const webviewBinding = stableSingleAssignmentBinding(webviewCalls[0], host, "IWebviewElement");
     const webviewIdentifier = webviewBinding.name;
     const mountCalls = calls(host, "mountTo").filter((call) => expressionName(call.expression) === `${webviewIdentifier}.mountTo`);
     expect(mountCalls, "the exact createWebviewElement value must be the sole mounted IWebviewElement").toHaveLength(1);
@@ -564,9 +614,9 @@ describe("primary Workbench executable source architecture", () => {
     expect(ts.isVariableDeclarationList(nonceDeclarations[0].parent) && (nonceDeclarations[0].parent.flags & ts.NodeFlags.Const) !== 0, "the CSP nonce must be immutable").toBe(true);
     expect(walk(host).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === "nonce" && isIdentifierWrite(node)), "the CSP nonce must never be reassigned").toEqual([]);
     const webviewReferences = walk(host).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === webviewIdentifier);
-    const allowedWebviewUses = new Set(["contentOptions", "html", "mountTo", "cspSource", "reload"]);
+    const allowedWebviewUses = new Set(["contentOptions", "html", "mountTo", "cspSource", "reload", "recoverFromCrash"]);
     for (const reference of webviewReferences) {
-      if (reference === webviewBinding.identifier) continue;
+      if (reference === webviewBinding.identifier || isIdentifierWrite(reference)) continue;
       expect(ts.isPropertyAccessExpression(reference.parent) && reference.parent.expression === reference && allowedWebviewUses.has(reference.parent.name.text), `IWebviewElement has an untraceable alias/escape at ${reference.getStart(host)}`).toBe(true);
     }
   });

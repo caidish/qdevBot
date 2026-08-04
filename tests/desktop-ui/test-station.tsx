@@ -32,6 +32,7 @@ async function renderBuilder(stationCatalog?: DesktopStationAssistantCatalog) {
   await screen.findByTestId("recent-projects");
   fireEvent.click(screen.getByTestId("action-stations"));
   const panel = await screen.findByTestId("welcome-stations");
+  fireEvent.click(within(panel).getByText("Advanced: raw Station YAML"));
   const builder = await within(panel).findByTestId("station-builder");
   return { store, panel, builder };
 }

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
-import { PRIMARY_ROOT_SELECTOR } from "./frame-discovery.js";
+import { discoverPrimaryWorkbenchFrame, PRIMARY_ROOT_SELECTOR } from "./frame-discovery.js";
 
 type OwnedProcess = {
   pid: number;
@@ -73,20 +73,33 @@ export function killPackagedExtensionHost(nativeApp: ElectronApplication): numbe
   return target.pid;
 }
 
-export async function crashPackagedWebviewRenderer(nativeApp: ElectronApplication): Promise<number> {
-  return nativeApp.evaluate(({ webContents }) => {
-    const candidates = webContents.getAllWebContents().filter((contents: { getURL(): string; id: number; forcefullyCrashRenderer(): void }) => {
-      try {
-        return new URL(contents.getURL()).protocol === "vscode-webview:";
-      } catch {
-        return false;
-      }
-    });
-    if (candidates.length !== 1) throw new Error(`Expected one QDevBot internal-webview WebContents, found ${candidates.length}`);
-    const id = candidates[0].id;
-    candidates[0].forcefullyCrashRenderer();
-    return id;
-  });
+export async function crashPackagedWebviewRenderer(nativeApp: ElectronApplication, page: Page): Promise<number> {
+  const webAppFrame = await discoverPrimaryWorkbenchFrame(page);
+  const targetUrl = webAppFrame.url();
+  const target = await nativeApp.evaluate(({ BrowserWindow }, exactUrl) => {
+    const windows = BrowserWindow.getAllWindows().filter((window: { isDestroyed(): boolean }) => !window.isDestroyed());
+    if (windows.length !== 1) throw new Error(`Expected one QDevBot outer BrowserWindow, found ${windows.length}`);
+    const outer = windows[0].webContents;
+    const candidates = outer.mainFrame.framesInSubtree.filter((frame: { url: string }) => frame.url === exactUrl);
+    if (candidates.length !== 1) {
+      throw new Error(`Expected one exact QDevBot WebApp frame for ${exactUrl}, found ${candidates.length}`);
+    }
+    const frame = candidates[0];
+    if (!Number.isSafeInteger(frame.osProcessId) || frame.osProcessId < 2 || frame.osProcessId === outer.mainFrame.osProcessId) {
+      throw new Error(`QDevBot WebApp frame has an unsafe renderer PID: ${frame.osProcessId}`);
+    }
+    return { pid: frame.osProcessId, url: frame.url, frameTreeNodeId: frame.frameTreeNodeId };
+  }, targetUrl);
+
+  const appPid = nativeApp.process().pid;
+  if (!appPid) throw new Error("Packaged QDevBot application PID is unavailable");
+  const owned = descendants(processTable(), appPid).filter((candidate) => candidate.uid === currentUid());
+  const targetProcess = owned.find((candidate) => candidate.pid === target.pid);
+  if (!targetProcess || !/QDevBot Desktop Helper \(Renderer\)/.test(targetProcess.command)) {
+    throw new Error(`Refusing to crash unverified QDevBot WebApp renderer PID ${target.pid}`);
+  }
+  process.kill(target.pid, "SIGKILL");
+  return target.pid;
 }
 
 export async function crashPackagedOuterRenderer(nativeApp: ElectronApplication): Promise<number> {
@@ -97,6 +110,51 @@ export async function crashPackagedOuterRenderer(nativeApp: ElectronApplication)
     const id = contents.id;
     contents.forcefullyCrashRenderer();
     return id;
+  });
+}
+
+export type NativeWorkbenchRecoveryState = {
+  state: string | null;
+  frameCount: number;
+  stopEnabled: boolean;
+  emergencyStopEnabled: boolean;
+  retryVisible: boolean;
+  focusedLabel: string | null;
+};
+
+export async function readNativeWorkbenchRecoveryState(nativeApp: ElectronApplication): Promise<NativeWorkbenchRecoveryState> {
+  return nativeApp.evaluate(async ({ BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows().filter((window: { isDestroyed(): boolean }) => !window.isDestroyed());
+    if (windows.length !== 1) throw new Error(`Expected one QDevBot outer BrowserWindow, found ${windows.length}`);
+    return windows[0].webContents.mainFrame.executeJavaScript(`(() => {
+      const root = document.querySelector('#qdevbot-primary-workbench');
+      const stop = root?.querySelector('[data-qdevbot-native-stop]');
+      const emergencyStop = root?.querySelector('[data-qdevbot-native-estop]');
+      const retry = root?.querySelector('[data-qdevbot-fatal-action="Retry"]');
+      const focused = document.activeElement;
+      return {
+        state: root?.getAttribute('data-qdevbot-state') ?? null,
+        frameCount: root?.querySelectorAll(':scope > [data-qdevbot-webview-mount] > iframe.webview').length ?? 0,
+        stopEnabled: stop instanceof HTMLButtonElement && !stop.disabled,
+        emergencyStopEnabled: emergencyStop instanceof HTMLButtonElement && !emergencyStop.disabled,
+        retryVisible: retry instanceof HTMLButtonElement && retry.getClientRects().length > 0,
+        focusedLabel: focused instanceof HTMLButtonElement ? focused.textContent : null,
+      };
+    })()`);
+  }) as Promise<NativeWorkbenchRecoveryState>;
+}
+
+export async function clickNativeWorkbenchRetry(nativeApp: ElectronApplication): Promise<void> {
+  await nativeApp.evaluate(async ({ BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows().filter((window: { isDestroyed(): boolean }) => !window.isDestroyed());
+    if (windows.length !== 1) throw new Error(`Expected one QDevBot outer BrowserWindow, found ${windows.length}`);
+    await windows[0].webContents.mainFrame.executeJavaScript(`(() => {
+      const retry = document.querySelector('#qdevbot-primary-workbench [data-qdevbot-fatal-action="Retry"]');
+      if (!(retry instanceof HTMLButtonElement) || retry.getClientRects().length === 0) {
+        throw new Error('QDevBot Retry action is not visibly available.');
+      }
+      retry.click();
+    })()`);
   });
 }
 

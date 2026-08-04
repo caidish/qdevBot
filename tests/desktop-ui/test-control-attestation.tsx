@@ -9,6 +9,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { DesktopRequest, DesktopResponse } from "../../src/desktop/contract";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
@@ -21,6 +22,24 @@ const CONTROL_EXPERIMENT_ID = "squid-tip-vi-sweep-a1b2c3d4";
 const CONTROL_NOTEBOOK = "experiments/squid-tip-vi-sweep-a1b2c3d4/experiment.ipynb";
 const LAB_URL = "http://127.0.0.1:8888/lab?token=test-token-123";
 const CONTROL_WORKSPACE = `qdevbot-${CONTROL_EXPERIMENT_ID}`;
+const controlKernelWorkspace = (kernelId: string) => `qdevbot-kernel-${kernelId}`;
+
+class ResumeFrontendBeforeResponseTransport extends MockTransport {
+  override async request(request: DesktopRequest): Promise<DesktopResponse> {
+    const response = await super.request(request);
+    if (request.method === "session.resume" && response.ok) {
+      const session = (response.payload as { session: { sessionId: string } }).session;
+      this.emitForSession("experiment.control.frontend.required", {
+        experimentId: CONTROL_EXPERIMENT_ID,
+        sessionId: session.sessionId,
+        controlKernelId: "kernel-control-resumed",
+        jupyterLabUrl: LAB_URL,
+        notebookPath: CONTROL_NOTEBOOK,
+      }, { experimentId: CONTROL_EXPERIMENT_ID, sessionId: session.sessionId });
+    }
+    return response;
+  }
+}
 
 afterEach(() => cleanup());
 
@@ -135,7 +154,7 @@ describe("ATT: control attestation honesty", () => {
     const keptAliveFrontend = screen.getByTestId("jupyter-iframe");
     expect(keptAliveFrontend).toBe(consentFrontend);
     expect((keptAliveFrontend as HTMLIFrameElement).src).toBe(
-      buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK, CONTROL_WORKSPACE),
+      buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK, controlKernelWorkspace("kernel-control-1")),
     );
     expect(keptAliveFrontend.getAttribute("aria-hidden")).toBe("false");
 
@@ -236,7 +255,7 @@ describe("ATT: control attestation honesty", () => {
     // The notebook auto-attached without any click, and nothing claims ready.
     const iframe = await screen.findByTestId("jupyter-iframe");
     expect((iframe as HTMLIFrameElement).src).toContain(
-      `/doc/workspaces/${CONTROL_WORKSPACE}/tree/${CONTROL_NOTEBOOK}`,
+      `/doc/workspaces/${controlKernelWorkspace("kernel-control-1")}/tree/${CONTROL_NOTEBOOK}`,
     );
     expect(screen.getByTestId("runtime-instrmcp").textContent).not.toContain("connected");
     expect(screen.queryByTestId("safety-strip")).toBeNull();
@@ -246,11 +265,17 @@ describe("ATT: control attestation honesty", () => {
     await bootHeldAttestationReload();
 
     const iframe = (await screen.findByTestId("jupyter-iframe")) as HTMLIFrameElement;
-    const expected = buildLabDocumentUrl(LAB_URL, CONTROL_NOTEBOOK, CONTROL_WORKSPACE);
+    const expected = buildLabDocumentUrl(
+      LAB_URL,
+      CONTROL_NOTEBOOK,
+      controlKernelWorkspace("kernel-control-1"),
+    );
     expect(expected).toContain("token=test-token-123");
     expect(iframe.src).toBe(expected);
     const parsed = new URL(iframe.src);
-    expect(parsed.pathname).toBe(`/doc/workspaces/${CONTROL_WORKSPACE}/tree/${CONTROL_NOTEBOOK}`);
+    expect(parsed.pathname).toBe(
+      `/doc/workspaces/${controlKernelWorkspace("kernel-control-1")}/tree/${CONTROL_NOTEBOOK}`,
+    );
     expect(parsed.searchParams.get("token")).toBe("test-token-123");
   });
 
@@ -332,7 +357,14 @@ describe("ATT: control attestation honesty", () => {
 
     const recovered = screen.getByTestId("jupyter-iframe") as HTMLIFrameElement;
     expect(recovered).not.toBe(before);
-    expect(recovered.src).toBe(before.src);
+    expect(recovered.src).not.toBe(before.src);
+    expect(recovered.src).toBe(
+      buildLabDocumentUrl(
+        LAB_URL,
+        CONTROL_NOTEBOOK,
+        controlKernelWorkspace("kernel-control-recovered"),
+      ),
+    );
     expect(store.getState().controlFrontend?.controlKernelId).toBe("kernel-control-recovered");
 
     act(() => {
@@ -345,6 +377,45 @@ describe("ATT: control attestation honesty", () => {
       }, { experimentId: CONTROL_EXPERIMENT_ID, sessionId });
     });
     expect(screen.getByTestId("jupyter-iframe")).toBe(recovered);
+  });
+
+  it("ATT-10 control resume accepts required before the response and remounts for the new kernel", async () => {
+    const transport = new ResumeFrontendBeforeResponseTransport({ latency: 0 });
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+    render(
+      <StoreProvider value={store}>
+        <App />
+      </StoreProvider>,
+    );
+    await screen.findByTestId("agent-pane");
+    const experiment = store.getState().project!.experiments.find(
+      (candidate) => candidate.experimentId === CONTROL_EXPERIMENT_ID,
+    )!;
+    const sourceSessionId = store.getState().runtime!.controlSessionId!;
+    expect(await store.stopExperiment(experiment.experimentId)).toBe(true);
+    const stoppedExperiment = store.getState().project!.experiments.find(
+      (candidate) => candidate.experimentId === CONTROL_EXPERIMENT_ID,
+    )!;
+    const stoppedSession = stoppedExperiment.sessions.find(
+      (candidate) => candidate.sessionId === sourceSessionId,
+    )!;
+
+    expect(await store.resumeSession(stoppedExperiment, stoppedSession)).toBe(true);
+    expect(store.getState().controlFrontend).toMatchObject({
+      sessionId: store.getState().selection.sessionId,
+      controlKernelId: "kernel-control-resumed",
+      phase: "required",
+    });
+    expect((screen.getByTestId("jupyter-iframe") as HTMLIFrameElement).src).toBe(
+      buildLabDocumentUrl(
+        LAB_URL,
+        CONTROL_NOTEBOOK,
+        controlKernelWorkspace("kernel-control-resumed"),
+      ),
+    );
+    expect(screen.getByTestId("control-frontend-notice").textContent).toContain(
+      "Waiting for the JupyterLab consent frontend",
+    );
   });
 });
 

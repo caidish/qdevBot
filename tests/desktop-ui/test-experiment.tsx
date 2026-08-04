@@ -353,6 +353,7 @@ describe("DISC: resource discovery with per-resource identity confirmation", () 
     await renderWorkspace();
     fireEvent.click(screen.getByTestId("nav-home"));
     fireEvent.click(await screen.findByTestId("action-stations"));
+    fireEvent.click(within(await screen.findByTestId("welcome-stations")).getByText("Advanced: raw Station YAML"));
     fireEvent.click(await screen.findByTestId("discover-resources"));
 
     const list = await screen.findByTestId("discovery-resources");
@@ -365,6 +366,7 @@ describe("DISC: resource discovery with per-resource identity confirmation", () 
     await renderWorkspace();
     fireEvent.click(screen.getByTestId("nav-home"));
     fireEvent.click(await screen.findByTestId("action-stations"));
+    fireEvent.click(within(await screen.findByTestId("welcome-stations")).getByText("Advanced: raw Station YAML"));
     fireEvent.click(await screen.findByTestId("discover-resources"));
     await screen.findByTestId("discovery-resources");
 

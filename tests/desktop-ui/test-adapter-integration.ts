@@ -8,7 +8,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -115,18 +115,24 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
   let client: DesktopClient;
   let bridge: FakeBridge;
   let events: DesktopEvent[];
-  let baselineJupyterPids: Set<string>;
-
-  const qdevbotJupyterPids = (): Set<string> => new Set(
+  const qdevbotJupyterPids = (projectRoot: string): Set<string> => new Set(
     execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" })
       .split("\n")
       .filter((line) => line.includes("jupyter-lab --no-browser --config=") && line.includes("/.qdevbot/runtime/desktop/"))
+      .filter((line) => {
+        const configPath = line.match(/--config=([^\s]+)/)?.[1];
+        if (!configPath) return false;
+        try {
+          return readFileSync(configPath, "utf8").includes(projectRoot);
+        } catch {
+          return false;
+        }
+      })
       .map((line) => line.trim().split(/\s+/, 1)[0]!)
       .filter(Boolean),
   );
 
   beforeEach(() => {
-    baselineJupyterPids = qdevbotJupyterPids();
     // realpath: macOS symlinks /var → /private/var, and the backend
     // normalizes project paths before recording them.
     root = realpathSync(mkdtempSync(join(tmpdir(), "qdb-desktop-ui-")));
@@ -148,7 +154,7 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
 
   afterEach(async () => {
     await adapter.dispose();
-    expect([...qdevbotJupyterPids()].filter((pid) => !baselineJupyterPids.has(pid))).toEqual([]);
+    expect([...qdevbotJupyterPids(root)]).toEqual([]);
     rmSync(root, { recursive: true, force: true });
   });
 

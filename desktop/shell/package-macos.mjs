@@ -98,7 +98,7 @@ function validatePreparedInputs(options) {
 
 function defaultBuild({ gulpPath, tasks, tree, environment }) {
   for (const task of tasks) {
-    execFileSync(gulpPath, [task], {
+    execFileSync(process.execPath, [gulpPath, task], {
       cwd: tree,
       env: environment,
       stdio: "inherit",
@@ -113,7 +113,7 @@ function verifyExtensionTypeIsolation(tree) {
   if (!existsSync(compiler) || !existsSync(config)) {
     throw new Error("Code - OSS extension type-isolation prerequisites are missing.");
   }
-  execFileSync(compiler, ["-p", config, "--noEmit", "--pretty", "false"], {
+  execFileSync(process.execPath, [compiler, "-p", config, "--noEmit", "--pretty", "false"], {
     cwd: tree,
     stdio: "inherit",
     timeout: 2 * 60 * 1000,
@@ -126,6 +126,31 @@ function verifyBuildNodeVersion(tree) {
   if (!/^\d+\.\d+\.\d+$/.test(required) || observed !== required) {
     throw new Error(`Code - OSS packaging requires Node ${required || "from .nvmrc"}; observed ${observed}.`);
   }
+}
+
+function ensurePreparedDependencies(tree, allowInstall) {
+  const gulpPath = join(tree, "node_modules", ".bin", "gulp");
+  if (existsSync(gulpPath)) return gulpPath;
+  if (!allowInstall) {
+    throw new Error(`Upstream Code - OSS gulp prerequisite is missing: ${gulpPath}. Install the pinned upstream dependencies first.`);
+  }
+  const npmCli = process.env.npm_execpath;
+  if (!npmCli || !existsSync(npmCli)) {
+    throw new Error("Prepared Code - OSS dependencies are missing and the invoking npm CLI is unavailable.");
+  }
+  const compatibilityFlag = "-DFMT_CONSTEVAL=";
+  const inheritedFlags = process.env.CXXFLAGS?.trim();
+  execFileSync(process.execPath, [npmCli, "ci"], {
+    cwd: tree,
+    env: {
+      ...process.env,
+      CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag,
+    },
+    stdio: "inherit",
+    timeout: 30 * 60 * 1000,
+  });
+  if (!existsSync(gulpPath)) throw new Error(`Code - OSS dependency installation did not produce ${gulpPath}.`);
+  return gulpPath;
 }
 
 function signMacOSApplication(appPath) {
@@ -211,10 +236,7 @@ export function packageMacOS(options = {}) {
   }
 
   const prepared = validatePreparedInputs(options);
-  const gulpPath = join(prepared.tree, "node_modules", ".bin", "gulp");
-  if (!existsSync(gulpPath)) {
-    throw new Error(`Upstream Code - OSS gulp prerequisite is missing: ${gulpPath}. Install the pinned upstream dependencies first.`);
-  }
+  const gulpPath = ensurePreparedDependencies(prepared.tree, options.runBuild === undefined);
   if (options.runBuild === undefined) {
     verifyBuildNodeVersion(prepared.tree);
     verifyExtensionTypeIsolation(prepared.tree);

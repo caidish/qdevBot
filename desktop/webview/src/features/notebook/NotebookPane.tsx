@@ -116,11 +116,21 @@ export function NotebookPane() {
   // when another Experiment is selected so switching notebooks cannot destroy
   // the active Jupyter comm/provider or a later write-consent dialog.
   const controlAttach = pendingAttach ?? tutorialAttach ?? activeControlAttach;
+  const controlKernelIdentity =
+    controlFrontend?.controlKernelId ??
+    runtime?.controlFrontend?.controlKernelId ??
+    null;
+  const controlWorkspaceId =
+    controlKernelIdentity && /^[A-Za-z0-9_-]{1,180}$/.test(controlKernelIdentity)
+      ? `qdevbot-kernel-${controlKernelIdentity}`
+      : controlAttach
+        ? `qdevbot-${controlAttach.experimentId}`
+        : null;
   const controlSrc = controlAttach
     ? buildLabDocumentUrl(
         controlAttach.jupyterLabUrl,
         controlAttach.notebookPath,
-        `qdevbot-${controlAttach.experimentId}`,
+        controlWorkspaceId ?? undefined,
       )
     : null;
   // A recovered control Session keeps its Session identity and notebook path,
@@ -130,8 +140,7 @@ export function NotebookPane() {
   // The key remains stable across required → attested → ready, so ordinary
   // control readiness never destroys the consent frontend.
   const controlFrameKey =
-    controlFrontend?.controlKernelId ??
-    runtime?.controlFrontend?.controlKernelId ??
+    controlKernelIdentity ??
     runtime?.controlSessionId ??
     controlAttach?.experimentId;
   const selectedIsControl = Boolean(

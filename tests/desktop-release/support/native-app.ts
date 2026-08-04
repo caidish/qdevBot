@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
-import { _electron as electron, test as base, type ElectronApplication, type Frame, type Page } from "@playwright/test";
+import { _electron as electron, expect, test as base, type ElectronApplication, type Frame, type Page } from "@playwright/test";
 import { discoverNestedJupyterLabFrame, discoverPrimaryWorkbenchFrame } from "./frame-discovery.js";
 import { startReleaseModelFixture, type ReleaseModelFixture } from "./model-fixture.js";
 import { terminateManagedJupyterServer } from "./native-faults.js";
@@ -177,8 +177,8 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
 
 function processExists(pid: number): boolean {
   try {
-    process.kill(pid, 0);
-    return true;
+    const state = execFileSync("/bin/ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" }).trim();
+    return state.length > 0 && !state.startsWith("Z");
   } catch {
     return false;
   }
@@ -195,6 +195,15 @@ export async function terminateIsolatedSupervisor(releaseHome: string): Promise<
   // attestation is re-read. Treat that narrow race as successful cleanup while
   // continuing to fail closed if the PID is still live but no longer attested.
   if (!stillOwned && !processExists(supervisor.pid)) return;
+  if (!stillOwned) {
+    // A supervisor removes its private PID attestation during graceful
+    // shutdown. Without that file we must not signal the PID again, but the
+    // already-attested process may still need a short interval to finish
+    // reaping its runtime children.
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && processExists(supervisor.pid)) await delay(50);
+    if (!processExists(supervisor.pid)) return;
+  }
   if (!stillOwned || stillOwned.pid !== supervisor.pid || stillOwned.command !== supervisor.command) {
     throw new Error(`Refusing to escalate termination for an unverified PID after SIGTERM: ${supervisor.pid}`);
   }
@@ -245,11 +254,27 @@ export async function waitForZeroWindows(nativeApp: ElectronApplication, timeout
   throw new Error(`Packaged QDevBot still has ${visible} visible window(s) after Cmd+W`);
 }
 
-export async function reopenWindowThroughLaunchServices(nativeApp: ElectronApplication): Promise<Page> {
-  if (nativeApp.windows().length !== 0) throw new Error("LaunchServices reopen requires the zero-window background state");
-  const window = nativeApp.waitForEvent("window", { timeout: 30_000 });
-  execFileSync("/usr/bin/open", [packagedApplicationPath()], { stdio: "ignore" });
-  const page = await window;
+export async function reopenWindowThroughLaunchServices(
+  nativeApp: ElectronApplication,
+  releaseHome: string,
+  options: { newApplicationInstance?: boolean } = {},
+): Promise<Page> {
+  releaseHome = validatedReleaseHome(releaseHome);
+  const visible = await nativeApp.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length);
+  if (visible !== 0) throw new Error("LaunchServices reopen requires the zero-visible-window background state");
+  const existing = nativeApp.windows().find((page) => !page.isClosed()) ?? null;
+  const created = existing ? null : nativeApp.waitForEvent("window", { timeout: 30_000 });
+  execFileSync("/usr/bin/open", [
+    ...(options.newApplicationInstance === false ? [] : ["-n"]),
+    packagedApplicationPath(),
+    "--args",
+    `--user-data-dir=${resolve(releaseHome, "u")}`,
+    "--disable-updates",
+  ], { stdio: "ignore" });
+  const page = existing ?? await created!;
+  await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length), { timeout: 30_000 }).toBe(1);
   rejectDevelopmentWindow(page);
   return page;
 }
@@ -298,4 +323,4 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
   },
 });
 
-export { expect } from "@playwright/test";
+export { expect };

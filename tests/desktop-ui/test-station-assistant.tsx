@@ -487,6 +487,8 @@ describe("WEL-11: three Station peers", () => {
     // Legacy raw-YAML builder exists but is collapsed by default.
     const advanced = (await within(panel).findByTestId("advanced-builder")) as HTMLDetailsElement;
     expect(advanced.open).toBe(false);
+    expect(within(advanced).queryByTestId("station-builder")).toBeNull();
+    fireEvent.click(within(advanced).getByText("Advanced: raw Station YAML"));
     await within(advanced).findByTestId("station-builder");
   });
 });

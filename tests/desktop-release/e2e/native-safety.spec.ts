@@ -1,12 +1,21 @@
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import type { Frame, Page } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame, PRIMARY_FRAME_SELECTOR, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
-import { qdevbotMacOsAxSnapshot } from "../support/macos-native-dialog.js";
+import {
+  clickQdevbotNativeAlertButton,
+  qdevbotMacOsAxSnapshot,
+  qdevbotNativeAlertButtons,
+} from "../support/macos-native-dialog.js";
 import {
   crashPackagedWebviewRenderer,
   crashPackagedOuterRenderer,
+  clickNativeWorkbenchRetry,
   hangPackagedWebview,
   killPackagedExtensionHost,
+  findIsolatedProjectRoot,
   readIsolatedOperationLedger,
+  readNativeWorkbenchRecoveryState,
   terminalSafetyOperationsSince,
   type OperationLedgerEntry,
 } from "../support/native-faults.js";
@@ -34,7 +43,7 @@ async function injectFault(fault: Fault, page: Page, nativeApp: Parameters<typeo
   } else if (fault === "hung-iframe") {
     await hangPackagedWebview(page);
   } else if (fault === "crashed-webview") {
-    await crashPackagedWebviewRenderer(nativeApp);
+    await crashPackagedWebviewRenderer(nativeApp, page);
   } else {
     killPackagedExtensionHost(nativeApp);
   }
@@ -81,7 +90,11 @@ async function waitForSentSafetyOperation(
   throw new Error(`Timed out waiting for runner-observed ${expectedKind} sent evidence`);
 }
 
-function assertExactSuccessfulSafetyEvidence(allNew: OperationLedgerEntry[], terminal: OperationLedgerEntry): void {
+function assertExactSuccessfulSafetyEvidence(
+  allNew: OperationLedgerEntry[],
+  terminal: OperationLedgerEntry,
+  expectedKind: "safety-finalization" | "emergency-stop",
+): void {
   const operation = allNew.filter((entry) => entry.operationId === terminal.operationId);
   expect(operation.map((entry) => entry.phase)).toEqual(["before-send", "sent", "result-received", "committed"]);
   expect(operation.filter((entry) => entry.phase === "before-send")).toHaveLength(1);
@@ -91,68 +104,199 @@ function assertExactSuccessfulSafetyEvidence(allNew: OperationLedgerEntry[], ter
   const result = operation.find((entry) => entry.phase === "result-received")?.details;
   expect(result?.finalReadbacks).toBeTruthy();
   expect(Object.keys(result?.finalReadbacks as Record<string, unknown>)).not.toHaveLength(0);
-  expect(result?.stepResults).toEqual([
-    expect.objectContaining({ phase: "abort", status: "completed" }),
-    expect.objectContaining({ phase: "finalize", status: "completed" }),
-    expect.objectContaining({ phase: "read-final", status: "completed" }),
-  ]);
+  const expectedPhases = expectedKind === "emergency-stop"
+    ? ["abort", "finalize", "read-final"]
+    : ["finalize", "read-final"];
+  expect(result?.stepResults).toEqual(expectedPhases.map((phase) =>
+    expect.objectContaining({ phase, status: "completed" }),
+  ));
   const stepResults = result?.stepResults as Array<{ phase?: string }>;
-  for (const phase of ["abort", "finalize", "read-final"]) {
+  for (const phase of expectedPhases) {
     expect(stepResults.filter((step) => step.phase === phase), `${phase} must execute exactly once`).toHaveLength(1);
   }
 }
 
 async function recoverWebApp(page: Page, fault: Fault): Promise<Frame> {
+  if (fault === "missing-iframe") {
+    await page.reload({ waitUntil: "domcontentloaded" });
+  }
   if (fault === "hung-iframe") await new Promise((resolve) => setTimeout(resolve, 30_500));
   const retry = page.getByRole("button", { name: "Retry", exact: false });
   if (await retry.isVisible().catch(() => false)) await retry.click();
   const frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
   if (fault === "killed-extension-host") {
     await expect(frame.getByTestId("composer-degraded")).toHaveCount(0, { timeout: 90_000 });
+    const recoveryNotice = frame.getByTestId("toast-error").filter({
+      hasText: "The QDevBot extension host stopped. Recovering without replay.",
+    });
+    await expect(recoveryNotice).toHaveCount(1);
+    await recoveryNotice.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect(frame.getByTestId("toast-error")).toHaveCount(0);
   }
   return frame;
 }
 
+async function reloadOuterWorkbenchAfterWebviewCrash(
+  nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
+  page: Page,
+): Promise<Frame> {
+  await nativeApp.evaluate(({ BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
+    if (windows.length !== 1) throw new Error(`Expected one QDevBot outer BrowserWindow to reload; found ${windows.length}`);
+    windows[0].webContents.reload();
+  });
+  await page.waitForLoadState("domcontentloaded", { timeout: 90_000 });
+  return discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
+}
+
+async function waitForCrashedWebviewProductRecovery(
+  nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
+): Promise<Awaited<ReturnType<typeof readNativeWorkbenchRecoveryState>>> {
+  const deadline = Date.now() + 90_000;
+  let observed = await readNativeWorkbenchRecoveryState(nativeApp);
+  while (observed.state !== "live" || observed.frameCount !== 1) {
+    if (observed.retryVisible) await clickNativeWorkbenchRetry(nativeApp);
+    if (Date.now() >= deadline) throw new Error(`QDevBot WebView recovery did not reach one live frame: ${JSON.stringify(observed)}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    observed = await readNativeWorkbenchRecoveryState(nativeApp);
+  }
+  return observed;
+}
+
+async function recoverCrashedWebviewWithFreshAutomationTarget(
+  nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
+  page: Page,
+): Promise<Frame> {
+  await waitForCrashedWebviewProductRecovery(nativeApp);
+  return reloadOuterWorkbenchAfterWebviewCrash(nativeApp, page);
+}
+
+async function recoverCrashedWebviewWithNewWindow(
+  nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
+  releaseHome: string,
+): Promise<{ page: Page; frame: Frame }> {
+  const recovered = await waitForCrashedWebviewProductRecovery(nativeApp);
+  if (recovered.stopEnabled || recovered.emergencyStopEnabled) {
+    throw new Error(`Refusing to replace a recovered window while native control is still active: ${JSON.stringify(recovered)}`);
+  }
+  await nativeApp.evaluate(({ BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
+    if (windows.length !== 1) throw new Error(`Expected one idle recovered QDevBot BrowserWindow to destroy; found ${windows.length}`);
+    windows[0].destroy();
+  });
+  await waitForZeroWindows(nativeApp);
+  await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), { timeout: 15_000 }).toBe(0);
+  const page = await reopenWindowThroughLaunchServices(nativeApp, releaseHome, { newApplicationInstance: false });
+  return { page, frame: await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 }) };
+}
+
 test.describe.serial("independent native safety authority", () => {
+  test.afterEach(async ({ releaseHome, releaseModel }, testInfo) => {
+    if (!releaseModel) return;
+    await testInfo.attach("release-model-observation.json", {
+      body: Buffer.from(`${JSON.stringify(releaseModel.observation, null, 2)}\n`),
+      contentType: "application/json",
+    });
+    if (testInfo.status === testInfo.expectedStatus) return;
+    try {
+      const projectRoot = findIsolatedProjectRoot(releaseHome);
+      const experimentId = JSON.parse(
+        readFileSync(join(projectRoot, ".qdevbot", "tutorial-journey.json"), "utf8"),
+      ).experimentId as unknown;
+      if (typeof experimentId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(experimentId)) {
+        throw new Error("Native safety diagnostic has no valid Tutorial Experiment identity.");
+      }
+      const candidates = [
+        ["project.json", join(projectRoot, ".qdevbot", "project.json")],
+        ["tutorial-journey.json", join(projectRoot, ".qdevbot", "tutorial-journey.json")],
+        ...["agent", "instrmcp", "jupyter", "runtime"].map((source) => [
+          `raw-log-${source}.jsonl`,
+          join(projectRoot, ".qdevbot", "raw-logs", experimentId, `${source}.jsonl`),
+        ]),
+      ];
+      const runtimeRoot = join(releaseHome, ".qdevbot", "runtime", "desktop");
+      if (existsSync(runtimeRoot)) {
+        for (const entry of readdirSync(runtimeRoot, { withFileTypes: true })) {
+          if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+          candidates.push([
+            `jupyter-${entry.name}.log`,
+            join(runtimeRoot, entry.name, "jupyter.log"),
+          ]);
+          const workspaces = join(runtimeRoot, entry.name, "jupyter-workspaces");
+          if (!existsSync(workspaces)) continue;
+          for (const workspace of readdirSync(workspaces, { withFileTypes: true })) {
+            if (!workspace.isFile() || workspace.isSymbolicLink()) continue;
+            candidates.push([
+              `jupyter-workspace-${workspace.name}`,
+              join(workspaces, workspace.name),
+            ]);
+          }
+        }
+      }
+      for (const [name, path] of candidates) {
+        if (!existsSync(path)) continue;
+        const info = lstatSync(path);
+        if (!info.isFile() || info.isSymbolicLink() || info.size > 8 * 1024 * 1024) continue;
+        await testInfo.attach(name, { path });
+      }
+    } catch (error) {
+      await testInfo.attach("native-safety-diagnostic-error.txt", {
+        body: Buffer.from(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`),
+        contentType: "text/plain",
+      });
+    }
+  });
+
   test("WB-SAFE-PKG-02 executes the eight real fault × Stop/E-stop cases exactly once", async ({
     nativeApp,
     appWindow,
     qdevbotWebview,
     releaseHome,
   }) => {
+    let page = appWindow;
     let frame = qdevbotWebview;
     for (const { fault, action } of cases) {
-      await ensureActiveTutorialControl(frame);
-      const owner = (await appWindow.locator(NATIVE_SAFETY_SELECTORS.owner).innerText()).trim();
-      expect(owner).not.toBe("");
-      const before = readIsolatedOperationLedger(releaseHome);
-      const previousIds = new Set(before.map((entry) => entry.ledgerEntryId));
+      await test.step(`${fault} × ${action}`, async () => {
+        await ensureActiveTutorialControl(frame);
+        const owner = (await page.locator(NATIVE_SAFETY_SELECTORS.owner).innerText()).trim();
+        expect(owner).not.toBe("");
+        const before = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
+        const previousIds = new Set(before.map((entry) => entry.ledgerEntryId));
 
-      await injectFault(fault, appWindow, nativeApp);
-      await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.owner)).toHaveText(owner);
-      const control = appWindow.locator(action === "stop" ? NATIVE_SAFETY_SELECTORS.stop : NATIVE_SAFETY_SELECTORS.estop);
-      await expect(control).toBeVisible();
-      await expect(control).toBeEnabled();
-      await control.click();
-      const dialog = appWindow.locator(action === "stop" ? NATIVE_SAFETY_SELECTORS.stopDialog : NATIVE_SAFETY_SELECTORS.estopDialog);
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("button", {
-        name: action === "stop" ? /Stop and run safety finalization/i : /Emergency Stop now/i,
-      }).click();
+        await injectFault(fault, page, nativeApp);
+        await expect(page.locator(NATIVE_SAFETY_SELECTORS.owner)).toHaveText(owner);
+        const control = page.locator(action === "stop" ? NATIVE_SAFETY_SELECTORS.stop : NATIVE_SAFETY_SELECTORS.estop);
+        await expect(control).toBeVisible();
+        await expect(control).toBeEnabled();
+        await control.click();
+        const dialog = page.locator(action === "stop" ? NATIVE_SAFETY_SELECTORS.stopDialog : NATIVE_SAFETY_SELECTORS.estopDialog);
+        await expect(dialog).toBeVisible();
+        await dialog.getByRole("button", {
+          name: action === "stop" ? /Stop and run safety finalization/i : /Emergency Stop now/i,
+        }).click();
 
-      const expectedKind = action === "stop" ? "safety-finalization" : "emergency-stop";
-      const { allNew, terminal } = await waitForTerminalSafetyOperation(releaseHome, previousIds, expectedKind);
-      expect(new Set(allNew.map((entry) => entry.operationId))).toEqual(new Set([terminal.operationId]));
-      expect(terminal.phase).toBe("committed");
-      assertExactSuccessfulSafetyEvidence(allNew, terminal);
+        const expectedKind = action === "stop" ? "safety-finalization" : "emergency-stop";
+        const { allNew, terminal } = await waitForTerminalSafetyOperation(releaseHome, previousIds, expectedKind);
+        expect(new Set(allNew.map((entry) => entry.operationId))).toEqual(new Set([terminal.operationId]));
+        expect(terminal.phase).toBe("committed");
+        assertExactSuccessfulSafetyEvidence(allNew, terminal, expectedKind);
 
-      frame = await recoverWebApp(appWindow, fault);
-      const safetyLock = frame.getByTestId("safety-lock-banner");
-      if (await safetyLock.isVisible().catch(() => false)) {
-        await frame.getByTestId("safety-reconcile").click();
-        await frame.getByTestId("safety-reconcile-confirm").click();
-        await expect(safetyLock).toHaveCount(0, { timeout: 60_000 });
-      }
+        if (fault === "crashed-webview") {
+          // A Playwright Page remains permanently poisoned after a real OOPIF
+          // process death. Once product recovery is proven at the native
+          // boundary, reopen the idle window through LaunchServices and keep
+          // exercising the durable Project/safety state through a new Page.
+          const recovered = await recoverCrashedWebviewWithNewWindow(nativeApp, releaseHome);
+          page = recovered.page;
+          frame = recovered.frame;
+        } else frame = await recoverWebApp(page, fault);
+        const safetyLock = frame.getByTestId("safety-lock-banner");
+        if (await safetyLock.isVisible().catch(() => false)) {
+          await frame.getByTestId("safety-reconcile").click();
+          await frame.getByTestId("safety-reconcile-confirm").click();
+          await expect(safetyLock).toHaveCount(0, { timeout: 60_000 });
+        }
+      });
     }
   });
 });
@@ -160,9 +304,9 @@ test.describe.serial("independent native safety authority", () => {
 test("WB-SAFE-PKG-01 restores authoritative owner before iframe mount and stops pre-live", async ({ nativeApp, appWindow, qdevbotWebview, releaseHome }) => {
   await ensureActiveTutorialControl(qdevbotWebview);
   const owner = (await appWindow.locator(NATIVE_SAFETY_SELECTORS.owner).innerText()).trim();
-  const before = readIsolatedOperationLedger(releaseHome);
+  const before = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
   const previousIds = new Set(before.map((entry) => entry.ledgerEntryId));
-  await appWindow.addInitScript(() => {
+  await appWindow.context().addInitScript(() => {
     if (localStorage.getItem("qdevbot-test-withhold-prelive") !== "1") return;
     const append = Node.prototype.appendChild;
     Node.prototype.appendChild = function <T extends Node>(child: T): T {
@@ -171,9 +315,14 @@ test("WB-SAFE-PKG-01 restores authoritative owner before iframe mount and stops 
     };
   });
   await appWindow.evaluate(() => localStorage.setItem("qdevbot-test-withhold-prelive", "1"));
-  await appWindow.keyboard.press("Meta+W");
+  await nativeApp.evaluate(({ BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
+    if (windows.length !== 1) throw new Error(`Expected one native QDevBot window to close; found ${windows.length}`);
+    windows[0].close();
+  });
   await waitForZeroWindows(nativeApp);
-  const reopened = await reopenWindowThroughLaunchServices(nativeApp);
+  const reopened = await reopenWindowThroughLaunchServices(nativeApp, releaseHome);
+  await reopened.reload({ waitUntil: "domcontentloaded" });
   await expect(reopened.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-state", "skeleton");
   await expect(reopened.locator(NATIVE_SAFETY_SELECTORS.owner)).toHaveText(owner);
   await expect(reopened.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR)).toHaveCount(0);
@@ -181,7 +330,7 @@ test("WB-SAFE-PKG-01 restores authoritative owner before iframe mount and stops 
   await reopened.locator(NATIVE_SAFETY_SELECTORS.stopDialog).getByRole("button", { name: /Stop and run safety finalization/i }).click();
   const { allNew, terminal } = await waitForTerminalSafetyOperation(releaseHome, previousIds, "safety-finalization");
   expect(terminal.phase).toBe("committed");
-  assertExactSuccessfulSafetyEvidence(allNew, terminal);
+  assertExactSuccessfulSafetyEvidence(allNew, terminal, "safety-finalization");
   await reopened.evaluate(() => localStorage.removeItem("qdevbot-test-withhold-prelive"));
   await reopened.reload({ waitUntil: "domcontentloaded" });
   await discoverPrimaryWorkbenchFrame(reopened, { timeoutMs: 90_000 });
@@ -189,45 +338,40 @@ test("WB-SAFE-PKG-01 restores authoritative owner before iframe mount and stops 
 
 test("WB-SAFE-PKG-03 rejects malicious raw iframe safety RPCs without impairing native controls", async ({ appWindow, qdevbotWebview, releaseHome }) => {
   await ensureActiveTutorialControl(qdevbotWebview);
-  const before = readIsolatedOperationLedger(releaseHome);
+  const before = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
   const beforeIds = new Set(before.map((entry) => entry.ledgerEntryId));
-  await appWindow.addInitScript(() => {
-    const scope = globalThis as typeof globalThis & {
-      acquireVsCodeApi?: () => { postMessage(message: unknown): void };
-      __qdevbotRawVsCodeApi?: { postMessage(message: unknown): void };
-    };
-    const acquire = scope.acquireVsCodeApi;
-    if (!acquire) return;
-    scope.acquireVsCodeApi = () => {
-      const api = acquire();
-      scope.__qdevbotRawVsCodeApi = api;
-      return api;
-    };
-  });
-  await qdevbotWebview.evaluate(() => location.reload()).catch(() => undefined);
-  const frame = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
+  const internalWebview = qdevbotWebview.parentFrame();
+  if (!internalWebview || internalWebview === appWindow.mainFrame()) {
+    throw new Error("QDevBot WebApp is not inside the expected Code OSS internal webview frame");
+  }
   for (const method of ["experiment.stop.preview", "experiment.stop", "experiment.emergencyStop"]) {
-    const response = await frame.evaluate(async ({ method }) => {
-      const scope = globalThis as typeof globalThis & { __qdevbotRawVsCodeApi?: { postMessage(message: unknown): void } };
-      if (!scope.__qdevbotRawVsCodeApi) throw new Error("raw VS Code API capture failed");
-      const correlationId = `malicious-${method}-${crypto.randomUUID()}`;
+    const requestId = `malicious-${method}-${crypto.randomUUID()}`;
+    const request = { schemaVersion: "1.0.0", requestId, method, payload: {} };
+    const received = qdevbotWebview.evaluate(async (expectedRequestId) => {
       const received = new Promise<unknown>((resolve) => addEventListener("message", (event) => {
-        const data = event.data as { channel?: string; response?: { correlationId?: string } };
-        if (data?.response?.correlationId === correlationId) resolve(data.response);
+        const data = event.data as { channel?: string; response?: { requestId?: string } };
+        if (data?.response?.requestId === expectedRequestId) resolve(data.response);
       }, { once: false }));
-      scope.__qdevbotRawVsCodeApi.postMessage({ channel: "desktop-request", request: { schemaVersion: 1, correlationId, method, payload: {} } });
       return await Promise.race([received, new Promise((_, reject) => setTimeout(() => reject(new Error("raw RPC response timeout")), 10_000))]);
-    }, { method });
+    }, requestId);
+    await internalWebview.evaluate((rawRequest) => {
+      const post = (globalThis as typeof globalThis & {
+        __vscode_post_message__?: (channel: string, data: unknown) => void;
+      }).__vscode_post_message__;
+      if (typeof post !== "function") throw new Error("Code OSS webview message channel is unavailable");
+      post("onmessage", { message: { channel: "desktop-request", request: rawRequest } });
+    }, request);
+    const response = await received;
     expect(response).toMatchObject({ ok: false, error: { code: "HOST_SAFETY_AUTHORITY" } });
   }
-  expect(readIsolatedOperationLedger(releaseHome).filter((entry) => !beforeIds.has(entry.ledgerEntryId))).toEqual([]);
+  expect(readIsolatedOperationLedger(releaseHome, { allowAbsent: true }).filter((entry) => !beforeIds.has(entry.ledgerEntryId))).toEqual([]);
   await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeEnabled();
   await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeEnabled();
 });
 
 test("WB-SAFE-PKG-04 deduplicates double activation, Enter+click, and real outer-renderer response loss", async ({ nativeApp, appWindow, qdevbotWebview, releaseHome }) => {
   await ensureActiveTutorialControl(qdevbotWebview);
-  const before = readIsolatedOperationLedger(releaseHome);
+  const before = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
   const beforeIds = new Set(before.map((entry) => entry.ledgerEntryId));
   await appWindow.locator(NATIVE_SAFETY_SELECTORS.stop).dblclick();
   const confirm = appWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog).getByRole("button", { name: /Stop and run safety finalization/i });
@@ -239,14 +383,16 @@ test("WB-SAFE-PKG-04 deduplicates double activation, Enter+click, and real outer
   });
   const sent = await waitForSentSafetyOperation(releaseHome, beforeIds, "safety-finalization");
   expect(sent.allNew.map((entry) => entry.phase)).toEqual(["before-send", "sent"]);
+  const recoveredWindow = nativeApp.waitForEvent("window", { timeout: 90_000 });
   await crashPackagedOuterRenderer(nativeApp);
   const { allNew, terminal } = await waitForTerminalSafetyOperation(releaseHome, beforeIds, "safety-finalization");
   expect(terminal.operationId).toBe(sent.operationId);
   expect(new Set(allNew.map((entry) => entry.operationId))).toEqual(new Set([sent.operationId]));
-  assertExactSuccessfulSafetyEvidence(allNew, terminal);
-  const retry = appWindow.getByRole("button", { name: "Retry", exact: false });
-  if (await retry.isVisible().catch(() => false)) await retry.click();
-  await expect(discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 })).resolves.toBeDefined();
+  assertExactSuccessfulSafetyEvidence(allNew, terminal, "safety-finalization");
+  expect(qdevbotNativeAlertButtons(nativeApp.process().pid).sort()).toEqual(["Diagnostics", "Quit", "Retry"].sort());
+  clickQdevbotNativeAlertButton(nativeApp.process().pid, "Retry");
+  const recoveredPage = await recoveredWindow;
+  await expect(discoverPrimaryWorkbenchFrame(recoveredPage, { timeoutMs: 90_000 })).resolves.toBeDefined();
   const afterRecovery = readIsolatedOperationLedger(releaseHome).filter((entry) => entry.operationId === terminal.operationId);
   expect(afterRecovery.filter((entry) => entry.phase === "result-received")).toHaveLength(1);
   expect(afterRecovery.filter((entry) => entry.phase === "committed")).toHaveLength(1);
@@ -254,14 +400,31 @@ test("WB-SAFE-PKG-04 deduplicates double activation, Enter+click, and real outer
 
 test("WB-SAFE-PKG-05 traps and restores safety-dialog focus, cancels without dispatch, and announces completion", async ({ appWindow, qdevbotWebview, releaseHome }) => {
   await ensureActiveTutorialControl(qdevbotWebview);
-  const beforeCancel = new Set(readIsolatedOperationLedger(releaseHome).map((entry) => entry.ledgerEntryId));
+  const beforeCancel = new Set(readIsolatedOperationLedger(releaseHome, { allowAbsent: true }).map((entry) => entry.ledgerEntryId));
   const stop = appWindow.locator(NATIVE_SAFETY_SELECTORS.stop);
   await stop.focus();
   await stop.press("Enter");
   const dialog = appWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog);
   await expect(dialog).toBeVisible();
   expect(await dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
-  await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR)).toHaveAttribute("inert", "");
+  await appWindow.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR).evaluate((frame) => (
+    (frame as HTMLIFrameElement).focus()
+  ));
+  await expect.poll(() => appWindow.evaluate(({ dialogSelector, mountSelector }) => {
+    const active = document.activeElement as HTMLElement | null;
+    const activeDialog = document.querySelector<HTMLDialogElement>(dialogSelector);
+    const mount = document.querySelector<HTMLElement>(mountSelector);
+    return {
+      activeTag: active?.tagName ?? null,
+      dialogContainsFocus: activeDialog?.contains(active) ?? false,
+      dialogOpen: activeDialog?.open ?? false,
+      mountInert: mount?.hasAttribute("inert") ?? false,
+    };
+  }, { dialogSelector: NATIVE_SAFETY_SELECTORS.stopDialog, mountSelector: `${PRIMARY_ROOT_SELECTOR} > [data-qdevbot-webview-mount]` }), { timeout: 1_000 }).toMatchObject({
+    dialogContainsFocus: true,
+    dialogOpen: true,
+    mountInert: true,
+  });
   const controls = dialog.getByRole("button");
   await controls.last().focus();
   await appWindow.keyboard.press("Tab");
@@ -271,16 +434,16 @@ test("WB-SAFE-PKG-05 traps and restores safety-dialog focus, cancels without dis
   await appWindow.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(stop).toBeFocused();
-  expect(readIsolatedOperationLedger(releaseHome).filter((entry) => !beforeCancel.has(entry.ledgerEntryId))).toEqual([]);
+  expect(readIsolatedOperationLedger(releaseHome, { allowAbsent: true }).filter((entry) => !beforeCancel.has(entry.ledgerEntryId))).toEqual([]);
 
-  const beforeConfirm = new Set(readIsolatedOperationLedger(releaseHome).map((entry) => entry.ledgerEntryId));
+  const beforeConfirm = new Set(readIsolatedOperationLedger(releaseHome, { allowAbsent: true }).map((entry) => entry.ledgerEntryId));
   await stop.press("Enter");
   await appWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog).getByRole("button", { name: /Stop and run safety finalization/i }).click();
   const { allNew, terminal } = await waitForTerminalSafetyOperation(releaseHome, beforeConfirm, "safety-finalization");
-  assertExactSuccessfulSafetyEvidence(allNew, terminal);
-  await expect(stop).toBeFocused();
+  assertExactSuccessfulSafetyEvidence(allNew, terminal, "safety-finalization");
   const terminalAnnouncement = appWindow.locator('[role="status"],[aria-live]').filter({ hasText: /stopped|safe|finalization complete/i });
   await expect(terminalAnnouncement).toHaveCount(1);
+  await expect(terminalAnnouncement).toBeFocused();
 });
 
 test("WB-SAFE-PKG-06 keeps native safety in keyboard and macOS AX order for every dead-frame fault", async ({ nativeApp, appWindow, qdevbotWebview }) => {
@@ -303,6 +466,8 @@ test("WB-SAFE-PKG-06 keeps native safety in keyboard and macOS AX order for ever
     expect(stopIndex).toBeGreaterThanOrEqual(0);
     expect(estopIndex).toBe(stopIndex + 1);
     await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR).locator(":focus")).toHaveCount(0);
-    frame = await recoverWebApp(appWindow, fault);
+    frame = fault === "crashed-webview"
+      ? await recoverCrashedWebviewWithFreshAutomationTarget(nativeApp, appWindow)
+      : await recoverWebApp(appWindow, fault);
   }
 });

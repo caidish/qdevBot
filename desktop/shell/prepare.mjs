@@ -118,6 +118,31 @@ function patchFiles(patchPath) {
   return files;
 }
 
+function verifyPatchHunkCounts(patchPath) {
+  const lines = readFileSync(patchPath, "utf8").split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const header = lines[index].match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/);
+    if (!header) continue;
+    const expectedOld = Number(header[1] ?? 1);
+    const expectedNew = Number(header[2] ?? 1);
+    let observedOld = 0;
+    let observedNew = 0;
+    for (index += 1; index < lines.length; index += 1) {
+      const line = lines[index];
+      if (line.startsWith("@@ ") || line.startsWith("--- ") || line.startsWith("diff --git ")) {
+        index -= 1;
+        break;
+      }
+      if (line.startsWith(" ")) { observedOld += 1; observedNew += 1; }
+      else if (line.startsWith("-")) observedOld += 1;
+      else if (line.startsWith("+")) observedNew += 1;
+    }
+    if (observedOld !== expectedOld || observedNew !== expectedNew) {
+      throw new Error(`Patch hunk count mismatch in ${patchPath}: expected -${expectedOld}/+${expectedNew}, observed -${observedOld}/+${observedNew}`);
+    }
+  }
+}
+
 function verifyPatchHunkLocations(patchPath, extractDir) {
   const lines = readFileSync(patchPath, "utf8").split(/\r?\n/);
   let oldPath = null;
@@ -149,6 +174,7 @@ function applyPatches(extractDir, entries) {
   const evidence = {};
   for (const entry of entries) {
     const patchPath = join(PATCHES_DIR, entry);
+    verifyPatchHunkCounts(patchPath);
     const files = patchFiles(patchPath);
     verifyPatchHunkLocations(patchPath, extractDir);
     const before = Object.fromEntries(files.map(({ path, kind }) => {

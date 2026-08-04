@@ -4590,9 +4590,16 @@ export class DesktopStore {
   ): Promise<boolean> => {
     const project = this.state.project;
     if (!project || !session.qdevbotSessionRef || session.status === "running") return false;
+    const resumesControl = session.kernelMode === "control";
+    if (resumesControl) {
+      this.pendingControlExperimentId = experiment.experimentId;
+      this.pendingControlSessionId = null;
+      this.set({ controlFrontend: null });
+    }
     try {
       const result = await this.client.call("session.resume", {
         sessionRef: session.qdevbotSessionRef,
+        sourceSessionId: session.sessionId,
         projectPath: project.path,
         experimentId: experiment.experimentId,
         ...(session.profile ? { profile: session.profile } : {}),
@@ -4637,7 +4644,15 @@ export class DesktopStore {
       return true;
     } catch (error) {
       this.pushToast("error", "Resume Session failed", describeError(error));
+      if (resumesControl && this.state.controlFrontend?.experimentId === experiment.experimentId) {
+        this.set({ controlFrontend: null });
+      }
       return false;
+    } finally {
+      if (resumesControl && this.pendingControlExperimentId === experiment.experimentId) {
+        this.pendingControlExperimentId = null;
+        this.pendingControlSessionId = null;
+      }
     }
   };
 

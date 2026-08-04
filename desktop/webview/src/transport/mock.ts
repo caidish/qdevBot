@@ -589,11 +589,14 @@ export class MockTransport implements DesktopTransport {
         this.cancelTimers();
         return this.success(request, { disposed: true });
       case "session.resume": {
-        const payload = request.payload as { sessionRef: string; experimentId: string };
+        const payload = request.payload as { sessionRef: string; sourceSessionId: string; experimentId: string };
         const experiment = this.project.experiments.find((e) => e.experimentId === payload.experimentId);
-        const session = experiment?.sessions.find((s) => s.qdevbotSessionRef === payload.sessionRef);
+        const session = experiment?.sessions.find((s) => s.sessionId === payload.sourceSessionId);
         if (!session) {
-          return this.failure(request, "SESSION_NOT_FOUND", "No session for that reference.", true);
+          return this.failure(request, "SESSION_NOT_FOUND", "No exact source Desktop Session was found.", true);
+        }
+        if (session.qdevbotSessionRef !== payload.sessionRef) {
+          return this.failure(request, "SESSION_REFERENCE_MISMATCH", "The source Session does not match that persistent reference.", false);
         }
         if (this.tutorialJourney && this.tutorialJourney.experimentId === payload.experimentId) {
           // Tutorial lineage transfer: only the CURRENT Tutorial Session can be

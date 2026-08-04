@@ -1275,6 +1275,7 @@ describe("DesktopAdapter", () => {
 
     const response = await adapter.handle(typedRequest("session.resume", {
       sessionRef: "/tmp/persistent.jsonl",
+      sourceSessionId,
       projectPath,
       experimentId: experiment.experimentId,
       confirmIdentityQueries: true,
@@ -1353,6 +1354,7 @@ describe("DesktopAdapter", () => {
 
     const response = await adapter.handle(request("session.resume", {
       sessionRef: "/tmp/persistent.jsonl",
+      sourceSessionId,
       projectPath,
       experimentId: experiment.experimentId,
       stationHealth: forgedStationHealth,
@@ -1429,6 +1431,7 @@ describe("DesktopAdapter", () => {
     await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }, sourceSessionId));
     const response = await adapter.handle(typedRequest("session.resume", {
       sessionRef: "/tmp/fake-session.jsonl",
+      sourceSessionId,
       projectPath,
       experimentId: experiment.experimentId,
       confirmIdentityQueries: true,
@@ -1476,6 +1479,7 @@ describe("DesktopAdapter", () => {
     }, resumedSessionId));
     const receiptOnlyResumePayload = {
       sessionRef: "/tmp/fake-session.jsonl",
+      sourceSessionId: resumedSessionId,
       projectPath,
       experimentId: experiment.experimentId,
       confirmIdentityQueries: true,
@@ -1571,6 +1575,7 @@ describe("DesktopAdapter", () => {
 
     const resumed = await adapter.handle(typedRequest("session.resume", {
       sessionRef: "/tmp/fake-session.jsonl",
+      sourceSessionId: firstSessionId,
       projectPath,
       experimentId: experiment.experimentId,
     }));
@@ -1625,6 +1630,7 @@ describe("DesktopAdapter", () => {
     for (const candidate of candidates) {
       const base = {
         sessionRef: "/tmp/fake-session.jsonl",
+        sourceSessionId,
         projectPath,
         experimentId: experiment.experimentId,
       };
@@ -2209,6 +2215,7 @@ describe("DesktopAdapter", () => {
 
     const response = await adapter.handle(request("session.resume", {
       sessionRef: "/tmp/fake-session.jsonl",
+      sourceSessionId,
       projectPath,
       experimentId: experiment.experimentId,
       confirmIdentityQueries: true,

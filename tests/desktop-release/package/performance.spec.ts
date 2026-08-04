@@ -212,11 +212,11 @@ async function dispatchProviderVerificationBacklog(frame: Frame, provider: strin
 function extensionHostPriorityFailure(record: PerfBridgeRecord): boolean {
   const value = record.message as {
     channel?: unknown;
-    diagnostics?: { phase?: unknown; message?: unknown };
+    diagnostics?: { phase?: unknown; detail?: unknown };
   } | undefined;
   return value?.channel === "adapter-diagnostics"
     && value.diagnostics?.phase === "failed"
-    && value.diagnostics.message === "The QDevBot extension host stopped. Recovering without replay.";
+    && value.diagnostics.detail === "The QDevBot extension host stopped. Recovering without replay.";
 }
 
 function bridgeLifecycle(record: PerfBridgeRecord): {

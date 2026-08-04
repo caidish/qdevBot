@@ -8,6 +8,7 @@ export type ReleaseModelObservation = {
   requestEfforts: Array<string | null>;
   responseModels: string[];
   statuses: number[];
+  errors: string[];
 };
 
 export type ReleaseModelFixture = {
@@ -105,6 +106,18 @@ function completionChunk(model: string, delta: Record<string, unknown>, finishRe
     model,
     choices: [{ index: 0, delta, finish_reason: finishReason }],
   };
+}
+
+function deterministicRecoveryResponse(model: string): string {
+  return [
+    `data: ${JSON.stringify(completionChunk(model, { role: "assistant" }, null))}`,
+    `data: ${JSON.stringify(completionChunk(model, {
+      role: "assistant",
+      content: "Persistent Session context restored. I will not replay notebook cells, tool calls, or hardware actions.",
+    }, null))}`,
+    `data: ${JSON.stringify(completionChunk(model, {}, "stop"))}`,
+    "data: [DONE]",
+  ].map((event) => `${event}\n\n`).join("");
 }
 
 function deterministicResponse(model: string, step: number, prompt: string): string {
@@ -206,7 +219,14 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
   const upstream = upstreamValue ? normalizePaidUpstreamUrl(upstreamValue) : null;
   const model = kind === "paid" ? PAID_MODEL : DETERMINISTIC_MODEL;
   const effort = kind === "paid" ? "xhigh" : "medium";
-  const observation: ReleaseModelObservation = { requestCount: 0, requestModels: [], requestEfforts: [], responseModels: [], statuses: [] };
+  const observation: ReleaseModelObservation = {
+    requestCount: 0,
+    requestModels: [],
+    requestEfforts: [],
+    responseModels: [],
+    statuses: [],
+    errors: [],
+  };
   let deterministicStep = 0;
   let authoritativePrompt = "";
   const server = createServer(async (request, response) => {
@@ -228,13 +248,21 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
       observation.requestEfforts.push(typeof requestedEffort === "string" ? requestedEffort : null);
       if (kind === "deterministic") {
         const messages = Array.isArray(parsed.messages) ? parsed.messages as Array<{ role?: unknown; content?: unknown }> : [];
+        let recoveryPrompt = false;
         for (const message of messages) {
           const content = messageText(message.content);
           if (message.role === "user" && content.includes("guided Tutorial run:")) authoritativePrompt = content;
+          if (message.role === "user" && content.includes("QDevBot Desktop resumed this persistent Session.")) {
+            recoveryPrompt = true;
+          }
         }
-        if (!authoritativePrompt) throw new Error("deterministic provider received no Tutorial prompt");
-        const payload = deterministicResponse(model, deterministicStep, authoritativePrompt);
-        deterministicStep += 1;
+        if (!authoritativePrompt && !recoveryPrompt) {
+          throw new Error("deterministic provider received neither an authoritative Tutorial nor recovery prompt");
+        }
+        const payload = authoritativePrompt
+          ? deterministicResponse(model, deterministicStep, authoritativePrompt)
+          : deterministicRecoveryResponse(model);
+        if (authoritativePrompt) deterministicStep += 1;
         observation.responseModels.push(model);
         observation.statuses.push(200);
         response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
@@ -280,8 +308,9 @@ export async function startReleaseModelFixture(kind: "deterministic" | "paid", h
       }
       response.writeHead(upstreamResponse.status, { ...responseHeaders, "content-length": upstreamBytes.length });
       response.end(upstreamBytes);
-    } catch {
+    } catch (error) {
       if (completionObserved) observation.statuses.push(502);
+      observation.errors.push(error instanceof Error ? error.message : String(error));
       response.writeHead(502, { "content-type": "application/json" });
       response.end('{"error":{"message":"release model fixture failed"}}');
     }

@@ -22,7 +22,7 @@
     "desktop:attest-compiled": "node desktop/shell/attest-compiled.mjs",
     "desktop:install-extension": "node desktop/shell/install-extension.mjs",
     "desktop:runtime:build": "node desktop/runtime/build-managed-runtime.mjs",
-    "desktop:package:macos": "node desktop/shell/package-macos.mjs",
+    "desktop:package:macos": "npm run build && npm run desktop:ext:build && npm run desktop:build && npx --yes node@20.18.0 desktop/shell/package-macos.mjs",
     "desktop:dev-launch": "node desktop/shell/dev-launch.mjs",
     "desktop:ext:build": "tsc -p desktop/extension/tsconfig.json",
     "test:desktop:verify-manifest": "node tests/desktop/verify-release-test-registry.mjs",

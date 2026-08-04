@@ -276,7 +276,7 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   capabilities.push(await packagedCapabilityForLifecycle(bridgeEvidence.candidates, reloadLifecycle));
   await snapshotGeneration();
 
-  await crashPackagedWebviewRenderer(nativeApp);
+  await crashPackagedWebviewRenderer(nativeApp, appWindow);
   const retry = appWindow.getByRole("button", { name: "Retry", exact: false });
   await expect(retry).toBeVisible({ timeout: 30_000 });
   await retry.click();

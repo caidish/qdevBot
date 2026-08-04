@@ -523,6 +523,23 @@ describe("native Code OSS release support", () => {
         headers: { "content-type": "application/json" },
         body: requestBody,
       });
+      const recoveryResponse = await fetch(`${config.providers.openai.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "qdevbot-deterministic",
+          reasoning_effort: "medium",
+          stream: true,
+          messages: [{
+            role: "user",
+            content: "QDevBot Desktop resumed this persistent Session.\nDo not replay an interrupted notebook cell, tool call, or hardware action.",
+          }],
+        }),
+      });
+      expect(recoveryResponse.ok).toBe(true);
+      const recoveryText = await recoveryResponse.text();
+      expect(recoveryText).toContain("I will not replay notebook cells, tool calls, or hardware actions.");
+      expect(recoveryText).not.toContain('"tool_calls"');
       const response = await request();
       expect(response.ok).toBe(true);
       const responseText = await response.text();
@@ -545,10 +562,10 @@ describe("native Code OSS release support", () => {
       expect(cellResponseText).toContain("Path.cwd().parents[1] / relative_path");
       expect(cellResponseText).not.toContain("time.sleep");
       expect(fixture.observation).toMatchObject({
-        requestCount: 3,
-        requestModels: ["qdevbot-deterministic", "qdevbot-deterministic", "qdevbot-deterministic"],
-        requestEfforts: ["medium", "medium", "medium"],
-        statuses: [200, 502, 200],
+        requestCount: 4,
+        requestModels: ["qdevbot-deterministic", "qdevbot-deterministic", "qdevbot-deterministic", "qdevbot-deterministic"],
+        requestEfforts: ["medium", "medium", "medium", "medium"],
+        statuses: [200, 200, 502, 200],
       });
     } finally {
       await fixture.close();
@@ -604,14 +621,17 @@ describe("native Code OSS release support", () => {
   it("keeps packaged fault injection on real OS/process and append-only ledger boundaries", () => {
     const faults = readFileSync(new URL("../../desktop-release/support/native-faults.ts", import.meta.url), "utf8");
     const notifications = readFileSync(new URL("../../desktop-release/support/macos-notification-center.ts", import.meta.url), "utf8");
+    const notificationAccessibility = readFileSync(new URL("../../desktop-release/support/macos-notification-center.swift", import.meta.url), "utf8");
     expect(faults).toContain('execFileSync("/bin/ps"');
     expect(faults).toContain('process.kill(target.pid, "SIGKILL")');
     expect(faults).toContain("forcefullyCrashRenderer()");
     expect(faults).toContain('findFiles(home, "operations.jsonl")');
     expect(faults).not.toMatch(/qdevbot\._smoke|QDEVBOT_DEV_SMOKE|desktop\.state\.|test.?rpc|mock.?adapter/i);
-    expect(notifications).toContain('tell application "System Events"');
-    expect(notifications).toContain('process "NotificationCenter"');
-    expect(notifications).not.toMatch(/new Notification|window\.postMessage|mock/i);
+    expect(notifications).toContain('["swiftc", "-O", helperSource');
+    expect(notificationAccessibility).toContain("import ApplicationServices");
+    expect(notificationAccessibility).toContain('withBundleIdentifier: "com.apple.notificationcenterui"');
+    expect(notificationAccessibility).toContain("AXUIElementPerformAction");
+    expect(`${notifications}\n${notificationAccessibility}`).not.toMatch(/new Notification|window\.postMessage|mock/i);
   });
 
   it("counts exactly terminal safety entries created after a ledger snapshot", () => {

@@ -2385,11 +2385,12 @@ export class DesktopAdapter {
     const experiment = project.getProject().experiments.find(
       (item) => item.experimentId === payload.experimentId,
     );
-    const sourceSession = experiment?.sessions.find(
-      (item) => item.qdevbotSessionRef === payload.sessionRef,
-    );
+    const sourceSession = experiment?.sessions.find((item) => item.sessionId === payload.sourceSessionId);
     if (!sourceSession) {
-      throw new Error("Persistent Agent Session is not linked to this Desktop Experiment.");
+      throw new Error("The exact source Desktop Session is not linked to this Experiment.");
+    }
+    if (sourceSession.qdevbotSessionRef !== payload.sessionRef) {
+      throw new Error("The source Desktop Session does not match the persistent Agent Session reference.");
     }
     const tutorial = this.tutorialJourney?.statusOrNull();
     if (
@@ -2460,11 +2461,9 @@ export class DesktopAdapter {
       }
       throw error;
     }
-    if (binding.agent.sessionRef) {
-      result.session = project.updateSession(result.session.sessionId, {
-        qdevbotSessionRef: binding.agent.sessionRef,
-      });
-    }
+    result.session = project.updateSession(result.session.sessionId, {
+      qdevbotSessionRef: binding.agent.sessionRef ?? payload.sessionRef,
+    });
     this.appendAudit("recovery", "Persistent Agent Session resumed as a new run segment", {
       sourceSessionId: sourceSession.sessionId,
       resumedSessionId: result.session.sessionId,

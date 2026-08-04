@@ -260,6 +260,15 @@ describe("tiny fixture covers preparation mechanics without impersonating real C
   });
 
   test("WB-PATCH-02 fails a tampered preimage and reordered dependent queue", async () => {
+    await steppedTest.step("a malformed hunk count fails before patch application", () => {
+      writePin(sha256(tarballPath));
+      const patchPath = join(root, "fixture-patches", "0002-fixture.patch");
+      writeFileSync(patchPath, readFileSync(patchPath, "utf8").replace("@@ -0,0 +1 @@", "@@ -0,0 +1,2 @@"));
+      const malformed = runPrepare();
+      expect(malformed.code).not.toBe(0);
+      expect(malformed.output).toMatch(/hunk count mismatch/i);
+      resetFixture();
+    });
     await steppedTest.step("tampered preimage and reordered dependent queue fail closed", () => {
       writeFileSync(join(root, "upstream", "src", "hello.txt"), "changed-preimage\n");
       rmSync(tarballPath, { force: true });

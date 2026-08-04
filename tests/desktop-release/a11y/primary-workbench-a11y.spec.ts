@@ -517,7 +517,7 @@ test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of 
     await ensureActiveTutorialControl(frame);
     if (fault === "missing") await appWindow.locator(PRIMARY_FRAME_SELECTOR).evaluate((iframe) => iframe.remove());
     if (fault === "hung") await hangPackagedWebview(appWindow);
-    if (fault === "crashed") await crashPackagedWebviewRenderer(nativeApp);
+    if (fault === "crashed") await crashPackagedWebviewRenderer(nativeApp, appWindow);
     if (fault === "extension") killPackagedExtensionHost(nativeApp);
     for (const selector of [NATIVE_SAFETY_SELECTORS.stop, NATIVE_SAFETY_SELECTORS.estop]) {
       await expect(appWindow.locator(selector)).toBeEnabled();

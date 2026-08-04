@@ -115,7 +115,16 @@ export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ ses
       await phase(qdevbot, /Control is ready on the simulated Station/i, 180_000);
     }
   }
-  await expect(qdevbot.getByTestId("safety-strip")).toBeVisible({ timeout: 180_000 });
+  await expect.poll(async () => {
+    const errors = (await qdevbot.getByTestId("toast-error").allTextContents())
+      .map((message) => message.trim())
+      .filter(Boolean);
+    if (errors.length > 0) throw new Error(`Control Session recovery failed: ${errors.join(" | ")}`);
+    return qdevbot.getByTestId("safety-strip").isVisible().catch(() => false);
+  }, {
+    message: "Recovered control Session must expose the authoritative safety strip",
+    timeout: 180_000,
+  }).toBe(true);
   const sessionId = (await qdevbot.getByTestId("session-id").innerText()).trim();
   if (!sessionId) throw new Error("Active tutorial control did not expose a Session ID");
   return { sessionId };

@@ -62,7 +62,7 @@
 +			if (extensionRecoveryPending) return;
 +			extensionRecoveryPending = true;
 +			root.setAttribute('data-qdevbot-bridge-state', 'recovering');
-+			sendToWebview({ channel: 'adapter-diagnostics', diagnostics: { phase: 'failed', message: 'The QDevBot extension host stopped. Recovering without replay.' } });
++			sendToWebview({ channel: 'adapter-diagnostics', diagnostics: { phase: 'failed', detail: 'The QDevBot extension host stopped. Recovering without replay.' } });
 +			rotateBridge('extension-host-recovery');
 +			return;
 +		}
@@ -70,7 +70,7 @@
 +		void attachGeneration().then(() => {
 +			extensionRecoveryPending = false;
 +		}, error => {
-+			sendToWebview({ channel: 'adapter-diagnostics', diagnostics: { phase: 'failed', message: String((error as Error).message ?? error) } });
++			sendToWebview({ channel: 'adapter-diagnostics', diagnostics: { phase: 'failed', detail: String((error as Error).message ?? error) } });
 +		});
 +	});
  

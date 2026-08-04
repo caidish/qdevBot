@@ -1,8 +1,9 @@
-import { discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
+import { discoverPrimaryWorkbenchFrame, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import {
   crashPackagedWebviewRenderer,
   findPackagedExtensionHost,
   killPackagedExtensionHost,
+  readNativeWorkbenchRecoveryState,
   readIsolatedOperationLedger,
 } from "../support/native-faults.js";
 import { test, expect } from "../support/native-app.js";
@@ -25,33 +26,7 @@ async function waitForReplacementExtensionHost(previousPid: number, nativeApp: P
 }
 
 test.describe.serial("WB-PKG-CRASH-01 real component crash recovery", () => {
-  test("WB-PKG-CRASH-01 webview renderer crash preserves native safety, rotates the frame, and reattaches without replay", async ({
-    nativeApp,
-    appWindow,
-    qdevbotWebview,
-    releaseHome,
-  }) => {
-    const { sessionId } = await ensureActiveTutorialControl(qdevbotWebview);
-    const ledgerBefore = readIsolatedOperationLedger(releaseHome);
-    const transcriptItems = await qdevbotWebview.locator('[data-testid^="msg-"], [data-testid="harness-panel"]').count();
-    const crashedContentsId = await crashPackagedWebviewRenderer(nativeApp);
-    expect(crashedContentsId).toBeGreaterThan(0);
-
-    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.chrome)).toBeVisible();
-    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeEnabled();
-    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeEnabled();
-    await expect(appWindow.locator("#qdevbot-primary-workbench")).toHaveAttribute("data-qdevbot-state", /^(?:skeleton|fatal)$/);
-    const retry = appWindow.getByRole("button", { name: "Retry", exact: false });
-    if (await retry.isVisible().catch(() => false)) await retry.click();
-
-    const replacement = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
-    expect(replacement).not.toBe(qdevbotWebview);
-    await expect(replacement.getByTestId("session-id")).toHaveText(sessionId);
-    await expect(replacement.locator('[data-testid^="msg-"], [data-testid="harness-panel"]')).toHaveCount(transcriptItems);
-    expect(readIsolatedOperationLedger(releaseHome)).toEqual(ledgerBefore);
-  });
-
-  test("extension-host crash visibly degrades non-safety UI, recovers, and never replays work", async ({
+  test("extension-host crash shows recovery, reattaches, and never replays work", async ({
     nativeApp,
     appWindow,
     qdevbotWebview,
@@ -59,16 +34,67 @@ test.describe.serial("WB-PKG-CRASH-01 real component crash recovery", () => {
   }) => {
     const { sessionId } = await ensureActiveTutorialControl(qdevbotWebview);
     const before = findPackagedExtensionHost(nativeApp);
-    const ledgerBefore = readIsolatedOperationLedger(releaseHome);
+    const ledgerBefore = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
     expect(killPackagedExtensionHost(nativeApp)).toBe(before.pid);
 
     await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeEnabled();
     await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeEnabled();
-    await expect(qdevbotWebview.getByTestId("composer-degraded")).toBeVisible({ timeout: 30_000 });
+    const recoveryNotice = qdevbotWebview.getByTestId("toast-error").filter({
+      hasText: "The QDevBot extension host stopped. Recovering without replay.",
+    });
+    await expect(recoveryNotice).toBeVisible({ timeout: 30_000 });
     const replacement = await waitForReplacementExtensionHost(before.pid, nativeApp);
     expect(replacement.pid).not.toBe(before.pid);
-    await expect(qdevbotWebview.getByTestId("composer-degraded")).toHaveCount(0, { timeout: 90_000 });
+    await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR))
+      .toHaveAttribute("data-qdevbot-bridge-state", "attached", { timeout: 90_000 });
     await expect(qdevbotWebview.getByTestId("session-id")).toHaveText(sessionId);
-    expect(readIsolatedOperationLedger(releaseHome)).toEqual(ledgerBefore);
+    await recoveryNotice.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect(qdevbotWebview.getByTestId("toast-error")).toHaveCount(0);
+    expect(readIsolatedOperationLedger(releaseHome, { allowAbsent: true })).toEqual(ledgerBefore);
+  });
+
+  // A real OOPIF process death permanently poisons Playwright's Page target,
+  // even after the product has recovered. Keep this destructive renderer case
+  // last so the extension-host boundary is exercised through a live target.
+  test("WB-PKG-CRASH-01 webview renderer crash preserves native safety, rotates the frame, and reattaches without replay", async ({
+    nativeApp,
+    appWindow,
+    qdevbotWebview,
+    releaseHome,
+  }) => {
+    const { sessionId } = await ensureActiveTutorialControl(qdevbotWebview);
+    const ledgerBefore = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
+    const messageTextsBefore = await qdevbotWebview.locator('[data-testid^="msg-"]').allTextContents();
+    const harnessPanelsBefore = await qdevbotWebview.getByTestId("harness-panel").count();
+    const crashedRendererPid = await crashPackagedWebviewRenderer(nativeApp, appWindow);
+    expect(crashedRendererPid).toBeGreaterThan(0);
+
+    await expect.poll(() => readNativeWorkbenchRecoveryState(nativeApp), { timeout: 30_000 }).toEqual({
+      state: "fatal",
+      frameCount: 1,
+      stopEnabled: true,
+      emergencyStopEnabled: true,
+      retryVisible: true,
+      focusedLabel: "Retry",
+    });
+    await appWindow.keyboard.press("Enter");
+
+    const replacement = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
+    expect(replacement).not.toBe(qdevbotWebview);
+    await expect(replacement.getByTestId("session-id")).toHaveText(sessionId);
+    await expect(replacement.getByTestId("harness-panel")).toHaveCount(harnessPanelsBefore);
+    const replacementMessages = replacement.locator('[data-testid^="msg-"]');
+    await expect(replacementMessages).toHaveCount(messageTextsBefore.length + 1);
+    const messagesAfter = await replacementMessages.allTextContents();
+    const recoveryOnly = [...messagesAfter];
+    for (const previous of messageTextsBefore) {
+      const index = recoveryOnly.indexOf(previous);
+      expect(index, `Original transcript item disappeared after renderer recovery: ${previous}`).toBeGreaterThanOrEqual(0);
+      recoveryOnly.splice(index, 1);
+    }
+    expect(recoveryOnly).toHaveLength(1);
+    expect(recoveryOnly[0]).toContain("QDevBot Desktop resumed this persistent Session");
+    expect(recoveryOnly[0]).toContain("Do not replay an interrupted notebook cell, tool call, or hardware action");
+    expect(readIsolatedOperationLedger(releaseHome, { allowAbsent: true })).toEqual(ledgerBefore);
   });
 });

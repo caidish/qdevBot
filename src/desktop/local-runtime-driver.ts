@@ -194,7 +194,13 @@ export function validateControlStartupStatus(
 
 interface JupyterSessionResponse {
   id: string;
+  path: string;
   kernel: { id: string; name: string };
+}
+
+interface JupyterKernelResponse {
+  id: string;
+  name: string;
 }
 
 export interface DesktopInstrMcpClient {
@@ -2491,11 +2497,57 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
     try {
       const path = notebookPath;
-      const response = await this.jupyterFetch<JupyterSessionResponse>("/api/sessions", {
+      // JupyterLab may automatically restart a kernel after the authoritative
+      // Desktop Stop has deleted it. Such a browser-created Session is not
+      // owned by this driver and must never become the next control runtime
+      // merely because it uses the same notebook path.
+      await this.removeOrphanNotebookSessions(path);
+      const createdKernel = await this.jupyterFetch<JupyterKernelResponse>("/api/kernels", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path, name: basename(path), type: "notebook", kernel: { name: kernelName } }),
+        body: JSON.stringify({ name: kernelName }),
       });
+      if (!createdKernel || typeof createdKernel.id !== "string" || createdKernel.id.length === 0) {
+        throw new Error("Jupyter API returned an invalid fresh kernel identity.");
+      }
+      let response = await this.jupyterFetch<JupyterSessionResponse>("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, name: basename(path), type: "notebook", kernel: { id: createdKernel.id } }),
+      }).catch(async (error) => {
+        await this.jupyterFetch(`/api/kernels/${encodeURIComponent(createdKernel.id)}`, { method: "DELETE" }).catch(() => {});
+        throw error;
+      });
+      if (
+        !response
+        || typeof response.id !== "string"
+        || response.id.length === 0
+        || response.path !== path
+        || typeof response.kernel?.id !== "string"
+      ) {
+        await this.jupyterFetch(`/api/kernels/${encodeURIComponent(createdKernel.id)}`, { method: "DELETE" }).catch(() => {});
+        throw new Error("Jupyter API returned an invalid notebook Session identity.");
+      }
+      if (response.kernel.id !== createdKernel.id) {
+        const sessionId = response.id;
+        response = await this.jupyterFetch<JupyterSessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kernel: { id: createdKernel.id } }),
+        }).catch(async (error) => {
+          await this.jupyterFetch(`/api/kernels/${encodeURIComponent(createdKernel.id)}`, { method: "DELETE" }).catch(() => {});
+          throw error;
+        });
+        if (
+          response.id !== sessionId
+          || response.path !== path
+          || response.kernel?.id !== createdKernel.id
+        ) {
+          await this.jupyterFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }).catch(() => {});
+          await this.jupyterFetch(`/api/kernels/${encodeURIComponent(createdKernel.id)}`, { method: "DELETE" }).catch(() => {});
+          throw new Error("Jupyter Session did not bind the freshly created kernel identity.");
+        }
+      }
       this.sessions.set(response.kernel.id, response.id);
       if (mode === "control" && this.controlBinding) {
         if (!controlStartup) throw new Error("Control bootstrap source is unavailable.");
@@ -3909,5 +3961,23 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private async jupyterFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
     if (!this.baseUrl || !this.token) throw new Error("JupyterLab is not running.");
     return this.jupyterFetchAt<T>(this.baseUrl, this.token, path, init);
+  }
+
+  private async removeOrphanNotebookSessions(notebookPath: string): Promise<void> {
+    const sessions = await this.jupyterFetch<JupyterSessionResponse[]>("/api/sessions");
+    if (!Array.isArray(sessions)) throw new Error("Jupyter API returned an invalid Session list.");
+    const ownedKernelIds = new Set(this.sessions.keys());
+    for (const session of sessions) {
+      const candidate = session as JupyterSessionResponse & { path?: unknown };
+      if (
+        candidate.path !== notebookPath
+        || typeof candidate.id !== "string"
+        || typeof candidate.kernel?.id !== "string"
+        || ownedKernelIds.has(candidate.kernel.id)
+      ) {
+        continue;
+      }
+      await this.jupyterFetch(`/api/sessions/${encodeURIComponent(candidate.id)}`, { method: "DELETE" });
+    }
   }
 }

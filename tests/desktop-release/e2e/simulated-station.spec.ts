@@ -147,7 +147,7 @@ test.describe.serial("packaged simulated-Station journey", () => {
     const whileClosed = readIsolatedSupervisorProcess(releaseHome);
     expect(whileClosed?.pid, "closing the window must leave its supervisor alive").toBe(beforeClose?.pid);
 
-    const relaunchedWindow = await reopenWindowThroughLaunchServices(nativeApp);
+    const relaunchedWindow = await reopenWindowThroughLaunchServices(nativeApp, releaseHome);
     try {
       rejectDevelopmentWindow(relaunchedWindow);
       relaunchedWindow.on("domcontentloaded", () => rejectDevelopmentWindow(relaunchedWindow));

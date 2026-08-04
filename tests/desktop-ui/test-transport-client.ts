@@ -92,7 +92,7 @@ const PROBE_PAYLOADS: Record<string, unknown> = {
   initialize: { projectPath: "/tmp/fixture" },
   prompt: { text: "probe" },
   complete: { text: "/", cursor: 1 },
-  "session.resume": { sessionRef: "x", projectPath: "/tmp/fixture", experimentId: "x", stationHealth: fixtureStationHealth() },
+  "session.resume": { sessionRef: "x", sourceSessionId: "x", projectPath: "/tmp/fixture", experimentId: "x", stationHealth: fixtureStationHealth() },
   "project.create": { path: "/tmp/fixture", name: "probe" },
   "project.open": { path: "/tmp/fixture" },
   "project.close": { projectId: "proj-fixture-0001" },

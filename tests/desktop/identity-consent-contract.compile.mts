@@ -20,6 +20,7 @@ const startBase = {
 };
 const resumeBase = {
   sessionRef: "/tmp/session.jsonl",
+  sourceSessionId: "session-contract",
   projectPath: "/tmp/project",
   experimentId: "experiment-contract",
 };

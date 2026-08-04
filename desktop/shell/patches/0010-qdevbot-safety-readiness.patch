@@ -32,26 +32,42 @@
  			await request('experiment.emergencyStop', target);
  			return refresh();
  		},
-@@ -143,6 +145,7 @@
+@@ -145,12 +147,13 @@
  		stop.disabled = !snapshot.experimentId || snapshot.state === 'stopping' || snapshot.state === 'estopping';
  		estop.disabled = !snapshot.experimentId || snapshot.state === 'estopping';
+ 	};
+ 	const completeSafetyAction = (snapshot: QdevbotSafetySnapshot, message: string): void => {
+ 		render(snapshot);
+ 		state.textContent = message;
+ 		state.tabIndex = -1;
+ 		state.focus();
  	};
 +	render({ state: 'checking', projectId: null, experimentId: null });
  	const refresh = async (): Promise<void> => {
  		try { render(await client.refresh()); } catch { render({ state: 'degraded', projectId: null, experimentId: null }); }
  	};
-@@ -151,10 +154,14 @@
+@@ -185,20 +188,24 @@
  	stopDialog.addEventListener('close', () => {
+ 		activeDialog = null;
+ 		if (dialogFocusFrame) cancelAnimationFrame(dialogFocusFrame);
+ 		dialogFocusFrame = 0;
+ 		setWebviewModalState(false);
+ 		stop.focus();
  		if (stopDialog.returnValue !== 'confirm') return;
  		state.setAttribute('data-qdevbot-safety-state', 'stopping');
 +		stop.disabled = true;
 +		estop.disabled = true;
- 		void client.stop().then(render, () => render({ state: 'degraded', projectId: null, experimentId: null }));
+ 		void client.stop().then(snapshot => completeSafetyAction(snapshot, 'Experiment stopped; safety finalization complete.'), () => render({ state: 'degraded', projectId: null, experimentId: null }));
  	});
  	estopDialog.addEventListener('close', () => {
+ 		activeDialog = null;
+ 		if (dialogFocusFrame) cancelAnimationFrame(dialogFocusFrame);
+ 		dialogFocusFrame = 0;
+ 		setWebviewModalState(false);
+ 		estop.focus();
  		if (estopDialog.returnValue !== 'confirm') return;
  		state.setAttribute('data-qdevbot-safety-state', 'estopping');
 +		stop.disabled = true;
 +		estop.disabled = true;
- 		void client.emergencyStop().then(render, () => render({ state: 'degraded', projectId: null, experimentId: null }));
+ 		void client.emergencyStop().then(snapshot => completeSafetyAction(snapshot, 'Emergency Stop complete; safety state reconciled.'), () => render({ state: 'degraded', projectId: null, experimentId: null }));
  	});

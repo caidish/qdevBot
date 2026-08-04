@@ -103,7 +103,7 @@ class ResilienceBridge implements DesktopAgentBridge {
   private state = harness();
 
   constructor(
-    readonly sessionRef: string,
+    readonly sessionRef: string | undefined,
     private readonly retainLateListeners = false,
   ) {}
 
@@ -185,9 +185,9 @@ function resilienceFixture(): ResilienceFixture {
     makeAdapter(options = {}) {
       const bridges: ResilienceBridge[] = [];
       const events: DesktopEvent[] = [];
-      const createAgentBridge = vi.fn(async () => {
+      const createAgentBridge = vi.fn(async (agentOptions?: { resumeSession?: string }) => {
         const bridge = new ResilienceBridge(
-          join(root, `agent-${bridges.length}.jsonl`),
+          agentOptions?.resumeSession ? undefined : join(root, `agent-${bridges.length}.jsonl`),
           options.retainLateListeners ?? false,
         );
         bridges.push(bridge);
@@ -458,7 +458,8 @@ describe("DesktopAdapter Tutorial fail-closed resilience", () => {
     const restartedHost = fixture.makeAdapter();
     responsePayload(await restartedHost.adapter.handle(request("project.open", { path: fixture.tutorialPath })));
     const resumed = responsePayload<{ session: { sessionId: string } }>(await restartedHost.adapter.handle(request("session.resume", {
-      sessionRef: staleSessionRef,
+      sessionRef: staleSessionRef!,
+      sourceSessionId: staleSessionId,
       projectPath: fixture.tutorialPath,
       experimentId: created.experiment.experimentId,
     })));
@@ -595,7 +596,8 @@ describe("DesktopAdapter Tutorial fail-closed resilience", () => {
     }, oldSessionId)));
 
     const resumed = responsePayload<{ session: { sessionId: string } }>(await adapter.handle(request("session.resume", {
-      sessionRef: oldBridge.sessionRef,
+      sessionRef: oldBridge.sessionRef!,
+      sourceSessionId: oldSessionId,
       projectPath: fixture.tutorialPath,
       experimentId: created.experiment.experimentId,
     })));
@@ -614,6 +616,33 @@ describe("DesktopAdapter Tutorial fail-closed resilience", () => {
       phase: "plan-observed",
       sessionId: newSessionId,
       sessionLineage: [oldSessionId, newSessionId],
+    });
+
+    responsePayload(await adapter.handle(request("experiment.stop", {
+      projectId: created.project.projectId,
+      experimentId: created.experiment.experimentId,
+    }, newSessionId)));
+    const rejectedOldSegment = await adapter.handle(request("session.resume", {
+      sessionRef: oldBridge.sessionRef!,
+      sourceSessionId: oldSessionId,
+      projectPath: fixture.tutorialPath,
+      experimentId: created.experiment.experimentId,
+    }));
+    expect(rejectedOldSegment).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/current Tutorial Session/i) },
+    });
+
+    const resumedAgain = responsePayload<{ session: { sessionId: string } }>(await adapter.handle(request("session.resume", {
+      sessionRef: oldBridge.sessionRef!,
+      sourceSessionId: newSessionId,
+      projectPath: fixture.tutorialPath,
+      experimentId: created.experiment.experimentId,
+    })));
+    expect(await tutorialStatus(adapter, created.project.projectId)).toMatchObject({
+      phase: "plan-observed",
+      sessionId: resumedAgain.session.sessionId,
+      sessionLineage: [oldSessionId, newSessionId, resumedAgain.session.sessionId],
     });
   });
 });

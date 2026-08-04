@@ -1007,6 +1007,7 @@ export interface DesktopRequestPayloads {
   "session.view.get": { projectId: string; experimentId: string; sessionId: string };
   "session.resume": {
     sessionRef: string;
+    sourceSessionId: string;
     projectPath: string;
     experimentId: string;
     profile?: DesktopAgentProfile;

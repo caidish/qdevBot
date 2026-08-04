@@ -1,6 +1,6 @@
 --- a/src/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.ts
 +++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.ts
-@@ -8,10 +8,12 @@
+@@ -8,11 +8,13 @@
  
  export function createQdevbotTerminalLaunch(input: Record<string, unknown>): Result<{ cwd: string; env: Record<string, string> }> {
  	const project = input.projectPath;
@@ -14,9 +14,30 @@
  	const env = Object.fromEntries(Object.entries(source).filter(([key, value]) => SAFE_ENVIRONMENT.has(key) && typeof value === 'string')) as Record<string, string>;
 +	if (typeof env.SHELL !== 'string' || !env.SHELL.startsWith('/')) return { ok: false, code: 'INVALID_TERMINAL_ENVIRONMENT' };
  	return { ok: true, value: { cwd: String(canonical), env } };
+ }
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -156,6 +156,6 @@
+@@ -2,7 +2,7 @@
+ import { KeybindingWeight, KeybindingsRegistry } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+ import { createQdevbotBridgeRouter } from '../common/qdevbotBridgeRouter.js';
+ import { createQdevbotSafetyChrome, createQdevbotSafetyClient, getQdevbotSafetyChrome } from './qdevbotSafetyClient.js';
+-import { resolveQdevbotWorkbenchServices } from './qdevbotWorkbenchServices.js';
++import { resolveQdevbotWorkbenchServices, type QdevbotWebviewElement } from './qdevbotWorkbenchServices.js';
+ 
+ declare global {
+ 	var __qdevbotAttachWorkbenchServices: ((services: unknown) => void) | undefined;
+@@ -71,6 +71,8 @@
+ 	let bridgeGeneration = 1;
+ 	let deliverToWebview: ((message: unknown) => Promise<boolean>) | undefined;
+ 	let webviewReady = false;
++	let rendererMonitor: number | undefined;
++	let rendererAttestationPending = false;
+ 	let attachmentReady: Promise<void> | undefined;
+ 	const queuedDeliveries: unknown[] = [];
+ 	const sendToWebview = (message: unknown): void => {
+@@ -154,9 +156,9 @@
+ 				terminalProjectPath.title = project.path;
+ 				terminalContext.hidden = false;
  				root.setAttribute('data-qdevbot-state', 'terminal');
 -				if (activeTerminalProjectPath === project.path) await services.executeCommand('workbench.action.terminal.focus', {});
 +				if (activeTerminalProjectPath === project.path) await services.focusAdvancedTerminal();
@@ -25,6 +46,153 @@
 +					await services.launchAdvancedTerminal(project.path);
  					activeTerminalProjectPath = project.path;
  				}
+ 			} catch (error) {
+@@ -241,6 +243,73 @@
+ 		rotateBridge(cause);
+ 		await attachGeneration();
+ 	};
++	const stopRendererMonitor = (): void => {
++		if (rendererMonitor !== undefined) window.clearInterval(rendererMonitor);
++		rendererMonitor = undefined;
++		rendererAttestationPending = false;
++	};
++	let webview: QdevbotWebviewElement;
++	const showFatalError = (message: string): void => {
++		stopRendererMonitor();
++		webviewReady = false;
++		root.setAttribute('data-qdevbot-state', 'fatal');
++		if (root.querySelector('[data-qdevbot-fatal]')) return;
++		const fatal = document.createElement('div');
++		fatal.setAttribute('data-qdevbot-fatal', 'true');
++		fatal.setAttribute('role', 'alert');
++		fatal.style.cssText = 'position:absolute;inset:44px 0 0;display:grid;place-content:center;justify-items:center;gap:12px;padding:32px;background:#0b1018;color:#e5e7eb;z-index:4;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
++		const heading = document.createElement('h2');
++		heading.textContent = 'QDevBot workspace needs attention';
++		const summary = document.createElement('p');
++		summary.textContent = 'The workspace renderer stopped. Instrument safety controls remain available above.';
++		const actions = document.createElement('div');
++		actions.style.cssText = 'display:flex;gap:8px';
++		for (const label of fatalActions) {
++			const action = document.createElement('button');
++			action.setAttribute('data-qdevbot-fatal-action', label);
++			action.textContent = label;
++			action.style.cssText = 'border:1px solid #475569;border-radius:6px;padding:7px 12px;background:#1e293b;color:#f8fafc';
++			if (label === 'Retry') action.addEventListener('click', () => {
++				requestedReloadCause = 'webview-crash';
++				root.setAttribute('data-qdevbot-state', 'skeleton');
++				fatal.remove();
++				webview.recoverFromCrash();
++			});
++			else if (label === 'Diagnostics') action.addEventListener('click', () => {
++				let diagnostics = fatal.querySelector<HTMLElement>('[data-qdevbot-fatal-diagnostics]');
++				if (!diagnostics) {
++					diagnostics = document.createElement('pre');
++					diagnostics.setAttribute('data-qdevbot-fatal-diagnostics', 'true');
++					diagnostics.style.cssText = 'max-width:min(760px,80vw);white-space:pre-wrap;color:#94a3b8';
++					fatal.insertBefore(diagnostics, actions);
++				}
++				diagnostics.textContent = `WebApp renderer: ${message.slice(0, 500)}\nBridge generation: ${bridgeGeneration}\nBridge state: ${root.getAttribute('data-qdevbot-bridge-state') ?? 'unknown'}`;
++			});
++			else action.addEventListener('click', () => { void services.executeCommand('workbench.action.quit', {}); });
++			actions.appendChild(action);
++		}
++		fatal.append(heading, summary, actions);
++		root.appendChild(fatal);
++		fatal.querySelector<HTMLButtonElement>('[data-qdevbot-fatal-action="Retry"]')?.focus();
++	};
++	const startRendererMonitor = async (): Promise<void> => {
++		stopRendererMonitor();
++		const frame = slot.querySelector<HTMLIFrameElement>(':scope > iframe.webview');
++		if (!frame?.src) throw new Error('QDevBot WebApp frame URL is unavailable.');
++		const url = frame.src;
++		const initial = await services.attestWebviewRenderer({ url });
++		if (!initial.alive || !Number.isSafeInteger(initial.pid)) throw new Error('QDevBot WebApp renderer attestation failed.');
++		const pid = initial.pid!;
++		rendererMonitor = window.setInterval(() => {
++			if (rendererMonitor === undefined || rendererAttestationPending) return;
++			rendererAttestationPending = true;
++			void services.attestWebviewRenderer({ url, pid }).then(result => {
++				if (!result.alive) showFatalError(`Renderer process ${pid} exited unexpectedly.`);
++			}, error => showFatalError(String((error as Error).message ?? error))).finally(() => {
++				rendererAttestationPending = false;
++			});
++		}, 250);
++	};
+ 	let extensionRecoveryPending = false;
+ 	services.registerExtensionHostLifecycle((state) => {
+ 		if (state === 'failed') {
+@@ -259,7 +328,7 @@
+ 		});
+ 	});
+ 
+-	const webview = services.webviewService.createWebviewElement({
++	webview = services.webviewService.createWebviewElement({
+ 		providedViewType: 'qdevbot.primaryWorkbench',
+ 		title: 'QDevBot Desktop',
+ 		options: { disableServiceWorker: false },
+@@ -278,6 +347,7 @@
+ 					root.setAttribute('data-qdevbot-state', 'live');
+ 					root.querySelector('[data-qdevbot-skeleton]')?.remove();
+ 					terminalLauncher.disabled = false;
++					void startRendererMonitor().catch(error => showFatalError(String((error as Error).message ?? error)));
+ 					return;
+ 				}
+ 				if (inbound.channel === 'desktop-request' && inbound.request) {
+@@ -305,6 +375,7 @@
+ 				}
+ 			},
+ 			onReload() {
++				stopRendererMonitor();
+ 				webviewReady = false;
+ 				const cause = requestedReloadCause ?? 'reload';
+ 				requestedReloadCause = undefined;
+@@ -315,45 +386,7 @@
+ 				});
+ 			},
+ 			onFatalError(message: string) {
+-				root.setAttribute('data-qdevbot-state', 'fatal');
+-				if (root.querySelector('[data-qdevbot-fatal]')) return;
+-				const fatal = document.createElement('div');
+-				fatal.setAttribute('data-qdevbot-fatal', 'true');
+-				fatal.setAttribute('role', 'alert');
+-				fatal.style.cssText = 'position:absolute;inset:44px 0 0;display:grid;place-content:center;justify-items:center;gap:12px;padding:32px;background:#0b1018;color:#e5e7eb;z-index:4;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
+-				const heading = document.createElement('h2');
+-				heading.textContent = 'QDevBot workspace needs attention';
+-				const summary = document.createElement('p');
+-				summary.textContent = 'The workspace renderer stopped. Instrument safety controls remain available above.';
+-				const actions = document.createElement('div');
+-				actions.style.cssText = 'display:flex;gap:8px';
+-				for (const label of fatalActions) {
+-					const action = document.createElement('button');
+-					action.setAttribute('data-qdevbot-fatal-action', label);
+-					action.textContent = label;
+-					action.style.cssText = 'border:1px solid #475569;border-radius:6px;padding:7px 12px;background:#1e293b;color:#f8fafc';
+-					if (label === 'Retry') action.addEventListener('click', () => {
+-						requestedReloadCause = 'webview-crash';
+-						root.setAttribute('data-qdevbot-state', 'skeleton');
+-						fatal.remove();
+-						webview.reload();
+-					});
+-					else if (label === 'Diagnostics') action.addEventListener('click', () => {
+-						let diagnostics = fatal.querySelector<HTMLElement>('[data-qdevbot-fatal-diagnostics]');
+-						if (!diagnostics) {
+-							diagnostics = document.createElement('pre');
+-							diagnostics.setAttribute('data-qdevbot-fatal-diagnostics', 'true');
+-							diagnostics.style.cssText = 'max-width:min(760px,80vw);white-space:pre-wrap;color:#94a3b8';
+-							fatal.insertBefore(diagnostics, actions);
+-						}
+-						diagnostics.textContent = `WebApp renderer: ${message.slice(0, 500)}\nBridge generation: ${bridgeGeneration}\nBridge state: ${root.getAttribute('data-qdevbot-bridge-state') ?? 'unknown'}`;
+-					});
+-					else action.addEventListener('click', () => { void services.executeCommand('workbench.action.quit', {}); });
+-					actions.appendChild(action);
+-				}
+-				fatal.append(heading, summary, actions);
+-				root.appendChild(fatal);
+-				fatal.querySelector<HTMLButtonElement>('[data-qdevbot-fatal-action="Retry"]')?.focus();
++				showFatalError(message);
+ 			},
+ 		},
+ 	});
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 @@ -1,3 +1,5 @@
@@ -33,7 +201,15 @@
  export interface QdevbotWebviewElement {
  	readonly cspSource: string;
  	contentOptions: {
-@@ -22,6 +24,8 @@
+@@ -13,6 +15,7 @@
+ 	onFatalError(listener: (event: { message: string }) => void): { dispose(): void };
+ 	postMessage(message: unknown): Promise<boolean>;
+ 	reload(): void;
++	recoverFromCrash(): void;
+ }
+ 
+ export interface QdevbotWorkbenchServices {
+@@ -22,8 +25,11 @@
  	readonly scriptUri: string;
  	readonly styleUri: string;
  	readonly webviewService: { createWebviewElement(input: Record<string, unknown>): QdevbotWebviewElement };
@@ -41,8 +217,11 @@
 +	focusAdvancedTerminal(): Promise<void>;
  	executeCommand(command: string, input: unknown): Promise<unknown>;
  	invokeMainSafety(action: 'refresh' | 'stop' | 'emergencyStop', input: Record<string, unknown>): Promise<unknown>;
++	attestWebviewRenderer(input: { url: string; pid?: number }): Promise<{ alive: boolean; pid?: number }>;
  	registerCommand(command: string, handler: () => void | Promise<void>): { dispose(): void };
-@@ -34,6 +38,47 @@
+ 	registerDeepLinkHandler(listener: (target: { projectId?: string; experimentId?: string; sessionId?: string }) => void): { dispose(): void };
+ 	registerNativeDeepLinkHandler(listener: (target: { projectId?: string; experimentId?: string; sessionId?: string }) => void): { dispose(): void };
+@@ -34,6 +40,47 @@
  	pickFile(title: string, filters: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
  }
  
@@ -90,7 +269,7 @@
  type ServiceAccessor = { get<T>(identifier: unknown): T };
  type InstantiationService = { invokeFunction<T>(callback: (accessor: ServiceAccessor) => T): T };
  
-@@ -43,7 +88,7 @@
+@@ -43,7 +90,7 @@
   * ownership while still using the concrete Code OSS webview implementation.
   */
  export async function resolveQdevbotWorkbenchServices(value: unknown): Promise<QdevbotWorkbenchServices> {
@@ -99,7 +278,7 @@
  		import('../../webview/browser/webview.js'),
  		import('../../../../platform/commands/common/commands.js'),
  		import('../../../services/environment/electron-sandbox/environmentService.js'),
-@@ -56,22 +101,27 @@
+@@ -56,15 +103,17 @@
  		import('../../../../base/parts/sandbox/electron-sandbox/globals.js'),
  		import('../../../../platform/storage/common/storage.js'),
  		import('../../../services/extensions/common/extensions.js'),
@@ -118,7 +297,7 @@
  		const extensionService = accessor.get<{
  			onDidChangeExtensionsStatus(listener: (identifiers: Array<{ value: string }>) => void): { dispose(): void };
  			getExtensionsStatus(): Record<string, { activationStarted: boolean }>;
- 		}>(extensionApi.IExtensionService);
+@@ -72,6 +121,9 @@
  		storageService.remove('qdevbot.primaryWorkbench.restore', storageApi.StorageScope.PROFILE);
  		const extensionRoot = uriApi.URI.file(`${environmentService.appRoot}/extensions/qdevbot-desktop`);
  		const asset = (name: string) => webviewUriApi.asWebviewUri(resourceApi.joinPath(extensionRoot, 'webview-ui', 'assets', name)).toString(true);
@@ -128,7 +307,7 @@
  		return {
  			windowId: String(windowApi.mainWindow.vscodeWindowId),
  			targetWindow: windowApi.mainWindow,
-@@ -79,6 +129,20 @@
+@@ -79,8 +131,23 @@
  			scriptUri: asset('index.js'),
  			styleUri: asset('index.css'),
  			webviewService,
@@ -148,7 +327,45 @@
 +			focusAdvancedTerminal,
  			executeCommand: (command, input) => commandService.executeCommand(command, input),
  			invokeMainSafety: (action, input) => sandboxApi.ipcRenderer.invoke('vscode:qdevbotSafety', action, input),
++			attestWebviewRenderer: (input) => sandboxApi.ipcRenderer.invoke('vscode:qdevbotRendererAttestation', input),
  			registerCommand: (command, handler) => commandApi.CommandsRegistry.registerCommand(command, () => handler()),
+ 			registerDeepLinkHandler: (listener) => urlService.registerHandler({
+ 				async handleURL(uri) {
+--- a/src/vs/workbench/contrib/webview/browser/webviewElement.ts
++++ b/src/vs/workbench/contrib/webview/browser/webviewElement.ts
+@@ -690,7 +690,32 @@
+ 			confirmBeforeClose: this._confirmBeforeClose,
+ 		});
+ 	}
++
++	public recoverFromCrash(): void {
++		const previous = this.element;
++		const parent = previous?.parentElement;
++		const targetWindow = this.window;
++		if (!previous || !parent || !targetWindow || !this._encodedWebviewOrigin || this._disposed) {
++			throw new Error('Cannot recover an unmounted webview renderer.');
++		}
+ 
++		this._messagePort?.close();
++		this._messagePort = undefined;
++		this._state = new WebviewState.Initializing([]);
++		const replacement = this._createElement(this._options, this._content.options);
++		replacement.id = this.id;
++		parent.replaceChild(replacement, previous);
++		this._element = replacement;
++		this._registerMessageHandler(targetWindow);
++
++		const subscription = this._register(this.on('did-load', () => {
++			this._onDidReload.fire();
++			subscription.dispose();
++		}));
++		this._initElement(this._encodedWebviewOrigin, this.extension, this._options, targetWindow);
++		this.doUpdateContent(this._content);
++	}
++
+ 	protected style(): void {
+ 		let { styles, activeTheme, themeLabel, themeId } = this.webviewThemeDataProvider.getWebviewThemeData();
+ 		if (this._options.transformCssVariables) {
 --- a/src/vs/code/electron-main/app.ts
 +++ b/src/vs/code/electron-main/app.ts
 @@ -4,6 +4,7 @@
@@ -159,12 +376,11 @@
  import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
  import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
  import { hostname, release } from 'os';
-@@ -189,6 +190,17 @@
- 			now: () => Date.now(),
+@@ -190,6 +191,41 @@
  			attestSender: senderId => BrowserWindow.getAllWindows().some(window => window.webContents.id === senderId),
  			currentOwner: () => this.qdevbotSafetyOwner,
  			dispatch: input => this.dispatchQdevbotSafety(input),
- 		});
++		});
 +		validatedIpcMain.handle('vscode:qdevbotCanonicalProjectPath', async (event, projectPath: unknown) => {
 +			if (!BrowserWindow.getAllWindows().some(window => window.webContents.id === event.sender.id)) throw new Error('Unattested QDevBot terminal sender.');
 +			if (typeof projectPath !== 'string' || !projectPath.startsWith('/')) throw new Error('Invalid QDevBot terminal Project path.');
@@ -176,12 +392,38 @@
 +			if (canonical !== projectPath || !info.isDirectory() || info.isSymbolicLink()) throw new Error('QDevBot terminal Project path is not canonical.');
 +			return canonical;
 +		});
++		validatedIpcMain.handle('vscode:qdevbotRendererAttestation', async (event, input: unknown) => {
++			const senderWindow = BrowserWindow.getAllWindows().find(window => window.webContents.id === event.sender.id);
++			if (!senderWindow || event.senderFrame.frameTreeNodeId !== event.sender.mainFrame.frameTreeNodeId) {
++				throw new Error('Unattested QDevBot renderer monitor sender.');
++			}
++			const candidate = input && typeof input === 'object' ? input as { url?: unknown; pid?: unknown } : {};
++			if (typeof candidate.url !== 'string' || new URL(candidate.url).protocol !== 'vscode-webview:') {
++				throw new Error('Invalid QDevBot renderer monitor URL.');
++			}
++			if (candidate.pid !== undefined && (!Number.isSafeInteger(candidate.pid) || Number(candidate.pid) < 2)) {
++				throw new Error('Invalid QDevBot renderer monitor PID.');
++			}
++			const frames = event.sender.mainFrame.framesInSubtree.filter(frame => {
++				try {
++					return frame.parent?.frameTreeNodeId === event.sender.mainFrame.frameTreeNodeId && frame.url === candidate.url;
++				} catch {
++					return false;
++				}
++			});
++			if (frames.length > 1) throw new Error('Ambiguous QDevBot renderer monitor target.');
++			const pid = frames[0]?.osProcessId;
++			const alive = Number.isSafeInteger(pid) && Number(pid) >= 2 && (candidate.pid === undefined || pid === candidate.pid);
++			return alive ? { alive: true, pid } : { alive: false };
+ 		});
  		validatedIpcMain.handle('vscode:qdevbotSafety', async (event, action: unknown, input: unknown) => {
-@@ -208,6 +220,7 @@
- 			return operation;
+ 			if (!['refresh', 'stop', 'emergencyStop'].includes(String(action))) throw new Error('Unknown QDevBot main-process safety action.');
+@@ -209,6 +245,8 @@
  		});
  		this._register({ dispose: () => {
  			validatedIpcMain.removeHandler('vscode:qdevbotSafety');
 +			validatedIpcMain.removeHandler('vscode:qdevbotCanonicalProjectPath');
++			validatedIpcMain.removeHandler('vscode:qdevbotRendererAttestation');
  			client.dispose();
  		} });
+ 	}

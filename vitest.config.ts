@@ -12,7 +12,11 @@ export default defineConfig({
       "tests/desktop-codeoss/support/**",
       "tests/desktop-release/**",
       "tests/desktop/release/.qdevbot-release-*/**",
+      "tests/desktop/fake-jupyter-runtime-support.ts",
     ],
+    // Desktop runtime suites share the production-pinned InstrMCP loopback
+    // port and launch real Jupyter children, so test files must run serially.
+    maxWorkers: 1,
     // Real-API E2E (tests/e2e/*.e2e.ts) make live model calls; give them headroom.
     testTimeout: 180_000,
     hookTimeout: 60_000,

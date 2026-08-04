@@ -33,7 +33,7 @@
  
  		const activeWindowManager = this._register(new ActiveWindowManager({
  			onDidOpenMainWindow: nativeHostMainService.onDidOpenMainWindow,
-@@ -779,8 +782,90 @@
+@@ -779,8 +782,116 @@
  		this._register(new ElectronURLListener(initialProtocolUrls?.urls, urlService, windowsMainService, this.environmentMainService, this.productService, this.logService));
  
  		return initialProtocolUrls;
@@ -65,6 +65,14 @@
 +		for (const window of BrowserWindow.getAllWindows()) protectWindow(window);
 +		const onWindowCreated = (_event: unknown, window: BrowserWindow): void => protectWindow(window);
 +		app.on('browser-window-created', onWindowCreated);
++		const onActivate = (): void => {
++			if (!preserveFrontend) return;
++			const windows = BrowserWindow.getAllWindows().filter(window => !window.isDestroyed());
++			if (windows.length === 0 || windows.some(window => window.isVisible())) return;
++			for (const window of windows) window.show();
++			windows[0]?.focus();
++		};
++		app.on('activate', onActivate);
 +		const notifications = new QdevbotBackgroundNotifications({
 +			hasVisibleWindow: () => BrowserWindow.getAllWindows().some(window => window.isVisible() && !window.isMinimized()),
 +			openDeepLink: link => {
@@ -97,9 +105,26 @@
 +			},
 +		});
 +		const deferredEvents = new Set<NodeJS.Timeout>();
++		const activeControlSessions = new Set<string>();
++		const activeAgentSessions = new Set<string>();
++		const terminalSessions = new Set<string>();
++		const updatePreserveFrontend = (): void => setPreserveFrontend(activeControlSessions.size > 0 || activeAgentSessions.size > 0);
 +		this._register(client.onEvent(event => {
-+			if (event.eventType === 'agent.turn.started' || event.eventType === 'experiment.control.ready') setPreserveFrontend(true);
-+			else if (event.eventType === 'experiment.stopped' || event.eventType === 'project.server.stopped') setPreserveFrontend(false);
++			const sessionId = typeof event.sessionId === 'string' && event.sessionId ? event.sessionId : null;
++			if (event.eventType === 'project.server.stopped') {
++				activeControlSessions.clear();
++				activeAgentSessions.clear();
++				terminalSessions.clear();
++			} else if (sessionId && (event.eventType === 'experiment.stopped' || event.eventType === 'runtime.failed')) {
++				terminalSessions.add(sessionId);
++				activeControlSessions.delete(sessionId);
++				activeAgentSessions.delete(sessionId);
++			} else if (sessionId && !terminalSessions.has(sessionId)) {
++				if (event.eventType === 'experiment.control.ready' || event.eventType === 'experiment.control.safety-only.ready') activeControlSessions.add(sessionId);
++				if (event.eventType === 'agent.turn.started') activeAgentSessions.add(sessionId);
++				else if (event.eventType === 'agent.turn.completed' || event.eventType === 'agent.error') activeAgentSessions.delete(sessionId);
++			}
++			updatePreserveFrontend();
 +			const timeout = setTimeout(() => {
 +				deferredEvents.delete(timeout);
 +				notifications.handleSupervisorEvent(event);
@@ -109,6 +134,7 @@
 +		this._register({ dispose: () => {
 +			app.removeListener('before-quit', onBeforeQuit);
 +			app.removeListener('browser-window-created', onWindowCreated);
++			app.removeListener('activate', onActivate);
 +			for (const [window, closeHandler] of closeHandlers) {
 +				if (!window.isDestroyed()) window.removeListener('close', closeHandler);
 +				delete (window as BrowserWindow & { qdevbotPreserveFrontend?: boolean }).qdevbotPreserveFrontend;
@@ -142,7 +168,7 @@
  
 --- a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
 +++ b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
-@@ -428,6 +428,11 @@
+@@ -428,7 +428,12 @@
  
  		// Window Before Closing: Main -> Renderer
  		const win = assertIsDefined(window.win);
@@ -296,3 +322,16 @@
 +		if (link) this.options.openDeepLink(link);
 +	}
 +}
+--- a/src/vs/platform/windows/electron-main/windowsMainService.ts
++++ b/src/vs/platform/windows/electron-main/windowsMainService.ts
+@@ -276,6 +276,10 @@ export class WindowsMainService extends Disposable implements IWindowsMainServi
+ 
+ 	openExistingWindow(window: ICodeWindow, openConfig: IOpenConfiguration): void {
+ 
++		const browserWindow = window.win as (BrowserWindow & { qdevbotPreserveFrontend?: boolean }) | null;
++		if (browserWindow?.qdevbotPreserveFrontend && !browserWindow.isVisible()) {
++			browserWindow.show();
++		}
+ 		// Bring window to front
+ 		window.focus();
+ 
