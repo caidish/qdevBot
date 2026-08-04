@@ -108,6 +108,15 @@ export interface SettingsState {
   modelFilter?: string;
 }
 
+export interface SafetyProviderPackagesState {
+  loading: boolean;
+  reviewing: boolean;
+  installing: boolean;
+  error: string | null;
+  packages: DesktopResponsePayloads["station.safetyProvider.package.list"]["packages"];
+  review: DesktopResponsePayloads["station.safetyProvider.package.review"]["review"] | null;
+}
+
 export type RecentProject = DesktopResponsePayloads["project.recent.list"]["projects"][number];
 
 // ---------- observability (instruments + measurements) ----------
@@ -367,6 +376,7 @@ export interface DesktopState {
   approval: DesktopHarnessState["approval"];
   toasts: Toast[];
   settings: SettingsState;
+  safetyProviderPackages: SafetyProviderPackagesState;
   instrMcpConfig: {
     loading: boolean;
     error: string | null;
@@ -531,6 +541,15 @@ const initialSettings: SettingsState = {
   models: [],
 };
 
+const initialSafetyProviderPackages: SafetyProviderPackagesState = {
+  loading: false,
+  reviewing: false,
+  installing: false,
+  error: null,
+  packages: [],
+  review: null,
+};
+
 const initialState: DesktopState = {
   screen: "welcome",
   history: [],
@@ -552,6 +571,7 @@ const initialState: DesktopState = {
   approval: { pending: false },
   toasts: [],
   settings: initialSettings,
+  safetyProviderPackages: initialSafetyProviderPackages,
   instrMcpConfig: { loading: false, error: null, config: null },
   diagnostics: { loading: false, exporting: false, error: null, summary: null, lastExport: null },
   settingsSection: null,
@@ -688,6 +708,8 @@ export class DesktopStore {
   private externalDataSequence = 0;
   private runtimeStatusSequence = 0;
   private settingsLoadPromise: Promise<void> | null = null;
+  private safetyProviderPackagesLoadPromise: Promise<void> | null = null;
+  private safetyProviderReviewSequence = 0;
   private readonly observabilityRevisionBySession = new Map<string, number>();
   private hydrateRequestSequence = 0;
   private pendingControlExperimentId: string | null = null;
@@ -5040,6 +5062,144 @@ export class DesktopStore {
     } catch (error) {
       this.set({ settings: { ...this.state.settings, error: describeError(error) } });
     }
+  };
+
+  loadSafetyProviderPackages = async (force = false): Promise<void> => {
+    if (this.safetyProviderPackagesLoadPromise) {
+      await this.safetyProviderPackagesLoadPromise;
+      if (!force) return;
+    }
+    this.set({
+      safetyProviderPackages: { ...this.state.safetyProviderPackages, loading: true, error: null },
+    });
+    const loading = this.client.call("station.safetyProvider.package.list", {}).then(({ packages }) => {
+      this.set({
+        safetyProviderPackages: {
+          ...this.state.safetyProviderPackages,
+          loading: false,
+          packages,
+        },
+      });
+    }).catch((error: unknown) => {
+      this.set({
+        safetyProviderPackages: {
+          ...this.state.safetyProviderPackages,
+          loading: false,
+          error: describeError(error),
+        },
+      });
+    });
+    this.safetyProviderPackagesLoadPromise = loading;
+    try {
+      await loading;
+    } finally {
+      if (this.safetyProviderPackagesLoadPromise === loading) this.safetyProviderPackagesLoadPromise = null;
+    }
+  };
+
+  reviewSafetyProviderPackage = async (sourcePath: string): Promise<boolean> => {
+    const path = sourcePath.trim();
+    if (!path) return false;
+    const sequence = (this.safetyProviderReviewSequence += 1);
+    this.set({
+      safetyProviderPackages: {
+        ...this.state.safetyProviderPackages,
+        reviewing: true,
+        review: null,
+        error: null,
+      },
+    });
+    try {
+      const { review } = await this.client.call("station.safetyProvider.package.review", { sourcePath: path });
+      if (sequence !== this.safetyProviderReviewSequence) return false;
+      this.set({
+        safetyProviderPackages: {
+          ...this.state.safetyProviderPackages,
+          reviewing: false,
+          review,
+        },
+      });
+      return true;
+    } catch (error) {
+      if (sequence !== this.safetyProviderReviewSequence) return false;
+      this.set({
+        safetyProviderPackages: {
+          ...this.state.safetyProviderPackages,
+          reviewing: false,
+          error: describeError(error),
+        },
+      });
+      return false;
+    }
+  };
+
+  installSafetyProviderPackage = async (): Promise<boolean> => {
+    const review = this.state.safetyProviderPackages.review;
+    if (!review) return false;
+    this.safetyProviderReviewSequence += 1;
+    if (Date.parse(review.expiresAt) <= Date.now()) {
+      this.set({
+        safetyProviderPackages: {
+          ...this.state.safetyProviderPackages,
+          review: null,
+          error: "This safety provider review expired. Review the package again before installing.",
+        },
+      });
+      return false;
+    }
+    this.set({
+      safetyProviderPackages: {
+        ...this.state.safetyProviderPackages,
+        installing: true,
+        review: null,
+        error: null,
+      },
+    });
+    try {
+      const { package: installedPackage } = await this.client.call("station.safetyProvider.package.install", {
+        reviewToken: review.reviewToken,
+        confirmed: true,
+      });
+      this.set({
+        safetyProviderPackages: {
+          ...this.state.safetyProviderPackages,
+          installing: false,
+          review: null,
+          packages: [
+            installedPackage,
+            ...this.state.safetyProviderPackages.packages.filter((entry) => (
+              entry.providerId !== installedPackage.providerId
+              || entry.providerRevision !== installedPackage.providerRevision
+            )),
+          ],
+        },
+      });
+      await this.loadSafetyProviderPackages(true);
+      this.pushToast("success", "Safety provider installed", `${review.providerId} · ${review.providerRevision.slice(0, 12)}…`);
+      return true;
+    } catch (error) {
+      this.set({
+        safetyProviderPackages: {
+          ...this.state.safetyProviderPackages,
+          installing: false,
+          review: null,
+          error: `${describeError(error)} Review the package again before retrying.`,
+        },
+      });
+      return false;
+    }
+  };
+
+  clearSafetyProviderPackageReview = (): void => {
+    this.safetyProviderReviewSequence += 1;
+    this.set({
+      safetyProviderPackages: {
+        ...this.state.safetyProviderPackages,
+        reviewing: false,
+        review: null,
+        error: null,
+      },
+    });
   };
 
   loadInstrMcpConfig = async (): Promise<void> => {

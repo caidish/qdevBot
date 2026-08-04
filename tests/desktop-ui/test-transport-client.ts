@@ -113,6 +113,8 @@ const PROBE_PAYLOADS: Record<string, unknown> = {
   "safety.resolve": { projectId: "proj-fixture-0001", experimentId: "squid-tip-vi-sweep-a1b2c3d4", confirmVerifiedRecovery: true },
   "runtime.environment.probe": { kind: "venv", path: "/tmp/env" },
   "runtime.environment.select": { kind: "venv", path: "/tmp/env" },
+  "station.safetyProvider.package.review": { sourcePath: "/tmp/reviewed-provider" },
+  "station.safetyProvider.package.install": { reviewToken: "probe-token", confirmed: true },
   "station.import": { sourcePath: "/tmp/station.yaml" },
   "station.endpoint.add": { name: "probe", endpoint: { url: "http://127.0.0.1:3000", transport: "http", local: false } },
   "station.health": { projectId: "proj-fixture-0001", stationId: "station-sim-01", allowIdentityQueries: false },
@@ -246,6 +248,28 @@ describe("MockTransport", () => {
     } as DesktopRequest);
     expect(response.ok).toBe(false);
     expect(response.error?.code).toBe("UNSUPPORTED_SCHEMA_VERSION");
+  });
+
+  it("consumes and rejects an expired reviewed safety-provider token", async () => {
+    const mock = new MockTransport({ latency: 0 });
+    const client = new DesktopClient(mock);
+    mock.nextSafetyProviderReviewTtlMs = -1;
+    const { review } = await client.call("station.safetyProvider.package.review", {
+      sourcePath: "/tmp/expired-reviewed-provider",
+    });
+
+    const expired = await client.call("station.safetyProvider.package.install", {
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    }).catch((error) => error as DesktopRequestError);
+    expect(expired).toBeInstanceOf(DesktopRequestError);
+    expect(expired.code).toBe("REVIEW_EXPIRED");
+
+    const replay = await client.call("station.safetyProvider.package.install", {
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    }).catch((error) => error as DesktopRequestError);
+    expect(replay.code).toBe("INVALID_REVIEW");
   });
 
   it("streams a full agent turn for prompt and stops on abort", async () => {

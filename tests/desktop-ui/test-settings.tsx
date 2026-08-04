@@ -6,13 +6,14 @@
  * UI and have it persisted.
  */
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
+import { DESKTOP_SCHEMA_VERSION } from "../../src/desktop/contract";
 
 afterEach(() => cleanup());
 
@@ -145,5 +146,301 @@ describe("SET: Settings information architecture", () => {
     const result = await screen.findByTestId("diagnostics-export-result");
     expect(result.textContent).toContain("/tmp/qdevbot-diagnostics.json.gz");
     expect(result.textContent).toContain("never uploaded");
+  });
+
+  it("SET-6 lists valid and invalid reviewed safety providers without presenting damaged packages as available", async () => {
+    const providerRevision = "a".repeat(64);
+    await renderSettings({
+      safetyProviderPackages: [
+        {
+          providerId: "valid-local",
+          providerRevision,
+          implementationSha256: providerRevision,
+          provenance: "station-owned-reviewed-package",
+          packageRelativePath: `station-safety/providers/valid-local/${providerRevision}`,
+          valid: true,
+          activeResolvable: true,
+          issues: [],
+        },
+        {
+          providerId: "damaged-local",
+          providerRevision: "b".repeat(64),
+          implementationSha256: "b".repeat(64),
+          provenance: "station-owned-reviewed-package",
+          packageRelativePath: `station-safety/providers/damaged-local/${"b".repeat(64)}`,
+          valid: false,
+          activeResolvable: false,
+          issues: ["Reviewed provider manifest is missing."],
+        },
+        {
+          providerId: "inactive-local",
+          providerRevision: "c".repeat(64),
+          implementationSha256: "c".repeat(64),
+          provenance: "station-owned-reviewed-package",
+          packageRelativePath: `station-safety/providers/inactive-local/${"c".repeat(64)}`,
+          valid: true,
+          activeResolvable: false,
+          issues: ["Runtime loader is unavailable."],
+        },
+        {
+          providerId: "contradictory-local",
+          providerRevision: "d".repeat(64),
+          implementationSha256: "d".repeat(64),
+          provenance: "station-owned-reviewed-package",
+          packageRelativePath: `station-safety/providers/contradictory-local/${"d".repeat(64)}`,
+          valid: false,
+          activeResolvable: true,
+          issues: ["Invalid package must fail closed."],
+        },
+      ],
+    });
+
+    expect((await screen.findByTestId(`safety-provider-valid-local-${providerRevision}`)).textContent).toContain("available");
+    const damaged = screen.getByTestId(`safety-provider-damaged-local-${"b".repeat(64)}`);
+    expect(damaged.textContent).toContain("invalid");
+    expect(damaged.textContent).toContain("manifest is missing");
+    expect(damaged.textContent).not.toContain("available");
+    const inactive = screen.getByTestId(`safety-provider-inactive-local-${"c".repeat(64)}`);
+    expect(inactive.textContent).toContain("valid · inactive");
+    expect(inactive.textContent).toContain("Runtime loader is unavailable");
+    const contradictory = screen.getByTestId(`safety-provider-contradictory-local-${"d".repeat(64)}`);
+    expect(contradictory.textContent).toContain("invalid");
+    expect(contradictory.textContent).not.toContain("available");
+  });
+
+  it("SET-7 browses, reviews without installation, then sends one literal confirmed install and refreshes the list", async () => {
+    const { transport, store } = await renderSettings();
+    const requestSpy = vi.spyOn(transport, "request");
+    transport.nextPickedPath = "/Users/scientist/reviewed/safety-provider";
+
+    fireEvent.click(screen.getByTestId("safety-provider-browse"));
+    await waitFor(() => expect((screen.getByTestId("safety-provider-source-path") as HTMLInputElement).value)
+      .toBe(transport.nextPickedPath));
+    fireEvent.click(screen.getByTestId("safety-provider-review"));
+
+    const review = await screen.findByTestId("safety-provider-review-result");
+    expect(review.textContent).toContain("reviewed-local");
+    expect(review.textContent).toContain("station-safety/providers/reviewed-local/");
+    const exactReview = store.getState().safetyProviderPackages.review!;
+    expect(review.textContent).toContain(exactReview.providerRevision);
+    expect(review.textContent).toContain(exactReview.implementationSha256);
+    expect(review.textContent).toContain(exactReview.source.manifestSha256);
+    expect(review.textContent).toContain(exactReview.source.entrypointSha256);
+    expect(review.textContent).toContain(exactReview.source.packageRealPath);
+    expect(review.textContent).toContain(exactReview.provenance);
+    expect(review.textContent).toContain(exactReview.entrypoint);
+    expect(review.textContent).not.toContain(exactReview.reviewToken);
+    expect((screen.getByTestId("safety-provider-install") as HTMLButtonElement).disabled).toBe(true);
+    expect(requestSpy.mock.calls.filter(([request]) => request.method === "station.safetyProvider.package.install"))
+      .toHaveLength(0);
+
+    fireEvent.click(screen.getByTestId("safety-provider-confirm"));
+    fireEvent.click(screen.getByTestId("safety-provider-install"));
+    await waitFor(() => expect(store.getState().safetyProviderPackages.packages).toHaveLength(1));
+    const installed = store.getState().safetyProviderPackages.packages[0]!;
+    await screen.findByTestId(`safety-provider-reviewed-local-${installed?.providerRevision}`);
+
+    const installCalls = requestSpy.mock.calls.filter(
+      ([request]) => request.method === "station.safetyProvider.package.install",
+    );
+    expect(installCalls).toHaveLength(1);
+    expect(installCalls[0]![0].payload).toEqual({
+      reviewToken: expect.any(String),
+      confirmed: true,
+    });
+    expect(store.getState().safetyProviderPackages.review).toBeNull();
+    expect(store.getState().safetyProviderPackages.packages[0]?.activeResolvable).toBe(true);
+  });
+
+  it("SET-8 clears stale review confirmation when the selected package path changes", async () => {
+    const { transport } = await renderSettings();
+    const requestSpy = vi.spyOn(transport, "request");
+    const source = screen.getByTestId("safety-provider-source-path");
+    fireEvent.change(source, { target: { value: "/Users/scientist/reviewed/first" } });
+    fireEvent.click(screen.getByTestId("safety-provider-review"));
+    await screen.findByTestId("safety-provider-review-result");
+    fireEvent.click(screen.getByTestId("safety-provider-confirm"));
+    expect((screen.getByTestId("safety-provider-install") as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.change(source, { target: { value: "/Users/scientist/reviewed/second" } });
+    expect(screen.queryByTestId("safety-provider-review-result")).toBeNull();
+    expect(requestSpy.mock.calls.filter(([request]) => request.method === "station.safetyProvider.package.install"))
+      .toHaveLength(0);
+  });
+
+  it("SET-9 consumes a failed install review and requires a fresh review", async () => {
+    const { transport, store } = await renderSettings();
+    transport.nextSafetyProviderInstallFailure = "Provider publication failed.";
+    fireEvent.change(screen.getByTestId("safety-provider-source-path"), {
+      target: { value: "/Users/scientist/reviewed/failing" },
+    });
+    fireEvent.click(screen.getByTestId("safety-provider-review"));
+    await screen.findByTestId("safety-provider-review-result");
+    fireEvent.click(screen.getByTestId("safety-provider-confirm"));
+    fireEvent.click(screen.getByTestId("safety-provider-install"));
+
+    const error = await screen.findByTestId("safety-provider-error");
+    expect(error.textContent).toContain("Provider publication failed");
+    expect(error.textContent).toContain("Review the package again");
+    expect(store.getState().safetyProviderPackages.review).toBeNull();
+    expect(screen.queryByTestId("safety-provider-install")).toBeNull();
+  });
+
+  it("SET-10 never restores a late review after the user clears it", async () => {
+    const { transport, store } = await renderSettings();
+    const originalRequest = transport.request.bind(transport);
+    let release: (() => void) | null = null;
+    vi.spyOn(transport, "request").mockImplementation((request) => {
+      if (request.method !== "station.safetyProvider.package.review") return originalRequest(request);
+      return new Promise((resolve) => {
+        release = () => void originalRequest(request).then(resolve);
+      });
+    });
+    fireEvent.change(screen.getByTestId("safety-provider-source-path"), {
+      target: { value: "/Users/scientist/reviewed/slow" },
+    });
+    fireEvent.click(screen.getByTestId("safety-provider-review"));
+    await waitFor(() => expect(store.getState().safetyProviderPackages.reviewing).toBe(true));
+    store.clearSafetyProviderPackageReview();
+    release?.();
+    await waitFor(() => expect(store.getState().safetyProviderPackages.reviewing).toBe(false));
+    expect(store.getState().safetyProviderPackages.review).toBeNull();
+    expect(screen.queryByTestId("safety-provider-review-result")).toBeNull();
+  });
+
+  it("SET-11 disables installation when an initially valid review expires while Settings stays open", async () => {
+    const { transport } = await renderSettings();
+    const requestSpy = vi.spyOn(transport, "request");
+    vi.useFakeTimers();
+    try {
+      transport.nextSafetyProviderReviewTtlMs = 1_000;
+      fireEvent.change(screen.getByTestId("safety-provider-source-path"), {
+        target: { value: "/Users/scientist/reviewed/expiring" },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("safety-provider-review"));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      fireEvent.click(screen.getByTestId("safety-provider-confirm"));
+      expect((screen.getByTestId("safety-provider-install") as HTMLButtonElement).disabled).toBe(false);
+
+      await act(async () => vi.advanceTimersByTimeAsync(1_001));
+      expect(screen.getByText(/review expired/i)).toBeTruthy();
+      expect((screen.getByTestId("safety-provider-install") as HTMLButtonElement).disabled).toBe(true);
+      expect(requestSpy.mock.calls.filter(([request]) => request.method === "station.safetyProvider.package.install"))
+        .toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("SET-12 keeps state unchanged when the native package picker is cancelled", async () => {
+    const { transport, store } = await renderSettings();
+    transport.nextPickedPath = null;
+    fireEvent.change(screen.getByTestId("safety-provider-source-path"), {
+      target: { value: "/Users/scientist/reviewed/typed" },
+    });
+    const before = store.getState().safetyProviderPackages;
+    fireEvent.click(screen.getByTestId("safety-provider-browse"));
+    await waitFor(() => expect((screen.getByTestId("safety-provider-source-path") as HTMLInputElement).value)
+      .toBe("/Users/scientist/reviewed/typed"));
+    expect(store.getState().safetyProviderPackages).toBe(before);
+  });
+
+  it("SET-12B fences path edits and review while the native picker is pending", async () => {
+    const { transport } = await renderSettings();
+    let resolvePicker: ((path: string | null) => void) | null = null;
+    vi.spyOn(transport, "pickDirectory").mockReturnValue(new Promise((resolve) => {
+      resolvePicker = resolve;
+    }));
+    fireEvent.click(screen.getByTestId("safety-provider-browse"));
+    expect((screen.getByTestId("safety-provider-source-path") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByTestId("safety-provider-browse") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("safety-provider-review") as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => resolvePicker?.(null));
+    expect((screen.getByTestId("safety-provider-source-path") as HTMLInputElement).disabled).toBe(false);
+    expect((screen.getByTestId("safety-provider-source-path") as HTMLInputElement).value).toBe("");
+  });
+
+  it("SET-13 refreshes explicitly and preserves the last good package list when revalidation fails", async () => {
+    const revision = "e".repeat(64);
+    const { transport } = await renderSettings({
+      safetyProviderPackages: [{
+        providerId: "retained-local",
+        providerRevision: revision,
+        implementationSha256: revision,
+        provenance: "station-owned-reviewed-package",
+        packageRelativePath: `station-safety/providers/retained-local/${revision}`,
+        valid: true,
+        activeResolvable: true,
+        issues: [],
+      }],
+    });
+    await screen.findByTestId(`safety-provider-retained-local-${revision}`);
+    const requestSpy = vi.spyOn(transport, "request");
+    transport.nextSafetyProviderListFailure = "Provider catalog changed while read.";
+    fireEvent.click(screen.getByTestId("safety-provider-refresh"));
+
+    expect((await screen.findByTestId("safety-provider-error")).textContent).toContain("changed while read");
+    expect(screen.getByTestId(`safety-provider-retained-local-${revision}`)).toBeTruthy();
+    expect(requestSpy.mock.calls.filter(([request]) => request.method === "station.safetyProvider.package.list"))
+      .toHaveLength(1);
+  });
+
+  it("SET-14 discards the previous review and confirmation when a new review fails", async () => {
+    const { transport, store } = await renderSettings();
+    const source = screen.getByTestId("safety-provider-source-path");
+    fireEvent.change(source, { target: { value: "/Users/scientist/reviewed/good" } });
+    fireEvent.click(screen.getByTestId("safety-provider-review"));
+    await screen.findByTestId("safety-provider-review-result");
+    fireEvent.click(screen.getByTestId("safety-provider-confirm"));
+
+    fireEvent.change(source, { target: { value: "/Users/scientist/reviewed/bad" } });
+    transport.nextSafetyProviderReviewFailure = "Selected package permissions are unsafe.";
+    fireEvent.click(screen.getByTestId("safety-provider-review"));
+    expect((await screen.findByTestId("safety-provider-error")).textContent).toContain("permissions are unsafe");
+    expect(store.getState().safetyProviderPackages.review).toBeNull();
+    expect(screen.queryByTestId("safety-provider-confirm")).toBeNull();
+  });
+
+  it("SET-15 revalidates after a stale list resolves instead of losing a just-installed package", async () => {
+    const { transport, store } = await renderSettings();
+    await screen.findByTestId("safety-provider-empty");
+    const originalRequest = transport.request.bind(transport);
+    let listCalls = 0;
+    let releaseStaleList: (() => void) | null = null;
+    vi.spyOn(transport, "request").mockImplementation((request) => {
+      if (request.method !== "station.safetyProvider.package.list") return originalRequest(request);
+      listCalls += 1;
+      if (listCalls !== 1) return originalRequest(request);
+      return new Promise((resolve) => {
+        releaseStaleList = () => resolve({
+          schemaVersion: DESKTOP_SCHEMA_VERSION,
+          requestId: request.requestId,
+          sessionId: null,
+          ok: true,
+          payload: { packages: [] },
+        });
+      });
+    });
+
+    void store.loadSafetyProviderPackages(true);
+    await waitFor(() => expect(store.getState().safetyProviderPackages.loading).toBe(true));
+    fireEvent.change(screen.getByTestId("safety-provider-source-path"), {
+      target: { value: "/Users/scientist/reviewed/concurrent" },
+    });
+    fireEvent.click(screen.getByTestId("safety-provider-review"));
+    await screen.findByTestId("safety-provider-review-result");
+    fireEvent.click(screen.getByTestId("safety-provider-confirm"));
+    fireEvent.click(screen.getByTestId("safety-provider-install"));
+    await waitFor(() => expect(store.getState().safetyProviderPackages.packages).toHaveLength(1));
+    expect(store.getState().safetyProviderPackages.installing).toBe(false);
+
+    releaseStaleList?.();
+    await waitFor(() => expect(listCalls).toBe(2));
+    await waitFor(() => expect(store.getState().safetyProviderPackages.packages).toHaveLength(1));
+    expect(store.getState().safetyProviderPackages.packages[0]?.providerId).toBe("reviewed-local");
   });
 });

@@ -83,6 +83,7 @@ export interface MockTransportOptions {
   latency?: number;
   stationCatalog?: DesktopStationAssistantCatalog;
   models?: DesktopResponsePayloads["model.list"]["models"];
+  safetyProviderPackages?: DesktopResponsePayloads["station.safetyProvider.package.list"]["packages"];
 }
 
 // ---------- Station Assistant fixtures (drafts / drivers / reviews / previews) ----------
@@ -382,6 +383,9 @@ export class MockTransport implements DesktopTransport {
   >();
   private readonly executionAuthorizations = new Map<string, DesktopStationDriverExecutionAuthorization>();
   private readonly modelCatalog: DesktopResponsePayloads["model.list"]["models"];
+  private safetyProviderPackages: DesktopResponsePayloads["station.safetyProvider.package.list"]["packages"];
+  private pendingSafetyProviderReview:
+    DesktopResponsePayloads["station.safetyProvider.package.review"]["review"] | null = null;
   /** Capability inventories (by inventoryId) and confirmed reviews (by inventoryId and by preview lookup key). */
   private readonly capabilityInventories = new Map<string, CapabilityInventory>();
   private readonly capabilityReviews = new Map<string, CapabilityReview>();
@@ -396,6 +400,7 @@ export class MockTransport implements DesktopTransport {
     this.latency = options.latency ?? 250;
     this.stationCatalog = structuredClone(options.stationCatalog ?? fixtureStationCatalog());
     this.modelCatalog = structuredClone(options.models ?? fixtureModels().models);
+    this.safetyProviderPackages = structuredClone(options.safetyProviderPackages ?? []);
   }
 
   onEvent(listener: (event: DesktopEvent) => void): () => void {
@@ -456,7 +461,7 @@ export class MockTransport implements DesktopTransport {
   }
 
   /** Dev/test stand-in for the host's native picker; returns a staged path. */
-  nextPickedPath = "/Users/scientist/Projects/picked-from-picker";
+  nextPickedPath: string | null = "/Users/scientist/Projects/picked-from-picker";
   nextPickedFile = "/Users/scientist/stations/squid-lab/station.yaml";
   /** Test hook: station.driver.probe outcome ("observed" clean-exit, or "failed"). */
   nextDriverProbeOutcome: "observed" | "failed" = "observed";
@@ -464,6 +469,11 @@ export class MockTransport implements DesktopTransport {
   holdControlAttestation = false;
   /** Test hook: execution-trust confirmation token TTL in ms (negative → already expired). */
   nextExecutionTrustTtlMs = 15 * 60 * 1_000;
+  /** Test hooks for the reviewed safety-provider confirmation boundary. */
+  nextSafetyProviderReviewTtlMs = MOCK_TOKEN_TTL_MS;
+  nextSafetyProviderInstallFailure: string | null = null;
+  nextSafetyProviderListFailure: string | null = null;
+  nextSafetyProviderReviewFailure: string | null = null;
   /** Test hook: capability observation variant — clean, failed, or IO-attempt contaminated. */
   nextCapabilityOutcome: "observed" | "failed" | "attempts" = "observed";
   /** Test hook: force the capability review confirm to fail with this verbatim message. */
@@ -1106,6 +1116,78 @@ export class MockTransport implements DesktopTransport {
       case "station.revision.promote":
         return this.assistantResponse(request, () =>
           this.assistantRevisionPromote(request.payload as DesktopRequestPayloads["station.revision.promote"]));
+      case "station.safetyProvider.package.list":
+        if (this.nextSafetyProviderListFailure) {
+          const message = this.nextSafetyProviderListFailure;
+          this.nextSafetyProviderListFailure = null;
+          return this.failure(request, "PROVIDER_LIST_FAILED", message, true);
+        }
+        return this.success(request, { packages: structuredClone(this.safetyProviderPackages) });
+      case "station.safetyProvider.package.review": {
+        const payload = request.payload as DesktopRequestPayloads["station.safetyProvider.package.review"];
+        if (this.nextSafetyProviderReviewFailure) {
+          const message = this.nextSafetyProviderReviewFailure;
+          this.nextSafetyProviderReviewFailure = null;
+          return this.failure(request, "PROVIDER_REVIEW_FAILED", message, true);
+        }
+        const providerRevision = fixtureHash(payload.sourcePath);
+        this.pendingSafetyProviderReview = {
+          schemaVersion: "qdevbot.station-safety-provider-package-review/1",
+          providerId: "reviewed-local",
+          providerRevision,
+          implementationSha256: providerRevision,
+          provenance: "station-owned-reviewed-package",
+          entrypoint: "provider.mjs",
+          source: {
+            packageRealPath: payload.sourcePath,
+            manifestSha256: fixtureHash(`${payload.sourcePath}:manifest`),
+            entrypointSha256: providerRevision,
+          },
+          target: {
+            providerId: "reviewed-local",
+            providerRevision,
+            implementationSha256: providerRevision,
+            packageRelativePath: `station-safety/providers/reviewed-local/${providerRevision}`,
+          },
+          reviewToken: fixtureHash(`${payload.sourcePath}:review-token`),
+          expiresAt: new Date(Date.now() + this.nextSafetyProviderReviewTtlMs).toISOString(),
+        };
+        return this.success(request, { review: structuredClone(this.pendingSafetyProviderReview) });
+      }
+      case "station.safetyProvider.package.install": {
+        const payload = request.payload as DesktopRequestPayloads["station.safetyProvider.package.install"];
+        const review = this.pendingSafetyProviderReview;
+        if (!review || payload.confirmed !== true || payload.reviewToken !== review.reviewToken) {
+          return this.failure(request, "INVALID_REVIEW", "Exact reviewed provider confirmation is required.", true);
+        }
+        this.pendingSafetyProviderReview = null;
+        if (Date.parse(review.expiresAt) <= Date.now()) {
+          return this.failure(request, "REVIEW_EXPIRED", "Reviewed safety provider confirmation expired.", true);
+        }
+        if (this.nextSafetyProviderInstallFailure) {
+          const message = this.nextSafetyProviderInstallFailure;
+          this.nextSafetyProviderInstallFailure = null;
+          return this.failure(request, "PROVIDER_INSTALL_FAILED", message, true);
+        }
+        const installedPackage: DesktopResponsePayloads["station.safetyProvider.package.install"]["package"] = {
+          providerId: review.providerId,
+          providerRevision: review.providerRevision,
+          implementationSha256: review.implementationSha256,
+          provenance: review.provenance,
+          packageRelativePath: review.target.packageRelativePath,
+          valid: true,
+          activeResolvable: true,
+          issues: [],
+        };
+        this.safetyProviderPackages = [
+          installedPackage,
+          ...this.safetyProviderPackages.filter((entry) => (
+            entry.providerId !== installedPackage.providerId
+            || entry.providerRevision !== installedPackage.providerRevision
+          )),
+        ];
+        return this.success(request, { package: structuredClone(installedPackage) });
+      }
       case "station.driver.probe":
         return this.assistantResponse(request, () =>
           this.stationDriverProbe(request.payload as DesktopRequestPayloads["station.driver.probe"]));

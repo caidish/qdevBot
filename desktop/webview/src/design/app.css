@@ -1803,6 +1803,26 @@ button:disabled {
   font-size: var(--qdb-font-size-sm);
 }
 
+.qdb-provider-row--wrap {
+  flex-wrap: wrap;
+}
+
+.qdb-provider-issue {
+  flex-basis: 100%;
+  margin: 0 0 0 18px;
+  font-size: var(--qdb-font-size-xs);
+}
+
+.qdb-safety-provider-review {
+  display: grid;
+  gap: var(--qdb-space-2);
+}
+
+.qdb-code-wrap {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .qdb-provider-name {
   font-weight: 600;
 }

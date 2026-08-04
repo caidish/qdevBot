@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useDesktopState, useDesktopStore, type DesktopThinkingLevel } from "../../state/desktop-store";
 import { RuntimeSetupSection } from "./RuntimeSetupSection";
+import { SafetyProviderPackagesSection } from "./SafetyProviderPackagesSection";
 import { DESKTOP_SCHEMA_VERSION } from "../../transport/types";
 
 const EFFORT_LEVELS: DesktopThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
@@ -254,6 +255,8 @@ export function SettingsScreen() {
 
         {/* 2 — Runtime setup (managed runtime + environments) */}
         <RuntimeSetupSection />
+
+        <SafetyProviderPackagesSection />
 
         {/* 3 — InstrMCP & endpoints (read-only diagnostics) */}
         <section className="qdb-settings-section" data-testid="settings-instrmcp" data-settings-section="instrmcp" tabIndex={-1}>
