@@ -205,6 +205,31 @@ export function killManagedJupyterServer(releaseHome: string): ManagedJupyterPro
   return target;
 }
 
+export async function terminateManagedJupyterServer(releaseHome: string): Promise<void> {
+  let target: ManagedJupyterProcess;
+  try {
+    target = readManagedJupyterProcess(releaseHome);
+  } catch (error) {
+    if (error instanceof Error && /found 0$/.test(error.message)) return;
+    throw error;
+  }
+  process.kill(target.pid, "SIGTERM");
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(target.pid, 0);
+    } catch {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const stillOwned = readManagedJupyterProcess(releaseHome);
+  if (stillOwned.pid !== target.pid || stillOwned.command !== target.command) {
+    throw new Error(`Refusing to escalate termination for an unverified Jupyter PID: ${target.pid}`);
+  }
+  process.kill(stillOwned.pid, "SIGKILL");
+}
+
 export function terminalSafetyOperationsSince(
   entries: OperationLedgerEntry[],
   previousLedgerEntryIds: Set<string>,

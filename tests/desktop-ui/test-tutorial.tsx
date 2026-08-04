@@ -248,6 +248,14 @@ describe("TUT: Tutorial journey", () => {
       transport.emitForSession("tutorial.updated", {
         journey: { ...journey, sessionId: "desk-session-stale", sessionLineage: ["desk-session-other"], phase: "created" },
       }, { experimentId: journey.experimentId, sessionId: "desk-session-stale" });
+      // Same Project and lineage, but an older queued delivery: ignored.
+      transport.emitForSession("tutorial.updated", {
+        journey: {
+          ...journey,
+          phase: "control-ready",
+          updatedAt: new Date(Date.parse(journey.updatedAt) - 1_000).toISOString(),
+        },
+      }, { experimentId: journey.experimentId, sessionId: journey.sessionId ?? null });
     });
     expect(store.getState().tutorial!.phase).toBe("result-recorded");
     expect(store.getState().tutorial!.sessionId).toBe(journey.sessionId);

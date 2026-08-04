@@ -39,7 +39,7 @@
  				this._onRemoteExtensionHostCrashed(extensionHost, signal);
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -228,15 +228,35 @@
+@@ -229,15 +229,35 @@
 -	const rotate = async (cause: 'reload' | 'webview-crash' | 'extension-host-recovery'): Promise<void> => {
 +	const rotateBridge = (cause: 'reload' | 'webview-crash' | 'extension-host-recovery'): void => {
  		router.rotate(services.windowId, cause);
@@ -78,15 +78,16 @@
  		providedViewType: 'qdevbot.primaryWorkbench',
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
-@@ -28,6 +28,7 @@
+@@ -28,7 +28,8 @@
  	registerDeepLinkHandler(listener: (target: { projectId?: string; experimentId?: string; sessionId?: string }) => void): { dispose(): void };
+ 	registerNativeDeepLinkHandler(listener: (target: { projectId?: string; experimentId?: string; sessionId?: string }) => void): { dispose(): void };
  	registerDeepLinkSafeStateHandler(listener: () => void): { dispose(): void };
  	registerDelivery(listener: (input: unknown) => void): { dispose(): void };
 +	registerExtensionHostLifecycle(listener: (state: 'failed' | 'recovered') => void): { dispose(): void };
  	pickDirectory(title: string): Promise<string | null>;
  	pickFile(title: string, filters: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
  }
-@@ -40,8 +41,8 @@
+@@ -41,8 +42,8 @@
   * behind this boundary prevents the primary host from acquiring editor/view
   * ownership while still using the concrete Code OSS webview implementation.
   */
@@ -96,7 +97,7 @@
  		import('../../webview/browser/webview.js'),
  		import('../../../../platform/commands/common/commands.js'),
  		import('../../../services/environment/electron-sandbox/environmentService.js'),
-@@ -53,6 +54,7 @@
+@@ -54,6 +55,7 @@
  		import('../../../../platform/url/common/url.js'),
  		import('../../../../base/parts/sandbox/electron-sandbox/globals.js'),
  		import('../../../../platform/storage/common/storage.js'),
@@ -104,7 +105,7 @@
  	]);
  	const instantiationService = value as InstantiationService;
  	return instantiationService.invokeFunction((accessor) => {
-@@ -62,6 +64,10 @@
+@@ -63,6 +65,10 @@
  		const fileDialogService = accessor.get<{ showOpenDialog(options: Record<string, unknown>): Promise<Array<{ fsPath: string }> | undefined> }>(dialogApi.IFileDialogService);
  		const urlService = accessor.get<{ registerHandler(handler: { handleURL(uri: Parameters<typeof urlApi.isQdevbotDesktopURL>[0]): Promise<boolean> }): { dispose(): void } }>(urlApi.IURLService);
  		const storageService = accessor.get<{ remove(key: string, scope: unknown): void }>(storageApi.IStorageService);
@@ -115,7 +116,7 @@
  		storageService.remove('qdevbot.primaryWorkbench.restore', storageApi.StorageScope.PROFILE);
  		const extensionRoot = uriApi.URI.file(`${environmentService.appRoot}/extensions/qdevbot-desktop`);
  		const asset = (name: string) => webviewUriApi.asWebviewUri(resourceApi.joinPath(extensionRoot, 'webview-ui', 'assets', name)).toString(true);
-@@ -93,6 +99,27 @@
+@@ -99,6 +105,27 @@
  				return { dispose: () => sandboxApi.ipcRenderer.removeListener('vscode:qdevbotDeepLinkSafeState', handler) };
  			},
  			registerDelivery: (listener) => commandApi.CommandsRegistry.registerCommand('qdevbot.internal.deliver', (_accessor: unknown, input: unknown) => listener(input)),

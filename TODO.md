@@ -864,5 +864,6 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Ship and attest the Code OSS 1.96.2 primary workbench with form-capable typed-RPC product flows, CSP/native-navigation containment, bound JupyterLab Notebook surface and deterministic guided Tutorial execution.
 - [x] Pass the packaged paid `gpt-5.6-terra` `xhigh` Tutorial/measurement/recovery/Stop/diagnostics journey with exact outbound/response model evidence and full credential corpus scanning.
 - [x] Prove the real pre-`startKernel` race, cross-Project pre-mutation rejection, canonical per-Project workspace consumption, notebook-path authorization, E-stop late-attestation fence and QCoDeS device-write revocation boundaries.
+- [x] Preserve the Code OSS frontend while experiments run in the background; deliver approval/completion/failure/E-stop macOS notifications, return notification clicks to the authoritative Project/Experiment/Session, and recover a killed managed Jupyter service without replay.
 - [ ] Complete Code OSS host, built-in extension, JupyterLab embedding, full PRD UI, macOS package and clean-machine install path.
 - [ ] Complete the remaining release registry closure: clean-machine installation, VoiceOver/manual UX checks and physical-hardware acceptance where required.

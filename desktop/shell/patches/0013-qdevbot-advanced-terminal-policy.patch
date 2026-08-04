@@ -16,7 +16,7 @@
  	return { ok: true, value: { cwd: String(canonical), env } };
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -155,6 +155,6 @@
+@@ -156,6 +156,6 @@
  				root.setAttribute('data-qdevbot-state', 'terminal');
 -				if (activeTerminalProjectPath === project.path) await services.executeCommand('workbench.action.terminal.focus', {});
 +				if (activeTerminalProjectPath === project.path) await services.focusAdvancedTerminal();
@@ -42,7 +42,7 @@
  	executeCommand(command: string, input: unknown): Promise<unknown>;
  	invokeMainSafety(action: 'refresh' | 'stop' | 'emergencyStop', input: Record<string, unknown>): Promise<unknown>;
  	registerCommand(command: string, handler: () => void | Promise<void>): { dispose(): void };
-@@ -33,6 +37,47 @@
+@@ -34,6 +38,47 @@
  	pickFile(title: string, filters: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
  }
  
@@ -90,7 +90,7 @@
  type ServiceAccessor = { get<T>(identifier: unknown): T };
  type InstantiationService = { invokeFunction<T>(callback: (accessor: ServiceAccessor) => T): T };
  
-@@ -42,7 +87,7 @@
+@@ -43,7 +88,7 @@
   * ownership while still using the concrete Code OSS webview implementation.
   */
  export async function resolveQdevbotWorkbenchServices(value: unknown): Promise<QdevbotWorkbenchServices> {
@@ -99,7 +99,7 @@
  		import('../../webview/browser/webview.js'),
  		import('../../../../platform/commands/common/commands.js'),
  		import('../../../services/environment/electron-sandbox/environmentService.js'),
-@@ -55,22 +100,27 @@
+@@ -56,22 +101,27 @@
  		import('../../../../base/parts/sandbox/electron-sandbox/globals.js'),
  		import('../../../../platform/storage/common/storage.js'),
  		import('../../../services/extensions/common/extensions.js'),
@@ -128,7 +128,7 @@
  		return {
  			windowId: String(windowApi.mainWindow.vscodeWindowId),
  			targetWindow: windowApi.mainWindow,
-@@ -78,6 +128,20 @@
+@@ -79,6 +129,20 @@
  			scriptUri: asset('index.js'),
  			styleUri: asset('index.css'),
  			webviewService,

@@ -340,6 +340,9 @@ describe("DesktopLifecycleSupervisor", () => {
     await supervisor.recoverExperiment(first.experimentId, "instrmcp");
 
     expect(supervisor.getControlSession()?.sessionId).toBe(started.session.sessionId);
+    expect(driver.startProjectServer).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(driver.startProjectServer).mock.invocationCallOrder[1])
+      .toBeLessThan(vi.mocked(driver.startKernel).mock.invocationCallOrder[1]!);
     expect(issueIdentityQueryConsentReceipt).toHaveBeenCalledOnce();
     const scope = {
       projectId: store.getProject().projectId,

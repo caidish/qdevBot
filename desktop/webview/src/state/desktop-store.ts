@@ -802,20 +802,9 @@ export class DesktopStore {
       this.set({ project: payload.project });
     });
     client.on("tutorial.updated", (payload, event) => {
-      // Project fence + stale-segment fence: only the authoritative journey of
-      // the open Project, with its own tail Session in its lineage, may drive
-      // the guide. Events never extend a lineage backwards.
-      const project = this.state.project;
       const journey = payload.journey;
-      if (!project || event.projectId !== project.projectId || journey.projectId !== project.projectId) return;
-      if (journey.sessionId && journey.sessionLineage.at(-1) !== journey.sessionId) return;
-      const current = this.state.tutorial;
-      if (
-        current &&
-        current.runId === journey.runId &&
-        journey.sessionLineage.length < current.sessionLineage.length
-      ) return;
-      this.set({ tutorial: journey });
+      if (event.projectId !== journey.projectId) return;
+      this.applyTutorialJourney(journey);
     });
     client.on("notebook.evidence", (_payload, event) => {
       const project = this.state.project;
@@ -2223,6 +2212,10 @@ export class DesktopStore {
     if (session) this.selectSession(experiment, session);
     else this.selectExperiment(experiment);
     this.set({ deepLinkSafeState: null, screen: "workspace" });
+    // The renderer can be hidden while a background turn advances the durable
+    // Tutorial journey. A notification click must therefore re-read authority
+    // instead of relying on tutorial.updated having reached the webview.
+    void this.refreshTutorial();
   };
 
   dismissDeepLinkSafeState = (): void => {
@@ -3409,9 +3402,11 @@ export class DesktopStore {
   refreshTutorial = async (): Promise<void> => {
     const project = this.state.project;
     if (!project) return;
+    const projectId = project.projectId;
     try {
-      const { journey } = await this.client.call("tutorial.status", { projectId: project.projectId });
-      this.set({ tutorial: journey });
+      const { journey } = await this.client.call("tutorial.status", { projectId });
+      if (this.state.project?.projectId !== projectId) return;
+      this.applyTutorialJourney(journey);
     } catch (error) {
       const message = describeError(error);
       if (/no Tutorial journey/i.test(message)) {
@@ -3421,6 +3416,23 @@ export class DesktopStore {
       }
     }
   };
+
+  /** Apply one authoritative journey without allowing delayed deliveries to regress it. */
+  private applyTutorialJourney(journey: DesktopTutorialJourneyState): void {
+    const project = this.state.project;
+    if (!project || journey.projectId !== project.projectId) return;
+    if (journey.sessionId && journey.sessionLineage.at(-1) !== journey.sessionId) return;
+    const current = this.state.tutorial;
+    if (current?.runId === journey.runId) {
+      if (journey.sessionLineage.length < current.sessionLineage.length) return;
+      if (!current.sessionLineage.every((sessionId, index) => journey.sessionLineage[index] === sessionId)) return;
+      if (
+        journey.sessionLineage.length === current.sessionLineage.length &&
+        journey.updatedAt < current.updatedAt
+      ) return;
+    }
+    this.set({ tutorial: journey });
+  }
 
   /** Prefs-only Welcome-row dismissal: zero transport, zero files. */
   tutorialDismiss = (): void => {

@@ -1182,6 +1182,20 @@ export class DesktopLifecycleSupervisor {
     this.stopObservability();
     if (!active.stationSnapshotId) throw new Error("The control Session has no frozen Station snapshot.");
     await this.driver.stopKernel(active.kernelId, { preserveSessionAuthority: true }).catch(() => {});
+    // A live-observability failure may be the symptom of the Project-scoped
+    // Jupyter process exiting, not merely a failed kernel. Re-enter the public
+    // server startup boundary before creating the replacement kernel. Runtime
+    // drivers must make this idempotent for a healthy server and start a fresh
+    // attested child after a process failure.
+    this.runtime.projectServer = "failed";
+    try {
+      await this.openProject();
+    } catch (error) {
+      this.runtime.kernel = "failed";
+      this.runtime.instrMcp = "failed";
+      this.runtime.agent = "failed";
+      throw error;
+    }
     this.runtime.kernel = "starting";
     this.runtime.instrMcp = "connecting";
     const kernel = await this.driver.startKernel(

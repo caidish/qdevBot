@@ -17,6 +17,7 @@ import { basename, join, relative, resolve, sep } from "node:path";
 import { _electron as electron, test as base, type ElectronApplication, type Frame, type Page } from "@playwright/test";
 import { discoverNestedJupyterLabFrame, discoverPrimaryWorkbenchFrame } from "./frame-discovery.js";
 import { startReleaseModelFixture, type ReleaseModelFixture } from "./model-fixture.js";
+import { terminateManagedJupyterServer } from "./native-faults.js";
 
 type NativeFixtures = {
   appWindow: Page;
@@ -234,10 +235,14 @@ export async function launchPackagedApplication(releaseHome: string, extraArgume
 export async function waitForZeroWindows(nativeApp: ElectronApplication, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (nativeApp.windows().length === 0) return;
+    const visible = await nativeApp.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length);
+    if (visible === 0) return;
     await delay(50);
   }
-  throw new Error(`Packaged QDevBot still has ${nativeApp.windows().length} window(s) after Cmd+W`);
+  const visible = await nativeApp.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length);
+  throw new Error(`Packaged QDevBot still has ${visible} visible window(s) after Cmd+W`);
 }
 
 export async function reopenWindowThroughLaunchServices(nativeApp: ElectronApplication): Promise<Page> {
@@ -257,6 +262,7 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
       await use(home);
     } finally {
       await terminateIsolatedSupervisor(home);
+      await terminateManagedJupyterServer(home);
       rmSync(validatedReleaseHome(home), { recursive: true, force: true });
     }
   }, { scope: "worker" }],

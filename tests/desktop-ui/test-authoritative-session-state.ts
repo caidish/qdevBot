@@ -76,7 +76,7 @@ function setup() {
 
 describe("authoritative per-Session view projection", () => {
   it("queues cold deep links until restore, resolves exact entities, and fails closed to a branded safe state", async () => {
-    const { project, experiment, first, second, store } = setup();
+    const { project, experiment, first, second, transport, store } = setup();
     store.applyDeepLink({ projectId: project.projectId, experimentId: experiment.experimentId, sessionId: second.sessionId });
     await store.bootstrap();
     await vi.waitFor(() => expect(store.getState().selection.sessionId).toBe(second.sessionId));
@@ -86,9 +86,16 @@ describe("authoritative per-Session view projection", () => {
     expect(store.getState()).toMatchObject({ deepLinkSafeState: "invalid-link", screen: "welcome" });
     expect(store.getState().selection.sessionId).toBe(second.sessionId);
 
+    const requestSpy = vi.spyOn(transport, "request");
     store.applyDeepLink({ projectId: project.projectId, experimentId: experiment.experimentId, sessionId: first.sessionId });
     expect(store.getState()).toMatchObject({ deepLinkSafeState: null, screen: "workspace" });
     expect(store.getState().selection.sessionId).toBe(first.sessionId);
+    await vi.waitFor(() => {
+      expect(requestSpy.mock.calls.some(([request]) =>
+        request.method === "tutorial.status" &&
+        (request.payload as { projectId: string }).projectId === project.projectId,
+      )).toBe(true);
+    });
 
     store.applyDeepLink({ projectId: project.projectId, experimentId: "missing-experiment", sessionId: "missing-session" });
     expect(store.getState()).toMatchObject({ deepLinkSafeState: "not-found", screen: "welcome" });
