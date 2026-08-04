@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { WebSocket } from "undici";
 
 export interface RuntimeActiveCellSnapshot {
   notebookPath?: string;
