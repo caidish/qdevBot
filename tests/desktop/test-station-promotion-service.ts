@@ -19,6 +19,8 @@ import type {
   DesktopRuntimeFingerprint,
   DesktopStationDriverExecutionAuthorization,
   DesktopStationDriverExecutionAuthorizationReceipt,
+  DesktopStationDriverProbeEvidence,
+  DesktopStationDriverProbeReceipt,
   DesktopStationControlDescriptorV1,
   DesktopStationDraftValidation,
 } from "../../src/desktop/contract.js";
@@ -33,7 +35,7 @@ import {
   DesktopStationProfileRevisionService,
   type DesktopStationVerifiedRevisionBundle,
 } from "../../src/desktop/station-profile-revision-service.js";
-import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
+import { DesktopStationRegistry, stationDriverProbeAuthorityHash } from "../../src/desktop/station-registry.js";
 import {
   SIMULATED_STATION_PROVIDER_ID,
   SIMULATED_STATION_PROVIDER_REVISION,
@@ -443,7 +445,7 @@ function setup(options: FixtureOptions = {}) {
 }
 
 describe("DesktopStationPromotionService", () => {
-  it("promotes a resolved provider to ready only with an exact revision execution authorization", async () => {
+  it("keeps a resolved and execution-authorized revision driver-unverified until an exact driver probe is persisted", async () => {
     const sourceBundle = bundle({ readiness: "driver-unverified", controlDescriptor: descriptor });
     const authority = {
       schemaVersion: "qdevbot.driver-execution-trust-authority/1" as const,
@@ -507,25 +509,149 @@ describe("DesktopStationPromotionService", () => {
 
     const { station, promotion } = await fixture.service.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId });
 
-    expect(station.controlReadiness).toBe("ready");
+    expect(station.controlReadiness).toBe("driver-unverified");
     expect(station.executionTrustStatus).toBe("authorized");
     expect(station.driverExecutionAuthorization?.authorizationId).toBe(authorization.authorizationId);
-    expect(promotion.controlReadiness).toBe("ready");
+    expect(promotion.controlReadiness).toBe("driver-unverified");
     expect(promotion.userDriverCodeExecuted).toBe(false);
     expect(station.drivers?.every((driver) => driver.probeStatus === "not-run")).toBe(true);
-    const snapshot = fixture.registry.snapshot(join(fixture.root, "project"), station.stationId, {
+    expect(() => fixture.registry.snapshot(join(fixture.root, "project"), station.stationId, {
       interpreter: sourceBundle.runtimeFingerprint.python.executableRealPath,
       dependencies: sourceBundle.runtimeFingerprint.dependencies.map((dependency) => dependency.requirement),
       endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
-    });
-    expect(snapshot).toMatchObject({
-      executionTrustStatus: "authorized",
+    })).toThrow(/driver-unverified/i);
+
+    const probe: DesktopStationDriverProbeEvidence = {
+      schemaVersion: "qdevbot.station-driver-probe/2",
+      probeId: "22222222-2222-4222-8222-222222222222",
+      stationId: station.stationId,
+      stationRevisionId: sourceBundle.revision.stationRevisionId,
+      manifestSha256: sourceBundle.manifestSha256,
+      runtimeFingerprintHash: sourceBundle.runtimeFingerprint.fingerprintHash,
+      stationAuthoritySha256: stationDriverProbeAuthorityHash(station),
+      sandbox: {
+        schemaVersion: "qdevbot.driver-probe-sandbox-attestation/1",
+        providerId: "qdevbot.macos-seatbelt",
+        policyRevision: "qdevbot.macos-seatbelt/1",
+        sandboxExecutablePath: "/usr/bin/sandbox-exec",
+        sandboxExecutableSha256: hash("sandbox-executable"),
+        profileSha256: hash("sandbox-profile"),
+        workerSha256: hash("sandbox-worker"),
+        runtimeFingerprintHash: sourceBundle.runtimeFingerprint.fingerprintHash,
+        selfTestHash: hash("sandbox-self-test"),
+        verifiedAt: "2026-07-29T12:02:00.000Z",
+      },
+      status: "observed",
+      drivers: sourceBundle.drivers.map((driver) => ({
+        driverRevisionId: driver.binding.driverRevisionId,
+        sourceSha256: driver.binding.sourceSha256,
+        moduleName: driver.binding.moduleName,
+        className: driver.binding.className,
+        staticInspection: "verified",
+        sandboxObservation: "clean-exit",
+        status: "observed",
+        durationMs: 12,
+        userDriverCodeExecuted: true,
+        trustedImportCompletion: false,
+      })),
+      startedAt: "2026-07-29T12:02:00.000Z",
+      completedAt: "2026-07-29T12:02:01.000Z",
+      userDriverCodeExecuted: true,
+      trustedImportCompletion: false,
+      instrumentInstantiated: false,
+      connectivityChecked: false,
+      networkAccessAllowed: false,
+      deviceAccessAllowed: false,
+      subprocessAllowed: false,
+    };
+    const probeReceipt: DesktopStationDriverProbeReceipt = {
+      schemaVersion: "qdevbot.station-driver-probe-receipt/1",
+      probeId: probe.probeId,
+      stationId: probe.stationId,
+      stationRevisionId: probe.stationRevisionId,
+      manifestSha256: probe.manifestSha256,
+      runtimeFingerprintHash: probe.runtimeFingerprintHash,
+      evidenceSha256: hash(canonicalJson(probe)),
+      issuedAt: "2026-07-29T12:02:02.000Z",
+      recordMac: "b".repeat(64),
+    };
+    fixture.registry.configureDriverProbeReceiptVerifier((candidate, candidateReceipt) => (
+      candidateReceipt.probeId === candidate.probeId &&
+      candidateReceipt.stationId === candidate.stationId &&
+      candidateReceipt.stationRevisionId === candidate.stationRevisionId &&
+      candidateReceipt.evidenceSha256 === hash(canonicalJson(candidate)) &&
+      candidateReceipt.recordMac === probeReceipt.recordMac
+    ));
+    fixture.registry.configureDriverProbeRuntimeVerifier((candidate) => (
+      candidate.runtimeFingerprintHash === sourceBundle.runtimeFingerprint.fingerprintHash
+    ));
+    const probed = fixture.registry.persistDriverProbeEvidence({
+      stationId: station.stationId,
       stationRevisionId: sourceBundle.revision.stationRevisionId,
       stationRevisionManifestSha256: sourceBundle.manifestSha256,
       runtimeFingerprintHash: sourceBundle.runtimeFingerprint.fingerprintHash,
-      driverExecutionAuthorization: { authorizationId: authorization.authorizationId },
-      driverExecutionAuthorizationReceipt: { recordMac: receipt.recordMac },
+      evidence: probe,
+      receipt: probeReceipt,
     });
+    expect(probed).toMatchObject({
+      controlReadiness: "ready",
+      executionTrustStatus: "authorized",
+      driverProbe: { status: "observed" },
+    });
+    expect(fixture.registry.snapshot(join(fixture.root, "project"), station.stationId, {
+      interpreter: sourceBundle.runtimeFingerprint.python.executableRealPath,
+      dependencies: sourceBundle.runtimeFingerprint.dependencies.map((dependency) => dependency.requirement),
+      endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+    })).toMatchObject({ executionTrustStatus: "authorized" });
+
+    const failedProbe: DesktopStationDriverProbeEvidence = {
+      ...structuredClone(probe),
+      probeId: "33333333-3333-4333-8333-333333333333",
+      status: "failed",
+      failureCode: "driver-import-failed",
+      drivers: probe.drivers.map((driver) => ({
+        ...driver,
+        staticInspection: "failed" as const,
+        sandboxObservation: "not-run" as const,
+        status: "failed" as const,
+        failureCode: "driver-import-failed" as const,
+        durationMs: 0,
+        userDriverCodeExecuted: false,
+      })),
+      userDriverCodeExecuted: false,
+    };
+    const failedProbeReceipt: DesktopStationDriverProbeReceipt = {
+      ...probeReceipt,
+      probeId: failedProbe.probeId,
+      evidenceSha256: hash(canonicalJson(failedProbe)),
+      issuedAt: "2026-07-29T12:03:02.000Z",
+    };
+    expect(fixture.registry.persistDriverProbeEvidence({
+      stationId: station.stationId,
+      stationRevisionId: sourceBundle.revision.stationRevisionId,
+      stationRevisionManifestSha256: sourceBundle.manifestSha256,
+      runtimeFingerprintHash: sourceBundle.runtimeFingerprint.fingerprintHash,
+      evidence: failedProbe,
+      receipt: failedProbeReceipt,
+    })).toMatchObject({
+      controlReadiness: "driver-unverified",
+      promotion: { controlReadiness: "driver-unverified" },
+      driverProbe: { status: "failed", failureCode: "driver-import-failed" },
+    });
+    expect(() => fixture.registry.snapshot(join(fixture.root, "project"), station.stationId, {
+      interpreter: sourceBundle.runtimeFingerprint.python.executableRealPath,
+      dependencies: sourceBundle.runtimeFingerprint.dependencies.map((dependency) => dependency.requirement),
+      endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+    })).toThrow(/driver-unverified/i);
+    expect(fixture.registry.persistDriverProbeEvidence({
+      stationId: station.stationId,
+      stationRevisionId: sourceBundle.revision.stationRevisionId,
+      stationRevisionManifestSha256: sourceBundle.manifestSha256,
+      runtimeFingerprintHash: sourceBundle.runtimeFingerprint.fingerprintHash,
+      evidence: probe,
+      receipt: probeReceipt,
+    })).toMatchObject({ controlReadiness: "ready", driverProbe: { status: "observed" } });
+
     const stationRecordPath = join(fixture.root, "library", station.stationId, "station.json");
     const tamperedRecord = JSON.parse(readFileSync(stationRecordPath, "utf8"));
     tamperedRecord.driverExecutionAuthorizationReceipt.recordMac = "f".repeat(64);
@@ -536,7 +662,7 @@ describe("DesktopStationPromotionService", () => {
     });
     const reauthorized = await fixture.service.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId });
     expect(reauthorized.station).toMatchObject({
-      controlReadiness: "ready",
+      controlReadiness: "driver-unverified",
       executionTrustStatus: "authorized",
       driverExecutionAuthorization: { authorizationId: authorization.authorizationId },
     });
@@ -566,7 +692,7 @@ describe("DesktopStationPromotionService", () => {
     expect(firstPromotion.station.controlReadiness).toBe("driver-unverified");
     currentAuthorization = { authorization, receipt };
     const upgraded = await upgradeService.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId });
-    expect(upgraded.station.controlReadiness).toBe("ready");
+    expect(upgraded.station.controlReadiness).toBe("driver-unverified");
     expect(upgradeRegistry.list()).toHaveLength(1);
   });
   it("wires a real committed receipt through real QCoDeS static revalidation into the Library without importing the driver", async () => {
@@ -1146,6 +1272,12 @@ describe("DesktopStationPromotionService", () => {
         const path = join(fixture.root, "library", stationId, "station.json");
         const value = JSON.parse(readFileSync(path, "utf8"));
         value.promotion.manifestSha256 = hash("tampered manifest");
+        writeFileSync(path, `${JSON.stringify(value)}\n`, "utf8");
+      },
+      (fixture, stationId) => {
+        const path = join(fixture.root, "library", stationId, "station.json");
+        const value = JSON.parse(readFileSync(path, "utf8"));
+        value.drivers[0].capabilityRevisionId = hash("tampered capability revision");
         writeFileSync(path, `${JSON.stringify(value)}\n`, "utf8");
       },
       (fixture, stationId) => {

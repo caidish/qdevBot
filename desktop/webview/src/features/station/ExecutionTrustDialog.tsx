@@ -62,7 +62,8 @@ export function ExecutionTrustDialog({
         <h3>Driver execution trust — {station.name}</h3>
         <p className="qdb-panel-note" data-testid="execution-trust-honesty">
           A probe 'observed' result is an unauthenticated observation only — it does not authorize driver execution.
-          Confirming authorizes the exact Station revision above to load these drivers.
+          Confirming authorizes the exact Station revision above to load these drivers. The Station becomes
+          control-ready only after its safety provider resolves and its current driver probe succeeds.
         </p>
         {!providerResolved && (
           <p className="qdb-panel-note" data-testid="execution-trust-provider-note">
@@ -184,6 +185,10 @@ export function ExecutionTrustDialog({
                 {String(authorization.trustedImportCompletionClaimed)}
               </span>
             </div>
+            <p className="qdb-panel-note" data-testid="execution-trust-next-step">
+              Authorization recorded. This Station remains blocked until its resolved safety provider and current
+              driver probe also satisfy the exact revision authority.
+            </p>
             <div className="qdb-panel-actions">
               <button className="qdb-button qdb-button--primary" onClick={onClose} data-testid="execution-trust-close">
                 Close

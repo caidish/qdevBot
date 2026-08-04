@@ -299,9 +299,9 @@ function RevisionReceipt() {
           </div>
           <p className="qdb-panel-note" data-testid="promotion-no-exec">
             userDriverCodeExecuted: false — promotion revalidated the revision statically; no user driver code ran.
-            Promotion readiness is never "ready"; runtime control requires a resolved safety provider and an explicit
-            execution-trust authorization for this exact Station revision. A driver probe is only an unauthenticated
-            observation — it never authorizes execution.
+            Initial promotion readiness is never "ready"; runtime control requires a resolved safety provider, an
+            explicit execution-trust authorization, and a current exact-revision driver probe. A probe is only an
+            unauthenticated observation — it never authorizes execution or claims trusted import completion.
           </p>
           <h6 className="qdb-panel-title">Drivers</h6>
           <ul className="qdb-badge-row" data-testid="promotion-drivers">

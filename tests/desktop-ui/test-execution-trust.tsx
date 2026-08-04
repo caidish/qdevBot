@@ -125,7 +125,7 @@ describe("TRUST: driver execution trust", () => {
     );
   });
 
-  it("TRUST-3 the probe caveat is stated verbatim and nothing suggests a probe authorizes execution", async () => {
+  it("TRUST-3 the dialog states all three readiness gates and never suggests a probe authorizes execution", async () => {
     const { panel } = await renderStations();
     const dialog = await openReview(panel, RESOLVED_ID);
 
@@ -133,6 +133,7 @@ describe("TRUST: driver execution trust", () => {
     expect(honesty.textContent).toContain("unauthenticated observation only");
     expect(honesty.textContent).toContain("it does not authorize driver execution");
     expect(honesty.textContent).toContain("Confirming authorizes the exact Station revision above to load these drivers.");
+    expect(honesty.textContent).toContain("control-ready only after its safety provider resolves and its current driver probe succeeds");
     expect(dialog.textContent).not.toContain("probe authorizes");
   });
 
@@ -161,10 +162,11 @@ describe("TRUST: driver execution trust", () => {
     expect(payload.confirmed).toBe(true);
   });
 
-  it("TRUST-5 after confirm the UI re-promotes and refreshes — ready only when the provider resolved", async () => {
+  it("TRUST-5 authorization stays driver-unverified until the current probe succeeds; unresolved providers never become ready", async () => {
     const { store, panel } = await renderStations();
 
-    // Provider-resolved Station: authorization summary verbatim, then ready.
+    // Provider-resolved Station: authorization summary lands verbatim, but
+    // authorization is not probe evidence and therefore cannot make it ready.
     const resolvedDialog = await confirmReview(panel, RESOLVED_ID);
     expect(within(resolvedDialog).getByTestId("trust-authorization-id").textContent?.length).toBeGreaterThan(0);
     expect(within(resolvedDialog).getByTestId("trust-authorization-no-exec").textContent).toBe("false");
@@ -172,11 +174,23 @@ describe("TRUST: driver execution trust", () => {
     fireEvent.click(within(resolvedDialog).getByTestId("execution-trust-close"));
 
     await waitFor(() => {
+      expect(within(panel).getByTestId(`station-readiness-${RESOLVED_ID}`).textContent).toBe("driver-unverified");
+    });
+    const authorizedStation = store.getState().stations.find((station) => station.stationId === RESOLVED_ID)!;
+    expect(authorizedStation.promotion?.schemaVersion).toBe("qdevbot.station-promotion/2");
+    expect(authorizedStation.promotion?.controlReadiness).toBe("driver-unverified");
+    expect(authorizedStation.driverExecutionAuthorization?.scope).toBe("exact-station-revision");
+
+    // The exact current probe supplies the remaining evidence. It does not
+    // claim trusted import completion and does not replace user authorization.
+    fireEvent.click(within(panel).getByTestId(`station-probe-run-${RESOLVED_ID}`));
+    await waitFor(() => {
       expect(within(panel).getByTestId(`station-readiness-${RESOLVED_ID}`).textContent).toBe("ready");
     });
-    const resolvedStation = store.getState().stations.find((station) => station.stationId === RESOLVED_ID)!;
-    expect(resolvedStation.promotion?.schemaVersion).toBe("qdevbot.station-promotion/2");
-    expect(resolvedStation.driverExecutionAuthorization?.scope).toBe("exact-station-revision");
+    const readyStation = store.getState().stations.find((station) => station.stationId === RESOLVED_ID)!;
+    expect(readyStation.driverProbe?.status).toBe("observed");
+    expect(readyStation.driverProbe?.trustedImportCompletion).toBe(false);
+    expect(readyStation.promotion?.controlReadiness).toBe("ready");
 
     // Provider-unresolved Station: authorized, but NEVER control-ready.
     const unresolvedDialog = await confirmReview(panel, UNRESOLVED_ID);

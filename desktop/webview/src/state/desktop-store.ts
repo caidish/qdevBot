@@ -3317,8 +3317,9 @@ export class DesktopStore {
   /**
    * Sandboxed driver probe for a promoted Station (station.driver.probe). An
    * "observed" result is an observation only — static inspection verified and
-   * the sandbox exited cleanly; import completion is never authenticated, so
-   * the Library entry keeps its verbatim controlReadiness (never "ready").
+   * the sandbox exited cleanly; import completion is never authenticated. It
+   * can complete readiness only alongside exact authorization and a resolved
+   * provider for the same immutable Station revision.
    * Evidence lands on the refreshed Station list, never in a local copy.
    */
   probeStationDrivers = async (stationId: string): Promise<boolean> => {
@@ -3367,10 +3368,10 @@ export class DesktopStore {
 
   /**
    * Confirm the exact-revision driver execution authorization with the
-   * review's confirmation token, then re-promote so promotion v2 evidence
-   * (only when the safety provider resolves) and the refreshed Library entry
-   * land from the adapter. Expired/stale tokens surface verbatim; the dialog
-   * offers a review reload.
+   * review's confirmation token, then re-promote so promotion v2 authorization
+   * evidence and the refreshed, still driver-unverified Library entry land
+   * from the adapter. Expired/stale tokens surface verbatim; the dialog offers
+   * a review reload.
    */
   confirmExecutionTrust = async (stationRevisionId: string): Promise<boolean> => {
     const current = this.state.executionTrust;

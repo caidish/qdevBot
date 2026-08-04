@@ -648,7 +648,7 @@ function StationsPanel() {
                   </span>
                   <span className="qdb-panel-note" data-testid={`station-probe-note-${station.stationId}`}>
                     {station.driverProbe.status === "observed"
-                      ? `Static inspection verified and the sandbox exited cleanly — Import completion cannot be authenticated. The Station remains ${station.controlReadiness}.`
+                      ? `Static inspection verified and the sandbox exited cleanly — Import completion cannot be authenticated. With independent execution authorization and a resolved provider, the Station is ${station.controlReadiness}.`
                       : `Driver probe failed${station.driverProbe.failureCode ? ` (${station.driverProbe.failureCode})` : ""} — the Station remains ${station.controlReadiness}.`}
                   </span>
                 </span>

@@ -3,8 +3,9 @@
  * PROBE tests (UI-only mock): station.driver.probe against a promoted Library
  * Station. The v2 honesty contract is absolute: an "observed" probe means ONLY
  * static inspection verified + sandbox clean-exit — import completion is never
- * authenticated, so the UI must never render passed/verified/ready or a green
- * badge, and the Station keeps its verbatim controlReadiness.
+ * authenticated, so the UI must never render the probe itself as
+ * passed/verified or green. A probe without exact execution authorization
+ * cannot change the Station's controlReadiness.
  *
  * Query discipline: the probe refresh (station.list reload) unmounts the
  * station list behind a "Loading Stations…" swap, so every assertion re-queries
@@ -41,7 +42,7 @@ async function renderStations(transport = new MockTransport({ latency: 0 })) {
 }
 
 describe("PROBE: Station driver probe honesty", () => {
-  it("PROBE-1 an observed probe renders a warning badge and the authentication caveat — never green/passed/ready", async () => {
+  it("PROBE-1 an observed probe without execution authorization renders a warning badge and never green/passed/ready", async () => {
     const { panel } = await renderStations();
     fireEvent.click(within(panel).getByTestId(`station-probe-run-${STATION_ID}`));
     await waitFor(() => {
@@ -103,7 +104,7 @@ describe("PROBE: Station driver probe honesty", () => {
     expect(note.textContent).toContain("driver-unverified");
   });
 
-  it("PROBE-4 an observed probe does not change controlReadiness — the Station stays driver-unverified", async () => {
+  it("PROBE-4 an observed probe without execution authorization does not change controlReadiness", async () => {
     const { store, panel } = await renderStations();
     const row = await within(panel).findByTestId(`station-${STATION_ID}`);
     expect(within(row).getByTestId(`station-readiness-${STATION_ID}`).textContent).toBe("driver-unverified");
@@ -136,5 +137,38 @@ describe("PROBE: Station driver probe honesty", () => {
     // No probe evidence yet: no subrow, no ready/observed claims.
     expect(within(row).queryByTestId(`station-probe-${STATION_ID}`)).toBeNull();
     expect(within(row).getByTestId(`station-readiness-${STATION_ID}`).textContent).not.toBe("ready");
+  });
+
+  it("PROBE-6 a probe recorded before execution authorization becomes stale and must be rerun", async () => {
+    const { store, panel } = await renderStations();
+    fireEvent.click(within(panel).getByTestId(`station-probe-run-${STATION_ID}`));
+    await waitFor(() => {
+      expect(store.getState().stations.find((station) => station.stationId === STATION_ID)?.driverProbe?.status).toBe(
+        "observed",
+      );
+    });
+
+    fireEvent.click(within(panel).getByTestId(`station-trust-review-${STATION_ID}`));
+    const dialog = await screen.findByTestId("execution-trust-dialog");
+    await within(dialog).findByTestId("trust-authority-stationRevisionId");
+    fireEvent.click(within(dialog).getByTestId("execution-trust-check"));
+    fireEvent.click(within(dialog).getByTestId("execution-trust-confirm"));
+    await within(dialog).findByTestId("execution-trust-authorization");
+    fireEvent.click(within(dialog).getByTestId("execution-trust-close"));
+
+    await waitFor(() => {
+      const station = store.getState().stations.find((candidate) => candidate.stationId === STATION_ID);
+      expect(station?.executionTrustStatus).toBe("authorized");
+      expect(station?.driverProbe).toMatchObject({ status: "failed", failureCode: "revision-mismatch" });
+      expect(station?.drivers?.every((driver) => driver.probeStatus === "stale")).toBe(true);
+      expect(station?.controlReadiness).toBe("driver-unverified");
+    });
+
+    fireEvent.click(within(panel).getByTestId(`station-probe-run-${STATION_ID}`));
+    await waitFor(() => {
+      const station = store.getState().stations.find((candidate) => candidate.stationId === STATION_ID);
+      expect(station?.driverProbe?.status).toBe("observed");
+      expect(station?.controlReadiness).toBe("ready");
+    });
   });
 });

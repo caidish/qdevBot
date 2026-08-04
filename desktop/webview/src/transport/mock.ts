@@ -2899,8 +2899,8 @@ export class MockTransport implements DesktopTransport {
    * qdevbot.station-driver-probe/2). Mirrors the real service/registry: only a
    * promoted Station revision can be probed; an "observed" result means ONLY
    * static inspection verified + sandbox clean-exit — trustedImportCompletion
-   * stays false and controlReadiness is never upgraded to "ready" (a "ready"
-   * entry would be downgraded to "driver-unverified", as in the registry).
+   * stays false. It supplies the final readiness gate only when this exact
+   * revision already has a resolved provider and explicit execution trust.
    * The failure variant (test hook nextDriverProbeOutcome) mirrors the
    * service's not-executed result shape. Driver revisions are replaced, never
    * mutated, so earlier station.list copies stay isolated.
@@ -2984,13 +2984,29 @@ export class MockTransport implements DesktopTransport {
       deviceAccessAllowed: false,
       subprocessAllowed: false,
     };
+    const canBecomeReady = observed && station.executionTrustStatus === "authorized" &&
+      station.driverExecutionAuthorization?.scope === "exact-station-revision" &&
+      station.promotion.schemaVersion === "qdevbot.station-promotion/2" &&
+      station.promotion.providerResolved === true &&
+      station.promotion.executionAuthorizationId === station.driverExecutionAuthorization.authorizationId &&
+      station.promotion.executionAuthoritySha256 === station.driverExecutionAuthorization.authoritySha256;
+    const controlReadiness = canBecomeReady
+      ? "ready" as const
+      : station.controlReadiness === "ready" || station.controlReadiness === "invalid"
+        ? "driver-unverified" as const
+        : station.controlReadiness;
+    const promotion = station.promotion.schemaVersion === "qdevbot.station-promotion/2" &&
+      station.promotion.controlReadiness !== controlReadiness
+      ? { ...station.promotion, controlReadiness }
+      : station.promotion;
     const updated: DesktopStationSummary = {
       ...station,
       drivers: (station.drivers ?? []).map((driver, driverIndex) => ({
         ...driver,
         probeStatus: drivers[driverIndex]!.status === "observed" ? ("observed" as const) : ("failed" as const),
       })),
-      controlReadiness: station.controlReadiness === "ready" ? "driver-unverified" : station.controlReadiness,
+      controlReadiness,
+      promotion,
       driverProbe: structuredClone(evidence),
     };
     this.stations[index] = updated;
@@ -3265,10 +3281,9 @@ export class MockTransport implements DesktopTransport {
   }
 
   /**
-   * Re-promote with a recorded execution authorization: promotion v2 evidence
-   * and controlReadiness "ready" ONLY when the safety provider resolved at
-   * promotion; otherwise the authorization lands verbatim with the readiness
-   * unchanged — an authorization alone never makes a Station ready.
+   * Re-promote with a recorded execution authorization. A resolved provider
+   * yields promotion v2 evidence but remains driver-unverified until the exact
+   * current driver probe succeeds; an unresolved provider remains blocked.
    */
   private upgradePromotedExecutionTrust(
     station: DesktopStationSummary,
@@ -3285,7 +3300,7 @@ export class MockTransport implements DesktopTransport {
           manifestSha256: current.manifestSha256,
           runtimeFingerprintHash: current.runtimeFingerprintHash,
           qcodesValidatedHash: current.qcodesValidatedHash,
-          controlReadiness: "ready",
+          controlReadiness: "driver-unverified",
           providerResolved: true,
           promotedAt: new Date().toISOString(),
           userDriverCodeExecuted: false,
@@ -3294,10 +3309,27 @@ export class MockTransport implements DesktopTransport {
           executionAuthoritySha256: authorization.authoritySha256,
         }
       : current;
+    const priorProbeBecameStale = providerResolved && station.driverProbe?.status === "observed";
+    const driverProbe: DesktopStationDriverProbeEvidence | undefined = priorProbeBecameStale
+      ? {
+          ...station.driverProbe!,
+          status: "failed",
+          failureCode: "revision-mismatch",
+          drivers: station.driverProbe!.drivers.map((driver) => ({
+            ...driver,
+            status: "failed" as const,
+            failureCode: "driver-integrity-failed" as const,
+          })),
+        }
+      : station.driverProbe;
     const updated: DesktopStationSummary = {
       ...station,
-      controlReadiness: providerResolved ? "ready" : station.controlReadiness,
+      controlReadiness: providerResolved ? "driver-unverified" : station.controlReadiness,
       promotion,
+      drivers: priorProbeBecameStale
+        ? station.drivers?.map((driver) => ({ ...driver, probeStatus: "stale" as const }))
+        : station.drivers,
+      driverProbe,
       executionTrustStatus: "authorized",
       driverExecutionAuthorization: structuredClone(authorization),
     };

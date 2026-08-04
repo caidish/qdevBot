@@ -169,11 +169,25 @@ function canonicalJson(value: unknown): string {
  * or are revalidated from their content-addressed counterparts.
  */
 export function stationDriverProbeAuthorityHash(record: DesktopStationRecord): string {
+  const promotion = record.promotion ? {
+    schemaVersion: record.promotion.schemaVersion,
+    stationId: record.promotion.stationId,
+    stationRevisionId: record.promotion.stationRevisionId,
+    manifestSha256: record.promotion.manifestSha256,
+    runtimeFingerprintHash: record.promotion.runtimeFingerprintHash,
+    qcodesValidatedHash: record.promotion.qcodesValidatedHash,
+    providerResolved: record.promotion.providerResolved,
+    userDriverCodeExecuted: record.promotion.userDriverCodeExecuted,
+    ...(record.promotion.schemaVersion === "qdevbot.station-promotion/2" ? {
+      executionTrustStatus: record.promotion.executionTrustStatus,
+      executionAuthorizationId: record.promotion.executionAuthorizationId,
+      executionAuthoritySha256: record.promotion.executionAuthoritySha256,
+    } : {}),
+  } : undefined;
   return hashText(JSON.stringify({
-    schemaVersion: "qdevbot.station-driver-probe-authority/1",
+    schemaVersion: "qdevbot.station-driver-probe-authority/2",
     stationId: record.stationId,
     stationType: record.stationType,
-    controlReadiness: record.controlReadiness,
     profileHash: record.profileHash,
     stationRevisionId: record.stationRevisionId,
     stationRevisionManifestSha256: record.stationRevisionManifestSha256,
@@ -182,7 +196,7 @@ export function stationDriverProbeAuthorityHash(record: DesktopStationRecord): s
     safetyProvider: record.safetyProvider,
     drivers: (record.drivers ?? []).map(({ probeStatus: _probeStatus, ...driver }) => driver),
     driverSources: (record.driverSources ?? []).map(({ relativePath, sha256 }) => ({ relativePath, sha256 })),
-    promotion: record.promotion,
+    promotion,
   }));
 }
 
@@ -422,7 +436,10 @@ export class DesktopStationRegistry {
     const stationId = `qdst_${input.stationRevisionId}`;
     if (existsSync(join(this.registryPath, stationId))) {
       const existing = this.get(stationId);
-      if (input.controlReadiness === "ready" && existing.controlReadiness !== "ready") {
+      if (
+        input.driverExecutionAuthorization && input.driverExecutionAuthorizationReceipt &&
+        (existing.executionTrustStatus !== "authorized" || !existing.driverExecutionAuthorizationReceipt)
+      ) {
         return this.upgradePromotedExecutionAuthorization(input, stationId, existing);
       }
       return this.requireMatchingPromotedRecord(input, stationId);
@@ -489,15 +506,37 @@ export class DesktopStationRegistry {
     // Arbitrary Python can terminate its interpreter before the verifier returns.
     // A clean sandbox exit is therefore an observation, never execution trust.
     const stationPath = join(this.registryPath, input.stationId);
-    const controlReadiness = record.controlReadiness === "ready" && this.executionAuthorizationArtifactsMatch(record, stationPath)
+    const controlReadiness = evidence.status === "observed" && record.controlReadiness === "ready" &&
+      this.executionAuthorizationArtifactsMatch(record, stationPath)
       ? "ready" : record.controlReadiness === "ready" ? "driver-unverified" : record.controlReadiness;
-    const next: DesktopStationRecord = {
+    const promotion = record.promotion?.schemaVersion === "qdevbot.station-promotion/2" &&
+      record.promotion.controlReadiness === "ready" && controlReadiness === "driver-unverified"
+      ? { ...record.promotion, controlReadiness } as const
+      : record.promotion;
+    let next: DesktopStationRecord = {
       ...record,
       drivers,
       controlReadiness,
+      promotion,
       driverProbe: evidence,
       driverProbeReceipt: structuredClone(input.receipt),
     };
+    if (
+      evidence.status === "observed" &&
+      record.executionTrustStatus === "authorized" &&
+      record.promotion?.schemaVersion === "qdevbot.station-promotion/2" &&
+      record.promotion.providerResolved === true
+    ) {
+      const ready: DesktopStationRecord = {
+        ...next,
+        controlReadiness: "ready",
+        promotion: { ...record.promotion, controlReadiness: "ready" },
+      };
+      if (!this.executionAuthorizationArtifactsMatch(ready, stationPath)) {
+        throw new Error("Observed Station driver probe does not match the exact execution authorization authority.");
+      }
+      next = ready;
+    }
     this.options.faultInjector?.("before-driver-probe-evidence-publish");
     if (evidence.status === "observed" && !this.observedProbeArtifactsMatch(next, stationPath)) {
       throw new Error("Station driver probe artifacts changed before evidence publication.");
@@ -671,6 +710,10 @@ export class DesktopStationRegistry {
       relativePath: safeDriverRelativePath(driver.relativePath),
       sha256: driver.sha256,
     })).sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+    const expectedBindings = (input.drivers ?? []).map(({ probeStatus: _probeStatus, ...driver }) => driver)
+      .sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
+    const actualBindings = (record.drivers ?? []).map(({ probeStatus: _probeStatus, ...driver }) => driver)
+      .sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
     if (
       record.stationRevisionId !== input.stationRevisionId ||
       record.stationRevisionManifestSha256 !== input.stationRevisionManifestSha256 ||
@@ -680,7 +723,6 @@ export class DesktopStationRegistry {
       hashFile(record.profilePath) !== record.profileHash ||
       record.name !== input.name || record.stationType !== input.stationType ||
       record.controlReadiness !== input.controlReadiness ||
-      JSON.stringify(record.drivers) !== JSON.stringify(input.drivers) ||
       !record.promotion || record.promotion.schemaVersion !== input.promotion.schemaVersion ||
       record.promotion.stationId !== input.promotion.stationId ||
       record.promotion.stationRevisionId !== input.promotion.stationRevisionId ||
@@ -701,6 +743,7 @@ export class DesktopStationRegistry {
       record.controlDescriptorHash !== (expectedDescriptorText ? hashText(expectedDescriptorText) : undefined) ||
       (expectedDescriptorPath !== undefined && hashFile(expectedDescriptorPath) !== record.controlDescriptorHash) ||
       JSON.stringify(record.safetyProvider) !== JSON.stringify(input.controlDescriptor ? descriptorIdentity(input.controlDescriptor) : undefined) ||
+      JSON.stringify(actualBindings) !== JSON.stringify(expectedBindings) ||
       JSON.stringify(actualDrivers) !== JSON.stringify(expectedDrivers)
     ) throw new Error("Existing promoted Station does not match the committed revision authority.");
     if (input.driverExecutionAuthorization || input.driverExecutionAuthorizationReceipt) {
@@ -738,7 +781,7 @@ export class DesktopStationRegistry {
     }, stationId);
     const next: DesktopStationRecord = {
       ...existing,
-      controlReadiness: "ready",
+      controlReadiness: input.controlReadiness,
       promotion: structuredClone(input.promotion),
       executionTrustStatus: "authorized",
       driverExecutionAuthorization: structuredClone(input.driverExecutionAuthorization!),
@@ -879,6 +922,22 @@ export class DesktopStationRegistry {
       this.writeRecordAtomic(stationPath, stale);
       return stale;
     }
+    if (record.stationType === "local" && record.controlReadiness === "ready" && (
+      record.executionTrustStatus !== "authorized" || record.driverProbe?.status !== "observed" ||
+      record.drivers?.some((driver) => driver.probeStatus !== "observed")
+    )) {
+      const downgraded = record.driverProbe?.status === "observed"
+        ? this.staleDriverProbe(record)
+        : {
+            ...record,
+            controlReadiness: "driver-unverified" as const,
+            ...(record.promotion?.schemaVersion === "qdevbot.station-promotion/2"
+              ? { promotion: { ...record.promotion, controlReadiness: "driver-unverified" as const } }
+              : {}),
+          };
+      this.writeRecordAtomic(stationPath, downgraded);
+      return downgraded;
+    }
     return record;
   }
 
@@ -911,6 +970,9 @@ export class DesktopStationRegistry {
     const exactAuthorized = station.stationType === "local"
       && station.executionTrustStatus === "authorized"
       && station.stationId.startsWith("qdst_")
+      && station.driverProbe?.status === "observed"
+      && station.drivers?.every((driver) => driver.probeStatus === "observed")
+      && this.observedProbeArtifactsMatch(station, join(this.registryPath, station.stationId))
       && this.executionAuthorizationArtifactsMatch(station, join(this.registryPath, station.stationId));
     if (!bundledPinned && !exactAuthorized) {
       throw new Error("No exact audited Desktop safety provider is registered for this control-ready Station.");
@@ -1026,7 +1088,7 @@ export class DesktopStationRegistry {
       const receipt = record.driverExecutionAuthorizationReceipt;
       if (
         !authorization || !receipt ||
-        record.executionTrustStatus !== "authorized" || record.controlReadiness !== "ready" ||
+        record.executionTrustStatus !== "authorized" ||
         authorization.schemaVersion !== "qdevbot.driver-execution-authorization/1" ||
         authorization.confirmed !== true || authorization.authorizer !== "local-user" ||
         authorization.scope !== "exact-station-revision" || authorization.userDriverCodeExecuted !== false ||
@@ -1035,7 +1097,7 @@ export class DesktopStationRegistry {
         !this.driverExecutionAuthorizationReceiptVerifier?.(authorization, receipt) ||
         !this.driverExecutionAuthorizationRuntimeVerifier?.(structuredClone(record)) ||
         !record.promotion || record.promotion.schemaVersion !== "qdevbot.station-promotion/2" ||
-        record.promotion.controlReadiness !== "ready" || record.promotion.providerResolved !== true ||
+        record.promotion.controlReadiness !== record.controlReadiness || record.promotion.providerResolved !== true ||
         record.promotion.executionTrustStatus !== "authorized" ||
         record.promotion.executionAuthorizationId !== authorization.authorizationId ||
         record.promotion.executionAuthoritySha256 !== authorization.authoritySha256 ||
@@ -1079,10 +1141,15 @@ export class DesktopStationRegistry {
     failureCode: "runtime-mismatch" | "revision-mismatch" = "revision-mismatch",
   ): DesktopStationRecord {
     const previous = record.driverProbe;
-    if (!previous) return { ...record, controlReadiness: record.controlReadiness === "ready" ? "driver-unverified" : record.controlReadiness };
+    const controlReadiness = record.controlReadiness === "ready" ? "driver-unverified" : record.controlReadiness;
+    const promotion = record.promotion?.schemaVersion === "qdevbot.station-promotion/2" && controlReadiness === "driver-unverified"
+      ? { ...record.promotion, controlReadiness } as const
+      : record.promotion;
+    if (!previous) return { ...record, controlReadiness, promotion };
     return {
       ...record,
-      controlReadiness: record.controlReadiness === "ready" ? "driver-unverified" : record.controlReadiness,
+      controlReadiness,
+      promotion,
       drivers: (record.drivers ?? []).map((driver) => ({ ...driver, probeStatus: "stale" as const })),
       driverProbe: {
         ...previous,

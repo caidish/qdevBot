@@ -140,15 +140,18 @@ export class DesktopStationPromotionService {
     const staticControlReadiness = !descriptor
       ? "missing-safety" as const
       : providerResolved ? "driver-unverified" as const : "provider-unavailable" as const;
-    const controlReadiness: DesktopStationSummary["controlReadiness"] =
-      providerResolved && executionAuthorizationRecord ? "ready" : staticControlReadiness;
+    // Execution authorization permits the exact reviewed source to run, but
+    // it is not runtime probe evidence. A custom Station remains
+    // driver-unverified until the Library persists a current, authenticated
+    // probe for this exact revision/runtime/driver set.
+    const controlReadiness: DesktopStationSummary["controlReadiness"] = staticControlReadiness;
     if (validation.controlReadiness !== staticControlReadiness) {
       throw new Error("Static Station readiness does not match the exact safety provider authority.");
     }
     const stationId = `qdst_${bundle.revision.stationRevisionId}`;
     const promotedAt = this.now();
     if (!Number.isFinite(promotedAt.valueOf())) throw new Error("Station promotion clock is invalid.");
-    const promotion: DesktopStationPromotionEvidence = executionAuthorizationRecord && controlReadiness === "ready" ? {
+    const promotion: DesktopStationPromotionEvidence = executionAuthorizationRecord ? {
       schemaVersion: "qdevbot.station-promotion/2",
       stationId,
       stationRevisionId: bundle.revision.stationRevisionId,
