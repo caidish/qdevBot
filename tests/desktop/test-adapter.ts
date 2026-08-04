@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   DesktopAdapter,
   type CreateDesktopAgentBridgeOptions,
@@ -57,9 +57,8 @@ afterEach(() => {
 });
 
 class FakeBridge implements DesktopAgentBridge {
-  constructor(private readonly bridgeId = 0) {}
+  constructor(private readonly bridgeId = 0, readonly sessionRef = "/tmp/fake-session.jsonl") {}
 
-  readonly sessionRef = "/tmp/fake-session.jsonl";
   readonly prompt = vi.fn(async (text: string) => {
     this.publish({ eventType: "agent.message.delta", payload: { text } });
     this.publish({ eventType: "agent.turn.completed", payload: {} });
@@ -220,6 +219,14 @@ function setup(options: {
   const agentStateDirectory = options.agentStateDirectory ?? join(projectPath, "agent-state");
   roots.push(trustedConfigDirectory);
   const projectStore = DesktopProjectStore.create(projectPath, "Adapter Project");
+  const fakeSessionRef = join(projectPath, "fake-session.jsonl");
+  writeFileSync(fakeSessionRef, `${JSON.stringify({
+    type: "session",
+    version: 3,
+    id: `pi-session-${basename(projectPath)}`,
+    timestamp: "2026-07-29T00:00:00.000Z",
+    cwd: projectPath,
+  })}\n`);
   mkdirSync(join(agentStateDirectory, "workspace"), { recursive: true });
   const stationRegistry = new DesktopStationRegistry(join(projectPath, "test-stations"));
   const station = stationRegistry.createSimulated(simulatedStationControlDescriptor(), "ready");
@@ -273,14 +280,14 @@ function setup(options: {
     kernelMode: "analysis",
     model: "gpt-5.6-terra",
     profile: "coding",
-    qdevbotSessionRef: "/tmp/persistent.jsonl",
+    qdevbotSessionRef: fakeSessionRef,
   });
   const bridges: FakeBridge[] = [];
   const bridgeOptions: CreateDesktopAgentBridgeOptions[] = [];
   const events: any[] = [];
   const createAgentBridge = vi.fn(async (options: CreateDesktopAgentBridgeOptions) => {
     bridgeOptions.push(options);
-    const bridge = new FakeBridge(bridges.length);
+    const bridge = new FakeBridge(bridges.length, fakeSessionRef);
     bridges.push(bridge);
     return bridge;
   });
@@ -362,6 +369,7 @@ function setup(options: {
     createRuntimeDriver,
     events,
     experiment,
+    fakeSessionRef,
     issueIdentityQueryConsentReceipt,
     projectPath,
     runtimeDriver,
@@ -1314,10 +1322,12 @@ describe("DesktopAdapter", () => {
   it("resumes an analysis reference through a valid public request and binds the new persisted Session internally", async () => {
     const {
       adapter,
+      agentStateDirectory,
       bridges,
       createAgentBridge,
       events,
       experiment,
+      fakeSessionRef,
       issueIdentityQueryConsentReceipt,
       projectPath,
       runtimeDriver,
@@ -1330,10 +1340,13 @@ describe("DesktopAdapter", () => {
       };
     }).project;
     const sourceSessionId = initializedProject.experiments[0].sessions
-      .find((session) => session.qdevbotSessionRef === "/tmp/persistent.jsonl")!.sessionId;
+      .find((session) => session.qdevbotSessionRef === fakeSessionRef)!.sessionId;
+    const agentSessionId = `pi-session-${basename(projectPath)}`;
+    const goalStore = new GoalStore(agentSessionId, { goalsDir: join(agentStateDirectory, "goals") });
+    goalStore.create({ objective: "freeze the first run segment" });
 
     const response = await adapter.handle(typedRequest("session.resume", {
-      sessionRef: "/tmp/persistent.jsonl",
+      sessionRef: fakeSessionRef,
       sourceSessionId,
       projectPath,
       experimentId: experiment.experimentId,
@@ -1344,8 +1357,40 @@ describe("DesktopAdapter", () => {
     const resumedSession = (response.payload as { session: { sessionId: string; kernelMode: string } }).session;
     expect(resumedSession).toMatchObject({ kernelMode: "analysis" });
     expect(resumedSession.sessionId).not.toBe(sourceSessionId);
+    writeFileSync(fakeSessionRef, `${JSON.stringify({
+      type: "message",
+      id: "resumed-entry-user",
+      parentId: null,
+      timestamp: "2026-07-29T00:01:00.000Z",
+      message: { role: "user", content: "only the resumed segment", timestamp: Date.parse("2026-07-29T00:01:00.000Z") },
+    })}\n`, { flag: "a" });
+    goalStore.incrementTurn();
+    const archivedView = await adapter.handle(request("session.view.get", {
+      projectId: initializedProject.projectId,
+      experimentId: experiment.experimentId,
+      sessionId: sourceSessionId,
+    }, sourceSessionId));
+    const resumedView = await adapter.handle(request("session.view.get", {
+      projectId: initializedProject.projectId,
+      experimentId: experiment.experimentId,
+      sessionId: resumedSession.sessionId,
+    }, resumedSession.sessionId));
+    expect(archivedView).toMatchObject({
+      ok: true,
+      payload: {
+        items: [],
+        harness: { goal: { objective: "freeze the first run segment", status: "paused", turnsUsed: 0 } },
+      },
+    });
+    expect(resumedView).toMatchObject({
+      ok: true,
+      payload: {
+        items: [{ kind: "user", text: "only the resumed segment" }],
+        harness: { goal: { objective: "freeze the first run segment", status: "active", turnsUsed: 1 } },
+      },
+    });
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
-      resumeSession: "/tmp/persistent.jsonl",
+      resumeSession: fakeSessionRef,
       profile: "coding",
       instrumentAccess: "disabled",
     }));
@@ -1390,6 +1435,7 @@ describe("DesktopAdapter", () => {
       bridges,
       events,
       experiment,
+      fakeSessionRef,
       issueIdentityQueryConsentReceipt,
       projectPath,
       runtimeDriver,
@@ -1402,7 +1448,7 @@ describe("DesktopAdapter", () => {
       };
     }).project;
     const sourceSessionId = initializedProject.experiments[0].sessions
-      .find((session) => session.qdevbotSessionRef === "/tmp/persistent.jsonl")!.sessionId;
+      .find((session) => session.qdevbotSessionRef === fakeSessionRef)!.sessionId;
     const forgedStationHealth: DesktopStationHealth = {
       checkedAt: new Date().toISOString(),
       endpointStatus: "reachable",
@@ -1412,7 +1458,7 @@ describe("DesktopAdapter", () => {
     };
 
     const response = await adapter.handle(request("session.resume", {
-      sessionRef: "/tmp/persistent.jsonl",
+      sessionRef: fakeSessionRef,
       sourceSessionId,
       projectPath,
       experimentId: experiment.experimentId,
@@ -1468,6 +1514,7 @@ describe("DesktopAdapter", () => {
       createAgentBridge,
       events,
       experiment,
+      fakeSessionRef,
       issueIdentityQueryConsentReceipt,
       projectPath,
       runtimeDriver,
@@ -1489,7 +1536,7 @@ describe("DesktopAdapter", () => {
     const sourceSessionId = firstPayload.session.sessionId;
     await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }, sourceSessionId));
     const response = await adapter.handle(typedRequest("session.resume", {
-      sessionRef: "/tmp/fake-session.jsonl",
+      sessionRef: fakeSessionRef,
       sourceSessionId,
       projectPath,
       experimentId: experiment.experimentId,
@@ -1524,7 +1571,7 @@ describe("DesktopAdapter", () => {
     expect(vi.mocked(runtimeDriver.checkStation).mock.calls.map((call) => call[1]))
       .toEqual(issuedReceipts);
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
-      resumeSession: "/tmp/fake-session.jsonl",
+      resumeSession: fakeSessionRef,
       instrumentAccess: "required",
       instrMcpConfig: { url: "http://127.0.0.1:8123/mcp" },
     }));
@@ -1537,7 +1584,7 @@ describe("DesktopAdapter", () => {
       experimentId: experiment.experimentId,
     }, resumedSessionId));
     const receiptOnlyResumePayload = {
-      sessionRef: "/tmp/fake-session.jsonl",
+      sessionRef: fakeSessionRef,
       sourceSessionId: resumedSessionId,
       projectPath,
       experimentId: experiment.experimentId,
@@ -1606,6 +1653,7 @@ describe("DesktopAdapter", () => {
     const {
       adapter,
       experiment,
+      fakeSessionRef,
       issueIdentityQueryConsentReceipt,
       projectPath,
       runtimeDriver,
@@ -1633,7 +1681,7 @@ describe("DesktopAdapter", () => {
     vi.mocked(runtimeDriver.checkStation).mockClear();
 
     const resumed = await adapter.handle(typedRequest("session.resume", {
-      sessionRef: "/tmp/fake-session.jsonl",
+      sessionRef: fakeSessionRef,
       sourceSessionId: firstSessionId,
       projectPath,
       experimentId: experiment.experimentId,
@@ -1668,7 +1716,7 @@ describe("DesktopAdapter", () => {
   });
 
   it("never issues consent when resume confirmation is absent, false, or a non-boolean value", async () => {
-    const { adapter, experiment, issueIdentityQueryConsentReceipt, projectPath, runtimeDriver } = setup();
+    const { adapter, experiment, fakeSessionRef, issueIdentityQueryConsentReceipt, projectPath, runtimeDriver } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
     const source = await adapter.handle(typedRequest("experiment.start", {
@@ -1688,7 +1736,7 @@ describe("DesktopAdapter", () => {
 
     for (const candidate of candidates) {
       const base = {
-        sessionRef: "/tmp/fake-session.jsonl",
+        sessionRef: fakeSessionRef,
         sourceSessionId,
         projectPath,
         experimentId: experiment.experimentId,
@@ -1978,7 +2026,7 @@ describe("DesktopAdapter", () => {
   });
 
   it("freezes Station identity, binds runtime before health, and wires the Agent to the real endpoint", async () => {
-    const { adapter, createAgentBridge, events, experiment, projectPath, runtimeDriver } = setup();
+    const { adapter, createAgentBridge, events, experiment, fakeSessionRef, projectPath, runtimeDriver } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
 
@@ -1994,12 +2042,12 @@ describe("DesktopAdapter", () => {
     expect(started).toMatchObject({
       ok: true,
       payload: {
-        session: { kernelMode: "control", status: "running", profile: "coding", qdevbotSessionRef: "/tmp/fake-session.jsonl" },
+        session: { kernelMode: "control", status: "running", profile: "coding", qdevbotSessionRef: fakeSessionRef },
         runtime: { projectServer: "ready", kernel: "ready", instrMcp: "connected" },
         experiment: {
           stationSnapshotId: expect.any(String),
           sessions: expect.arrayContaining([
-            expect.objectContaining({ qdevbotSessionRef: "/tmp/fake-session.jsonl" }),
+            expect.objectContaining({ qdevbotSessionRef: fakeSessionRef }),
           ]),
         },
       },
@@ -2043,6 +2091,7 @@ describe("DesktopAdapter", () => {
       adapter,
       events,
       experiment,
+      fakeSessionRef,
       issueIdentityQueryConsentReceipt,
       projectPath,
       runtimeDriver,
@@ -2091,6 +2140,7 @@ describe("DesktopAdapter", () => {
       bridges,
       events,
       experiment,
+      fakeSessionRef,
       issueIdentityQueryConsentReceipt,
       projectPath,
       runtimeDriver,
@@ -2250,6 +2300,7 @@ describe("DesktopAdapter", () => {
       bridges,
       events,
       experiment,
+      fakeSessionRef,
       issueIdentityQueryConsentReceipt,
       projectPath,
       runtimeDriver,
@@ -2282,7 +2333,7 @@ describe("DesktopAdapter", () => {
     };
 
     const response = await adapter.handle(request("session.resume", {
-      sessionRef: "/tmp/fake-session.jsonl",
+      sessionRef: fakeSessionRef,
       sourceSessionId,
       projectPath,
       experimentId: experiment.experimentId,

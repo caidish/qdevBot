@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,6 +91,7 @@ import { DesktopCredentialStore } from "./credential-store.js";
 import { DesktopStationHealthService } from "./station-health-service.js";
 import { DesktopDataProvenanceService } from "./data-provenance-service.js";
 import { DesktopDiagnosticsService } from "./diagnostics-service.js";
+import { DesktopSessionArchiveStore } from "./session-archive-store.js";
 import {
   DesktopTutorialJourneyService,
   type DesktopTutorialAuthorityEvent,
@@ -233,10 +234,11 @@ function sessionViewValue(value: unknown, depth = 0): unknown {
     .map(([key, item]) => [key, sessionViewValue(item, depth + 1)]));
 }
 
-function currentSessionBranch(entries: SessionEntry[]): SessionEntry[] {
+function currentSessionBranch(entries: SessionEntry[], historyLeafId?: string): SessionEntry[] {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const branch: SessionEntry[] = [];
-  let cursor = entries.at(-1);
+  let cursor = historyLeafId ? byId.get(historyLeafId) : entries.at(-1);
+  if (historyLeafId && !cursor) throw new Error("The archived Agent history leaf is unavailable.");
   const visited = new Set<string>();
   while (cursor && !visited.has(cursor.id)) {
     branch.push(cursor);
@@ -279,10 +281,10 @@ function historicalPlanArtifactPath(branch: SessionEntry[]): string | null {
   return latest;
 }
 
-function sessionViewItems(entries: SessionEntry[]): { items: DesktopSessionViewItem[]; truncated: boolean } {
+function sessionViewItems(entries: SessionEntry[], historyLeafId?: string): { items: DesktopSessionViewItem[]; truncated: boolean } {
   const items: DesktopSessionViewItem[] = [];
   const toolItems = new Map<string, number>();
-  for (const entry of currentSessionBranch(entries)) {
+  for (const entry of currentSessionBranch(entries, historyLeafId)) {
     if (entry.type !== "message" && entry.type !== "custom_message") continue;
     const message = entry.type === "message"
       ? entry.message as unknown as Record<string, unknown>
@@ -372,6 +374,30 @@ function sessionViewItems(entries: SessionEntry[]): { items: DesktopSessionViewI
   };
 }
 
+function readPersistentSessionHistory(sessionRef: string, projectPath: string): {
+  agentSessionId: string;
+  entries: SessionEntry[];
+} {
+  const path = resolve(sessionRef);
+  if (!existsSync(path)) throw new Error("The persistent Agent history file is unavailable.");
+  const stats = lstatSync(path);
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    throw new Error("The persistent Agent history reference is not a regular file.");
+  }
+  if (stats.size > MAX_SESSION_VIEW_FILE_BYTES) {
+    throw new Error("The persistent Agent history is too large to display safely.");
+  }
+  const parsed = parseSessionEntries(readFileSync(path, "utf8"));
+  const header = parsed.find((entry) => entry.type === "session");
+  if (!header || resolve(header.cwd) !== resolve(projectPath)) {
+    throw new Error("The persistent Agent history does not belong to this Desktop Project.");
+  }
+  return {
+    agentSessionId: header.id,
+    entries: parsed.filter((entry): entry is SessionEntry => entry.type !== "session"),
+  };
+}
+
 function historicalHarnessState(
   session: DesktopSessionSummary,
   entries: SessionEntry[],
@@ -379,7 +405,9 @@ function historicalHarnessState(
   agentStateDirectory: string,
 ): DesktopHarnessState {
   const goalState = new GoalStore(agentSessionId, { goalsDir: join(agentStateDirectory, "goals") }).list();
-  const goalBudget = goalState.active ? computeBudgetReport(goalState.active, Date.now()) : null;
+  const endedAt = session.endedAt ? Date.parse(session.endedAt) : Number.NaN;
+  const budgetNow = Number.isFinite(endedAt) ? endedAt : Date.now();
+  const goalBudget = goalState.active ? computeBudgetReport(goalState.active, budgetNow) : null;
   const todos = new TodoStore(agentSessionId, { todosDir: join(agentStateDirectory, "todos") }).load();
   const workspacePath = join(agentStateDirectory, "workspace");
   const branch = currentSessionBranch(entries);
@@ -392,7 +420,9 @@ function historicalHarnessState(
       id: goalState.active.goalId,
       objective: goalState.active.objective,
       completionCriterion: goalState.active.completionCriterion,
-      status: goalState.active.status,
+      status: session.status !== "starting" && session.status !== "running" && goalState.active.status === "active"
+        ? "paused"
+        : goalState.active.status,
       turnsUsed: goalState.active.turnsUsed,
       tokensUsed: goalState.active.tokensUsed,
       wallClockMs: goalBudget!.wallClockMs,
@@ -988,25 +1018,26 @@ export class DesktopAdapter {
           );
           if (!session) throw new Error("Session does not belong to this Desktop Experiment.");
           if (!session.qdevbotSessionRef) throw new Error("This Session has no persistent Agent history.");
-          const sessionRef = resolve(session.qdevbotSessionRef);
-          if (!existsSync(sessionRef)) throw new Error("The persistent Agent history file is unavailable.");
-          const stats = statSync(sessionRef);
-          if (!stats.isFile()) throw new Error("The persistent Agent history reference is not a file.");
-          if (stats.size > MAX_SESSION_VIEW_FILE_BYTES) {
-            throw new Error("The persistent Agent history is too large to display safely.");
+          const archive = new DesktopSessionArchiveStore(project.projectPath).read(session.sessionId);
+          if (archive) {
+            if (archive.projectId !== project.getProject().projectId || archive.experimentId !== payload.experimentId) {
+              throw new Error("Desktop Session archive does not belong to this Project and Experiment.");
+            }
+            return this.success(request, {
+              sessionId: session.sessionId,
+              items: archive.items,
+              truncated: archive.truncated,
+              harness: archive.harness,
+            }, session.sessionId) as DesktopResponse<M>;
           }
-          const parsed = parseSessionEntries(readFileSync(sessionRef, "utf8"));
-          const header = parsed.find((entry) => entry.type === "session");
-          if (!header || resolve(header.cwd) !== resolve(project.projectPath)) {
-            throw new Error("The persistent Agent history does not belong to this Desktop Project.");
-          }
-          const entries = parsed.filter((entry): entry is SessionEntry => entry.type !== "session");
+          const history = readPersistentSessionHistory(session.qdevbotSessionRef, project.projectPath);
+          const entries = history.entries;
           const view = sessionViewItems(entries);
           return this.success(request, {
             sessionId: session.sessionId,
             items: view.items,
             truncated: view.truncated,
-            harness: historicalHarnessState(session, entries, header.id, this.agentStateDirectory),
+            harness: historicalHarnessState(session, entries, history.agentSessionId, this.agentStateDirectory),
           }, session.sessionId) as DesktopResponse<M>;
         }
         case "session.resume":
@@ -2520,7 +2551,7 @@ export class DesktopAdapter {
     const experiment = project.getProject().experiments.find(
       (item) => item.experimentId === payload.experimentId,
     );
-    const sourceSession = experiment?.sessions.find((item) => item.sessionId === payload.sourceSessionId);
+    let sourceSession = experiment?.sessions.find((item) => item.sessionId === payload.sourceSessionId);
     if (!sourceSession) {
       throw new Error("The exact source Desktop Session is not linked to this Experiment.");
     }
@@ -2538,16 +2569,37 @@ export class DesktopAdapter {
       throw new Error("This Session is already active; reattach with desktop.state.get instead of resuming it again.");
     }
     if (sourceSession.status === "starting" || sourceSession.status === "running") {
-      project.updateSession(sourceSession.sessionId, {
+      const previousStatus = sourceSession.status;
+      sourceSession = project.updateSession(sourceSession.sessionId, {
         status: "interrupted",
         endedAt: new Date().toISOString(),
       });
       this.appendAudit("recovery", "Stale persisted Session reconciled before resume", {
         sourceSessionId: sourceSession.sessionId,
-        previousStatus: sourceSession.status,
+        previousStatus,
         reason: "No live Session binding exists in the authoritative Desktop supervisor.",
       }, payload.experimentId, sourceSession.sessionId);
+    } else if (!sourceSession.endedAt) {
+      sourceSession = project.updateSession(sourceSession.sessionId, { endedAt: new Date().toISOString() });
     }
+    if (!sourceSession.qdevbotSessionRef) throw new Error("The source Session lost its persistent Agent history reference.");
+    const sourceHistory = readPersistentSessionHistory(sourceSession.qdevbotSessionRef, project.projectPath);
+    const sourceView = sessionViewItems(sourceHistory.entries);
+    new DesktopSessionArchiveStore(project.projectPath).write({
+      projectId: project.getProject().projectId,
+      experimentId: payload.experimentId,
+      sessionId: sourceSession.sessionId,
+      agentSessionId: sourceHistory.agentSessionId,
+      historyLeafId: sourceHistory.entries.at(-1)?.id ?? sourceHistory.agentSessionId,
+      items: sourceView.items,
+      truncated: sourceView.truncated,
+      harness: historicalHarnessState(
+        sourceSession,
+        sourceHistory.entries,
+        sourceHistory.agentSessionId,
+        this.agentStateDirectory,
+      ),
+    });
     const profile = payload.profile ?? sourceSession.profile ?? "measurement";
     const result = await lifecycle.startExperiment({
       experimentId: payload.experimentId,
