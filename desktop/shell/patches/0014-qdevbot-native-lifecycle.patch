@@ -113,9 +113,9 @@
 +		}
 +	}
 +
-	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
-		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
-		if (!target) throw new Error('STALE_SAFETY_OWNER');
+ 	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
+ 		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
+ 		if (!target) throw new Error('STALE_SAFETY_OWNER');
 @@ -562,11 +646,17 @@
  
  			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
