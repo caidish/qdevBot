@@ -2,7 +2,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowImpl.ts b/src/vs/platfo
 index 7d78ff1..ac0802e 100644
 --- a/src/vs/platform/windows/electron-main/windowImpl.ts
 +++ b/src/vs/platform/windows/electron-main/windowImpl.ts
-@@ -863,7 +863,44 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
+@@ -861,7 +861,44 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
  					} else {
  						message = localize('appGoneDetails', "The window terminated unexpectedly (reason: '{0}', code: '{1}')", details.reason, details.exitCode ?? '<unknown>');
  					}

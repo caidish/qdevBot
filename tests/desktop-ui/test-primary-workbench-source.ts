@@ -510,7 +510,9 @@ describe("primary Workbench executable source architecture", () => {
     const methods = walk(implementation).filter((node): node is ts.MethodDeclaration => ts.isMethodDeclaration(node));
     const applyState = methods.find((node) => node.name.getText(implementation) === "applyState");
     const setReady = methods.find((node) => node.name.getText(implementation) === "setReady");
-    expect(applyState?.getText(implementation)).toContain("this.productService.applicationName !== 'qdevbot-desktop'");
+    expect(applyState?.getText(implementation)).toContain("showWindow = true");
+    expect(applyState?.getText(implementation)).toContain("if (showWindow) this._win?.show()");
+    expect(implementation.getText()).toContain("this.applyState(this.windowState, hasMultipleDisplays, productService.applicationName !== 'qdevbot-desktop')");
     expect(setReady?.getText(implementation)).toContain("this.productService.applicationName === 'qdevbot-desktop'");
     expect(setReady?.getText(implementation)).toContain("this._win.show()");
   });
