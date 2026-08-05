@@ -402,4 +402,27 @@ export class DesktopInstalledPackageDriverService {
     ) throw new Error("Station draft changed during installed package driver review confirmation.");
     return { review: structuredClone(pending.review), source: inspected.source };
   }
+
+  async attach(input: {
+    draftId: string;
+    expectedRevision: number;
+    reviewToken: string;
+    confirmed: true;
+  }) {
+    exactKeys(input as unknown as Record<string, unknown>, [
+      "draftId", "expectedRevision", "reviewToken", "confirmed",
+    ], "Installed package driver attach request");
+    if (input.confirmed !== true) throw new Error("Installed package driver attachment requires explicit confirmation.");
+    const consumed = await this.consumeReview({
+      draftId: input.draftId,
+      expectedRevision: input.expectedRevision,
+      reviewToken: input.reviewToken,
+    });
+    return this.options.driverAssistant.attachInstalledPackageDriver({
+      draftId: input.draftId,
+      expectedRevision: input.expectedRevision,
+      authority: consumed.review.authority,
+      confirmed: true,
+    });
+  }
 }

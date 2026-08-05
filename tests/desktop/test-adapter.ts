@@ -471,6 +471,7 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.detach");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.list");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.package.review");
+    expect((response.payload as any).capabilities).toContain("station.assistant.driver.package.attach");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.inspect");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.review.confirm");
     expect((response.payload as any).capabilities).toContain("station.assistant.draft.list");
@@ -4074,7 +4075,47 @@ describe("DesktopAdapter", () => {
       reviewToken: "7".repeat(64),
       expiresAt: "2026-08-05T00:15:00.000Z",
     };
-    const packageService = { review: vi.fn(() => review) } as unknown as DesktopInstalledPackageDriverService;
+    const attachment = {
+      artifactKind: "installed-package" as const,
+      attachmentId: "22222222-2222-4222-8222-222222222222",
+      driverRevisionId: "9".repeat(64),
+      driver: {
+        schemaVersion: "qdevbot.installed-package-driver-revision/1" as const,
+        driverRevisionId: "9".repeat(64),
+        authoritySha256: "a".repeat(64),
+        authority: review.authority,
+        reviewedDigest: "b".repeat(64),
+        reviewPolicyRevision: "qdevbot.installed-package-driver-review/1" as const,
+        createdAt: "2026-08-05T00:00:00.000Z",
+      },
+      driverReview: {
+        schemaVersion: "qdevbot.installed-package-driver-confirmation/1" as const,
+        reviewId: "33333333-3333-4333-8333-333333333333",
+        draftId: review.draftId,
+        attachmentId: "22222222-2222-4222-8222-222222222222",
+        driverRevisionId: "9".repeat(64),
+        authoritySha256: "a".repeat(64),
+        reviewedDigest: "b".repeat(64),
+        confirmed: true as const,
+        reviewer: "local-user" as const,
+        confirmedAt: "2026-08-05T00:00:00.000Z",
+      },
+      reviewStatus: "confirmed" as const,
+    };
+    const attachedDraft = {
+      schemaVersion: "qdevbot.station-assistant-draft/2" as const,
+      draftId: review.draftId,
+      revision: review.draftRevision + 1,
+      name: "Imported",
+      driverAttachments: [],
+      installedPackageDriverAttachments: [attachment],
+      createdAt: "2026-08-05T00:00:00.000Z",
+      updatedAt: "2026-08-05T00:00:01.000Z",
+    };
+    const packageService = {
+      review: vi.fn(() => review),
+      attach: vi.fn(() => ({ draft: attachedDraft, attachment })),
+    } as unknown as DesktopInstalledPackageDriverService;
     const { adapter } = setup({ installedPackageDriverService: packageService });
     expect(await adapter.handle(request("station.assistant.driver.package.review", {
       draftId: review.draftId,
@@ -4095,6 +4136,18 @@ describe("DesktopAdapter", () => {
     expect(packageService.review).toHaveBeenCalledWith({
       draftId: review.draftId,
       importedDriverType: review.authority.importedDriverType,
+    });
+    expect(await adapter.handle(request("station.assistant.driver.package.attach", {
+      draftId: review.draftId,
+      expectedRevision: review.draftRevision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    }))).toMatchObject({
+      ok: true,
+      payload: {
+        draft: { revision: review.draftRevision + 1, installedPackageDriverAttachments: [{ artifactKind: "installed-package" }] },
+        attachment: { driverRevisionId: attachment.driverRevisionId, reviewStatus: "confirmed" },
+      },
     });
   });
 

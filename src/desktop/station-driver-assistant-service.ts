@@ -7,6 +7,7 @@ import {
   existsSync,
   fchmodSync,
   fstatSync,
+  ftruncateSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -19,7 +20,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { promisify, TextDecoder } from "node:util";
 import koffi from "koffi";
 import type {
@@ -30,6 +31,10 @@ import type {
   DesktopStationAssistantProfileCandidate,
   DesktopStationControlDescriptorV1,
   DesktopStationDriverAttachment,
+  DesktopInstalledPackageDriverAttachment,
+  DesktopInstalledPackageDriverAuthority,
+  DesktopInstalledPackageDriverConfirmation,
+  DesktopInstalledPackageDriverRevision,
   DesktopStationDriverEvidence,
   DesktopStationDriverReview,
   DesktopStationDriverRevision,
@@ -59,8 +64,10 @@ export const DRIVER_STATIC_SCAN_POLICY_REVISION = "qdevbot.driver-static-scan/2"
 
 interface PosixAtApi {
   openAt: (directoryDescriptor: number, name: string, flags: number, mode: number) => number;
+  linkAt: (sourceDirectoryDescriptor: number, sourceName: string, targetDirectoryDescriptor: number, targetName: string, flags: number) => number;
   renameAt: (sourceDirectoryDescriptor: number, sourceName: string, targetDirectoryDescriptor: number, targetName: string) => number;
   unlinkAt: (directoryDescriptor: number, name: string, flags: number) => number;
+  flock: (descriptor: number, operation: number) => number;
 }
 
 let posixAtApi: PosixAtApi | null = null;
@@ -76,8 +83,10 @@ function getPosixAtApi(): PosixAtApi {
   const library = koffi.load(null);
   posixAtApi = {
     openAt: library.func("int openat(int, const char *, int, int)") as PosixAtApi["openAt"],
+    linkAt: library.func("int linkat(int, const char *, int, const char *, int)") as PosixAtApi["linkAt"],
     renameAt: library.func("int renameat(int, const char *, int, const char *)") as PosixAtApi["renameAt"],
     unlinkAt: library.func("int unlinkat(int, const char *, int)") as PosixAtApi["unlinkAt"],
+    flock: library.func("int flock(int, int)") as PosixAtApi["flock"],
   };
   return posixAtApi;
 }
@@ -127,6 +136,12 @@ interface StoredStationDriverAttachmentV2 {
   reviewId?: string;
 }
 
+interface StoredInstalledPackageDriverAttachmentV1 {
+  attachmentId: string;
+  driverRevisionId: string;
+  reviewId: string;
+}
+
 interface StoredStationAssistantDraftV2 {
   schemaVersion: "qdevbot.station-assistant-draft/2";
   draftId: string;
@@ -134,6 +149,7 @@ interface StoredStationAssistantDraftV2 {
   name: string;
   importSource?: DesktopStationAssistantImportSource;
   driverAttachments: StoredStationDriverAttachmentV2[];
+  installedPackageDriverAttachments?: StoredInstalledPackageDriverAttachmentV1[];
   createdAt: string;
   updatedAt: string;
 }
@@ -383,6 +399,181 @@ function writeAtomic(path: string, contents: string): void {
   }
 }
 
+function openAtOrNull(directoryDescriptor: number, name: string, flags: number, mode = 0): number | null {
+  const descriptor = getPosixAtApi().openAt(directoryDescriptor, name, flags, mode);
+  if (descriptor >= 0) return descriptor;
+  const errno = koffi.errno();
+  if (errno === POSIX_ENOENT) return null;
+  throw new Error(`Installed package immutable storage child ${name} is unavailable or unsafe (errno ${errno}).`);
+}
+
+function sameFileIdentity(left: { dev: number; ino: number }, right: { dev: number; ino: number }): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+function unlinkTemporaryAt(directoryDescriptor: number, name: string): void {
+  if (getPosixAtApi().unlinkAt(directoryDescriptor, name, 0) !== 0 && koffi.errno() !== POSIX_ENOENT) {
+    throw new Error("Installed package publication temporary could not be removed safely.");
+  }
+}
+
+/** Publish relative to one pinned directory descriptor. A deterministic,
+ * flock-guarded temporary makes pre-link crashes recoverable; linkat provides
+ * the atomic no-replace transition, and every cleanup remains fd-relative. */
+function writeImmutableNoReplaceAt(directoryDescriptor: number, name: string, contents: string): boolean {
+  const api = getPosixAtApi();
+  const temporaryName = `.${name}.publish`;
+  let temporaryDescriptor: number | null = null;
+  for (let attempt = 0; attempt < 3 && temporaryDescriptor === null; attempt += 1) {
+    const created = api.openAt(
+      directoryDescriptor,
+      temporaryName,
+      constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o600,
+    );
+    if (created >= 0) {
+      temporaryDescriptor = created;
+      break;
+    }
+    if (koffi.errno() !== 17) throw new Error("Installed package immutable object could not be staged safely.");
+    const staleDescriptor = openAtOrNull(directoryDescriptor, temporaryName, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (staleDescriptor === null) continue;
+    try {
+      if (api.flock(staleDescriptor, 2) !== 0) {
+        throw new Error("Installed package immutable object recovery lock failed.");
+      }
+      const stale = fstatSync(staleDescriptor);
+      const currentDescriptor = openAtOrNull(directoryDescriptor, temporaryName, constants.O_RDONLY | constants.O_NOFOLLOW);
+      if (currentDescriptor === null) continue;
+      try {
+        if (!sameFileIdentity(fstatSync(currentDescriptor), stale)) continue;
+      } finally {
+        closeSync(currentDescriptor);
+      }
+      if (
+        !stale.isFile() || (stale.mode & 0o077) !== 0 ||
+        (typeof process.getuid === "function" && stale.uid !== process.getuid())
+      ) throw new Error("Installed package immutable object staging entry is unsafe.");
+      const finalDescriptor = openAtOrNull(directoryDescriptor, name, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        if (stale.nlink === 2 && finalDescriptor !== null && sameFileIdentity(fstatSync(finalDescriptor), stale)) {
+          unlinkTemporaryAt(directoryDescriptor, temporaryName);
+          fsyncSync(directoryDescriptor);
+          return false;
+        }
+      } finally {
+        if (finalDescriptor !== null) closeSync(finalDescriptor);
+      }
+      if (stale.nlink !== 1) {
+        throw new Error("Installed package immutable object staging entry has unsafe hard links.");
+      }
+      unlinkTemporaryAt(directoryDescriptor, temporaryName);
+      fsyncSync(directoryDescriptor);
+    } finally {
+      closeSync(staleDescriptor);
+    }
+  }
+  if (temporaryDescriptor === null) throw new Error("Installed package immutable object staging could not be recovered safely.");
+  let temporaryIdentity: { dev: number; ino: number } | null = null;
+  try {
+    if (api.flock(temporaryDescriptor, 2) !== 0) {
+      throw new Error("Installed package immutable object publication lock failed.");
+    }
+    const temporaryStatus = fstatSync(temporaryDescriptor);
+    temporaryIdentity = { dev: temporaryStatus.dev, ino: temporaryStatus.ino };
+    if (
+      !temporaryStatus.isFile() || temporaryStatus.nlink !== 1 ||
+      (typeof process.getuid === "function" && temporaryStatus.uid !== process.getuid())
+    ) {
+      throw new Error("Installed package immutable object staging file is unsafe.");
+    }
+    fchmodSync(temporaryDescriptor, 0o600);
+    const namedDescriptor = openAtOrNull(directoryDescriptor, temporaryName, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (namedDescriptor === null) throw new Error("Installed package immutable object staging identity was replaced.");
+    try {
+      if (!sameFileIdentity(fstatSync(namedDescriptor), temporaryIdentity)) {
+        throw new Error("Installed package immutable object staging identity was replaced.");
+      }
+    } finally {
+      closeSync(namedDescriptor);
+    }
+
+    const existingDescriptor = openAtOrNull(directoryDescriptor, name, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (existingDescriptor !== null) {
+      closeSync(existingDescriptor);
+      unlinkTemporaryAt(directoryDescriptor, temporaryName);
+      fsyncSync(directoryDescriptor);
+      return false;
+    }
+
+    ftruncateSync(temporaryDescriptor, 0);
+    writeFileSync(temporaryDescriptor, contents, "utf8");
+    fsyncSync(temporaryDescriptor);
+    const written = fstatSync(temporaryDescriptor);
+    if (!sameFileIdentity(written, temporaryIdentity) || written.size !== Buffer.byteLength(contents)) {
+      throw new Error("Installed package immutable object changed while it was staged.");
+    }
+    const sourceDescriptor = openAtOrNull(directoryDescriptor, temporaryName, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (sourceDescriptor === null) throw new Error("Installed package immutable object staging identity disappeared before publication.");
+    try {
+      if (!sameFileIdentity(fstatSync(sourceDescriptor), temporaryIdentity)) {
+        throw new Error("Installed package immutable object staging identity changed before publication.");
+      }
+    } finally {
+      closeSync(sourceDescriptor);
+    }
+    if (api.linkAt(directoryDescriptor, temporaryName, directoryDescriptor, name, 0) !== 0) {
+      if (koffi.errno() !== 17) throw new Error("Installed package immutable object could not be published safely.");
+      return false;
+    }
+    let publishedDescriptor: number | null;
+    try {
+      publishedDescriptor = openAtOrNull(directoryDescriptor, name, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch (error) {
+      if (api.unlinkAt(directoryDescriptor, name, 0) !== 0 && koffi.errno() !== POSIX_ENOENT) {
+        throw new Error("Installed package immutable object could not be validated or removed safely.");
+      }
+      fsyncSync(directoryDescriptor);
+      throw error;
+    }
+    if (publishedDescriptor === null) throw new Error("Installed package immutable object disappeared after publication.");
+    let publishedMatches = false;
+    try {
+      const published = fstatSync(publishedDescriptor);
+      publishedMatches = published.isFile() && sameFileIdentity(published, temporaryIdentity);
+    } finally {
+      closeSync(publishedDescriptor);
+    }
+    if (!publishedMatches) {
+      if (api.unlinkAt(directoryDescriptor, name, 0) !== 0 && koffi.errno() !== POSIX_ENOENT) {
+        throw new Error("Installed package immutable object mismatch could not be removed safely.");
+      }
+      fsyncSync(directoryDescriptor);
+      throw new Error("Installed package immutable object identity changed during publication.");
+    }
+    fsyncSync(directoryDescriptor);
+    return true;
+  } finally {
+    let cleanupFailure: unknown;
+    try {
+      if (temporaryIdentity) unlinkTemporaryAt(directoryDescriptor, temporaryName);
+    } catch (error) {
+      cleanupFailure = error;
+    }
+    try {
+      fsyncSync(directoryDescriptor);
+    } catch (error) {
+      cleanupFailure ??= error;
+    }
+    try {
+      if (temporaryDescriptor !== null) closeSync(temporaryDescriptor);
+    } catch (error) {
+      cleanupFailure ??= error;
+    }
+    if (cleanupFailure) throw cleanupFailure;
+  }
+}
+
 function fsyncDirectory(path: string): void {
   let descriptor: number | null = null;
   try {
@@ -438,6 +629,44 @@ function normalizeImportSource(value: DesktopStationAssistantImportSource): Desk
   return { ...structuredClone(value), instruments };
 }
 
+function normalizeInstalledPackageAuthority(value: DesktopInstalledPackageDriverAuthority): DesktopInstalledPackageDriverAuthority {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Installed package driver authority is invalid.");
+  exactKeys(value as unknown as Record<string, unknown>, [
+    "schemaVersion", "importedDriverType", "distribution", "version", "moduleName", "className",
+    "moduleRelativePath", "moduleSourceSha256", "moduleSourceSize", "staticScanPolicyRevision",
+    "staticScanSha256", "staticScan", "runtimeFingerprintHash", "pythonExecutableRealPath",
+    "pythonExecutableSha256", "packageArtifact",
+  ], "Installed package driver authority");
+  const importedDriverType = boundedText(value.importedDriverType, "Installed package driver type", 500);
+  const parts = importedDriverType.split(".");
+  const className = parts.pop();
+  const moduleName = parts.join(".");
+  const expectedPaths = new Set([`${moduleName.replaceAll(".", "/")}.py`, `${moduleName.replaceAll(".", "/")}/__init__.py`]);
+  const scan = value.staticScan;
+  const artifact = value.packageArtifact;
+  if (
+    value.schemaVersion !== "qdevbot.installed-package-driver/1" || parts.length < 2 ||
+    value.moduleName !== moduleName || value.className !== className ||
+    !/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/.test(moduleName) ||
+    !className || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(className) ||
+    !/^[a-z0-9][a-z0-9.-]{0,127}$/.test(value.distribution) ||
+    typeof value.version !== "string" || !value.version || value.version.length > 256 ||
+    !expectedPaths.has(value.moduleRelativePath) || !/^[a-f0-9]{64}$/.test(value.moduleSourceSha256) ||
+    !Number.isInteger(value.moduleSourceSize) || value.moduleSourceSize < 1 || value.moduleSourceSize > MAX_DRIVER_SOURCE_BYTES ||
+    value.staticScanPolicyRevision !== DRIVER_STATIC_SCAN_POLICY_REVISION ||
+    !/^[a-f0-9]{64}$/.test(value.staticScanSha256) || !scan || typeof scan !== "object" || Array.isArray(scan) ||
+    scan.userDriverCodeExecuted !== false || scan.entryPointFound !== true ||
+    !Array.isArray(scan.classNames) || scan.classNames.filter((candidate) => candidate === className).length !== 1 ||
+    value.staticScanSha256 !== sha256(canonicalJson(scan)) ||
+    !/^[a-f0-9]{64}$/.test(value.runtimeFingerprintHash) || !isAbsolute(value.pythonExecutableRealPath) ||
+    !/^[a-f0-9]{64}$/.test(value.pythonExecutableSha256) ||
+    !artifact || typeof artifact !== "object" || Array.isArray(artifact) || artifact.version !== value.version ||
+    !/^[a-f0-9]{64}$/.test(artifact.metadataSha256) || !/^[a-f0-9]{64}$/.test(artifact.recordSha256) ||
+    !/^[a-f0-9]{64}$/.test(artifact.installedFilesSha256) || artifact.recordVerified !== true || artifact.editable !== false
+  ) throw new Error("Installed package driver authority is invalid or inconsistent.");
+  return structuredClone(value);
+}
+
 function profileCandidateDriverRevisionIds(model: DesktopStructuredStationV1): string[] {
   if (!model || typeof model !== "object" || Array.isArray(model)) {
     throw new Error("Station profile candidate model must be an object.");
@@ -464,7 +693,7 @@ function parseDraft(path: string, expectedDraftId: string): StoredStationAssista
   const value = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Station Assistant draft is corrupt.");
   if (value.schemaVersion === "qdevbot.station-assistant-draft/2") {
-    exactKeys(value, ["schemaVersion", "draftId", "revision", "name", "importSource", "driverAttachments", "createdAt", "updatedAt"], "Station Assistant draft");
+    exactKeys(value, ["schemaVersion", "draftId", "revision", "name", "importSource", "driverAttachments", "installedPackageDriverAttachments", "createdAt", "updatedAt"], "Station Assistant draft");
     validateStoredDraftBase(value, expectedDraftId);
     if (value.importSource !== undefined) normalizeImportSource(value.importSource as DesktopStationAssistantImportSource);
     if (!Array.isArray(value.driverAttachments) || value.driverAttachments.length > 64) {
@@ -486,6 +715,27 @@ function parseDraft(path: string, expectedDraftId: string): StoredStationAssista
       ) throw new Error("Station Assistant draft attachment is corrupt.");
       attachmentIds.add(record.attachmentId);
       driverRevisionIds.add(record.driverRevisionId);
+    }
+    if (value.installedPackageDriverAttachments !== undefined) {
+      if (!Array.isArray(value.installedPackageDriverAttachments) || value.installedPackageDriverAttachments.length > 64 ||
+        value.driverAttachments.length + value.installedPackageDriverAttachments.length > 64) {
+        throw new Error("Station Assistant installed package attachments are corrupt.");
+      }
+      for (const attachment of value.installedPackageDriverAttachments) {
+        if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) {
+          throw new Error("Station Assistant installed package attachment is corrupt.");
+        }
+        const record = attachment as Record<string, unknown>;
+        exactKeys(record, ["attachmentId", "driverRevisionId", "reviewId"], "Station Assistant installed package attachment");
+        if (
+          typeof record.attachmentId !== "string" || !UUID_PATTERN.test(record.attachmentId) ||
+          typeof record.driverRevisionId !== "string" || !/^[a-f0-9]{64}$/.test(record.driverRevisionId) ||
+          typeof record.reviewId !== "string" || !UUID_PATTERN.test(record.reviewId) ||
+          attachmentIds.has(record.attachmentId) || driverRevisionIds.has(record.driverRevisionId)
+        ) throw new Error("Station Assistant installed package attachment is corrupt.");
+        attachmentIds.add(record.attachmentId);
+        driverRevisionIds.add(record.driverRevisionId);
+      }
     }
     return value as unknown as StoredStationAssistantDraftV2;
   }
@@ -533,7 +783,10 @@ function deterministicImportDraftId(stationId: string, stationProfileSha256: str
 }
 
 function normalizeStoredDraft(value: StoredStationAssistantDraft): StoredStationAssistantDraftV2 {
-  if ("schemaVersion" in value) return value;
+  if ("schemaVersion" in value) return {
+    ...value,
+    installedPackageDriverAttachments: value.installedPackageDriverAttachments ?? [],
+  };
   const driverAttachments = value.driverRevisionId ? [{
     attachmentId: deterministicLegacyAttachmentId(value.draftId, value.driverRevisionId),
     driverRevisionId: value.driverRevisionId,
@@ -545,6 +798,7 @@ function normalizeStoredDraft(value: StoredStationAssistantDraft): StoredStation
     revision: value.revision,
     name: value.name,
     driverAttachments,
+    installedPackageDriverAttachments: [],
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
   };
@@ -556,6 +810,10 @@ export class DesktopStationDriverAssistantService {
   private readonly candidatesDirectoryIdentity: { dev: number; ino: number };
   private readonly objectsPath: string;
   private readonly reviewsPath: string;
+  private readonly packageObjectsPath: string;
+  private readonly packageReviewsPath: string;
+  private readonly packageObjectsDirectoryIdentity: { dev: number; ino: number };
+  private readonly packageReviewsDirectoryIdentity: { dev: number; ino: number };
   private readonly auditPath: string;
   private readonly locksPath: string;
   private readonly transactionsPath: string;
@@ -568,6 +826,8 @@ export class DesktopStationDriverAssistantService {
     this.candidatesPath = join(storagePath, ".candidates");
     this.objectsPath = join(storagePath, ".objects", "drivers");
     this.reviewsPath = join(storagePath, ".objects", "reviews");
+    this.packageObjectsPath = join(storagePath, ".objects", "installed-packages");
+    this.packageReviewsPath = join(storagePath, ".objects", "installed-package-reviews");
     this.auditPath = join(storagePath, ".audit");
     this.locksPath = join(storagePath, ".locks");
     this.transactionsPath = join(storagePath, ".transactions");
@@ -581,6 +841,18 @@ export class DesktopStationDriverAssistantService {
     ensureSafeDirectory(join(storagePath, ".objects"));
     ensureSafeDirectory(this.objectsPath);
     ensureSafeDirectory(this.reviewsPath);
+    ensureSafeDirectory(this.packageObjectsPath);
+    ensureSafeDirectory(this.packageReviewsPath);
+    const packageObjectsStatus = lstatSync(this.packageObjectsPath);
+    const packageReviewsStatus = lstatSync(this.packageReviewsPath);
+    this.packageObjectsDirectoryIdentity = {
+      dev: packageObjectsStatus.dev,
+      ino: packageObjectsStatus.ino,
+    };
+    this.packageReviewsDirectoryIdentity = {
+      dev: packageReviewsStatus.dev,
+      ino: packageReviewsStatus.ino,
+    };
     ensureSafeDirectory(this.auditPath);
     ensureSafeDirectory(this.locksPath);
     ensureSafeDirectory(this.transactionsPath);
@@ -734,6 +1006,158 @@ export class DesktopStationDriverAssistantService {
           attachment: structuredClone(attachment),
           driver: structuredClone(this.readDriver(attachment.driverRevisionId)),
         })),
+      };
+    } finally {
+      release();
+    }
+  }
+
+  attachInstalledPackageDriver(input: {
+    draftId: string;
+    expectedRevision: number;
+    authority: DesktopInstalledPackageDriverAuthority;
+    confirmed: true;
+  }): { draft: DesktopStationAssistantDraft; attachment: DesktopInstalledPackageDriverAttachment } {
+    exactKeys(input as unknown as Record<string, unknown>, [
+      "draftId", "expectedRevision", "authority", "confirmed",
+    ], "Installed package driver attachment request");
+    if (input.confirmed !== true) throw new Error("Installed package driver attachment requires explicit confirmation.");
+    const authority = normalizeInstalledPackageAuthority(input.authority);
+    const release = this.acquireDraftLock(input.draftId);
+    try {
+      const draft = this.requireDraft(input.draftId);
+      if (draft.revision !== input.expectedRevision) throw new Error("Station draft changed before installed package attachment.");
+      if (!draft.importSource || !draft.importSource.instruments.some(({ driverType }) => driverType === authority.importedDriverType)) {
+        throw new Error("Installed package driver type is no longer present in this imported Station draft.");
+      }
+      const authoritySha256 = sha256(canonicalJson(authority));
+      const driverRevisionId = sha256(canonicalJson({ artifactKind: "installed-package", authoritySha256, authority }));
+      const reviewedDigest = sha256(canonicalJson({
+        driverRevisionId,
+        authoritySha256,
+        authority,
+        reviewPolicyRevision: "qdevbot.installed-package-driver-review/1",
+      }));
+      const duplicate = (draft.installedPackageDriverAttachments ?? []).find((candidate) => candidate.driverRevisionId === driverRevisionId);
+      if (duplicate) {
+        const presented = this.presentDraft(draft);
+        return {
+          draft: presented,
+          attachment: structuredClone(presented.installedPackageDriverAttachments.find(({ attachmentId }) => attachmentId === duplicate.attachmentId)!),
+        };
+      }
+      if (draft.driverAttachments.length + (draft.installedPackageDriverAttachments?.length ?? 0) >= 64) {
+        throw new Error("A Station draft supports at most 64 driver attachments.");
+      }
+      const sameType = (draft.installedPackageDriverAttachments ?? []).some((candidate) => (
+        this.readInstalledPackageDriver(candidate.driverRevisionId).authority.importedDriverType === authority.importedDriverType
+      ));
+      if (sameType) throw new Error("A different installed package revision already claims this exact imported driver type.");
+
+      let driver: DesktopInstalledPackageDriverRevision;
+      let driverNeedsPublication = false;
+      const existingDriver = this.readInstalledPackageDriverIfPresent(driverRevisionId);
+      if (existingDriver) {
+        driver = existingDriver;
+        if (canonicalJson(driver.authority) !== canonicalJson(authority)) throw new Error("Installed package driver revision hash collision detected.");
+      } else {
+        driver = {
+          schemaVersion: "qdevbot.installed-package-driver-revision/1",
+          driverRevisionId,
+          authoritySha256,
+          authority,
+          reviewedDigest,
+          reviewPolicyRevision: "qdevbot.installed-package-driver-review/1",
+          createdAt: new Date().toISOString(),
+        };
+        driverNeedsPublication = true;
+      }
+      const attachmentId = randomUUID();
+      const reviewId = randomUUID();
+      const review: DesktopInstalledPackageDriverConfirmation = {
+        schemaVersion: "qdevbot.installed-package-driver-confirmation/1",
+        reviewId,
+        draftId: draft.draftId,
+        attachmentId,
+        driverRevisionId,
+        authoritySha256,
+        reviewedDigest,
+        confirmed: true,
+        reviewer: "local-user",
+        confirmedAt: new Date().toISOString(),
+      };
+      const updated: StoredStationAssistantDraftV2 = {
+        ...draft,
+        installedPackageDriverAttachments: [
+          ...(draft.installedPackageDriverAttachments ?? []),
+          { attachmentId, driverRevisionId, reviewId },
+        ],
+        revision: draft.revision + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      const driverText = `${JSON.stringify(driver, null, 2)}\n`;
+      const reviewText = `${JSON.stringify(review, null, 2)}\n`;
+      const draftText = `${JSON.stringify(updated, null, 2)}\n`;
+      if (
+        Buffer.byteLength(driverText) > 256 * 1024 || Buffer.byteLength(reviewText) > 64 * 1024 ||
+        Buffer.byteLength(draftText) > 128 * 1024
+      ) throw new Error("Installed package driver attachment exceeds its durable persistence budget.");
+      if (driverNeedsPublication) {
+        const created = this.withPackageDirectory(
+          this.packageObjectsPath,
+          this.packageObjectsDirectoryIdentity,
+          "Installed package driver object directory",
+          (directoryDescriptor) => writeImmutableNoReplaceAt(
+            directoryDescriptor,
+            this.installedPackageDriverName(driverRevisionId),
+            driverText,
+          ),
+        );
+        if (!created) {
+          driver = this.readInstalledPackageDriver(driverRevisionId);
+          if (canonicalJson(driver.authority) !== canonicalJson(authority)) throw new Error("Installed package driver revision hash collision detected.");
+        }
+      }
+      driver = this.readInstalledPackageDriver(driverRevisionId);
+      if (canonicalJson(driver.authority) !== canonicalJson(authority)) {
+        throw new Error("Installed package driver revision changed before confirmation persistence.");
+      }
+      if (!this.withPackageDirectory(
+          this.packageReviewsPath,
+          this.packageReviewsDirectoryIdentity,
+          "Installed package driver review directory",
+          (directoryDescriptor) => writeImmutableNoReplaceAt(
+            directoryDescriptor,
+            this.installedPackageReviewName(reviewId),
+            reviewText,
+          ),
+      )) throw new Error("Installed package driver review identity collision detected.");
+      this.withPackageDirectory(
+        this.packageObjectsPath,
+        this.packageObjectsDirectoryIdentity,
+        "Installed package driver object directory",
+        () => undefined,
+      );
+      this.withPackageDirectory(
+        this.packageReviewsPath,
+        this.packageReviewsDirectoryIdentity,
+        "Installed package driver review directory",
+        () => undefined,
+      );
+      this.commitDraft(draft, updated, "driver.review.confirmed", {
+        draftRevision: updated.revision,
+        artifactKind: "installed-package",
+        attachmentId,
+        driverRevisionId,
+        authoritySha256,
+        reviewedDigest,
+        reviewId,
+        userDriverCodeExecuted: false,
+      });
+      const presented = this.presentDraft(updated);
+      return {
+        draft: presented,
+        attachment: structuredClone(presented.installedPackageDriverAttachments.find((candidate) => candidate.attachmentId === attachmentId)!),
       };
     } finally {
       release();
@@ -1605,6 +2029,15 @@ export class DesktopStationDriverAssistantService {
         ))
       ) throw new Error("Station driver review no longer matches its attachment and staged driver.");
     }
+    for (const attachment of draft.installedPackageDriverAttachments ?? []) {
+      const driver = this.readInstalledPackageDriver(attachment.driverRevisionId);
+      const review = this.readInstalledPackageReview(attachment.reviewId);
+      if (
+        review.draftId !== draft.draftId || review.attachmentId !== attachment.attachmentId ||
+        review.driverRevisionId !== driver.driverRevisionId || review.authoritySha256 !== driver.authoritySha256 ||
+        review.reviewedDigest !== driver.reviewedDigest
+      ) throw new Error("Installed package driver review no longer matches its attachment and immutable authority.");
+    }
     return draft;
   }
 
@@ -1623,6 +2056,15 @@ export class DesktopStationDriverAssistantService {
       };
     });
     const singular = driverAttachments.length === 1 ? driverAttachments[0] : undefined;
+    const installedPackageDriverAttachments: DesktopInstalledPackageDriverAttachment[] =
+      (draft.installedPackageDriverAttachments ?? []).map((attachment) => ({
+        artifactKind: "installed-package",
+        attachmentId: attachment.attachmentId,
+        driverRevisionId: attachment.driverRevisionId,
+        driver: this.readInstalledPackageDriver(attachment.driverRevisionId),
+        driverReview: this.readInstalledPackageReview(attachment.reviewId),
+        reviewStatus: "confirmed",
+      }));
     return {
       schemaVersion: draft.schemaVersion,
       draftId: draft.draftId,
@@ -1630,11 +2072,178 @@ export class DesktopStationDriverAssistantService {
       name: draft.name,
       ...(draft.importSource ? { importSource: structuredClone(draft.importSource) } : {}),
       driverAttachments,
+      installedPackageDriverAttachments,
       ...(singular ? { driverRevisionId: singular.driverRevisionId } : {}),
       ...(singular?.driverReview ? { driverReview: structuredClone(singular.driverReview) } : {}),
       createdAt: draft.createdAt,
       updatedAt: draft.updatedAt,
     };
+  }
+
+  private installedPackageDriverName(driverRevisionId: string): string {
+    if (!/^[a-f0-9]{64}$/.test(driverRevisionId)) throw new Error("Installed package driver revision ID is invalid.");
+    return `${driverRevisionId}.json`;
+  }
+
+  private withPackageDirectory<T>(
+    path: string,
+    identity: { dev: number; ino: number },
+    label: string,
+    operation: (directoryDescriptor: number) => T,
+  ): T {
+    let directoryDescriptor: number | null = null;
+    try {
+      directoryDescriptor = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    } catch {
+      throw new Error(`${label} changed during installed package driver operation.`);
+    }
+    try {
+      const status = fstatSync(directoryDescriptor);
+      if (
+        !status.isDirectory() || (status.mode & 0o077) !== 0 || status.dev !== identity.dev || status.ino !== identity.ino ||
+        (typeof process.getuid === "function" && status.uid !== process.getuid())
+      ) throw new Error(`${label} changed during installed package driver operation.`);
+      return operation(directoryDescriptor);
+    } finally {
+      closeSync(directoryDescriptor);
+    }
+  }
+
+  private installedPackageReviewName(reviewId: string): string {
+    if (!UUID_PATTERN.test(reviewId)) throw new Error("Installed package driver review ID is invalid.");
+    return `${reviewId}.json`;
+  }
+
+  private readPackageJsonAt<T>(
+    directoryDescriptor: number,
+    name: string,
+    maxBytes: number,
+    label: string,
+  ): T | null {
+    const descriptor = openAtOrNull(directoryDescriptor, name, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (descriptor === null) return null;
+    try {
+      let before = fstatSync(descriptor);
+      if (before.nlink === 2) {
+        const temporaryName = `.${name}.publish`;
+        const temporaryDescriptor = openAtOrNull(directoryDescriptor, temporaryName, constants.O_RDONLY | constants.O_NOFOLLOW);
+        if (temporaryDescriptor !== null) {
+          try {
+            const temporary = fstatSync(temporaryDescriptor);
+            if (temporary.isFile() && sameFileIdentity(temporary, before)) {
+              unlinkTemporaryAt(directoryDescriptor, temporaryName);
+              fsyncSync(directoryDescriptor);
+              before = fstatSync(descriptor);
+            }
+          } finally {
+            closeSync(temporaryDescriptor);
+          }
+        }
+      }
+      if (
+        !before.isFile() || before.nlink !== 1 || before.size < 1 || before.size > maxBytes ||
+        (before.mode & 0o077) !== 0 || (typeof process.getuid === "function" && before.uid !== process.getuid())
+      ) throw new Error(`${label} is unsafe or corrupt.`);
+      const buffer = Buffer.alloc(before.size + 1);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const count = readSync(descriptor, buffer, offset, buffer.length - offset, offset);
+        if (count === 0) break;
+        offset += count;
+      }
+      const after = fstatSync(descriptor);
+      if (
+        offset !== before.size || !sameFileIdentity(after, before) || after.size !== before.size ||
+        after.nlink !== before.nlink || after.mode !== before.mode || after.uid !== before.uid ||
+        after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs
+      ) throw new Error(`${label} changed while it was being read.`);
+      try {
+        return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, offset))) as T;
+      } catch {
+        throw new Error(`${label} is corrupt.`);
+      }
+    } finally {
+      closeSync(descriptor);
+    }
+  }
+
+  private readInstalledPackageDriverIfPresent(driverRevisionId: string): DesktopInstalledPackageDriverRevision | null {
+    const name = this.installedPackageDriverName(driverRevisionId);
+    return this.withPackageDirectory(
+      this.packageObjectsPath,
+      this.packageObjectsDirectoryIdentity,
+      "Installed package driver object directory",
+      (directoryDescriptor) => this.parseInstalledPackageDriver(
+        driverRevisionId,
+        this.readPackageJsonAt<DesktopInstalledPackageDriverRevision>(
+          directoryDescriptor,
+          name,
+          256 * 1024,
+          "Installed package driver revision",
+        ),
+      ),
+    );
+  }
+
+  private readInstalledPackageDriver(driverRevisionId: string): DesktopInstalledPackageDriverRevision {
+    const driver = this.readInstalledPackageDriverIfPresent(driverRevisionId);
+    if (!driver) throw new Error(`Unknown installed package driver revision: ${driverRevisionId}`);
+    return driver;
+  }
+
+  private parseInstalledPackageDriver(
+    driverRevisionId: string,
+    driver: DesktopInstalledPackageDriverRevision | null,
+  ): DesktopInstalledPackageDriverRevision | null {
+    if (!driver) return null;
+    if (!driver || typeof driver !== "object" || Array.isArray(driver)) throw new Error("Installed package driver revision is corrupt.");
+    exactKeys(driver as unknown as Record<string, unknown>, [
+      "schemaVersion", "driverRevisionId", "authoritySha256", "authority", "reviewedDigest", "reviewPolicyRevision", "createdAt",
+    ], "Installed package driver revision");
+    const authority = normalizeInstalledPackageAuthority(driver.authority);
+    const authoritySha256 = sha256(canonicalJson(authority));
+    const expectedRevisionId = sha256(canonicalJson({ artifactKind: "installed-package", authoritySha256, authority }));
+    const expectedReviewedDigest = sha256(canonicalJson({
+      driverRevisionId: expectedRevisionId,
+      authoritySha256,
+      authority,
+      reviewPolicyRevision: "qdevbot.installed-package-driver-review/1",
+    }));
+    if (
+      driver.schemaVersion !== "qdevbot.installed-package-driver-revision/1" || driver.driverRevisionId !== driverRevisionId ||
+      driver.driverRevisionId !== expectedRevisionId || driver.authoritySha256 !== authoritySha256 ||
+      driver.reviewedDigest !== expectedReviewedDigest || driver.reviewPolicyRevision !== "qdevbot.installed-package-driver-review/1" ||
+      typeof driver.createdAt !== "string" || !Number.isFinite(Date.parse(driver.createdAt))
+    ) throw new Error("Installed package driver revision is corrupt.");
+    return structuredClone(driver);
+  }
+
+  private readInstalledPackageReview(reviewId: string): DesktopInstalledPackageDriverConfirmation {
+    const review = this.withPackageDirectory(
+      this.packageReviewsPath,
+      this.packageReviewsDirectoryIdentity,
+      "Installed package driver review directory",
+      (directoryDescriptor) => this.readPackageJsonAt<DesktopInstalledPackageDriverConfirmation>(
+        directoryDescriptor,
+        this.installedPackageReviewName(reviewId),
+        64 * 1024,
+        "Installed package driver review",
+      ),
+    );
+    if (!review) throw new Error(`Unknown installed package driver review: ${reviewId}`);
+    if (!review || typeof review !== "object" || Array.isArray(review)) throw new Error("Installed package driver review is corrupt.");
+    exactKeys(review as unknown as Record<string, unknown>, [
+      "schemaVersion", "reviewId", "draftId", "attachmentId", "driverRevisionId", "authoritySha256",
+      "reviewedDigest", "confirmed", "reviewer", "confirmedAt",
+    ], "Installed package driver review");
+    if (
+      review.schemaVersion !== "qdevbot.installed-package-driver-confirmation/1" || review.reviewId !== reviewId ||
+      !UUID_PATTERN.test(review.draftId) || !UUID_PATTERN.test(review.attachmentId) ||
+      !/^[a-f0-9]{64}$/.test(review.driverRevisionId) || !/^[a-f0-9]{64}$/.test(review.authoritySha256) ||
+      !/^[a-f0-9]{64}$/.test(review.reviewedDigest) || review.confirmed !== true || review.reviewer !== "local-user" ||
+      typeof review.confirmedAt !== "string" || !Number.isFinite(Date.parse(review.confirmedAt))
+    ) throw new Error("Installed package driver review is corrupt.");
+    return structuredClone(review);
   }
 
   private reviewPath(reviewId: string): string {

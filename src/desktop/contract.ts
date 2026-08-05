@@ -542,6 +542,38 @@ export interface DesktopInstalledPackageDriverReview {
   expiresAt: string;
 }
 
+export interface DesktopInstalledPackageDriverRevision {
+  schemaVersion: "qdevbot.installed-package-driver-revision/1";
+  driverRevisionId: string;
+  authoritySha256: string;
+  authority: DesktopInstalledPackageDriverAuthority;
+  reviewedDigest: string;
+  reviewPolicyRevision: "qdevbot.installed-package-driver-review/1";
+  createdAt: string;
+}
+
+export interface DesktopInstalledPackageDriverConfirmation {
+  schemaVersion: "qdevbot.installed-package-driver-confirmation/1";
+  reviewId: string;
+  draftId: string;
+  attachmentId: string;
+  driverRevisionId: string;
+  authoritySha256: string;
+  reviewedDigest: string;
+  confirmed: true;
+  reviewer: "local-user";
+  confirmedAt: string;
+}
+
+export interface DesktopInstalledPackageDriverAttachment {
+  artifactKind: "installed-package";
+  attachmentId: string;
+  driverRevisionId: string;
+  driver: DesktopInstalledPackageDriverRevision;
+  driverReview: DesktopInstalledPackageDriverConfirmation;
+  reviewStatus: "confirmed";
+}
+
 interface DesktopStationDriverReviewBase {
   reviewId: string;
   driverRevisionId: string;
@@ -658,6 +690,7 @@ export interface DesktopStationAssistantDraft {
    * registry's content hash remains the authority. */
   importSource?: DesktopStationAssistantImportSource;
   driverAttachments: DesktopStationDriverAttachment[];
+  installedPackageDriverAttachments: DesktopInstalledPackageDriverAttachment[];
   /** Compatibility view for the legacy singular RPCs; present only for exactly one attachment. */
   driverRevisionId?: string;
   /** Compatibility view for the legacy singular RPCs; present only for exactly one reviewed attachment. */
@@ -1343,6 +1376,12 @@ export interface DesktopRequestPayloads {
   };
   "station.assistant.driver.attachment.list": { draftId: string };
   "station.assistant.driver.package.review": { draftId: string; importedDriverType: string };
+  "station.assistant.driver.package.attach": {
+    draftId: string;
+    expectedRevision: number;
+    reviewToken: string;
+    confirmed: true;
+  };
   "station.assistant.driver.capability.inspect": {
     draftId: string;
     expectedRevision: number;
@@ -1631,6 +1670,10 @@ export interface DesktopResponsePayloads {
     attachments: Array<{ attachment: DesktopStationDriverAttachment; driver: DesktopStationDriverRevisionWithSource }>;
   };
   "station.assistant.driver.package.review": { review: DesktopInstalledPackageDriverReview };
+  "station.assistant.driver.package.attach": {
+    draft: DesktopStationAssistantDraft;
+    attachment: DesktopInstalledPackageDriverAttachment;
+  };
   "station.assistant.driver.capability.inspect": { inventory: DesktopStationDriverCapabilityInventoryV1 };
   "station.assistant.driver.capability.review.confirm": { review: DesktopStationDriverObservedParameterReviewV1 };
   "station.assistant.driver.capability.list": { capabilities: DesktopStationDriverCapabilityReviewSummary[] };
@@ -2025,6 +2068,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.assistant.driver.attachment.detach": true,
   "station.assistant.driver.attachment.list": true,
   "station.assistant.driver.package.review": true,
+  "station.assistant.driver.package.attach": true,
   "station.assistant.driver.capability.inspect": true,
   "station.assistant.driver.capability.review.confirm": true,
   "station.assistant.driver.capability.list": true,

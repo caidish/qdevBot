@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -22,6 +23,17 @@ afterEach(() => {
 
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 function recordHash(value: string): string {
@@ -132,7 +144,7 @@ function setup(input: {
     runtimeEnvironmentService: runtime,
     inspectionRunner: input.runner ?? (() => inspection()),
   });
-  return { assistant, draft, service };
+  return { root, assistant, draft, service };
 }
 
 function syntheticVenv(prefix: string) {
@@ -423,5 +435,332 @@ describe("DesktopInstalledPackageDriverService", () => {
     releaseScan();
     await expect(consuming).rejects.toThrow(/draft changed/i);
     expect(mutated.revision).toBe(draft.revision + 1);
+  });
+
+  it("persists a distinct confirmed package attachment without writing executable source", async () => {
+    const { root, assistant, draft, service } = setup();
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    const attached = await service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    });
+    expect(attached).toMatchObject({
+      draft: { revision: draft.revision + 1, driverAttachments: [], installedPackageDriverAttachments: [{}] },
+      attachment: {
+        artifactKind: "installed-package",
+        reviewStatus: "confirmed",
+        driver: {
+          schemaVersion: "qdevbot.installed-package-driver-revision/1",
+          authority: { importedDriverType, moduleSourceSha256: hash(source) },
+        },
+        driverReview: { confirmed: true, reviewer: "local-user" },
+      },
+    });
+    const objectDirectory = join(root, "stations", ".objects", "installed-packages");
+    expect(execFileSync("/usr/bin/find", [objectDirectory, "-type", "f"], { encoding: "utf8" }).trim().split("\n")).toHaveLength(1);
+    expect(execFileSync("/usr/bin/find", [objectDirectory, "-name", "*.py"], { encoding: "utf8" }).trim()).toBe("");
+
+    const reopened = new DesktopStationDriverAssistantService(join(root, "stations"), () => pythonPath);
+    expect(reopened.getDraft(draft.draftId)).toMatchObject({
+      revision: draft.revision + 1,
+      installedPackageDriverAttachments: [{
+        driverRevisionId: attached.attachment.driverRevisionId,
+        driverReview: { reviewId: attached.attachment.driverReview.reviewId },
+      }],
+    });
+    expect(assistant.getDraft(draft.draftId).installedPackageDriverAttachments).toHaveLength(1);
+  });
+
+  it("rejects stale attach CAS without creating a package attachment", async () => {
+    const { assistant, draft, service } = setup();
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    const changed = assistant.saveDraft({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      name: "Changed before package attach",
+    });
+    await expect(service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    })).rejects.toThrow(/stale|changed/i);
+    expect(assistant.getDraft(draft.draftId)).toMatchObject({
+      revision: changed.revision,
+      installedPackageDriverAttachments: [],
+    });
+  });
+
+  it("fails closed when a persisted package authority is tampered", async () => {
+    const { root, assistant, draft, service } = setup();
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    const attached = await service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    });
+    const path = join(
+      root,
+      "stations",
+      ".objects",
+      "installed-packages",
+      `${attached.attachment.driverRevisionId}.json`,
+    );
+    const stored = JSON.parse(readFileSync(path, "utf8")) as { authority: { version: string } };
+    stored.authority.version = "0.56.1-tampered";
+    writeFileSync(path, `${JSON.stringify(stored, null, 2)}\n`);
+    expect(() => assistant.getDraft(draft.draftId)).toThrow(/corrupt|inconsistent/i);
+  });
+
+  it("recovers a crash alias only after a fully published immutable object", async () => {
+    const { root, draft, service } = setup();
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    const attached = await service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    });
+    const directory = join(root, "stations", ".objects", "installed-packages");
+    const finalPath = join(directory, `${attached.attachment.driverRevisionId}.json`);
+    const alias = join(directory, `.${attached.attachment.driverRevisionId}.json.publish`);
+    linkSync(finalPath, alias);
+    const reopened = new DesktopStationDriverAssistantService(join(root, "stations"), () => pythonPath);
+    expect(reopened.getDraft(draft.draftId).installedPackageDriverAttachments).toHaveLength(1);
+    expect(existsSync(alias)).toBe(false);
+  });
+
+  it("preflights oversized package evidence before publishing objects, reviews, or draft references", async () => {
+    const imports = Array.from(
+      { length: 8_192 },
+      (_, index) => `import package_${index.toString().padStart(4, "0")}_${"x".repeat(32)}`,
+    );
+    const oversizedSource = [...imports, "class MockDAC:", "    pass", ""].join("\n");
+    const oversizedInspection = {
+      ...inspection(),
+      source: oversizedSource,
+      sourceSha256: hash(oversizedSource),
+      sourceSize: Buffer.byteLength(oversizedSource),
+    };
+    const { root, assistant, draft, service } = setup({ runner: () => oversizedInspection });
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    await expect(service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    })).rejects.toThrow(/persistence budget/i);
+    expect(assistant.getDraft(draft.draftId)).toMatchObject({
+      revision: draft.revision,
+      installedPackageDriverAttachments: [],
+    });
+    expect(readdirSync(join(root, "stations", ".objects", "installed-packages"))).toEqual([]);
+    expect(readdirSync(join(root, "stations", ".objects", "installed-package-reviews"))).toEqual([]);
+  });
+
+  it("rejects a preexisting publication hardlink without chmod, truncation, or durable mutation", async () => {
+    const { root, assistant, draft, service } = setup();
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    const authoritySha256 = hash(canonicalJson(review.authority));
+    const driverRevisionId = hash(canonicalJson({
+      artifactKind: "installed-package",
+      authoritySha256,
+      authority: review.authority,
+    }));
+    const external = join(root, "must-not-change.txt");
+    writeFileSync(external, "preserve this external content", { mode: 0o600 });
+    const modeBefore = statSync(external).mode & 0o777;
+    const objectDirectory = join(root, "stations", ".objects", "installed-packages");
+    linkSync(external, join(objectDirectory, `.${driverRevisionId}.json.publish`));
+
+    await expect(service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    })).rejects.toThrow(/unsafe|hard link/i);
+    expect(readFileSync(external, "utf8")).toBe("preserve this external content");
+    expect(statSync(external).mode & 0o777).toBe(modeBefore);
+    expect(assistant.getDraft(draft.draftId)).toMatchObject({
+      revision: draft.revision,
+      installedPackageDriverAttachments: [],
+    });
+    expect(readdirSync(join(root, "stations", ".objects", "installed-package-reviews"))).toEqual([]);
+  });
+
+  it("rejects a locked publication-name replacement without touching the replacement target", async () => {
+    const { root, assistant, draft, service } = setup();
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    const authoritySha256 = hash(canonicalJson(review.authority));
+    const driverRevisionId = hash(canonicalJson({
+      artifactKind: "installed-package",
+      authoritySha256,
+      authority: review.authority,
+    }));
+    const objectDirectory = join(root, "stations", ".objects", "installed-packages");
+    const temporary = join(objectDirectory, `.${driverRevisionId}.json.publish`);
+    const displaced = `${temporary}.displaced`;
+    const external = join(root, "replacement-target.txt");
+    writeFileSync(temporary, "stale publication", { mode: 0o600 });
+    writeFileSync(external, "replacement target must survive", { mode: 0o600 });
+    const swapper = spawn(pythonPath, ["-I", "-S", "-B", "-c", [
+      "import fcntl, os, sys, time",
+      "temporary, displaced, external = sys.argv[1:]",
+      "descriptor = os.open(temporary, os.O_RDWR)",
+      "fcntl.flock(descriptor, fcntl.LOCK_EX)",
+      "print('READY', flush=True)",
+      "time.sleep(0.2)",
+      "os.rename(temporary, displaced)",
+      "os.link(external, temporary)",
+      "fcntl.flock(descriptor, fcntl.LOCK_UN)",
+      "os.close(descriptor)",
+    ].join("\n"), temporary, displaced, external], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const swapperExited = once(swapper, "exit");
+    await new Promise<void>((resolve, reject) => {
+      swapper.stdout.once("data", (chunk) => chunk.toString().includes("READY") ? resolve() : reject(new Error("replacement barrier failed")));
+      swapper.once("error", reject);
+    });
+
+    await expect(service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    })).rejects.toThrow(/unsafe|hard link|staging/i);
+    await swapperExited;
+    expect(readFileSync(external, "utf8")).toBe("replacement target must survive");
+    expect(assistant.getDraft(draft.draftId)).toMatchObject({
+      revision: draft.revision,
+      installedPackageDriverAttachments: [],
+    });
+    expect(existsSync(join(objectDirectory, `${driverRevisionId}.json`))).toBe(false);
+    expect(readdirSync(join(root, "stations", ".objects", "installed-package-reviews"))).toEqual([]);
+  });
+
+  it("rejects a draft mutation between review consumption and the final attachment CAS", async () => {
+    const { root, assistant, draft, service } = setup();
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    const consumeReview = service.consumeReview.bind(service);
+    service.consumeReview = async (input) => {
+      const consumed = await consumeReview(input);
+      assistant.saveDraft({
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        name: "Changed after package review consumption",
+      });
+      return consumed;
+    };
+
+    await expect(service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    })).rejects.toThrow(/changed/i);
+    expect(assistant.getDraft(draft.draftId)).toMatchObject({
+      revision: draft.revision + 1,
+      installedPackageDriverAttachments: [],
+    });
+    expect(readdirSync(join(root, "stations", ".objects", "installed-packages"))).toEqual([]);
+    expect(readdirSync(join(root, "stations", ".objects", "installed-package-reviews"))).toEqual([]);
+  });
+
+  it("rejects a package object directory replacement before any durable attachment mutation", async () => {
+    const { root, assistant, draft, service } = setup();
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    const objectDirectory = join(root, "stations", ".objects", "installed-packages");
+    const movedDirectory = `${objectDirectory}-moved`;
+    const foreignDirectory = `${objectDirectory}-foreign`;
+    renameSync(objectDirectory, movedDirectory);
+    mkdirSync(foreignDirectory, { mode: 0o700 });
+    symlinkSync(foreignDirectory, objectDirectory, "dir");
+    await expect(service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    })).rejects.toThrow(/directory changed/i);
+    expect(assistant.getDraft(draft.draftId)).toMatchObject({
+      revision: draft.revision,
+      installedPackageDriverAttachments: [],
+    });
+    expect(readdirSync(foreignDirectory)).toEqual([]);
+  });
+
+  it("keeps publication and cleanup on the pinned object directory during a concurrent path swap", async () => {
+    const { root, assistant, draft, service } = setup();
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    const authoritySha256 = hash(canonicalJson(review.authority));
+    const driverRevisionId = hash(canonicalJson({
+      artifactKind: "installed-package",
+      authoritySha256,
+      authority: review.authority,
+    }));
+    const objectDirectory = join(root, "stations", ".objects", "installed-packages");
+    const movedDirectory = `${objectDirectory}-moved`;
+    const foreignDirectory = `${objectDirectory}-foreign`;
+    mkdirSync(foreignDirectory, { mode: 0o700 });
+    const temporary = join(objectDirectory, `.${driverRevisionId}.json.publish`);
+    writeFileSync(temporary, "", { mode: 0o600 });
+    const swapper = spawn(pythonPath, ["-I", "-S", "-B", "-c", [
+      "import fcntl, os, sys, time",
+      "temporary, original, moved, foreign = sys.argv[1:]",
+      "descriptor = os.open(temporary, os.O_RDWR)",
+      "fcntl.flock(descriptor, fcntl.LOCK_EX)",
+      "print('READY', flush=True)",
+      "time.sleep(0.2)",
+      "os.rename(original, moved)",
+      "os.symlink(foreign, original)",
+      "fcntl.flock(descriptor, fcntl.LOCK_UN)",
+      "os.close(descriptor)",
+    ].join("\n"), temporary, objectDirectory, movedDirectory, foreignDirectory], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const swapperExited = once(swapper, "exit");
+    await new Promise<void>((resolve, reject) => {
+      swapper.stdout.once("data", (chunk) => chunk.toString().includes("READY") ? resolve() : reject(new Error("swap barrier failed")));
+      swapper.once("error", reject);
+    });
+
+    await expect(service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    })).rejects.toThrow(/directory changed/i);
+    await swapperExited;
+    expect(assistant.getDraft(draft.draftId)).toMatchObject({
+      revision: draft.revision,
+      installedPackageDriverAttachments: [],
+    });
+    expect(readdirSync(foreignDirectory)).toEqual([]);
+    expect(readdirSync(movedDirectory).some((name) => name.endsWith(".publish"))).toBe(false);
+  });
+
+  it("rejects a package review directory replacement before any review or draft mutation", async () => {
+    const { root, assistant, draft, service } = setup();
+    const review = await service.review({ draftId: draft.draftId, importedDriverType });
+    const reviewDirectory = join(root, "stations", ".objects", "installed-package-reviews");
+    const movedDirectory = `${reviewDirectory}-moved`;
+    const foreignDirectory = `${reviewDirectory}-foreign`;
+    renameSync(reviewDirectory, movedDirectory);
+    mkdirSync(foreignDirectory, { mode: 0o700 });
+    symlinkSync(foreignDirectory, reviewDirectory, "dir");
+    await expect(service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: review.reviewToken,
+      confirmed: true,
+    })).rejects.toThrow(/directory changed/i);
+    expect(assistant.getDraft(draft.draftId)).toMatchObject({
+      revision: draft.revision,
+      installedPackageDriverAttachments: [],
+    });
+    expect(readdirSync(foreignDirectory)).toEqual([]);
   });
 });

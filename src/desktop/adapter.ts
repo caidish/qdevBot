@@ -2057,6 +2057,20 @@ export class DesktopAdapter {
           });
           return this.success(request, { review }) as DesktopResponse<M>;
         }
+        case "station.assistant.driver.package.attach": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.package.attach">["payload"];
+          const result = await this.installedPackageDriverService.attach(payload);
+          this.appendAudit("station", "Installed package driver attached with exact reviewed authority", {
+            draftId: result.draft.draftId,
+            draftRevision: result.draft.revision,
+            attachmentId: result.attachment.attachmentId,
+            driverRevisionId: result.attachment.driverRevisionId,
+            authoritySha256: result.attachment.driver.authoritySha256,
+            importedDriverType: result.attachment.driver.authority.importedDriverType,
+            userDriverCodeExecuted: false,
+          });
+          return this.success(request, result) as DesktopResponse<M>;
+        }
         case "station.assistant.driver.capability.inspect": {
           const payload = request.payload as DesktopRequest<"station.assistant.driver.capability.inspect">["payload"];
           if (

@@ -2255,6 +2255,7 @@ export class MockTransport implements DesktopTransport {
       name: stored.name,
       ...(stored.importSource ? { importSource: structuredClone(stored.importSource) } : {}),
       driverAttachments,
+      installedPackageDriverAttachments: [],
       ...(singular ? { driverRevisionId: singular.driverRevisionId } : {}),
       ...(singular?.driverReview ? { driverReview: structuredClone(singular.driverReview) } : {}),
       createdAt: stored.createdAt,
