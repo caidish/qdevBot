@@ -163,7 +163,7 @@
  			applicationMenu.append(new MenuItem({ label: 'Show All', role: 'unhide' }));
  			applicationMenu.append(__separator__());
 -			applicationMenu.append(new MenuItem({ label: 'Quit QDevBot Desktop', accelerator: 'Command+Q', role: 'quit' }));
-+			applicationMenu.append(new MenuItem({ label: 'Quit QDevBot Desktop', accelerator: 'Command+Q', click: () => { void app.emit('qdevbot-quit-requested'); } }));
++			applicationMenu.append(new MenuItem({ id: 'qdevbot.quit', label: 'Quit QDevBot Desktop', accelerator: 'Command+Q', click: () => { void app.emit('qdevbot-quit-requested'); } }));
  			menubar.append(new MenuItem({ label: 'QDevBot Desktop', submenu: applicationMenu }));
  			if (!this.appMenuInstalled) {
  				this.appMenuInstalled = true;

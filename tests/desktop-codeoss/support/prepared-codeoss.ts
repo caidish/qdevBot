@@ -37,6 +37,8 @@ const AUDITED_PRE_0005 = {
   "src/vs/platform/dialogs/common/dialogs.ts": "ae977d55f73758c52e4cba2350c1d174972590f7597a72944c274fe3121a5617",
   "src/vs/workbench/services/dialogs/electron-sandbox/fileDialogService.ts": "1ee803c8c043eae860055f6af0326474b88cdbe4b2bc23d8daf534161cf9ff27",
   "src/vs/platform/url/common/url.ts": "b4a5fa113eceefe1c4049df70f0390776622178c17fac6dfd216f3b0308d0616",
+  "src/vs/platform/windows/electron-main/windowImpl.ts": "25826e6412a7fcf8a37ea72c492d02510471538d6a19cd07393cc25e812881a5",
+  "src/vs/platform/windows/electron-main/windows.ts": "3a205310aedce2ddc55350d089a9bbf5fdb90bda9b365f6e6ed546d3ed9030a7",
 } as const;
 
 type WorkerFixtures = {

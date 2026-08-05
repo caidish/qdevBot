@@ -1667,3 +1667,37 @@
  		this.menuGC.schedule();
  	}
  
+--- a/src/vs/platform/windows/electron-main/windows.ts
++++ b/src/vs/platform/windows/electron-main/windows.ts
+@@ -136,7 +136,7 @@ export function defaultBrowserWindowOptions(accessor: ServicesAccessor, windowSt
+ 		minWidth: WindowMinimumSize.WIDTH,
+ 		minHeight: WindowMinimumSize.HEIGHT,
+ 		title: productService.nameLong,
+-		show: windowState.mode !== WindowMode.Maximized && windowState.mode !== WindowMode.Fullscreen, // reduce flicker by showing later
++		show: productService.applicationName === 'qdevbot-desktop' ? false : windowState.mode !== WindowMode.Maximized && windowState.mode !== WindowMode.Fullscreen, // QDevBot shows only after its branded renderer is ready
+ 		x: windowState.x,
+ 		y: windowState.y,
+ 		width: windowState.width,
+--- a/src/vs/platform/windows/electron-main/windowImpl.ts
++++ b/src/vs/platform/windows/electron-main/windowImpl.ts
+@@ -258,6 +258,8 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
+ 			// to reduce flicker from the default window size
+ 			// to maximize or fullscreen, we only show after
+-			this._win?.show();
++			if (this.productService.applicationName !== 'qdevbot-desktop') {
++				this._win?.show();
++			}
+ 		}
+ 	}
+ 
+@@ -640,6 +642,10 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
+ 	setReady(): void {
+ 		this.logService.trace(`window#load: window reported ready (id: ${this._id})`);
+ 
++		if (this.productService.applicationName === 'qdevbot-desktop' && this._win && !this._win.isVisible() && !this._win.isMinimized()) {
++			this._win.show();
++		}
++
+ 		this.readyState = ReadyState.READY;
+ 
+ 		// inform all waiting promises that we are ready now

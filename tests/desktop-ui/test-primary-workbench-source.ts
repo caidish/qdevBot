@@ -16,6 +16,8 @@ const mainSupervisorClientPath = join(preparedRoot, "src/vs/code/electron-main/q
 const desktopStartupPath = join(preparedRoot, "src/vs/workbench/electron-sandbox/desktop.main.ts");
 const webviewElementPath = join(preparedRoot, "src/vs/workbench/contrib/webview/browser/webviewElement.ts");
 const menubarPath = join(preparedRoot, "src/vs/platform/menubar/electron-main/menubar.ts");
+const windowsPath = join(preparedRoot, "src/vs/platform/windows/electron-main/windows.ts");
+const windowImplPath = join(preparedRoot, "src/vs/platform/windows/electron-main/windowImpl.ts");
 const extensionManifestPath = join(repositoryRoot, "desktop/extension/package.json");
 const extensionEntryPath = join(repositoryRoot, "desktop/extension/src/extension.ts");
 
@@ -495,6 +497,38 @@ describe("primary Workbench executable source architecture", () => {
       "event.preventDefault()",
       "owner.close()",
     ]) expect(source).toContain(required);
+  });
+
+  it("WB-FIRSTFRAME-SRC-01 keeps QDevBot hidden until its branded renderer reports ready", () => {
+    const windows = sourceFile(windowsPath);
+    const defaults = walk(windows).find((node): node is ts.FunctionDeclaration => (
+      ts.isFunctionDeclaration(node) && node.name?.text === "defaultBrowserWindowOptions"
+    ));
+    expect(defaults?.getText(windows)).toContain("show: productService.applicationName === 'qdevbot-desktop' ? false");
+
+    const implementation = sourceFile(windowImplPath);
+    const methods = walk(implementation).filter((node): node is ts.MethodDeclaration => ts.isMethodDeclaration(node));
+    const applyState = methods.find((node) => node.name.getText(implementation) === "applyState");
+    const setReady = methods.find((node) => node.name.getText(implementation) === "setReady");
+    expect(applyState?.getText(implementation)).toContain("this.productService.applicationName !== 'qdevbot-desktop'");
+    expect(setReady?.getText(implementation)).toContain("this.productService.applicationName === 'qdevbot-desktop'");
+    expect(setReady?.getText(implementation)).toContain("this._win.show()");
+  });
+
+  it("WB-MENU-SRC-01 gives the safe Quit action a stable native menu identity", () => {
+    const menubar = sourceFile(menubarPath);
+    const quitItems = walk(menubar).filter((node): node is ts.NewExpression => (
+      ts.isNewExpression(node)
+      && expressionName(node.expression) === "MenuItem"
+      && node.arguments?.some((argument) => ts.isObjectLiteralExpression(argument) && argument.properties.some((property) => (
+        ts.isPropertyAssignment(property)
+        && property.name.getText(menubar) === "id"
+        && ts.isStringLiteral(property.initializer)
+        && property.initializer.text === "qdevbot.quit"
+      ))) === true
+    ));
+    expect(quitItems).toHaveLength(1);
+    expect(quitItems[0].getText(menubar)).toContain("qdevbot-quit-requested");
   });
 
   it("WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work", () => {
