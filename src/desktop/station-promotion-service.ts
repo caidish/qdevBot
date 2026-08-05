@@ -3,6 +3,8 @@ import type {
   DesktopRuntimeFingerprint,
   DesktopStationDriverExecutionAuthorization,
   DesktopStationLibraryDriver,
+  DesktopStationLibraryPackageDriver,
+  DesktopStationProfilePackageDriverBinding,
   DesktopStationPromotionEvidence,
   DesktopStationSummary,
 } from "./contract.js";
@@ -55,6 +57,32 @@ function withoutRuntimeTimestamp(fingerprint: DesktopRuntimeFingerprint): Omit<D
   return identity;
 }
 
+function packageCapabilitiesSha256(capabilities: Array<{ inventory: unknown; review: unknown }>): string {
+  return sha256(canonicalJson(capabilities.map(({ inventory, review }) => ({
+    inventorySha256: sha256(canonicalJson(inventory)),
+    reviewSha256: sha256(canonicalJson(review)),
+  }))));
+}
+
+function packageReviewEvidenceSha256(
+  binding: DesktopStationProfilePackageDriverBinding,
+  attachmentReviewSha256: string,
+  capabilities: Array<{ inventory: unknown; review: unknown }>,
+): string {
+  return sha256(canonicalJson({
+    policyRevision: "qdevbot.station-package-profile-review-evidence/1",
+    driverRevisionId: binding.driverRevisionId,
+    authoritySha256: binding.authoritySha256,
+    reviewedDigest: binding.reviewedDigest,
+    capabilityRevisionId: binding.capabilityRevisionId,
+    attachmentReviewSha256,
+    capabilities: capabilities.map(({ inventory, review }) => ({
+      inventorySha256: sha256(canonicalJson(inventory)),
+      reviewSha256: sha256(canonicalJson(review)),
+    })),
+  }));
+}
+
 function defaultProviderResolver(_providerId: string, _providerRevision: string): boolean {
   // The bundled simulator bypasses revision promotion through its exact pinned
   // registry path. Its provider tuple must never authorize an arbitrary
@@ -87,11 +115,11 @@ export class DesktopStationPromotionService {
     const bundle = structuredClone(
       this.options.revisionService.getVerifiedCommittedRevisionBundle(input.stationRevisionId),
     );
-    if ((bundle.packageDrivers?.length ?? 0) > 0) {
-      throw new Error("Installed package Station revisions require package execution trust before promotion.");
-    }
     this.assertBundleSelfConsistent(bundle, input.stationRevisionId);
-    const dependencies = [...new Set(bundle.drivers.flatMap((driver) => driver.driverManifest.dependencies))].sort();
+    const dependencies = [...new Set([
+      ...bundle.drivers.flatMap((driver) => driver.driverManifest.dependencies),
+      ...(bundle.packageDrivers ?? []).flatMap((driver) => driver.binding.dependencies),
+    ])].sort();
     const runtime = this.options.runtimeEnvironmentService.fingerprint(dependencies);
     this.assertRuntimeMatchesRevision(runtime, bundle);
 
@@ -181,6 +209,7 @@ export class DesktopStationPromotionService {
       userDriverCodeExecuted: false,
     };
     const drivers = this.libraryDrivers(bundle);
+    const packageDrivers = this.libraryPackageDrivers(bundle);
     const station = this.options.stationRegistry.persistPromotedRevision({
       name: bundle.revision.name,
       stationYaml: bundle.stationYaml,
@@ -201,6 +230,7 @@ export class DesktopStationPromotionService {
       stationRevisionManifestSha256: bundle.manifestSha256,
       runtimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
       drivers,
+      packageDrivers,
       promotion,
       ...(executionAuthorizationRecord ? {
         driverExecutionAuthorization: executionAuthorizationRecord.authorization,
@@ -219,14 +249,19 @@ export class DesktopStationPromotionService {
   ): void {
     const authority = authorization.authority;
     const drivers = new Map(authority.drivers.map((driver) => [driver.driverRevisionId, driver]));
+    const packageDrivers = new Map((authority.packageDrivers ?? []).map((driver) => [driver.driverRevisionId, driver]));
+    const expectsPackageAuthority = (bundle.packageDrivers?.length ?? 0) > 0;
     if (
-      authorization.schemaVersion !== "qdevbot.driver-execution-authorization/1" ||
+      authorization.schemaVersion !== (expectsPackageAuthority
+        ? "qdevbot.driver-execution-authorization/2" : "qdevbot.driver-execution-authorization/1") ||
       authorization.confirmed !== true || authorization.authorizer !== "local-user" ||
       authorization.scope !== "exact-station-revision" || authorization.userDriverCodeExecuted !== false ||
       authorization.trustedImportCompletionClaimed !== false ||
       sha256(canonicalJson(authority)) !== authorization.authoritySha256 ||
-      authority.schemaVersion !== "qdevbot.driver-execution-trust-authority/1" ||
-      authority.policyRevision !== "qdevbot.driver-execution-trust/1" ||
+      authority.schemaVersion !== (expectsPackageAuthority
+        ? "qdevbot.driver-execution-trust-authority/2" : "qdevbot.driver-execution-trust-authority/1") ||
+      authority.policyRevision !== (expectsPackageAuthority
+        ? "qdevbot.driver-execution-trust/2" : "qdevbot.driver-execution-trust/1") ||
       authority.stationRevisionId !== bundle.revision.stationRevisionId ||
       authority.manifestSha256 !== bundle.manifestSha256 ||
       authority.runtimeFingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
@@ -252,7 +287,30 @@ export class DesktopStationPromotionService {
           trusted.moduleName !== driver.binding.moduleName || trusted.className !== driver.binding.className ||
           canonicalJson(trusted.dependencies) !== canonicalJson(driver.binding.dependencies) ||
           sha256(driver.source) !== trusted.sourceSha256;
-      })
+      }) ||
+      (expectsPackageAuthority
+        ? packageDrivers.size !== (bundle.packageDrivers?.length ?? 0) ||
+          (bundle.packageDrivers ?? []).some((driver) => {
+            const trusted = packageDrivers.get(driver.binding.driverRevisionId);
+            const attachmentReviewSha256 = sha256(canonicalJson(driver.review));
+            return !trusted ||
+              trusted.artifactKind !== "installed-package" ||
+              trusted.attachmentId !== driver.binding.attachmentId ||
+              trusted.reviewId !== driver.binding.reviewId ||
+              trusted.authoritySha256 !== driver.binding.authoritySha256 ||
+              trusted.reviewedDigest !== driver.binding.reviewedDigest ||
+              trusted.capabilityRevisionId !== driver.binding.capabilityRevisionId ||
+              trusted.moduleName !== driver.binding.moduleName ||
+              trusted.className !== driver.binding.className ||
+              canonicalJson(trusted.dependencies) !== canonicalJson(driver.binding.dependencies) ||
+              trusted.runtimeFingerprintHash !== driver.binding.runtimeFingerprintHash ||
+              canonicalJson(trusted.capabilities) !== canonicalJson(driver.binding.capabilities) ||
+              trusted.driverManifestSha256 !== sha256(canonicalJson(driver.driverManifest)) ||
+              trusted.attachmentReviewSha256 !== attachmentReviewSha256 ||
+              trusted.reviewEvidenceSha256 !== packageReviewEvidenceSha256(driver.binding, attachmentReviewSha256, driver.capabilities) ||
+              trusted.capabilitiesSha256 !== packageCapabilitiesSha256(driver.capabilities);
+          })
+        : authority.packageDrivers !== undefined)
     ) throw new Error("Driver execution authorization does not match the exact committed Station revision.");
   }
 
@@ -287,8 +345,45 @@ export class DesktopStationPromotionService {
       ) throw new Error("Committed Station driver evidence does not match its immutable summary.");
       return binding;
     }).sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
+    const functionalPackageBindings = (bundle.packageDrivers ?? []).map((driver) => {
+      const { attachmentId: _attachmentId, reviewId: _reviewId, ...binding } = driver.binding;
+      const authority = driver.driverManifest.authority;
+      if (
+        driver.driverManifest.driverRevisionId !== driver.binding.driverRevisionId ||
+        driver.driverManifest.authoritySha256 !== driver.binding.authoritySha256 ||
+        driver.driverManifest.reviewedDigest !== driver.binding.reviewedDigest ||
+        driver.driverManifest.reviewPolicyRevision !== "qdevbot.installed-package-driver-review/1" ||
+        driver.review.driverRevisionId !== driver.binding.driverRevisionId ||
+        driver.review.attachmentId !== driver.binding.attachmentId ||
+        driver.review.reviewId !== driver.binding.reviewId ||
+        driver.review.authoritySha256 !== driver.binding.authoritySha256 ||
+        driver.review.reviewedDigest !== driver.binding.reviewedDigest ||
+        authority.moduleName !== driver.binding.moduleName ||
+        authority.className !== driver.binding.className ||
+        authority.runtimeFingerprintHash !== driver.binding.runtimeFingerprintHash ||
+        authority.distribution !== driver.binding.dependencies[0]?.split("==", 1)[0] ||
+        `${authority.distribution}==${authority.version}` !== driver.binding.dependencies[0] ||
+        driver.capabilities.length !== driver.binding.capabilities.length ||
+        driver.binding.capabilities.some((capability) => {
+          const evidence = driver.capabilities.find(({ inventory, review }) => (
+            inventory.inventoryId === capability.inventoryId && review.reviewId === capability.reviewId
+          ));
+          return !evidence ||
+            evidence.inventory.instrumentName !== capability.instrumentName ||
+            evidence.inventory.capabilityContextSha256 !== capability.capabilityContextSha256 ||
+            evidence.inventory.structuredModelSha256 !== capability.structuredModelSha256 ||
+            evidence.review.reviewedParameterPathsSha256 !== capability.reviewedParameterPathsSha256 ||
+            evidence.review.capabilityContextSha256 !== capability.capabilityContextSha256 ||
+            evidence.review.structuredModelSha256 !== capability.structuredModelSha256;
+        })
+      ) throw new Error("Committed installed-package driver evidence does not match its immutable summary.");
+      return binding;
+    }).sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
     const revisionBindings = [...bundle.revision.driverBindings]
       .sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
+    const revisionPackageBindings = bundle.revision.schemaVersion === "qdevbot.station-revision/2"
+      ? [...bundle.revision.packageDriverBindings].sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId))
+      : [];
     if (
       bundle.revision.stationRevisionId !== stationRevisionId ||
       !SHA256_PATTERN.test(bundle.manifestSha256) ||
@@ -299,7 +394,10 @@ export class DesktopStationPromotionService {
       bundle.revision.runtimeFingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
       bundle.revision.qcodesVersion !== bundle.runtimeFingerprint.packages.qcodes ||
       bundle.revision.qcodesSchemaSha256 !== bundle.runtimeFingerprint.qcodesSchema.sha256 ||
-      canonicalJson(functionalBindings) !== canonicalJson(revisionBindings)
+      canonicalJson(functionalBindings) !== canonicalJson(revisionBindings) ||
+      canonicalJson(functionalPackageBindings) !== canonicalJson(revisionPackageBindings) ||
+      ((bundle.packageDrivers?.length ?? 0) > 0 && bundle.revision.schemaVersion !== "qdevbot.station-revision/2") ||
+      ((bundle.packageDrivers?.length ?? 0) === 0 && bundle.revision.schemaVersion === "qdevbot.station-revision/2")
     ) throw new Error("Committed Station revision content does not match its immutable summary.");
   }
 
@@ -311,6 +409,9 @@ export class DesktopStationPromotionService {
       driver.binding.driverRevisionId,
       `${driver.binding.moduleName}.${driver.binding.className}`,
     ]));
+    for (const driver of bundle.packageDrivers ?? []) {
+      driverTypes.set(driver.binding.driverRevisionId, `${driver.binding.moduleName}.${driver.binding.className}`);
+    }
     const expected = bundle.normalizedModel.instruments.map((instrument) => {
       const driverType = driverTypes.get(instrument.driverRevisionId);
       if (!driverType) throw new Error("Committed Station model references an unavailable driver revision.");
@@ -334,6 +435,32 @@ export class DesktopStationPromotionService {
       probeStatus: "not-run" as const,
     })).sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
   }
+
+  private libraryPackageDrivers(bundle: DesktopStationVerifiedRevisionBundle): DesktopStationLibraryPackageDriver[] {
+    return (bundle.packageDrivers ?? []).map((driver) => {
+      const authority = driver.driverManifest.authority;
+      const attachmentReviewSha256 = sha256(canonicalJson(driver.review));
+      return {
+        artifactKind: "installed-package" as const,
+        driverRevisionId: driver.binding.driverRevisionId,
+        authoritySha256: driver.binding.authoritySha256,
+        reviewedDigest: driver.binding.reviewedDigest,
+        capabilityRevisionId: driver.binding.capabilityRevisionId,
+        moduleName: driver.binding.moduleName,
+        className: driver.binding.className,
+        dependencies: [...driver.binding.dependencies],
+        runtimeFingerprintHash: driver.binding.runtimeFingerprintHash,
+        distribution: authority.distribution,
+        version: authority.version,
+        driverManifestSha256: sha256(canonicalJson(driver.driverManifest)),
+        attachmentReviewSha256,
+        reviewEvidenceSha256: packageReviewEvidenceSha256(driver.binding, attachmentReviewSha256, driver.capabilities),
+        capabilitiesSha256: packageCapabilitiesSha256(driver.capabilities),
+        capabilities: structuredClone(driver.binding.capabilities),
+        probeStatus: "not-run" as const,
+      };
+    }).sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
+  }
 }
 
 export function promotedStationSummary(station: DesktopStationRecord): DesktopStationSummary {
@@ -353,6 +480,7 @@ export function promotedStationSummary(station: DesktopStationRecord): DesktopSt
     stationRevisionManifestSha256: station.stationRevisionManifestSha256,
     runtimeFingerprintHash: station.runtimeFingerprintHash,
     drivers: station.drivers ? structuredClone(station.drivers) : undefined,
+    packageDrivers: station.packageDrivers ? structuredClone(station.packageDrivers) : undefined,
     promotion: station.promotion ? structuredClone(station.promotion) : undefined,
     executionTrustStatus: station.executionTrustStatus,
     driverExecutionAuthorization: station.driverExecutionAuthorization

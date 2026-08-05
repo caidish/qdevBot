@@ -312,6 +312,258 @@ function bundle(options: {
   } as DesktopStationVerifiedRevisionBundle;
 }
 
+function packageBundle(options: {
+  readiness?: "missing-safety" | "invalid" | "provider-unavailable" | "driver-unverified";
+  controlDescriptor?: DesktopStationControlDescriptorV1 | null;
+  runtime?: FrozenRuntimeFingerprint;
+} = {}): DesktopStationVerifiedRevisionBundle {
+  const source = bundle({
+    ...options,
+    runtime: options.runtime ?? runtimeIdentity("", ["alpha-sdk==1.0.0", "beta-sdk==2.0.0"]),
+  });
+  const packageDriverSpecs = [
+    {
+      attachmentId: "00000000-0000-4000-8000-000000000031",
+      reviewId: "00000000-0000-4000-8000-000000000041",
+      driverRevisionId: hash("alpha-package-driver"),
+      moduleName: "alpha_driver",
+      className: "AlphaDriver",
+      distribution: "alpha-sdk",
+      version: "1.0.0",
+      instrumentName: "meter",
+    },
+    {
+      attachmentId: "00000000-0000-4000-8000-000000000032",
+      reviewId: "00000000-0000-4000-8000-000000000042",
+      driverRevisionId: hash("beta-package-driver"),
+      moduleName: "beta_driver",
+      className: "BetaDriver",
+      distribution: "beta-sdk",
+      version: "2.0.0",
+      instrumentName: "source",
+    },
+  ];
+  const normalizedModel = {
+    ...source.normalizedModel,
+    instruments: source.normalizedModel.instruments.map((instrument, index) => ({
+      ...instrument,
+      driverRevisionId: packageDriverSpecs[index]!.driverRevisionId,
+    })),
+  };
+  const packageStructuredModelSha256 = hash(JSON.stringify(normalizedModel));
+  const makePackageDriver = (input: {
+    attachmentId: string;
+    reviewId: string;
+    driverRevisionId: string;
+    moduleName: string;
+    className: string;
+    distribution: string;
+    version: string;
+    instrumentName: string;
+  }) => {
+    const authority = {
+      schemaVersion: "qdevbot.installed-package-driver/1" as const,
+      importedDriverType: `${input.moduleName}.${input.className}`,
+      distribution: input.distribution,
+      version: input.version,
+      moduleName: input.moduleName,
+      className: input.className,
+      moduleRelativePath: `${input.moduleName.replaceAll(".", "/")}.py`,
+      moduleSourceSha256: hash(`${input.distribution}\0module-source`),
+      moduleSourceSize: 4096,
+      staticScanPolicyRevision: "qdevbot.driver-static-scan/2" as const,
+      staticScanSha256: hash(`${input.distribution}\0static-scan`),
+      staticScan: {
+        schemaVersion: "qdevbot.driver-static-scan/2" as const,
+        policyRevision: "qdevbot.driver-static-scan/2" as const,
+        syntaxValid: true,
+        imports: [],
+        classNames: [input.className],
+        constructorState: "declared" as const,
+        keywordConstructorArguments: ["name", "address"],
+        requiredKeywordConstructorArguments: ["name"],
+        positionalOnlyConstructorArguments: [],
+        requiredPositionalOnlyArguments: [],
+        variadicPositional: false,
+        variadicKeyword: false,
+        parameterHints: ["voltage"],
+        publicMethods: [],
+        prohibitedFindings: [],
+      },
+      runtimeFingerprintHash: source.runtimeFingerprint.fingerprintHash,
+      pythonExecutableRealPath: source.runtimeFingerprint.python.executableRealPath,
+      pythonExecutableSha256: source.runtimeFingerprint.python.executableSha256,
+      packageArtifact: {
+        distribution: input.distribution,
+        version: input.version,
+        locationRealPath: `/controlled/runtime/lib/python3.12/site-packages/${input.distribution}`,
+        directUrlSha256: null,
+        installer: "pip",
+        metadataSha256: hash(`${input.distribution}\0metadata`),
+      },
+    };
+    const authoritySha256 = hash(canonicalJson(authority));
+    const reviewedDigest = hash(`${authoritySha256}\0reviewed`);
+    const inventory = {
+      schemaVersion: "qdevbot.station-driver-package-capability/1" as const,
+      artifactKind: "installed-package" as const,
+      inventoryId: randomUUID(),
+      driverRevisionId: input.driverRevisionId,
+      authoritySha256,
+      attachmentReviewId: input.reviewId,
+      draftId: source.revision.draftId,
+      draftRevision: source.revision.draftRevision,
+      capabilityContextSha256: hash(`${input.instrumentName}\0capability-context`),
+      runtimeFingerprintHash: source.runtimeFingerprint.fingerprintHash,
+      qcodesVersion: source.runtimeFingerprint.packages.qcodes!,
+      structuredModelSha256: packageStructuredModelSha256,
+      structuredInstrumentSha256: hash(`${input.instrumentName}\0instrument`),
+      instrumentName: input.instrumentName,
+      sandbox: {
+        schemaVersion: "qdevbot.driver-capability-sandbox-attestation/1" as const,
+        providerId: "qdevbot.macos-seatbelt",
+        policyRevision: "qdevbot.macos-seatbelt/1",
+        sandboxExecutablePath: "/usr/bin/sandbox-exec",
+        sandboxExecutableSha256: hash("sandbox-executable"),
+        profileSha256: hash("sandbox-profile"),
+        workerSha256: hash("sandbox-worker"),
+        runtimeFingerprintHash: source.runtimeFingerprint.fingerprintHash,
+        selfTestHash: hash("sandbox-self-test"),
+        verifiedAt: "2026-07-29T12:00:00.000Z",
+      },
+      policySha256: hash("package-capability-policy"),
+      workerSha256: hash("package-capability-worker"),
+      observedAt: "2026-07-29T12:00:00.000Z",
+      observationStatus: "observed" as const,
+      trustedInventoryCompletion: false as const,
+      complete: false as const,
+      runtimeVerified: false as const,
+      instrumentInstantiated: true,
+      snapshotUpdateFalse: true,
+      externalIoAllowed: false as const,
+      parameters: [{ path: "voltage", kind: "parameter" as const, label: "Voltage", unit: "V", gettable: true, settable: false }],
+      submodules: [],
+      attempts: [],
+      attemptsTruncated: false,
+      issues: [],
+      truncation: null,
+      suggestedParameterPaths: ["voltage"],
+      allowedParameterPaths: [],
+    };
+    const review = {
+      schemaVersion: "qdevbot.station-driver-package-capability-review/1" as const,
+      artifactKind: "installed-package" as const,
+      reviewId: randomUUID(),
+      inventoryId: inventory.inventoryId,
+      driverRevisionId: input.driverRevisionId,
+      authoritySha256,
+      attachmentReviewId: input.reviewId,
+      draftId: source.revision.draftId,
+      draftRevision: source.revision.draftRevision,
+      capabilityContextSha256: inventory.capabilityContextSha256,
+      runtimeFingerprintHash: source.runtimeFingerprint.fingerprintHash,
+      structuredModelSha256: packageStructuredModelSha256,
+      reviewedParameterPathsSha256: hash(canonicalJson(["voltage"])),
+      reviewer: "local-user" as const,
+      confirmed: true as const,
+      confirmedAt: "2026-07-29T12:00:00.000Z",
+      allowedParameterPaths: ["voltage"],
+    };
+    const binding = {
+      artifactKind: "installed-package" as const,
+      attachmentId: input.attachmentId,
+      driverRevisionId: input.driverRevisionId,
+      reviewId: input.reviewId,
+      authoritySha256,
+      reviewedDigest,
+      capabilities: [{
+        instrumentName: input.instrumentName,
+        inventoryId: inventory.inventoryId,
+        reviewId: review.reviewId,
+        reviewedParameterPathsSha256: review.reviewedParameterPathsSha256,
+        capabilityContextSha256: inventory.capabilityContextSha256,
+        structuredModelSha256: packageStructuredModelSha256,
+      }],
+      capabilityRevisionId: hash(canonicalJson({
+        policyRevision: "qdevbot.station-package-profile-capability/1",
+        driverRevisionId: input.driverRevisionId,
+        reviewIds: [review.reviewId],
+        structuredModelSha256: packageStructuredModelSha256,
+      })),
+      moduleName: input.moduleName,
+      className: input.className,
+      dependencies: [`${input.distribution}==${input.version}`],
+      runtimeFingerprintHash: source.runtimeFingerprint.fingerprintHash,
+    };
+    return {
+      binding,
+      driverManifest: {
+        schemaVersion: "qdevbot.installed-package-driver-revision/1" as const,
+        driverRevisionId: input.driverRevisionId,
+        authoritySha256,
+        authority,
+        reviewedDigest,
+        reviewPolicyRevision: "qdevbot.installed-package-driver-review/1" as const,
+        createdAt: "2026-07-29T12:00:00.000Z",
+      },
+      review: {
+        schemaVersion: "qdevbot.installed-package-driver-confirmation/1" as const,
+        reviewId: input.reviewId,
+        draftId: source.revision.draftId,
+        attachmentId: input.attachmentId,
+        driverRevisionId: input.driverRevisionId,
+        authoritySha256,
+        reviewedDigest,
+        confirmed: true as const,
+        reviewer: "local-user" as const,
+        confirmedAt: "2026-07-29T12:00:00.000Z",
+      },
+      capabilities: [{ inventory, review }],
+    };
+  };
+  const packageDrivers = packageDriverSpecs.map(makePackageDriver);
+  const packageDriverBindings = packageDrivers.map(({ binding }) => {
+    const { attachmentId: _attachmentId, reviewId: _reviewId, ...functional } = binding;
+    return functional;
+  });
+  return {
+    ...source,
+    drivers: [],
+    packageDrivers,
+    normalizedModel,
+    revision: {
+      ...source.revision,
+      schemaVersion: "qdevbot.station-revision/2",
+      normalizedModelSha256: packageStructuredModelSha256,
+      driverBindings: [],
+      packageDriverBindings,
+    },
+  };
+}
+
+function packageCapabilitiesHash(driver: NonNullable<DesktopStationVerifiedRevisionBundle["packageDrivers"]>[number]): string {
+  return hash(canonicalJson(driver.capabilities.map(({ inventory, review }) => ({
+    inventorySha256: hash(canonicalJson(inventory)),
+    reviewSha256: hash(canonicalJson(review)),
+  }))));
+}
+
+function packageReviewEvidenceHash(driver: NonNullable<DesktopStationVerifiedRevisionBundle["packageDrivers"]>[number]): string {
+  const attachmentReviewSha256 = hash(canonicalJson(driver.review));
+  return hash(canonicalJson({
+    policyRevision: "qdevbot.station-package-profile-review-evidence/1",
+    driverRevisionId: driver.binding.driverRevisionId,
+    authoritySha256: driver.binding.authoritySha256,
+    reviewedDigest: driver.binding.reviewedDigest,
+    capabilityRevisionId: driver.binding.capabilityRevisionId,
+    attachmentReviewSha256,
+    capabilities: driver.capabilities.map(({ inventory, review }) => ({
+      inventorySha256: hash(canonicalJson(inventory)),
+      reviewSha256: hash(canonicalJson(review)),
+    })),
+  }));
+}
+
 interface FixtureOptions {
   bundle?: DesktopStationVerifiedRevisionBundle;
   readiness?: DesktopStationDraftValidation["controlReadiness"];
@@ -695,6 +947,111 @@ describe("DesktopStationPromotionService", () => {
     expect(upgraded.station.controlReadiness).toBe("driver-unverified");
     expect(upgradeRegistry.list()).toHaveLength(1);
   });
+
+  it("promotes an execution-authorized installed-package revision without freezing package source as Library driver files", async () => {
+    const sourceBundle = packageBundle({ readiness: "driver-unverified", controlDescriptor: descriptor });
+    const packageAuthorityDrivers = sourceBundle.packageDrivers!.map((driver) => ({
+      ...structuredClone(driver.binding),
+      driverManifestSha256: hash(canonicalJson(driver.driverManifest)),
+      attachmentReviewSha256: hash(canonicalJson(driver.review)),
+      reviewEvidenceSha256: packageReviewEvidenceHash(driver),
+      capabilitiesSha256: packageCapabilitiesHash(driver),
+    }));
+    const authority = {
+      schemaVersion: "qdevbot.driver-execution-trust-authority/2" as const,
+      policyRevision: "qdevbot.driver-execution-trust/2" as const,
+      stationRevisionId: sourceBundle.revision.stationRevisionId,
+      manifestSha256: sourceBundle.manifestSha256,
+      runtimeFingerprintHash: sourceBundle.runtimeFingerprint.fingerprintHash,
+      qcodesValidatedHash: sourceBundle.qcodesValidatedHash,
+      stationYamlSha256: sourceBundle.revision.stationYamlSha256,
+      controlDescriptorSha256: sourceBundle.revision.controlDescriptorSha256,
+      drivers: [],
+      packageDrivers: packageAuthorityDrivers,
+    };
+    const authorization: DesktopStationDriverExecutionAuthorization = {
+      schemaVersion: "qdevbot.driver-execution-authorization/2",
+      authorizationId: "44444444-4444-4444-8444-444444444444",
+      authority,
+      authoritySha256: hash(canonicalJson(authority)),
+      scope: "exact-station-revision",
+      confirmed: true,
+      authorizer: "local-user",
+      confirmedAt: "2026-07-29T12:01:00.000Z",
+      userDriverCodeExecuted: false,
+      trustedImportCompletionClaimed: false,
+    };
+    const receipt: DesktopStationDriverExecutionAuthorizationReceipt = {
+      schemaVersion: "qdevbot.driver-execution-authorization-receipt/1",
+      authorizationId: authorization.authorizationId,
+      stationRevisionId: authority.stationRevisionId,
+      manifestSha256: authority.manifestSha256,
+      runtimeFingerprintHash: authority.runtimeFingerprintHash,
+      authoritySha256: authorization.authoritySha256,
+      authorizationSha256: hash(canonicalJson(authorization)),
+      issuedAt: authorization.confirmedAt,
+      recordMac: "a".repeat(64),
+    };
+    const fixture = setup({
+      bundle: sourceBundle,
+      readiness: "driver-unverified",
+      providerAvailable: true,
+      executionAuthorizationRecord: { authorization, receipt },
+    });
+
+    const { station } = await fixture.service.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId });
+
+    expect(station).toMatchObject({
+      controlReadiness: "driver-unverified",
+      executionTrustStatus: "authorized",
+      drivers: [],
+      driverSources: [],
+    });
+    for (const driver of sourceBundle.packageDrivers!) {
+      expect(station.packageDrivers).toContainEqual(expect.objectContaining({
+        artifactKind: "installed-package",
+        driverRevisionId: driver.binding.driverRevisionId,
+        authoritySha256: driver.binding.authoritySha256,
+        moduleName: driver.binding.moduleName,
+        className: driver.binding.className,
+        probeStatus: "not-run",
+      }));
+    }
+    expect(existsSync(join(fixture.root, "library", station.stationId, "drivers"))).toBe(false);
+    expect(fixture.registry.get(station.stationId)).toMatchObject({
+      executionTrustStatus: "authorized",
+      packageDrivers: station.packageDrivers,
+    });
+    expect(await fixture.service.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId }))
+      .toMatchObject({ station: { stationId: station.stationId, executionTrustStatus: "authorized" } });
+
+    const stationRecordPath = join(fixture.root, "library", station.stationId, "station.json");
+    const tamperedRecord = JSON.parse(readFileSync(stationRecordPath, "utf8"));
+    tamperedRecord.packageDrivers[0].capabilitiesSha256 = "f".repeat(64);
+    writeFileSync(stationRecordPath, `${JSON.stringify(tamperedRecord, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    expect(fixture.registry.get(station.stationId)).toMatchObject({
+      controlReadiness: "driver-unverified",
+      executionTrustStatus: "stale",
+    });
+
+    const downgradedAuthority = { ...authority, schemaVersion: "qdevbot.driver-execution-trust-authority/1" as const, policyRevision: "qdevbot.driver-execution-trust/1" as const };
+    const downgradedAuthorization: DesktopStationDriverExecutionAuthorization = {
+      ...authorization,
+      schemaVersion: "qdevbot.driver-execution-authorization/1",
+      authority: downgradedAuthority,
+      authoritySha256: hash(canonicalJson(downgradedAuthority)),
+    };
+    const downgradedFixture = setup({
+      bundle: sourceBundle,
+      readiness: "driver-unverified",
+      providerAvailable: true,
+      root: tempRoot("qdevbot-station-promotion-package-downgrade-"),
+      executionAuthorizationRecord: { authorization: downgradedAuthorization, receipt: { ...receipt, authoritySha256: downgradedAuthorization.authoritySha256 } },
+    });
+    await expect(downgradedFixture.service.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId }))
+      .rejects.toThrow(/execution authorization does not match/i);
+  });
+
   it("wires a real committed receipt through real QCoDeS static revalidation into the Library without importing the driver", async () => {
     const root = tempRoot("qdevbot-station-promotion-real-");
     const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");

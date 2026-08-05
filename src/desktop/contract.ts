@@ -83,6 +83,7 @@ export interface DesktopStationSummary {
   stationRevisionManifestSha256?: string;
   runtimeFingerprintHash?: string;
   drivers?: DesktopStationLibraryDriver[];
+  packageDrivers?: DesktopStationLibraryPackageDriver[];
   promotion?: DesktopStationPromotionEvidence;
   driverProbe?: DesktopStationDriverProbeEvidence;
   executionTrustStatus?: "missing" | "authorized" | "stale" | "bundled-pinned";
@@ -134,6 +135,26 @@ export interface DesktopStationLibraryDriver {
   moduleName: string;
   className: string;
   dependencies: string[];
+  probeStatus: "not-run" | "observed" | "failed" | "stale";
+}
+
+export interface DesktopStationLibraryPackageDriver {
+  artifactKind: "installed-package";
+  driverRevisionId: string;
+  authoritySha256: string;
+  reviewedDigest: string;
+  capabilityRevisionId: string;
+  moduleName: string;
+  className: string;
+  dependencies: string[];
+  runtimeFingerprintHash: string;
+  distribution: string;
+  version: string;
+  driverManifestSha256: string;
+  attachmentReviewSha256: string;
+  reviewEvidenceSha256: string;
+  capabilitiesSha256: string;
+  capabilities: DesktopStationProfilePackageDriverBinding["capabilities"];
   probeStatus: "not-run" | "observed" | "failed" | "stale";
 }
 

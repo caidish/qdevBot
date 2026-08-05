@@ -23,6 +23,7 @@ import type {
   DesktopStationDriverExecutionAuthorization,
   DesktopStationDriverExecutionAuthorizationReceipt,
   DesktopStationLibraryDriver,
+  DesktopStationLibraryPackageDriver,
   DesktopStationPromotionEvidence,
   DesktopStationSummary,
 } from "./contract.js";
@@ -90,6 +91,7 @@ export interface PersistPromotedStationInput extends PersistValidatedStationInpu
   stationRevisionManifestSha256: string;
   runtimeFingerprintHash: string;
   drivers: DesktopStationLibraryDriver[];
+  packageDrivers?: DesktopStationLibraryPackageDriver[];
   promotion: DesktopStationPromotionEvidence;
   driverExecutionAuthorization?: DesktopStationDriverExecutionAuthorization;
   driverExecutionAuthorizationReceipt?: DesktopStationDriverExecutionAuthorizationReceipt;
@@ -199,6 +201,9 @@ export function stationDriverProbeAuthorityHash(record: DesktopStationRecord): s
     controlDescriptorHash: record.controlDescriptorHash,
     safetyProvider: record.safetyProvider,
     drivers: (record.drivers ?? []).map(({ probeStatus: _probeStatus, ...driver }) => driver),
+    ...((record.packageDrivers?.length ?? 0) > 0 ? {
+      packageDrivers: record.packageDrivers!.map(({ probeStatus: _probeStatus, ...driver }) => driver),
+    } : {}),
     driverSources: (record.driverSources ?? []).map(({ relativePath, sha256 }) => ({ relativePath, sha256 })),
     promotion,
   }));
@@ -454,6 +459,7 @@ export class DesktopStationRegistry {
         stationRevisionManifestSha256: input.stationRevisionManifestSha256,
         runtimeFingerprintHash: input.runtimeFingerprintHash,
         drivers: structuredClone(input.drivers),
+        packageDrivers: input.packageDrivers ? structuredClone(input.packageDrivers) : undefined,
         promotion: structuredClone(input.promotion),
         driverExecutionAuthorization: input.driverExecutionAuthorization ? structuredClone(input.driverExecutionAuthorization) : undefined,
         driverExecutionAuthorizationReceipt: input.driverExecutionAuthorizationReceipt
@@ -560,11 +566,19 @@ export class DesktopStationRegistry {
     if (!authorization || !receipt || !this.driverExecutionAuthorizationReceiptVerifier?.(authorization, receipt)) return false;
     const authority = authorization.authority;
     const trustedDrivers = new Map(authority.drivers.map((driver) => [driver.driverRevisionId, driver]));
+    const trustedPackageDrivers = new Map((authority.packageDrivers ?? []).map((driver) => [driver.driverRevisionId, driver]));
     const inputDrivers = input.drivers ?? [];
+    const inputPackageDrivers = input.packageDrivers ?? [];
     const sources = new Map((input.driverSources ?? []).map((source) => [source.relativePath, source]));
     return authorization.confirmed === true && authorization.authorizer === "local-user" &&
+      authorization.schemaVersion === (inputPackageDrivers.length > 0
+        ? "qdevbot.driver-execution-authorization/2" : "qdevbot.driver-execution-authorization/1") &&
       authorization.scope === "exact-station-revision" && authorization.userDriverCodeExecuted === false &&
       authorization.trustedImportCompletionClaimed === false &&
+      authority.schemaVersion === (inputPackageDrivers.length > 0
+        ? "qdevbot.driver-execution-trust-authority/2" : "qdevbot.driver-execution-trust-authority/1") &&
+      authority.policyRevision === (inputPackageDrivers.length > 0
+        ? "qdevbot.driver-execution-trust/2" : "qdevbot.driver-execution-trust/1") &&
       authority.stationRevisionId === input.stationRevisionId &&
       authority.manifestSha256 === input.stationRevisionManifestSha256 &&
       authority.runtimeFingerprintHash === input.runtimeFingerprintHash &&
@@ -573,6 +587,8 @@ export class DesktopStationRegistry {
       authority.controlDescriptorSha256 === (input.controlDescriptor ? hashText(canonicalJson(input.controlDescriptor)) : null) &&
       input.promotion.providerResolved === true && input.controlDescriptor !== undefined &&
       trustedDrivers.size === authority.drivers.length && trustedDrivers.size === inputDrivers.length &&
+      trustedPackageDrivers.size === (authority.packageDrivers?.length ?? 0) &&
+      trustedPackageDrivers.size === inputPackageDrivers.length &&
       inputDrivers.every((driver) => {
         const trusted = trustedDrivers.get(driver.driverRevisionId);
         const source = sources.get(`${driver.moduleName}.py`);
@@ -580,6 +596,23 @@ export class DesktopStationRegistry {
           trusted!.capabilityRevisionId === driver.capabilityRevisionId && trusted!.moduleName === driver.moduleName &&
           trusted!.className === driver.className && JSON.stringify(trusted!.dependencies) === JSON.stringify(driver.dependencies) &&
           hashText(source!.source) === driver.sourceSha256;
+      }) &&
+      inputPackageDrivers.every((driver) => {
+        const trusted = trustedPackageDrivers.get(driver.driverRevisionId);
+        return Boolean(trusted) &&
+          trusted!.artifactKind === "installed-package" &&
+          trusted!.authoritySha256 === driver.authoritySha256 &&
+          trusted!.reviewedDigest === driver.reviewedDigest &&
+          trusted!.capabilityRevisionId === driver.capabilityRevisionId &&
+          trusted!.moduleName === driver.moduleName &&
+          trusted!.className === driver.className &&
+          JSON.stringify(trusted!.dependencies) === JSON.stringify(driver.dependencies) &&
+          trusted!.runtimeFingerprintHash === driver.runtimeFingerprintHash &&
+          trusted!.driverManifestSha256 === driver.driverManifestSha256 &&
+          trusted!.attachmentReviewSha256 === driver.attachmentReviewSha256 &&
+          trusted!.reviewEvidenceSha256 === driver.reviewEvidenceSha256 &&
+          trusted!.capabilitiesSha256 === driver.capabilitiesSha256 &&
+          JSON.stringify(trusted!.capabilities) === JSON.stringify(driver.capabilities);
       });
   }
 
@@ -587,7 +620,7 @@ export class DesktopStationRegistry {
     input: PersistValidatedStationInput,
     stationId: string,
     metadata: Pick<DesktopStationRecord,
-      "stationRevisionId" | "stationRevisionManifestSha256" | "runtimeFingerprintHash" | "drivers" | "promotion" |
+      "stationRevisionId" | "stationRevisionManifestSha256" | "runtimeFingerprintHash" | "drivers" | "packageDrivers" | "promotion" |
       "driverExecutionAuthorization" | "driverExecutionAuthorizationReceipt" | "executionTrustStatus"> = {},
     beforeCommitPoint: () => void = () => {},
     afterCommitPoint: () => void = () => {},
@@ -719,6 +752,10 @@ export class DesktopStationRegistry {
       .sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
     const actualBindings = (record.drivers ?? []).map(({ probeStatus: _probeStatus, ...driver }) => driver)
       .sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
+    const expectedPackageBindings = (input.packageDrivers ?? []).map(({ probeStatus: _probeStatus, ...driver }) => driver)
+      .sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
+    const actualPackageBindings = (record.packageDrivers ?? []).map(({ probeStatus: _probeStatus, ...driver }) => driver)
+      .sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
     if (
       record.stationRevisionId !== input.stationRevisionId ||
       record.stationRevisionManifestSha256 !== input.stationRevisionManifestSha256 ||
@@ -749,6 +786,7 @@ export class DesktopStationRegistry {
       (expectedDescriptorPath !== undefined && hashFile(expectedDescriptorPath) !== record.controlDescriptorHash) ||
       JSON.stringify(record.safetyProvider) !== JSON.stringify(input.controlDescriptor ? descriptorIdentity(input.controlDescriptor) : undefined) ||
       JSON.stringify(actualBindings) !== JSON.stringify(expectedBindings) ||
+      JSON.stringify(actualPackageBindings) !== JSON.stringify(expectedPackageBindings) ||
       JSON.stringify(actualDrivers) !== JSON.stringify(expectedDrivers)
     ) throw new Error("Existing promoted Station does not match the committed revision authority.");
     if (input.driverExecutionAuthorization || input.driverExecutionAuthorizationReceipt) {
@@ -1099,11 +1137,16 @@ export class DesktopStationRegistry {
       if (
         !authorization || !receipt ||
         record.executionTrustStatus !== "authorized" ||
-        authorization.schemaVersion !== "qdevbot.driver-execution-authorization/1" ||
+        authorization.schemaVersion !== ((record.packageDrivers?.length ?? 0) > 0
+          ? "qdevbot.driver-execution-authorization/2" : "qdevbot.driver-execution-authorization/1") ||
         authorization.confirmed !== true || authorization.authorizer !== "local-user" ||
         authorization.scope !== "exact-station-revision" || authorization.userDriverCodeExecuted !== false ||
         authorization.trustedImportCompletionClaimed !== false ||
         authorization.authoritySha256 !== hashText(canonicalJson(authorization.authority)) ||
+        authorization.authority.schemaVersion !== ((record.packageDrivers?.length ?? 0) > 0
+          ? "qdevbot.driver-execution-trust-authority/2" : "qdevbot.driver-execution-trust-authority/1") ||
+        authorization.authority.policyRevision !== ((record.packageDrivers?.length ?? 0) > 0
+          ? "qdevbot.driver-execution-trust/2" : "qdevbot.driver-execution-trust/1") ||
         !this.driverExecutionAuthorizationReceiptVerifier?.(authorization, receipt) ||
         !this.driverExecutionAuthorizationRuntimeVerifier?.(structuredClone(record)) ||
         !record.promotion || record.promotion.schemaVersion !== "qdevbot.station-promotion/2" ||
@@ -1129,8 +1172,14 @@ export class DesktopStationRegistry {
         )
       ) return false;
       const trusted = new Map(authorization.authority.drivers.map((driver) => [driver.driverRevisionId, driver]));
+      const trustedPackageDrivers = new Map((authorization.authority.packageDrivers ?? []).map((driver) => [
+        driver.driverRevisionId,
+        driver,
+      ]));
       const sources = new Map((record.driverSources ?? []).map((source) => [source.relativePath, source]));
       return trusted.size === authorization.authority.drivers.length && trusted.size === (record.drivers ?? []).length &&
+        trustedPackageDrivers.size === (authorization.authority.packageDrivers?.length ?? 0) &&
+        trustedPackageDrivers.size === (record.packageDrivers ?? []).length &&
         (record.drivers ?? []).every((driver) => {
           const entry = trusted.get(driver.driverRevisionId);
           const relativePath = `${driver.moduleName}.py`;
@@ -1140,6 +1189,23 @@ export class DesktopStationRegistry {
             entry!.className === driver.className && JSON.stringify(entry!.dependencies) === JSON.stringify(driver.dependencies) &&
             source!.path === join(stationPath, "drivers", relativePath) && source!.sha256 === driver.sourceSha256 &&
             hashFile(source!.path) === driver.sourceSha256;
+        }) &&
+        (record.packageDrivers ?? []).every((driver) => {
+          const entry = trustedPackageDrivers.get(driver.driverRevisionId);
+          return Boolean(entry) &&
+            entry!.artifactKind === "installed-package" &&
+            entry!.authoritySha256 === driver.authoritySha256 &&
+            entry!.reviewedDigest === driver.reviewedDigest &&
+            entry!.capabilityRevisionId === driver.capabilityRevisionId &&
+            entry!.moduleName === driver.moduleName &&
+            entry!.className === driver.className &&
+            JSON.stringify(entry!.dependencies) === JSON.stringify(driver.dependencies) &&
+            entry!.runtimeFingerprintHash === driver.runtimeFingerprintHash &&
+            entry!.driverManifestSha256 === driver.driverManifestSha256 &&
+            entry!.attachmentReviewSha256 === driver.attachmentReviewSha256 &&
+            entry!.reviewEvidenceSha256 === driver.reviewEvidenceSha256 &&
+            entry!.capabilitiesSha256 === driver.capabilitiesSha256 &&
+            JSON.stringify(entry!.capabilities) === JSON.stringify(driver.capabilities);
         });
     } catch {
       return false;
