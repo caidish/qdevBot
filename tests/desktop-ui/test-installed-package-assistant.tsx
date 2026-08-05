@@ -455,6 +455,10 @@ describe("PKG-UI: imported installed-package Station journey", () => {
     await within(assistant).findByTestId("capability-panel");
     expect(within(assistant).getByTestId("capability-progress").textContent).toContain("1 of 1 instruments reviewed");
     expect(within(assistant).getByTestId(`capability-package-reviewed-${INSTRUMENT}`).textContent).toContain("hardware access");
+    fireEvent.click(within(assistant).getByTestId("assistant-continue"));
+    const preview = await within(assistant).findByTestId("preview-panel");
+    expect((within(preview).getByTestId("preview-generate") as HTMLButtonElement).disabled).toBe(false);
+    expect(within(preview).getByTestId("preview-health-readback").textContent).toContain("ch01.voltage");
 
     const methods = requestSpy.mock.calls.map(([request]) => request.method);
     expect(methods.indexOf("runtime.managed.install")).toBeGreaterThanOrEqual(0);

@@ -59,7 +59,15 @@ export function StationPreviewPanel() {
     return <RevisionReceipt />;
   }
 
-  const confirmedCount = wizard.attachments.filter((entry) => entry.attachment.reviewStatus === "confirmed").length;
+  const confirmedPackageAttachments = new Set(
+    wizard.importMigration?.schemaVersion === "qdevbot.station-import-migration/2"
+      ? wizard.importMigration.bindings
+          .filter((binding) => binding.artifactKind === "installed-package")
+          .map((binding) => binding.attachmentId)
+      : [],
+  );
+  const confirmedCount = wizard.attachments.filter((entry) => entry.attachment.reviewStatus === "confirmed").length
+    + confirmedPackageAttachments.size;
   const canPreview = Boolean(wizard.draft) && confirmedCount > 0 && wizard.model.instruments.length > 0;
   const capabilityProgress = store.wizardCapabilityReviewProgress();
   const capabilityGateOpen = capabilityProgress.reviewed === capabilityProgress.total && capabilityProgress.total > 0;
@@ -69,9 +77,13 @@ export function StationPreviewPanel() {
     (entry) => entry.valid && entry.activeResolvable,
   );
   const readbackCandidates = wizard.model.instruments.flatMap((instrument) => {
-    const reviewed = new Set(wizard.capabilities[instrument.name]?.review?.allowedParameterPaths ?? []);
+    const sourceCapability = wizard.capabilities[instrument.name];
+    const packageCapability = wizard.installedPackageCapabilities[instrument.name];
+    const reviewed = new Set(
+      sourceCapability?.review?.allowedParameterPaths ?? packageCapability?.review?.allowedParameterPaths ?? [],
+    );
     const readable = new Set(
-      (wizard.capabilities[instrument.name]?.inventory?.parameters ?? [])
+      (sourceCapability?.inventory?.parameters ?? packageCapability?.inventory?.parameters ?? [])
         .filter((parameter) => parameter.gettable)
         .map((parameter) => parameter.path),
     );

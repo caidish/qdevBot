@@ -305,7 +305,9 @@ test("WB-PKG-STATION-PACKAGE-01 completes an imported QCoDeS package-driver Stat
     const review = qdevbotWebview.getByTestId("installed-package-review");
     await expect(review).toBeVisible({ timeout: 120_000 });
     await expect(review.getByTestId("installed-package-distribution")).toContainText("qcodes 0.56.0");
-    await expect(review.getByTestId("installed-package-source-preview")).toContainText("class MockDAC");
+    await expect(review).toContainText("qcodes.instrument_drivers.mock_instruments.MockDAC");
+    await expect(review.getByTestId("installed-package-source-preview")).toContainText("from qcodes.instrument import");
+    await expect(review.getByTestId("installed-package-preview-truncated")).toBeVisible();
     await expect(review).toContainText("userDriverCodeExecuted: false");
     await review.getByTestId("installed-package-review-check").check();
     await review.getByTestId("installed-package-attach").click();
