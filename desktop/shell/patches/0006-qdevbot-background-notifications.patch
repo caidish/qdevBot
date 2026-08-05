@@ -33,7 +33,7 @@
  
  		const activeWindowManager = this._register(new ActiveWindowManager({
  			onDidOpenMainWindow: nativeHostMainService.onDidOpenMainWindow,
-@@ -790,8 +793,116 @@
+@@ -790,8 +793,126 @@
  		this._register(new ElectronURLListener(initialProtocolUrls?.urls, urlService, windowsMainService, this.environmentMainService, this.productService, this.logService));
  
  		return initialProtocolUrls;
@@ -75,7 +75,7 @@
 +		app.on('activate', onActivate);
 +		const notifications = new QdevbotBackgroundNotifications({
 +			hasVisibleWindow: () => BrowserWindow.getAllWindows().some(window => window.isVisible() && !window.isMinimized()),
-+			openDeepLink: link => {
++			openDeepLink: async link => {
 +				const uri = URI.parse(link);
 +				if (!isQdevbotDesktopURL(uri)) throw new Error('QDevBot produced an invalid notification deep link.');
 +				const parameters = new URLSearchParams(uri.query);
@@ -83,21 +83,31 @@
 +					const value = parameters.get(name);
 +					return value ? [[name, value]] : [];
 +				}));
-+				for (const window of BrowserWindow.getAllWindows()) {
-+					if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('vscode:qdevbotDeepLink', target);
++				let windows = BrowserWindow.getAllWindows().filter(window => !window.isDestroyed());
++				if (windows.length === 0) {
++					const window = (await windowsMainService.open({
++						context: OpenContext.LINK,
++						cli: { ...this.environmentMainService.args },
++						forceNewWindow: true,
++						forceEmpty: true,
++					})).at(0);
++					await window?.ready();
++					windows = BrowserWindow.getAllWindows().filter(window => !window.isDestroyed());
 +				}
++				const window = BrowserWindow.getFocusedWindow() ?? windows.find(candidate => candidate.isVisible()) ?? windows[0];
++				if (!window || window.webContents.isDestroyed()) throw new Error('QDevBot could not open a window for the notification.');
++				if (!window.isVisible()) window.show();
++				window.focus();
++				window.webContents.send('vscode:qdevbotDeepLink', target);
 +			},
 +			show: specification => {
 +				if (!Notification.isSupported()) return;
 +				const notification = new Notification({ title: specification.title, body: specification.body });
 +				this.qdevbotNativeNotifications.set(specification.id, notification);
 +				notification.once('click', () => {
-+					for (const window of BrowserWindow.getAllWindows()) {
-+						if (!window.isVisible()) window.show();
-+						window.focus();
-+					}
-+					notifications.activate(specification.id);
-+					notification.close();
++					void notifications.activate(specification.id).catch(error => {
++						this.logService.error('QDevBot notification activation failed.', error);
++					}).finally(() => notification.close());
 +				});
 +				notification.once('close', () => this.qdevbotNativeNotifications.delete(specification.id));
 +				notification.once('failed', () => this.qdevbotNativeNotifications.delete(specification.id));
@@ -225,7 +235,7 @@
 @@ -0,0 +1,99 @@
 +export interface QdevbotBackgroundNotificationsOptions {
 +	show(notification: QdevbotBackgroundNotification): void;
-+	openDeepLink(link: string): void;
++	openDeepLink(link: string): void | Promise<void>;
 +	hasVisibleWindow(): boolean;
 +}
 +
@@ -317,9 +327,9 @@
 +		this.options.show({ id, ...copy, deepLink: link });
 +	}
 +
-+	activate(notificationId: string): void {
++	async activate(notificationId: string): Promise<void> {
 +		const link = this.links.get(notificationId);
-+		if (link) this.options.openDeepLink(link);
++		if (link) await this.options.openDeepLink(link);
 +	}
 +}
 --- a/src/vs/platform/windows/electron-main/windowsMainService.ts

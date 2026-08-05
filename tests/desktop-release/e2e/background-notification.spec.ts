@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Page } from "@playwright/test";
 import { discoverNestedJupyterLabFrame, discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
 import {
   activateQdevbotNotification,
@@ -50,8 +51,8 @@ function exactFamilyCard(
   return matches[0]!;
 }
 
-async function activateIntoOneWindow(nativeApp: Parameters<typeof waitForZeroWindows>[0], card: QdevbotNotificationCard) {
-  const existing = nativeApp.windows()[0] ?? null;
+async function activateIntoOneWindow(nativeApp: Parameters<typeof waitForZeroWindows>[0], existingWindow: Page, card: QdevbotNotificationCard) {
+  const existing = existingWindow.isClosed() ? null : existingWindow;
   const reopened = existing ? null : nativeApp.waitForEvent("window", { timeout: 30_000 });
   activateQdevbotNotification(card);
   const window = existing ?? await reopened!;
@@ -86,7 +87,7 @@ test("WB-PKG-NOTIFY-01 clears baseline then delivers approval/completion/failure
     const labels = cards.map((card) => card.label);
     assertRedactedLabels(labels, sessionId, projectRoot);
     const card = exactFamilyCard(cards, "approval", consumedNotificationFamilies);
-    const activated = await activateIntoOneWindow(nativeApp, card);
+    const activated = await activateIntoOneWindow(nativeApp, window, card);
     consumedNotificationFamilies.add("approval");
     window = activated.window; webview = activated.webview;
     expect(nativeApp.process().pid).toBe(applicationPid);
@@ -114,7 +115,7 @@ test("WB-PKG-NOTIFY-01 clears baseline then delivers approval/completion/failure
     const labels = cards.map((card) => card.label);
     assertRedactedLabels(labels, sessionId, projectRoot);
     const card = exactFamilyCard(cards, "completion", consumedNotificationFamilies);
-    const activated = await activateIntoOneWindow(nativeApp, card);
+    const activated = await activateIntoOneWindow(nativeApp, window, card);
     consumedNotificationFamilies.add("completion");
     window = activated.window; webview = activated.webview;
     try {
@@ -148,7 +149,7 @@ test("WB-PKG-NOTIFY-01 clears baseline then delivers approval/completion/failure
     const labels = cards.map((card) => card.label);
     assertRedactedLabels(labels, sessionId, projectRoot);
     const card = exactFamilyCard(cards, "failure", consumedNotificationFamilies);
-    const activated = await activateIntoOneWindow(nativeApp, card);
+    const activated = await activateIntoOneWindow(nativeApp, window, card);
     consumedNotificationFamilies.add("failure");
     window = activated.window; webview = activated.webview;
     await expect(webview.getByTestId("session-id")).toHaveText(sessionId);
@@ -180,7 +181,7 @@ test("WB-PKG-NOTIFY-01 clears baseline then delivers approval/completion/failure
     assertRedactedLabels(labels, sessionId, projectRoot);
     await expect.poll(() => terminalSafetyOperationsSince(readIsolatedOperationLedger(releaseHome), previousIds).filter((entry) => entry.kind === "emergency-stop").length, { timeout: 120_000 }).toBe(1);
     const card = exactFamilyCard(cards, "safety", consumedNotificationFamilies);
-    const activated = await activateIntoOneWindow(nativeApp, card);
+    const activated = await activateIntoOneWindow(nativeApp, window, card);
     consumedNotificationFamilies.add("safety");
     window = activated.window; webview = activated.webview;
     const safetyLock = webview.getByTestId("safety-lock-banner");

@@ -33,7 +33,8 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   requestQdevbotNativeQuit(nativeApp.process().pid);
   expect(qdevbotNativeAlertButtons(nativeApp.process().pid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
   clickQdevbotNativeAlertButton(nativeApp.process().pid, "Cancel");
-  await expect(appWindow.locator("body")).toBeVisible();
+  await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length)).toBe(1);
   await expect(qdevbotWebview.getByTestId("session-id")).toHaveText(sessionId);
   await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.owner)).toHaveText(owner);
 

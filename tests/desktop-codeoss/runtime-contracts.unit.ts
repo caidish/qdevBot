@@ -414,7 +414,7 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
     const { QdevbotBackgroundNotifications } = await importPreparedModule<{
       QdevbotBackgroundNotifications: new (input: Record<string, unknown>) => {
         handleSupervisorEvent(event: Record<string, unknown>): void;
-        activate(notificationId: string): void;
+        activate(notificationId: string): Promise<void>;
       };
     }>("vs/code/electron-main/qdevbotBackgroundNotifications.js");
     const shown: Array<Record<string, unknown>> = [];
@@ -422,7 +422,10 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
     let visible = false;
     const notifications = new QdevbotBackgroundNotifications({
       show: (notification: Record<string, unknown>) => shown.push(notification),
-      openDeepLink: (link: string) => links.push(link),
+      openDeepLink: async (link: string) => {
+        await Promise.resolve();
+        links.push(link);
+      },
       hasVisibleWindow: () => visible,
     });
     const events = [
@@ -451,7 +454,7 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
     visible = true;
     notifications.handleSupervisorEvent({ eventId: "event-hidden", eventType: "approval.pending", payload: { approvalId: "a2" }, projectId: "p1" });
     expect(shown).toHaveLength(6);
-    for (const item of shown) notifications.activate(String(item.id));
+    await Promise.all(shown.map((item) => notifications.activate(String(item.id))));
     expect(links).toHaveLength(6);
     expect(links.every((link) => link.startsWith("qdevbot-desktop://"))).toBe(true);
   });
