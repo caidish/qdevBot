@@ -240,7 +240,10 @@ describe("native Code OSS release support", () => {
     const packagedSpec = readFileSync(new URL("../../desktop-release/package/primary-workbench.spec.ts", import.meta.url), "utf8");
     expect(captureSource).toContain('{ kind: "capture-stop"; unixMs: number; monotonicNs: number }');
     expect(captureSource).toContain('emit(["kind": "capture-stop"');
+    expect(captureSource).toContain("window.frame.width >= 200");
+    expect(captureSource).toContain("window.frame.height >= 200");
     expect(packagedSpec).toContain("capture.captureStoppedAtMonotonicNs");
+    expect(packagedSpec).toContain('"webview-ui", "assets", "index.js"');
     expect(packagedSpec).not.toContain("maxInterFrameGapMs");
   });
 
@@ -249,6 +252,7 @@ describe("native Code OSS release support", () => {
     const axSource = readFileSync(new URL("../../desktop-release/support/macos-ax-snapshot.swift", import.meta.url), "utf8");
     expect(dialogSource).toContain('pressEnabledDialogButtonByIdentifier(pid, "CancelButton")');
     expect(dialogSource).toContain('pressEnabledDialogButtonByIdentifier(pid, "OKButton")');
+    expect(dialogSource).toContain("repeat with shortcutAttempt from 1 to 5");
     expect(dialogSource).not.toContain("key code 53");
     expect(dialogSource).not.toContain("delay 0.75");
     expect(axSource).toContain("kAXIdentifierAttribute");

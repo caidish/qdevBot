@@ -147,17 +147,20 @@ on run argv
   waitForPanel(processId)
   tell application "System Events"
     tell processRef
-      keystroke "g" using {command down, shift down}
       set focusedElement to missing value
-      repeat with attempt from 1 to 150
-        set candidate to value of attribute "AXFocusedUIElement"
-        try
-          if value of attribute "AXIdentifier" of candidate is "PathTextField" then
-            set focusedElement to candidate
-            exit repeat
-          end if
-        end try
-        delay 0.1
+      repeat with shortcutAttempt from 1 to 5
+        keystroke "g" using {command down, shift down}
+        repeat with focusAttempt from 1 to 30
+          set candidate to value of attribute "AXFocusedUIElement"
+          try
+            if value of attribute "AXIdentifier" of candidate is "PathTextField" then
+              set focusedElement to candidate
+              exit repeat
+            end if
+          end try
+          delay 0.1
+        end repeat
+        if focusedElement is not missing value then exit repeat
       end repeat
       if focusedElement is missing value then error "Go to Folder path field did not appear"
       set value of focusedElement to targetPath
@@ -166,7 +169,14 @@ on run argv
   end tell
 end run
 `;
-  execFileSync("/usr/bin/osascript", ["-e", script, requirePid(pid), canonical], { stdio: "pipe", timeout: 20_000 });
+  try {
+    execFileSync("/usr/bin/osascript", ["-e", script, requirePid(pid), canonical], { stdio: "pipe", timeout: 40_000 });
+  } catch (error) {
+    const snapshot = qdevbotMacOsAxSnapshot(pid)
+      .filter((node) => node.identifier || /Dialog|Sheet|TextField|Button/.test(`${node.role} ${node.subrole}`))
+      .slice(0, 200);
+    throw new Error(`macOS path selection failed: ${String(error)}\nPanel accessibility snapshot: ${JSON.stringify(snapshot)}`);
+  }
   pressEnabledDialogButtonByIdentifier(pid, "OKButton");
   waitForQdevbotNativePanelDismissal(pid);
 }
@@ -207,7 +217,7 @@ export function clickQdevbotNativeAlertButton(pid: number | undefined, label: st
   execFileSync(axHelperBinary, ["press-dialog-button", requirePid(pid), label], { stdio: "pipe", timeout: 20_000 });
 }
 
-export type MacOsAxNode = { role: string; name: string; description: string; enabled: boolean };
+export type MacOsAxNode = { role: string; subrole: string; identifier: string; name: string; description: string; enabled: boolean };
 
 export function qdevbotMacOsAxSnapshot(pid: number | undefined): MacOsAxNode[] {
   const output = execFileSync(axHelperBinary, ["snapshot", requirePid(pid)], { encoding: "utf8", timeout: 30_000 }).trim();

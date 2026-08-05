@@ -255,8 +255,8 @@ struct QDevBotContinuousCaptureMain {
         .filter { window in
           window.owningApplication?.processID == process.processIdentifier
             && window.windowLayer == 0
-            && window.frame.width > 0
-            && window.frame.height > 0
+            && window.frame.width >= 200
+            && window.frame.height >= 200
         }
         .max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height })
       if targetWindow != nil { targetContent = current }

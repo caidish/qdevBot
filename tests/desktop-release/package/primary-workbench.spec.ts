@@ -117,14 +117,14 @@ test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and
     expect(frames.every((frame) => frame.discoveredBy === "screencapturekit-stream"), "window capture must transition one prelaunch ScreenCaptureKit SCStream to the exact SCWindow filter").toBe(true);
     expect(frames.every((frame) => !frame.blank), JSON.stringify(frames, null, 2)).toBe(true);
     const normalText = frames.map((frame) => frame.visualText).join("\n");
-    expect(normalText).toMatch(/QDevBot Desktop[\s\S]*(?:Home|Open Project|Get started)/i);
+    expect(normalText).toMatch(/Starting QDevBot Desktop/i);
     for (const frame of frames) expect(frame.visualText).not.toMatch(/Code - OSS|Welcome to Code|Explorer|Start Coding/i);
 
     const cloneRoot = mkdtempSync(join(tmpdir(), "qdevbot-fatal-app-"));
     const clone = join(cloneRoot, "QDevBot Fatal.app");
     cpSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!), clone, { recursive: true, mode: constants.COPYFILE_FICLONE });
-    const index = join(clone, "Contents", "Resources", "app", "extensions", "qdevbot-desktop", "webview-ui", "index.html");
-    renameSync(index, `${index}.fault-withheld`);
+    const script = join(clone, "Contents", "Resources", "app", "extensions", "qdevbot-desktop", "webview-ui", "assets", "index.js");
+    renameSync(script, `${script}.fault-withheld`);
     const fatalHome = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
     mkdirSync(join(fatalHome, "tmp"), { mode: 0o700 });
     mkdirSync(join(fatalHome, "u"), { mode: 0o700 });

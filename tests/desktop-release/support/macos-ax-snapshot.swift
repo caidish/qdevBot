@@ -3,6 +3,8 @@ import Foundation
 
 struct SnapshotNode: Codable {
     let role: String
+    let subrole: String
+    let identifier: String
     let name: String
     let description: String
     let enabled: Bool
@@ -55,6 +57,8 @@ func walk(
     let isInsideDialog = insideDialog || role == "AXSheet" || subrole.contains("Dialog")
     result.append(SnapshotNode(
         role: role,
+        subrole: subrole,
+        identifier: stringAttribute(element, kAXIdentifierAttribute as CFString),
         name: name,
         description: description,
         enabled: boolAttribute(element, kAXEnabledAttribute as CFString)
