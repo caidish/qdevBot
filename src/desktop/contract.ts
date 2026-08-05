@@ -10,6 +10,8 @@ import type {
   DesktopStructuredStationV1,
 } from "./station-yaml-builder-service.js";
 import type {
+  DesktopInstalledPackageDriverCapabilityInventoryV1,
+  DesktopInstalledPackageDriverObservedParameterReviewV1,
   DesktopStationDriverCapabilityInventoryV1,
   DesktopStationDriverObservedParameterReviewV1,
   DesktopStationDriverReviewedCapability,
@@ -731,6 +733,11 @@ export interface DesktopStationAssistantImportPackageBindingV2 {
   authoritySha256: string;
   reviewId: string;
   reviewedDigest: string;
+  capabilityInventoryId?: string;
+  capabilityReviewId?: string;
+  reviewedParameterPathsSha256?: string;
+  structuredModelSha256?: string;
+  capabilityContextSha256?: string;
 }
 
 export type DesktopStationAssistantImportBindingV2 =
@@ -1444,6 +1451,17 @@ export interface DesktopRequestPayloads {
     reviewToken: string;
     confirmed: true;
   };
+  "station.assistant.driver.package.capability.inspect": {
+    draftId: string;
+    expectedRevision: number;
+    expectedMigrationSha256: string;
+    instrumentName: string;
+  };
+  "station.assistant.driver.package.capability.review.confirm": {
+    expectedInventoryId: string;
+    expectedSuggestedParameterPathsSha256: string;
+    confirmed: boolean;
+  };
   "station.assistant.driver.capability.inspect": {
     draftId: string;
     expectedRevision: number;
@@ -1735,6 +1753,12 @@ export interface DesktopResponsePayloads {
   "station.assistant.driver.package.attach": {
     draft: DesktopStationAssistantDraft;
     attachment: DesktopInstalledPackageDriverAttachment;
+  };
+  "station.assistant.driver.package.capability.inspect": {
+    inventory: DesktopInstalledPackageDriverCapabilityInventoryV1;
+  };
+  "station.assistant.driver.package.capability.review.confirm": {
+    review: DesktopInstalledPackageDriverObservedParameterReviewV1;
   };
   "station.assistant.driver.capability.inspect": { inventory: DesktopStationDriverCapabilityInventoryV1 };
   "station.assistant.driver.capability.review.confirm": { review: DesktopStationDriverObservedParameterReviewV1 };
@@ -2131,6 +2155,8 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.assistant.driver.attachment.list": true,
   "station.assistant.driver.package.review": true,
   "station.assistant.driver.package.attach": true,
+  "station.assistant.driver.package.capability.inspect": true,
+  "station.assistant.driver.package.capability.review.confirm": true,
   "station.assistant.driver.capability.inspect": true,
   "station.assistant.driver.capability.review.confirm": true,
   "station.assistant.driver.capability.list": true,

@@ -3,11 +3,17 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
+import type {
+  DesktopInstalledPackageDriverAuthority,
+  DesktopRuntimeFingerprint,
+  DesktopStationDriverStaticScanV2,
+} from "../../src/desktop/contract.js";
+import { inspectInstalledPackageDriverWithoutImport } from "../../src/desktop/installed-package-driver-service.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
 import {
   DesktopStationDriverCapabilityService,
+  type DesktopInstalledPackageDriverCapabilityInspection,
   type DesktopStationDriverCapabilityInspection,
 } from "../../src/desktop/station-driver-capability-service.js";
 
@@ -25,7 +31,7 @@ beforeAll(() => {
     configDirectory: tempRoot("qdevbot-capability-runtime-"),
   });
   environment.select("conda", dirname(dirname(pythonPath)));
-  const { createdAt: _createdAt, ...fingerprint } = environment.fingerprint();
+  const { createdAt: _createdAt, ...fingerprint } = environment.fingerprint(["qcodes==0.56.0"]);
   expect(fingerprint.packages.qcodes).toBe("0.56.0");
   runtime = fingerprint;
 });
@@ -94,7 +100,171 @@ function service(limits: ConstructorParameters<typeof DesktopStationDriverCapabi
   return new DesktopStationDriverCapabilityService(limits);
 }
 
+function installedPackageInspection(): DesktopInstalledPackageDriverCapabilityInspection {
+  const resolved = inspectInstalledPackageDriverWithoutImport(
+    runtime.environment.pythonPath,
+    runtime.python.sitePackagesRealPaths,
+    "qcodes.instrument_drivers.mock_instruments.MockDAC",
+  );
+  const staticScan: DesktopStationDriverStaticScanV2 = {
+    userDriverCodeExecuted: false,
+    entryPointFound: true,
+    classNames: ["MockDAC"],
+    imports: [],
+    parameterHints: [],
+    publicMethods: [],
+    requiresRuntimeInstantiationForCapabilities: true,
+    constructorState: "inherited-unknown",
+    keywordConstructorArguments: [],
+    requiredKeywordConstructorArguments: [],
+    positionalOnlyConstructorArguments: [],
+    requiredPositionalOnlyArguments: [],
+    variadicPositional: false,
+    variadicKeyword: false,
+  };
+  const authority: DesktopInstalledPackageDriverAuthority = {
+    schemaVersion: "qdevbot.installed-package-driver/1",
+    importedDriverType: resolved.importedDriverType,
+    distribution: resolved.distribution,
+    version: resolved.version,
+    moduleName: resolved.moduleName,
+    className: resolved.className,
+    moduleRelativePath: resolved.moduleRelativePath,
+    moduleSourceSha256: resolved.sourceSha256,
+    moduleSourceSize: resolved.sourceSize,
+    staticScanPolicyRevision: "qdevbot.driver-static-scan/2",
+    staticScanSha256: sha256(canonicalJson(staticScan)),
+    staticScan,
+    runtimeFingerprintHash: runtime.fingerprintHash,
+    pythonExecutableRealPath: runtime.python.executableRealPath,
+    pythonExecutableSha256: runtime.python.executableSha256,
+    packageArtifact: structuredClone(runtime.packageArtifacts[resolved.distribution]!),
+  };
+  const authoritySha256 = sha256(canonicalJson(authority));
+  const driverRevisionId = sha256(canonicalJson({ artifactKind: "installed-package", authoritySha256, authority }));
+  const model: DesktopStructuredStationV1 = {
+    schemaVersion: "qdevbot.station-yaml-builder/1",
+    instruments: [{
+      name: "package_probe",
+      driverRevisionId,
+      init: [{ name: "num_channels", value: { kind: "number", value: 2 } }],
+      parameters: [],
+    }],
+  };
+  return {
+    draftId: "00000000-0000-4000-8000-000000000003",
+    draftRevision: 2,
+    capabilityContextSha256: "9".repeat(64),
+    runtimeFingerprint: runtime,
+    driver: { driverRevisionId, authoritySha256, authority },
+    attachmentReview: {
+      reviewId: "00000000-0000-4000-8000-000000000002",
+      driverRevisionId,
+      authoritySha256,
+      confirmed: true,
+    },
+    model,
+    structuredModelSha256: sha256(canonicalJson(model)),
+    instrumentName: "package_probe",
+  };
+}
+
 describe.sequential("DesktopStationDriverCapabilityService", () => {
+  it("imports an exact installed package driver in the sandbox without copying source and requires a distinct review", async () => {
+    const input = installedPackageInspection();
+    const storagePath = tempRoot("qdevbot-package-capability-persistence-");
+    const provider = service({ storagePath });
+    const inventory = await provider.inspectInstalledPackage(input);
+
+    expect(inventory).toMatchObject({
+      schemaVersion: "qdevbot.station-driver-package-capability/1",
+      artifactKind: "installed-package",
+      driverRevisionId: input.driver.driverRevisionId,
+      authoritySha256: input.driver.authoritySha256,
+      attachmentReviewId: input.attachmentReview.reviewId,
+      draftId: input.draftId,
+      draftRevision: input.draftRevision,
+      capabilityContextSha256: input.capabilityContextSha256,
+      runtimeFingerprintHash: runtime.fingerprintHash,
+      instrumentName: "package_probe",
+      observationStatus: "observed",
+      instrumentInstantiated: true,
+      trustedInventoryCompletion: false,
+      complete: false,
+      runtimeVerified: false,
+      allowedParameterPaths: [],
+      attempts: [],
+      truncation: null,
+    });
+    expect(inventory.suggestedParameterPaths).toEqual(expect.arrayContaining([
+      "IDN", "ch01.voltage", "ch02.voltage", "channels[0].voltage", "channels[1].voltage",
+    ]));
+    expect(readdirSync(join(storagePath, "package-inventories"))).toEqual([`${inventory.inventoryId}.json`]);
+    expect(readdirSync(join(storagePath, "inventories"))).toEqual([]);
+
+    const reviewedParameterPathsSha256 = sha256(canonicalJson(inventory.suggestedParameterPaths));
+    const review = provider.confirmInstalledPackageObservedParameterReview({
+      expectedInventoryId: inventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: reviewedParameterPathsSha256,
+      confirmed: true,
+    });
+    expect(review).toMatchObject({
+      schemaVersion: "qdevbot.station-driver-package-capability-review/1",
+      artifactKind: "installed-package",
+      inventoryId: inventory.inventoryId,
+      authoritySha256: input.driver.authoritySha256,
+      attachmentReviewId: input.attachmentReview.reviewId,
+      reviewedParameterPathsSha256,
+      allowedParameterPaths: inventory.suggestedParameterPaths,
+    });
+    const query = {
+      driverRevisionId: input.driver.driverRevisionId,
+      authoritySha256: input.driver.authoritySha256,
+      attachmentReviewId: input.attachmentReview.reviewId,
+      draftId: input.draftId,
+      draftRevision: input.draftRevision,
+      capabilityContextSha256: input.capabilityContextSha256,
+      runtimeFingerprintHash: runtime.fingerprintHash,
+      structuredModelSha256: input.structuredModelSha256,
+      instrumentName: input.instrumentName,
+    };
+    const restarted = service({ storagePath });
+    expect(restarted.findReviewedInstalledPackageParameterCapability(query)).toEqual({ inventory, review });
+    expect(restarted.findReviewedInstalledPackageParameterCapability({
+      ...query,
+      draftId: "00000000-0000-4000-8000-000000000004",
+    })).toBeNull();
+    expect(restarted.findReviewedInstalledPackageParameterCapability({
+      ...query,
+      draftRevision: query.draftRevision + 1,
+    })).toBeNull();
+    expect(restarted.findReviewedInstalledPackageParameterCapability({
+      ...query,
+      capabilityContextSha256: "8".repeat(64),
+    })).toBeNull();
+  }, 60_000);
+
+  it("rejects installed package authority, attachment review, and model drift before execution", async () => {
+    const input = installedPackageInspection();
+    await expect(service().inspectInstalledPackage({
+      ...input,
+      driver: { ...input.driver, authoritySha256: "0".repeat(64) },
+    })).rejects.toThrow(/authority/i);
+    await expect(service().inspectInstalledPackage({
+      ...input,
+      attachmentReview: { ...input.attachmentReview, reviewId: reviewId },
+      driver: { ...input.driver, authority: { ...input.driver.authority, runtimeFingerprintHash: "0".repeat(64) } },
+    })).rejects.toThrow(/authority/i);
+    await expect(service().inspectInstalledPackage({
+      ...input,
+      attachmentReview: { ...input.attachmentReview, driverRevisionId: "0".repeat(64) },
+    })).rejects.toThrow(/attachment review/i);
+    await expect(service().inspectInstalledPackage({
+      ...input,
+      structuredModelSha256: "0".repeat(64),
+    })).rejects.toThrow(/model hash/i);
+  }, 60_000);
+
   it("uses real QCoDeS 0.56.0 to enumerate loop-generated channels and indexed ChannelTuple paths", async () => {
     const source = [
       "from qcodes.instrument_drivers.mock_instruments import MockDAC",

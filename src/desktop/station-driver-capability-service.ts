@@ -21,7 +21,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import type { DesktopRuntimeFingerprint } from "./contract.js";
+import type {
+  DesktopInstalledPackageDriverAuthority,
+  DesktopRuntimeFingerprint,
+} from "./contract.js";
 import { resolveSelectedPythonLayout } from "./runtime-environment-service.js";
 import type {
   DesktopStationValueV1,
@@ -29,6 +32,7 @@ import type {
 } from "./station-yaml-builder-service.js";
 
 const POLICY_REVISION = "qdevbot.station-driver-capability/1" as const;
+const PACKAGE_POLICY_REVISION = "qdevbot.station-driver-package-capability/1" as const;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}(?:\.[A-Za-z_][A-Za-z0-9_]{0,127})*$/;
@@ -167,6 +171,101 @@ export interface DesktopStationDriverCapabilityInspection {
   instrumentName: string;
 }
 
+export interface DesktopInstalledPackageDriverCapabilityInventoryV1 {
+  schemaVersion: typeof PACKAGE_POLICY_REVISION;
+  artifactKind: "installed-package";
+  inventoryId: string;
+  driverRevisionId: string;
+  authoritySha256: string;
+  attachmentReviewId: string;
+  draftId: string;
+  draftRevision: number;
+  capabilityContextSha256: string;
+  runtimeFingerprintHash: string;
+  qcodesVersion: string;
+  structuredModelSha256: string;
+  structuredInstrumentSha256: string;
+  instrumentName: string;
+  sandbox: DesktopStationDriverCapabilityInventoryV1["sandbox"];
+  policySha256: string;
+  workerSha256: string;
+  observedAt: string;
+  observationStatus: "observed" | "failed";
+  trustedInventoryCompletion: false;
+  complete: false;
+  runtimeVerified: false;
+  instrumentInstantiated: boolean;
+  snapshotUpdateFalse: boolean;
+  externalIoAllowed: false;
+  parameters: DesktopStationDriverParameterCapability[];
+  submodules: Array<{ path: string; kind: "submodule" | "channel-container" | "channel" }>;
+  attempts: DesktopStationDriverCapabilityAttempt[];
+  attemptsTruncated: boolean;
+  issues: string[];
+  truncation: "depth" | "items" | "output" | null;
+  failureCode?: DesktopStationDriverCapabilityFailureCode;
+  suggestedParameterPaths: string[];
+  allowedParameterPaths: string[];
+}
+
+export interface DesktopInstalledPackageDriverObservedParameterReviewV1 {
+  schemaVersion: "qdevbot.station-driver-package-capability-review/1";
+  artifactKind: "installed-package";
+  reviewId: string;
+  inventoryId: string;
+  driverRevisionId: string;
+  authoritySha256: string;
+  attachmentReviewId: string;
+  draftId: string;
+  draftRevision: number;
+  capabilityContextSha256: string;
+  runtimeFingerprintHash: string;
+  structuredModelSha256: string;
+  reviewedParameterPathsSha256: string;
+  reviewer: "local-user";
+  confirmed: true;
+  confirmedAt: string;
+  allowedParameterPaths: string[];
+}
+
+export interface DesktopInstalledPackageDriverCapabilityInspection {
+  draftId: string;
+  draftRevision: number;
+  capabilityContextSha256: string;
+  runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">;
+  driver: {
+    driverRevisionId: string;
+    authoritySha256: string;
+    authority: DesktopInstalledPackageDriverAuthority;
+  };
+  attachmentReview: {
+    reviewId: string;
+    driverRevisionId: string;
+    authoritySha256: string;
+    confirmed: true;
+  };
+  model: DesktopStructuredStationV1;
+  structuredModelSha256: string;
+  instrumentName: string;
+}
+
+export interface DesktopInstalledPackageDriverReviewedCapabilityQuery {
+  driverRevisionId: string;
+  authoritySha256: string;
+  attachmentReviewId: string;
+  draftId: string;
+  draftRevision: number;
+  capabilityContextSha256: string;
+  runtimeFingerprintHash: string;
+  structuredModelSha256: string;
+  instrumentName: string;
+}
+
+export interface DesktopInstalledPackageDriverReviewedCapability {
+  inventory: DesktopInstalledPackageDriverCapabilityInventoryV1;
+  review: DesktopInstalledPackageDriverObservedParameterReviewV1;
+}
+
 export interface DesktopStationDriverCapabilityServiceOptions {
   storagePath?: string;
   sandboxExecutablePath?: string;
@@ -202,6 +301,21 @@ interface NormalizedInspection {
   constructorArguments: Record<string, unknown>;
   sandboxExecutableSha256: string;
 }
+
+interface NormalizedInstalledPackageInspection {
+  input: DesktopInstalledPackageDriverCapabilityInspection;
+  pythonRealPath: string;
+  runtimeRoot: string;
+  baseRuntimeRoot: string;
+  sitePackages: string[];
+  instrument: DesktopStructuredStationV1["instruments"][number];
+  structuredInstrumentSha256: string;
+  constructorArguments: Record<string, unknown>;
+  moduleSourcePath: string;
+  sandboxExecutableSha256: string;
+}
+
+type NormalizedCapabilityInspection = NormalizedInspection | NormalizedInstalledPackageInspection;
 
 interface WorkerResult {
   qcodesVersion: string;
@@ -254,7 +368,7 @@ const CAPABILITY_SANDBOX_PROFILE = `(version 1)
 (deny system-privilege)
 `;
 
-const CAPABILITY_WORKER = String.raw`import contextlib, hashlib, importlib.util, json, math, os, pathlib, re, resource, stat, sys
+const CAPABILITY_WORKER = String.raw`import contextlib, fcntl, hashlib, importlib, importlib.util, json, math, os, pathlib, re, resource, stat, sys
 
 MAX_REQUEST_BYTES = 1024 * 1024
 SAFE_PATH = re.compile(r'^(?:[A-Za-z_]\w*(?:\[\d+\])*)(?:\.[A-Za-z_]\w*(?:\[\d+\])*)*$')
@@ -273,6 +387,31 @@ def hash_file(path, limit):
     if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
         raise ValueError('input changed')
     return str(candidate.resolve(strict=True)), digest
+
+def read_pinned_source(path, expected_hash, limit):
+    flags = os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    descriptor = os.open(path, flags)
+    try:
+        pinned_path = fcntl.fcntl(descriptor, 50, b'\0' * 1024).split(b'\0', 1)[0].decode('utf-8')
+        if pinned_path != path: raise ValueError('package module descriptor escaped reviewed path')
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size < 1 or before.st_size > limit:
+            raise ValueError('unsafe package module input')
+        chunks, remaining = [], before.st_size + 1
+        while remaining > 0:
+            chunk = os.read(descriptor, min(remaining, 65536))
+            if not chunk: break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b''.join(chunks)
+        after = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+    identity_after = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+    if len(raw) != before.st_size or identity_before != identity_after or hashlib.sha256(raw).hexdigest() != expected_hash:
+        raise ValueError('package module changed or hash mismatched')
+    return raw
 
 def apply_limits():
     resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
@@ -490,15 +629,41 @@ instrument_instantiated = False
 snapshot_update_false = False
 failure = None
 try:
-    source_path, source_hash = hash_file(request['sourcePath'], request['maxSourceBytes'])
-    if source_hash != request['sourceSha256']: raise ValueError('source hash mismatch')
     sink = LimitedText()
     with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-        specification = importlib.util.spec_from_file_location(request['moduleName'], source_path)
-        if specification is None or specification.loader is None: raise ImportError('no loader')
-        module = importlib.util.module_from_spec(specification)
-        sys.modules[request['moduleName']] = module
-        specification.loader.exec_module(module)
+        if request['artifactKind'] == 'source':
+            source_path, source_hash = hash_file(request['sourcePath'], request['maxSourceBytes'])
+            if source_hash != request['sourceSha256']: raise ValueError('source hash mismatch')
+            specification = importlib.util.spec_from_file_location(request['moduleName'], source_path)
+            if specification is None or specification.loader is None: raise ImportError('no loader')
+            module = importlib.util.module_from_spec(specification)
+            sys.modules[request['moduleName']] = module
+            specification.loader.exec_module(module)
+        elif request['artifactKind'] == 'installed-package':
+            source_path = request['moduleSourcePath']
+            if not isinstance(source_path, str) or not os.path.isabs(source_path): raise ValueError('invalid package module path')
+            source_bytes = read_pinned_source(source_path, request['moduleSourceSha256'], request['maxSourceBytes'])
+            is_package = pathlib.Path(source_path).name == '__init__.py'
+            parent_name = request['moduleName'].rpartition('.')[0]
+            if parent_name: importlib.import_module(parent_name)
+            class PinnedSourceLoader:
+                def create_module(self, specification): return None
+                def exec_module(self, target): exec(compile(source_bytes, source_path, 'exec', dont_inherit=True), target.__dict__)
+                def get_filename(self, fullname): return source_path
+                def is_package(self, fullname): return is_package
+            loader = PinnedSourceLoader()
+            specification = importlib.util.spec_from_file_location(
+                request['moduleName'],
+                source_path,
+                loader=loader,
+                submodule_search_locations=[str(pathlib.Path(source_path).parent)] if is_package else None,
+            )
+            if specification is None: raise ImportError('no pinned package module specification')
+            module = importlib.util.module_from_spec(specification)
+            sys.modules[request['moduleName']] = module
+            loader.exec_module(module)
+        else:
+            raise ValueError('unknown artifact kind')
         candidate = getattr(module, request['className'])
     if not isinstance(candidate, type) or not issubclass(candidate, Instrument):
         failure = 'not-qcodes-instrument'
@@ -727,6 +892,12 @@ function reviewedCapabilityLookupId(input: DesktopStationDriverReviewedCapabilit
   return sha256(canonicalJson({ policyRevision: POLICY_REVISION, ...input }));
 }
 
+function reviewedInstalledPackageCapabilityLookupId(
+  input: DesktopInstalledPackageDriverReviewedCapabilityQuery,
+): string {
+  return sha256(canonicalJson({ policyRevision: PACKAGE_POLICY_REVISION, ...input }));
+}
+
 function stationValueToPlain(value: DesktopStationValueV1, depth = 0): unknown {
   if (depth > 16) throw new Error("Station model init value exceeds the capability probe depth limit.");
   switch (value.kind) {
@@ -896,8 +1067,11 @@ export class DesktopStationDriverCapabilityService {
   private readonly storagePath: string | null;
   private readonly inventoryStoragePath: string | null;
   private readonly reviewStoragePath: string | null;
+  private readonly packageInventoryStoragePath: string | null;
+  private readonly packageReviewStoragePath: string | null;
   private readonly reviewSigningKey: Buffer;
   private readonly observedInventories = new Map<string, DesktopStationDriverCapabilityInventoryV1>();
+  private readonly observedPackageInventories = new Map<string, DesktopInstalledPackageDriverCapabilityInventoryV1>();
 
   constructor(options: DesktopStationDriverCapabilityServiceOptions = {}) {
     this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? DEFAULT_SANDBOX_EXECUTABLE);
@@ -918,12 +1092,18 @@ export class DesktopStationDriverCapabilityService {
       ensurePrivateDirectory(this.storagePath);
       this.inventoryStoragePath = join(this.storagePath, "inventories");
       this.reviewStoragePath = join(this.storagePath, "reviews");
+      this.packageInventoryStoragePath = join(this.storagePath, "package-inventories");
+      this.packageReviewStoragePath = join(this.storagePath, "package-reviews");
       ensurePrivateDirectory(this.inventoryStoragePath);
       ensurePrivateDirectory(this.reviewStoragePath);
+      ensurePrivateDirectory(this.packageInventoryStoragePath);
+      ensurePrivateDirectory(this.packageReviewStoragePath);
       this.reviewSigningKey = readOrCreateCapabilityKey(this.storagePath);
     } else {
       this.inventoryStoragePath = null;
       this.reviewStoragePath = null;
+      this.packageInventoryStoragePath = null;
+      this.packageReviewStoragePath = null;
       this.reviewSigningKey = randomBytes(32);
     }
   }
@@ -933,6 +1113,16 @@ export class DesktopStationDriverCapabilityService {
     const observation = await this.runWorker(normalized);
     const inventory = this.inventory(normalized, observation);
     this.rememberInventory(inventory);
+    return structuredClone(inventory);
+  }
+
+  async inspectInstalledPackage(
+    input: DesktopInstalledPackageDriverCapabilityInspection,
+  ): Promise<DesktopInstalledPackageDriverCapabilityInventoryV1> {
+    const normalized = this.normalizeInstalledPackageInspection(input);
+    const observation = await this.runInstalledPackageWorker(normalized);
+    const inventory = this.installedPackageInventory(normalized, observation);
+    this.rememberInstalledPackageInventory(inventory);
     return structuredClone(inventory);
   }
 
@@ -983,6 +1173,115 @@ export class DesktopStationDriverCapabilityService {
     const review = { ...attestation, reviewId: this.signReview(attestation) };
     this.persistReviewedCapability(inventory, review);
     return review;
+  }
+
+  confirmInstalledPackageObservedParameterReview(input: {
+    expectedInventoryId: string;
+    expectedSuggestedParameterPathsSha256: string;
+    confirmed: boolean;
+  }): DesktopInstalledPackageDriverObservedParameterReviewV1 {
+    if (input.confirmed !== true) throw new Error("Explicit installed package parameter capability review confirmation is required.");
+    const inventory = this.loadObservedInstalledPackageInventory(input.expectedInventoryId);
+    if (!inventory) throw new Error("Observed installed package parameter inventory is not a current host-owned observation.");
+    if (
+      inventory.schemaVersion !== PACKAGE_POLICY_REVISION || inventory.artifactKind !== "installed-package" ||
+      inventory.inventoryId !== input.expectedInventoryId || !SHA256_PATTERN.test(input.expectedInventoryId)
+    ) throw new Error("Observed installed package parameter inventory changed before review.");
+    if (
+      inventory.observationStatus !== "observed" || inventory.trustedInventoryCompletion !== false ||
+      inventory.complete !== false || inventory.runtimeVerified !== false || inventory.truncation !== null ||
+      inventory.attempts.length !== 0 || inventory.attemptsTruncated || inventory.failureCode !== undefined ||
+      inventory.allowedParameterPaths.length !== 0
+    ) throw new Error("Only a clean but explicitly untrusted installed package observation can be reviewed.");
+    const suggested = [...inventory.suggestedParameterPaths];
+    const reviewedParameterPathsSha256 = sha256(canonicalJson(suggested));
+    if (
+      !SHA256_PATTERN.test(input.expectedSuggestedParameterPathsSha256) ||
+      reviewedParameterPathsSha256 !== input.expectedSuggestedParameterPathsSha256 ||
+      canonicalJson(suggested) !== canonicalJson(inventory.parameters.map((parameter) => parameter.path).sort())
+    ) throw new Error("Observed installed package parameter list changed before review.");
+    const attestation = {
+      schemaVersion: "qdevbot.station-driver-package-capability-review/1" as const,
+      artifactKind: "installed-package" as const,
+      inventoryId: inventory.inventoryId,
+      driverRevisionId: inventory.driverRevisionId,
+      authoritySha256: inventory.authoritySha256,
+      attachmentReviewId: inventory.attachmentReviewId,
+      draftId: inventory.draftId,
+      draftRevision: inventory.draftRevision,
+      capabilityContextSha256: inventory.capabilityContextSha256,
+      runtimeFingerprintHash: inventory.runtimeFingerprintHash,
+      structuredModelSha256: inventory.structuredModelSha256,
+      reviewedParameterPathsSha256,
+      reviewer: "local-user" as const,
+      confirmed: true as const,
+      confirmedAt: new Date().toISOString(),
+      allowedParameterPaths: suggested,
+    };
+    const review = { ...attestation, reviewId: this.signInstalledPackageReview(attestation) };
+    this.persistReviewedInstalledPackageCapability(inventory, review);
+    return review;
+  }
+
+  findReviewedInstalledPackageParameterCapability(
+    input: DesktopInstalledPackageDriverReviewedCapabilityQuery,
+  ): DesktopInstalledPackageDriverReviewedCapability | null {
+    if (
+      !SHA256_PATTERN.test(input.driverRevisionId) || !SHA256_PATTERN.test(input.authoritySha256) ||
+      !UUID_PATTERN.test(input.attachmentReviewId) || !SHA256_PATTERN.test(input.runtimeFingerprintHash) ||
+      !UUID_PATTERN.test(input.draftId) || !Number.isInteger(input.draftRevision) || input.draftRevision < 1 ||
+      !SHA256_PATTERN.test(input.capabilityContextSha256) ||
+      !SHA256_PATTERN.test(input.structuredModelSha256) || !IDENTIFIER_PATTERN.test(input.instrumentName)
+    ) throw new Error("Reviewed installed package Station parameter capability query is invalid.");
+    if (!this.packageReviewStoragePath) return null;
+    const path = join(this.packageReviewStoragePath, `${reviewedInstalledPackageCapabilityLookupId(input)}.json`);
+    if (!existsSync(path)) return null;
+    return this.readReviewedInstalledPackageCapability(path, input);
+  }
+
+  listReviewedInstalledPackageParameterCapabilities(): DesktopInstalledPackageDriverReviewedCapability[] {
+    if (!this.packageReviewStoragePath) return [];
+    const entries = readdirSync(this.packageReviewStoragePath, { withFileTypes: true });
+    if (entries.length > 4_096) throw new Error("Installed package Station capability review inventory exceeds the supported limit.");
+    return entries.map((entry) => {
+      if (!/^[a-f0-9]{64}\.json$/.test(entry.name) || !entry.isFile() || entry.isSymbolicLink()) {
+        throw new Error("Installed package Station capability review inventory contains an unsafe entry.");
+      }
+      const path = join(this.packageReviewStoragePath!, entry.name);
+      const record = this.readReviewedInstalledPackageCapability(path);
+      const query = this.reviewedInstalledPackageCapabilityQuery(record.inventory);
+      if (entry.name !== `${reviewedInstalledPackageCapabilityLookupId(query)}.json`) {
+        throw new Error("Persisted installed package Station capability review lookup identity is corrupt.");
+      }
+      return record;
+    }).sort((left, right) => (
+      right.review.confirmedAt.localeCompare(left.review.confirmedAt)
+      || left.inventory.inventoryId.localeCompare(right.inventory.inventoryId)
+    ));
+  }
+
+  requireReviewedInstalledPackageAllowedParameterPaths(
+    inventory: DesktopInstalledPackageDriverCapabilityInventoryV1,
+    review: DesktopInstalledPackageDriverObservedParameterReviewV1,
+  ): string[] {
+    const { reviewId, ...attestation } = review;
+    const hostInventory = this.observedPackageInventories.get(inventory.inventoryId);
+    const expectedReviewId = this.signInstalledPackageReview(attestation);
+    if (
+      !hostInventory || canonicalJson(hostInventory) !== canonicalJson(inventory) ||
+      review.schemaVersion !== "qdevbot.station-driver-package-capability-review/1" ||
+      review.artifactKind !== "installed-package" || !SHA256_PATTERN.test(reviewId) ||
+      !timingSafeEqual(Buffer.from(reviewId, "hex"), Buffer.from(expectedReviewId, "hex")) ||
+      review.inventoryId !== inventory.inventoryId || review.driverRevisionId !== inventory.driverRevisionId ||
+      review.authoritySha256 !== inventory.authoritySha256 || review.attachmentReviewId !== inventory.attachmentReviewId ||
+      review.draftId !== inventory.draftId || review.draftRevision !== inventory.draftRevision ||
+      review.capabilityContextSha256 !== inventory.capabilityContextSha256 ||
+      review.runtimeFingerprintHash !== inventory.runtimeFingerprintHash ||
+      review.structuredModelSha256 !== inventory.structuredModelSha256 ||
+      review.reviewedParameterPathsSha256 !== sha256(canonicalJson(review.allowedParameterPaths)) ||
+      canonicalJson(review.allowedParameterPaths) !== canonicalJson(inventory.suggestedParameterPaths)
+    ) throw new Error("Reviewed installed package parameter capability attestation is invalid or stale.");
+    return [...review.allowedParameterPaths];
   }
 
   findReviewedParameterCapability(
@@ -1123,6 +1422,92 @@ export class DesktopStationDriverCapabilityService {
     return createHmac("sha256", this.reviewSigningKey).update(canonicalJson(attestation)).digest("hex");
   }
 
+  private rememberInstalledPackageInventory(inventory: DesktopInstalledPackageDriverCapabilityInventoryV1): void {
+    this.observedPackageInventories.set(inventory.inventoryId, structuredClone(inventory));
+    if (this.packageInventoryStoragePath) {
+      writeSignedCapabilityRecord(
+        join(this.packageInventoryStoragePath, `${inventory.inventoryId}.json`),
+        this.reviewSigningKey,
+        inventory,
+      );
+    }
+    while (this.observedPackageInventories.size > 128) {
+      const oldest = this.observedPackageInventories.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.observedPackageInventories.delete(oldest);
+    }
+  }
+
+  private loadObservedInstalledPackageInventory(
+    inventoryId: string,
+  ): DesktopInstalledPackageDriverCapabilityInventoryV1 | undefined {
+    if (!SHA256_PATTERN.test(inventoryId)) return undefined;
+    const memory = this.observedPackageInventories.get(inventoryId);
+    if (memory) return structuredClone(memory);
+    if (!this.packageInventoryStoragePath) return undefined;
+    const path = join(this.packageInventoryStoragePath, `${inventoryId}.json`);
+    if (!existsSync(path)) return undefined;
+    const inventory = readSignedCapabilityRecord<DesktopInstalledPackageDriverCapabilityInventoryV1>(path, this.reviewSigningKey);
+    if (
+      inventory.inventoryId !== inventoryId || inventory.schemaVersion !== PACKAGE_POLICY_REVISION ||
+      inventory.artifactKind !== "installed-package"
+    ) throw new Error("Persisted installed package Station capability inventory identity is corrupt.");
+    this.observedPackageInventories.set(inventoryId, structuredClone(inventory));
+    return inventory;
+  }
+
+  private persistReviewedInstalledPackageCapability(
+    inventory: DesktopInstalledPackageDriverCapabilityInventoryV1,
+    review: DesktopInstalledPackageDriverObservedParameterReviewV1,
+  ): void {
+    if (!this.packageReviewStoragePath) return;
+    const query = this.reviewedInstalledPackageCapabilityQuery(inventory);
+    writeSignedCapabilityRecord(
+      join(this.packageReviewStoragePath, `${reviewedInstalledPackageCapabilityLookupId(query)}.json`),
+      this.reviewSigningKey,
+      { inventory, review } satisfies DesktopInstalledPackageDriverReviewedCapability,
+    );
+  }
+
+  private readReviewedInstalledPackageCapability(
+    path: string,
+    expectedQuery?: DesktopInstalledPackageDriverReviewedCapabilityQuery,
+  ): DesktopInstalledPackageDriverReviewedCapability {
+    const record = readSignedCapabilityRecord<DesktopInstalledPackageDriverReviewedCapability>(path, this.reviewSigningKey);
+    const actualQuery = this.reviewedInstalledPackageCapabilityQuery(record.inventory);
+    if (expectedQuery && canonicalJson(actualQuery) !== canonicalJson(expectedQuery)) {
+      throw new Error("Reviewed installed package Station parameter capability does not match its lookup authority.");
+    }
+    this.observedPackageInventories.set(record.inventory.inventoryId, structuredClone(record.inventory));
+    this.requireReviewedInstalledPackageAllowedParameterPaths(record.inventory, record.review);
+    return structuredClone(record);
+  }
+
+  private reviewedInstalledPackageCapabilityQuery(
+    inventory: DesktopInstalledPackageDriverCapabilityInventoryV1,
+  ): DesktopInstalledPackageDriverReviewedCapabilityQuery {
+    return {
+      driverRevisionId: inventory.driverRevisionId,
+      authoritySha256: inventory.authoritySha256,
+      attachmentReviewId: inventory.attachmentReviewId,
+      draftId: inventory.draftId,
+      draftRevision: inventory.draftRevision,
+      capabilityContextSha256: inventory.capabilityContextSha256,
+      runtimeFingerprintHash: inventory.runtimeFingerprintHash,
+      structuredModelSha256: inventory.structuredModelSha256,
+      instrumentName: inventory.instrumentName,
+    };
+  }
+
+  private signInstalledPackageReview(
+    attestation: Omit<DesktopInstalledPackageDriverObservedParameterReviewV1, "reviewId">,
+  ): string {
+    return createHmac("sha256", this.reviewSigningKey)
+      .update("qdevbot.station-driver-package-capability-review\0")
+      .update(canonicalJson(attestation))
+      .digest("hex");
+  }
+
   private normalizeInspection(input: DesktopStationDriverCapabilityInspection): NormalizedInspection {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Station driver capability inspection is invalid.");
     const driver = input.driver;
@@ -1179,6 +1564,112 @@ export class DesktopStationDriverCapabilityService {
     };
   }
 
+  private normalizeInstalledPackageInspection(
+    input: DesktopInstalledPackageDriverCapabilityInspection,
+  ): NormalizedInstalledPackageInspection {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new Error("Installed package Station capability inspection is invalid.");
+    }
+    const driver = input.driver;
+    const authority = driver?.authority;
+    if (
+      !driver || !authority || authority.schemaVersion !== "qdevbot.installed-package-driver/1" ||
+      !UUID_PATTERN.test(input.draftId) || !Number.isInteger(input.draftRevision) || input.draftRevision < 1 ||
+      !SHA256_PATTERN.test(input.capabilityContextSha256) ||
+      !SHA256_PATTERN.test(driver.driverRevisionId) || !SHA256_PATTERN.test(driver.authoritySha256) ||
+      sha256(canonicalJson(authority)) !== driver.authoritySha256 ||
+      sha256(canonicalJson({ artifactKind: "installed-package", authoritySha256: driver.authoritySha256, authority })) !== driver.driverRevisionId
+    ) throw new Error("Installed package driver authority is invalid.");
+    if (
+      !MODULE_PATTERN.test(authority.moduleName) || !IDENTIFIER_PATTERN.test(authority.className) ||
+      authority.importedDriverType !== `${authority.moduleName}.${authority.className}` ||
+      !/^[a-z0-9][a-z0-9.-]{0,127}$/.test(authority.distribution) || !authority.version || authority.version.length > 128 ||
+      !SHA256_PATTERN.test(authority.moduleSourceSha256) ||
+      !Number.isSafeInteger(authority.moduleSourceSize) || authority.moduleSourceSize < 1 || authority.moduleSourceSize > this.maxSourceBytes ||
+      authority.staticScanPolicyRevision !== "qdevbot.driver-static-scan/2" ||
+      !SHA256_PATTERN.test(authority.staticScanSha256) || sha256(canonicalJson(authority.staticScan)) !== authority.staticScanSha256 ||
+      authority.packageArtifact.version !== authority.version || authority.packageArtifact.editable ||
+      authority.packageArtifact.recordVerified !== true ||
+      !authority.moduleRelativePath || isAbsolute(authority.moduleRelativePath) ||
+      authority.moduleRelativePath.split(/[\\/]/u).some((part) => !part || part === "." || part === "..")
+    ) throw new Error("Installed package driver entry point is invalid.");
+    if (
+      !input.attachmentReview || input.attachmentReview.confirmed !== true ||
+      !UUID_PATTERN.test(input.attachmentReview.reviewId) ||
+      input.attachmentReview.driverRevisionId !== driver.driverRevisionId ||
+      input.attachmentReview.authoritySha256 !== driver.authoritySha256
+    ) throw new Error("Installed package attachment review does not match the exact driver authority.");
+    exactRuntimeIdentity(input.runtimeFingerprint);
+    if (
+      input.runtimeFingerprint.fingerprintHash !== authority.runtimeFingerprintHash ||
+      input.runtimeFingerprint.python.executableRealPath !== authority.pythonExecutableRealPath ||
+      input.runtimeFingerprint.python.executableSha256 !== authority.pythonExecutableSha256 ||
+      canonicalJson(input.runtimeFingerprint.packageArtifacts[authority.distribution]) !== canonicalJson(authority.packageArtifact)
+    ) throw new Error("Installed package authority does not match the selected runtime fingerprint.");
+    if (!SHA256_PATTERN.test(input.structuredModelSha256) || sha256(canonicalJson(input.model)) !== input.structuredModelSha256) {
+      throw new Error("Station structured model hash is invalid.");
+    }
+    if (!input.model || input.model.schemaVersion !== "qdevbot.station-yaml-builder/1" || !Array.isArray(input.model.instruments)) {
+      throw new Error("Station structured model is invalid.");
+    }
+    const matches = input.model.instruments.filter((instrument) => instrument.name === input.instrumentName);
+    if (matches.length !== 1 || !IDENTIFIER_PATTERN.test(input.instrumentName)) {
+      throw new Error("Station capability instrument selection is invalid.");
+    }
+    const instrument = matches[0]!;
+    if (instrument.driverRevisionId !== driver.driverRevisionId) {
+      throw new Error("Station model instrument does not use the reviewed installed package revision.");
+    }
+    const constructorArguments: Record<string, unknown> = { name: instrument.name };
+    if (instrument.address !== undefined) {
+      if (!instrument.address || instrument.address.length > 2_048 || CREDENTIAL_MATERIAL.test(instrument.address)) {
+        throw new Error("Station model address contains unsafe material.");
+      }
+      constructorArguments.address = instrument.address;
+    }
+    if (instrument.port !== undefined) {
+      if (!Number.isInteger(instrument.port) || instrument.port < 1 || instrument.port > 65_535) {
+        throw new Error("Station model port is invalid.");
+      }
+      constructorArguments.port = instrument.port;
+    }
+    if (!Array.isArray(instrument.init) || instrument.init.length > 256) {
+      throw new Error("Station model init arguments are invalid.");
+    }
+    for (const entry of instrument.init) {
+      if (
+        !IDENTIFIER_PATTERN.test(entry.name) || ["name", "address", "port"].includes(entry.name) ||
+        SENSITIVE_KEY.test(entry.name) || entry.name in constructorArguments
+      ) throw new Error("Station model init argument is unsafe or duplicated.");
+      constructorArguments[entry.name] = stationValueToPlain(entry.value);
+    }
+    const candidates = input.runtimeFingerprint.python.sitePackagesRealPaths
+      .map((root) => resolve(root, authority.moduleRelativePath))
+      .filter((candidate) => existsSync(candidate));
+    if (candidates.length !== 1) throw new Error("Installed package module path is unavailable or ambiguous.");
+    const moduleSourcePath = candidates[0]!;
+    const moduleStatus = lstatSync(moduleSourcePath);
+    if (
+      moduleStatus.isSymbolicLink() || !moduleStatus.isFile() || moduleStatus.nlink !== 1 ||
+      moduleStatus.size !== authority.moduleSourceSize || realpathSync(moduleSourcePath) !== moduleSourcePath ||
+      sha256(readFileSync(moduleSourcePath)) !== authority.moduleSourceSha256
+    ) throw new Error("Installed package module no longer matches its reviewed authority.");
+    const pythonRealPath = resolveSelectedPythonLayout(input.runtimeFingerprint.environment.pythonPath).executableRealPath;
+    const sandboxExecutableSha256 = attestSandboxExecutable(this.sandboxExecutablePath);
+    return {
+      input,
+      pythonRealPath,
+      runtimeRoot: input.runtimeFingerprint.python.prefixRealPath,
+      baseRuntimeRoot: input.runtimeFingerprint.python.basePrefixRealPath,
+      sitePackages: [...input.runtimeFingerprint.python.sitePackagesRealPaths],
+      instrument,
+      structuredInstrumentSha256: sha256(canonicalJson(instrument)),
+      constructorArguments,
+      moduleSourcePath,
+      sandboxExecutableSha256,
+    };
+  }
+
   private async runWorker(normalized: NormalizedInspection): Promise<WorkerResult> {
     const runRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-capability-")));
     chmodSync(runRoot, 0o700);
@@ -1190,6 +1681,7 @@ export class DesktopStationDriverCapabilityService {
     writeFileSync(workerPath, CAPABILITY_WORKER, { encoding: "utf8", mode: 0o600 });
     writeFileSync(sourcePath, normalized.input.driver.source, { encoding: "utf8", mode: 0o600 });
     const request = {
+      artifactKind: "source",
       sourcePath,
       sourceSha256: normalized.input.driver.sourceSha256,
       moduleName: normalized.input.driver.moduleName,
@@ -1223,8 +1715,53 @@ export class DesktopStationDriverCapabilityService {
     }
   }
 
+  private async runInstalledPackageWorker(normalized: NormalizedInstalledPackageInspection): Promise<WorkerResult> {
+    const runRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-package-capability-")));
+    chmodSync(runRoot, 0o700);
+    const profilePath = join(runRoot, "capability-profile.sb");
+    const workerPath = join(runRoot, "capability-worker.py");
+    const requestPath = join(runRoot, "request.json");
+    writeFileSync(profilePath, CAPABILITY_SANDBOX_PROFILE, { encoding: "utf8", mode: 0o600 });
+    writeFileSync(workerPath, CAPABILITY_WORKER, { encoding: "utf8", mode: 0o600 });
+    const request = {
+      artifactKind: "installed-package",
+      moduleSourcePath: normalized.moduleSourcePath,
+      moduleSourceSha256: normalized.input.driver.authority.moduleSourceSha256,
+      moduleName: normalized.input.driver.authority.moduleName,
+      className: normalized.input.driver.authority.className,
+      qcodesVersion: normalized.input.runtimeFingerprint.packages.qcodes,
+      sitePackages: normalized.sitePackages,
+      allowedReadRoots: [runRoot, normalized.runtimeRoot, normalized.baseRuntimeRoot],
+      constructorArguments: normalized.constructorArguments,
+      maxDepth: this.maxDepth,
+      maxItems: this.maxItems,
+      maxOutputBytes: this.maxOutputBytes,
+      maxSourceBytes: this.maxSourceBytes,
+    };
+    writeFileSync(requestPath, `${JSON.stringify(request)}\n`, { encoding: "utf8", mode: 0o600 });
+    try {
+      const outcome = await this.spawnWorker(normalized, runRoot, profilePath, workerPath, requestPath);
+      if (outcome.kind === "timeout") return this.failedWorkerResult(normalized, "timeout");
+      if (outcome.kind === "overflow") return this.failedWorkerResult(normalized, "output-budget", "output");
+      if (outcome.kind === "unavailable") return this.failedWorkerResult(normalized, "sandbox-unavailable");
+      if (outcome.kind !== "completed") return this.failedWorkerResult(normalized, "protocol-failed");
+      if (outcome.code !== 0 || outcome.signal || outcome.stderr.length > 0) {
+        return this.failedWorkerResult(normalized, "protocol-failed");
+      }
+      const lines = outcome.stdout.trim().split("\n").filter(Boolean);
+      if (lines.length !== 1) return this.failedWorkerResult(normalized, "protocol-failed");
+      try {
+        return normalizeWorkerResult(JSON.parse(lines[0]!), normalized.input.runtimeFingerprint.packages.qcodes);
+      } catch {
+        return this.failedWorkerResult(normalized, "protocol-failed");
+      }
+    } finally {
+      rmSync(runRoot, { recursive: true, force: true });
+    }
+  }
+
   private spawnWorker(
-    normalized: NormalizedInspection,
+    normalized: NormalizedCapabilityInspection,
     runRoot: string,
     profilePath: string,
     workerPath: string,
@@ -1286,7 +1823,7 @@ export class DesktopStationDriverCapabilityService {
   }
 
   private failedWorkerResult(
-    normalized: NormalizedInspection,
+    normalized: NormalizedCapabilityInspection,
     failureCode: DesktopStationDriverCapabilityFailureCode,
     truncation: WorkerResult["truncation"] = null,
   ): WorkerResult {
@@ -1363,6 +1900,90 @@ export class DesktopStationDriverCapabilityService {
         workerSha256: sha256(CAPABILITY_WORKER),
         attested: true,
       },
+      policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+      workerSha256: sha256(CAPABILITY_WORKER),
+      observedAt: new Date().toISOString(),
+      observationStatus: observationSucceeded ? "observed" : "failed",
+      trustedInventoryCompletion: false,
+      complete: false,
+      runtimeVerified: false,
+      instrumentInstantiated: observation.instrumentInstantiated,
+      snapshotUpdateFalse: observation.snapshotUpdateFalse,
+      externalIoAllowed: false,
+      parameters: structuredClone(observation.parameters),
+      submodules: structuredClone(observation.submodules),
+      attempts: structuredClone(observation.attempts),
+      attemptsTruncated: observation.attemptsTruncated,
+      issues: [...observation.issues],
+      truncation: observation.truncation,
+      ...(observation.failureCode ? { failureCode: observation.failureCode } : {}),
+      suggestedParameterPaths,
+      allowedParameterPaths,
+    };
+  }
+
+  private installedPackageInventory(
+    normalized: NormalizedInstalledPackageInspection,
+    observation: WorkerResult,
+  ): DesktopInstalledPackageDriverCapabilityInventoryV1 {
+    const observationSucceeded = (
+      observation.failureCode === undefined && observation.truncation === null && observation.issues.length === 0 &&
+      observation.attempts.length === 0 && !observation.attemptsTruncated && observation.instrumentInstantiated &&
+      observation.snapshotUpdateFalse
+    );
+    const suggestedParameterPaths = observation.parameters.map((parameter) => parameter.path).sort();
+    const allowedParameterPaths: string[] = [];
+    const sandbox = {
+      providerId: "qdevbot.macos-seatbelt" as const,
+      sandboxExecutablePath: this.sandboxExecutablePath,
+      sandboxExecutableSha256: normalized.sandboxExecutableSha256,
+      policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+      workerSha256: sha256(CAPABILITY_WORKER),
+      attested: true as const,
+    };
+    const identity = {
+      policyRevision: PACKAGE_POLICY_REVISION,
+      artifactKind: "installed-package" as const,
+      driverRevisionId: normalized.input.driver.driverRevisionId,
+      authoritySha256: normalized.input.driver.authoritySha256,
+      attachmentReviewId: normalized.input.attachmentReview.reviewId,
+      draftId: normalized.input.draftId,
+      draftRevision: normalized.input.draftRevision,
+      capabilityContextSha256: normalized.input.capabilityContextSha256,
+      runtimeFingerprintHash: normalized.input.runtimeFingerprint.fingerprintHash,
+      qcodesVersion: observation.qcodesVersion,
+      structuredModelSha256: normalized.input.structuredModelSha256,
+      structuredInstrumentSha256: normalized.structuredInstrumentSha256,
+      instrumentName: normalized.instrument.name,
+      sandbox,
+      limits: {
+        timeoutMs: this.timeoutMs,
+        maxDepth: this.maxDepth,
+        maxItems: this.maxItems,
+        maxOutputBytes: this.maxOutputBytes,
+        maxSourceBytes: this.maxSourceBytes,
+      },
+      observation,
+      trustedInventoryCompletion: false,
+      suggestedParameterPaths,
+      allowedParameterPaths,
+    };
+    return {
+      schemaVersion: PACKAGE_POLICY_REVISION,
+      artifactKind: "installed-package",
+      inventoryId: sha256(canonicalJson(identity)),
+      driverRevisionId: normalized.input.driver.driverRevisionId,
+      authoritySha256: normalized.input.driver.authoritySha256,
+      attachmentReviewId: normalized.input.attachmentReview.reviewId,
+      draftId: normalized.input.draftId,
+      draftRevision: normalized.input.draftRevision,
+      capabilityContextSha256: normalized.input.capabilityContextSha256,
+      runtimeFingerprintHash: normalized.input.runtimeFingerprint.fingerprintHash,
+      qcodesVersion: observation.qcodesVersion,
+      structuredModelSha256: normalized.input.structuredModelSha256,
+      structuredInstrumentSha256: normalized.structuredInstrumentSha256,
+      instrumentName: normalized.instrument.name,
+      sandbox,
       policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
       workerSha256: sha256(CAPABILITY_WORKER),
       observedAt: new Date().toISOString(),

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { arch, platform, tmpdir } from "node:os";
+import { arch, homedir, platform, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   DesktopAdapter,
@@ -4951,6 +4951,153 @@ describe("DesktopAdapter", () => {
     })).toThrow(/capability review/i);
     expect(assistant.getProfileCandidate(draft.draftId).candidate).toBeNull();
   });
+
+  it("derives, sandboxes, reviews, and applies a real installed-package migration without accepting caller model or paths", async () => {
+    const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const runtimeConfig = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-package-capability-runtime-")));
+    const assistantRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-package-capability-assistant-")));
+    roots.push(runtimeConfig, assistantRoot);
+    const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({ configDirectory: runtimeConfig });
+    runtimeEnvironmentService.select("conda", dirname(dirname(pythonPath)));
+    const assistant = new DesktopStationDriverAssistantService(join(assistantRoot, "stations"), () => pythonPath);
+    const { adapter, projectPath } = setup({ runtimeEnvironmentService, stationDriverAssistantService: assistant });
+    const sourcePath = join(projectPath, "real-package-capability.yaml");
+    const importedDriverType = "qcodes.instrument_drivers.mock_instruments.MockDAC";
+    writeFileSync(sourcePath, [
+      "instruments:",
+      "  dac:",
+      `    type: ${importedDriverType}`,
+      "    init:",
+      "      num_channels: 2",
+      "",
+    ].join("\n"), "utf8");
+    const imported = await adapter.handle(request("station.import", { sourcePath, name: "Real package capability" }));
+    const station = (imported.payload as any).station;
+    const opened = await adapter.handle(request("station.assistant.import.open", { stationId: station.stationId }));
+    let draft = (opened.payload as any).draft;
+    const packageReview = await adapter.handle(request("station.assistant.driver.package.review", {
+      draftId: draft.draftId,
+      importedDriverType,
+    }));
+    expect(packageReview).toMatchObject({ ok: true, payload: { review: { userDriverCodeExecuted: false } } });
+    const attached = await adapter.handle(request("station.assistant.driver.package.attach", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: (packageReview.payload as any).review.reviewToken,
+      confirmed: true,
+    }));
+    expect(attached).toMatchObject({ ok: true });
+    draft = (attached.payload as any).draft;
+    const waitingResponse = await adapter.handle(request("station.assistant.import.migration.get", { draftId: draft.draftId }));
+    const waiting = (waitingResponse.payload as any).migration;
+    expect(waiting).toMatchObject({
+      schemaVersion: "qdevbot.station-import-migration/2",
+      status: "waiting-for-capabilities",
+      model: null,
+      instruments: [{ name: "dac", bindingStatus: "capability-review-required" }],
+    });
+
+    const inspected = await adapter.handle(request("station.assistant.driver.package.capability.inspect", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      expectedMigrationSha256: waiting.migrationSha256,
+      instrumentName: "dac",
+    }));
+    expect(inspected).toMatchObject({
+      ok: true,
+      payload: { inventory: {
+        schemaVersion: "qdevbot.station-driver-package-capability/1",
+        artifactKind: "installed-package",
+        instrumentName: "dac",
+        observationStatus: "observed",
+        instrumentInstantiated: true,
+        allowedParameterPaths: [],
+      } },
+    });
+    let inventory = (inspected.payload as any).inventory;
+    expect(inventory.suggestedParameterPaths).toEqual(expect.arrayContaining(["ch01.voltage", "ch02.voltage"]));
+    expect(await adapter.handle({
+      ...request("station.assistant.driver.package.capability.inspect", {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        expectedMigrationSha256: waiting.migrationSha256,
+        instrumentName: "dac",
+      }),
+      payload: {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        expectedMigrationSha256: waiting.migrationSha256,
+        instrumentName: "dac",
+        model: { instruments: [] },
+      },
+    } as DesktopRequest)).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unknown|invalid/i) } });
+    const renamed = await adapter.handle(request("station.assistant.draft.save", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      name: "Real package capability renamed",
+    }));
+    expect(renamed).toMatchObject({ ok: true });
+    draft = (renamed.payload as any).draft;
+    const staleReviewed = await adapter.handle(request("station.assistant.driver.package.capability.review.confirm", {
+      expectedInventoryId: inventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: createHash("sha256").update(canonicalJson(inventory.suggestedParameterPaths)).digest("hex"),
+      confirmed: true,
+    }));
+    expect(staleReviewed).toMatchObject({ ok: true, payload: { review: { artifactKind: "installed-package" } } });
+    const staleMigrationResponse = await adapter.handle(request("station.assistant.import.migration.get", { draftId: draft.draftId }));
+    const staleMigration = (staleMigrationResponse.payload as any).migration;
+    expect(staleMigration).toMatchObject({ status: "waiting-for-capabilities" });
+    const freshInspected = await adapter.handle(request("station.assistant.driver.package.capability.inspect", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      expectedMigrationSha256: staleMigration.migrationSha256,
+      instrumentName: "dac",
+    }));
+    expect(freshInspected).toMatchObject({ ok: true, payload: { inventory: { observationStatus: "observed" } } });
+    inventory = (freshInspected.payload as any).inventory;
+    const reviewed = await adapter.handle(request("station.assistant.driver.package.capability.review.confirm", {
+      expectedInventoryId: inventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: createHash("sha256").update(canonicalJson(inventory.suggestedParameterPaths)).digest("hex"),
+      confirmed: true,
+    }));
+    expect(reviewed).toMatchObject({ ok: true, payload: { review: { artifactKind: "installed-package" } } });
+
+    const readyResponse = await adapter.handle(request("station.assistant.import.migration.get", { draftId: draft.draftId }));
+    const ready = (readyResponse.payload as any).migration;
+    expect(ready).toMatchObject({
+      schemaVersion: "qdevbot.station-import-migration/2",
+      status: "ready",
+      instruments: [{ name: "dac", bindingStatus: "bound" }],
+      bindings: [{
+        artifactKind: "installed-package",
+        capabilityInventoryId: inventory.inventoryId,
+        capabilityReviewId: (reviewed.payload as any).review.reviewId,
+        reviewedParameterPathsSha256: (reviewed.payload as any).review.reviewedParameterPathsSha256,
+        structuredModelSha256: inventory.structuredModelSha256,
+      }],
+      model: { instruments: [{
+        name: "dac",
+        init: [{ name: "num_channels", value: { kind: "number", value: 2 } }],
+      }] },
+      issues: [],
+    });
+    const applied = await adapter.handle(request("station.assistant.import.migration.apply", {
+      draftId: draft.draftId,
+      expectedDraftRevision: draft.revision,
+      expectedCandidateRevision: null,
+      expectedMigrationSha256: ready.migrationSha256,
+      bindings: ready.bindings.map((binding: any) => ({
+        artifactKind: binding.artifactKind,
+        instrumentName: binding.instrumentName,
+        importedDriverType: binding.importedDriverType,
+        attachmentId: binding.attachmentId,
+        driverRevisionId: binding.driverRevisionId,
+        reviewId: binding.reviewId,
+      })),
+    }));
+    if (!applied.ok) throw new Error(applied.error.message);
+    expect(applied).toMatchObject({ ok: true, payload: { candidate: { model: ready.model } } });
+  }, 120_000);
 
   it("prevents a second attached revision from making an imported driver type ambiguous", async () => {
     const { adapter, projectPath } = setup();

@@ -897,10 +897,41 @@ export class DesktopAdapter {
     this.stationDriverCapabilityService = options.stationDriverCapabilityService ?? new DesktopStationDriverCapabilityService({
       storagePath: join(this.configService.configDirectory, "stations", ".capabilities"),
     });
+    if (typeof this.stationDriverAssistantService.setInstalledPackageCapabilityVerifier === "function") {
+      this.stationDriverAssistantService.setInstalledPackageCapabilityVerifier(({
+        binding, model, runtimeFingerprintHash, draftId, draftRevision,
+      }) => {
+      if (
+        !binding.capabilityInventoryId || !binding.capabilityReviewId ||
+        !binding.reviewedParameterPathsSha256 || !binding.structuredModelSha256 || !binding.capabilityContextSha256 ||
+        createHash("sha256").update(canonicalJson(model)).digest("hex") !== binding.structuredModelSha256
+      ) return null;
+      const reviewed = this.stationDriverCapabilityService.findReviewedInstalledPackageParameterCapability({
+        driverRevisionId: binding.driverRevisionId,
+        authoritySha256: binding.authoritySha256,
+        attachmentReviewId: binding.reviewId,
+        draftId,
+        draftRevision,
+        capabilityContextSha256: binding.capabilityContextSha256,
+        runtimeFingerprintHash,
+        structuredModelSha256: binding.structuredModelSha256,
+        instrumentName: binding.instrumentName,
+      });
+      return (
+        reviewed && reviewed.inventory.inventoryId === binding.capabilityInventoryId &&
+        reviewed.review.reviewId === binding.capabilityReviewId &&
+        reviewed.review.reviewedParameterPathsSha256 === binding.reviewedParameterPathsSha256
+      ) ? {
+        capabilityRevisionId: reviewed.review.reviewId,
+        allowedParameterPaths: [...reviewed.review.allowedParameterPaths],
+      } : null;
+      });
+    }
     this.stationImportMigrationService = new DesktopStationImportMigrationService({
       stationRegistry: () => this.requireStationRegistry(),
       stationDraftService: this.stationDraftService,
       driverAssistant: this.stationDriverAssistantService,
+      driverCapabilityService: this.stationDriverCapabilityService,
     });
     this.stationProfileRevisionService = options.stationProfileRevisionService ?? new DesktopStationProfileRevisionService({
       storagePath: join(this.configService.configDirectory, "stations"),
@@ -2070,6 +2101,82 @@ export class DesktopAdapter {
             userDriverCodeExecuted: false,
           });
           return this.success(request, result) as DesktopResponse<M>;
+        }
+        case "station.assistant.driver.package.capability.inspect": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.package.capability.inspect">["payload"];
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload) ||
+            Object.keys(payload).some((key) => ![
+              "draftId", "expectedRevision", "expectedMigrationSha256", "instrumentName",
+            ].includes(key)) || typeof payload.draftId !== "string" ||
+            !Number.isInteger(payload.expectedRevision) || payload.expectedRevision < 1 ||
+            typeof payload.expectedMigrationSha256 !== "string" || !/^[a-f0-9]{64}$/.test(payload.expectedMigrationSha256) ||
+            typeof payload.instrumentName !== "string"
+          ) throw new Error("Installed package capability inspection request is invalid or contains unknown fields.");
+          const inventory = await this.stationImportMigrationService.withInstalledPackageCapabilityInspection(
+            {
+              draftId: payload.draftId,
+              expectedDraftRevision: payload.expectedRevision,
+              expectedMigrationSha256: payload.expectedMigrationSha256,
+              instrumentName: payload.instrumentName,
+            },
+            async (inspection) => {
+              const requirement = `${inspection.driver.authority.distribution}==${inspection.driver.authority.version}`;
+              const { createdAt: _createdAt, ...runtimeFingerprint } = this.runtimeEnvironmentService.fingerprint([requirement]);
+              const observed = await this.stationDriverCapabilityService.inspectInstalledPackage({
+                ...inspection,
+                runtimeFingerprint,
+              });
+              const currentRuntime = this.runtimeEnvironmentService.fingerprint([requirement]);
+              if (currentRuntime.fingerprintHash !== runtimeFingerprint.fingerprintHash) {
+                throw new Error("Installed package runtime changed during capability inspection.");
+              }
+              return observed;
+            },
+          );
+          this.appendAudit("station", inventory.observationStatus === "observed"
+            ? "Installed package driver ran in the macOS capability sandbox; explicit parameter review remains required"
+            : "Installed package driver capability sandbox observation failed closed", {
+            inventoryId: inventory.inventoryId,
+            artifactKind: inventory.artifactKind,
+            driverRevisionId: inventory.driverRevisionId,
+            authoritySha256: inventory.authoritySha256,
+            attachmentReviewId: inventory.attachmentReviewId,
+            runtimeFingerprintHash: inventory.runtimeFingerprintHash,
+            structuredModelSha256: inventory.structuredModelSha256,
+            instrumentName: inventory.instrumentName,
+            observationStatus: inventory.observationStatus,
+            candidatePackageCodeExecuted: true,
+            trustedInventoryCompletion: false,
+            runtimeVerified: false,
+            externalIoAllowed: false,
+          });
+          return this.success(request, { inventory }) as DesktopResponse<M>;
+        }
+        case "station.assistant.driver.package.capability.review.confirm": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.package.capability.review.confirm">["payload"];
+          if (
+            !payload || typeof payload !== "object" || Array.isArray(payload) ||
+            Object.keys(payload).some((key) => ![
+              "expectedInventoryId", "expectedSuggestedParameterPathsSha256", "confirmed",
+            ].includes(key)) || typeof payload.expectedInventoryId !== "string" ||
+            typeof payload.expectedSuggestedParameterPathsSha256 !== "string" || typeof payload.confirmed !== "boolean"
+          ) throw new Error("Installed package capability review request is invalid or contains unknown fields.");
+          const review = this.stationDriverCapabilityService.confirmInstalledPackageObservedParameterReview(payload);
+          this.appendAudit("station", "Observed installed package Station parameter paths explicitly reviewed", {
+            inventoryId: review.inventoryId,
+            reviewId: review.reviewId,
+            artifactKind: review.artifactKind,
+            driverRevisionId: review.driverRevisionId,
+            authoritySha256: review.authoritySha256,
+            attachmentReviewId: review.attachmentReviewId,
+            runtimeFingerprintHash: review.runtimeFingerprintHash,
+            structuredModelSha256: review.structuredModelSha256,
+            reviewedParameterPathsSha256: review.reviewedParameterPathsSha256,
+            trustedInventoryCompletion: false,
+            runtimeVerified: false,
+          });
+          return this.success(request, { review }) as DesktopResponse<M>;
         }
         case "station.assistant.driver.capability.inspect": {
           const payload = request.payload as DesktopRequest<"station.assistant.driver.capability.inspect">["payload"];

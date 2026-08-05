@@ -856,7 +856,8 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
     - [x] Resolve the exact owning distribution and locally defined class without import, bind the selected Python plus version/METADATA/RECORD/installed-files/module hashes, and issue a short-lived one-shot review challenge with re-inspection CAS.
     - [x] Persist a distinct confirmed package-backed Draft attachment/revision with one-shot token, final Draft CAS, no executable source copy, immutable no-replace objects, restart recovery and tamper rejection.
     - [x] Bind exact package attachments into a discriminated import migration v2 without reusing source hashes; keep candidate creation explicitly waiting on package capability review.
-    - [ ] Add explicit package-mode capability/probe authorization, then revalidate package authority through candidate, preview/commit, promotion and runtime startup.
+    - [x] Add explicit package-mode capability observation and local-user review: derive constructor inputs only from the imported Station projection, execute the exact RECORD-backed module in the macOS sandbox, and bind signed evidence to Draft/revision/context, attachment, runtime and model before candidate creation.
+    - [ ] Revalidate package capability authority through preview/commit, promotion, isolated probe and runtime startup.
 - [x] Implement and register the shared-state simulated safety provider; wire fresh health/final readbacks, idempotent Stop/Emergency Stop, persistent safety lock, operation ledger and failure injection.
 - [x] Enforce kernel-mode isolation: analysis kernels never attach Station/QCoDeS/InstrMCP control, while control sessions attach only the frozen Station snapshot and health-verified endpoint.
 - [x] Complete managed runtime install/repair/version attestation, credential references, local-only diagnostics export, Experiment-scoped data provenance and persistent Unix-socket supervisor foundations.

@@ -18,6 +18,10 @@ import type {
 import type { DesktopStationRegistry } from "./station-registry.js";
 import type { DesktopStationDraftService } from "./station-draft-service.js";
 import type { DesktopStationDriverAssistantService } from "./station-driver-assistant-service.js";
+import type {
+  DesktopInstalledPackageDriverCapabilityInspection,
+  DesktopStationDriverCapabilityService,
+} from "./station-driver-capability-service.js";
 import { pinStationImportFile, type PinnedStationImportFile } from "./station-import-file.js";
 import type { DesktopStructuredStationV1 } from "./station-yaml-builder-service.js";
 
@@ -62,6 +66,8 @@ interface DerivedMigration {
   qcodesVersion: string;
   qcodesSchemaSha256: string;
   pythonExecutableSha256: string;
+  capabilityModel: DesktopStructuredStationV1 | null;
+  capabilityContextSha256: string | null;
   sourceGuard: {
     assertUnchanged(): void;
     close(): void;
@@ -73,6 +79,8 @@ export interface DesktopStationImportMigrationServiceOptions {
   stationDraftService: Pick<DesktopStationDraftService, "validate" | "parseValidatedControlDescriptor">;
   driverAssistant: Pick<DesktopStationDriverAssistantService,
     "getDraft" | "getProfileCandidate" | "listDriverAttachments" | "saveImportedProfileCandidate">;
+  driverCapabilityService: Pick<DesktopStationDriverCapabilityService,
+    "findReviewedInstalledPackageParameterCapability">;
 }
 
 /** Backend-owned migration of an imported, immutable Library Station into a
@@ -89,6 +97,72 @@ export class DesktopStationImportMigrationService {
     try {
       derived.sourceGuard.assertUnchanged();
       return { draft: derived.draft, migration: derived.migration };
+    } finally {
+      derived.sourceGuard.close();
+    }
+  }
+
+  async withInstalledPackageCapabilityInspection<T>(input: {
+    draftId: string;
+    expectedDraftRevision: number;
+    expectedMigrationSha256: string;
+    instrumentName: string;
+  }, operation: (
+    inspection: Omit<DesktopInstalledPackageDriverCapabilityInspection, "runtimeFingerprint">,
+  ) => Promise<T>): Promise<T> {
+    const derived = await this.derive(input.draftId);
+    try {
+      if (
+        derived.draft.revision !== input.expectedDraftRevision ||
+        derived.migration.migrationSha256 !== input.expectedMigrationSha256 ||
+        derived.migration.schemaVersion !== PACKAGE_MIGRATION_POLICY_REVISION ||
+        derived.migration.status !== "waiting-for-capabilities" || !derived.capabilityModel
+      ) throw new Error("Installed package capability migration changed; reload it before inspection.");
+      const bindings = derived.migration.bindings.filter((binding) => binding.instrumentName === input.instrumentName);
+      const instruments = derived.migration.instruments.filter((instrument) => instrument.name === input.instrumentName);
+      if (bindings.length !== 1 || instruments.length !== 1 || instruments[0]!.bindingStatus !== "capability-review-required") {
+        throw new Error("Installed package capability instrument is not awaiting review.");
+      }
+      const binding = bindings[0]!;
+      if (binding.artifactKind !== "installed-package") {
+        throw new Error("Installed package capability binding kind changed before inspection.");
+      }
+      const attachments = derived.draft.installedPackageDriverAttachments.filter((attachment) => (
+        attachment.attachmentId === binding.attachmentId && attachment.driverRevisionId === binding.driverRevisionId &&
+        attachment.driverReview.reviewId === binding.reviewId && attachment.driver.authoritySha256 === binding.authoritySha256
+      ));
+      if (attachments.length !== 1) throw new Error("Installed package capability attachment changed before inspection.");
+      const attachment = attachments[0]!;
+      const result = await operation({
+        draftId: derived.draft.draftId,
+        draftRevision: derived.draft.revision,
+        capabilityContextSha256: derived.capabilityContextSha256!,
+        driver: {
+          driverRevisionId: attachment.driverRevisionId,
+          authoritySha256: attachment.driver.authoritySha256,
+          authority: structuredClone(attachment.driver.authority),
+        },
+        attachmentReview: {
+          reviewId: attachment.driverReview.reviewId,
+          driverRevisionId: attachment.driverReview.driverRevisionId,
+          authoritySha256: attachment.driverReview.authoritySha256,
+          confirmed: true,
+        },
+        model: structuredClone(derived.capabilityModel),
+        structuredModelSha256: sha256(canonicalJson(derived.capabilityModel)),
+        instrumentName: input.instrumentName,
+      });
+      derived.sourceGuard.assertUnchanged();
+      const current = await this.derive(input.draftId);
+      try {
+        if (
+          current.draft.revision !== input.expectedDraftRevision ||
+          current.migration.migrationSha256 !== input.expectedMigrationSha256
+        ) throw new Error("Installed package capability migration changed during inspection.");
+      } finally {
+        current.sourceGuard.close();
+      }
+      return result;
     } finally {
       derived.sourceGuard.close();
     }
@@ -497,13 +571,11 @@ export class DesktopStationImportMigrationService {
       }
     }
 
-    const allBound = instruments.every((instrument) => instrument.bindingStatus === "bound");
-    const hardBlocked = issues.some((issue) => issue.severity === "error") ||
-      instruments.some((instrument) => ["ambiguous", "unsupported-package-driver"].includes(instrument.bindingStatus));
-    const awaitingCapabilities = instruments.some((instrument) => instrument.bindingStatus === "capability-review-required");
     const templateByName = new Map(projection.template?.instruments.map((instrument) => [instrument.name, instrument]) ?? []);
     const bindingByName = new Map(bindings.map((binding) => [binding.instrumentName, binding]));
-    const model: DesktopStructuredStationV1 | null = !hardBlocked && allBound && projection.template
+    const initiallyProjectable = !issues.some((issue) => issue.severity === "error") &&
+      instruments.every((instrument) => ["bound", "capability-review-required"].includes(instrument.bindingStatus));
+    const capabilityModel: DesktopStructuredStationV1 | null = initiallyProjectable && projection.template
       ? {
           schemaVersion: "qdevbot.station-yaml-builder/1",
           instruments: sourceInventory.map(({ name }) => {
@@ -521,6 +593,62 @@ export class DesktopStationImportMigrationService {
           }),
         }
       : null;
+    const capabilityContextSha256 = capabilityModel ? sha256(canonicalJson({
+      schemaVersion: "qdevbot.station-import-package-capability-context/1",
+      draftId: draft.draftId,
+      draftRevision: draft.revision,
+      stationId: station.stationId,
+      stationProfileSha256: station.profileHash,
+      qcodesVersion: validation.source.qcodesVersion,
+      qcodesSchemaSha256: validation.source.qcodesSchemaHash,
+      pythonExecutableSha256: validation.source.pythonExecutableSha256,
+      template: projection.template,
+      bindings,
+      model: capabilityModel,
+    })) : null;
+    if (capabilityModel) {
+      const structuredModelSha256 = sha256(canonicalJson(capabilityModel));
+      for (const instrument of instruments) {
+        if (instrument.bindingStatus !== "capability-review-required") continue;
+        const binding = bindingByName.get(instrument.name);
+        if (!binding || binding.artifactKind !== "installed-package") {
+          throw new Error("Imported Station package capability binding disappeared.");
+        }
+        const attachment = draft.installedPackageDriverAttachments.find((candidate) => (
+          candidate.attachmentId === binding.attachmentId && candidate.driverRevisionId === binding.driverRevisionId &&
+          candidate.driver.authoritySha256 === binding.authoritySha256 && candidate.driverReview.reviewId === binding.reviewId
+        ));
+        if (!attachment) throw new Error("Imported Station package capability attachment changed.");
+        const reviewed = this.options.driverCapabilityService.findReviewedInstalledPackageParameterCapability({
+          driverRevisionId: binding.driverRevisionId,
+          authoritySha256: binding.authoritySha256,
+          attachmentReviewId: binding.reviewId,
+          draftId: draft.draftId,
+          draftRevision: draft.revision,
+          capabilityContextSha256: capabilityContextSha256!,
+          runtimeFingerprintHash: attachment.driver.authority.runtimeFingerprintHash,
+          structuredModelSha256,
+          instrumentName: instrument.name,
+        });
+        if (!reviewed) continue;
+        instrument.bindingStatus = "bound";
+        binding.capabilityInventoryId = reviewed.inventory.inventoryId;
+        binding.capabilityReviewId = reviewed.review.reviewId;
+        binding.reviewedParameterPathsSha256 = reviewed.review.reviewedParameterPathsSha256;
+        binding.structuredModelSha256 = structuredModelSha256;
+        binding.capabilityContextSha256 = capabilityContextSha256!;
+        const warningPath = `$.stationYaml.instruments.${instrument.name}.type`;
+        const warningIndex = issues.findIndex((issue) => (
+          issue.code === "IMPORT_PACKAGE_CAPABILITY_REVIEW_REQUIRED" && issue.path === warningPath
+        ));
+        if (warningIndex >= 0) issues.splice(warningIndex, 1);
+      }
+    }
+    const allBound = instruments.every((instrument) => instrument.bindingStatus === "bound");
+    const hardBlocked = issues.some((issue) => issue.severity === "error") ||
+      instruments.some((instrument) => ["ambiguous", "unsupported-package-driver"].includes(instrument.bindingStatus));
+    const awaitingCapabilities = instruments.some((instrument) => instrument.bindingStatus === "capability-review-required");
+    const model: DesktopStructuredStationV1 | null = !hardBlocked && allBound ? capabilityModel : null;
     const status: DesktopStationAssistantImportMigration["status"] = hardBlocked
       ? "blocked"
       : awaitingCapabilities
@@ -581,6 +709,8 @@ export class DesktopStationImportMigrationService {
       qcodesVersion: validation.source.qcodesVersion,
       qcodesSchemaSha256: validation.source.qcodesSchemaHash,
       pythonExecutableSha256: validation.source.pythonExecutableSha256,
+      capabilityModel,
+      capabilityContextSha256,
       sourceGuard,
     };
     } finally {

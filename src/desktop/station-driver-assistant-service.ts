@@ -29,6 +29,7 @@ import type {
   DesktopStationAssistantImportSource,
   DesktopStationAssistantImportAuthority,
   DesktopStationAssistantImportAuthorityV1,
+  DesktopStationAssistantImportPackageBindingV2,
   DesktopStationAssistantProfileCandidate,
   DesktopStationControlDescriptorV1,
   DesktopStationDriverAttachment,
@@ -818,6 +819,13 @@ export class DesktopStationDriverAssistantService {
   private readonly auditPath: string;
   private readonly locksPath: string;
   private readonly transactionsPath: string;
+  private installedPackageCapabilityVerifier: ((input: {
+    binding: DesktopStationAssistantImportPackageBindingV2;
+    model: DesktopStructuredStationV1;
+    runtimeFingerprintHash: string;
+    draftId: string;
+    draftRevision: number;
+  }) => { capabilityRevisionId: string; allowedParameterPaths: string[] } | null) | null = null;
 
   constructor(
     readonly storagePath: string,
@@ -857,6 +865,19 @@ export class DesktopStationDriverAssistantService {
     ensureSafeDirectory(this.auditPath);
     ensureSafeDirectory(this.locksPath);
     ensureSafeDirectory(this.transactionsPath);
+  }
+
+  setInstalledPackageCapabilityVerifier(verifier: (input: {
+    binding: DesktopStationAssistantImportPackageBindingV2;
+    model: DesktopStructuredStationV1;
+    runtimeFingerprintHash: string;
+    draftId: string;
+    draftRevision: number;
+  }) => { capabilityRevisionId: string; allowedParameterPaths: string[] } | null): void {
+    if (this.installedPackageCapabilityVerifier) {
+      throw new Error("Installed package capability verifier is already configured.");
+    }
+    this.installedPackageCapabilityVerifier = verifier;
   }
 
   saveDraft(input: { draftId?: string; expectedRevision?: number; name: string }): DesktopStationAssistantDraft {
@@ -1250,19 +1271,25 @@ export class DesktopStationDriverAssistantService {
         !Number.isInteger(input.expectedCandidateRevision) || input.expectedCandidateRevision < 1
       ))
     ) throw new Error("Station profile candidate identity is invalid.");
-    if (
-      importAuthority?.schemaVersion === "qdevbot.station-import-authority/2" &&
-      importAuthority.bindings.some((binding) => binding.artifactKind === "installed-package")
-    ) {
-      throw new Error("Installed-package migration cannot create a candidate until package capability review authority is attached.");
-    }
-
     const driverRevisionIds = profileCandidateDriverRevisionIds(input.model);
-    const capabilities = this.resolveReviewedStaticCapabilities({
-      draftId: input.draftId,
-      expectedRevision: input.expectedDraftRevision,
-      driverRevisionIds,
-    });
+    const draftSnapshot = this.getDraft(input.draftId);
+    if (draftSnapshot.revision !== input.expectedDraftRevision) {
+      throw new Error("Station draft changed; reload it before saving the profile candidate.");
+    }
+    const packageBindings = importAuthority?.schemaVersion === "qdevbot.station-import-authority/2"
+      ? importAuthority.bindings.filter((binding): binding is DesktopStationAssistantImportPackageBindingV2 => (
+          binding.artifactKind === "installed-package"
+        ))
+      : [];
+    const packageRevisionIds = new Set(packageBindings.map((binding) => binding.driverRevisionId));
+    const sourceDriverRevisionIds = driverRevisionIds.filter((driverRevisionId) => !packageRevisionIds.has(driverRevisionId));
+    const capabilities = sourceDriverRevisionIds.length > 0
+      ? this.resolveReviewedStaticCapabilities({
+          draftId: input.draftId,
+          expectedRevision: input.expectedDraftRevision,
+          driverRevisionIds: sourceDriverRevisionIds,
+        })
+      : [];
     const candidateParameterPaths = new Map<string, Set<string>>();
     for (const instrument of input.model.instruments) {
       const paths = candidateParameterPaths.get(instrument.driverRevisionId) ?? new Set<string>();
@@ -1283,6 +1310,69 @@ export class DesktopStationDriverAssistantService {
         ])].sort(),
       },
     ]));
+    const moduleRevisionIds = new Map(capabilities.map((capability) => [
+      capability.binding.moduleName,
+      capability.driver.driverRevisionId,
+    ]));
+    const packageCapabilityReviewIds = new Map<string, Set<string>>();
+    for (const binding of packageBindings) {
+      const attachment = draftSnapshot.installedPackageDriverAttachments.find((candidate) => (
+        candidate.attachmentId === binding.attachmentId && candidate.driverRevisionId === binding.driverRevisionId &&
+        candidate.driver.authoritySha256 === binding.authoritySha256 && candidate.driverReview.reviewId === binding.reviewId
+      ));
+      const instrument = input.model.instruments.find((candidate) => candidate.name === binding.instrumentName);
+      if (!attachment || !instrument || instrument.driverRevisionId !== binding.driverRevisionId) {
+        throw new Error("Installed-package migration capability binding no longer matches the Draft model.");
+      }
+      const reviewed = this.installedPackageCapabilityVerifier?.({
+        binding,
+        model: input.model,
+        runtimeFingerprintHash: attachment.driver.authority.runtimeFingerprintHash,
+        draftId: draftSnapshot.draftId,
+        draftRevision: draftSnapshot.revision,
+      });
+      if (!reviewed) {
+        throw new Error("Installed-package migration cannot create a candidate until package capability review authority is attached.");
+      }
+      const previousModuleRevisionId = moduleRevisionIds.get(attachment.driver.authority.moduleName);
+      if (previousModuleRevisionId && previousModuleRevisionId !== binding.driverRevisionId) {
+        throw new Error("Station references different immutable drivers with the same Python module name.");
+      }
+      moduleRevisionIds.set(attachment.driver.authority.moduleName, binding.driverRevisionId);
+      const reviewIds = packageCapabilityReviewIds.get(binding.driverRevisionId) ?? new Set<string>();
+      reviewIds.add(reviewed.capabilityRevisionId);
+      packageCapabilityReviewIds.set(binding.driverRevisionId, reviewIds);
+      const existing = capabilityMap.get(binding.driverRevisionId);
+      const allowedInitKeys = [...new Set([
+        ...(existing?.allowedInitKeys ?? []),
+        ...instrument.init.map((entry) => entry.name),
+      ])].sort();
+      const requiredInitKeys = existing
+        ? existing.requiredInitKeys.filter((name) => instrument.init.some((entry) => entry.name === name))
+        : instrument.init.map((entry) => entry.name).sort();
+      capabilityMap.set(binding.driverRevisionId, {
+        driverRevisionId: binding.driverRevisionId,
+        capabilityRevisionId: sha256(canonicalJson({
+          policyRevision: "qdevbot.station-driver-package-capability-set/1",
+          reviewIds: [...reviewIds].sort(),
+        })),
+        moduleName: attachment.driver.authority.moduleName,
+        className: attachment.driver.authority.className,
+        allowedInitKeys,
+        requiredInitKeys,
+        allowsAddress: Boolean(existing?.allowsAddress || instrument.address !== undefined),
+        requiresAddress: existing ? existing.requiresAddress && instrument.address !== undefined : instrument.address !== undefined,
+        allowsPort: Boolean(existing?.allowsPort || instrument.port !== undefined),
+        requiresPort: existing ? existing.requiresPort && instrument.port !== undefined : instrument.port !== undefined,
+        allowedParameterPaths: [...new Set([
+          ...(existing?.allowedParameterPaths ?? []),
+          ...reviewed.allowedParameterPaths,
+        ])].sort(),
+        reservedAliasNames: [],
+        capabilityEvidence: "reviewed-runtime-observation",
+        runtimeVerified: false,
+      });
+    }
     const normalizedModel = new DesktopStationYamlBuilderService((driverRevisionId) => {
       const capability = capabilityMap.get(driverRevisionId);
       if (!capability) throw new Error("Station model references an unresolved reviewed driver capability.");
@@ -1351,9 +1441,6 @@ export class DesktopStationDriverAssistantService {
       throw new Error("Imported Station profile candidate is missing its migration authority.");
     }
     const packageAuthority = authority.schemaVersion === "qdevbot.station-import-authority/2";
-    if (packageAuthority && authority.bindings.some((binding) => binding.artifactKind === "installed-package")) {
-      throw new Error("Installed-package migration authority is missing its required capability review.");
-    }
     exactKeys(authority as unknown as Record<string, unknown>, [
       "schemaVersion", "stationId", "stationProfileSha256", "controlDescriptorSha256", "migrationPolicyRevision",
       "migrationSha256", "qcodesVersion", "qcodesSchemaSha256", "pythonExecutableSha256", "bindings",
@@ -1383,7 +1470,11 @@ export class DesktopStationDriverAssistantService {
       const binding = bindings[index]!;
       const installedPackageBinding = "artifactKind" in binding && binding.artifactKind === "installed-package";
       exactKeys(binding as unknown as Record<string, unknown>, installedPackageBinding
-        ? ["artifactKind", "instrumentName", "importedDriverType", "attachmentId", "driverRevisionId", "authoritySha256", "reviewId", "reviewedDigest"]
+        ? [
+            "artifactKind", "instrumentName", "importedDriverType", "attachmentId", "driverRevisionId", "authoritySha256",
+            "reviewId", "reviewedDigest", "capabilityInventoryId", "capabilityReviewId",
+            "reviewedParameterPathsSha256", "structuredModelSha256", "capabilityContextSha256",
+          ]
         : packageAuthority
           ? ["artifactKind", "instrumentName", "importedDriverType", "attachmentId", "driverRevisionId", "sourceSha256", "reviewId", "reviewedDigest"]
           : ["instrumentName", "importedDriverType", "attachmentId", "driverRevisionId", "sourceSha256", "reviewId", "reviewedDigest"],
@@ -1395,7 +1486,15 @@ export class DesktopStationDriverAssistantService {
         !/^[a-f0-9]{64}$/.test(binding.reviewedDigest)
       ) throw new Error("Imported Station driver binding is invalid or incomplete.");
       if (installedPackageBinding) {
-        if (!/^[a-f0-9]{64}$/.test(binding.authoritySha256)) {
+        if (
+          !/^[a-f0-9]{64}$/.test(binding.authoritySha256) ||
+          !/^[a-f0-9]{64}$/.test(binding.capabilityInventoryId ?? "") ||
+          !/^[a-f0-9]{64}$/.test(binding.capabilityReviewId ?? "") ||
+          !/^[a-f0-9]{64}$/.test(binding.reviewedParameterPathsSha256 ?? "") ||
+          !/^[a-f0-9]{64}$/.test(binding.structuredModelSha256 ?? "") ||
+          !/^[a-f0-9]{64}$/.test(binding.capabilityContextSha256 ?? "") ||
+          binding.structuredModelSha256 !== sha256(canonicalJson(model))
+        ) {
           throw new Error("Imported Station package binding is invalid or incomplete.");
         }
         const attachment = (draft.installedPackageDriverAttachments ?? []).find((candidate) => candidate.attachmentId === binding.attachmentId);
@@ -1406,7 +1505,14 @@ export class DesktopStationDriverAssistantService {
           attachment.reviewId !== binding.reviewId || driver.authoritySha256 !== binding.authoritySha256 ||
           review.reviewedDigest !== binding.reviewedDigest ||
           driver.authority.importedDriverType !== binding.importedDriverType ||
-          modelByName.get(binding.instrumentName)?.driverRevisionId !== binding.driverRevisionId
+          modelByName.get(binding.instrumentName)?.driverRevisionId !== binding.driverRevisionId ||
+          !this.installedPackageCapabilityVerifier?.({
+            binding,
+            model,
+            runtimeFingerprintHash: driver.authority.runtimeFingerprintHash,
+            draftId: draft.draftId,
+            draftRevision: draft.revision,
+          })
         ) throw new Error("Imported Station package binding no longer matches its exact reviewed attachment.");
         continue;
       }
