@@ -440,6 +440,19 @@ describe("primary Workbench executable source architecture", () => {
       return node.initializer.elements.flatMap((element) => ts.isStringLiteral(element) ? [element.text] : []);
     });
     expect(fatalActions).toEqual(["Retry", "Diagnostics", "Quit"]);
+    const startupTimeouts = calls(host, "setTimeout").filter((call) => expressionName(call.expression) === "window.setTimeout");
+    expect(startupTimeouts, "a WebApp that never reports ready must leave the skeleton for the fatal recovery surface").toHaveLength(1);
+    expect(startupTimeouts[0].arguments[1]?.getText(host)).toBe("8000");
+    expect(startupTimeouts[0].getText(host)).toContain("showFatalError('QDevBot WebApp did not report ready within 8 seconds.')");
+    const startupTimeoutStarts = calls(host, "startRendererStartupTimeout");
+    expect(startupTimeoutStarts, "initial mount and each renderer reload must arm the startup deadline").toHaveLength(2);
+    const mount = calls(host, "mountTo");
+    expect(mount).toHaveLength(1);
+    expect(startupTimeoutStarts.some((call) => call.getStart(host) > mount[0].getStart(host))).toBe(true);
+    expect(host.getText()).toContain("if (root.getAttribute('data-qdevbot-state') === 'fatal') return");
+    expect(host.getText()).toContain("stopRendererStartupTimeout();");
+    expect(host.getText()).toContain("void rotate(cause).catch(error => showFatalError");
+    expect(host.getText()).not.toContain("void rotate(cause).then(async");
     const closeWindowBindings = calls(host, "registerKeybindingRule").filter((call) => (
       ts.isObjectLiteralExpression(call.arguments[0])
       && call.arguments[0].properties.some((property) => (

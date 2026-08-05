@@ -26,16 +26,17 @@
  
  declare global {
  	var __qdevbotAttachWorkbenchServices: ((services: unknown) => void) | undefined;
-@@ -71,6 +71,8 @@
+@@ -71,6 +71,9 @@
  	let bridgeGeneration = 1;
  	let deliverToWebview: ((message: unknown) => Promise<boolean>) | undefined;
  	let webviewReady = false;
 +	let rendererMonitor: number | undefined;
 +	let rendererAttestationPending = false;
++	let rendererStartupTimeout: number | undefined;
  	let attachmentReady: Promise<void> | undefined;
  	const queuedDeliveries: unknown[] = [];
  	const sendToWebview = (message: unknown): void => {
-@@ -154,9 +156,9 @@
+@@ -154,9 +157,9 @@
  				terminalProjectPath.title = project.path;
  				terminalContext.hidden = false;
  				root.setAttribute('data-qdevbot-state', 'terminal');
@@ -47,7 +48,7 @@
  					activeTerminalProjectPath = project.path;
  				}
  			} catch (error) {
-@@ -241,6 +243,73 @@
+@@ -241,6 +244,85 @@
  		rotateBridge(cause);
  		await attachGeneration();
  	};
@@ -56,9 +57,14 @@
 +		rendererMonitor = undefined;
 +		rendererAttestationPending = false;
 +	};
++	const stopRendererStartupTimeout = (): void => {
++		if (rendererStartupTimeout !== undefined) window.clearTimeout(rendererStartupTimeout);
++		rendererStartupTimeout = undefined;
++	};
 +	let webview: QdevbotWebviewElement;
 +	const showFatalError = (message: string): void => {
 +		stopRendererMonitor();
++		stopRendererStartupTimeout();
 +		webviewReady = false;
 +		root.setAttribute('data-qdevbot-state', 'fatal');
 +		if (root.querySelector('[data-qdevbot-fatal]')) return;
@@ -100,6 +106,13 @@
 +		root.appendChild(fatal);
 +		fatal.querySelector<HTMLButtonElement>('[data-qdevbot-fatal-action="Retry"]')?.focus();
 +	};
++	const startRendererStartupTimeout = (): void => {
++		stopRendererStartupTimeout();
++		rendererStartupTimeout = window.setTimeout(() => {
++			rendererStartupTimeout = undefined;
++			if (!webviewReady) showFatalError('QDevBot WebApp did not report ready within 8 seconds.');
++		}, 8000);
++	};
 +	const startRendererMonitor = async (): Promise<void> => {
 +		stopRendererMonitor();
 +		const frame = slot.querySelector<HTMLIFrameElement>(':scope > iframe.webview');
@@ -121,7 +134,7 @@
  	let extensionRecoveryPending = false;
  	services.registerExtensionHostLifecycle((state) => {
  		if (state === 'failed') {
-@@ -259,7 +328,7 @@
+@@ -259,7 +341,7 @@
  		});
  	});
  
@@ -130,25 +143,39 @@
  		providedViewType: 'qdevbot.primaryWorkbench',
  		title: 'QDevBot Desktop',
  		options: { disableServiceWorker: false },
-@@ -278,6 +347,7 @@
+@@ -274,8 +356,16 @@
+ 				if (inbound.channel === 'webview-ready') {
+-					await attachmentReady;
++					try {
++						await attachmentReady;
++					} catch (error) {
++						showFatalError(String((error as Error).message ?? error));
++						return;
++					}
++					if (root.getAttribute('data-qdevbot-state') === 'fatal') return;
++					stopRendererStartupTimeout();
+ 					webviewReady = true;
+ 					for (const queued of queuedDeliveries.splice(0)) await send(queued);
  					root.setAttribute('data-qdevbot-state', 'live');
  					root.querySelector('[data-qdevbot-skeleton]')?.remove();
  					terminalLauncher.disabled = false;
 +					void startRendererMonitor().catch(error => showFatalError(String((error as Error).message ?? error)));
  					return;
- 				}
- 				if (inbound.channel === 'desktop-request' && inbound.request) {
-@@ -305,6 +375,7 @@
- 				}
- 			},
+@@ -307,10 +397,8 @@
  			onReload() {
 +				stopRendererMonitor();
  				webviewReady = false;
++				startRendererStartupTimeout();
  				const cause = requestedReloadCause ?? 'reload';
  				requestedReloadCause = undefined;
-@@ -315,45 +386,7 @@
- 				});
+-				void rotate(cause).then(async () => {
+-					if (!deliverToWebview) return;
+-					webviewReady = true;
+-					for (const queued of queuedDeliveries.splice(0)) await deliverToWebview(queued);
+-				});
++				void rotate(cause).catch(error => showFatalError(String((error as Error).message ?? error)));
  			},
+@@ -317,43 +405,5 @@
  			onFatalError(message: string) {
 -				root.setAttribute('data-qdevbot-state', 'fatal');
 -				if (root.querySelector('[data-qdevbot-fatal]')) return;
@@ -193,6 +220,12 @@
  			},
  		},
  	});
+@@ -374,4 +424,5 @@
+ 	await attachGeneration();
+ 	webview.mountTo(slot, services.targetWindow);
++	startRendererStartupTimeout();
+ 	await safetyChrome.refresh();
+ }
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 @@ -1,3 +1,5 @@
