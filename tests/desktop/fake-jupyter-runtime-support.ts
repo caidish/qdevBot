@@ -210,7 +210,7 @@ export function writeBarrieredFakeJupyterRuntime(
     "  process.exit(0);",
     "}",
     "const configPath = configArgument.slice('--config='.length);",
-    "append(spawnLedgerPath, { pid: process.pid, configPath, phase: 'spawned-before-config-open' });",
+    "append(spawnLedgerPath, { pid: process.pid, configPath, phase: 'spawned-before-config-open', pythonDontWriteBytecode: process.env.PYTHONDONTWRITEBYTECODE || null });",
     "append(candidateJournalPath, { phase: 'child-spawned', pid: process.pid, configPath });",
     "fs.writeFileSync(spawnedPath, JSON.stringify({ pid: process.pid, configPath }));",
     "const waitForConsumption = setInterval(() => {",

@@ -2496,6 +2496,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         LANG: process.env.LANG ?? "en_US.UTF-8",
         PATH: `${this.pythonScriptsPath ?? dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
         PYTHONNOUSERSITE: "1",
+        PYTHONDONTWRITEBYTECODE: "1",
         MPLBACKEND: "Agg",
         JUPYTER_PATH: requestedJupyterPath,
         JUPYTER_RUNTIME_DIR: requestedJupyterRuntime,

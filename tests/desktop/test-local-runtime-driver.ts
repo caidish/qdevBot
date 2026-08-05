@@ -2600,6 +2600,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const winnerRuntimeBeforeLoser = exactFilesystemManifest(runtimeA);
       const spawnBeforeLoser = jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath);
       expect.soft(spawnBeforeLoser, "only the synchronously reserved Project A start may spawn").toHaveLength(1);
+      expect.soft(spawnBeforeLoser[0]).toMatchObject({ pythonDontWriteBytecode: "1" });
       const requestBeforeLoser = exactFilesystemManifest(fakeRuntime.requestLedgerPath);
 
       expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
