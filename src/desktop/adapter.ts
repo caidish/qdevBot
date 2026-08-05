@@ -68,6 +68,7 @@ import { DesktopStationDraftService } from "./station-draft-service.js";
 import { readPinnedStationImportFile } from "./station-import-file.js";
 import { DesktopStationImportMigrationService } from "./station-import-migration-service.js";
 import { DesktopStationDriverAssistantService } from "./station-driver-assistant-service.js";
+import { DesktopInstalledPackageDriverService } from "./installed-package-driver-service.js";
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "./station-promotion-service.js";
 import { isReviewedStationSafetyProviderPackageAvailable } from "./station-safety-provider-package-loader.js";
@@ -532,6 +533,7 @@ export interface DesktopAdapterOptions {
   stationRegistry?: DesktopStationRegistry;
   stationDraftService?: DesktopStationDraftService;
   stationDriverAssistantService?: DesktopStationDriverAssistantService;
+  installedPackageDriverService?: DesktopInstalledPackageDriverService;
   stationDriverCapabilityService?: DesktopStationDriverCapabilityService;
   stationProfileRevisionService?: DesktopStationProfileRevisionService;
   stationPromotionService?: DesktopStationPromotionService;
@@ -820,6 +822,7 @@ export class DesktopAdapter {
   private readonly credentialStore: DesktopCredentialStore;
   private readonly stationDraftService: DesktopStationDraftService;
   private readonly stationDriverAssistantService: DesktopStationDriverAssistantService;
+  private readonly installedPackageDriverService: DesktopInstalledPackageDriverService;
   private readonly stationDriverCapabilityService: DesktopStationDriverCapabilityService;
   private readonly stationProfileRevisionService: DesktopStationProfileRevisionService;
   private readonly stationImportMigrationService: DesktopStationImportMigrationService;
@@ -887,6 +890,10 @@ export class DesktopAdapter {
       join(this.configService.configDirectory, "stations"),
       () => this.runtimeEnvironmentService.getSelectedPythonPath(),
     );
+    this.installedPackageDriverService = options.installedPackageDriverService ?? new DesktopInstalledPackageDriverService({
+      driverAssistant: this.stationDriverAssistantService,
+      runtimeEnvironmentService: this.runtimeEnvironmentService,
+    });
     this.stationDriverCapabilityService = options.stationDriverCapabilityService ?? new DesktopStationDriverCapabilityService({
       storagePath: join(this.configService.configDirectory, "stations", ".capabilities"),
     });
@@ -2034,6 +2041,21 @@ export class DesktopAdapter {
             throw new Error("Driver attachment list request contains unknown fields.");
           }
           return this.success(request, this.stationDriverAssistantService.listDriverAttachments(payload.draftId)) as DesktopResponse<M>;
+        }
+        case "station.assistant.driver.package.review": {
+          const payload = request.payload as DesktopRequest<"station.assistant.driver.package.review">["payload"];
+          const review = await this.installedPackageDriverService.review(payload);
+          this.appendAudit("station", "Installed package driver reviewed without import", {
+            draftId: review.draftId,
+            draftRevision: review.draftRevision,
+            importedDriverType: review.authority.importedDriverType,
+            distribution: review.authority.distribution,
+            distributionVersion: review.authority.version,
+            moduleSourceSha256: review.authority.moduleSourceSha256,
+            runtimeFingerprintHash: review.authority.runtimeFingerprintHash,
+            userDriverCodeExecuted: false,
+          });
+          return this.success(request, { review }) as DesktopResponse<M>;
         }
         case "station.assistant.driver.capability.inspect": {
           const payload = request.payload as DesktopRequest<"station.assistant.driver.capability.inspect">["payload"];

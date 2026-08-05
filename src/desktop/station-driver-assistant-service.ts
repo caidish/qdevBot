@@ -2119,7 +2119,28 @@ export class DesktopStationDriverAssistantService {
     } as DesktopStationDriverRevisionWithSource;
   }
 
-  private async scanSource(source: string, sourceFileName: string, className: string): Promise<DesktopStationDriverStaticScanV2> {
+  async inspectStaticSourceWithoutExecution(input: {
+    source: string;
+    className: string;
+    pythonPath: string;
+  }): Promise<DesktopStationDriverStaticScanV2> {
+    exactKeys(input as unknown as Record<string, unknown>, ["source", "className", "pythonPath"], "Static driver source inspection request");
+    if (
+      typeof input.source !== "string" || input.source.includes("\0") || Buffer.byteLength(input.source) < 1 ||
+      Buffer.byteLength(input.source) > MAX_DRIVER_SOURCE_BYTES || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(input.className)
+    ) throw new Error("Static driver source inspection input is invalid.");
+    if (typeof input.pythonPath !== "string" || input.pythonPath !== this.pythonPath()) {
+      throw new Error("Selected Python runtime changed before static driver source inspection.");
+    }
+    return this.scanSource(input.source, "package_driver.py", input.className, input.pythonPath);
+  }
+
+  private async scanSource(
+    source: string,
+    sourceFileName: string,
+    className: string,
+    exactPythonPath?: string,
+  ): Promise<DesktopStationDriverStaticScanV2> {
     const root = join(this.storagePath, `.scan-${randomUUID()}`);
     mkdirSync(root, { recursive: false, mode: 0o700 });
     const sourcePath = join(root, sourceFileName);
@@ -2167,7 +2188,7 @@ export class DesktopStationDriverAssistantService {
       "print(json.dumps(result, sort_keys=True))",
     ].join("\n");
     try {
-      const pythonPath = this.pythonPath();
+      const pythonPath = exactPythonPath ?? this.pythonPath();
       const { stdout } = await execFileAsync(pythonPath, ["-I", "-S", "-B", "-c", script, sourcePath, className], {
         timeout: 10_000,
         maxBuffer: 1024 * 1024,

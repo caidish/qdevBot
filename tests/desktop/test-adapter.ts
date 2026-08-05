@@ -36,6 +36,7 @@ import { DesktopStationPromotionService } from "../../src/desktop/station-promot
 import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
 import { DesktopStationConnectivityService } from "../../src/desktop/station-connectivity-service.js";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
+import { DesktopInstalledPackageDriverService } from "../../src/desktop/installed-package-driver-service.js";
 import { DesktopStationDraftService } from "../../src/desktop/station-draft-service.js";
 import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support.mjs";
 import { GoalStore } from "../../src/goal/store.js";
@@ -211,6 +212,7 @@ function setup(options: {
   stationDriverProbeService?: DesktopStationDriverProbeService;
   stationConnectivityService?: DesktopStationConnectivityService;
   stationDriverAssistantService?: DesktopStationDriverAssistantService;
+  installedPackageDriverService?: DesktopInstalledPackageDriverService;
   frozenControlDescriptor?: DesktopStationControlDescriptorV1;
   liveObservability?: DesktopLiveObservabilitySnapshot;
   eventObserver?: (event: DesktopEvent) => void;
@@ -358,6 +360,7 @@ function setup(options: {
     stationDriverProbeService: options.stationDriverProbeService,
     stationConnectivityService: options.stationConnectivityService,
     stationDriverAssistantService: options.stationDriverAssistantService,
+    installedPackageDriverService: options.installedPackageDriverService,
     stationRegistry,
     recentProjects: new DesktopRecentProjects(join(projectPath, "recent-projects.json")),
     agentStateDirectory,
@@ -467,6 +470,7 @@ describe("DesktopAdapter", () => {
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.stage");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.detach");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.attachment.list");
+    expect((response.payload as any).capabilities).toContain("station.assistant.driver.package.review");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.inspect");
     expect((response.payload as any).capabilities).toContain("station.assistant.driver.capability.review.confirm");
     expect((response.payload as any).capabilities).toContain("station.assistant.draft.list");
@@ -4016,6 +4020,81 @@ describe("DesktopAdapter", () => {
     expect(await adapter.handle(request("station.assistant.driver.get", { draftId: draft.draftId }))).toMatchObject({
       ok: true,
       payload: { driver: { driverRevisionId: first.driver.driverRevisionId } },
+    });
+  });
+
+  it("routes installed-package review as a no-execution backend authority", async () => {
+    const review = {
+      schemaVersion: "qdevbot.installed-package-driver-review/1" as const,
+      draftId: "11111111-1111-4111-8111-111111111111",
+      draftRevision: 3,
+      authority: {
+        schemaVersion: "qdevbot.installed-package-driver/1" as const,
+        importedDriverType: "qcodes.instrument_drivers.mock_instruments.MockDAC",
+        distribution: "qcodes",
+        version: "0.56.0",
+        moduleName: "qcodes.instrument_drivers.mock_instruments",
+        className: "MockDAC",
+        moduleRelativePath: "qcodes/instrument_drivers/mock_instruments/__init__.py",
+        moduleSourceSha256: "1".repeat(64),
+        moduleSourceSize: 43_116,
+        staticScanPolicyRevision: "qdevbot.driver-static-scan/2" as const,
+        staticScanSha256: "8".repeat(64),
+        staticScan: {
+          userDriverCodeExecuted: false as const,
+          entryPointFound: true,
+          classNames: ["MockDAC"],
+          imports: ["qcodes.instrument"],
+          constructorState: "declared" as const,
+          keywordConstructorArguments: ["name", "num_channels"],
+          requiredKeywordConstructorArguments: [],
+          positionalOnlyConstructorArguments: [],
+          requiredPositionalOnlyArguments: [],
+          variadicPositional: false,
+          variadicKeyword: true,
+          parameterHints: [],
+          publicMethods: [],
+          requiresRuntimeInstantiationForCapabilities: true as const,
+        },
+        runtimeFingerprintHash: "2".repeat(64),
+        pythonExecutableRealPath: "/runtime/bin/python3.13",
+        pythonExecutableSha256: "3".repeat(64),
+        packageArtifact: {
+          version: "0.56.0",
+          metadataSha256: "4".repeat(64),
+          recordSha256: "5".repeat(64),
+          installedFilesSha256: "6".repeat(64),
+          recordVerified: true as const,
+          editable: false,
+        },
+      },
+      sourcePreview: "class MockDAC: ...",
+      sourcePreviewTruncated: true,
+      userDriverCodeExecuted: false as const,
+      reviewToken: "7".repeat(64),
+      expiresAt: "2026-08-05T00:15:00.000Z",
+    };
+    const packageService = { review: vi.fn(() => review) } as unknown as DesktopInstalledPackageDriverService;
+    const { adapter } = setup({ installedPackageDriverService: packageService });
+    expect(await adapter.handle(request("station.assistant.driver.package.review", {
+      draftId: review.draftId,
+      importedDriverType: review.authority.importedDriverType,
+    }))).toMatchObject({
+      ok: true,
+      payload: {
+        review: {
+          authority: {
+            importedDriverType: review.authority.importedDriverType,
+            distribution: "qcodes",
+            moduleSourceSha256: "1".repeat(64),
+          },
+          userDriverCodeExecuted: false,
+        },
+      },
+    });
+    expect(packageService.review).toHaveBeenCalledWith({
+      draftId: review.draftId,
+      importedDriverType: review.authority.importedDriverType,
     });
   });
 

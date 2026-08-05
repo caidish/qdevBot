@@ -511,6 +511,37 @@ export type DesktopStationDriverRevision = DesktopStationDriverRevisionBase & (
     }
 );
 
+export interface DesktopInstalledPackageDriverAuthority {
+  schemaVersion: "qdevbot.installed-package-driver/1";
+  importedDriverType: string;
+  distribution: string;
+  version: string;
+  moduleName: string;
+  className: string;
+  moduleRelativePath: string;
+  moduleSourceSha256: string;
+  moduleSourceSize: number;
+  staticScanPolicyRevision: "qdevbot.driver-static-scan/2";
+  staticScanSha256: string;
+  staticScan: DesktopStationDriverStaticScanV2;
+  runtimeFingerprintHash: string;
+  pythonExecutableRealPath: string;
+  pythonExecutableSha256: string;
+  packageArtifact: DesktopRuntimeFingerprint["packageArtifacts"][string];
+}
+
+export interface DesktopInstalledPackageDriverReview {
+  schemaVersion: "qdevbot.installed-package-driver-review/1";
+  draftId: string;
+  draftRevision: number;
+  authority: DesktopInstalledPackageDriverAuthority;
+  sourcePreview: string;
+  sourcePreviewTruncated: boolean;
+  userDriverCodeExecuted: false;
+  reviewToken: string;
+  expiresAt: string;
+}
+
 interface DesktopStationDriverReviewBase {
   reviewId: string;
   driverRevisionId: string;
@@ -1311,6 +1342,7 @@ export interface DesktopRequestPayloads {
     expectedDriverRevisionId: string;
   };
   "station.assistant.driver.attachment.list": { draftId: string };
+  "station.assistant.driver.package.review": { draftId: string; importedDriverType: string };
   "station.assistant.driver.capability.inspect": {
     draftId: string;
     expectedRevision: number;
@@ -1598,6 +1630,7 @@ export interface DesktopResponsePayloads {
     draft: DesktopStationAssistantDraft;
     attachments: Array<{ attachment: DesktopStationDriverAttachment; driver: DesktopStationDriverRevisionWithSource }>;
   };
+  "station.assistant.driver.package.review": { review: DesktopInstalledPackageDriverReview };
   "station.assistant.driver.capability.inspect": { inventory: DesktopStationDriverCapabilityInventoryV1 };
   "station.assistant.driver.capability.review.confirm": { review: DesktopStationDriverObservedParameterReviewV1 };
   "station.assistant.driver.capability.list": { capabilities: DesktopStationDriverCapabilityReviewSummary[] };
@@ -1991,6 +2024,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "station.assistant.driver.attachment.stage": true,
   "station.assistant.driver.attachment.detach": true,
   "station.assistant.driver.attachment.list": true,
+  "station.assistant.driver.package.review": true,
   "station.assistant.driver.capability.inspect": true,
   "station.assistant.driver.capability.review.confirm": true,
   "station.assistant.driver.capability.list": true,
