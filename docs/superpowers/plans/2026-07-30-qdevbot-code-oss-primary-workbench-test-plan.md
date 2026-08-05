@@ -121,7 +121,7 @@ Normal-mode invariants:
 - `.monaco-workbench` is hidden, inert, `aria-hidden`, absent from the
   accessibility tree, and unable to receive focus.
 
-## 3. Pinned Code OSS base and thirteen-patch queue
+## 3. Pinned Code OSS base and fourteen-patch queue
 
 ### 3.1 Immutable upstream identity
 
@@ -193,7 +193,7 @@ Patch application is fail-closed:
   unexpected modified file fails preparation;
 - every existing modified file has a per-patch preimage and postimage hash;
 - every new file has a final hash;
-- the stamp records the thirteen-entry series, patch hashes, per-file hashes,
+- the stamp records the fourteen-entry series, patch hashes, per-file hashes,
   product overlay hash, and final prepared-tree hash; and
 - package integrity records the prepared source, compiled primary host,
   main-process safety/notification modules, WebApp, extension, adapter, and
@@ -448,7 +448,7 @@ Planned fast files:
 | ID | Exact oracle |
 |---|---|
 | `WB-PIN-01` | Tag, commit, tarball hash, Electron version, and audited anchor hashes equal section 3. |
-| `WB-PATCH-01` | Series equals the ordered thirteen-patch list; patch application permits zero fuzz/offset and records every pre/post/new-file hash. |
+| `WB-PATCH-01` | Series equals the ordered fourteen-patch list; patch application permits zero fuzz/offset and records every pre/post/new-file hash. |
 | `WB-PATCH-02` | Tampered preimage, reordered patch, extra modified file, changed overlay, or altered prepared byte invalidates the stamp and fails closed. |
 | `WB-MOUNT-01` | One body-direct primary root and one distinct descendant mount slot are constructed. |
 | `WB-MOUNT-02` | `mountTo` receives only the slot; simulated upstream ID overwrite leaves outer ID/data unchanged and appends one iframe. |
@@ -679,8 +679,8 @@ the old architecture.
 | `tests/desktop-ui/test-extension-security.ts` | Replace “production opens workspace panel” with command-only router, no panel/view activation, token, and denial assertions. |
 | `tests/desktop-ui/test-child-bridge.ts` | Replace `WebviewRouter`/multiple-panel/picker ownership cases with Workbench command-router limits/isolation; native picker proof moves to package tests. |
 | `tests/desktop-ui/test-notifications.ts` | Replace attached-Webview fanout as authority with main-process notification mapping/redaction tests. |
-| `tests/desktop-ui/test-shell-prepare.ts` | Enforce the exact thirteen-entry series, real-anchor hashes, zero-fuzz/offset, per-patch preimage, and final/new-file hash failures. Keep the tiny fixture only for prepare mechanics. |
-| `tests/desktop-ui/test-macos-package.ts` | Require primary-host, main safety, background notification, WebApp, extension, adapter, runtime, and thirteen-patch integrity. |
+| `tests/desktop-ui/test-shell-prepare.ts` | Enforce the exact fourteen-entry series, real-anchor hashes, zero-fuzz/offset, per-patch preimage, and final/new-file hash failures. Keep the tiny fixture only for prepare mechanics. |
+| `tests/desktop-ui/test-macos-package.ts` | Require primary-host, main safety, background notification, WebApp, extension, adapter, runtime, and fourteen-patch integrity. |
 | `tests/desktop/release/test-native-release-support.ts` | Change frame and support contracts from WebviewPanel/editor ancestry to primary-root/internal-webview ancestry and evidence classes. |
 | `tests/desktop/test-native-app-release-support.ts` | Apply the same primary-host and final-product evidence requirements. |
 | `tests/desktop-release/support/frame-discovery.ts` | Discover one body-level QDevBot internal webview outside Monaco and its nested attested Jupyter frame; reject editor/panel ancestry and Vite pages. |

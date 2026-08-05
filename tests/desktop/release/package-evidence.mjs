@@ -30,6 +30,7 @@ export const EXPECTED_PATCHES = [
   "0011-qdevbot-renderer-recovery.patch",
   "0012-qdevbot-reload-interface.patch",
   "0013-qdevbot-advanced-terminal-policy.patch",
+  "0014-qdevbot-native-lifecycle.patch",
 ];
 
 function fail(message) {
@@ -149,7 +150,7 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
   if (manifest.codeOssCommit !== upstream.commit || upstream.commit !== "fabdb6a30b49f79a7aba0f2ad9df9b399473380f") {
     fail("Code OSS commit does not match the immutable release pin");
   }
-  if (JSON.stringify(manifest.patches) !== JSON.stringify(EXPECTED_PATCHES)) fail("manifest does not attest the exact ordered thirteen-patch queue");
+  if (JSON.stringify(manifest.patches) !== JSON.stringify(EXPECTED_PATCHES)) fail("manifest does not attest the exact ordered fourteen-patch queue");
   if (!SHA256.test(manifest.preparedSourceSha256 ?? "")) fail("preparedSourceSha256 is not a SHA-256");
   exactSha(manifest, "policySha256", sha256File(regularFile(join(repoRoot, "desktop", "shell", "extensions.allowlist.json"), "extension policy")));
   const runtimeLockPath = regularFile(join(repoRoot, "desktop", "runtime", "managed-runtime.lock.json"), "managed runtime build lock");
