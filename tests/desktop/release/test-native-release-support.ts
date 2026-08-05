@@ -257,6 +257,26 @@ describe("native Code OSS release support", () => {
     expect(axSource).toContain('case "wait-press-enabled-dialog-button-id"');
   });
 
+  it("keeps simulated control journeys aligned with the explicit read-only identity consent", () => {
+    const tutorialSource = readFileSync(new URL("../../desktop-release/support/tutorial-journey.ts", import.meta.url), "utf8");
+    const simulatedSpec = readFileSync(new URL("../../desktop-release/e2e/simulated-station.spec.ts", import.meta.url), "utf8");
+    expect(tutorialSource).toContain("export async function startControlWithIdentityConsent");
+    expect(tutorialSource).toContain('getByTestId("control-identity-consent").check()');
+    expect(tutorialSource).toContain('getByTestId("switch-identity-consent").check()');
+    expect(simulatedSpec.match(/startControlWithIdentityConsent/g)).toHaveLength(3);
+  });
+
+  it("drives Command-W through the native macOS shortcut instead of a renderer key event", () => {
+    const dialogSource = readFileSync(new URL("../../desktop-release/support/macos-native-dialog.ts", import.meta.url), "utf8");
+    const closeJourneys = ["simulated-station", "deep-links", "background-notification"]
+      .map((name) => readFileSync(new URL(`../../desktop-release/e2e/${name}.spec.ts`, import.meta.url), "utf8"))
+      .join("\n");
+    expect(dialogSource).toContain("export function closeQdevbotNativeWindow");
+    expect(dialogSource).toContain('keystroke "w" using {command down}');
+    expect(closeJourneys).not.toContain('keyboard.press("Meta+W")');
+    expect(closeJourneys.match(/closeQdevbotNativeWindow/g)).toHaveLength(6);
+  });
+
   it("recognizes only internal-webview and loopback JupyterLab URL families", () => {
     expect(isQdevbotInternalWebviewUrl("vscode-webview://abc/index.html?id=qdevbot")).toBe(true);
     expect(isQdevbotInternalWebviewUrl("file:///Applications/QDevBot.app/workbench.html")).toBe(false);

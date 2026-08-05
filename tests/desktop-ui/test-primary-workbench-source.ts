@@ -15,6 +15,7 @@ const applicationPath = join(preparedRoot, "src/vs/code/electron-main/app.ts");
 const mainSupervisorClientPath = join(preparedRoot, "src/vs/code/electron-main/qdevbotMainSupervisorClient.ts");
 const desktopStartupPath = join(preparedRoot, "src/vs/workbench/electron-sandbox/desktop.main.ts");
 const webviewElementPath = join(preparedRoot, "src/vs/workbench/contrib/webview/browser/webviewElement.ts");
+const menubarPath = join(preparedRoot, "src/vs/platform/menubar/electron-main/menubar.ts");
 const extensionManifestPath = join(repositoryRoot, "desktop/extension/package.json");
 const extensionEntryPath = join(repositoryRoot, "desktop/extension/src/extension.ts");
 
@@ -448,6 +449,27 @@ describe("primary Workbench executable source architecture", () => {
     ));
     expect(closeWindowBindings, "QDevBot must own one unconditional Cmd+W close-window binding above stock editor bindings").toHaveLength(1);
     expect(closeWindowBindings[0].arguments[0].getText(host)).toContain("KeyMod.CtrlCmd | KeyCode.KeyW");
+
+    const menubar = sourceFile(menubarPath);
+    const nativeCloseItems = walk(menubar).filter((node): node is ts.NewExpression => (
+      ts.isNewExpression(node)
+      && expressionName(node.expression) === "MenuItem"
+      && node.arguments?.some((argument) => ts.isObjectLiteralExpression(argument) && argument.properties.some((property) => (
+        ts.isPropertyAssignment(property)
+        && property.name.getText(menubar) === "id"
+        && ts.isStringLiteral(property.initializer)
+        && property.initializer.text === "qdevbot.closeWindow"
+      ))) === true
+    ));
+    expect(nativeCloseItems, "QDevBot must own one native Close Window menu item").toHaveLength(1);
+    expect(nativeCloseItems[0].getText(menubar)).toContain("this.closeQdevbotWindow()");
+    const nativeCloseMethods = menubar.statements.flatMap((statement) => walk(statement)).filter((node): node is ts.MethodDeclaration => (
+      ts.isMethodDeclaration(node) && node.name.getText(menubar) === "closeQdevbotWindow"
+    ));
+    expect(nativeCloseMethods, "the native menu must close the managed BrowserWindow in the main process").toHaveLength(1);
+    expect(nativeCloseMethods[0].getText(menubar)).toContain("this.windowsMainService.getFocusedWindow()");
+    expect(nativeCloseMethods[0].getText(menubar)).toContain("this.windowsMainService.getLastActiveWindow()");
+    expect(nativeCloseMethods[0].getText(menubar)).toContain("window?.win?.close()");
   });
 
   it("WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work", () => {

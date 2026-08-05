@@ -83,6 +83,20 @@ async function waitForTutorialGuide(frame: Frame) {
   return guide;
 }
 
+export async function startControlWithIdentityConsent(qdevbot: Frame): Promise<void> {
+  await qdevbot.getByTestId("exp-start-control").click();
+  const startDialog = qdevbot.getByTestId("control-start-confirm");
+  const switchDialog = qdevbot.getByTestId("switch-control-confirm");
+  await expect(startDialog.or(switchDialog)).toBeVisible();
+  if (await startDialog.isVisible()) {
+    await qdevbot.getByTestId("control-identity-consent").check();
+    await qdevbot.getByTestId("control-start-yes").click();
+    return;
+  }
+  await qdevbot.getByTestId("switch-identity-consent").check();
+  await qdevbot.getByTestId("switch-control-yes").click();
+}
+
 export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ sessionId: string }> {
   if (!await qdevbot.getByTestId("safety-strip").isVisible().catch(() => false)) {
     if (await qdevbot.getByTestId("active-project-card").isVisible().catch(() => false)) {
@@ -99,9 +113,7 @@ export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ ses
     if (await qdevbot.getByTestId("tutorial-resume").isVisible().catch(() => false)) {
       await qdevbot.getByTestId("tutorial-resume").click();
     } else if (await qdevbot.getByTestId("exp-start-control").isVisible().catch(() => false)) {
-      await qdevbot.getByTestId("exp-start-control").click();
-      const switchDialog = qdevbot.getByTestId("switch-control-confirm");
-      if (await switchDialog.isVisible().catch(() => false)) await qdevbot.getByTestId("switch-control-yes").click();
+      await startControlWithIdentityConsent(qdevbot);
     } else {
       if (await qdevbot.getByTestId("action-tutorial").isVisible().catch(() => false)) {
         await qdevbot.getByTestId("action-tutorial").click();

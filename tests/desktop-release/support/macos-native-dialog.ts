@@ -62,6 +62,22 @@ on waitForPanelDismissal(processId)
 end waitForPanelDismissal
 `;
 
+export function closeQdevbotNativeWindow(pid: number | undefined): void {
+  const script = `${exactProcess}
+on run argv
+  set processId to (item 1 of argv) as integer
+  set processRef to exactProcess(processId)
+  tell application "System Events"
+    tell processRef
+      set frontmost to true
+      keystroke "w" using {command down}
+    end tell
+  end tell
+end run
+`;
+  execFileSync("/usr/bin/osascript", ["-e", script, requirePid(pid)], { stdio: "pipe", timeout: 20_000 });
+}
+
 export function cancelQdevbotNativePanel(pid: number | undefined): void {
   pressEnabledDialogButtonByIdentifier(pid, "CancelButton");
   waitForQdevbotNativePanelDismissal(pid);

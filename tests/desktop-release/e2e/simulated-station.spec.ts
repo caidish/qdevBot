@@ -3,6 +3,7 @@ import { join, relative, resolve, sep } from "node:path";
 import type { TestInfo } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
 import { findIsolatedProjectRoot } from "../support/native-faults.js";
+import { closeQdevbotNativeWindow } from "../support/macos-native-dialog.js";
 import {
   readIsolatedSupervisorProcess,
   rejectDevelopmentWindow,
@@ -11,7 +12,7 @@ import {
   expect,
   waitForZeroWindows,
 } from "../support/native-app.js";
-import { finishTutorialRecovery, inspectTutorialOutputs, runTutorialToResult } from "../support/tutorial-journey.js";
+import { finishTutorialRecovery, inspectTutorialOutputs, runTutorialToResult, startControlWithIdentityConsent } from "../support/tutorial-journey.js";
 import { NATIVE_SAFETY_SELECTORS } from "../support/primary-workbench.js";
 
 const FAILURE_EVIDENCE_LIMIT = 8 * 1024 * 1024;
@@ -102,9 +103,7 @@ test.describe.serial("packaged simulated-Station journey", () => {
 
   test("the main-owned safety UI binds Stop and Emergency Stop to the real owner", async ({ appWindow, qdevbotWebview }) => {
     await qdevbotWebview.getByTestId("return-active-project").click();
-    await qdevbotWebview.getByTestId("exp-start-control").click();
-    const switchDialog = qdevbotWebview.getByTestId("switch-control-confirm");
-    if (await switchDialog.count()) await qdevbotWebview.getByTestId("switch-control-yes").click();
+    await startControlWithIdentityConsent(qdevbotWebview);
     await expect(qdevbotWebview.getByTestId("safety-strip")).toBeVisible({ timeout: 180_000 });
     await expect(qdevbotWebview.getByTestId("exp-stop")).toHaveCount(0);
     await expect(qdevbotWebview.getByTestId("exp-estop")).toHaveCount(0);
@@ -129,9 +128,7 @@ test.describe.serial("packaged simulated-Station journey", () => {
     qdevbotWebview,
     releaseHome,
   }, testInfo) => {
-    await qdevbotWebview.getByTestId("exp-start-control").click();
-    const switchDialog = qdevbotWebview.getByTestId("switch-control-confirm");
-    if (await switchDialog.count()) await qdevbotWebview.getByTestId("switch-control-yes").click();
+    await startControlWithIdentityConsent(qdevbotWebview);
     await expect(qdevbotWebview.getByTestId("safety-strip")).toBeVisible({ timeout: 180_000 });
 
     const sessionId = (await qdevbotWebview.getByTestId("session-id").innerText()).trim();
@@ -142,7 +139,7 @@ test.describe.serial("packaged simulated-Station journey", () => {
     const beforeClose = readIsolatedSupervisorProcess(releaseHome);
     expect(beforeClose, "active control must be owned by the isolated persistent supervisor").not.toBeNull();
     const applicationPid = nativeApp.process().pid;
-    await appWindow.keyboard.press("Meta+W");
+    closeQdevbotNativeWindow(nativeApp.process().pid);
     await waitForZeroWindows(nativeApp);
     const whileClosed = readIsolatedSupervisorProcess(releaseHome);
     expect(whileClosed?.pid, "closing the window must leave its supervisor alive").toBe(beforeClose?.pid);

@@ -1,7 +1,7 @@
 diff --git a/src/vs/platform/menubar/electron-main/menubar.ts b/src/vs/platform/menubar/electron-main/menubar.ts
 --- a/src/vs/platform/menubar/electron-main/menubar.ts
 +++ b/src/vs/platform/menubar/electron-main/menubar.ts
-@@ -417,6 +417,8 @@ export class Menubar extends Disposable {
+@@ -422,6 +422,8 @@ export class Menubar extends Disposable {
  		menubar.append(new MenuItem({ label: 'Experiment', submenu: experiment }));
  
  		const display = new Menu();

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
 import { findIsolatedProjectRoot } from "../support/native-faults.js";
+import { closeQdevbotNativeWindow } from "../support/macos-native-dialog.js";
 import { rejectDevelopmentWindow, test, expect, waitForZeroWindows } from "../support/native-app.js";
 import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
 
@@ -61,7 +62,7 @@ test.describe.serial("WB-PKG-DEEP-01 LaunchServices URL handling", () => {
   }) => {
     const target = existingEntityLink(releaseHome);
     const pid = nativeApp.process().pid;
-    await appWindow.keyboard.press("Meta+W");
+    closeQdevbotNativeWindow(pid);
     await waitForZeroWindows(nativeApp);
     const opened = nativeApp.waitForEvent("window", { timeout: 30_000 });
     openDeepLink(target.url);
