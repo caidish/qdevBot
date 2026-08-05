@@ -334,6 +334,25 @@ export function StationPreviewPanel() {
             </div>
           )}
 
+          {(preview.driverBindings.length > 0 || (preview.packageDriverBindings?.length ?? 0) > 0) && (
+            <ul className="qdb-badge-row" data-testid="preview-driver-bindings">
+              {preview.driverBindings.map((binding) => (
+                <li key={binding.driverRevisionId} className="qdb-tag">
+                  {binding.moduleName}.{binding.className} · reviewed source
+                </li>
+              ))}
+              {(preview.packageDriverBindings ?? []).map((binding) => (
+                <li
+                  key={binding.driverRevisionId}
+                  className="qdb-tag"
+                  data-testid={`preview-package-binding-${binding.moduleName}`}
+                >
+                  {binding.moduleName}.{binding.className} · {binding.dependencies.join(", ")} · installed package
+                </li>
+              ))}
+            </ul>
+          )}
+
           {preview.validationToken && preview.tokenExpiresAt ? (
             <p className="qdb-panel-note" data-testid="preview-token-note">
               Validation token issued, expires at {preview.tokenExpiresAt}. The commit binds exactly this preview; any
@@ -418,6 +437,18 @@ function RevisionReceipt() {
         {revision.driverBindings.map((binding) => (
           <li key={binding.driverRevisionId} className="qdb-station-row" data-testid={`revision-binding-${binding.moduleName}`}>
             <span className="qdb-station-name">{binding.moduleName}.{binding.className}</span>
+            <code title="Driver revision ID">{binding.driverRevisionId.slice(0, 12)}</code>
+            <code title="Capability revision ID">{binding.capabilityRevisionId.slice(0, 12)}</code>
+          </li>
+        ))}
+        {(revision.schemaVersion === "qdevbot.station-revision/2" ? revision.packageDriverBindings : []).map((binding) => (
+          <li
+            key={binding.driverRevisionId}
+            className="qdb-station-row"
+            data-testid={`revision-package-binding-${binding.moduleName}`}
+          >
+            <span className="qdb-station-name">{binding.moduleName}.{binding.className}</span>
+            <span className="qdb-tag">{binding.dependencies.join(", ")} · installed package</span>
             <code title="Driver revision ID">{binding.driverRevisionId.slice(0, 12)}</code>
             <code title="Capability revision ID">{binding.capabilityRevisionId.slice(0, 12)}</code>
           </li>
