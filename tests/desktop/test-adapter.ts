@@ -5146,11 +5146,40 @@ describe("DesktopAdapter", () => {
         stationRevisionId: preview.proposedStationRevisionId,
       } },
     });
-    expect(await adapter.handle(request("station.revision.executionTrust.review", {
+    const executionReviewed = await adapter.handle(request("station.revision.executionTrust.review", {
       stationRevisionId: preview.proposedStationRevisionId,
+    }));
+    expect(executionReviewed).toMatchObject({
+      ok: true,
+      payload: { review: {
+        authority: {
+          schemaVersion: "qdevbot.driver-execution-trust-authority/2",
+          packageDrivers: [{
+            driverRevisionId: ready.bindings[0].driverRevisionId,
+            authoritySha256: ready.bindings[0].authoritySha256,
+            capabilities: [{ reviewId: (reviewed.payload as any).review.reviewId }],
+          }],
+        },
+        packageDrivers: [{
+          driverRevisionId: ready.bindings[0].driverRevisionId,
+          distribution: "qcodes",
+          className: "MockDAC",
+        }],
+      } },
+    });
+    const executionReview = (executionReviewed.payload as any).review;
+    expect(await adapter.handle(request("station.revision.executionTrust.confirm", {
+      stationRevisionId: preview.proposedStationRevisionId,
+      confirmationToken: executionReview.confirmationToken,
+      confirmed: true,
     }))).toMatchObject({
-      ok: false,
-      error: { message: expect.stringMatching(/installed package.*not yet authorized/i) },
+      ok: true,
+      payload: { authorization: {
+        schemaVersion: "qdevbot.driver-execution-authorization/2",
+        authoritySha256: executionReview.authoritySha256,
+        authority: { schemaVersion: "qdevbot.driver-execution-trust-authority/2" },
+        userDriverCodeExecuted: false,
+      } },
     });
     const bundleRoot = join(trustedConfigDirectory, "stations", ".objects", "station-revision-bundles");
     const bundleName = readdirSync(bundleRoot).find((name) => name.startsWith(`${preview.proposedStationRevisionId}.`));

@@ -859,7 +859,8 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
     - [x] Add explicit package-mode capability observation and local-user review: derive constructor inputs only from the imported Station projection, execute the exact RECORD-backed module in the macOS sandbox, and bind signed evidence to Draft/revision/context, attachment, runtime and model before candidate creation.
     - [ ] Revalidate package capability authority through preview/commit, promotion, isolated probe and runtime startup.
       - [x] Carry exact package authority, attachment confirmation and per-instrument capability reviews through revision-v2 preview, immutable commit and restart/tamper verification without copying package source.
-      - [ ] Extend explicit execution trust, promotion, isolated probe and runtime startup to package-backed revisions; keep each downstream boundary fail-closed until implemented.
+      - [x] Extend exact-revision execution review/authorization receipts to package-backed revisions without copying installed source, binding the visible package tuple and all capability evidence.
+      - [ ] Extend promotion, isolated probe and runtime startup to package-backed revisions; keep each downstream boundary fail-closed until implemented.
 - [x] Implement and register the shared-state simulated safety provider; wire fresh health/final readbacks, idempotent Stop/Emergency Stop, persistent safety lock, operation ledger and failure injection.
 - [x] Enforce kernel-mode isolation: analysis kernels never attach Station/QCoDeS/InstrMCP control, while control sessions attach only the frozen Station snapshot and health-verified endpoint.
 - [x] Complete managed runtime install/repair/version attestation, credential references, local-only diagnostics export, Experiment-scoped data provenance and persistent Unix-socket supervisor foundations.

@@ -163,8 +163,8 @@ export type DesktopStationPromotionEvidence = DesktopStationPromotionEvidenceBas
 );
 
 export interface DesktopStationDriverExecutionTrustAuthority {
-  schemaVersion: "qdevbot.driver-execution-trust-authority/1";
-  policyRevision: "qdevbot.driver-execution-trust/1";
+  schemaVersion: "qdevbot.driver-execution-trust-authority/1" | "qdevbot.driver-execution-trust-authority/2";
+  policyRevision: "qdevbot.driver-execution-trust/1" | "qdevbot.driver-execution-trust/2";
   stationRevisionId: string;
   manifestSha256: string;
   runtimeFingerprintHash: string;
@@ -184,6 +184,12 @@ export interface DesktopStationDriverExecutionTrustAuthority {
     className: string;
     dependencies: string[];
   }>;
+  packageDrivers?: Array<DesktopStationProfilePackageDriverBinding & {
+    driverManifestSha256: string;
+    attachmentReviewSha256: string;
+    reviewEvidenceSha256: string;
+    capabilitiesSha256: string;
+  }>;
 }
 
 export interface DesktopStationDriverExecutionTrustReview {
@@ -198,10 +204,20 @@ export interface DesktopStationDriverExecutionTrustReview {
     sourceSha256: string;
     source: string;
   }>;
+  packageDrivers?: Array<{
+    attachmentId: string;
+    driverRevisionId: string;
+    authoritySha256: string;
+    distribution: string;
+    version: string;
+    moduleName: string;
+    className: string;
+    capabilities: DesktopStationProfilePackageDriverBinding["capabilities"];
+  }>;
 }
 
 export interface DesktopStationDriverExecutionAuthorization {
-  schemaVersion: "qdevbot.driver-execution-authorization/1";
+  schemaVersion: "qdevbot.driver-execution-authorization/1" | "qdevbot.driver-execution-authorization/2";
   authorizationId: string;
   authority: DesktopStationDriverExecutionTrustAuthority;
   authoritySha256: string;

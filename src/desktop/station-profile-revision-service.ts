@@ -72,6 +72,9 @@ const DRIVER_PROBE_RECEIPT_SCHEMA = "qdevbot.station-driver-probe-receipt/1" as 
 const EXECUTION_TRUST_AUTHORITY_SCHEMA = "qdevbot.driver-execution-trust-authority/1" as const;
 const EXECUTION_TRUST_POLICY = "qdevbot.driver-execution-trust/1" as const;
 const EXECUTION_AUTHORIZATION_SCHEMA = "qdevbot.driver-execution-authorization/1" as const;
+const PACKAGE_EXECUTION_TRUST_AUTHORITY_SCHEMA = "qdevbot.driver-execution-trust-authority/2" as const;
+const PACKAGE_EXECUTION_TRUST_POLICY = "qdevbot.driver-execution-trust/2" as const;
+const PACKAGE_EXECUTION_AUTHORIZATION_SCHEMA = "qdevbot.driver-execution-authorization/2" as const;
 const EXECUTION_AUTHORIZATION_RECEIPT_SCHEMA = "qdevbot.driver-execution-authorization-receipt/1" as const;
 const EXECUTION_TRUST_CHALLENGE_SCHEMA = "qdevbot.driver-execution-trust-challenge/1" as const;
 const EXECUTION_TRUST_TOKEN_PREFIX = "qdxat1_";
@@ -1033,9 +1036,6 @@ export class DesktopStationProfileRevisionService {
     exactKeys(input as unknown as Record<string, unknown>, ["stationRevisionId"], "Driver execution trust review request");
     if (!SHA256_PATTERN.test(input.stationRevisionId)) throw new Error("Station revision ID is invalid.");
     const bundle = this.getVerifiedCommittedRevisionBundle(input.stationRevisionId);
-    if ((bundle.packageDrivers?.length ?? 0) > 0) {
-      throw new Error("Installed package driver execution trust is not yet authorized for committed Station revisions.");
-    }
     const authority = this.executionTrustAuthority(bundle);
     this.assertExecutionTrustRuntimeCurrent(bundle);
     const now = this.now();
@@ -1078,6 +1078,18 @@ export class DesktopStationProfileRevisionService {
         sourceSha256: driver.binding.sourceSha256,
         source: driver.source,
       })),
+      ...((bundle.packageDrivers?.length ?? 0) > 0 ? {
+        packageDrivers: bundle.packageDrivers!.map((driver) => ({
+          attachmentId: driver.binding.attachmentId,
+          driverRevisionId: driver.binding.driverRevisionId,
+          authoritySha256: driver.binding.authoritySha256,
+          distribution: driver.driverManifest.authority.distribution,
+          version: driver.driverManifest.authority.version,
+          moduleName: driver.binding.moduleName,
+          className: driver.binding.className,
+          capabilities: structuredClone(driver.binding.capabilities),
+        })),
+      } : {}),
     };
   }
 
@@ -1111,7 +1123,8 @@ export class DesktopStationProfileRevisionService {
       throw new Error("Driver execution trust confirmation token is unavailable or invalid.");
     }
     const authorization: DesktopStationDriverExecutionAuthorization = {
-      schemaVersion: EXECUTION_AUTHORIZATION_SCHEMA,
+      schemaVersion: authority.schemaVersion === PACKAGE_EXECUTION_TRUST_AUTHORITY_SCHEMA
+        ? PACKAGE_EXECUTION_AUTHORIZATION_SCHEMA : EXECUTION_AUTHORIZATION_SCHEMA,
       authorizationId: randomUUID(),
       authority,
       authoritySha256,
@@ -1154,6 +1167,7 @@ export class DesktopStationProfileRevisionService {
   getVerifiedDriverExecutionAuthorization(stationRevisionId: string): DesktopStationDriverExecutionAuthorization {
     if (!SHA256_PATTERN.test(stationRevisionId)) throw new Error("Station revision ID is invalid.");
     const bundle = this.getVerifiedCommittedRevisionBundle(stationRevisionId);
+    this.assertExecutionTrustRuntimeCurrent(bundle);
     const authorization = this.tryGetVerifiedDriverExecutionAuthorization(stationRevisionId, bundle);
     if (!authorization) throw new Error("Driver execution authorization receipt is unavailable or invalid.");
     return authorization;
@@ -1210,12 +1224,14 @@ export class DesktopStationProfileRevisionService {
   getVerifiedDriverExecutionAuthorizationRecord(stationRevisionId: string): StoredExecutionAuthorizationEnvelope {
     if (!SHA256_PATTERN.test(stationRevisionId)) throw new Error("Station revision ID is invalid.");
     const bundle = this.getVerifiedCommittedRevisionBundle(stationRevisionId);
+    this.assertExecutionTrustRuntimeCurrent(bundle);
     return this.readVerifiedExecutionAuthorizationEnvelope(stationRevisionId, bundle);
   }
 
   findVerifiedDriverExecutionAuthorizationRecord(stationRevisionId: string): StoredExecutionAuthorizationEnvelope | null {
     if (!SHA256_PATTERN.test(stationRevisionId)) throw new Error("Station revision ID is invalid.");
     const bundle = this.getVerifiedCommittedRevisionBundle(stationRevisionId);
+    this.assertExecutionTrustRuntimeCurrent(bundle);
     const path = this.executionTrustReceiptPath(stationRevisionId, bundle.manifestSha256);
     return pathEntryExists(path) ? this.readVerifiedExecutionAuthorizationEnvelope(stationRevisionId, bundle) : null;
   }
@@ -1229,13 +1245,21 @@ export class DesktopStationProfileRevisionService {
       const receiptPayload = { ...receipt } as Record<string, unknown>;
       delete receiptPayload.recordMac;
       if (
-        authorization.schemaVersion !== EXECUTION_AUTHORIZATION_SCHEMA ||
+        ![EXECUTION_AUTHORIZATION_SCHEMA, PACKAGE_EXECUTION_AUTHORIZATION_SCHEMA].includes(authorization.schemaVersion) ||
         !UUID_PATTERN.test(authorization.authorizationId) ||
         authorization.confirmed !== true || authorization.authorizer !== "local-user" ||
         authorization.scope !== "exact-station-revision" || authorization.userDriverCodeExecuted !== false ||
         authorization.trustedImportCompletionClaimed !== false ||
-        authorization.authority.schemaVersion !== EXECUTION_TRUST_AUTHORITY_SCHEMA ||
-        authorization.authority.policyRevision !== EXECUTION_TRUST_POLICY ||
+        !(
+          (authorization.schemaVersion === EXECUTION_AUTHORIZATION_SCHEMA &&
+            authorization.authority.schemaVersion === EXECUTION_TRUST_AUTHORITY_SCHEMA &&
+            authorization.authority.policyRevision === EXECUTION_TRUST_POLICY &&
+            authorization.authority.packageDrivers === undefined) ||
+          (authorization.schemaVersion === PACKAGE_EXECUTION_AUTHORIZATION_SCHEMA &&
+            authorization.authority.schemaVersion === PACKAGE_EXECUTION_TRUST_AUTHORITY_SCHEMA &&
+            authorization.authority.policyRevision === PACKAGE_EXECUTION_TRUST_POLICY &&
+            Array.isArray(authorization.authority.packageDrivers) && authorization.authority.packageDrivers.length > 0)
+        ) ||
         !Number.isFinite(Date.parse(authorization.confirmedAt)) ||
         sha256(canonicalJson(authorization.authority)) !== authorization.authoritySha256 ||
         receipt.schemaVersion !== EXECUTION_AUTHORIZATION_RECEIPT_SCHEMA ||
@@ -2227,9 +2251,26 @@ export class DesktopStationProfileRevisionService {
   }
 
   private executionTrustAuthority(bundle: DesktopStationVerifiedRevisionBundle): DesktopStationDriverExecutionTrustAuthority {
+    const packageDrivers = (bundle.packageDrivers ?? []).map((driver) => {
+      const capabilities = driver.capabilities.map(({ inventory, review }) => ({
+        inventory,
+        inventorySha256: sha256(canonicalJson(inventory)),
+        review,
+        reviewSha256: sha256(canonicalJson(review)),
+      }));
+      const attachmentReviewSha256 = sha256(canonicalJson(driver.review));
+      return {
+        ...structuredClone(driver.binding),
+        driverManifestSha256: sha256(canonicalJson(driver.driverManifest)),
+        attachmentReviewSha256,
+        reviewEvidenceSha256: packageReviewEvidenceSha256(driver.binding, attachmentReviewSha256, capabilities),
+        capabilitiesSha256: packageCapabilitiesSha256(capabilities),
+      };
+    }).sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
     return {
-      schemaVersion: EXECUTION_TRUST_AUTHORITY_SCHEMA,
-      policyRevision: EXECUTION_TRUST_POLICY,
+      schemaVersion: packageDrivers.length > 0
+        ? PACKAGE_EXECUTION_TRUST_AUTHORITY_SCHEMA : EXECUTION_TRUST_AUTHORITY_SCHEMA,
+      policyRevision: packageDrivers.length > 0 ? PACKAGE_EXECUTION_TRUST_POLICY : EXECUTION_TRUST_POLICY,
       stationRevisionId: bundle.revision.stationRevisionId,
       manifestSha256: bundle.manifestSha256,
       runtimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
@@ -2249,11 +2290,27 @@ export class DesktopStationProfileRevisionService {
         className: driver.binding.className,
         dependencies: [...driver.binding.dependencies],
       })).sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId)),
+      ...(packageDrivers.length > 0 ? { packageDrivers } : {}),
     };
   }
 
   private assertExecutionTrustRuntimeCurrent(bundle: DesktopStationVerifiedRevisionBundle): void {
-    const dependencies = [...new Set(bundle.drivers.flatMap((driver) => driver.binding.dependencies))].sort();
+    for (const driver of bundle.packageDrivers ?? []) {
+      const authority = driver.driverManifest.authority;
+      const packageRuntime = this.options.runtimeEnvironmentService.fingerprint([
+        `${authority.distribution}==${authority.version}`,
+      ]);
+      if (
+        packageRuntime.fingerprintHash !== authority.runtimeFingerprintHash ||
+        packageRuntime.python.executableRealPath !== authority.pythonExecutableRealPath ||
+        packageRuntime.python.executableSha256 !== authority.pythonExecutableSha256 ||
+        canonicalJson(packageRuntime.packageArtifacts[authority.distribution]) !== canonicalJson(authority.packageArtifact)
+      ) throw new Error("Installed package execution trust runtime authority changed after revision commit.");
+    }
+    const dependencies = [...new Set([
+      ...bundle.drivers.flatMap((driver) => driver.binding.dependencies),
+      ...(bundle.packageDrivers ?? []).flatMap((driver) => driver.binding.dependencies),
+    ])].sort();
     const current = this.options.runtimeEnvironmentService.fingerprint(dependencies);
     if (
       current.fingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
