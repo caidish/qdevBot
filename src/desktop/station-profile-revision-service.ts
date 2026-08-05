@@ -20,6 +20,8 @@ import {
 import { basename, dirname, join } from "node:path";
 import type {
   DesktopRuntimeFingerprint,
+  DesktopInstalledPackageDriverConfirmation,
+  DesktopInstalledPackageDriverRevision,
   DesktopStationAssistantDraft,
   DesktopStationAssistantProfileCandidate,
   DesktopStationControlDescriptorV1,
@@ -32,7 +34,9 @@ import type {
   DesktopStationDriverExecutionTrustAuthority,
   DesktopStationDriverExecutionTrustReview,
   DesktopStationFunctionalDriverBinding,
+  DesktopStationFunctionalPackageDriverBinding,
   DesktopStationProfileDriverBinding,
+  DesktopStationProfilePackageDriverBinding,
   DesktopStationProfilePreview,
   DesktopStationRevision,
 } from "./contract.js";
@@ -43,13 +47,19 @@ import type {
 import type { DesktopStationDraftService } from "./station-draft-service.js";
 import type { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
 import type { DesktopStationDriverCapabilityService } from "./station-driver-capability-service.js";
+import type {
+  DesktopInstalledPackageDriverCapabilityInventoryV1,
+  DesktopInstalledPackageDriverObservedParameterReviewV1,
+} from "./station-driver-capability-service.js";
 import {
   DesktopStationYamlBuilderService,
   type DesktopStructuredStationV1,
   type DesktopStationYamlBuilderPreview,
+  type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
 
 export const STATION_REVISION_POLICY = "qdevbot.station-revision/1" as const;
+export const PACKAGE_STATION_REVISION_POLICY = "qdevbot.station-revision/2" as const;
 export const STATIC_CAPABILITY_POLICY = "qdevbot.driver-static-capability/1" as const;
 const TOKEN_SCHEMA = "qdevbot.station-preview-token/1" as const;
 const TOKEN_PREFIX = "qdstp1_";
@@ -90,8 +100,32 @@ interface RevisionDriverArtifact {
   source: string;
 }
 
+interface RevisionPackageDriverArtifact {
+  binding: DesktopStationProfilePackageDriverBinding;
+  functionalBinding: DesktopStationFunctionalPackageDriverBinding;
+  driverManifest: DesktopInstalledPackageDriverRevision;
+  driverManifestSha256: string;
+  review: DesktopInstalledPackageDriverConfirmation;
+  reviewSha256: string;
+  capabilities: Array<{
+    inventory: DesktopInstalledPackageDriverCapabilityInventoryV1;
+    inventorySha256: string;
+    review: DesktopInstalledPackageDriverObservedParameterReviewV1;
+    reviewSha256: string;
+  }>;
+  reviewEvidenceSha256: string;
+}
+
+interface ReviewedPackageCapability {
+  attachment: DesktopStationAssistantDraft["installedPackageDriverAttachments"][number];
+  binding: DesktopStationYamlResolvedDriver;
+  importBinding: import("./contract.js").DesktopStationAssistantImportPackageBindingV2;
+  inventory: DesktopInstalledPackageDriverCapabilityInventoryV1;
+  capabilityReview: DesktopInstalledPackageDriverObservedParameterReviewV1;
+}
+
 interface StationRevisionIdentity {
-  schemaVersion: typeof STATION_REVISION_POLICY;
+  schemaVersion: typeof STATION_REVISION_POLICY | typeof PACKAGE_STATION_REVISION_POLICY;
   name: string;
   stationYamlSha256: string;
   normalizedModel: DesktopStructuredStationV1;
@@ -111,6 +145,12 @@ interface StationRevisionIdentity {
     binding: DesktopStationFunctionalDriverBinding;
     driverManifestSha256: string;
     reviewEvidenceSha256: string;
+  }>;
+  packageDrivers?: Array<{
+    binding: DesktopStationFunctionalPackageDriverBinding;
+    driverManifestSha256: string;
+    reviewEvidenceSha256: string;
+    capabilitiesSha256: string;
   }>;
   executionEvidence: DesktopStationProfilePreview["executionEvidence"];
 }
@@ -169,7 +209,7 @@ interface StoredExecutionAuthorizationEnvelope {
 }
 
 interface StoredRevisionManifest {
-  schemaVersion: typeof STATION_REVISION_POLICY;
+  schemaVersion: typeof STATION_REVISION_POLICY | typeof PACKAGE_STATION_REVISION_POLICY;
   identity: StationRevisionIdentity;
   provenance: StationRevisionProvenance;
   assessment: StationRevisionAssessment;
@@ -180,6 +220,14 @@ interface StoredRevisionManifest {
     driverManifestSha256: string;
     review: RevisionDriverArtifact["review"];
     reviewSha256: string;
+  }>;
+  packageDrivers?: Array<{
+    binding: DesktopStationProfilePackageDriverBinding;
+    driverManifest: DesktopInstalledPackageDriverRevision;
+    driverManifestSha256: string;
+    review: DesktopInstalledPackageDriverConfirmation;
+    reviewSha256: string;
+    capabilities: RevisionPackageDriverArtifact["capabilities"];
   }>;
 }
 
@@ -209,7 +257,9 @@ interface AuthoritativeBuild {
   draftSnapshotSha256: string;
   builder: DesktopStationYamlBuilderPreview;
   capabilities: DesktopReviewedStaticDriverCapability[];
+  packageCapabilities: ReviewedPackageCapability[];
   driverArtifacts: RevisionDriverArtifact[];
+  packageDriverArtifacts: RevisionPackageDriverArtifact[];
   runtimeFingerprint: DesktopRuntimeFingerprint;
   validation: DesktopStationDraftValidation;
   controlDescriptor: DesktopStationControlDescriptorV1 | null;
@@ -223,7 +273,8 @@ export interface DesktopStationProfileRevisionServiceOptions {
   driverAssistant: DriverAssistant;
   stationDraftService: DraftValidator;
   runtimeEnvironmentService: RuntimeEnvironment;
-  driverCapabilityService?: Pick<DesktopStationDriverCapabilityService, "findReviewedParameterCapability">;
+  driverCapabilityService?: Pick<DesktopStationDriverCapabilityService,
+    "findReviewedParameterCapability" | "findReviewedInstalledPackageParameterCapability">;
   /** Re-derives imported Library authority before this service treats a
    * candidate as preview/commit input. Non-imported drafts are a no-op. */
   assertImportedCandidateAuthority?: (draftId: string, expectedDraftRevision: number) => Promise<void>;
@@ -249,6 +300,15 @@ export interface DesktopStationVerifiedRevisionBundle {
     source: string;
     driverManifest: RevisionDriverArtifact["driverManifest"];
     review: RevisionDriverArtifact["review"];
+  }>;
+  packageDrivers?: Array<{
+    binding: DesktopStationProfilePackageDriverBinding;
+    driverManifest: DesktopInstalledPackageDriverRevision;
+    review: DesktopInstalledPackageDriverConfirmation;
+    capabilities: Array<{
+      inventory: DesktopInstalledPackageDriverCapabilityInventoryV1;
+      review: DesktopInstalledPackageDriverObservedParameterReviewV1;
+    }>;
   }>;
 }
 
@@ -496,7 +556,7 @@ function executionEvidence(): DesktopStationProfilePreview["executionEvidence"] 
 function parameterReferenceIssues(
   descriptor: DesktopStationControlDescriptorV1 | null,
   model: DesktopStructuredStationV1,
-  bindings: ReadonlyMap<string, DesktopReviewedStaticDriverCapability>,
+  bindings: ReadonlyMap<string, { binding: DesktopStationYamlResolvedDriver }>,
 ): DesktopStationDraftIssue[] {
   if (!descriptor) return [];
   const allowed = new Map<string, Set<string>>();
@@ -566,6 +626,36 @@ function functionalDriverBinding(binding: DesktopStationProfileDriverBinding): D
   return functional;
 }
 
+function functionalPackageDriverBinding(
+  binding: DesktopStationProfilePackageDriverBinding,
+): DesktopStationFunctionalPackageDriverBinding {
+  const { attachmentId: _attachmentId, reviewId: _reviewId, ...functional } = binding;
+  return functional;
+}
+
+function packageCapabilitiesSha256(capabilities: RevisionPackageDriverArtifact["capabilities"]): string {
+  return sha256(canonicalJson(capabilities.map(({ inventorySha256, reviewSha256 }) => ({
+    inventorySha256,
+    reviewSha256,
+  }))));
+}
+
+function packageReviewEvidenceSha256(
+  binding: DesktopStationProfilePackageDriverBinding,
+  attachmentReviewSha256: string,
+  capabilities: RevisionPackageDriverArtifact["capabilities"],
+): string {
+  return sha256(canonicalJson({
+    policyRevision: "qdevbot.station-package-profile-review-evidence/1",
+    driverRevisionId: binding.driverRevisionId,
+    authoritySha256: binding.authoritySha256,
+    reviewedDigest: binding.reviewedDigest,
+    capabilityRevisionId: binding.capabilityRevisionId,
+    attachmentReviewSha256,
+    capabilities: capabilities.map(({ inventorySha256, reviewSha256 }) => ({ inventorySha256, reviewSha256 })),
+  }));
+}
+
 function deterministicReviewEvidence(review: RevisionDriverArtifact["review"]): Record<string, unknown> {
   return {
     policyRevision: review.policyRevision,
@@ -584,8 +674,7 @@ function revisionFromIdentity(
   stationRevisionId: string,
   createdAt: string,
 ): DesktopStationRevision {
-  return {
-    schemaVersion: STATION_REVISION_POLICY,
+  const common = {
     stationRevisionId,
     draftId: provenance.draftId,
     draftRevision: provenance.draftRevision,
@@ -602,6 +691,16 @@ function revisionFromIdentity(
     controlReadiness: assessment.controlReadiness,
     createdAt,
     executionEvidence: structuredClone(identity.executionEvidence),
+  };
+  return identity.schemaVersion === PACKAGE_STATION_REVISION_POLICY ? {
+    ...common,
+    schemaVersion: PACKAGE_STATION_REVISION_POLICY,
+    driverBindings: structuredClone(identity.drivers.map((driver) => driver.binding)),
+    packageDriverBindings: structuredClone((identity.packageDrivers ?? []).map((driver) => driver.binding)),
+  } : {
+    ...common,
+    schemaVersion: STATION_REVISION_POLICY,
+    driverBindings: structuredClone(identity.drivers.map((driver) => driver.binding)),
   };
 }
 
@@ -834,12 +933,23 @@ export class DesktopStationProfileRevisionService {
     if (sha256(manifestText) !== reference.manifestSha256) throw new Error("Station revision reference manifest hash is corrupt.");
     const manifest = JSON.parse(manifestText) as StoredRevisionManifest;
     if (!isRecord(manifest)) throw new Error("Station revision manifest is corrupt.");
-    exactKeys(manifest, ["schemaVersion", "identity", "provenance", "assessment", "revision", "drivers"], "Station revision manifest");
+    const packageRevision = manifest.schemaVersion === PACKAGE_STATION_REVISION_POLICY;
+    exactKeys(manifest, [
+      "schemaVersion", "identity", "provenance", "assessment", "revision", "drivers",
+      ...(packageRevision ? ["packageDrivers"] : []),
+    ], "Station revision manifest");
     if (!isRecord(manifest.provenance) || !isRecord(manifest.assessment)) throw new Error("Station revision manifest is corrupt.");
     exactKeys(manifest.provenance, ["draftId", "draftRevision"], "Station revision provenance");
     exactKeys(manifest.assessment, ["controlReadiness", "qcodesValidatedHash"], "Station revision assessment");
-    if (manifest.schemaVersion !== STATION_REVISION_POLICY || sha256(canonicalJson(manifest.identity)) !== stationRevisionId) {
+    if (
+      ![STATION_REVISION_POLICY, PACKAGE_STATION_REVISION_POLICY].includes(manifest.schemaVersion) ||
+      manifest.identity.schemaVersion !== manifest.schemaVersion ||
+      sha256(canonicalJson(manifest.identity)) !== stationRevisionId
+    ) {
       throw new Error("Station revision manifest identity is corrupt.");
+    }
+    if (packageRevision) {
+      expectedRootEntries.push("package-driver-manifests", "package-driver-reviews", "package-capabilities");
     }
     const { fingerprintHash, ...runtimeIdentity } = manifest.identity.runtimeFingerprint;
     if (
@@ -886,6 +996,7 @@ export class DesktopStationProfileRevisionService {
       controlDescriptor = descriptor as DesktopStationControlDescriptorV1;
     }
     const drivers = this.verifyRevisionDrivers(root, manifest);
+    const packageDrivers = this.verifyRevisionPackageDrivers(root, manifest);
     return {
       revision: structuredClone(manifest.revision),
       manifestSha256: sha256(manifestText),
@@ -897,6 +1008,7 @@ export class DesktopStationProfileRevisionService {
       controlDescriptor: controlDescriptor ? structuredClone(controlDescriptor) : null,
       qcodesValidatedHash: manifest.assessment.qcodesValidatedHash,
       drivers,
+      ...(packageDrivers.length > 0 ? { packageDrivers } : {}),
     };
   }
 
@@ -921,6 +1033,9 @@ export class DesktopStationProfileRevisionService {
     exactKeys(input as unknown as Record<string, unknown>, ["stationRevisionId"], "Driver execution trust review request");
     if (!SHA256_PATTERN.test(input.stationRevisionId)) throw new Error("Station revision ID is invalid.");
     const bundle = this.getVerifiedCommittedRevisionBundle(input.stationRevisionId);
+    if ((bundle.packageDrivers?.length ?? 0) > 0) {
+      throw new Error("Installed package driver execution trust is not yet authorized for committed Station revisions.");
+    }
     const authority = this.executionTrustAuthority(bundle);
     this.assertExecutionTrustRuntimeCurrent(bundle);
     const now = this.now();
@@ -1202,12 +1317,134 @@ export class DesktopStationProfileRevisionService {
     await this.options.assertImportedCandidateAuthority?.(input.draftId, input.expectedRevision);
     const snapshotHash = draftSnapshotSha256(draft, candidate);
     const revisionIds = referencedDriverRevisionIds(candidate.model);
-    const staticCapabilities = this.options.driverAssistant.resolveReviewedStaticCapabilities({
-      draftId: input.draftId,
-      expectedRevision: input.expectedRevision,
-      driverRevisionIds: revisionIds,
+    const packageImportBindings = candidate.schemaVersion === "qdevbot.station-assistant-candidate/2" &&
+      candidate.importAuthority?.schemaVersion === "qdevbot.station-import-authority/2"
+      ? candidate.importAuthority.bindings.filter((binding) => binding.artifactKind === "installed-package")
+      : [];
+    const packageRevisionIds = new Set(packageImportBindings.map((binding) => binding.driverRevisionId));
+    const sourceRevisionIds = revisionIds.filter((driverRevisionId) => !packageRevisionIds.has(driverRevisionId));
+    const staticCapabilities = sourceRevisionIds.length > 0
+      ? this.options.driverAssistant.resolveReviewedStaticCapabilities({
+          draftId: input.draftId,
+          expectedRevision: input.expectedRevision,
+          driverRevisionIds: sourceRevisionIds,
+        })
+      : [];
+    if (packageRevisionIds.size > 0 && !this.options.driverCapabilityService) {
+      throw new Error("Installed package capability authority is unavailable for Station preview.");
+    }
+    const packageCapabilityEntries = packageImportBindings.map((binding) => {
+      if (
+        !binding.capabilityInventoryId || !binding.capabilityReviewId ||
+        !binding.reviewedParameterPathsSha256 || !binding.structuredModelSha256 || !binding.capabilityContextSha256
+      ) throw new Error("Installed package capability binding is incomplete for Station preview.");
+      const attachment = draft.installedPackageDriverAttachments.find((candidateAttachment) => (
+        candidateAttachment.attachmentId === binding.attachmentId &&
+        candidateAttachment.driverRevisionId === binding.driverRevisionId &&
+        candidateAttachment.driver.authoritySha256 === binding.authoritySha256 &&
+        candidateAttachment.driverReview.reviewId === binding.reviewId
+      ));
+      if (!attachment) throw new Error("Installed package attachment changed before Station preview.");
+      const reviewed = this.options.driverCapabilityService!.findReviewedInstalledPackageParameterCapability({
+        driverRevisionId: binding.driverRevisionId,
+        authoritySha256: binding.authoritySha256,
+        attachmentReviewId: binding.reviewId,
+        draftId: draft.draftId,
+        draftRevision: draft.revision,
+        capabilityContextSha256: binding.capabilityContextSha256,
+        runtimeFingerprintHash: attachment.driver.authority.runtimeFingerprintHash,
+        structuredModelSha256: binding.structuredModelSha256,
+        instrumentName: binding.instrumentName,
+      });
+      if (
+        !reviewed || reviewed.inventory.inventoryId !== binding.capabilityInventoryId ||
+        reviewed.review.reviewId !== binding.capabilityReviewId ||
+        reviewed.review.reviewedParameterPathsSha256 !== binding.reviewedParameterPathsSha256 ||
+        binding.structuredModelSha256 !== sha256(canonicalJson(candidate.model))
+      ) throw new Error("Installed package capability review is missing, stale, or does not match the candidate.");
+      const instrument = candidate.model.instruments.find((candidateInstrument) => (
+        candidateInstrument.name === binding.instrumentName && candidateInstrument.driverRevisionId === binding.driverRevisionId
+      ));
+      if (!instrument) throw new Error("Installed package capability instrument disappeared from the candidate.");
+      return { binding, attachment, reviewed, instrument };
     });
-    const dependencies = [...new Set(staticCapabilities.flatMap((capability) => capability.driver.dependencies))].sort();
+    const expectedPackageInstruments = candidate.model.instruments
+      .filter((instrument) => packageRevisionIds.has(instrument.driverRevisionId))
+      .map(({ name, driverRevisionId }) => ({ instrumentName: name, driverRevisionId }))
+      .sort((left, right) => left.instrumentName.localeCompare(right.instrumentName));
+    const reviewedPackageInstruments = packageCapabilityEntries
+      .map(({ binding }) => ({ instrumentName: binding.instrumentName, driverRevisionId: binding.driverRevisionId }))
+      .sort((left, right) => left.instrumentName.localeCompare(right.instrumentName));
+    if (canonicalJson(expectedPackageInstruments) !== canonicalJson(reviewedPackageInstruments)) {
+      throw new Error("Installed package capability reviews do not cover the exact candidate instruments.");
+    }
+    const packageBindingsByRevision = new Map<string, DesktopStationYamlResolvedDriver>();
+    for (const entry of packageCapabilityEntries) {
+      const existing = packageBindingsByRevision.get(entry.binding.driverRevisionId);
+      const reviewIds = packageCapabilityEntries
+        .filter((candidateEntry) => candidateEntry.binding.driverRevisionId === entry.binding.driverRevisionId)
+        .map((candidateEntry) => candidateEntry.reviewed.review.reviewId)
+        .sort();
+      const instrumentModels = packageCapabilityEntries
+        .filter((candidateEntry) => candidateEntry.binding.driverRevisionId === entry.binding.driverRevisionId)
+        .map((candidateEntry) => candidateEntry.instrument);
+      packageBindingsByRevision.set(entry.binding.driverRevisionId, {
+        driverRevisionId: entry.binding.driverRevisionId,
+        capabilityRevisionId: sha256(canonicalJson({
+          policyRevision: "qdevbot.station-package-profile-capability/1",
+          driverRevisionId: entry.binding.driverRevisionId,
+          reviewIds,
+          structuredModelSha256: entry.binding.structuredModelSha256,
+        })),
+        moduleName: entry.attachment.driver.authority.moduleName,
+        className: entry.attachment.driver.authority.className,
+        allowedInitKeys: [...new Set(instrumentModels.flatMap((instrument) => instrument.init.map(({ name }) => name)))].sort(),
+        requiredInitKeys: existing?.requiredInitKeys ?? instrumentModels[0]!.init.map(({ name }) => name)
+          .filter((name) => instrumentModels.every((instrument) => instrument.init.some((entry) => entry.name === name))).sort(),
+        allowsAddress: instrumentModels.some((instrument) => instrument.address !== undefined),
+        requiresAddress: instrumentModels.every((instrument) => instrument.address !== undefined),
+        allowsPort: instrumentModels.some((instrument) => instrument.port !== undefined),
+        requiresPort: instrumentModels.every((instrument) => instrument.port !== undefined),
+        allowedParameterPaths: packageCapabilityEntries
+          .filter((candidateEntry) => candidateEntry.binding.driverRevisionId === entry.binding.driverRevisionId)
+          .slice(1)
+          .reduce(
+            (intersection, candidateEntry) => intersection.filter((path) => (
+              candidateEntry.reviewed.review.allowedParameterPaths.includes(path)
+            )),
+            [...packageCapabilityEntries.find((candidateEntry) => (
+              candidateEntry.binding.driverRevisionId === entry.binding.driverRevisionId
+            ))!.reviewed.review.allowedParameterPaths],
+          ).sort(),
+        reservedAliasNames: [],
+        capabilityEvidence: "reviewed-runtime-observation",
+        runtimeVerified: false,
+      });
+    }
+    const packageCapabilities: ReviewedPackageCapability[] = packageCapabilityEntries.map((entry) => ({
+      attachment: entry.attachment,
+      binding: packageBindingsByRevision.get(entry.binding.driverRevisionId)!,
+      importBinding: entry.binding,
+      inventory: entry.reviewed.inventory,
+      capabilityReview: entry.reviewed.review,
+    }));
+    const packageRequirements = [...new Set(packageCapabilities.map(({ attachment }) => (
+      `${attachment.driver.authority.distribution}==${attachment.driver.authority.version}`
+    )))];
+    for (const { attachment } of packageCapabilities) {
+      const authority = attachment.driver.authority;
+      const current = this.options.runtimeEnvironmentService.fingerprint([`${authority.distribution}==${authority.version}`]);
+      if (
+        current.fingerprintHash !== authority.runtimeFingerprintHash ||
+        current.python.executableRealPath !== authority.pythonExecutableRealPath ||
+        current.python.executableSha256 !== authority.pythonExecutableSha256 ||
+        canonicalJson(current.packageArtifacts[authority.distribution]) !== canonicalJson(authority.packageArtifact)
+      ) throw new Error("Installed package runtime authority changed before Station preview.");
+    }
+    const dependencies = [...new Set([
+      ...staticCapabilities.flatMap((capability) => capability.driver.dependencies),
+      ...packageRequirements,
+    ])].sort();
     const fingerprintBeforeValidation = this.options.runtimeEnvironmentService.fingerprint(dependencies);
     withoutRuntimeTimestamp(fingerprintBeforeValidation);
     if (input.expectedRuntimeFingerprintHash && input.expectedRuntimeFingerprintHash !== fingerprintBeforeValidation.fingerprintHash) {
@@ -1259,7 +1496,12 @@ export class DesktopStationProfileRevisionService {
         },
       };
     });
-    const capabilityMap = new Map(capabilities.map((capability) => [capability.driver.driverRevisionId, capability]));
+    const capabilityMap = new Map<string, { binding: DesktopStationYamlResolvedDriver }>(
+      capabilities.map((capability) => [capability.driver.driverRevisionId, capability]),
+    );
+    for (const capability of packageCapabilities) {
+      capabilityMap.set(capability.binding.driverRevisionId, { binding: capability.binding });
+    }
     const builder = new DesktopStationYamlBuilderService((driverRevisionId) => {
       const capability = capabilityMap.get(driverRevisionId);
       if (!capability) throw new Error("Station model references an unresolved reviewed driver capability.");
@@ -1311,6 +1553,53 @@ export class DesktopStationProfileRevisionService {
     const importable = validation.importable && controlReadiness !== "invalid" && issues.every((issue) => issue.severity !== "error");
     const bindings = capabilities.map(publicDriverBinding)
       .sort((left, right) => left.driverRevisionId < right.driverRevisionId ? -1 : left.driverRevisionId > right.driverRevisionId ? 1 : 0);
+    const packageDriverArtifacts: RevisionPackageDriverArtifact[] = [...packageBindingsByRevision.entries()].map(([
+      driverRevisionId, resolvedBinding,
+    ]) => {
+      const entries = packageCapabilities.filter((capability) => capability.binding.driverRevisionId === driverRevisionId)
+        .sort((left, right) => left.inventory.instrumentName.localeCompare(right.inventory.instrumentName));
+      const attachment = entries[0]!.attachment;
+      const capabilityEvidence = entries.map(({ inventory, capabilityReview }) => ({
+        inventory: structuredClone(inventory),
+        inventorySha256: sha256(canonicalJson(inventory)),
+        review: structuredClone(capabilityReview),
+        reviewSha256: sha256(canonicalJson(capabilityReview)),
+      }));
+      const binding: DesktopStationProfilePackageDriverBinding = {
+        artifactKind: "installed-package",
+        attachmentId: attachment.attachmentId,
+        driverRevisionId,
+        reviewId: attachment.driverReview.reviewId,
+        authoritySha256: attachment.driver.authoritySha256,
+        reviewedDigest: attachment.driverReview.reviewedDigest,
+        capabilities: entries.map(({ importBinding, inventory, capabilityReview }) => ({
+          instrumentName: inventory.instrumentName,
+          inventoryId: inventory.inventoryId,
+          reviewId: capabilityReview.reviewId,
+          reviewedParameterPathsSha256: capabilityReview.reviewedParameterPathsSha256,
+          capabilityContextSha256: importBinding.capabilityContextSha256!,
+          structuredModelSha256: importBinding.structuredModelSha256!,
+        })),
+        capabilityRevisionId: resolvedBinding.capabilityRevisionId,
+        moduleName: attachment.driver.authority.moduleName,
+        className: attachment.driver.authority.className,
+        dependencies: [`${attachment.driver.authority.distribution}==${attachment.driver.authority.version}`],
+        runtimeFingerprintHash: attachment.driver.authority.runtimeFingerprintHash,
+      };
+      const functionalBinding = functionalPackageDriverBinding(binding);
+      const driverManifest = structuredClone(attachment.driver);
+      const review = structuredClone(attachment.driverReview);
+      return {
+        binding,
+        functionalBinding,
+        driverManifest,
+        driverManifestSha256: sha256(canonicalJson(driverManifest)),
+        review,
+        reviewSha256: sha256(canonicalJson(review)),
+        capabilities: capabilityEvidence,
+        reviewEvidenceSha256: packageReviewEvidenceSha256(binding, sha256(canonicalJson(review)), capabilityEvidence),
+      };
+    }).sort((left, right) => left.binding.driverRevisionId.localeCompare(right.binding.driverRevisionId));
     const driverArtifacts = capabilities.map((capability) => {
       const { source, createdAt: _createdAt, requiresRestageForCapabilities: _requiresRestage, ...driverManifest } = capability.driver;
       const binding = publicDriverBinding(capability);
@@ -1333,7 +1622,7 @@ export class DesktopStationProfileRevisionService {
       schemaSha256: validation.source.qcodesSchemaHash,
     } : undefined;
     const policies = {
-      revisionPolicy: STATION_REVISION_POLICY,
+      revisionPolicy: packageDriverArtifacts.length > 0 ? PACKAGE_STATION_REVISION_POLICY : STATION_REVISION_POLICY,
       builderPolicy: builder.builderPolicyRevision,
       yamlPolicy: builder.yamlPolicyRevision,
       staticCapabilityPolicy: STATIC_CAPABILITY_POLICY,
@@ -1346,6 +1635,9 @@ export class DesktopStationProfileRevisionService {
       normalizedModelSha256: builder.normalizedModelSha256,
       runtimeFingerprint: structuredClone(runtimeFingerprint),
       driverBindings: structuredClone(bindings),
+      ...(packageDriverArtifacts.length > 0
+        ? { packageDriverBindings: structuredClone(packageDriverArtifacts.map((artifact) => artifact.binding)) }
+        : {}),
       ...(qcodesValidation ? { qcodesValidation } : {}),
       policies,
       readiness: {
@@ -1360,11 +1652,14 @@ export class DesktopStationProfileRevisionService {
       executionEvidence: executionEvidence(),
     };
     if (!importable || !qcodesValidation) {
-      return { draft, candidate, draftSnapshotSha256: snapshotHash, builder, capabilities, driverArtifacts, runtimeFingerprint, validation, controlDescriptor, preview };
+      return {
+        draft, candidate, draftSnapshotSha256: snapshotHash, builder, capabilities, packageCapabilities,
+        driverArtifacts, packageDriverArtifacts, runtimeFingerprint, validation, controlDescriptor, preview,
+      };
     }
     const runtimeIdentity = withoutRuntimeTimestamp(runtimeFingerprint);
     const identity: StationRevisionIdentity = {
-      schemaVersion: STATION_REVISION_POLICY,
+      schemaVersion: packageDriverArtifacts.length > 0 ? PACKAGE_STATION_REVISION_POLICY : STATION_REVISION_POLICY,
       name: draft.name,
       stationYamlSha256: builder.stationYamlSha256,
       normalizedModel: structuredClone(builder.normalizedModel),
@@ -1385,6 +1680,14 @@ export class DesktopStationProfileRevisionService {
         driverManifestSha256: artifact.driverManifestSha256,
         reviewEvidenceSha256: artifact.reviewEvidenceSha256,
       })),
+      ...(packageDriverArtifacts.length > 0 ? {
+        packageDrivers: packageDriverArtifacts.map((artifact) => ({
+          binding: structuredClone(artifact.functionalBinding),
+          driverManifestSha256: artifact.driverManifestSha256,
+          reviewEvidenceSha256: artifact.reviewEvidenceSha256,
+          capabilitiesSha256: packageCapabilitiesSha256(artifact.capabilities),
+        })),
+      } : {}),
       executionEvidence: executionEvidence(),
     };
     const proposedStationRevisionId = sha256(canonicalJson(identity));
@@ -1394,7 +1697,9 @@ export class DesktopStationProfileRevisionService {
       draftSnapshotSha256: snapshotHash,
       builder,
       capabilities,
+      packageCapabilities,
       driverArtifacts,
+      packageDriverArtifacts,
       runtimeFingerprint,
       validation,
       controlDescriptor,
@@ -1405,7 +1710,22 @@ export class DesktopStationProfileRevisionService {
   }
 
   private assertRuntimeStillCurrent(built: AuthoritativeBuild): void {
-    const dependencies = [...new Set(built.capabilities.flatMap((capability) => capability.driver.dependencies))].sort();
+    for (const artifact of built.packageDriverArtifacts) {
+      const authority = artifact.driverManifest.authority;
+      const packageRuntime = this.options.runtimeEnvironmentService.fingerprint([
+        `${authority.distribution}==${authority.version}`,
+      ]);
+      if (
+        packageRuntime.fingerprintHash !== authority.runtimeFingerprintHash ||
+        packageRuntime.python.executableRealPath !== authority.pythonExecutableRealPath ||
+        packageRuntime.python.executableSha256 !== authority.pythonExecutableSha256 ||
+        canonicalJson(packageRuntime.packageArtifacts[authority.distribution]) !== canonicalJson(authority.packageArtifact)
+      ) throw new Error("Installed package runtime authority changed before the Station authority commit point.");
+    }
+    const dependencies = [...new Set([
+      ...built.capabilities.flatMap((capability) => capability.driver.dependencies),
+      ...built.packageDriverArtifacts.flatMap((artifact) => artifact.binding.dependencies),
+    ])].sort();
     const current = this.options.runtimeEnvironmentService.fingerprint(dependencies);
     if (
       current.fingerprintHash !== built.runtimeFingerprint.fingerprintHash ||
@@ -1434,7 +1754,13 @@ export class DesktopStationProfileRevisionService {
     mkdirSync(bundlePath, { recursive: false, mode: 0o700 });
     let published = false;
     try {
-      for (const directory of ["drivers", "driver-manifests", "driver-reviews"]) ensurePrivateDirectory(join(bundlePath, directory));
+      const artifactDirectories = [
+        "drivers", "driver-manifests", "driver-reviews",
+        ...(built.packageDriverArtifacts.length > 0
+          ? ["package-driver-manifests", "package-driver-reviews", "package-capabilities"]
+          : []),
+      ];
+      for (const directory of artifactDirectories) ensurePrivateDirectory(join(bundlePath, directory));
       const createdAt = this.now().toISOString();
       const provenance: StationRevisionProvenance = {
         draftId: built.draft.draftId,
@@ -1446,7 +1772,7 @@ export class DesktopStationProfileRevisionService {
       };
       const revision = revisionFromIdentity(built.identity, provenance, assessment, stationRevisionId, createdAt);
       const manifest: StoredRevisionManifest = {
-        schemaVersion: STATION_REVISION_POLICY,
+        schemaVersion: built.identity.schemaVersion,
         identity: built.identity,
         provenance,
         assessment,
@@ -1458,6 +1784,16 @@ export class DesktopStationProfileRevisionService {
           review: artifact.review,
           reviewSha256: artifact.reviewSha256,
         })),
+        ...(built.packageDriverArtifacts.length > 0 ? {
+          packageDrivers: built.packageDriverArtifacts.map((artifact) => ({
+            binding: artifact.binding,
+            driverManifest: artifact.driverManifest,
+            driverManifestSha256: artifact.driverManifestSha256,
+            review: artifact.review,
+            reviewSha256: artifact.reviewSha256,
+            capabilities: artifact.capabilities,
+          })),
+        } : {}),
       };
       const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
       const manifestSha256 = sha256(manifestText);
@@ -1472,7 +1808,27 @@ export class DesktopStationProfileRevisionService {
         writePrivateFile(join(bundlePath, "driver-manifests", `${artifact.binding.driverRevisionId}.json`), `${JSON.stringify(artifact.driverManifest, null, 2)}\n`);
         writePrivateFile(join(bundlePath, "driver-reviews", `${artifact.binding.reviewId}.json`), `${JSON.stringify(artifact.review, null, 2)}\n`);
       }
-      for (const directory of ["drivers", "driver-manifests", "driver-reviews"]) fsyncDirectory(join(bundlePath, directory));
+      for (const artifact of built.packageDriverArtifacts) {
+        writePrivateFile(
+          join(bundlePath, "package-driver-manifests", `${artifact.binding.driverRevisionId}.json`),
+          `${JSON.stringify(artifact.driverManifest, null, 2)}\n`,
+        );
+        writePrivateFile(
+          join(bundlePath, "package-driver-reviews", `${artifact.binding.reviewId}.json`),
+          `${JSON.stringify(artifact.review, null, 2)}\n`,
+        );
+        for (const capability of artifact.capabilities) {
+          writePrivateFile(
+            join(bundlePath, "package-capabilities", `${capability.inventory.inventoryId}.inventory.json`),
+            `${JSON.stringify(capability.inventory, null, 2)}\n`,
+          );
+          writePrivateFile(
+            join(bundlePath, "package-capabilities", `${capability.review.reviewId}.review.json`),
+            `${JSON.stringify(capability.review, null, 2)}\n`,
+          );
+        }
+      }
+      for (const directory of artifactDirectories) fsyncDirectory(join(bundlePath, directory));
       fsyncDirectory(bundlePath);
       fsyncDirectory(this.revisionsPath);
       onBeforePublish(manifestSha256);
@@ -1558,6 +1914,184 @@ export class DesktopStationProfileRevisionService {
       }
       if (canonicalJson(readdirSync(path).sort()) !== canonicalJson([...expected].sort())) {
         throw new Error("Station revision driver artifact set is corrupt.");
+      }
+    }
+    return verified;
+  }
+
+  private verifyRevisionPackageDrivers(
+    root: string,
+    manifest: StoredRevisionManifest,
+  ): NonNullable<DesktopStationVerifiedRevisionBundle["packageDrivers"]> {
+    if (manifest.schemaVersion === STATION_REVISION_POLICY) {
+      if (manifest.packageDrivers !== undefined || manifest.identity.packageDrivers !== undefined) {
+        throw new Error("Legacy Station revision contains package driver evidence.");
+      }
+      return [];
+    }
+    if (
+      !Array.isArray(manifest.packageDrivers) || manifest.packageDrivers.length === 0 ||
+      !Array.isArray(manifest.identity.packageDrivers) ||
+      manifest.packageDrivers.length !== manifest.identity.packageDrivers.length
+    ) throw new Error("Station revision package driver evidence is corrupt.");
+
+    const expectedManifests: string[] = [];
+    const expectedReviews: string[] = [];
+    const expectedCapabilities: string[] = [];
+    const seenDrivers = new Set<string>();
+    const verified: NonNullable<DesktopStationVerifiedRevisionBundle["packageDrivers"]> = [];
+    for (const stored of manifest.packageDrivers) {
+      const { binding, driverManifest, review, capabilities } = stored;
+      if (
+        binding.artifactKind !== "installed-package" || !SHA256_PATTERN.test(binding.driverRevisionId) ||
+        !UUID_PATTERN.test(binding.attachmentId) || !UUID_PATTERN.test(binding.reviewId) ||
+        !SHA256_PATTERN.test(binding.authoritySha256) || !SHA256_PATTERN.test(binding.reviewedDigest) ||
+        !SHA256_PATTERN.test(binding.capabilityRevisionId) || !SHA256_PATTERN.test(binding.runtimeFingerprintHash) ||
+        seenDrivers.has(binding.driverRevisionId) || !Array.isArray(capabilities) || capabilities.length === 0
+      ) throw new Error("Station revision package driver binding is corrupt.");
+      seenDrivers.add(binding.driverRevisionId);
+      const identity = manifest.identity.packageDrivers.find((candidate) => (
+        candidate.binding.driverRevisionId === binding.driverRevisionId
+      ));
+      if (
+        !identity || canonicalJson(identity.binding) !== canonicalJson(functionalPackageDriverBinding(binding)) ||
+        sha256(canonicalJson(driverManifest)) !== stored.driverManifestSha256 ||
+        stored.driverManifestSha256 !== identity.driverManifestSha256 ||
+        sha256(canonicalJson(review)) !== stored.reviewSha256 ||
+        packageCapabilitiesSha256(capabilities) !== identity.capabilitiesSha256 ||
+        packageReviewEvidenceSha256(binding, stored.reviewSha256, capabilities) !== identity.reviewEvidenceSha256
+      ) throw new Error("Station revision package driver evidence is corrupt.");
+
+      const authority = driverManifest.authority;
+      const authoritySha256 = sha256(canonicalJson(authority));
+      const driverRevisionId = sha256(canonicalJson({ artifactKind: "installed-package", authoritySha256, authority }));
+      const reviewedDigest = sha256(canonicalJson({
+        driverRevisionId,
+        authoritySha256,
+        authority,
+        reviewPolicyRevision: "qdevbot.installed-package-driver-review/1",
+      }));
+      if (
+        driverManifest.schemaVersion !== "qdevbot.installed-package-driver-revision/1" ||
+        driverManifest.driverRevisionId !== binding.driverRevisionId || driverRevisionId !== binding.driverRevisionId ||
+        driverManifest.authoritySha256 !== binding.authoritySha256 || authoritySha256 !== binding.authoritySha256 ||
+        driverManifest.reviewedDigest !== binding.reviewedDigest || reviewedDigest !== binding.reviewedDigest ||
+        driverManifest.reviewPolicyRevision !== "qdevbot.installed-package-driver-review/1" ||
+        !Number.isFinite(Date.parse(driverManifest.createdAt)) ||
+        authority.moduleName !== binding.moduleName || authority.className !== binding.className ||
+        authority.runtimeFingerprintHash !== binding.runtimeFingerprintHash ||
+        canonicalJson(binding.dependencies) !== canonicalJson([`${authority.distribution}==${authority.version}`])
+      ) throw new Error("Station revision package manifest does not match its immutable binding.");
+      if (
+        review.schemaVersion !== "qdevbot.installed-package-driver-confirmation/1" ||
+        review.reviewId !== binding.reviewId || review.draftId !== manifest.provenance.draftId ||
+        review.attachmentId !== binding.attachmentId || review.driverRevisionId !== binding.driverRevisionId ||
+        review.authoritySha256 !== binding.authoritySha256 || review.reviewedDigest !== binding.reviewedDigest ||
+        review.confirmed !== true || review.reviewer !== "local-user" || !Number.isFinite(Date.parse(review.confirmedAt))
+      ) throw new Error("Station revision package review does not match its immutable binding.");
+
+      const publicCapabilities = capabilities.map((capability) => {
+        const { inventory, review: capabilityReview } = capability;
+        if (
+          sha256(canonicalJson(inventory)) !== capability.inventorySha256 ||
+          sha256(canonicalJson(capabilityReview)) !== capability.reviewSha256
+        ) throw new Error("Station revision package capability digest is corrupt.");
+        const publicCapability = binding.capabilities.find((candidate) => candidate.instrumentName === inventory.instrumentName);
+        if (
+          !publicCapability ||
+          inventory.schemaVersion !== "qdevbot.station-driver-package-capability/1" ||
+          inventory.artifactKind !== "installed-package" || inventory.inventoryId !== publicCapability.inventoryId ||
+          inventory.driverRevisionId !== binding.driverRevisionId || inventory.authoritySha256 !== binding.authoritySha256 ||
+          inventory.attachmentReviewId !== binding.reviewId || inventory.draftId !== manifest.provenance.draftId ||
+          inventory.draftRevision !== manifest.provenance.draftRevision ||
+          inventory.capabilityContextSha256 !== publicCapability.capabilityContextSha256 ||
+          inventory.runtimeFingerprintHash !== binding.runtimeFingerprintHash ||
+          inventory.qcodesVersion !== manifest.identity.qcodesValidation.version ||
+          inventory.structuredModelSha256 !== publicCapability.structuredModelSha256 ||
+          inventory.observationStatus !== "observed" || inventory.trustedInventoryCompletion !== false ||
+          inventory.complete !== false || inventory.runtimeVerified !== false || inventory.instrumentInstantiated !== true ||
+          inventory.snapshotUpdateFalse !== true || inventory.externalIoAllowed !== false ||
+          inventory.truncation !== null || inventory.attempts.length !== 0 || inventory.attemptsTruncated ||
+          inventory.failureCode !== undefined || inventory.allowedParameterPaths.length !== 0 ||
+          canonicalJson(inventory.suggestedParameterPaths) !== canonicalJson(inventory.parameters.map(({ path }) => path).sort())
+        ) throw new Error("Station revision package capability inventory is corrupt.");
+        if (
+          capabilityReview.schemaVersion !== "qdevbot.station-driver-package-capability-review/1" ||
+          capabilityReview.artifactKind !== "installed-package" || capabilityReview.reviewId !== publicCapability.reviewId ||
+          capabilityReview.inventoryId !== inventory.inventoryId || capabilityReview.driverRevisionId !== binding.driverRevisionId ||
+          capabilityReview.authoritySha256 !== binding.authoritySha256 || capabilityReview.attachmentReviewId !== binding.reviewId ||
+          capabilityReview.draftId !== manifest.provenance.draftId ||
+          capabilityReview.draftRevision !== manifest.provenance.draftRevision ||
+          capabilityReview.capabilityContextSha256 !== publicCapability.capabilityContextSha256 ||
+          capabilityReview.runtimeFingerprintHash !== binding.runtimeFingerprintHash ||
+          capabilityReview.structuredModelSha256 !== publicCapability.structuredModelSha256 ||
+          capabilityReview.reviewedParameterPathsSha256 !== publicCapability.reviewedParameterPathsSha256 ||
+          capabilityReview.reviewedParameterPathsSha256 !== sha256(canonicalJson(capabilityReview.allowedParameterPaths)) ||
+          canonicalJson(capabilityReview.allowedParameterPaths) !== canonicalJson(inventory.suggestedParameterPaths) ||
+          capabilityReview.reviewer !== "local-user" || capabilityReview.confirmed !== true ||
+          !Number.isFinite(Date.parse(capabilityReview.confirmedAt))
+        ) throw new Error("Station revision package capability review is corrupt.");
+        expectedCapabilities.push(
+          `${inventory.inventoryId}.inventory.json`, `${capabilityReview.reviewId}.review.json`,
+        );
+        return { inventory: structuredClone(inventory), review: structuredClone(capabilityReview) };
+      });
+      const orderedInstrumentNames = binding.capabilities.map(({ instrumentName }) => instrumentName);
+      if (
+        new Set(orderedInstrumentNames).size !== orderedInstrumentNames.length ||
+        canonicalJson(orderedInstrumentNames) !== canonicalJson([...orderedInstrumentNames].sort()) ||
+        canonicalJson(orderedInstrumentNames) !== canonicalJson(capabilities.map(({ inventory }) => inventory.instrumentName)) ||
+        binding.capabilityRevisionId !== sha256(canonicalJson({
+          policyRevision: "qdevbot.station-package-profile-capability/1",
+          driverRevisionId: binding.driverRevisionId,
+          reviewIds: binding.capabilities.map(({ reviewId }) => reviewId).sort(),
+          structuredModelSha256: binding.capabilities[0]!.structuredModelSha256,
+        })) ||
+        binding.capabilities.some(({ structuredModelSha256 }) => structuredModelSha256 !== binding.capabilities[0]!.structuredModelSha256)
+      ) throw new Error("Station revision package capability binding is corrupt.");
+
+      const manifestName = `${binding.driverRevisionId}.json`;
+      const reviewName = `${binding.reviewId}.json`;
+      expectedManifests.push(manifestName);
+      expectedReviews.push(reviewName);
+      const persistedManifest = JSON.parse(readPrivateFile(
+        join(root, "package-driver-manifests", manifestName), 512 * 1024, "Station revision package manifest",
+      ));
+      const persistedReview = JSON.parse(readPrivateFile(
+        join(root, "package-driver-reviews", reviewName), 128 * 1024, "Station revision package review",
+      ));
+      if (
+        canonicalJson(persistedManifest) !== canonicalJson(driverManifest) ||
+        canonicalJson(persistedReview) !== canonicalJson(review)
+      ) throw new Error("Station revision package driver artifact is corrupt.");
+      for (const capability of capabilities) {
+        const inventoryName = `${capability.inventory.inventoryId}.inventory.json`;
+        const reviewName = `${capability.review.reviewId}.review.json`;
+        const persistedInventory = JSON.parse(readPrivateFile(
+          join(root, "package-capabilities", inventoryName), 2 * 1024 * 1024, "Station revision package capability inventory",
+        ));
+        const persistedCapabilityReview = JSON.parse(readPrivateFile(
+          join(root, "package-capabilities", reviewName), 256 * 1024, "Station revision package capability review",
+        ));
+        if (
+          canonicalJson(persistedInventory) !== canonicalJson(capability.inventory) ||
+          canonicalJson(persistedCapabilityReview) !== canonicalJson(capability.review)
+        ) throw new Error("Station revision package capability artifact is corrupt.");
+      }
+      verified.push({ binding: structuredClone(binding), driverManifest: structuredClone(driverManifest), review: structuredClone(review), capabilities: publicCapabilities });
+    }
+    for (const [directory, expected] of [
+      ["package-driver-manifests", expectedManifests],
+      ["package-driver-reviews", expectedReviews],
+      ["package-capabilities", expectedCapabilities],
+    ] as const) {
+      const path = join(root, directory);
+      const status = lstatSync(path);
+      if (!status.isDirectory() || status.isSymbolicLink() || (status.mode & 0o077) !== 0) {
+        throw new Error("Station revision package driver directory is unsafe.");
+      }
+      if (canonicalJson(readdirSync(path).sort()) !== canonicalJson([...expected].sort())) {
+        throw new Error("Station revision package driver artifact set is corrupt.");
       }
     }
     return verified;

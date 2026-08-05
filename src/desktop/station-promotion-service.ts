@@ -87,6 +87,9 @@ export class DesktopStationPromotionService {
     const bundle = structuredClone(
       this.options.revisionService.getVerifiedCommittedRevisionBundle(input.stationRevisionId),
     );
+    if ((bundle.packageDrivers?.length ?? 0) > 0) {
+      throw new Error("Installed package Station revisions require package execution trust before promotion.");
+    }
     this.assertBundleSelfConsistent(bundle, input.stationRevisionId);
     const dependencies = [...new Set(bundle.drivers.flatMap((driver) => driver.driverManifest.dependencies))].sort();
     const runtime = this.options.runtimeEnvironmentService.fingerprint(dependencies);

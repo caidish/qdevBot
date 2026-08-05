@@ -4960,7 +4960,7 @@ describe("DesktopAdapter", () => {
     const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({ configDirectory: runtimeConfig });
     runtimeEnvironmentService.select("conda", dirname(dirname(pythonPath)));
     const assistant = new DesktopStationDriverAssistantService(join(assistantRoot, "stations"), () => pythonPath);
-    const { adapter, projectPath } = setup({ runtimeEnvironmentService, stationDriverAssistantService: assistant });
+    const { adapter, projectPath, trustedConfigDirectory } = setup({ runtimeEnvironmentService, stationDriverAssistantService: assistant });
     const sourcePath = join(projectPath, "real-package-capability.yaml");
     const importedDriverType = "qcodes.instrument_drivers.mock_instruments.MockDAC";
     writeFileSync(sourcePath, [
@@ -5097,6 +5097,75 @@ describe("DesktopAdapter", () => {
     }));
     if (!applied.ok) throw new Error(applied.error.message);
     expect(applied).toMatchObject({ ok: true, payload: { candidate: { model: ready.model } } });
+    const previewed = await adapter.handle(request("station.assistant.profile.preview", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+    }));
+    expect(previewed).toMatchObject({
+      ok: true,
+      payload: { preview: {
+        validationToken: expect.stringMatching(/^qdstp1_/),
+        proposedStationRevisionId: expect.stringMatching(/^[a-f0-9]{64}$/),
+        packageDriverBindings: [{
+          artifactKind: "installed-package",
+          driverRevisionId: ready.bindings[0].driverRevisionId,
+          authoritySha256: ready.bindings[0].authoritySha256,
+          capabilities: [{
+            inventoryId: inventory.inventoryId,
+            reviewId: (reviewed.payload as any).review.reviewId,
+          }],
+        }],
+        readiness: { importable: true, driverVerification: "reviewed-runtime-observation" },
+      } },
+    });
+    const preview = (previewed.payload as any).preview;
+    const committed = await adapter.handle(request("station.assistant.revision.commit", {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      validationToken: preview.validationToken,
+    }));
+    if (!committed.ok) throw new Error(committed.error.message);
+    expect(committed).toMatchObject({
+      ok: true,
+      payload: { revision: {
+        schemaVersion: "qdevbot.station-revision/2",
+        stationRevisionId: preview.proposedStationRevisionId,
+        packageDriverBindings: [{
+          artifactKind: "installed-package",
+          authoritySha256: ready.bindings[0].authoritySha256,
+          capabilities: [{ reviewId: (reviewed.payload as any).review.reviewId }],
+        }],
+      } },
+    });
+    expect(await adapter.handle(request("station.revision.get", {
+      stationRevisionId: preview.proposedStationRevisionId,
+    }))).toMatchObject({
+      ok: true,
+      payload: { revision: {
+        schemaVersion: "qdevbot.station-revision/2",
+        stationRevisionId: preview.proposedStationRevisionId,
+      } },
+    });
+    expect(await adapter.handle(request("station.revision.executionTrust.review", {
+      stationRevisionId: preview.proposedStationRevisionId,
+    }))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/installed package.*not yet authorized/i) },
+    });
+    const bundleRoot = join(trustedConfigDirectory, "stations", ".objects", "station-revision-bundles");
+    const bundleName = readdirSync(bundleRoot).find((name) => name.startsWith(`${preview.proposedStationRevisionId}.`));
+    expect(bundleName).toBeDefined();
+    expect(readdirSync(join(bundleRoot, bundleName!, "drivers"))).toEqual([]);
+    expect(readdirSync(join(bundleRoot, bundleName!, "package-driver-manifests"))).toEqual([
+      `${ready.bindings[0].driverRevisionId}.json`,
+    ]);
+    writeFileSync(
+      join(bundleRoot, bundleName!, "package-capabilities", `${inventory.inventoryId}.inventory.json`),
+      "{}\n",
+    );
+    expect(await adapter.handle(request("station.revision.get", {
+      stationRevisionId: preview.proposedStationRevisionId,
+    }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/capability|corrupt/i) } });
   }, 120_000);
 
   it("prevents a second attached revision from making an imported driver type ambiguous", async () => {

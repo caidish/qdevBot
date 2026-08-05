@@ -615,6 +615,33 @@ export interface DesktopStationProfileDriverBinding {
   dependencies: string[];
 }
 
+export interface DesktopStationProfilePackageDriverBinding {
+  artifactKind: "installed-package";
+  attachmentId: string;
+  driverRevisionId: string;
+  reviewId: string;
+  authoritySha256: string;
+  reviewedDigest: string;
+  capabilities: Array<{
+    instrumentName: string;
+    inventoryId: string;
+    reviewId: string;
+    reviewedParameterPathsSha256: string;
+    capabilityContextSha256: string;
+    structuredModelSha256: string;
+  }>;
+  capabilityRevisionId: string;
+  moduleName: string;
+  className: string;
+  dependencies: string[];
+  runtimeFingerprintHash: string;
+}
+
+export type DesktopStationFunctionalPackageDriverBinding = Omit<
+  DesktopStationProfilePackageDriverBinding,
+  "attachmentId" | "reviewId"
+>;
+
 export type DesktopStationFunctionalDriverBinding = Omit<
   DesktopStationProfileDriverBinding,
   "attachmentId" | "reviewId"
@@ -631,6 +658,7 @@ export interface DesktopStationProfilePreview {
   normalizedModelSha256: string;
   runtimeFingerprint?: DesktopRuntimeFingerprint;
   driverBindings: DesktopStationProfileDriverBinding[];
+  packageDriverBindings?: DesktopStationProfilePackageDriverBinding[];
   qcodesValidation?: {
     validatedHash: string;
     version: string;
@@ -638,7 +666,7 @@ export interface DesktopStationProfilePreview {
     schemaSha256: string;
   };
   policies: {
-    revisionPolicy: "qdevbot.station-revision/1";
+    revisionPolicy: "qdevbot.station-revision/1" | "qdevbot.station-revision/2";
     builderPolicy: string;
     yamlPolicy: string;
     staticCapabilityPolicy: "qdevbot.driver-static-capability/1";
@@ -662,8 +690,7 @@ export interface DesktopStationProfilePreview {
   };
 }
 
-export interface DesktopStationRevision {
-  schemaVersion: "qdevbot.station-revision/1";
+interface DesktopStationRevisionBase {
   stationRevisionId: string;
   draftId: string;
   draftRevision: number;
@@ -676,11 +703,23 @@ export interface DesktopStationRevision {
   runtimeFingerprintHash: string;
   qcodesVersion: string;
   qcodesSchemaSha256: string;
-  driverBindings: DesktopStationFunctionalDriverBinding[];
   controlReadiness: Exclude<DesktopStationSummary["controlReadiness"], "ready">;
   createdAt: string;
   executionEvidence: DesktopStationProfilePreview["executionEvidence"];
 }
+
+export interface DesktopStationRevisionV1 extends DesktopStationRevisionBase {
+  schemaVersion: "qdevbot.station-revision/1";
+  driverBindings: DesktopStationFunctionalDriverBinding[];
+}
+
+export interface DesktopStationRevisionV2 extends DesktopStationRevisionBase {
+  schemaVersion: "qdevbot.station-revision/2";
+  driverBindings: DesktopStationFunctionalDriverBinding[];
+  packageDriverBindings: DesktopStationFunctionalPackageDriverBinding[];
+}
+
+export type DesktopStationRevision = DesktopStationRevisionV1 | DesktopStationRevisionV2;
 
 export interface DesktopStationAssistantDraft {
   schemaVersion: "qdevbot.station-assistant-draft/2";
