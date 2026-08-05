@@ -440,6 +440,7 @@ describe("primary Workbench executable source architecture", () => {
       return node.initializer.elements.flatMap((element) => ts.isStringLiteral(element) ? [element.text] : []);
     });
     expect(fatalActions).toEqual(["Retry", "Diagnostics", "Quit"]);
+    expect(host.getText()).toContain("productReloadAlreadyRotated = false;\n\t\t\t\trequestedReloadCause = 'webview-crash';");
     const startupTimeouts = calls(host, "setTimeout").filter((call) => expressionName(call.expression) === "window.setTimeout");
     expect(startupTimeouts, "a WebApp that never reports ready must leave the skeleton for the fatal recovery surface").toHaveLength(1);
     expect(startupTimeouts[0].arguments[1]?.getText(host)).toBe("8000");

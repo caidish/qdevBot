@@ -5,7 +5,12 @@ import { join, relative, resolve, sep } from "node:path";
 import { scanBoundedCorpus, type CorpusPattern } from "../support/bounded-corpus-scan.js";
 import { discoverPrimaryWorkbenchFrame, PRIMARY_FRAME_SELECTOR, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import { readQdevbotNotificationLabels } from "../support/macos-notification-center.js";
-import { crashPackagedWebviewRenderer, killPackagedExtensionHost } from "../support/native-faults.js";
+import {
+  clickNativeWorkbenchRetry,
+  crashPackagedWebviewRenderer,
+  killPackagedExtensionHost,
+  readNativeWorkbenchRecoveryState,
+} from "../support/native-faults.js";
 import { test, expect } from "../support/native-app.js";
 import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
 import type { Frame, Page } from "@playwright/test";
@@ -290,9 +295,8 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   await snapshotGeneration();
 
   await crashPackagedWebviewRenderer(nativeApp, appWindow);
-  const retry = appWindow.getByRole("button", { name: "Retry", exact: false });
-  await expect(retry).toBeVisible({ timeout: 30_000 });
-  await retry.click();
+  await expect.poll(async () => (await readNativeWorkbenchRecoveryState(nativeApp)).retryVisible, { timeout: 30_000 }).toBe(true);
+  await clickNativeWorkbenchRetry(nativeApp);
   qdevbotWebview = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
   await expect(qdevbotWebview.getByTestId("boot-fatal")).toHaveCount(0);
   await expect.poll(() => bridgeEvidence.candidates.filter(({ outer }) => outer).length, { timeout: 90_000 }).toBe(outerCandidateCount + 1);
