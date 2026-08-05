@@ -22,8 +22,9 @@ export type NativeFrameCapture = {
   prelaunchCapturedAtMonotonicNs: number;
   launchedAtUnixMs: number;
   launchedAtMonotonicNs: number;
+  captureStoppedAtUnixMs: number;
+  captureStoppedAtMonotonicNs: number;
   targetPid: number;
-  maxInterFrameGapMs: number;
   frames: NativeFrameObservation[];
 };
 
@@ -31,6 +32,7 @@ type NativeCaptureRecord =
   | { kind: "capture-start"; unixMs: number; monotonicNs: number }
   | { kind: "prelaunch-frame"; unixMs: number; monotonicNs: number }
   | { kind: "launched"; unixMs: number; monotonicNs: number; pid: number }
+  | { kind: "capture-stop"; unixMs: number; monotonicNs: number }
   | ({ kind: "frame" } & Omit<NativeFrameObservation, "discoveredBy">);
 
 function compileContinuousCoreGraphicsCapture(directory: string): string {
@@ -279,6 +281,7 @@ struct QDevBotContinuousCaptureMain {
       try await Task.sleep(nanoseconds: 1_000_000)
     }
     try await stream.stopCapture()
+    emit(["kind": "capture-stop", "unixMs": Date().timeIntervalSince1970 * 1000, "monotonicNs": monotonicNs()])
     let samples = output.snapshot()
     for sample in samples {
       emit([
@@ -378,13 +381,13 @@ export async function captureEarliestNativeFrames(input: {
     const starts = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "capture-start" }> => record.kind === "capture-start");
     const prelaunch = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "prelaunch-frame" }> => record.kind === "prelaunch-frame");
     const launches = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "launched" }> => record.kind === "launched");
-    if (starts.length !== 1 || prelaunch.length !== 1 || launches.length !== 1) {
-      throw new Error("Continuous compositor capture omitted its exact prelaunch/launch attestation");
+    const stops = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "capture-stop" }> => record.kind === "capture-stop");
+    if (starts.length !== 1 || prelaunch.length !== 1 || launches.length !== 1 || stops.length !== 1) {
+      throw new Error("Continuous compositor capture omitted its exact prelaunch/launch/stop attestation");
     }
     const frames = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "frame" }> => record.kind === "frame")
       .map(({ kind: _kind, ...frame }) => ({ ...frame, discoveredBy: "screencapturekit-stream" as const }));
     if (frames.length === 0) throw new Error("Continuous compositor capture observed zero target-window frames");
-    const gaps = frames.slice(1).map((frame, index) => (frame.capturedAtMonotonicNs - frames[index].capturedAtMonotonicNs) / 1_000_000);
     return {
       captureStartedAtUnixMs: starts[0].unixMs,
       captureStartedAtMonotonicNs: starts[0].monotonicNs,
@@ -392,8 +395,9 @@ export async function captureEarliestNativeFrames(input: {
       prelaunchCapturedAtMonotonicNs: prelaunch[0].monotonicNs,
       launchedAtUnixMs: launches[0].unixMs,
       launchedAtMonotonicNs: launches[0].monotonicNs,
+      captureStoppedAtUnixMs: stops[0].unixMs,
+      captureStoppedAtMonotonicNs: stops[0].monotonicNs,
       targetPid: launches[0].pid,
-      maxInterFrameGapMs: gaps.length > 0 ? Math.max(...gaps) : 0,
       frames,
     };
   } finally {

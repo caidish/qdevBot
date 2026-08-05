@@ -63,21 +63,13 @@ end waitForPanelDismissal
 `;
 
 export function cancelQdevbotNativePanel(pid: number | undefined): void {
-  const script = `${waitForPanel}${waitForPanelDismissal}
-on run argv
-  set processId to (item 1 of argv) as integer
-  set processRef to exactProcess(processId)
-  waitForPanel(processId)
-  tell application "System Events" to tell processRef to key code 53
-  waitForPanelDismissal(processId)
-end run
-`;
-  execFileSync("/usr/bin/osascript", ["-e", script, requirePid(pid)], { stdio: "pipe", timeout: 20_000 });
+  pressEnabledDialogButtonByIdentifier(pid, "CancelButton");
+  waitForQdevbotNativePanelDismissal(pid);
 }
 
 export function selectInQdevbotNativePanel(pid: number | undefined, path: string): void {
   const canonical = realpathSync(path);
-  const script = `${waitForPanel}${waitForPanelDismissal}
+  const script = `${waitForPanel}
 on run argv
   set processId to (item 1 of argv) as integer
   set targetPath to item 2 of argv
@@ -86,19 +78,43 @@ on run argv
   tell application "System Events"
     tell processRef
       keystroke "g" using {command down, shift down}
-      delay 0.3
-      set focusedElement to value of attribute "AXFocusedUIElement"
+      set focusedElement to missing value
+      repeat with attempt from 1 to 150
+        set candidate to value of attribute "AXFocusedUIElement"
+        try
+          if value of attribute "AXIdentifier" of candidate is "PathTextField" then
+            set focusedElement to candidate
+            exit repeat
+          end if
+        end try
+        delay 0.1
+      end repeat
+      if focusedElement is missing value then error "Go to Folder path field did not appear"
       set value of focusedElement to targetPath
-      delay 0.5
-      key code 36
-      delay 0.75
       key code 36
     end tell
   end tell
-  waitForPanelDismissal(processId)
 end run
 `;
   execFileSync("/usr/bin/osascript", ["-e", script, requirePid(pid), canonical], { stdio: "pipe", timeout: 20_000 });
+  pressEnabledDialogButtonByIdentifier(pid, "OKButton");
+  waitForQdevbotNativePanelDismissal(pid);
+}
+
+function waitForQdevbotNativePanelDismissal(pid: number | undefined): void {
+  const dismissalScript = `${exactProcess}${waitForPanelDismissal}
+on run argv
+  waitForPanelDismissal((item 1 of argv) as integer)
+end run
+`;
+  execFileSync("/usr/bin/osascript", ["-e", dismissalScript, requirePid(pid)], { stdio: "pipe", timeout: 20_000 });
+}
+
+function pressEnabledDialogButtonByIdentifier(pid: number | undefined, identifier: string): void {
+  execFileSync(axHelperBinary, ["wait-press-enabled-dialog-button-id", requirePid(pid), identifier, "15000"], {
+    stdio: "pipe",
+    timeout: 20_000,
+  });
 }
 
 export function qdevbotNativeAlertButtons(pid: number | undefined): string[] {

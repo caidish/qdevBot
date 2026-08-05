@@ -235,6 +235,28 @@ describe("native Code OSS release support", () => {
     expect(fixtureSource).toContain("Refusing to escalate termination for an unverified PID");
   });
 
+  it("attests a continuous first-frame stream without treating an unchanged display as a missing frame", () => {
+    const captureSource = readFileSync(new URL("../../desktop-release/support/native-first-frame.ts", import.meta.url), "utf8");
+    const packagedSpec = readFileSync(new URL("../../desktop-release/package/primary-workbench.spec.ts", import.meta.url), "utf8");
+    expect(captureSource).toContain('{ kind: "capture-stop"; unixMs: number; monotonicNs: number }');
+    expect(captureSource).toContain('emit(["kind": "capture-stop"');
+    expect(packagedSpec).toContain("capture.captureStoppedAtMonotonicNs");
+    expect(packagedSpec).not.toContain("maxInterFrameGapMs");
+  });
+
+  it("waits for the native picker's locale-independent enabled confirmation instead of racing filesystem navigation", () => {
+    const dialogSource = readFileSync(new URL("../../desktop-release/support/macos-native-dialog.ts", import.meta.url), "utf8");
+    const axSource = readFileSync(new URL("../../desktop-release/support/macos-ax-snapshot.swift", import.meta.url), "utf8");
+    expect(dialogSource).toContain('pressEnabledDialogButtonByIdentifier(pid, "CancelButton")');
+    expect(dialogSource).toContain('pressEnabledDialogButtonByIdentifier(pid, "OKButton")');
+    expect(dialogSource).not.toContain("key code 53");
+    expect(dialogSource).not.toContain("delay 0.75");
+    expect(axSource).toContain("kAXIdentifierAttribute");
+    expect(axSource).toContain("walkNativeDialogButtons");
+    expect(axSource).toContain('role == "AXWebArea"');
+    expect(axSource).toContain('case "wait-press-enabled-dialog-button-id"');
+  });
+
   it("recognizes only internal-webview and loopback JupyterLab URL families", () => {
     expect(isQdevbotInternalWebviewUrl("vscode-webview://abc/index.html?id=qdevbot")).toBe(true);
     expect(isQdevbotInternalWebviewUrl("file:///Applications/QDevBot.app/workbench.html")).toBe(false);
