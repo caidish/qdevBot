@@ -445,7 +445,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(startupTimeouts[0].arguments[1]?.getText(host)).toBe("8000");
     expect(startupTimeouts[0].getText(host)).toContain("showFatalError('QDevBot WebApp did not report ready within 8 seconds.')");
     const startupTimeoutStarts = calls(host, "startRendererStartupTimeout");
-    expect(startupTimeoutStarts, "initial mount and each renderer reload must arm the startup deadline").toHaveLength(2);
+    expect(startupTimeoutStarts, "initial mount, renderer reload, and product reload must arm the startup deadline").toHaveLength(3);
     const mount = calls(host, "mountTo");
     expect(mount).toHaveLength(1);
     expect(startupTimeoutStarts.some((call) => call.getStart(host) > mount[0].getStart(host))).toBe(true);
@@ -457,7 +457,10 @@ describe("primary Workbench executable source architecture", () => {
       ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "qdevbot.action.reloadInterface"
     ));
     expect(reloadCommands, "Reload Interface must target the body-owned QDevBot WebApp").toHaveLength(1);
-    expect(reloadCommands[0].getText(host)).toContain("webview.reload()");
+    const reloadCommand = reloadCommands[0].getText(host);
+    expect(reloadCommand).toContain("await rotate('reload')");
+    expect(reloadCommand).toContain("webview.reload()");
+    expect(reloadCommand.indexOf("await rotate('reload')")).toBeLessThan(reloadCommand.indexOf("webview.reload()"));
     expect(sourceFile(menubarPath).getText()).toContain("invoke('qdevbot.action.reloadInterface')");
     const closeWindowBindings = calls(host, "registerKeybindingRule").filter((call) => (
       ts.isObjectLiteralExpression(call.arguments[0])

@@ -12,9 +12,30 @@ diff --git a/src/vs/platform/menubar/electron-main/menubar.ts b/src/vs/platform/
  		display.append(new MenuItem({ label: 'Reset Zoom', accelerator: 'Command+0', role: 'resetZoom' }));
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -374,4 +374,5 @@
+@@ -217,6 +217,7 @@
+ 	});
+ 	bridgeGeneration = bridgeHandle.generation;
+ 	let requestedReloadCause: 'reload' | 'webview-crash' | undefined;
++	let productReloadAlreadyRotated = false;
+ 	const attachGeneration = (): Promise<void> => {
+ 		const generation = bridgeGeneration;
+ 		const pending = services.executeCommand('qdevbot.internal.attach', { windowId: services.windowId, generation }).then(() => {
+@@ -374,4 +375,18 @@
  	await attachGeneration();
-+	services.registerCommand('qdevbot.action.reloadInterface', () => webview.reload());
++	services.registerCommand('qdevbot.action.reloadInterface', async () => {
++		stopRendererMonitor();
++		stopRendererStartupTimeout();
++		webviewReady = false;
++		productReloadAlreadyRotated = true;
++		try {
++			await rotate('reload');
++			webview.reload();
++			startRendererStartupTimeout();
++		} catch (error) {
++			productReloadAlreadyRotated = false;
++			showFatalError(String((error as Error).message ?? error));
++		}
++	});
  	webview.mountTo(slot, services.targetWindow);
  	await safetyChrome.refresh();
  }

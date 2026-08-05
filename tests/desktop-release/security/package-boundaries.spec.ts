@@ -272,9 +272,13 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   await snapshotGeneration();
 
   let outerCandidateCount = bridgeEvidence.candidates.filter(({ outer }) => outer).length;
+  await appWindow.bringToFront();
+  await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) => (
+    BrowserWindow.getFocusedWindow()?.isFocused() === true
+  )), { timeout: 30_000 }).toBe(true);
   await nativeApp.evaluate(({ BrowserWindow, Menu }) => {
     const item = Menu.getApplicationMenu()?.getMenuItemById("qdevbot.reloadInterface");
-    const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    const window = BrowserWindow.getFocusedWindow();
     if (!item?.click || !window) throw new Error("Packaged Reload Interface menu command is unavailable");
     item.click(item, window, { triggeredByAccelerator: false } as never);
   });

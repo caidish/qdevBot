@@ -48,7 +48,7 @@
  					activeTerminalProjectPath = project.path;
  				}
  			} catch (error) {
-@@ -241,6 +244,85 @@
+@@ -242,6 +245,85 @@
  		rotateBridge(cause);
  		await attachGeneration();
  	};
@@ -134,7 +134,7 @@
  	let extensionRecoveryPending = false;
  	services.registerExtensionHostLifecycle((state) => {
  		if (state === 'failed') {
-@@ -259,7 +341,7 @@
+@@ -260,7 +342,7 @@
  		});
  	});
  
@@ -143,8 +143,9 @@
  		providedViewType: 'qdevbot.primaryWorkbench',
  		title: 'QDevBot Desktop',
  		options: { disableServiceWorker: false },
-@@ -274,8 +356,16 @@
+@@ -275,8 +357,17 @@
  				if (inbound.channel === 'webview-ready') {
++					productReloadAlreadyRotated = false;
 -					await attachmentReady;
 +					try {
 +						await attachmentReady;
@@ -161,11 +162,15 @@
  					terminalLauncher.disabled = false;
 +					void startRendererMonitor().catch(error => showFatalError(String((error as Error).message ?? error)));
  					return;
-@@ -307,10 +397,8 @@
+@@ -308,10 +399,12 @@
  			onReload() {
 +				stopRendererMonitor();
  				webviewReady = false;
 +				startRendererStartupTimeout();
++				if (productReloadAlreadyRotated) {
++					productReloadAlreadyRotated = false;
++					return;
++				}
  				const cause = requestedReloadCause ?? 'reload';
  				requestedReloadCause = undefined;
 -				void rotate(cause).then(async () => {
@@ -175,7 +180,7 @@
 -				});
 +				void rotate(cause).catch(error => showFatalError(String((error as Error).message ?? error)));
  			},
-@@ -317,43 +405,5 @@
+@@ -318,43 +411,5 @@
  			onFatalError(message: string) {
 -				root.setAttribute('data-qdevbot-state', 'fatal');
 -				if (root.querySelector('[data-qdevbot-fatal]')) return;
@@ -220,9 +225,8 @@
  			},
  		},
  	});
-@@ -374,5 +424,6 @@
- 	await attachGeneration();
- 	services.registerCommand('qdevbot.action.reloadInterface', () => webview.reload());
+@@ -389,4 +444,5 @@
+ 	});
  	webview.mountTo(slot, services.targetWindow);
 +	startRendererStartupTimeout();
  	await safetyChrome.refresh();
