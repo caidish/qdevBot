@@ -5146,6 +5146,17 @@ describe("DesktopAdapter", () => {
         stationRevisionId: preview.proposedStationRevisionId,
       } },
     });
+    expect(await adapter.handle(request("station.revision.promote", {
+      stationRevisionId: preview.proposedStationRevisionId,
+    }))).toMatchObject({
+      ok: true,
+      payload: { station: { packageDrivers: [{
+        artifactKind: "installed-package",
+        distribution: "qcodes",
+        version: expect.any(String),
+        driverRevisionId: ready.bindings[0].driverRevisionId,
+      }] } },
+    });
     const executionReviewed = await adapter.handle(request("station.revision.executionTrust.review", {
       stationRevisionId: preview.proposedStationRevisionId,
     }));

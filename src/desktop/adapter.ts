@@ -3943,6 +3943,7 @@ export class DesktopAdapter {
       stationRevisionManifestSha256: station.stationRevisionManifestSha256,
       runtimeFingerprintHash: station.runtimeFingerprintHash,
       drivers: station.drivers ? structuredClone(station.drivers) : undefined,
+      packageDrivers: station.packageDrivers ? structuredClone(station.packageDrivers) : undefined,
       promotion: station.promotion ? structuredClone(station.promotion) : undefined,
       driverProbe: station.driverProbe ? structuredClone(station.driverProbe) : undefined,
       executionTrustStatus: station.executionTrustStatus,
