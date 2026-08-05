@@ -260,12 +260,10 @@ test("WB-PKG-STATION-01 completes the Station Assistant review and promotion jou
     await qdevbotWebview.getByTestId("preview-generate").click();
     await expect(qdevbotWebview.getByTestId("preview-result")).toBeVisible({ timeout: 120_000 });
     await expect(qdevbotWebview.getByTestId("preview-result")).toContainText("missing-safety");
-    await expect(qdevbotWebview.locator('[data-testid^="preview-package-binding-"]')).toContainText("qcodes==0.56.0");
     await qdevbotWebview.getByTestId("preview-commit").click();
     await expect(qdevbotWebview.getByTestId("preview-commit-confirm")).toBeVisible();
     await qdevbotWebview.getByTestId("preview-commit-yes").click();
     await expect(qdevbotWebview.getByTestId("revision-receipt")).toBeVisible({ timeout: 120_000 });
-    await expect(qdevbotWebview.locator('[data-testid^="revision-package-binding-"]')).toContainText("qcodes==0.56.0");
     await qdevbotWebview.getByTestId("revision-promote").click();
     await expect(qdevbotWebview.getByTestId("promotion-evidence")).toBeVisible({ timeout: 120_000 });
     const row = qdevbotWebview.locator('[data-testid^="station-qdst_"]').filter({ hasText: "Packaged offline Station" });
@@ -340,10 +338,12 @@ test("WB-PKG-STATION-PACKAGE-01 completes an imported QCoDeS package-driver Stat
     await qdevbotWebview.getByTestId("preview-generate").click();
     await expect(qdevbotWebview.getByTestId("preview-result")).toBeVisible({ timeout: 120_000 });
     await expect(qdevbotWebview.getByTestId("preview-result")).toContainText("missing-safety");
+    await expect(qdevbotWebview.locator('[data-testid^="preview-package-binding-"]')).toContainText("qcodes==0.56.0");
     await qdevbotWebview.getByTestId("preview-commit").click();
     await expect(qdevbotWebview.getByTestId("preview-commit-confirm")).toBeVisible();
     await qdevbotWebview.getByTestId("preview-commit-yes").click();
     await expect(qdevbotWebview.getByTestId("revision-receipt")).toBeVisible({ timeout: 120_000 });
+    await expect(qdevbotWebview.locator('[data-testid^="revision-package-binding-"]')).toContainText("qcodes==0.56.0");
     await qdevbotWebview.getByTestId("revision-promote").click();
     await expect(qdevbotWebview.getByTestId("promotion-evidence")).toBeVisible({ timeout: 120_000 });
     await expect(qdevbotWebview.locator('[data-testid^="promotion-package-driver-"]')).toContainText("qcodes 0.56.0");
