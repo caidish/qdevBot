@@ -261,6 +261,7 @@ describe("SHELL: controlled macOS package pipeline", () => {
       "compile-extension-media-build",
       "minify-vscode",
       "vscode-darwin-arm64-min-ci",
+      "compile-client",
     ]);
     expect(signedApp).toBe(result.appPath);
     expect(result.manifest.codeOssCommit).toBe(item.commit);

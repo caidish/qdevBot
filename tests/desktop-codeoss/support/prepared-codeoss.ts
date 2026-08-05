@@ -268,7 +268,22 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       env: preparedEnvironment(preparedTree, codeossHome),
     });
     try {
-      await app.firstWindow();
+      try {
+        await app.firstWindow();
+      } catch (error) {
+        const diagnostics = await app.evaluate(({ app, BrowserWindow, webContents }) => ({
+          appPath: app.getAppPath(),
+          ready: app.isReady(),
+          windows: BrowserWindow.getAllWindows().map((window) => ({
+            destroyed: window.isDestroyed(),
+            visible: window.isVisible(),
+            url: window.webContents.getURL(),
+          })),
+          webContents: webContents.getAllWebContents().map((contents) => ({ type: contents.getType(), url: contents.getURL() })),
+          argv: process.argv,
+        }));
+        throw new Error(`Prepared Code OSS created no Playwright window: ${JSON.stringify(diagnostics)}`, { cause: error });
+      }
       expect(await app.evaluate(() => process.versions.electron)).toBe("32.2.6");
       await use(app);
     } finally {

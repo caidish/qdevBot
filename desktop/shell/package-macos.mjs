@@ -302,6 +302,7 @@ export function packageMacOS(options = {}) {
       "compile-extension-media-build",
       "minify-vscode",
       `vscode-darwin-${requestedArch}-min-ci`,
+      "compile-client",
     ];
     (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, tasks, gulpPath });
   }

@@ -364,6 +364,7 @@ function isPriorityBridgeFailure(record: BridgeRecord): boolean {
 test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
   test("WB-FIX-PREP-01 launches the compiled 2.6GB pinned tree on actual Electron 32.2.6", async ({ codeossApp, codeossWindow, preparedTree }) => {
     expect(await codeossApp.evaluate(() => process.versions.electron)).toBe("32.2.6");
+    expect(await codeossApp.evaluate(({ app }) => app.getAppPath())).toBe(preparedTree);
     const product = JSON.parse(readFileSync(join(preparedTree, "product.json"), "utf8"));
     const prepared = JSON.parse(readFileSync(join(preparedTree, "..", "PREPARED.json"), "utf8"));
     expect(prepared.commit).toBe("fabdb6a30b49f79a7aba0f2ad9df9b399473380f");

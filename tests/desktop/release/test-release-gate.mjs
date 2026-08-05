@@ -136,7 +136,7 @@ function packageFixture(t) {
 test("the checked-in release registry is valid and complete", () => {
   const result = validateReleaseRegistry(registry, repoRoot);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.counts, { requirements: 50, suites: 19, files: 108, oracles: 84 });
+  assert.deepEqual(result.counts, { requirements: 50, suites: 19, files: 110, oracles: 86 });
 });
 
 test("registry validation fails closed on a missing registered file", () => {

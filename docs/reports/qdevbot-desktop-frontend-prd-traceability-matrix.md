@@ -1,10 +1,10 @@
-# QDevBot Desktop frontend PRD traceability matrix (round 1)
+# QDevBot Desktop PRD traceability matrix (current)
 
-Date: 2026-07-29 (v6, after durable Station recovery + Tutorial journey closure)
-Scope: first full closure round of PRD frontend surfaces against the **real** Desktop
-adapter contract. No mock-only product behavior; every state-changing UI call names
-its contract method. Backend (`src/desktop/**`) is out of scope for edits; contract
-gaps are recorded as blockers at the end.
+Date: 2026-08-06 (v7, local automated closure and laboratory handoff)
+Scope: current Desktop product against the **real** adapter contract, pinned Code OSS
+host and packaged macOS app. No mock-only product behavior is counted as final-product
+evidence. Clean-machine, VoiceOver and physical-hardware verdicts remain separate
+human gates.
 
 Sources:
 
@@ -14,13 +14,16 @@ Sources:
   in `tests/desktop/release-test-registry.json`). **Note: the audit's "current status"
   column is stale** (baseline "after Kimi S0+S1"); the State column below reflects the
   verified current tree.
-- Contract: `src/desktop/contract.ts` (HEAD; backend landed multi-driver
+- Contract: `src/desktop/contract.ts` (HEAD; includes multi-driver
   assistant, preview/immutable revisions, promotion, driver probe v2, execution
   trust, the durable controlFrontend projection, per-instrument capability
   inspect/review, and the full Tutorial journey during this round).
-- Test evidence: IDs in `tests/desktop-ui/*` — **current: 30 files / 266 tests green**
-  (baseline at round start: 23 files / 184). A static guard (SRC-GRAPH-1) proves the
-  production import graph from `main.tsx` never reaches `transport/mock` or
+- Test evidence: `tests/desktop/release-test-registry.json` currently registers
+  **50 requirements / 19 suites / 110 files / 86 oracles**. The 2026-08-06 L0-L3
+  run passed 456 contract tests, 610 integration tests, 15 Code OSS unit tests,
+  204 real-runtime tests, 1 custom-safety test, 5 real device-write-fence tests and
+  11 real prepared-Code-OSS Playwright fixtures. A static guard (SRC-GRAPH-1) proves
+  the production import graph from `main.tsx` never reaches `transport/mock` or
   `transport/fixtures`.
 
 Status meanings — **Wired**: component calls the real contract and has Vitest/RTL
@@ -29,7 +32,7 @@ product implementation. **Blocked**: needs a contract/backend change (listed at 
 
 | ID | PRD obligation | Page / component | Contract RPCs | Contract events | Tests | State | Round-1 action / outcome |
 |---|---|---|---|---|---|---|---|
-| UI-001 | Branded pinned Code OSS app | `desktop/shell` (prepare, product.qdevbot.json, UPSTREAM pin) | — | — | SHELL-1..7; packaged-app L4 spec (execution pending) | Wired; native evidence pending | Kept pinned host; no separate web shell. The former product-owned smoke channel was removed; normal packaged UI Playwright is the release evidence path. |
+| UI-001 | Branded pinned Code OSS app | `desktop/shell` (prepare, product.qdevbot.json, UPSTREAM pin) | — | — | SHELL-1..7; WB-FIX-PREP-01; WB-PKG-DOM-01 | Wired; clean-machine evidence pending | The app uses the project-pinned Code OSS 1.96.2 / Electron 32.2.6 tree, not a separate web shell or Hermes Electron. The signed local `.app` and packaged DOM smoke pass; LaunchServices on a disposable clean Mac remains a separate gate. |
 | UI-002 | App navigation: Home/Back, Project switch, Close Project, Settings | `App.tsx`, `WorkspaceScreen.tsx` (Home ⌂, CloseProjectDialog 3-option) | `project.close` (confirmStop), `project.open`, `project.recent.list` | `experiment.stopped`, `project.updated` | NAV-2, NAV-3, NAV-4 | Wired | Dialog initial-focus polish added. |
 | UI-003 | Launch restore | `App.tsx` boot, `state/persistence.ts` | `project.recent.list`, `project.open` | — | NAV-1 | Wired | — |
 | UI-004 | Welcome IA: recents primary, secondary flows, responsive, keyboard | `features/welcome/WelcomeScreen.tsx` | `project.recent.list`, `project.open`, `project.create`, `tutorial.create`, `station.list`, `station.import`, `station.endpoint.add` | — | WEL-1..WEL-11, PICKER-1 | Wired | Station section restructured to three explicit peers. |
@@ -64,18 +67,18 @@ product implementation. **Blocked**: needs a contract/backend change (listed at 
 | UI-033 | Safety-state-unknown lock (names, readings, blocks writes, reconcile) | `features/safety/SafetyBanners.tsx` | `safety.status`, `safety.resolve` | `safety.locked`, `safety.resolved` | SAFE-1, D-1 | Wired | D-1 adds dashboard/topbar/owner-strip coherence under lock. |
 | UI-034 | Project close/switch consequences | WorkspaceScreen CloseProjectDialog | `project.close` (`confirmStop`) | `experiment.stopped` | NAV-2 | Wired | — |
 | UI-035 | Runtime recovery (component banners, recover, fresh health, no-replay) | `features/safety/SafetyBanners.tsx` | `runtime.recover`, `runtime.status` | `runtime.failed`, `runtime.recovered` | REC-1 | Wired | — |
-| UI-036 | Background survival + reattach hydration | store boot hydration | `desktop.state.get` | (snapshot) observability revision fencing | PERSIST-*, authoritative-session-state, ATT-5; packaged background-survival L5 spec (execution pending) | **Wired; native evidence pending** | ATT-5 proves reload mid-attestation rehydrates the exact waiting state + notebook attach. The packaged close/relaunch journey is implemented but cannot be marked passed until the `.app` exists and L5 runs. |
+| UI-036 | Background survival + reattach hydration | store boot hydration | `desktop.state.get` | (snapshot) observability revision fencing | PERSIST-*, authoritative-session-state, ATT-5; registered packaged background-survival L5 spec | **Wired; current exact L5 rerun pending** | ATT-5 proves reload mid-attestation rehydrates the exact waiting state + notebook attach. The packaged close/relaunch journey exists, but this matrix does not claim a current exact L5 pass without rerunning that registered suite. |
 | UI-037 | Structured audit timeline + raw logs | `features/audit/AuditDataPane.tsx` | `audit.list`, `rawLog.list/read` | `audit.appended` | AUD-1, AUD-2, AUD-3, AUD-5, AUD-7, AUD-INT, AUD-INT-RAW, raw-log-store | **Wired** | Experiment-scoped Agent, InstrMCP, Jupyter, runtime and safety-provider streams are captured at adapter/runtime boundaries, redacted before persistence, bounded, paged in the UI and included in diagnostics export (B-9 resolved). |
 | UI-038 | Data/artifact browsing + provenance | AuditDataPane | `data.provenance.list`, `data.external.discover/read/copy`, `data.output.record`, `project.files.list/read` | `data.output.created` | AUD-4, AUD-6 | Wired | — |
 | UI-039 | Tutorial journey (guided plan→approval→scan→result→recovery→stop) | WelcomeScreen tutorial row + `features/tutorial/TutorialGuide.tsx` | `tutorial.create`, `tutorial.status`, `tutorial.prompt`, `tutorial.recovery.demonstrate`, `tutorial.delete`, `experiment.start/stop`, `session.resume`, `runtime.recover` | `tutorial.updated`, `desktop.state.get.tutorial`, `experiment.control.ready`, `runtime.failed/recovered`, `experiment.stopped` | TUT-1..TUT-11, WEL-7 | **Wired** | Full authoritative journey: create-or-reopen dedicated sample Project (Skip = zero calls/files); control start gated guided prompt; every step driven by `journey.phase` + `tutorial.updated` + `desktop.state.get` hydration (no local advancement); consent MIRROR-ONLY (no Approve/Allow — user executes `notebook_add_cell`/`notebook_execute_active_cell` in embedded JupyterLab); result-recorded evidence + real Dashboard/Data/Audit/Notebook entries; recovery demonstrate → `runtime.recover` → authoritative recovered → `experiment.stop` → completed; reload/reattach + `session.resume` lineage with stale-segment fencing; Keep sample vs byte-exact-path Delete (`confirmProjectPath`, recoverable `recoveryPath`, verbatim blocking errors). |
 | UI-040 | Offline/degraded mode (named failures, local browsing survives) | WorkspaceScreen + store availability | `desktop.state.get` (errors) | `agent.error`, `runtime.failed` | OFF-1, OFF-2, OFF-3 | Wired | — |
 | UI-041 | Notifications (approval/progress/failure/safety, deep link) | extension `notifications.ts` + `features/status/Toasts.tsx` | — | `notification`, deep-link routing | NOTIF-1..NOTIF-7 | Wired | Toasts verified `role="status" aria-live="polite"`. |
 | UI-042 | Accessibility (keyboard, focus, roles, labels, contrast, live regions, narrow) | all screens | — | — | WEL-3, SPLIT-1/3, NARROW-*, ATT/TRUST dialog tests | **Wired** | Sweep done: dialogs role/aria-label + initial focus (Close Project, /exit, execution trust, wizard confirms), aria-live toasts, focus-visible in neo theme, narrow-mode dialog caps (no horizontal overflow), keyboard-native controls (no invented patterns). |
-| UI-043 | Managed-runtime setup / packaging UI | RuntimeSetupSection + shell | `runtime.managed.*` | `runtime.setup.progress` | RUN-*; packaged-app L4 spec (execution pending) | Wired (UI side); package evidence pending | Managed-runtime build inputs are locked and package provenance is fail-closed; actual L4–L6 execution remains separate. |
+| UI-043 | Managed-runtime setup / packaging UI | RuntimeSetupSection + shell | `runtime.managed.*` | `runtime.setup.progress` | RUN-*; WB-PKG-DOM-01; L6 preflight | Wired; clean-machine evidence pending | Managed-runtime build inputs are locked, package provenance is fail-closed, the signed local `.app` exists and its packaged DOM smoke passes. L6 correctly remains blocked on disposable clean-session attestation and the 12 unchecked human cases. |
 
 ## Delivery slices — all delivered
 
-1. **Matrix (this file)** — v5.
+1. **Matrix (this file)** — v7.
 2. **Station Assistant (UI-011/012/014)** — wizard (draft CAS → multi-driver
    attachments via paste + real File-API content → attachment-owned review →
    structured model → per-instrument capability inspect + exact observed-parameter
@@ -104,9 +107,10 @@ product implementation. **Blocked**: needs a contract/backend change (listed at 
 6. **Tutorial journey (UI-039)** — authoritative phase-driven guide (TUT-1..11):
    create/reopen, gated prompt, mirror-only consent, result evidence entries,
    recovery + stop, reload/resume lineage, byte-exact delete confirmation.
-7. **Gates** — typecheck 0 errors; 30 files / 266 tests green; build clean;
-   `git diff --check` clean; diff scope limited to `desktop/webview/**` +
-   `tests/desktop-ui/**` (+ this matrix).
+7. **Gates** — L0-L3 passed with the exact counts recorded above. The L6 preflight
+   reports 17 of 18 non-paid automated suites ready; the remaining automated gate
+   needs a real disposable macOS GUI-session attestation. All 12 human cases remain
+   unchecked until people execute them.
 
 ## Blockers (contract gaps handed to backend owner)
 
@@ -149,6 +153,8 @@ product implementation. **Blocked**: needs a contract/backend change (listed at 
   selected Experiment, the Audit & Data UI renders the same redacted evidence,
   and diagnostics export includes those streams.
 
-Out-of-scope this round (explicit PRD-backed exclusions): UI-043 clean-machine
-packaging gate (L6), actual packaged L4/L5 execution, and real
-JupyterLab/InstrMCP runtime gates (separate harness).
+Still open after local automation: disposable clean-macOS installation and
+LaunchServices activation, a current exact L5 packaged background-survival rerun,
+VoiceOver/manual UX checks, and the physical-hardware procedure in
+`docs/qdevbot-desktop-lab-acceptance-handbook.zh-CN.md`. Paid-model tests require
+separate explicit authorization and are not implied by this matrix.
