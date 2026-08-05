@@ -75,6 +75,7 @@ import { isReviewedStationSafetyProviderPackageAvailable } from "./station-safet
 import { DesktopStationSafetyProviderPackageService } from "./station-safety-provider-package-service.js";
 import { DesktopStationDriverProbeService } from "./station-driver-probe-service.js";
 import { DesktopStationConnectivityService } from "./station-connectivity-service.js";
+import { DesktopStationDriverConnectivityRunner } from "./station-driver-connectivity-runner.js";
 import {
   DesktopStationDriverCapabilityService,
   type DesktopStationDriverReviewedCapability,
@@ -539,6 +540,7 @@ export interface DesktopAdapterOptions {
   stationPromotionService?: DesktopStationPromotionService;
   stationDriverProbeService?: DesktopStationDriverProbeService;
   stationConnectivityService?: DesktopStationConnectivityService;
+  stationDriverConnectivityRunner?: DesktopStationDriverConnectivityRunner;
   driverProbeSandbox?: DesktopDriverProbeSandbox;
   checkStation?: (station: DesktopStationRecord, allowIdentityQueries: boolean) => Promise<DesktopStationHealth>;
   recentProjects?: DesktopRecentProjects;
@@ -834,6 +836,7 @@ export class DesktopAdapter {
   private stationPromotionService: DesktopStationPromotionService | null;
   private stationDriverProbeService: DesktopStationDriverProbeService | null;
   private stationConnectivityService: DesktopStationConnectivityService | null;
+  private readonly stationDriverConnectivityRunner: DesktopStationDriverConnectivityRunner;
   private driverProbeSandbox: DesktopDriverProbeSandbox | null;
   private readonly stationHealthService: DesktopStationHealthService;
   private stationRegistry: DesktopStationRegistry | null;
@@ -974,6 +977,11 @@ export class DesktopAdapter {
     this.stationPromotionService = options.stationPromotionService ?? null;
     this.stationDriverProbeService = options.stationDriverProbeService ?? null;
     this.stationConnectivityService = options.stationConnectivityService ?? null;
+    this.stationDriverConnectivityRunner = options.stationDriverConnectivityRunner ?? new DesktopStationDriverConnectivityRunner({
+      revisionService: this.stationProfileRevisionService,
+      runtimeEnvironmentService: this.runtimeEnvironmentService,
+      ledgerPath: join(this.configService.configDirectory, "station-assistant-operations.jsonl"),
+    });
     this.driverProbeSandbox = options.driverProbeSandbox ?? null;
     this.stationRegistry = options.stationRegistry ?? null;
     if (this.stationRegistry && !this.stationRegistry.hasDriverProbeReceiptVerifier()) {
@@ -2494,19 +2502,22 @@ export class DesktopAdapter {
         case "station.connectivity.confirm": {
           const payload = request.payload as DesktopRequest<"station.connectivity.confirm">["payload"];
           const evidence = await this.requireStationConnectivityService().confirm(payload);
+          const visaEvidence = evidence.schemaVersion === "qdevbot.station-connectivity-evidence/1";
           this.appendAudit("station", "Confirmed exact-revision read-only Station connectivity query completed", {
             operationId: evidence.operationId,
             stationId: evidence.authority.stationId,
             stationRevisionId: evidence.authority.stationRevisionId,
             manifestSha256: evidence.authority.manifestSha256,
             driverRevisionId: evidence.authority.driverRevisionId,
-            sourceSha256: evidence.authority.sourceSha256,
-            query: evidence.query,
-            responseLength: evidence.identity.length,
-            driverCodeExecuted: false,
-            settingCommandSent: false,
-            resetCommandSent: false,
-            networkScanPerformed: false,
+            driverArtifactKind: evidence.authority.artifactKind,
+            driverArtifactSha256: evidence.authority.artifactKind === "source"
+              ? evidence.authority.sourceSha256 : evidence.authority.authoritySha256,
+            operation: visaEvidence ? evidence.query : `${evidence.parameter.instrument}.${evidence.parameter.path}`,
+            responseLength: visaEvidence ? evidence.identity.length : evidence.value.length,
+            driverCodeExecuted: evidence.driverCodeExecuted,
+            settingCommandRequested: false,
+            resetCommandRequested: false,
+            networkScanRequested: false,
           });
           return this.success(request, { evidence }) as DesktopResponse<M>;
         }
@@ -3444,6 +3455,8 @@ export class DesktopAdapter {
         revisionService: this.stationProfileRevisionService,
         stationRegistry: this.requireStationRegistry(),
         queryReviewedVisaIdentity: (input) => this.stationResourceService.queryReviewedVisaIdentity(input),
+        queryReviewedDriverParameter: (input) => this.stationDriverConnectivityRunner.query(input),
+        sourceCapabilityStore: this.stationDriverCapabilityService,
       });
     }
     return this.stationConnectivityService;

@@ -560,6 +560,7 @@ function parameterReferenceIssues(
   descriptor: DesktopStationControlDescriptorV1 | null,
   model: DesktopStructuredStationV1,
   bindings: ReadonlyMap<string, { binding: DesktopStationYamlResolvedDriver }>,
+  readableParametersByInstrument: ReadonlyMap<string, ReadonlySet<string>>,
 ): DesktopStationDraftIssue[] {
   if (!descriptor) return [];
   const allowed = new Map<string, Set<string>>();
@@ -578,12 +579,26 @@ function parameterReferenceIssues(
   ] as const;
   for (const [path, references] of groups) {
     references.forEach((reference, index) => {
-      if (!allowed.get(reference.instrument)?.has(reference.parameter)) {
+      const instrument = model.instruments.find((candidate) => candidate.name === reference.instrument);
+      const parameter = instrument?.parameters.find((candidate) => (
+        candidate.path === reference.parameter || candidate.alias === reference.parameter
+      ));
+      if (!allowed.get(reference.instrument)?.has(reference.parameter) || !parameter) {
         issues.push({
           severity: "error",
           code: "CONTROL_UNKNOWN_PARAMETER",
           path: `${path}[${index}].parameter`,
           message: "Control descriptor parameter is not present in the reviewed driver capability.",
+        });
+      } else if (
+        path === "$.controlDescriptor.health.identityQueries" &&
+        !readableParametersByInstrument.get(reference.instrument)?.has(parameter.path)
+      ) {
+        issues.push({
+          severity: "error",
+          code: "CONTROL_PARAMETER_NOT_READABLE",
+          path: `${path}[${index}].parameter`,
+          message: "Control descriptor readback or identity parameter was not reviewed as readable.",
         });
       }
     });
@@ -1475,6 +1490,7 @@ export class DesktopStationProfileRevisionService {
       throw new Error("Selected runtime environment changed after the expected fingerprint was recorded.");
     }
     const structuredModelSha256 = sha256(canonicalJson(candidate.model));
+    const readableParametersByInstrument = new Map<string, Set<string>>();
     const capabilities = staticCapabilities.map((capability) => {
       const instrumentModels = candidate.model.instruments.filter((instrument) => (
         instrument.driverRevisionId === capability.driver.driverRevisionId
@@ -1491,6 +1507,13 @@ export class DesktopStationProfileRevisionService {
         : [];
       if (reviewed.length !== instrumentModels.length || reviewed.some((entry) => entry === null)) return capability;
       const exactReviews = reviewed.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+      for (const { inventory, review } of exactReviews) {
+        readableParametersByInstrument.set(inventory.instrumentName, new Set(
+          inventory.parameters
+            .filter((parameter) => parameter.gettable && review.allowedParameterPaths.includes(parameter.path))
+            .map((parameter) => parameter.path),
+        ));
+      }
       const allowedParameterPaths = exactReviews.slice(1).reduce(
         (intersection, entry) => intersection.filter((path) => entry.review.allowedParameterPaths.includes(path)),
         [...exactReviews[0]!.review.allowedParameterPaths],
@@ -1525,6 +1548,11 @@ export class DesktopStationProfileRevisionService {
     );
     for (const capability of packageCapabilities) {
       capabilityMap.set(capability.binding.driverRevisionId, { binding: capability.binding });
+      readableParametersByInstrument.set(capability.inventory.instrumentName, new Set(
+        capability.inventory.parameters
+          .filter((parameter) => parameter.gettable && capability.capabilityReview.allowedParameterPaths.includes(parameter.path))
+          .map((parameter) => parameter.path),
+      ));
     }
     const builder = new DesktopStationYamlBuilderService((driverRevisionId) => {
       const capability = capabilityMap.get(driverRevisionId);
@@ -1569,7 +1597,12 @@ export class DesktopStationProfileRevisionService {
         validatedHash: validation.validatedHash,
         instrumentNames: validation.instruments.map((instrument) => instrument.name),
       }) ?? null;
-      issues.push(...parameterReferenceIssues(controlDescriptor, builder.normalizedModel, capabilityMap));
+      issues.push(...parameterReferenceIssues(
+        controlDescriptor,
+        builder.normalizedModel,
+        capabilityMap,
+        readableParametersByInstrument,
+      ));
     }
     const controlReadiness: DesktopStationRevision["controlReadiness"] = validation.controlReadiness === "ready"
       ? "driver-unverified"

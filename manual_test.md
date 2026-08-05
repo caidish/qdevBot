@@ -31,8 +31,8 @@ This plan covers only clean-Mac and real-laboratory behavior that the simulated 
   2. Confirm that no network scan occurs and that a TCP target must be supplied explicitly.
   3. Decline the identity query and verify zero device I/O.
   4. Repeat, approve the discovery identity query, attach/import the reviewed driver, review generated `station.yaml` and safety descriptor, commit the immutable Station revision, promote it, and explicitly authorize the exact driver execution authority.
-  5. From Station Library, review the separate read-only connectivity operation. Verify the exact Station/driver/source hashes, unique instrument address, reviewed VISA resource, and fixed `*IDN?` command; decline once and verify zero I/O, then create a fresh review and approve once.
-- **Expected**: Discovery is low-risk; discovery identity and promoted-Station connectivity are separately consented; each declined operation produces no I/O; the approved connectivity operation sends exactly one `*IDN?` to the unique reviewed VISA address; no driver import, setting, reset, or network scan occurs; the returned identity and operation ID are visible; saved YAML follows the real InstrMCP/QCoDeS schema and tracks driver provenance. Unsupported or ambiguous bindings fail closed before I/O.
+  5. From Station Library, review the separate read-only connectivity operation. For a generic VISA instrument, verify the exact Station/driver/source hashes, unique address and fixed `*IDN?`. For a vendor-specific VISA, serial, TCP, SDK or installed-package/LabVIEW wrapper, verify the exact artifact hash, declared instrument/endpoint and one reviewed readable identity/status parameter; confirm the dialog discloses that the driver constructor, exact getter, and close/cleanup code execute. Decline once and verify zero I/O, then create a fresh review and approve once.
+- **Expected**: Discovery is low-risk; discovery identity and promoted-Station connectivity are separately consented; each declined operation produces no I/O. Generic VISA sends one fixed `*IDN?` without driver execution. A driver-specific check executes only the exact declared parameter getter after current execution authorization and observed probe evidence; QDevBot accepts no caller command/method/parameter and requests no setting, reset or network scan. The returned value and operation ID are visible; saved YAML follows the real InstrMCP/QCoDeS schema and tracks source or installed-package provenance. Missing, write-only, stale or ambiguous bindings fail closed before I/O.
 - [ ] Skipped (requires approved hardware and an independent I/O monitor)
 
 ## Test: Approved real measurement through Agent, JupyterLab, kernel, and InstrMCP
@@ -98,7 +98,7 @@ This plan covers only clean-Mac and real-laboratory behavior that the simulated 
 - **Precondition**: A reviewed user-provided QCoDeS wrapper for a VI, with declared endpoint and read-only identity/status query; Desktop is not responsible for launching or repairing the VI.
 - **Steps**:
   1. Import or create the wrapper-backed Station and review driver/environment provenance.
-  2. Start the VI outside Desktop, run health, perform one approved measurement, and stop safely.
+  2. Start the VI outside Desktop, run the separate reviewed driver-parameter connectivity check, run health, perform one approved measurement, and stop safely.
   3. Stop the VI externally and repeat health.
 - **Expected**: Desktop calls only the QCoDeS-compatible wrapper, never starts/edits/repairs the VI, reports endpoint loss honestly, and blocks hardware execution while unhealthy.
 - [ ] Skipped (requires the release laboratory's reviewed LabVIEW wrapper)
@@ -133,4 +133,4 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
 - Passed: 0 / 12
 - Failed: 0 / 12
 - Skipped: 12 / 12 (human or approved laboratory hardware required)
-- Date: 2026-08-05
+- Date: 2026-08-06

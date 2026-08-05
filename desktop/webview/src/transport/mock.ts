@@ -3386,6 +3386,7 @@ export class MockTransport implements DesktopTransport {
         manifestSha256: station.stationRevisionManifestSha256!,
         runtimeFingerprintHash: station.runtimeFingerprintHash!,
         driverRevisionId: driver.driverRevisionId,
+        artifactKind: "source",
         sourceSha256: driver.sourceSha256,
       },
       operation: {
@@ -3409,6 +3410,9 @@ export class MockTransport implements DesktopTransport {
       throw new MockAssistantError("Explicit connectivity confirmation is required.", "CONFIRMATION_REQUIRED");
     }
     const review = this.stationConnectivityReview(payload);
+    if (review.schemaVersion !== "qdevbot.station-connectivity-review/1") {
+      throw new MockAssistantError("Mock VISA connectivity review changed type.", "MOCK_PROTOCOL_ERROR");
+    }
     return {
       schemaVersion: "qdevbot.station-connectivity-evidence/1",
       authority: review.authority,

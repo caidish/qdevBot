@@ -654,6 +654,38 @@ describe("DesktopStationProfileRevisionService", () => {
     expect(() => tamperFixture.service.getRevision(revision.stationRevisionId)).toThrow(/YAML is corrupt/i);
   });
 
+  it("rejects an identity query that has no reviewed readable parameter capability", async () => {
+    const fixture = await setup();
+    const descriptor: DesktopStationControlDescriptorV1 = {
+      schemaVersion: "qdevbot.station-control/1",
+      health: {
+        readbacks: [{ instrument: "meter", parameter: "voltage" }],
+        identityQueries: [{ instrument: "meter", parameter: "voltage" }],
+      },
+      safetyProvider: {
+        providerId: "provider",
+        providerRevision: hash("provider"),
+        abortSummary: "abort",
+        finalizationSummary: "finish",
+        finalReadbacks: [{ instrument: "meter", parameter: "voltage" }],
+        preserveStateSupported: false,
+      },
+    };
+    fixture.saveCandidate(fixture.model, descriptor, fixture.draft);
+
+    const preview = await fixture.service.preview({
+      draftId: fixture.draft.draftId,
+      expectedRevision: fixture.draft.revision,
+    });
+
+    expect(preview.issues).toContainEqual(expect.objectContaining({
+      severity: "error",
+      code: "CONTROL_PARAMETER_NOT_READABLE",
+      path: "$.controlDescriptor.health.identityQueries[0].parameter",
+    }));
+    expect(preview.validationToken).toBeUndefined();
+  });
+
   it("fails closed on token, revision-directory, and fixed-artifact symlinks", async () => {
     const tokenFixture = await setup();
     const tokenPreview = await tokenFixture.service.preview({ draftId: tokenFixture.draft.draftId, expectedRevision: tokenFixture.draft.revision });

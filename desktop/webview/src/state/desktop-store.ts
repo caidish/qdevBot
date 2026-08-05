@@ -3531,7 +3531,11 @@ export class DesktopStore {
       });
       if (sequence !== this.connectivitySequence) return false;
       this.set({ connectivity: { ...this.state.connectivity, busy: false, evidence } });
-      this.pushToast("success", "Read-only connectivity confirmed", evidence.identity);
+      this.pushToast(
+        "success",
+        "Read-only connectivity confirmed",
+        evidence.schemaVersion === "qdevbot.station-connectivity-evidence/1" ? evidence.identity : evidence.value,
+      );
       return true;
     } catch (error) {
       if (sequence !== this.connectivitySequence) return false;

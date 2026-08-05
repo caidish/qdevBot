@@ -5546,6 +5546,7 @@ describe("DesktopAdapter", () => {
         manifestSha256: "d".repeat(64),
         runtimeFingerprintHash: "e".repeat(64),
         driverRevisionId,
+        artifactKind: "source" as const,
         sourceSha256,
       },
       operation: {
@@ -5592,6 +5593,75 @@ describe("DesktopAdapter", () => {
     expect(connectivityReview).toHaveBeenCalledWith(target);
     expect(connectivityConfirm).toHaveBeenCalledOnce();
     expect(connectivityConfirm).toHaveBeenCalledWith(confirmation);
+  });
+
+  it("CONNECT-ADAPTER-2 returns installed-package driver-parameter evidence without assuming VISA or source bytes", async () => {
+    const stationRevisionId = "1".repeat(64);
+    const driverRevisionId = "2".repeat(64);
+    const stationId = `qdst_${stationRevisionId}`;
+    const authority = {
+      stationId,
+      stationRevisionId,
+      manifestSha256: "3".repeat(64),
+      runtimeFingerprintHash: "4".repeat(64),
+      driverRevisionId,
+      artifactKind: "installed-package" as const,
+      authoritySha256: "5".repeat(64),
+    };
+    const review = {
+      schemaVersion: "qdevbot.station-connectivity-review/2" as const,
+      confirmationToken: `qdsct1_${"B".repeat(43)}`,
+      expiresAt: "2026-08-06T12:10:00.000Z",
+      authority,
+      operation: {
+        instrumentNames: ["wrapper"] as [string],
+        transport: "installed-package" as const,
+        address: "127.0.0.1",
+        port: 9000,
+        parameter: { instrument: "wrapper", path: "status" },
+        readOnly: true as const,
+      },
+      policy: {
+        driverCodeExecuted: true as const,
+        arbitraryDriverMethodAllowed: false as const,
+        settingCommandRequested: false as const,
+        resetCommandRequested: false as const,
+        networkScanRequested: false as const,
+      },
+    };
+    const evidence = {
+      schemaVersion: "qdevbot.station-connectivity-evidence/2" as const,
+      authority,
+      operationId: "00000000-0000-4000-8000-000000000097",
+      checkedAt: "2026-08-06T12:00:01.000Z",
+      parameter: { instrument: "wrapper", path: "status" },
+      value: "LABVIEW-WRAPPER-READY",
+      connectivity: "reachable" as const,
+      driverCodeExecuted: true as const,
+      arbitraryDriverMethodCalled: false as const,
+      settingCommandRequested: false as const,
+      resetCommandRequested: false as const,
+      networkScanRequested: false as const,
+    };
+    const stationConnectivityService = {
+      review: vi.fn(() => review),
+      confirm: vi.fn(async () => evidence),
+    } as unknown as DesktopStationConnectivityService;
+    const { adapter } = setup({ stationConnectivityService });
+    const target = { stationId, stationRevisionId, driverRevisionId };
+
+    expect(await adapter.handle(request("station.connectivity.review", target))).toMatchObject({
+      ok: true,
+      payload: { review: { operation: { parameter: { instrument: "wrapper", path: "status" } } } },
+    });
+    expect(await adapter.handle(request("station.connectivity.confirm", {
+      ...target,
+      confirmationToken: review.confirmationToken,
+      confirmed: true,
+    }))).toMatchObject({
+      ok: true,
+      payload: { evidence: { value: "LABVIEW-WRAPPER-READY", driverCodeExecuted: true } },
+    });
   });
 
   it("routes Station resource discovery and a separately confirmed fixed identity query", async () => {

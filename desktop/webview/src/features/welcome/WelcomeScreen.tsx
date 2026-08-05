@@ -636,6 +636,15 @@ function StationsPanel() {
                       >
                         {driver.moduleName} · {driver.distribution} {driver.version} · package probe:{driver.probeStatus}
                       </span>
+                      {station.executionTrustStatus === "authorized" && (
+                        <button
+                          className="qdb-button"
+                          onClick={() => setConnectivityTarget({ stationId: station.stationId, driverRevisionId: driver.driverRevisionId })}
+                          data-testid={`station-connectivity-review-${station.stationId}-${driver.moduleName}`}
+                        >
+                          Read-only connectivity…
+                        </button>
+                      )}
                     </span>
                   ))}
                   <button

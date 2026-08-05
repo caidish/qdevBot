@@ -139,6 +139,7 @@
         "tests/desktop/test-station-driver-probe-service.ts",
         "tests/desktop/test-station-promotion-service.ts",
         "tests/desktop/test-station-connectivity-service.ts",
+        "tests/desktop/test-station-driver-connectivity-runner.ts",
         "tests/desktop/test-station-resource-service.ts",
         "tests/desktop/test-station-health-service.ts",
         "tests/desktop/test-local-runtime-observability.ts",

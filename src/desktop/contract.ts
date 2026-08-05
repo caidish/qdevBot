@@ -264,20 +264,24 @@ export interface DesktopStationDriverExecutionAuthorizationReceipt {
   recordMac: string;
 }
 
-export interface DesktopStationConnectivityAuthority {
+interface DesktopStationConnectivityAuthorityBase {
   stationId: string;
   stationRevisionId: string;
   manifestSha256: string;
   runtimeFingerprintHash: string;
   driverRevisionId: string;
-  sourceSha256: string;
 }
 
-export interface DesktopStationConnectivityReview {
+export type DesktopStationConnectivityAuthority = DesktopStationConnectivityAuthorityBase & (
+  | { artifactKind: "source"; sourceSha256: string }
+  | { artifactKind: "installed-package"; authoritySha256: string }
+);
+
+export interface DesktopStationVisaConnectivityReview {
   schemaVersion: "qdevbot.station-connectivity-review/1";
   confirmationToken: string;
   expiresAt: string;
-  authority: DesktopStationConnectivityAuthority;
+  authority: DesktopStationConnectivityAuthority & { artifactKind: "source"; sourceSha256: string };
   operation: {
     instrumentNames: string[];
     resource: { kind: "visa"; resourceId: string; address: string; discoveryId?: string };
@@ -292,9 +296,35 @@ export interface DesktopStationConnectivityReview {
   };
 }
 
-export interface DesktopStationConnectivityEvidence {
-  schemaVersion: "qdevbot.station-connectivity-evidence/1";
+export interface DesktopStationDriverParameterConnectivityReview {
+  schemaVersion: "qdevbot.station-connectivity-review/2";
+  confirmationToken: string;
+  expiresAt: string;
   authority: DesktopStationConnectivityAuthority;
+  operation: {
+    instrumentNames: [string];
+    transport: DesktopStationDriverTransport | "installed-package";
+    address?: string;
+    port?: number;
+    parameter: { instrument: string; path: string };
+    readOnly: true;
+  };
+  policy: {
+    driverCodeExecuted: true;
+    arbitraryDriverMethodAllowed: false;
+    settingCommandRequested: false;
+    resetCommandRequested: false;
+    networkScanRequested: false;
+  };
+}
+
+export type DesktopStationConnectivityReview =
+  | DesktopStationVisaConnectivityReview
+  | DesktopStationDriverParameterConnectivityReview;
+
+export interface DesktopStationVisaConnectivityEvidence {
+  schemaVersion: "qdevbot.station-connectivity-evidence/1";
+  authority: DesktopStationConnectivityAuthority & { artifactKind: "source"; sourceSha256: string };
   operationId: string;
   checkedAt: string;
   query: "*IDN?";
@@ -306,6 +336,25 @@ export interface DesktopStationConnectivityEvidence {
   resetCommandSent: false;
   networkScanPerformed: false;
 }
+
+export interface DesktopStationDriverParameterConnectivityEvidence {
+  schemaVersion: "qdevbot.station-connectivity-evidence/2";
+  authority: DesktopStationConnectivityAuthority;
+  operationId: string;
+  checkedAt: string;
+  parameter: { instrument: string; path: string };
+  value: string;
+  connectivity: "reachable";
+  driverCodeExecuted: true;
+  arbitraryDriverMethodCalled: false;
+  settingCommandRequested: false;
+  resetCommandRequested: false;
+  networkScanRequested: false;
+}
+
+export type DesktopStationConnectivityEvidence =
+  | DesktopStationVisaConnectivityEvidence
+  | DesktopStationDriverParameterConnectivityEvidence;
 
 export type DesktopStationDriverProbeFailureCode =
   | "sandbox-unavailable"

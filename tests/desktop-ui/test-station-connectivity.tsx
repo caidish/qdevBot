@@ -32,6 +32,65 @@ class HeldConnectivityReviewTransport extends MockTransport {
   }
 }
 
+class DriverParameterConnectivityTransport extends MockTransport {
+  override async request(request: DesktopRequest): Promise<DesktopResponse> {
+    const response = await super.request(request);
+    if (!response.ok) return response;
+    if (request.method === "station.connectivity.review") {
+      const visa = (response.payload as any).review;
+      return {
+        ...response,
+        payload: {
+          review: {
+            schemaVersion: "qdevbot.station-connectivity-review/2",
+            confirmationToken: visa.confirmationToken,
+            expiresAt: visa.expiresAt,
+            authority: visa.authority,
+            operation: {
+              instrumentNames: ["meter"],
+              transport: "tcp",
+              address: "127.0.0.1",
+              port: 9000,
+              parameter: { instrument: "meter", path: "identity" },
+              readOnly: true,
+            },
+            policy: {
+              driverCodeExecuted: true,
+              arbitraryDriverMethodAllowed: false,
+              settingCommandRequested: false,
+              resetCommandRequested: false,
+              networkScanRequested: false,
+            },
+          },
+        },
+      } as DesktopResponse;
+    }
+    if (request.method === "station.connectivity.confirm") {
+      const visa = (response.payload as any).evidence;
+      return {
+        ...response,
+        payload: {
+          evidence: {
+            schemaVersion: "qdevbot.station-connectivity-evidence/2",
+            authority: visa.authority,
+            operationId: visa.operationId,
+            checkedAt: visa.checkedAt,
+            parameter: { instrument: "meter", path: "identity" },
+            value: "QDev,TCP Meter,SN-7,1.0",
+            connectivity: "reachable",
+            driverCodeExecuted: true,
+            arbitraryDriverMethodCalled: false,
+            settingCommandRequested: false,
+            resetCommandRequested: false,
+            networkScanRequested: false,
+          },
+        },
+      } as DesktopResponse;
+    }
+    return response;
+  }
+}
+
 async function renderAuthorizedStation(transport: MockTransport = new MockTransport({ latency: 0 })) {
   const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
   render(<StoreProvider value={store}><App /></StoreProvider>);
@@ -68,9 +127,9 @@ describe("Station read-only connectivity", () => {
     expect(within(review).getByTestId("connectivity-driver-source").textContent).toBe(expectedReview.authority.sourceSha256);
     expect(within(review).getByTestId("connectivity-resource-id").textContent).toBe(expectedReview.operation.resource.resourceId);
     expect(within(review).getByTestId("connectivity-policy").textContent).toContain("driver code: not executed");
-    expect(within(review).getByTestId("connectivity-policy").textContent).toContain("settings: blocked");
-    expect(within(review).getByTestId("connectivity-policy").textContent).toContain("reset: blocked");
-    expect(within(review).getByTestId("connectivity-policy").textContent).toContain("network scan: blocked");
+    expect(within(review).getByTestId("connectivity-policy").textContent).toContain("settings: not requested");
+    expect(within(review).getByTestId("connectivity-policy").textContent).toContain("reset: not requested");
+    expect(within(review).getByTestId("connectivity-policy").textContent).toContain("network scan: not requested");
     expect(requestSpy.mock.calls.filter(([request]) => request.method === "station.connectivity.confirm")).toHaveLength(0);
 
     const confirm = within(dialog).getByTestId("connectivity-confirm") as HTMLButtonElement;
@@ -113,5 +172,29 @@ describe("Station read-only connectivity", () => {
       error: null,
     }));
     expect(screen.queryByTestId("connectivity-dialog")).toBeNull();
+  });
+
+  it("CONNECT-UI-3 clearly discloses exact driver execution for a reviewed TCP parameter before confirmation", async () => {
+    const transport = new DriverParameterConnectivityTransport({ latency: 0 });
+    const { panel } = await renderAuthorizedStation(transport);
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.click(within(panel).getByTestId(`station-connectivity-review-${STATION_ID}-mock_dmm`));
+    const dialog = await screen.findByTestId("connectivity-dialog");
+    const review = await within(dialog).findByTestId("connectivity-review");
+
+    expect(within(review).getByTestId("connectivity-query").textContent).toBe("meter.identity");
+    expect(review.textContent).toContain("tcp");
+    expect(review.textContent).toContain("127.0.0.1:9000");
+    expect(within(review).getByTestId("connectivity-policy").textContent).toContain("constructor, reviewed getter, and close run");
+    expect(dialog.textContent).toContain("The driver constructor, getter, and close/cleanup code will execute");
+    expect(requestSpy.mock.calls.filter(([request]) => request.method === "station.connectivity.confirm")).toHaveLength(0);
+
+    fireEvent.click(within(dialog).getByTestId("connectivity-check"));
+    fireEvent.click(within(dialog).getByTestId("connectivity-confirm"));
+
+    const evidence = await within(dialog).findByTestId("connectivity-evidence");
+    expect(within(evidence).getByTestId("connectivity-identity").textContent).toBe("QDev,TCP Meter,SN-7,1.0");
+    expect(evidence.textContent).toContain("Driver code executed: true");
+    expect(requestSpy.mock.calls.filter(([request]) => request.method === "station.connectivity.confirm")).toHaveLength(1);
   });
 });
