@@ -440,13 +440,14 @@ describe("primary Workbench executable source architecture", () => {
       return node.initializer.elements.flatMap((element) => ts.isStringLiteral(element) ? [element.text] : []);
     });
     expect(fatalActions).toEqual(["Retry", "Diagnostics", "Quit"]);
-    expect(host.getText()).toContain("productReloadAlreadyRotated = false;\n\t\t\t\trequestedReloadCause = 'webview-crash';");
+    expect(host.getText()).toContain("hostReloadAlreadyRotated = true;\n\t\t\t\trequestedReloadCause = 'webview-crash';");
+    expect(host.getText()).toContain("void rotate('webview-crash').then(() =>");
     const startupTimeouts = calls(host, "setTimeout").filter((call) => expressionName(call.expression) === "window.setTimeout");
     expect(startupTimeouts, "a WebApp that never reports ready must leave the skeleton for the fatal recovery surface").toHaveLength(1);
     expect(startupTimeouts[0].arguments[1]?.getText(host)).toBe("8000");
     expect(startupTimeouts[0].getText(host)).toContain("showFatalError('QDevBot WebApp did not report ready within 8 seconds.')");
     const startupTimeoutStarts = calls(host, "startRendererStartupTimeout");
-    expect(startupTimeoutStarts, "initial mount, renderer reload, and product reload must arm the startup deadline").toHaveLength(3);
+    expect(startupTimeoutStarts, "initial mount, renderer reload, product reload, and crash recovery must arm the startup deadline").toHaveLength(4);
     const mount = calls(host, "mountTo");
     expect(mount).toHaveLength(1);
     expect(startupTimeoutStarts.some((call) => call.getStart(host) > mount[0].getStart(host))).toBe(true);

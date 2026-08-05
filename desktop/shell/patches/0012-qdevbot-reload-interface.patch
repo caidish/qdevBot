@@ -16,7 +16,7 @@ diff --git a/src/vs/platform/menubar/electron-main/menubar.ts b/src/vs/platform/
  	});
  	bridgeGeneration = bridgeHandle.generation;
  	let requestedReloadCause: 'reload' | 'webview-crash' | undefined;
-+	let productReloadAlreadyRotated = false;
++	let hostReloadAlreadyRotated = false;
  	const attachGeneration = (): Promise<void> => {
  		const generation = bridgeGeneration;
  		const pending = services.executeCommand('qdevbot.internal.attach', { windowId: services.windowId, generation }).then(() => {
@@ -26,13 +26,13 @@ diff --git a/src/vs/platform/menubar/electron-main/menubar.ts b/src/vs/platform/
 +		stopRendererMonitor();
 +		stopRendererStartupTimeout();
 +		webviewReady = false;
-+		productReloadAlreadyRotated = true;
++		hostReloadAlreadyRotated = true;
 +		try {
 +			await rotate('reload');
 +			webview.reload();
 +			startRendererStartupTimeout();
 +		} catch (error) {
-+			productReloadAlreadyRotated = false;
++			hostReloadAlreadyRotated = false;
 +			showFatalError(String((error as Error).message ?? error));
 +		}
 +	});
