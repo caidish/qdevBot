@@ -29,7 +29,7 @@
  
  		this.configureSession();
  		this.registerListeners();
-@@ -266,6 +270,86 @@
+@@ -266,6 +270,92 @@
  		return await this.refreshQdevbotSafety();
  	}
  
@@ -82,7 +82,13 @@
 +			const choice = window
 +				? await dialog.showMessageBox(window, options)
 +				: await dialog.showMessageBox(options);
-+			if (choice.response === 0) return;
++			if (choice.response === 0) {
++				if (window && !window.isDestroyed()) {
++					if (!window.isVisible()) window.show();
++					window.focus();
++				}
++				return;
++			}
 +			if (choice.response === 1) {
 +				const current = await this.refreshQdevbotSafety();
 +				if (!current.ownerId) {
@@ -116,7 +122,7 @@
  	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
  		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
  		if (!target) throw new Error('STALE_SAFETY_OWNER');
-@@ -562,11 +646,17 @@
+@@ -562,11 +652,17 @@
  
  			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
  				contents.on('before-input-event', (event, input) => {
@@ -136,7 +142,7 @@
  					owner.close();
  				});
  			}
-@@ -1169,6 +1259,13 @@
+@@ -1169,6 +1265,13 @@
  
  	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
