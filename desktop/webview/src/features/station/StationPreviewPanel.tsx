@@ -465,6 +465,15 @@ function RevisionReceipt() {
                 {driver.moduleName}.{driver.className} — probe: {driver.probeStatus}
               </li>
             ))}
+            {(promotion.station.packageDrivers ?? []).map((driver) => (
+              <li
+                key={driver.driverRevisionId}
+                className={`qdb-tag${driver.probeStatus === "failed" ? " qdb-tag--danger" : driver.probeStatus === "observed" ? " qdb-tag--warn" : ""}`}
+                data-testid={`promotion-package-driver-${driver.moduleName}`}
+              >
+                {driver.moduleName}.{driver.className} · {driver.distribution} {driver.version} · installed package · probe: {driver.probeStatus}
+              </li>
+            ))}
           </ul>
           <p className="qdb-panel-note">
             probeStatus “not-run” means the driver was never probed in a runtime; do not treat this Station as

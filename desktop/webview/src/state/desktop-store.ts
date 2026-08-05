@@ -255,6 +255,12 @@ export type StationReviewedCapability =
   DesktopResponsePayloads["station.assistant.driver.capability.get"]["capability"];
 export type StationCapabilityReviewSummary =
   DesktopResponsePayloads["station.assistant.driver.capability.list"]["capabilities"][number];
+export type StationInstalledPackageDriverReview =
+  DesktopResponsePayloads["station.assistant.driver.package.review"]["review"];
+export type StationInstalledPackageCapabilityInventory =
+  DesktopResponsePayloads["station.assistant.driver.package.capability.inspect"]["inventory"];
+export type StationInstalledPackageCapabilityReview =
+  DesktopResponsePayloads["station.assistant.driver.package.capability.review.confirm"]["review"];
 
 /** Per-instrument capability inspect/review state. Cleared on any draft or
  * model change — the backend would reject stale hashes anyway, so the UI
@@ -262,6 +268,14 @@ export type StationCapabilityReviewSummary =
 export interface StationCapabilityState {
   inventory: StationCapabilityInventory | null;
   review: StationCapabilityReview | null;
+  inspecting: boolean;
+  confirming: boolean;
+  error: string | null;
+}
+
+export interface StationInstalledPackageCapabilityState {
+  inventory: StationInstalledPackageCapabilityInventory | null;
+  review: StationInstalledPackageCapabilityReview | null;
   inspecting: boolean;
   confirming: boolean;
   error: string | null;
@@ -288,6 +302,16 @@ export interface StationAssistantWizardState {
   importMigration: StationImportMigration | null;
   importMigrationLoading: boolean;
   importMigrationApplying: boolean;
+  /** One exact, short-lived no-import package review at a time. */
+  installedPackageReview: {
+    importedDriverType: string;
+    review: StationInstalledPackageDriverReview;
+  } | null;
+  installedPackageReviewingType: string | null;
+  installedPackageAttaching: boolean;
+  installedPackageError: string | null;
+  /** Package-mode capability observations happen before import migration can be applied. */
+  installedPackageCapabilities: Record<string, StationInstalledPackageCapabilityState>;
   candidateStale: boolean;
   candidateSaving: boolean;
   /** Capability inspect/review state per model instrument name. */
@@ -344,6 +368,11 @@ export function emptyStationAssistantWizard(lastDraftId: string | null = null): 
     importMigration: null,
     importMigrationLoading: false,
     importMigrationApplying: false,
+    installedPackageReview: null,
+    installedPackageReviewingType: null,
+    installedPackageAttaching: false,
+    installedPackageError: null,
+    installedPackageCapabilities: {},
     candidateStale: false,
     candidateSaving: false,
     capabilities: {},
@@ -4017,6 +4046,11 @@ export class DesktopStore {
       importMigration,
       importMigrationLoading: false,
       importMigrationApplying: false,
+      installedPackageReview: null,
+      installedPackageReviewingType: null,
+      installedPackageAttaching: false,
+      installedPackageError: null,
+      installedPackageCapabilities: {},
       candidateStale: candidateState.stale,
       candidateSaving: false,
       modelCandidateRestored: Boolean(candidateState.candidate && !candidateState.stale),
@@ -4059,6 +4093,11 @@ export class DesktopStore {
         importMigration: null,
         importMigrationLoading: false,
         importMigrationApplying: false,
+        installedPackageReview: null,
+        installedPackageReviewingType: null,
+        installedPackageAttaching: false,
+        installedPackageError: null,
+        installedPackageCapabilities: {},
         candidateStale: false,
         candidateSaving: false,
         controlDescriptorDraft: "",
@@ -4115,6 +4154,11 @@ export class DesktopStore {
         importMigration,
         importMigrationLoading: false,
         importMigrationApplying: false,
+        installedPackageReview: null,
+        installedPackageReviewingType: null,
+        installedPackageAttaching: false,
+        installedPackageError: null,
+        installedPackageCapabilities: {},
         candidateStale: stale,
         candidateSaving: false,
       });
@@ -4174,6 +4218,11 @@ export class DesktopStore {
               controlDescriptorDraft: candidate && !stale && candidate.controlDescriptor
                 ? JSON.stringify(candidate.controlDescriptor, null, 2)
                 : "",
+              installedPackageReview: null,
+              installedPackageReviewingType: null,
+              installedPackageAttaching: false,
+              installedPackageError: null,
+              installedPackageCapabilities: {},
             }
           : {}),
       });
@@ -4212,6 +4261,228 @@ export class DesktopStore {
     } catch (error) {
       if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;
       this.setWizard({ importMigrationLoading: false, error: describeError(error) });
+      return false;
+    }
+  };
+
+  /** Resolve and display the exact locally installed distribution authority
+   * without importing the candidate module. The returned token remains
+   * private state and is used only by the matching confirmation action. */
+  wizardReviewInstalledPackage = async (importedDriverType: string): Promise<boolean> => {
+    const draft = this.state.assistant.wizard.draft;
+    const driverType = importedDriverType.trim();
+    if (!draft?.importSource || !driverType || this.state.assistant.wizard.installedPackageReviewingType) return false;
+    this.setWizard({
+      installedPackageReview: null,
+      installedPackageReviewingType: driverType,
+      installedPackageAttaching: false,
+      installedPackageError: null,
+    });
+    try {
+      await this.ensureRuntimeReady();
+      const { review } = await this.client.call("station.assistant.driver.package.review", {
+        draftId: draft.draftId,
+        importedDriverType: driverType,
+      });
+      const current = this.state.assistant.wizard;
+      if (current.draft?.draftId !== draft.draftId || current.draft.revision !== draft.revision) return false;
+      if (
+        review.draftId !== draft.draftId || review.draftRevision !== draft.revision ||
+        review.authority.importedDriverType !== driverType || review.userDriverCodeExecuted !== false
+      ) throw new Error("Installed package review did not match the current imported driver and draft revision.");
+      this.setWizard({
+        installedPackageReview: { importedDriverType: driverType, review },
+        installedPackageReviewingType: null,
+        installedPackageError: null,
+      });
+      return true;
+    } catch (error) {
+      if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;
+      const message = describeError(error);
+      this.setWizard({
+        installedPackageReview: null,
+        installedPackageReviewingType: null,
+        installedPackageAttaching: false,
+        installedPackageError: message,
+      });
+      this.pushToast("error", "Installed driver package could not be reviewed", message);
+      return false;
+    }
+  };
+
+  /** Consume the exact one-time package review token and refresh the backend-
+   * derived migration. The package source is never copied into the Station. */
+  wizardAttachInstalledPackage = async (): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    const pending = wizard.installedPackageReview;
+    if (!draft?.importSource || !pending || wizard.installedPackageAttaching) return false;
+    if (pending.review.draftId !== draft.draftId || pending.review.draftRevision !== draft.revision) {
+      this.setWizard({
+        installedPackageReview: null,
+        installedPackageError: "The Station draft changed. Review the installed package again.",
+      });
+      return false;
+    }
+    this.setWizard({ installedPackageAttaching: true, installedPackageError: null });
+    try {
+      const { draft: attachedDraft, attachment } = await this.client.call("station.assistant.driver.package.attach", {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        reviewToken: pending.review.reviewToken,
+        confirmed: true,
+      });
+      if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;
+      if (
+        attachedDraft.draftId !== draft.draftId || attachedDraft.revision !== draft.revision + 1 ||
+        attachment.driver.authority.importedDriverType !== pending.importedDriverType
+      ) throw new Error("Attached package authority did not match the reviewed imported driver.");
+      this.invalidateWizardCapabilityRecovery();
+      this.clearWizardModelCandidate(draft.draftId);
+      this.invalidateWizardPreview();
+      this.setWizard({
+        draft: attachedDraft,
+        profileCandidate: null,
+        model: { schemaVersion: "qdevbot.station-yaml-builder/1", instruments: [] },
+        modelCandidateRestored: false,
+        candidateStale: false,
+        capabilities: {},
+        capabilityRecovery: { loading: false, attempted: false, recovered: 0, error: null },
+        installedPackageReview: null,
+        installedPackageReviewingType: null,
+        installedPackageAttaching: false,
+        installedPackageError: null,
+        installedPackageCapabilities: {},
+      });
+      await Promise.all([this.wizardRefreshImportMigration(), this.wizardLoadAudit()]);
+      this.pushToast("success", "Installed driver package attached", pending.importedDriverType);
+      return true;
+    } catch (error) {
+      if (await this.recoverWizardCasConflict(error)) return false;
+      if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;
+      const message = describeError(error);
+      this.setWizard({
+        installedPackageReview: null,
+        installedPackageAttaching: false,
+        installedPackageError: `${message} Review the installed package again before attaching it.`,
+      });
+      this.pushToast("error", "Installed driver package could not be attached", message);
+      return false;
+    }
+  };
+
+  /** Run the exact package-backed instrument in the backend's package-mode
+   * macOS sandbox. This may execute candidate package code, but it grants no
+   * hardware access, runtime trust, or execution authorization. */
+  wizardInspectInstalledPackageCapability = async (instrumentName: string): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const draft = wizard.draft;
+    const migration = wizard.importMigration;
+    const entry = wizard.installedPackageCapabilities[instrumentName];
+    if (!draft?.importSource || !migration || entry?.inspecting) return false;
+    const instrument = migration.instruments.find((candidate) => candidate.name === instrumentName);
+    if (instrument?.bindingStatus !== "capability-review-required") return false;
+    this.setWizard({
+      installedPackageCapabilities: {
+        ...wizard.installedPackageCapabilities,
+        [instrumentName]: { inventory: null, review: null, inspecting: true, confirming: false, error: null },
+      },
+      installedPackageError: null,
+    });
+    try {
+      const { inventory } = await this.client.call("station.assistant.driver.package.capability.inspect", {
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        expectedMigrationSha256: migration.migrationSha256,
+        instrumentName,
+      });
+      const current = this.state.assistant.wizard;
+      if (
+        current.draft?.draftId !== draft.draftId || current.draft.revision !== draft.revision ||
+        current.importMigration?.migrationSha256 !== migration.migrationSha256
+      ) return false;
+      if (
+        inventory.artifactKind !== "installed-package" || inventory.draftId !== draft.draftId ||
+        inventory.draftRevision !== draft.revision || inventory.instrumentName !== instrumentName
+      ) throw new Error("Installed package capability observation did not match the current instrument and draft.");
+      this.setWizard({
+        installedPackageCapabilities: {
+          ...current.installedPackageCapabilities,
+          [instrumentName]: { inventory, review: null, inspecting: false, confirming: false, error: null },
+        },
+      });
+      return true;
+    } catch (error) {
+      if (await this.recoverWizardCasConflict(error)) return false;
+      if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;
+      const message = describeError(error);
+      this.setWizard({
+        installedPackageCapabilities: {
+          ...this.state.assistant.wizard.installedPackageCapabilities,
+          [instrumentName]: { inventory: null, review: null, inspecting: false, confirming: false, error: message },
+        },
+      });
+      this.pushToast("error", "Installed driver parameters could not be inspected", message);
+      return false;
+    }
+  };
+
+  wizardConfirmInstalledPackageCapability = async (instrumentName: string): Promise<boolean> => {
+    const wizard = this.state.assistant.wizard;
+    const entry = wizard.installedPackageCapabilities[instrumentName];
+    const inventory = entry?.inventory;
+    if (!inventory || entry.confirming) return false;
+    if (
+      inventory.observationStatus !== "observed" || inventory.truncation !== null || inventory.attempts.length > 0 ||
+      inventory.attemptsTruncated || inventory.failureCode !== undefined
+    ) {
+      const message = "Only a clean, explicitly untrusted package observation can be reviewed. Inspect the instrument again.";
+      this.setWizard({
+        installedPackageCapabilities: {
+          ...wizard.installedPackageCapabilities,
+          [instrumentName]: { ...entry, error: message },
+        },
+      });
+      return false;
+    }
+    this.setWizard({
+      installedPackageCapabilities: {
+        ...wizard.installedPackageCapabilities,
+        [instrumentName]: { ...entry, confirming: true, error: null },
+      },
+    });
+    try {
+      const { review } = await this.client.call("station.assistant.driver.package.capability.review.confirm", {
+        expectedInventoryId: inventory.inventoryId,
+        expectedSuggestedParameterPathsSha256: sha256HexUtf8(
+          JSON.stringify([...inventory.suggestedParameterPaths].sort()),
+        ),
+        confirmed: true,
+      });
+      const current = this.state.assistant.wizard;
+      if (current.installedPackageCapabilities[instrumentName]?.inventory?.inventoryId !== inventory.inventoryId) return false;
+      if (review.artifactKind !== "installed-package" || review.inventoryId !== inventory.inventoryId) {
+        throw new Error("Installed package capability review did not match the displayed observation.");
+      }
+      this.setWizard({
+        installedPackageCapabilities: {
+          ...current.installedPackageCapabilities,
+          [instrumentName]: { inventory, review, inspecting: false, confirming: false, error: null },
+        },
+      });
+      if (!await this.wizardRefreshImportMigration()) return false;
+      this.pushToast("success", "Installed driver parameters reviewed", instrumentName);
+      return true;
+    } catch (error) {
+      if (this.state.assistant.wizard.draft?.draftId !== inventory.draftId) return false;
+      const message = describeError(error);
+      this.setWizard({
+        installedPackageCapabilities: {
+          ...this.state.assistant.wizard.installedPackageCapabilities,
+          [instrumentName]: { inventory: null, review: null, inspecting: false, confirming: false, error: message },
+        },
+      });
+      this.pushToast("error", "Installed driver parameter review was refused", message);
       return false;
     }
   };
@@ -4363,9 +4634,14 @@ export class DesktopStore {
   wizardCapabilityReviewProgress = (): { reviewed: number; total: number } => {
     const wizard = this.state.assistant.wizard;
     const total = wizard.model.instruments.length;
-    const reviewed = wizard.model.instruments.filter(
-      (instrument) => wizard.capabilities[instrument.name]?.review,
-    ).length;
+    const reviewed = wizard.model.instruments.filter((instrument) => {
+      if (wizard.capabilities[instrument.name]?.review) return true;
+      if (wizard.importMigration?.schemaVersion !== "qdevbot.station-import-migration/2") return false;
+      return wizard.importMigration.bindings.some((binding) => (
+        binding.artifactKind === "installed-package" && binding.instrumentName === instrument.name &&
+        Boolean(binding.capabilityInventoryId && binding.capabilityReviewId && binding.reviewedParameterPathsSha256)
+      ));
+    }).length;
     return { reviewed, total };
   };
 
@@ -4392,6 +4668,14 @@ export class DesktopStore {
     if (!draft || wizard.model.instruments.length === 0) return false;
     const model = structuredClone(wizard.model);
     const modelSha256 = sha256HexUtf8(canonicalJson(model));
+    const packageInstrumentNames = new Set(
+      wizard.importMigration?.schemaVersion === "qdevbot.station-import-migration/2"
+        ? wizard.importMigration.bindings
+            .filter((binding) => binding.artifactKind === "installed-package" && Boolean(binding.capabilityReviewId))
+            .map((binding) => binding.instrumentName)
+        : [],
+    );
+    const sourceInstruments = model.instruments.filter((instrument) => !packageInstrumentNames.has(instrument.name));
     const sequence = ++this.wizardCapabilityRecoverySequence;
     this.setWizard({
       capabilities: {},
@@ -4408,7 +4692,7 @@ export class DesktopStore {
       for (const summary of summaries) {
         if (
           byInstrument.has(summary.instrumentName) ||
-          !model.instruments.some((instrument) => instrument.name === summary.instrumentName) ||
+          !sourceInstruments.some((instrument) => instrument.name === summary.instrumentName) ||
           summary.observationStatus !== "observed" ||
           summary.trustedInventoryCompletion !== false ||
           summary.complete !== false ||
@@ -4452,7 +4736,7 @@ export class DesktopStore {
         };
       }
 
-      const missing = model.instruments.filter((instrument) => !next[instrument.name]).map((instrument) => instrument.name);
+      const missing = sourceInstruments.filter((instrument) => !next[instrument.name]).map((instrument) => instrument.name);
       const error = summaries.length === 0
         ? "No exact durable capability review matches this draft revision, model, driver source, and runtime. Re-inspect every instrument."
         : missing.length > 0
@@ -4878,7 +5162,25 @@ export class DesktopStore {
   wizardGoToStep = (step: StationAssistantWizardStep): void => {
     this.setWizard({ step });
     if (step === "capability" && this.state.assistant.wizard.model.instruments.length > 0) {
-      void this.wizardRestoreCapabilityReviews();
+      const packageInstrumentNames = new Set(
+        this.state.assistant.wizard.importMigration?.schemaVersion === "qdevbot.station-import-migration/2"
+          ? this.state.assistant.wizard.importMigration.bindings
+              .filter((binding) => binding.artifactKind === "installed-package" && Boolean(binding.capabilityReviewId))
+              .map((binding) => binding.instrumentName)
+          : [],
+      );
+      if (this.state.assistant.wizard.model.instruments.some((instrument) => !packageInstrumentNames.has(instrument.name))) {
+        void this.wizardRestoreCapabilityReviews();
+      } else {
+        this.setWizard({
+          capabilityRecovery: {
+            loading: false,
+            attempted: true,
+            recovered: packageInstrumentNames.size,
+            error: null,
+          },
+        });
+      }
     }
   };
 

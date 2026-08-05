@@ -272,3 +272,80 @@ test("WB-PKG-STATION-01 completes the Station Assistant review and promotion jou
     await expect(row).toContainText("promoted revision");
   });
 });
+
+test("WB-PKG-STATION-PACKAGE-01 completes an imported QCoDeS package-driver Station without source copying", async ({
+  nativeApp,
+  qdevbotWebview,
+  releaseHome,
+}) => {
+  test.setTimeout(360_000);
+  const fixtureDirectory = join(releaseHome, "station-package-journey");
+  const stationPath = join(fixtureDirectory, "station.yaml");
+  mkdirSync(fixtureDirectory, { recursive: true, mode: 0o700 });
+  writeFileSync(stationPath, [
+    "instruments:",
+    "  dac:",
+    "    type: qcodes.instrument_drivers.mock_instruments.MockDAC",
+    "    init:",
+    "      num_channels: 1",
+    "",
+  ].join("\n"), { mode: 0o600 });
+
+  await test.step("import the existing Station and review the exact installed QCoDeS distribution", async () => {
+    await qdevbotWebview.getByTestId("action-stations").click();
+    await qdevbotWebview.getByTestId("station-peer-import").click();
+    await qdevbotWebview.getByTestId("import-browse").click();
+    selectInQdevbotNativePanel(nativeApp.process().pid, stationPath);
+    await qdevbotWebview.getByRole("textbox", { name: "Import station name" }).fill("Packaged MockDAC Station");
+    await qdevbotWebview.getByRole("button", { name: "Import", exact: true }).click();
+
+    await expect(qdevbotWebview.getByTestId("station-assistant")).toBeVisible();
+    await expect(qdevbotWebview.getByTestId("imported-binding-status-dac")).toHaveText("driver needed");
+    await qdevbotWebview.getByTestId("installed-package-review-open-dac").click();
+    const review = qdevbotWebview.getByTestId("installed-package-review");
+    await expect(review).toBeVisible({ timeout: 120_000 });
+    await expect(review.getByTestId("installed-package-distribution")).toContainText("qcodes 0.56.0");
+    await expect(review.getByTestId("installed-package-source-preview")).toContainText("class MockDAC");
+    await expect(review).toContainText("userDriverCodeExecuted: false");
+    await review.getByTestId("installed-package-review-check").check();
+    await review.getByTestId("installed-package-attach").click();
+    await expect(qdevbotWebview.getByTestId("imported-binding-status-dac")).toHaveText("parameter review needed");
+  });
+
+  await test.step("inspect and explicitly review the package driver's observed parameters", async () => {
+    await qdevbotWebview.getByTestId("installed-package-capability-inspect-dac").click();
+    const capability = qdevbotWebview.getByTestId("installed-package-capability-dac");
+    await expect(capability).toBeVisible({ timeout: 120_000 });
+    await expect(capability.getByTestId("installed-package-capability-honesty-dac")).toContainText("candidatePackageCodeExecuted: true");
+    await expect(capability.getByTestId("installed-package-capability-honesty-dac")).toContainText("externalIoAllowed: false");
+    await expect(capability.getByTestId("installed-package-parameters-dac")).toContainText("ch01.voltage");
+    await capability.getByTestId("installed-package-capability-check-dac").check();
+    await capability.getByTestId("installed-package-capability-confirm-dac").click();
+    await expect(qdevbotWebview.getByTestId("imported-binding-status-dac")).toHaveText("driver ready");
+    await expect(qdevbotWebview.getByTestId("assistant-import-migration-status")).toContainText("ready");
+  });
+
+  await test.step("prepare, commit, and promote the immutable package-backed Station revision", async () => {
+    await qdevbotWebview.getByTestId("assistant-continue").click();
+    await expect(qdevbotWebview.getByTestId("model-editor")).toBeVisible();
+    await qdevbotWebview.getByTestId("assistant-continue").click();
+    await expect(qdevbotWebview.getByTestId("capability-package-reviewed-dac")).toBeVisible();
+    await expect(qdevbotWebview.getByTestId("capability-progress")).toContainText("1 of 1 instruments reviewed");
+    await qdevbotWebview.getByTestId("assistant-continue").click();
+    await expect(qdevbotWebview.getByTestId("preview-panel")).toBeVisible();
+    await qdevbotWebview.getByTestId("preview-generate").click();
+    await expect(qdevbotWebview.getByTestId("preview-result")).toBeVisible({ timeout: 120_000 });
+    await expect(qdevbotWebview.getByTestId("preview-result")).toContainText("missing-safety");
+    await qdevbotWebview.getByTestId("preview-commit").click();
+    await expect(qdevbotWebview.getByTestId("preview-commit-confirm")).toBeVisible();
+    await qdevbotWebview.getByTestId("preview-commit-yes").click();
+    await expect(qdevbotWebview.getByTestId("revision-receipt")).toBeVisible({ timeout: 120_000 });
+    await qdevbotWebview.getByTestId("revision-promote").click();
+    await expect(qdevbotWebview.getByTestId("promotion-evidence")).toBeVisible({ timeout: 120_000 });
+    await expect(qdevbotWebview.locator('[data-testid^="promotion-package-driver-"]')).toContainText("qcodes 0.56.0");
+    const row = qdevbotWebview.locator('[data-testid^="station-qdst_"]').filter({ hasText: "Packaged MockDAC Station" });
+    await expect(row).toBeVisible();
+    await expect(row.locator('[data-testid^="station-readiness-"]')).not.toHaveText("ready");
+    await expect(row.locator('[data-testid^="station-package-driver-"]')).toContainText("qcodes 0.56.0");
+  });
+});

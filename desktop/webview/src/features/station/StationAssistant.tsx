@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   useDesktopState,
   useDesktopStore,
+  type StationInstalledPackageCapabilityInventory,
   type StationAssistantWizardStep,
 } from "../../state/desktop-store";
 import { CapabilityPanel } from "./CapabilityPanel";
@@ -17,6 +18,222 @@ const STEPS: Array<{ id: StationAssistantWizardStep; label: string }> = [
   { id: "preview", label: "Preview & commit" },
   { id: "done", label: "Receipt" },
 ];
+
+const IMPORT_BINDING_LABELS = {
+  missing: "driver needed",
+  "review-required": "source review needed",
+  "capability-review-required": "parameter review needed",
+  ambiguous: "more than one driver matches",
+  "unsupported-package-driver": "package layout unsupported",
+  bound: "driver ready",
+} as const;
+
+function ImportHashRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="qdb-inst-reading">
+      <span className="qdb-inst-key">{label}</span>
+      <code className="qdb-hash">{value}</code>
+    </div>
+  );
+}
+
+function InstalledPackageReviewCard() {
+  const store = useDesktopStore();
+  const { assistant } = useDesktopState();
+  const pending = assistant.wizard.installedPackageReview;
+  const [confirmed, setConfirmed] = useState(false);
+
+  useEffect(() => setConfirmed(false), [pending?.review.reviewToken]);
+  if (!pending) return null;
+  const { authority } = pending.review;
+  return (
+    <div className="qdb-review" data-testid="installed-package-review">
+      <h4 className="qdb-panel-title">Review the installed QCoDeS driver</h4>
+      <p className="qdb-panel-note">
+        QDevBot located the exact local package without importing the driver. Check that the package, version, module,
+        class, and source preview are the ones your Station is meant to use.
+      </p>
+      <div className="qdb-inst-reading">
+        <span className="qdb-inst-key">Station driver type</span>
+        <code>{authority.importedDriverType}</code>
+      </div>
+      <div className="qdb-inst-reading">
+        <span className="qdb-inst-key">Installed distribution</span>
+        <span data-testid="installed-package-distribution">{authority.distribution} {authority.version}</span>
+      </div>
+      <div className="qdb-inst-reading">
+        <span className="qdb-inst-key">Module and class</span>
+        <code>{authority.moduleName}.{authority.className}</code>
+      </div>
+      <div className="qdb-inst-reading">
+        <span className="qdb-inst-key">Module file</span>
+        <code className="qdb-code-wrap">{authority.moduleRelativePath}</code>
+      </div>
+      <pre
+        className="qdb-review-source"
+        tabIndex={0}
+        data-testid="installed-package-source-preview"
+        aria-label="Installed driver source preview"
+      >
+        {pending.review.sourcePreview}
+      </pre>
+      {pending.review.sourcePreviewTruncated && (
+        <p className="qdb-panel-note qdb-error-text" data-testid="installed-package-preview-truncated">
+          The preview is truncated. Use the hashes and local package file for the complete source review.
+        </p>
+      )}
+      <details className="qdb-advanced">
+        <summary>Exact package and runtime bindings</summary>
+        <ImportHashRow label="moduleSourceSha256" value={authority.moduleSourceSha256} />
+        <ImportHashRow label="staticScanSha256" value={authority.staticScanSha256} />
+        <ImportHashRow label="runtimeFingerprintHash" value={authority.runtimeFingerprintHash} />
+        <ImportHashRow label="pythonExecutableSha256" value={authority.pythonExecutableSha256} />
+        <ImportHashRow label="METADATA sha256" value={authority.packageArtifact.metadataSha256} />
+        <ImportHashRow label="RECORD sha256" value={authority.packageArtifact.recordSha256} />
+        <ImportHashRow label="installed files sha256" value={authority.packageArtifact.installedFilesSha256} />
+      </details>
+      <ul className="qdb-badge-row">
+        <li className="qdb-tag">userDriverCodeExecuted: false</li>
+        <li className="qdb-tag">recordVerified: true</li>
+        <li className="qdb-tag">expires {pending.review.expiresAt}</li>
+      </ul>
+      <label className="qdb-dialog-check">
+        <input
+          type="checkbox"
+          checked={confirmed}
+          onChange={(event) => setConfirmed(event.target.checked)}
+          data-testid="installed-package-review-check"
+        />
+        I reviewed this exact installed package, module, class, and source preview.
+      </label>
+      <div className="qdb-panel-actions">
+        <button
+          type="button"
+          className="qdb-button qdb-button--primary"
+          disabled={!confirmed || assistant.wizard.installedPackageAttaching}
+          onClick={() => void store.wizardAttachInstalledPackage()}
+          data-testid="installed-package-attach"
+        >
+          {assistant.wizard.installedPackageAttaching ? "Attaching…" : "Use this installed driver"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function isCleanPackageObservation(inventory: StationInstalledPackageCapabilityInventory): boolean {
+  return (
+    inventory.observationStatus === "observed" && inventory.truncation === null && inventory.attempts.length === 0 &&
+    !inventory.attemptsTruncated && inventory.failureCode === undefined
+  );
+}
+
+function InstalledPackageCapabilityCard({ instrumentName }: { instrumentName: string }) {
+  const store = useDesktopStore();
+  const { assistant } = useDesktopState();
+  const entry = assistant.wizard.installedPackageCapabilities[instrumentName];
+  const [confirmed, setConfirmed] = useState(false);
+  const inventory = entry?.inventory ?? null;
+
+  useEffect(() => setConfirmed(false), [inventory?.inventoryId]);
+  if (!inventory) {
+    return (
+      <div className="qdb-panel-actions">
+        <button
+          type="button"
+          className="qdb-button"
+          disabled={entry?.inspecting}
+          onClick={() => void store.wizardInspectInstalledPackageCapability(instrumentName)}
+          data-testid={`installed-package-capability-inspect-${instrumentName}`}
+        >
+          {entry?.inspecting ? "Inspecting in restricted mode…" : entry?.error ? "Inspect parameters again" : "Inspect driver parameters"}
+        </button>
+        {entry?.error && <span className="qdb-error-text" role="alert">{entry.error}</span>}
+      </div>
+    );
+  }
+
+  const clean = isCleanPackageObservation(inventory);
+  return (
+    <div className="qdb-review" data-testid={`installed-package-capability-${instrumentName}`}>
+      <h4 className="qdb-panel-title">Review parameters for {instrumentName}</h4>
+      <ul className="qdb-badge-row" data-testid={`installed-package-capability-honesty-${instrumentName}`}>
+        <li className="qdb-tag qdb-tag--warn">candidatePackageCodeExecuted: true</li>
+        <li className="qdb-tag qdb-tag--warn">externalIoAllowed: false</li>
+        <li className="qdb-tag qdb-tag--warn">runtimeVerified: false</li>
+        <li className="qdb-tag qdb-tag--warn">trustedInventoryCompletion: false</li>
+      </ul>
+      <p className="qdb-panel-note">
+        QDevBot instantiated this package driver in the restricted macOS observation environment with external I/O
+        blocked. Review the observed parameter paths yourself. A clean exit does not prove hardware safety or grant
+        permission to run the driver during an experiment.
+      </p>
+      <details className="qdb-advanced">
+        <summary>Exact observation bindings</summary>
+        <ImportHashRow label="inventoryId" value={inventory.inventoryId} />
+        <ImportHashRow label="driverRevisionId" value={inventory.driverRevisionId} />
+        <ImportHashRow label="authoritySha256" value={inventory.authoritySha256} />
+        <ImportHashRow label="capabilityContextSha256" value={inventory.capabilityContextSha256} />
+        <ImportHashRow label="structuredModelSha256" value={inventory.structuredModelSha256} />
+      </details>
+      {inventory.failureCode && (
+        <p className="qdb-error-text" role="alert">Observation failed: {inventory.failureCode}</p>
+      )}
+      {inventory.attempts.length > 0 && (
+        <p className="qdb-error-text" role="alert">
+          External I/O attempts were blocked: {inventory.attempts.map((attempt) => `${attempt.kind} (${attempt.operation})`).join("; ")}
+        </p>
+      )}
+      {inventory.truncation && (
+        <p className="qdb-error-text" role="alert">Parameter output was truncated ({inventory.truncation}). Review is blocked.</p>
+      )}
+      {inventory.issues.length > 0 && <p className="qdb-panel-note">Issues: {inventory.issues.join("; ")}</p>}
+      <table className="qdb-cap-table" data-testid={`installed-package-parameters-${instrumentName}`}>
+        <thead>
+          <tr><th>path</th><th>kind</th><th>label</th><th>unit</th><th>get</th><th>set</th><th>validator</th></tr>
+        </thead>
+        <tbody>
+          {inventory.parameters.map((parameter) => (
+            <tr key={parameter.path}>
+              <td><code>{parameter.path}</code></td>
+              <td>{parameter.kind}</td>
+              <td>{parameter.label ?? "—"}</td>
+              <td>{parameter.unit ?? "—"}</td>
+              <td>{String(parameter.gettable)}</td>
+              <td>{String(parameter.settable)}</td>
+              <td>{parameter.validator ? `${parameter.validator.kind}${parameter.validator.min !== undefined ? ` ${parameter.validator.min}` : ""}${parameter.validator.max !== undefined ? `…${parameter.validator.max}` : ""}` : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="qdb-inst-reading">
+        <span className="qdb-inst-key">Suggested parameter paths</span>
+        <span>{inventory.suggestedParameterPaths.join(", ") || "none"}</span>
+      </div>
+      <label className="qdb-dialog-check">
+        <input
+          type="checkbox"
+          checked={confirmed}
+          onChange={(event) => setConfirmed(event.target.checked)}
+          data-testid={`installed-package-capability-check-${instrumentName}`}
+        />
+        I reviewed the exact parameter list above.
+      </label>
+      <div className="qdb-panel-actions">
+        <button
+          type="button"
+          className="qdb-button qdb-button--primary"
+          disabled={!confirmed || !clean || entry?.confirming}
+          onClick={() => void store.wizardConfirmInstalledPackageCapability(instrumentName)}
+          data-testid={`installed-package-capability-confirm-${instrumentName}`}
+        >
+          {entry?.confirming ? "Confirming…" : "Confirm parameter review"}
+        </button>
+        {!clean && <span className="qdb-panel-note">Fix the failed or incomplete observation, then inspect again.</span>}
+      </div>
+    </div>
+  );
+}
 
 /**
  * Station Driver Assistant wizard. Multi-driver attachments → per-attachment
@@ -95,15 +312,45 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
             cannot control hardware while setup is incomplete.
           </p>
           <ul className="qdb-compact-list">
-            {(wizard.importMigration?.instruments ?? wizard.draft.importSource.instruments).map((instrument) => (
-              <li key={instrument.name}>
-                <code>{instrument.name}</code> · expected driver <code>{instrument.driverType}</code>
-                {"bindingStatus" in instrument
-                  ? <> · <span className="qdb-tag">{String(instrument.bindingStatus)}</span></>
-                  : null}
-              </li>
-            ))}
+            {(wizard.importMigration?.instruments ?? wizard.draft.importSource.instruments).map((instrument) => {
+              const status = wizard.importMigration?.instruments.find((candidate) => candidate.name === instrument.name)?.bindingStatus;
+              return (
+                <li key={instrument.name} data-testid={`imported-instrument-${instrument.name}`}>
+                  <code>{instrument.name}</code> · expected driver <code>{instrument.driverType}</code>
+                  {status && (
+                    <> · <span className="qdb-tag" title={status} data-testid={`imported-binding-status-${instrument.name}`}>
+                      {IMPORT_BINDING_LABELS[status]}
+                    </span></>
+                  )}
+                  {status === "missing" && (
+                    <div className="qdb-panel-actions">
+                      <button
+                        type="button"
+                        className="qdb-button"
+                        onClick={() => void store.wizardReviewInstalledPackage(instrument.driverType)}
+                        disabled={Boolean(wizard.installedPackageReviewingType || wizard.installedPackageAttaching)}
+                        data-testid={`installed-package-review-open-${instrument.name}`}
+                      >
+                        {wizard.installedPackageReviewingType === instrument.driverType
+                          ? "Checking installed package…"
+                          : "Use locally installed package"}
+                      </button>
+                      <span className="qdb-panel-note">If this is your own driver file, import its source in the Drivers section below.</span>
+                    </div>
+                  )}
+                  {status === "capability-review-required" && (
+                    <InstalledPackageCapabilityCard instrumentName={instrument.name} />
+                  )}
+                </li>
+              );
+            })}
           </ul>
+          <InstalledPackageReviewCard />
+          {wizard.installedPackageError && (
+            <p className="qdb-error-text" role="alert" data-testid="installed-package-error">
+              {wizard.installedPackageError}
+            </p>
+          )}
           {wizard.importMigrationLoading ? (
             <p className="qdb-panel-note" role="status">Revalidating the imported profile and driver bindings…</p>
           ) : wizard.importMigration ? (
@@ -132,8 +379,9 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
             {wizard.importMigrationLoading ? "Checking…" : "Recheck imported profile"}
           </button>
           <p className="qdb-panel-note">
-            Import or generate the exact driver sources below, review their capabilities, then create a new immutable
-            Station revision with an audited safety provider. Importing alone never proves control readiness.
+            For a driver installed by QCoDeS, review the exact local package above. For a lab-owned driver, import its
+            exact source below. Both paths still require a parameter review and a new immutable Station revision;
+            importing alone never proves control readiness.
           </p>
         </section>
       )}

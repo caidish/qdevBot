@@ -627,6 +627,17 @@ function StationsPanel() {
                       )}
                     </span>
                   ))}
+                  {(station.packageDrivers ?? []).map((driver) => (
+                    <span key={driver.driverRevisionId}>
+                      <span
+                        className={`qdb-tag${driver.probeStatus === "failed" ? " qdb-tag--danger" : driver.probeStatus === "observed" ? " qdb-tag--warn" : ""}`}
+                        title={`Installed package ${driver.distribution} ${driver.version}; runtime probe status: ${driver.probeStatus}`}
+                        data-testid={`station-package-driver-${station.stationId}-${driver.moduleName}`}
+                      >
+                        {driver.moduleName} · {driver.distribution} {driver.version} · package probe:{driver.probeStatus}
+                      </span>
+                    </span>
+                  ))}
                   <button
                     className="qdb-button"
                     onClick={() => void store.probeStationDrivers(station.stationId)}

@@ -30,10 +30,44 @@ function isCleanObservation(inventory: StationCapabilityInventory): boolean {
 function InstrumentCapability({ instrumentName }: { instrumentName: string }) {
   const store = useDesktopStore();
   const { assistant } = useDesktopState();
+  const wizard = assistant.wizard;
+  const packageBinding = wizard.importMigration?.schemaVersion === "qdevbot.station-import-migration/2"
+    ? wizard.importMigration.bindings.find((binding) => (
+        binding.artifactKind === "installed-package" && binding.instrumentName === instrumentName &&
+        Boolean(binding.capabilityInventoryId && binding.capabilityReviewId)
+      ))
+    : undefined;
+  const packageEntry = wizard.installedPackageCapabilities[instrumentName];
   const entry = assistant.wizard.capabilities[instrumentName];
   const [checked, setChecked] = useState(false);
   const inventory = entry?.inventory ?? null;
   const review = entry?.review ?? null;
+
+  if (packageBinding?.artifactKind === "installed-package" && packageBinding.capabilityInventoryId && packageBinding.capabilityReviewId) {
+    return (
+      <div className="qdb-review" data-testid={`capability-package-reviewed-${instrumentName}`}>
+        <h5 className="qdb-panel-title">{instrumentName} — installed package parameters reviewed</h5>
+        <ul className="qdb-badge-row" data-testid={`capability-package-honesty-${instrumentName}`}>
+          <li className="qdb-tag qdb-tag--warn">runtimeVerified: false</li>
+          <li className="qdb-tag qdb-tag--warn">complete: false</li>
+          <li className="qdb-tag qdb-tag--warn">trustedInventoryCompletion: false</li>
+        </ul>
+        <p className="qdb-panel-note">
+          This exact parameter review was completed during import. It records what the local package exposed in the
+          restricted observation; it does not authorize hardware access or prove the driver safe.
+        </p>
+        <HashRow label="inventoryId" value={packageBinding.capabilityInventoryId} />
+        <HashRow label="reviewId" value={packageBinding.capabilityReviewId} />
+        <HashRow label="authoritySha256" value={packageBinding.authoritySha256} />
+        {packageEntry?.review && (
+          <div className="qdb-inst-reading">
+            <span className="qdb-inst-key">allowedParameterPaths</span>
+            <span>{packageEntry.review.allowedParameterPaths.join(", ") || "none"}</span>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   if (review && inventory) {
     return (
@@ -241,7 +275,16 @@ export function CapabilityPanel() {
   const { assistant } = useDesktopState();
   const wizard = assistant.wizard;
   const progress = store.wizardCapabilityReviewProgress();
-  const anyEntry = wizard.model.instruments.some((instrument) => wizard.capabilities[instrument.name]);
+  const packageReviewedNames = new Set(
+    wizard.importMigration?.schemaVersion === "qdevbot.station-import-migration/2"
+      ? wizard.importMigration.bindings
+          .filter((binding) => binding.artifactKind === "installed-package" && Boolean(binding.capabilityReviewId))
+          .map((binding) => binding.instrumentName)
+      : [],
+  );
+  const anyEntry = wizard.model.instruments.some(
+    (instrument) => wizard.capabilities[instrument.name] || packageReviewedNames.has(instrument.name),
+  );
 
   return (
     <div data-testid="capability-panel">
@@ -275,7 +318,7 @@ export function CapabilityPanel() {
       )}
       <ul className="qdb-station-list" data-testid="capability-instruments">
         {wizard.model.instruments.map((instrument) => {
-          const reviewed = Boolean(wizard.capabilities[instrument.name]?.review);
+          const reviewed = Boolean(wizard.capabilities[instrument.name]?.review) || packageReviewedNames.has(instrument.name);
           return (
             <li key={instrument.name} className="qdb-attachment" data-testid={`capability-instrument-${instrument.name}`}>
               <div className="qdb-station-row">
