@@ -453,6 +453,12 @@ describe("primary Workbench executable source architecture", () => {
     expect(host.getText()).toContain("stopRendererStartupTimeout();");
     expect(host.getText()).toContain("void rotate(cause).catch(error => showFatalError");
     expect(host.getText()).not.toContain("void rotate(cause).then(async");
+    const reloadCommands = calls(host, "registerCommand").filter((call) => (
+      ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "qdevbot.action.reloadInterface"
+    ));
+    expect(reloadCommands, "Reload Interface must target the body-owned QDevBot WebApp").toHaveLength(1);
+    expect(reloadCommands[0].getText(host)).toContain("webview.reload()");
+    expect(sourceFile(menubarPath).getText()).toContain("invoke('qdevbot.action.reloadInterface')");
     const closeWindowBindings = calls(host, "registerKeybindingRule").filter((call) => (
       ts.isObjectLiteralExpression(call.arguments[0])
       && call.arguments[0].properties.some((property) => (

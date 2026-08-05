@@ -235,6 +235,13 @@ describe("native Code OSS release support", () => {
     expect(fixtureSource).toContain("Refusing to escalate termination for an unverified PID");
   });
 
+  it("distinguishes Playwright's exact zero-port launch flags from forbidden product debugging", () => {
+    const boundarySource = readFileSync(new URL("../../desktop-release/security/package-boundaries.spec.ts", import.meta.url), "utf8");
+    expect(boundarySource).toContain('.replace(/ --remote-debugging-port=0\\b/g, "")');
+    expect(boundarySource).toContain("--inspect(?:-brk)?(?:=|\\s|$)");
+    expect(boundarySource).toContain("--remote-debugging-port(?:=|\\s|$)");
+  });
+
   it("attests a continuous first-frame stream without treating an unchanged display as a missing frame", () => {
     const captureSource = readFileSync(new URL("../../desktop-release/support/native-first-frame.ts", import.meta.url), "utf8");
     const packagedSpec = readFileSync(new URL("../../desktop-release/package/primary-workbench.spec.ts", import.meta.url), "utf8");
@@ -268,6 +275,7 @@ describe("native Code OSS release support", () => {
     expect(tutorialSource).toContain('getByTestId("control-identity-consent").check()');
     expect(tutorialSource).toContain('getByTestId("switch-identity-consent").check()');
     expect(simulatedSpec.match(/startControlWithIdentityConsent/g)).toHaveLength(3);
+    expect(simulatedSpec.match(/runTutorialToResult\(qdevbotWebview/g)).toHaveLength(3);
   });
 
   it("drives Command-W through the native macOS shortcut instead of a renderer key event", () => {

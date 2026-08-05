@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
-import type { TestInfo } from "@playwright/test";
+import type { Frame, Page, TestInfo } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
 import { findIsolatedProjectRoot } from "../support/native-faults.js";
 import { closeQdevbotNativeWindow } from "../support/macos-native-dialog.js";
@@ -67,6 +67,17 @@ async function attachTutorialFailureEvidence(
   }
 }
 
+async function finishAndKeepTutorialProject(qdevbotWebview: Frame, appWindow: Page): Promise<void> {
+  await finishTutorialRecovery(qdevbotWebview, appWindow);
+  await expect(qdevbotWebview.getByTestId("tutorial-keep")).toBeVisible();
+  for (const testId of ["dashboard-window-close", "instrument-window-close"]) {
+    const close = qdevbotWebview.getByTestId(testId);
+    if (await close.isVisible().catch(() => false)) await close.click();
+  }
+  await qdevbotWebview.getByTestId("tutorial-keep").click();
+  await expect(qdevbotWebview.getByTestId("active-project-card")).toBeVisible();
+}
+
 test.describe.serial("packaged simulated-Station journey", () => {
   test("Skip has zero Project side effects and remains reversible", async ({ qdevbotWebview }) => {
     await qdevbotWebview.getByTestId("action-tutorial").click();
@@ -91,17 +102,12 @@ test.describe.serial("packaged simulated-Station journey", () => {
       throw error;
     }
     await inspectTutorialOutputs(qdevbotWebview, measurementId);
-    await finishTutorialRecovery(qdevbotWebview, appWindow);
-    await expect(qdevbotWebview.getByTestId("tutorial-keep")).toBeVisible();
-    for (const testId of ["dashboard-window-close", "instrument-window-close"]) {
-      const close = qdevbotWebview.getByTestId(testId);
-      if (await close.isVisible().catch(() => false)) await close.click();
-    }
-    await qdevbotWebview.getByTestId("tutorial-keep").click();
-    await expect(qdevbotWebview.getByTestId("active-project-card")).toBeVisible();
+    await finishAndKeepTutorialProject(qdevbotWebview, appWindow);
   });
 
   test("the main-owned safety UI binds Stop and Emergency Stop to the real owner", async ({ appWindow, qdevbotWebview }) => {
+    await runTutorialToResult(qdevbotWebview, 30_000);
+    await finishAndKeepTutorialProject(qdevbotWebview, appWindow);
     await qdevbotWebview.getByTestId("return-active-project").click();
     await startControlWithIdentityConsent(qdevbotWebview);
     await expect(qdevbotWebview.getByTestId("safety-strip")).toBeVisible({ timeout: 180_000 });
@@ -128,6 +134,9 @@ test.describe.serial("packaged simulated-Station journey", () => {
     qdevbotWebview,
     releaseHome,
   }, testInfo) => {
+    await runTutorialToResult(qdevbotWebview, 30_000);
+    await finishAndKeepTutorialProject(qdevbotWebview, appWindow);
+    await qdevbotWebview.getByTestId("return-active-project").click();
     await startControlWithIdentityConsent(qdevbotWebview);
     await expect(qdevbotWebview.getByTestId("safety-strip")).toBeVisible({ timeout: 180_000 });
 

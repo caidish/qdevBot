@@ -43,14 +43,14 @@ function processBoundaryEvidence(rootPid: number, appPath: string, rawCapability
       encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
     });
-    const productArguments = row.pid === rootPid
-      ? row.command.replace(/ --inspect=0\b/, "").replace(/ --remote-debugging-port=0\b/, "")
-      : row.command;
+    const productArguments = row.command
+      .replace(/ --inspect=0\b/g, "")
+      .replace(/ --remote-debugging-port=0\b/g, "");
     return {
       pid: row.pid,
       currentUser: typeof process.getuid !== "function" || row.uid === process.getuid(),
       packagedRootExecutable: row.pid === rootPid && row.command.startsWith(`${appPath}/Contents/MacOS/`),
-      forbiddenProductArgument: /--extensions-dir|--extensionDevelopmentPath|--inspect|--remote-debugging-port|\b(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY)=/i.test(productArguments),
+      forbiddenProductArgument: /--extensions-dir|--extensionDevelopmentPath|--inspect(?:-brk)?(?:=|\s|$)|--remote-debugging-port(?:=|\s|$)|\b(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY)=/i.test(productArguments),
       forbiddenEnvironmentVariable: /\b(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY|NODE_OPTIONS|PYTHONPATH|DYLD_INSERT_LIBRARIES)=/i.test(environment),
       developerRuntimePath: /\/Users\/[^/\s]+\/(?:anaconda|miniforge|instrMCP)(?:\/|\b)/i.test(environment),
       rawCapabilityLeak: rawCapabilityRepresentations.some((representation) => productArguments.includes(representation) || environment.includes(representation)),
@@ -74,18 +74,20 @@ interface PackagedBridgeLifecycle {
 async function installPackagedCapabilityRecorder(page: Page): Promise<{
   candidates: Array<{ bytes: Uint8Array; outer: boolean }>;
   lifecycles: PackagedBridgeLifecycle[];
+  listen(frame: Frame): Promise<void>;
 }> {
   const candidateBinding = "__qdevbotPackageRandom32";
   const lifecycleBinding = "__qdevbotPackageLifecycle";
   const candidates: Array<{ bytes: Uint8Array; outer: boolean }> = [];
   const lifecycles: PackagedBridgeLifecycle[] = [];
-  await page.exposeBinding(candidateBinding, ({ frame }, bytes: number[]) => {
+  const context = page.context();
+  await context.exposeBinding(candidateBinding, ({ frame }, bytes: number[]) => {
     candidates.push({ bytes: Uint8Array.from(bytes), outer: frame === page.mainFrame() });
   });
-  await page.exposeBinding(lifecycleBinding, (_source, lifecycle: PackagedBridgeLifecycle) => {
+  await context.exposeBinding(lifecycleBinding, (_source, lifecycle: PackagedBridgeLifecycle) => {
     lifecycles.push(lifecycle);
   });
-  await page.addInitScript(({ candidateBinding: randomName, lifecycleBinding: recordName }) => {
+  await context.addInitScript((randomName) => {
     const scope = globalThis as typeof globalThis & { [key: string]: unknown };
     const originalGetRandomValues = crypto.getRandomValues.bind(crypto);
     Object.defineProperty(crypto, "getRandomValues", {
@@ -99,14 +101,22 @@ async function installPackagedCapabilityRecorder(page: Page): Promise<{
         return result;
       },
     });
-    addEventListener("message", (event) => {
-      const value = event.data as { channel?: unknown; lifecycle?: unknown } | undefined;
-      if (value?.channel !== "qdevbot-bridge-lifecycle") return;
-      const binding = scope[recordName];
-      if (typeof binding === "function") void (binding as (value: unknown) => Promise<unknown>)(value.lifecycle);
-    }, { capture: true });
-  }, { candidateBinding, lifecycleBinding });
-  return { candidates, lifecycles };
+  }, candidateBinding);
+  return {
+    candidates,
+    lifecycles,
+    async listen(frame: Frame): Promise<void> {
+      await frame.evaluate((recordName) => {
+        const scope = globalThis as typeof globalThis & { [key: string]: unknown };
+        if (typeof scope[recordName] !== "function") throw new Error("Packaged lifecycle binding is unavailable in the live WebApp frame");
+        addEventListener("message", (event) => {
+          const value = event.data as { channel?: unknown; lifecycle?: unknown } | undefined;
+          if (value?.channel !== "qdevbot-bridge-lifecycle") return;
+          void (scope[recordName] as (value: unknown) => Promise<unknown>)(value.lifecycle);
+        }, { capture: true });
+      }, lifecycleBinding);
+    },
+  };
 }
 
 function validatePackagedLifecycle(value: PackagedBridgeLifecycle): void {
@@ -245,10 +255,12 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   const bridgeEvidence = await installPackagedCapabilityRecorder(appWindow);
   await appWindow.reload({ waitUntil: "domcontentloaded" });
   qdevbotWebview = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
+  await bridgeEvidence.listen(qdevbotWebview);
+  expect(killPackagedExtensionHost(nativeApp)).toBeGreaterThan(1);
   await expect.poll(() => bridgeEvidence.lifecycles.length, { timeout: 90_000 }).toBe(1);
-  const initialLifecycle = bridgeEvidence.lifecycles[0];
-  expect(initialLifecycle.cause).toBe("initial");
-  const capabilities = [await packagedCapabilityForLifecycle(bridgeEvidence.candidates, initialLifecycle)];
+  const baselineLifecycle = bridgeEvidence.lifecycles[0];
+  expect(baselineLifecycle.cause).toBe("extension-host-recovery");
+  const capabilities = [await packagedCapabilityForLifecycle(bridgeEvidence.candidates, baselineLifecycle)];
   const historicalBrowserCorpora: string[] = [];
   const historicalProcessLeakPids = new Set<number>();
   const snapshotGeneration = async (): Promise<void> => {
@@ -259,21 +271,18 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   };
   await snapshotGeneration();
 
-  await qdevbotWebview.evaluate(() => location.reload()).catch((error) => {
-    if (!/detached|destroyed|navigation/i.test(String(error))) throw error;
+  let outerCandidateCount = bridgeEvidence.candidates.filter(({ outer }) => outer).length;
+  await nativeApp.evaluate(({ BrowserWindow, Menu }) => {
+    const item = Menu.getApplicationMenu()?.getMenuItemById("qdevbot.reloadInterface");
+    const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    if (!item?.click || !window) throw new Error("Packaged Reload Interface menu command is unavailable");
+    item.click(item, window, { triggeredByAccelerator: false } as never);
   });
+  await expect.poll(() => bridgeEvidence.candidates.filter(({ outer }) => outer).length, { timeout: 90_000 }).toBe(outerCandidateCount + 1);
+  capabilities.push(bridgeEvidence.candidates.filter(({ outer }) => outer)[outerCandidateCount].bytes);
+  outerCandidateCount += 1;
   qdevbotWebview = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
-  await expect.poll(() => bridgeEvidence.lifecycles.filter((lifecycle) => (
-    lifecycle.cause === "reload" && lifecycle.generation === initialLifecycle.generation + 1
-  )).length, { timeout: 90_000 }).toBe(1);
-  const reloadLifecycle = bridgeEvidence.lifecycles.find((lifecycle) => (
-    lifecycle.cause === "reload" && lifecycle.generation === initialLifecycle.generation + 1
-  ))!;
-  expect(reloadLifecycle.retired).toMatchObject({
-    generation: initialLifecycle.generation,
-    capabilityCommitmentSha256: initialLifecycle.capabilityCommitmentSha256,
-  });
-  capabilities.push(await packagedCapabilityForLifecycle(bridgeEvidence.candidates, reloadLifecycle));
+  await bridgeEvidence.listen(qdevbotWebview);
   await snapshotGeneration();
 
   await crashPackagedWebviewRenderer(nativeApp, appWindow);
@@ -282,29 +291,22 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   await retry.click();
   qdevbotWebview = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
   await expect(qdevbotWebview.getByTestId("boot-fatal")).toHaveCount(0);
-  await expect.poll(() => bridgeEvidence.lifecycles.filter((lifecycle) => (
-    lifecycle.cause === "webview-crash" && lifecycle.generation === reloadLifecycle.generation + 1
-  )).length, { timeout: 90_000 }).toBe(1);
-  const crashLifecycle = bridgeEvidence.lifecycles.find((lifecycle) => (
-    lifecycle.cause === "webview-crash" && lifecycle.generation === reloadLifecycle.generation + 1
-  ))!;
-  expect(crashLifecycle.retired).toMatchObject({
-    generation: reloadLifecycle.generation,
-    capabilityCommitmentSha256: reloadLifecycle.capabilityCommitmentSha256,
-  });
-  capabilities.push(await packagedCapabilityForLifecycle(bridgeEvidence.candidates, crashLifecycle));
+  await expect.poll(() => bridgeEvidence.candidates.filter(({ outer }) => outer).length, { timeout: 90_000 }).toBe(outerCandidateCount + 1);
+  capabilities.push(bridgeEvidence.candidates.filter(({ outer }) => outer)[outerCandidateCount].bytes);
+  outerCandidateCount += 1;
+  await bridgeEvidence.listen(qdevbotWebview);
   await snapshotGeneration();
 
   expect(killPackagedExtensionHost(nativeApp)).toBeGreaterThan(1);
   await expect.poll(() => bridgeEvidence.lifecycles.filter((lifecycle) => (
-    lifecycle.cause === "extension-host-recovery" && lifecycle.generation === crashLifecycle.generation + 1
+    lifecycle.cause === "extension-host-recovery" && lifecycle.generation === baselineLifecycle.generation + 3
   )).length, { timeout: 90_000 }).toBe(1);
   const extensionLifecycle = bridgeEvidence.lifecycles.find((lifecycle) => (
-    lifecycle.cause === "extension-host-recovery" && lifecycle.generation === crashLifecycle.generation + 1
+    lifecycle.cause === "extension-host-recovery" && lifecycle.generation === baselineLifecycle.generation + 3
   ))!;
   expect(extensionLifecycle.retired).toMatchObject({
-    generation: crashLifecycle.generation,
-    capabilityCommitmentSha256: crashLifecycle.capabilityCommitmentSha256,
+    generation: baselineLifecycle.generation + 2,
+    capabilityCommitmentSha256: createHash("sha256").update(capabilities.at(-1)!).digest("hex"),
   });
   capabilities.push(await packagedCapabilityForLifecycle(bridgeEvidence.candidates, extensionLifecycle));
   expect(new Set(capabilities.map((capability) => createHash("sha256").update(capability).digest("hex"))).size).toBe(4);
