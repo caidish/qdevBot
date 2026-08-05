@@ -106,13 +106,15 @@ test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and
     expect(capture.prelaunchCapturedAtUnixMs).toBeLessThanOrEqual(capture.launchedAtUnixMs);
     expect(capture.captureStartedAtMonotonicNs).toBeLessThan(capture.prelaunchCapturedAtMonotonicNs);
     expect(capture.prelaunchCapturedAtMonotonicNs).toBeLessThan(capture.launchedAtMonotonicNs);
+    expect(capture.launchedAtMonotonicNs).toBeLessThan(capture.windowFilterAppliedAtMonotonicNs);
+    expect(frames.every((frame) => frame.windowNumber === capture.targetWindowNumber)).toBe(true);
     expect(frames[0].capturedAtMonotonicNs).toBeGreaterThan(capture.launchedAtMonotonicNs);
     expect(frames.map((frame) => frame.ordinal)).toEqual(frames.map((_frame, index) => index));
     // ScreenCaptureKit emits an idle status instead of duplicate pixels while a display is unchanged.
     // The stop boundary proves the same prelaunch stream remained active for the whole observation window.
     expect(capture.captureStoppedAtMonotonicNs).toBeGreaterThan(frames.at(-1)!.capturedAtMonotonicNs);
     expect((capture.captureStoppedAtMonotonicNs - frames[0].capturedAtMonotonicNs) / 1_000_000).toBeGreaterThanOrEqual(8_000);
-    expect(frames.every((frame) => frame.discoveredBy === "screencapturekit-stream"), "window capture must run as one prelaunch ScreenCaptureKit SCStream pixel stream").toBe(true);
+    expect(frames.every((frame) => frame.discoveredBy === "screencapturekit-stream"), "window capture must transition one prelaunch ScreenCaptureKit SCStream to the exact SCWindow filter").toBe(true);
     expect(frames.every((frame) => !frame.blank), JSON.stringify(frames, null, 2)).toBe(true);
     const normalText = frames.map((frame) => frame.visualText).join("\n");
     expect(normalText).toMatch(/QDevBot Desktop[\s\S]*(?:Home|Open Project|Get started)/i);
@@ -142,15 +144,18 @@ test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and
       expect(fatalCapture.prelaunchCapturedAtUnixMs).toBeLessThanOrEqual(fatalCapture.launchedAtUnixMs);
       expect(fatalCapture.captureStartedAtMonotonicNs).toBeLessThan(fatalCapture.prelaunchCapturedAtMonotonicNs);
       expect(fatalCapture.prelaunchCapturedAtMonotonicNs).toBeLessThan(fatalCapture.launchedAtMonotonicNs);
+      expect(fatalCapture.launchedAtMonotonicNs).toBeLessThan(fatalCapture.windowFilterAppliedAtMonotonicNs);
+      expect(fatalFrames.every((frame) => frame.windowNumber === fatalCapture.targetWindowNumber)).toBe(true);
       expect(fatalFrames[0].capturedAtMonotonicNs).toBeGreaterThan(fatalCapture.launchedAtMonotonicNs);
       expect(fatalCapture.captureStoppedAtMonotonicNs).toBeGreaterThan(fatalFrames.at(-1)!.capturedAtMonotonicNs);
       expect((fatalCapture.captureStoppedAtMonotonicNs - fatalFrames[0].capturedAtMonotonicNs) / 1_000_000).toBeGreaterThanOrEqual(12_000);
-      expect(fatalFrames.every((frame) => frame.discoveredBy === "screencapturekit-stream"), "fatal capture must use the same prelaunch ScreenCaptureKit SCStream pixel stream").toBe(true);
+      expect(fatalFrames.every((frame) => frame.discoveredBy === "screencapturekit-stream"), "fatal capture must transition the same prelaunch ScreenCaptureKit SCStream to the exact SCWindow filter").toBe(true);
       expect(fatalFrames.every((frame) => !frame.blank), JSON.stringify(fatalFrames, null, 2)).toBe(true);
       const fatalText = fatalFrames.map((frame) => frame.visualText).join("\n");
       for (const action of ["Retry", "Diagnostics", "Quit"]) expect(fatalText).toContain(action);
       for (const frame of fatalFrames) expect(frame.visualText).not.toMatch(/Code - OSS|Welcome to Code|Explorer|Start Coding/i);
     } finally {
+      await terminateIsolatedSupervisor(fatalHome, clone);
       rmSync(fatalHome, { recursive: true, force: true });
       rmSync(cloneRoot, { recursive: true, force: true });
     }

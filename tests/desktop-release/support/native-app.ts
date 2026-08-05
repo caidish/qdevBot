@@ -184,13 +184,16 @@ function processExists(pid: number): boolean {
   }
 }
 
-export async function terminateIsolatedSupervisor(releaseHome: string): Promise<void> {
-  const supervisor = readIsolatedSupervisorProcess(releaseHome);
+export async function terminateIsolatedSupervisor(
+  releaseHome: string,
+  expectedApplicationPath = packagedApplicationPath(),
+): Promise<void> {
+  const supervisor = readIsolatedSupervisorProcess(releaseHome, expectedApplicationPath);
   if (!supervisor) return;
   process.kill(supervisor.pid, "SIGTERM");
   if (await waitForExit(supervisor.pid, 10_000)) return;
 
-  const stillOwned = readIsolatedSupervisorProcess(releaseHome);
+  const stillOwned = readIsolatedSupervisorProcess(releaseHome, expectedApplicationPath);
   // The process can exit after waitForExit's final probe but before the PID
   // attestation is re-read. Treat that narrow race as successful cleanup while
   // continuing to fail closed if the PID is still live but no longer attested.

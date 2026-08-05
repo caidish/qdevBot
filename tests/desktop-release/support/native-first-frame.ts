@@ -22,6 +22,9 @@ export type NativeFrameCapture = {
   prelaunchCapturedAtMonotonicNs: number;
   launchedAtUnixMs: number;
   launchedAtMonotonicNs: number;
+  windowFilterAppliedAtUnixMs: number;
+  windowFilterAppliedAtMonotonicNs: number;
+  targetWindowNumber: number;
   captureStoppedAtUnixMs: number;
   captureStoppedAtMonotonicNs: number;
   targetPid: number;
@@ -32,6 +35,7 @@ type NativeCaptureRecord =
   | { kind: "capture-start"; unixMs: number; monotonicNs: number }
   | { kind: "prelaunch-frame"; unixMs: number; monotonicNs: number }
   | { kind: "launched"; unixMs: number; monotonicNs: number; pid: number }
+  | { kind: "window-filter"; unixMs: number; monotonicNs: number; windowNumber: number }
   | { kind: "capture-stop"; unixMs: number; monotonicNs: number }
   | ({ kind: "frame" } & Omit<NativeFrameObservation, "discoveredBy">);
 
@@ -58,26 +62,6 @@ func emit(_ value: [String: Any]) {
   FileHandle.standardOutput.write(data)
   FileHandle.standardOutput.write(Data([0x0a]))
   try? FileHandle.standardOutput.synchronize()
-}
-
-func mainWindow(pid: Int32) -> (CGWindowID, CGRect)? {
-  let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-  let rows = CGWindowListCopyWindowInfo(options, CGWindowID(0)) as? [[String: Any]] ?? []
-  let candidates = rows.compactMap { row -> (CGWindowID, CGRect, Double)? in
-    guard let owner = row[kCGWindowOwnerPID as String] as? NSNumber, owner.int32Value == pid,
-          let number = row[kCGWindowNumber as String] as? NSNumber,
-          let layer = row[kCGWindowLayer as String] as? NSNumber, layer.intValue == 0,
-          let boundsDictionary = row[kCGWindowBounds as String] as? [String: Any],
-          let x = boundsDictionary["X"] as? NSNumber,
-          let y = boundsDictionary["Y"] as? NSNumber,
-          let width = boundsDictionary["Width"] as? NSNumber,
-          let height = boundsDictionary["Height"] as? NSNumber,
-          width.doubleValue > 0, height.doubleValue > 0 else { return nil }
-    let bounds = CGRect(x: x.doubleValue, y: y.doubleValue, width: width.doubleValue, height: height.doubleValue)
-    return (CGWindowID(number.uint32Value), bounds, bounds.width * bounds.height)
-  }
-  guard let selected = candidates.max(by: { $0.2 < $1.2 }) else { return nil }
-  return (selected.0, selected.1)
 }
 
 func pixelEvidence(_ image: CGImage) -> (Double, Int, Bool) {
@@ -146,24 +130,24 @@ struct FrameSample {
 
 final class ContinuousCapture: NSObject, SCStreamOutput, @unchecked Sendable {
   private let lock = NSLock()
-  private let displayFrame: CGRect
   private let frameDirectory: String
   private let maxFrames: Int
   private let context = CIContext(options: [.cacheIntermediates: false])
   private var targetPid: Int32 = 0
+  private var targetWindowNumber: CGWindowID = 0
   private var prelaunchUnixMs: Double? = nil
   private var prelaunchMonotonicNs: UInt64? = nil
   private var samples: [FrameSample] = []
 
-  init(displayFrame: CGRect, frameDirectory: String, maxFrames: Int) {
-    self.displayFrame = displayFrame
+  init(frameDirectory: String, maxFrames: Int) {
     self.frameDirectory = frameDirectory
     self.maxFrames = maxFrames
   }
 
-  func setTargetPid(_ pid: Int32) {
+  func setTargetWindow(pid: Int32, windowNumber: CGWindowID) {
     lock.lock()
     targetPid = pid
+    targetWindowNumber = windowNumber
     lock.unlock()
   }
 
@@ -190,22 +174,14 @@ final class ContinuousCapture: NSObject, SCStreamOutput, @unchecked Sendable {
       prelaunchUnixMs = Date().timeIntervalSince1970 * 1000
     }
     let pid = targetPid
+    let windowNumber = targetWindowNumber
     let ordinal = samples.count
-    let mayCapture = pid > 0 && ordinal < maxFrames
+    let mayCapture = pid > 0 && windowNumber > 0 && ordinal < maxFrames
     lock.unlock()
-    guard mayCapture, let (windowNumber, windowBounds) = mainWindow(pid: pid) else { return }
+    guard mayCapture else { return }
 
     let image = CIImage(cvPixelBuffer: pixelBuffer)
-    let scaleX = image.extent.width / displayFrame.width
-    let scaleY = image.extent.height / displayFrame.height
-    let crop = CGRect(
-      x: (windowBounds.minX - displayFrame.minX) * scaleX,
-      y: (displayFrame.maxY - windowBounds.maxY) * scaleY,
-      width: windowBounds.width * scaleX,
-      height: windowBounds.height * scaleY
-    ).intersection(image.extent)
-    guard !crop.isNull, crop.width > 0, crop.height > 0,
-          let windowImage = context.createCGImage(image, from: crop) else { return }
+    guard let windowImage = context.createCGImage(image, from: image.extent) else { return }
     let evidence = pixelEvidence(windowImage)
     let path = (frameDirectory as NSString).appendingPathComponent(String(format: "frame-%04d.png", ordinal))
     writePng(windowImage, path: path)
@@ -248,7 +224,7 @@ struct QDevBotContinuousCaptureMain {
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
     configuration.queueDepth = 8
     configuration.showsCursor = false
-    let output = ContinuousCapture(displayFrame: display.frame, frameDirectory: frameDirectory, maxFrames: maxFrames)
+    let output = ContinuousCapture(frameDirectory: frameDirectory, maxFrames: maxFrames)
     let stream = SCStream(filter: filter, configuration: configuration, delegate: nil)
     let captureQueue = DispatchQueue(label: "qdevbot.first-frame.capture", qos: .userInteractive)
     try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: captureQueue)
@@ -269,9 +245,48 @@ struct QDevBotContinuousCaptureMain {
     try process.run()
     let launchedAt = monotonicNs()
     emit(["kind": "launched", "unixMs": Date().timeIntervalSince1970 * 1000, "monotonicNs": launchedAt, "pid": process.processIdentifier])
-    output.setTargetPid(process.processIdentifier)
 
     let deadline = launchedAt + UInt64(timeoutMs) * 1_000_000
+    var targetWindow: SCWindow? = nil
+    var targetContent: SCShareableContent? = nil
+    while monotonicNs() < deadline && targetWindow == nil {
+      let current = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+      targetWindow = current.windows
+        .filter { window in
+          window.owningApplication?.processID == process.processIdentifier
+            && window.windowLayer == 0
+            && window.frame.width > 0
+            && window.frame.height > 0
+        }
+        .max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height })
+      if targetWindow != nil { targetContent = current }
+      else { try await Task.sleep(nanoseconds: 1_000_000) }
+    }
+    guard let targetWindow, let targetContent else {
+      try await stream.stopCapture()
+      if process.isRunning { process.terminate() }
+      exit(66)
+    }
+    let targetDisplay = targetContent.displays.max(by: { left, right in
+      left.frame.intersection(targetWindow.frame).width * left.frame.intersection(targetWindow.frame).height
+        < right.frame.intersection(targetWindow.frame).width * right.frame.intersection(targetWindow.frame).height
+    }) ?? display
+    let scale = targetDisplay.frame.width > 0
+      ? CGFloat(CGDisplayPixelsWide(targetDisplay.displayID)) / targetDisplay.frame.width
+      : 1
+    configuration.width = max(1, Int(targetWindow.frame.width * scale))
+    configuration.height = max(1, Int(targetWindow.frame.height * scale))
+    try await stream.updateConfiguration(configuration)
+    try await stream.updateContentFilter(SCContentFilter(desktopIndependentWindow: targetWindow))
+    let filterAppliedAt = monotonicNs()
+    emit([
+      "kind": "window-filter",
+      "unixMs": Date().timeIntervalSince1970 * 1000,
+      "monotonicNs": filterAppliedAt,
+      "windowNumber": targetWindow.windowID,
+    ])
+    output.setTargetWindow(pid: process.processIdentifier, windowNumber: targetWindow.windowID)
+
     var firstWindowAt: UInt64? = nil
     while monotonicNs() < deadline {
       let samples = output.snapshot()
@@ -381,9 +396,10 @@ export async function captureEarliestNativeFrames(input: {
     const starts = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "capture-start" }> => record.kind === "capture-start");
     const prelaunch = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "prelaunch-frame" }> => record.kind === "prelaunch-frame");
     const launches = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "launched" }> => record.kind === "launched");
+    const windowFilters = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "window-filter" }> => record.kind === "window-filter");
     const stops = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "capture-stop" }> => record.kind === "capture-stop");
-    if (starts.length !== 1 || prelaunch.length !== 1 || launches.length !== 1 || stops.length !== 1) {
-      throw new Error("Continuous compositor capture omitted its exact prelaunch/launch/stop attestation");
+    if (starts.length !== 1 || prelaunch.length !== 1 || launches.length !== 1 || windowFilters.length !== 1 || stops.length !== 1) {
+      throw new Error("Continuous compositor capture omitted its exact prelaunch/launch/window-filter/stop attestation");
     }
     const frames = records.filter((record): record is Extract<NativeCaptureRecord, { kind: "frame" }> => record.kind === "frame")
       .map(({ kind: _kind, ...frame }) => ({ ...frame, discoveredBy: "screencapturekit-stream" as const }));
@@ -395,6 +411,9 @@ export async function captureEarliestNativeFrames(input: {
       prelaunchCapturedAtMonotonicNs: prelaunch[0].monotonicNs,
       launchedAtUnixMs: launches[0].unixMs,
       launchedAtMonotonicNs: launches[0].monotonicNs,
+      windowFilterAppliedAtUnixMs: windowFilters[0].unixMs,
+      windowFilterAppliedAtMonotonicNs: windowFilters[0].monotonicNs,
+      targetWindowNumber: windowFilters[0].windowNumber,
       captureStoppedAtUnixMs: stops[0].unixMs,
       captureStoppedAtMonotonicNs: stops[0].monotonicNs,
       targetPid: launches[0].pid,
