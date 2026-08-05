@@ -63,6 +63,20 @@ end waitForPanelDismissal
 `;
 
 export function closeQdevbotNativeWindow(pid: number | undefined): void {
+  const processId = requirePid(pid);
+  const activationScript = `
+ObjC.import("AppKit")
+
+function run(argv) {
+  const processId = Number(argv[0])
+  const application = $.NSRunningApplication.runningApplicationWithProcessIdentifier(processId)
+  if (!application) throw new Error("Exact QDevBot packaged process is unavailable")
+  if (!application.activateWithOptions(3)) {
+    throw new Error("Exact QDevBot process rejected AppKit activation")
+  }
+}
+`;
+  execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", activationScript, processId], { stdio: "pipe", timeout: 20_000 });
   const script = `${exactProcess}
 on run argv
   set processId to (item 1 of argv) as integer
@@ -80,12 +94,32 @@ on run argv
       end if
       delay 0.1
     end repeat
-    if not exactFrontmost then error "Exact QDevBot process did not become frontmost"
+    if not exactFrontmost then return "targeted"
     tell processRef to keystroke "w" using {command down}
+    return "frontmost"
   end tell
 end run
 `;
-  execFileSync("/usr/bin/osascript", ["-e", script, requirePid(pid)], { stdio: "pipe", timeout: 20_000 });
+  const delivery = execFileSync("/usr/bin/osascript", ["-e", script, processId], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 20_000,
+  }).trim();
+  if (delivery === "frontmost") return;
+  if (delivery !== "targeted") throw new Error(`Unexpected native close delivery: ${delivery}`);
+  const targetedCommandW = `
+import CoreGraphics
+import Foundation
+
+guard CommandLine.arguments.count == 2, let processId = Int32(CommandLine.arguments[1]) else { exit(64) }
+let source = CGEventSource(stateID: .combinedSessionState)
+for keyDown in [true, false] {
+  guard let event = CGEvent(keyboardEventSource: source, virtualKey: 13, keyDown: keyDown) else { exit(65) }
+  event.flags = .maskCommand
+  event.postToPid(processId)
+}
+`;
+  execFileSync("/usr/bin/swift", ["-e", targetedCommandW, processId], { stdio: "pipe", timeout: 30_000 });
 }
 
 export function cancelQdevbotNativePanel(pid: number | undefined): void {

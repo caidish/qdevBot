@@ -1,0 +1,143 @@
+--- a/src/vs/code/electron-main/app.ts
++++ b/src/vs/code/electron-main/app.ts
+@@ -3,7 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
+-import { app, BrowserWindow, Notification, protocol, session, Session, systemPreferences, WebFrameMain } from 'electron';
++import { app, BrowserWindow, dialog, Notification, protocol, session, Session, systemPreferences, WebFrameMain } from 'electron';
+ import { lstatSync, realpathSync } from 'node:fs';
+ import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
+ import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
+@@ -155,6 +155,7 @@
+ 	private readonly qdevbotSafetyTargets = new Map<string, QdevbotSafetyTarget>();
+ 	private readonly qdevbotSafetyOperations = new Map<string, Promise<QdevbotSafetySnapshot>>();
+ 	private readonly qdevbotNativeNotifications = new Map<string, Notification>();
++	private qdevbotQuitInFlight = false;
+ 
+ 	constructor(
+ 		private readonly mainProcessNodeIpcServer: NodeIPCServer,
+@@ -171,7 +172,10 @@
+ 		@IUserDataProfilesMainService private readonly userDataProfilesMainService: IUserDataProfilesMainService
+ 	) {
+ 		super();
+-		if (this.productService.applicationName === 'qdevbot-desktop') this.registerQdevbotSafetyAuthority();
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			this.registerQdevbotSafetyAuthority();
++			this.registerQdevbotQuitLifecycle();
++		}
+ 
+ 		this.configureSession();
+ 		this.registerListeners();
+@@ -266,6 +270,86 @@
+ 		return await this.refreshQdevbotSafety();
+ 	}
+ 
++	private registerQdevbotQuitLifecycle(): void {
++		const onQuitRequested = (): void => { void this.requestQdevbotQuit(); };
++		const emitter = app as NodeJS.EventEmitter;
++		emitter.on('qdevbot-quit-requested', onQuitRequested);
++		this._register({ dispose: () => emitter.removeListener('qdevbot-quit-requested', onQuitRequested) });
++	}
++
++	private async requestQdevbotQuit(): Promise<void> {
++		if (this.qdevbotQuitInFlight) return;
++		this.qdevbotQuitInFlight = true;
++		try {
++			let snapshot: QdevbotSafetySnapshot;
++			try {
++				snapshot = await this.refreshQdevbotSafety();
++			} catch (error) {
++				this.logService.error('QDevBot could not verify the active Experiment before quitting.', error);
++				const fallback = await dialog.showMessageBox({
++					type: 'warning',
++					title: 'Unable to verify Experiment state',
++					message: 'QDevBot could not verify whether an Experiment is still running.',
++					detail: 'Cancel and restore the runtime connection, or explicitly leave the supervisor running in the background.',
++					buttons: ['Cancel', 'Leave Running'],
++					defaultId: 0,
++					cancelId: 0,
++					noLink: true,
++				});
++				if (fallback.response === 1) app.quit();
++				return;
++			}
++			if (!snapshot.ownerId) {
++				app.quit();
++				return;
++			}
++
++			const window = BrowserWindow.getFocusedWindow()
++				?? BrowserWindow.getAllWindows().find(candidate => !candidate.isDestroyed() && candidate.isVisible());
++			const options = {
++				type: 'warning' as const,
++				title: 'Experiment is still running',
++				message: 'An Experiment still owns instrument control.',
++				detail: 'Stop then Quit waits for safety finalization. Leave Running closes QDevBot Desktop but keeps the Experiment supervised in the background.',
++				buttons: ['Cancel', 'Stop then Quit', 'Leave Running'],
++				defaultId: 0,
++				cancelId: 0,
++				noLink: true,
++			};
++			const choice = window
++				? await dialog.showMessageBox(window, options)
++				: await dialog.showMessageBox(options);
++			if (choice.response === 0) return;
++			if (choice.response === 1) {
++				const current = await this.refreshQdevbotSafety();
++				if (!current.ownerId) {
++					app.quit();
++					return;
++				}
++				const owner = this.qdevbotSafetyOwner;
++				if (!owner || current.ownerId !== snapshot.ownerId || current.revision !== snapshot.revision) {
++					throw new Error('The active Experiment control owner changed before shutdown.');
++				}
++				await this.dispatchQdevbotSafety({ method: 'experiment.stop', ownerId: owner.ownerId });
++			}
++			app.quit();
++		} catch (error) {
++			this.logService.error('QDevBot did not quit because safety finalization failed.', error);
++			await dialog.showMessageBox({
++				type: 'error',
++				title: 'QDevBot did not quit',
++				message: 'The Experiment could not be stopped safely.',
++				detail: `${toErrorMessage(error)}\n\nQDevBot remains open. Resolve the runtime problem or choose Leave Running.`,
++				buttons: ['OK'],
++				defaultId: 0,
++				cancelId: 0,
++				noLink: true,
++			});
++		} finally {
++			this.qdevbotQuitInFlight = false;
++		}
++	}
++
+ 	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
+ 		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
+ 		if (!target) throw new Error('STALE_SAFETY_OWNER');
+@@ -1159,6 +1243,13 @@
+ 
+ 	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
+ 		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			const window = BrowserWindow.getAllWindows().find(candidate => !candidate.isDestroyed());
++			if (window && !window.isVisible()) {
++				window.show();
++				window.focus();
++			}
++		}
+ 		if (this.productService.applicationName === 'qdevbot-desktop' && !isQdevbotDesktopURL(uri)) {
+ 			this.logService.warn('QDevBot rejected an invalid or unauthorized protocol URL.');
+ 			if (windowsMainService.getWindowCount() === 0) {
+--- a/src/vs/platform/menubar/electron-main/menubar.ts
++++ b/src/vs/platform/menubar/electron-main/menubar.ts
+@@ -401,7 +401,7 @@
+ 			applicationMenu.append(new MenuItem({ label: 'Hide Others', accelerator: 'Command+Alt+H', role: 'hideOthers' }));
+ 			applicationMenu.append(new MenuItem({ label: 'Show All', role: 'unhide' }));
+ 			applicationMenu.append(__separator__());
+-			applicationMenu.append(new MenuItem({ label: 'Quit QDevBot Desktop', accelerator: 'Command+Q', role: 'quit' }));
++			applicationMenu.append(new MenuItem({ label: 'Quit QDevBot Desktop', accelerator: 'Command+Q', click: () => { void app.emit('qdevbot-quit-requested'); } }));
+ 			menubar.append(new MenuItem({ label: 'QDevBot Desktop', submenu: applicationMenu }));
+ 			if (!this.appMenuInstalled) {
+ 				this.appMenuInstalled = true;
