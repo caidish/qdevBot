@@ -2460,6 +2460,9 @@ export class MockTransport implements DesktopTransport {
     if (current.migration.status !== "ready" || !current.migration.model) {
       throw new MockAssistantError("Imported Station migration is unsupported or not ready.", "INVALID_MIGRATION");
     }
+    if (current.migration.schemaVersion !== "qdevbot.station-import-migration/1") {
+      throw new MockAssistantError("Installed-package migration requires real backend capability review.", "INVALID_MIGRATION");
+    }
     const expectedBindings = current.migration.bindings.map(({ instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId }) => ({
       instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId,
     }));

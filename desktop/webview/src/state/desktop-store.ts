@@ -4212,12 +4212,15 @@ export class DesktopStore {
         expectedDraftRevision: draft.revision,
         expectedCandidateRevision: wizard.profileCandidate?.candidateRevision ?? null,
         expectedMigrationSha256: migration.migrationSha256,
-        bindings: migration.bindings.map(({ instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId }) => ({
-          instrumentName,
-          importedDriverType,
-          attachmentId,
-          driverRevisionId,
-          reviewId,
+        bindings: migration.bindings.map((binding) => ({
+          ...(migration.schemaVersion === "qdevbot.station-import-migration/2"
+            ? { artifactKind: (binding as { artifactKind: "source" | "installed-package" }).artifactKind }
+            : {}),
+          instrumentName: binding.instrumentName,
+          importedDriverType: binding.importedDriverType,
+          attachmentId: binding.attachmentId,
+          driverRevisionId: binding.driverRevisionId,
+          reviewId: binding.reviewId,
         })),
       });
       if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;

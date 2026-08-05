@@ -566,7 +566,7 @@ describe("DesktopStationYamlBuilderService", () => {
     expect(result.issues).toContainEqual(expect.objectContaining({ severity: "error", code, path }));
   });
 
-  it("does not guess source bindings for installed-package dotted driver types", () => {
+  it("projects installed-package dotted types without inventing a source binding", () => {
     const buildStationImportTemplate = (stationYamlBuilderModule as unknown as {
       buildStationImportTemplate(config: unknown): any;
     }).buildStationImportTemplate;
@@ -578,12 +578,16 @@ describe("DesktopStationYamlBuilderService", () => {
         },
       },
     });
-    expect(result.template).toBeNull();
-    expect(result.issues).toContainEqual(expect.objectContaining({
-      severity: "error",
-      code: "IMPORT_UNSUPPORTED_PACKAGE_DRIVER",
-      path: "$.stationYaml.instruments.dac.type",
-    }));
+    expect(result).toMatchObject({
+      template: {
+        instruments: [{
+          name: "dac",
+          driverType: "qcodes.instrument_drivers.mock_instruments.MockDAC",
+          init: [{ name: "num_channels", value: { kind: "number", value: 1 } }],
+        }],
+      },
+      issues: [],
+    });
   });
 
   it("fails closed on cyclic or globally oversized parsed import mappings", () => {

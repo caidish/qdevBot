@@ -623,13 +623,6 @@ export function buildStationImportTemplate(value: unknown): DesktopStationImport
       }
       const driverType = materialText(rawInstrument.type, `Imported instrument ${name} driver type`);
       if (!MODULE_PATTERN.test(driverType) || !driverType.includes(".")) throw new Error("Imported driver type must be a fully qualified Python class name.");
-      if (driverType.split(".").length !== 2) {
-        error(
-          "IMPORT_UNSUPPORTED_PACKAGE_DRIVER",
-          `${path}.type`,
-          "Installed-package driver types require a separately reviewed package attachment and cannot be guessed from source files.",
-        );
-      }
       const instrument: DesktopStationImportTemplateV1["instruments"][number] = {
         name,
         driverType,

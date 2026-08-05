@@ -855,7 +855,8 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
   - [ ] Add a reviewed installed-package driver attachment for dotted QCoDeS distribution types; keep these imports explicitly blocked instead of shortening or guessing their type.
     - [x] Resolve the exact owning distribution and locally defined class without import, bind the selected Python plus version/METADATA/RECORD/installed-files/module hashes, and issue a short-lived one-shot review challenge with re-inspection CAS.
     - [x] Persist a distinct confirmed package-backed Draft attachment/revision with one-shot token, final Draft CAS, no executable source copy, immutable no-replace objects, restart recovery and tamper rejection.
-    - [ ] Bind package attachments into imported migration, then revalidate them through preview/commit/promotion/runtime startup and add explicit package-mode capability/probe authorization.
+    - [x] Bind exact package attachments into a discriminated import migration v2 without reusing source hashes; keep candidate creation explicitly waiting on package capability review.
+    - [ ] Add explicit package-mode capability/probe authorization, then revalidate package authority through candidate, preview/commit, promotion and runtime startup.
 - [x] Implement and register the shared-state simulated safety provider; wire fresh health/final readbacks, idempotent Stop/Emergency Stop, persistent safety lock, operation ledger and failure injection.
 - [x] Enforce kernel-mode isolation: analysis kernels never attach Station/QCoDeS/InstrMCP control, while control sessions attach only the frozen Station snapshot and health-verified endpoint.
 - [x] Complete managed runtime install/repair/version attestation, credential references, local-only diagnostics export, Experiment-scoped data provenance and persistent Unix-socket supervisor foundations.

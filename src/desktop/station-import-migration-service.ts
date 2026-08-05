@@ -3,9 +3,14 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import type {
   DesktopStationAssistantDraft,
+  DesktopStationAssistantImportAuthority,
   DesktopStationAssistantImportAuthorityV1,
+  DesktopStationAssistantImportAuthorityV2,
   DesktopStationAssistantImportBindingV1,
+  DesktopStationAssistantImportBindingV2,
   DesktopStationAssistantImportMigration,
+  DesktopStationAssistantImportMigrationV1,
+  DesktopStationAssistantImportMigrationV2,
   DesktopStationAssistantProfileCandidate,
   DesktopStationControlDescriptorV1,
   DesktopStationDraftIssue,
@@ -17,6 +22,7 @@ import { pinStationImportFile, type PinnedStationImportFile } from "./station-im
 import type { DesktopStructuredStationV1 } from "./station-yaml-builder-service.js";
 
 const MIGRATION_POLICY_REVISION = "qdevbot.station-import-migration/1" as const;
+const PACKAGE_MIGRATION_POLICY_REVISION = "qdevbot.station-import-migration/2" as const;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -94,6 +100,7 @@ export class DesktopStationImportMigrationService {
     expectedCandidateRevision: number | null;
     expectedMigrationSha256: string;
     bindings: Array<{
+      artifactKind?: "source" | "installed-package";
       instrumentName: string;
       importedDriverType: string;
       attachmentId: string;
@@ -117,9 +124,10 @@ export class DesktopStationImportMigrationService {
     for (const binding of input.bindings) {
       if (!binding || typeof binding !== "object" || Array.isArray(binding)) throw new Error("Imported Station migration binding is invalid.");
       exactKeys(binding as unknown as Record<string, unknown>, [
-        "instrumentName", "importedDriverType", "attachmentId", "driverRevisionId", "reviewId",
+        "artifactKind", "instrumentName", "importedDriverType", "attachmentId", "driverRevisionId", "reviewId",
       ], "Imported Station migration binding");
       if (
+        (binding.artifactKind !== undefined && binding.artifactKind !== "source" && binding.artifactKind !== "installed-package") ||
         typeof binding.instrumentName !== "string" || typeof binding.importedDriverType !== "string" ||
         !UUID_PATTERN.test(binding.attachmentId) || !SHA256_PATTERN.test(binding.driverRevisionId) ||
         !UUID_PATTERN.test(binding.reviewId)
@@ -138,6 +146,9 @@ export class DesktopStationImportMigrationService {
         throw new Error("Imported Station migration is unsupported or not ready.");
       }
       const expectedBindings = derived.migration.bindings.map((binding) => ({
+        ...(derived.migration.schemaVersion === "qdevbot.station-import-migration/2"
+          ? { artifactKind: (binding as DesktopStationAssistantImportBindingV2).artifactKind }
+          : {}),
         instrumentName: binding.instrumentName,
         importedDriverType: binding.importedDriverType,
         attachmentId: binding.attachmentId,
@@ -148,7 +159,18 @@ export class DesktopStationImportMigrationService {
         throw new Error("Imported Station migration bindings changed; reload them before applying.");
       }
 
-      const authority: DesktopStationAssistantImportAuthorityV1 = {
+      const authority: DesktopStationAssistantImportAuthority = derived.migration.schemaVersion === "qdevbot.station-import-migration/2" ? {
+        schemaVersion: "qdevbot.station-import-authority/2",
+        stationId: derived.migration.stationId,
+        stationProfileSha256: derived.migration.stationProfileSha256,
+        controlDescriptorSha256: derived.migration.controlDescriptorSha256,
+        migrationPolicyRevision: PACKAGE_MIGRATION_POLICY_REVISION,
+        migrationSha256: derived.migration.migrationSha256,
+        qcodesVersion: derived.qcodesVersion,
+        qcodesSchemaSha256: derived.qcodesSchemaSha256,
+        pythonExecutableSha256: derived.pythonExecutableSha256,
+        bindings: structuredClone(derived.migration.bindings),
+      } satisfies DesktopStationAssistantImportAuthorityV2 : {
         schemaVersion: "qdevbot.station-import-authority/1",
         stationId: derived.migration.stationId,
         stationProfileSha256: derived.migration.stationProfileSha256,
@@ -159,7 +181,7 @@ export class DesktopStationImportMigrationService {
         qcodesSchemaSha256: derived.qcodesSchemaSha256,
         pythonExecutableSha256: derived.pythonExecutableSha256,
         bindings: structuredClone(derived.migration.bindings),
-      };
+      } satisfies DesktopStationAssistantImportAuthorityV1;
       derived.sourceGuard.assertUnchanged();
       const saved = this.options.driverAssistant.saveImportedProfileCandidate({
         draftId: input.draftId,
@@ -234,7 +256,18 @@ export class DesktopStationImportMigrationService {
     if (derived.draft.revision !== expectedDraftRevision || derived.migration.status !== "ready" || !derived.migration.model) {
       throw new Error("Imported Station source or reviewed driver bindings are no longer ready.");
     }
-    const authority: DesktopStationAssistantImportAuthorityV1 = {
+    const authority: DesktopStationAssistantImportAuthority = derived.migration.schemaVersion === "qdevbot.station-import-migration/2" ? {
+      schemaVersion: "qdevbot.station-import-authority/2",
+      stationId: derived.migration.stationId,
+      stationProfileSha256: derived.migration.stationProfileSha256,
+      controlDescriptorSha256: derived.migration.controlDescriptorSha256,
+      migrationPolicyRevision: PACKAGE_MIGRATION_POLICY_REVISION,
+      migrationSha256: derived.migration.migrationSha256,
+      qcodesVersion: derived.qcodesVersion,
+      qcodesSchemaSha256: derived.qcodesSchemaSha256,
+      pythonExecutableSha256: derived.pythonExecutableSha256,
+      bindings: derived.migration.bindings,
+    } satisfies DesktopStationAssistantImportAuthorityV2 : {
       schemaVersion: "qdevbot.station-import-authority/1",
       stationId: derived.migration.stationId,
       stationProfileSha256: derived.migration.stationProfileSha256,
@@ -245,7 +278,7 @@ export class DesktopStationImportMigrationService {
       qcodesSchemaSha256: derived.qcodesSchemaSha256,
       pythonExecutableSha256: derived.pythonExecutableSha256,
       bindings: derived.migration.bindings,
-    };
+    } satisfies DesktopStationAssistantImportAuthorityV1;
     if (
       !same(candidate.importAuthority, authority) ||
       !same(candidate.model, derived.migration.model) ||
@@ -371,32 +404,57 @@ export class DesktopStationImportMigrationService {
     }
     const attachments = attachmentState.attachments;
     const instruments: DesktopStationAssistantImportMigration["instruments"] = [];
-    const bindings: DesktopStationAssistantImportBindingV1[] = [];
+    const bindings: DesktopStationAssistantImportBindingV2[] = [];
+    const importedTypes = new Set(sourceInventory.map(({ driverType }) => driverType));
+    const usesPackageAuthority = draft.installedPackageDriverAttachments.some(({ driver }) => (
+      importedTypes.has(driver.authority.importedDriverType)
+    ));
 
     for (const sourceInstrument of sourceInventory) {
-      const unsupportedPackage = sourceInstrument.driverType.split(".").length !== 2;
-      const matches = unsupportedPackage ? [] : attachments
+      const sourceMatches = attachments
         .filter(({ driver }) => `${driver.moduleName}.${driver.className}` === sourceInstrument.driverType)
-        .sort((left, right) => codeUnitCompare(left.attachment.attachmentId, right.attachment.attachmentId));
-      const confirmed = matches.filter(({ attachment }) => attachment.reviewStatus === "confirmed" && attachment.driverReview);
-      const bindingStatus = unsupportedPackage
-        ? "unsupported-package-driver" as const
-        : matches.length === 0
+        .map(({ attachment, driver }) => ({
+          artifactKind: "source" as const,
+          attachmentId: attachment.attachmentId,
+          driverRevisionId: driver.driverRevisionId,
+          reviewId: attachment.driverReview?.reviewId,
+          reviewStatus: attachment.reviewStatus,
+          sourceSha256: driver.sourceSha256,
+          reviewedDigest: attachment.driverReview?.reviewedDigest,
+        }));
+      const packageMatches = draft.installedPackageDriverAttachments
+        .filter(({ driver }) => driver.authority.importedDriverType === sourceInstrument.driverType)
+        .map(({ attachmentId, driverRevisionId, driver, driverReview, reviewStatus }) => ({
+          artifactKind: "installed-package" as const,
+          attachmentId,
+          driverRevisionId,
+          reviewId: driverReview.reviewId,
+          reviewStatus,
+          authoritySha256: driver.authoritySha256,
+          reviewedDigest: driverReview.reviewedDigest,
+        }));
+      const matches = [...sourceMatches, ...packageMatches]
+        .sort((left, right) => codeUnitCompare(left.attachmentId, right.attachmentId));
+      const confirmed = matches.filter((match) => match.reviewStatus === "confirmed" && match.reviewId);
+      const bindingStatus = matches.length === 0
           ? "missing" as const
           : confirmed.length === 0
             ? "review-required" as const
             : confirmed.length > 1
               ? "ambiguous" as const
+              : confirmed[0]!.artifactKind === "installed-package"
+                ? "capability-review-required" as const
               : "bound" as const;
       instruments.push({
         name: sourceInstrument.name,
         driverType: sourceInstrument.driverType,
         bindingStatus,
-        matches: matches.map(({ attachment, driver }) => ({
-          attachmentId: attachment.attachmentId,
-          driverRevisionId: driver.driverRevisionId,
-          ...(attachment.driverReview ? { reviewId: attachment.driverReview.reviewId } : {}),
-          reviewStatus: attachment.reviewStatus,
+        matches: matches.map((match) => ({
+          ...(usesPackageAuthority || match.artifactKind === "installed-package" ? { artifactKind: match.artifactKind } : {}),
+          attachmentId: match.attachmentId,
+          driverRevisionId: match.driverRevisionId,
+          ...(match.reviewId ? { reviewId: match.reviewId } : {}),
+          reviewStatus: match.reviewStatus,
         })),
       });
       if (bindingStatus === "ambiguous") {
@@ -407,26 +465,34 @@ export class DesktopStationImportMigrationService {
           message: "More than one reviewed attachment claims this exact imported driver type.",
         });
       }
-      if (bindingStatus === "unsupported-package-driver" && !issues.some((issue) => (
-        issue.code === "IMPORT_UNSUPPORTED_PACKAGE_DRIVER" && issue.path.endsWith(`.${sourceInstrument.name}.type`)
-      ))) {
+      if (bindingStatus === "capability-review-required") {
         issues.push({
-          severity: "error",
-          code: "IMPORT_UNSUPPORTED_PACKAGE_DRIVER",
+          severity: "warning",
+          code: "IMPORT_PACKAGE_CAPABILITY_REVIEW_REQUIRED",
           path: `$.stationYaml.instruments.${sourceInstrument.name}.type`,
-          message: "Installed-package drivers require a reviewed package attachment.",
+          message: "The installed-package attachment is exact, but its constructor and parameter capabilities still require an authorized package-mode review.",
         });
       }
-      if (bindingStatus === "bound") {
+      if (bindingStatus === "bound" || bindingStatus === "capability-review-required") {
         const match = confirmed[0]!;
-        bindings.push({
+        bindings.push(match.artifactKind === "installed-package" ? {
+          artifactKind: "installed-package",
           instrumentName: sourceInstrument.name,
           importedDriverType: sourceInstrument.driverType,
-          attachmentId: match.attachment.attachmentId,
-          driverRevisionId: match.driver.driverRevisionId,
-          sourceSha256: match.driver.sourceSha256,
-          reviewId: match.attachment.driverReview!.reviewId,
-          reviewedDigest: match.attachment.driverReview!.reviewedDigest,
+          attachmentId: match.attachmentId,
+          driverRevisionId: match.driverRevisionId,
+          authoritySha256: match.authoritySha256,
+          reviewId: match.reviewId!,
+          reviewedDigest: match.reviewedDigest!,
+        } : {
+          artifactKind: "source",
+          instrumentName: sourceInstrument.name,
+          importedDriverType: sourceInstrument.driverType,
+          attachmentId: match.attachmentId,
+          driverRevisionId: match.driverRevisionId,
+          sourceSha256: match.sourceSha256,
+          reviewId: match.reviewId!,
+          reviewedDigest: match.reviewedDigest!,
         });
       }
     }
@@ -434,6 +500,7 @@ export class DesktopStationImportMigrationService {
     const allBound = instruments.every((instrument) => instrument.bindingStatus === "bound");
     const hardBlocked = issues.some((issue) => issue.severity === "error") ||
       instruments.some((instrument) => ["ambiguous", "unsupported-package-driver"].includes(instrument.bindingStatus));
+    const awaitingCapabilities = instruments.some((instrument) => instrument.bindingStatus === "capability-review-required");
     const templateByName = new Map(projection.template?.instruments.map((instrument) => [instrument.name, instrument]) ?? []);
     const bindingByName = new Map(bindings.map((binding) => [binding.instrumentName, binding]));
     const model: DesktopStructuredStationV1 | null = !hardBlocked && allBound && projection.template
@@ -456,12 +523,17 @@ export class DesktopStationImportMigrationService {
       : null;
     const status: DesktopStationAssistantImportMigration["status"] = hardBlocked
       ? "blocked"
+      : awaitingCapabilities
+        ? "waiting-for-capabilities"
       : allBound && model
         ? "ready"
         : "waiting-for-drivers";
     const controlDescriptorSha256 = station.controlDescriptorHash ?? null;
+    const effectiveBindings = usesPackageAuthority
+      ? bindings
+      : bindings.map(({ artifactKind: _artifactKind, ...binding }) => binding as DesktopStationAssistantImportBindingV1);
     const migrationAuthority = {
-      schemaVersion: MIGRATION_POLICY_REVISION,
+      schemaVersion: usesPackageAuthority ? PACKAGE_MIGRATION_POLICY_REVISION : MIGRATION_POLICY_REVISION,
       draftId: draft.draftId,
       draftRevision: draft.revision,
       stationId: station.stationId,
@@ -472,12 +544,11 @@ export class DesktopStationImportMigrationService {
       pythonExecutableSha256: validation.source.pythonExecutableSha256,
       template: projection.template,
       instruments,
-      bindings,
+      bindings: effectiveBindings,
       model,
       issues,
     };
-    const migration: DesktopStationAssistantImportMigration = {
-      schemaVersion: MIGRATION_POLICY_REVISION,
+    const migrationCommon = {
       draftId: draft.draftId,
       draftRevision: draft.revision,
       stationId: station.stationId,
@@ -486,11 +557,22 @@ export class DesktopStationImportMigrationService {
       migrationSha256: sha256(canonicalJson(migrationAuthority)),
       status,
       instruments,
-      bindings,
+      bindings: effectiveBindings,
       model,
       issues,
-      userDriverCodeExecuted: false,
+      userDriverCodeExecuted: false as const,
     };
+    const migration: DesktopStationAssistantImportMigration = usesPackageAuthority ? {
+      ...migrationCommon,
+      schemaVersion: PACKAGE_MIGRATION_POLICY_REVISION,
+      status: status as DesktopStationAssistantImportMigrationV2["status"],
+      bindings: effectiveBindings as DesktopStationAssistantImportBindingV2[],
+    } satisfies DesktopStationAssistantImportMigrationV2 : {
+      ...migrationCommon,
+      schemaVersion: MIGRATION_POLICY_REVISION,
+      status: status as DesktopStationAssistantImportMigrationV1["status"],
+      bindings: effectiveBindings as DesktopStationAssistantImportBindingV1[],
+    } satisfies DesktopStationAssistantImportMigrationV1;
     sourceGuardHandedOff = true;
     return {
       draft,

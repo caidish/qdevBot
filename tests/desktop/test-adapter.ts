@@ -183,6 +183,17 @@ function containsObjectKey(value: unknown, key: string): boolean {
   return Object.values(value).some((child) => containsObjectKey(child, key));
 }
 
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
 function containsIdentityConsentReceiptShape(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
@@ -4735,7 +4746,7 @@ describe("DesktopAdapter", () => {
     });
   });
 
-  it("reports unsupported imported YAML without creating a candidate, including package drivers and monitor fields", async () => {
+  it("keeps package imports reviewable while blocking unsupported monitor fields", async () => {
     const { adapter, projectPath } = setup();
     const rawRequest = (method: string, payload: unknown): DesktopRequest => ({
       schemaVersion: DESKTOP_SCHEMA_VERSION,
@@ -4744,9 +4755,9 @@ describe("DesktopAdapter", () => {
       method,
       payload,
     } as DesktopRequest);
-    for (const [name, type, parameterLines, bindingStatus, expectedCode] of [
-      ["package", "qcodes.instrument_drivers.mock_instruments.MockDAC", [], "unsupported-package-driver", "IMPORT_UNSUPPORTED_PACKAGE_DRIVER"],
-      ["monitor", "simple_driver.ImportedDriver", ["    parameters:", "      voltage:", "        monitor: false"], "missing", "IMPLICIT_MONITORING"],
+    for (const [name, type, parameterLines, bindingStatus, expectedStatus, expectedCode] of [
+      ["package", "qcodes.instrument_drivers.mock_instruments.MockDAC", [], "missing", "waiting-for-drivers", null],
+      ["monitor", "simple_driver.ImportedDriver", ["    parameters:", "      voltage:", "        monitor: false"], "missing", "blocked", "IMPLICIT_MONITORING"],
     ] as const) {
       const sourcePath = join(projectPath, `${name}-unsupported.yaml`);
       writeFileSync(sourcePath, [
@@ -4764,9 +4775,9 @@ describe("DesktopAdapter", () => {
       expect(migration).toMatchObject({
         ok: true,
         payload: { migration: {
-          status: "blocked",
+          status: expectedStatus,
           instruments: [{ name: "device", bindingStatus }],
-          issues: [expect.objectContaining({ code: expectedCode })],
+          ...(expectedCode ? { issues: [expect.objectContaining({ code: expectedCode })] } : { issues: [] }),
         } },
       });
       expect(await adapter.handle(rawRequest("station.assistant.import.migration.apply", {
@@ -4781,6 +4792,164 @@ describe("DesktopAdapter", () => {
         payload: { candidate: null },
       });
     }
+  });
+
+  it("binds an exact installed-package attachment into migration v2 without pretending it is source-backed", async () => {
+    const assistantRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-package-migration-")));
+    roots.push(assistantRoot);
+    const assistant = new DesktopStationDriverAssistantService(join(assistantRoot, "stations"), () => "/usr/bin/python3");
+    const { adapter, projectPath } = setup({ stationDriverAssistantService: assistant });
+    const sourcePath = join(projectPath, "package-migration.yaml");
+    const importedDriverType = "qcodes.instrument_drivers.mock_instruments.MockDAC";
+    writeFileSync(sourcePath, [
+      "instruments:",
+      "  dac:",
+      `    type: ${importedDriverType}`,
+      "    init:",
+      "      num_channels: 2",
+      "",
+    ].join("\n"), "utf8");
+    const imported = await adapter.handle(request("station.import", { sourcePath, name: "Package migration" }));
+    const station = (imported.payload as any).station;
+    const opened = await adapter.handle(request("station.assistant.import.open", { stationId: station.stationId }));
+    const draft = (opened.payload as any).draft;
+    const staticScan = {
+      userDriverCodeExecuted: false as const,
+      entryPointFound: true,
+      classNames: ["MockDAC"],
+      imports: ["qcodes.instrument"],
+      constructorState: "inherited-unknown" as const,
+      keywordConstructorArguments: [],
+      requiredKeywordConstructorArguments: [],
+      positionalOnlyConstructorArguments: [],
+      requiredPositionalOnlyArguments: [],
+      variadicPositional: false,
+      variadicKeyword: false,
+      parameterHints: [],
+      publicMethods: [],
+      requiresRuntimeInstantiationForCapabilities: true as const,
+    };
+    const authority = {
+      schemaVersion: "qdevbot.installed-package-driver/1" as const,
+      importedDriverType,
+      distribution: "qcodes",
+      version: "0.56.0",
+      moduleName: "qcodes.instrument_drivers.mock_instruments",
+      className: "MockDAC",
+      moduleRelativePath: "qcodes/instrument_drivers/mock_instruments/__init__.py",
+      moduleSourceSha256: "1".repeat(64),
+      moduleSourceSize: 43_116,
+      staticScanPolicyRevision: "qdevbot.driver-static-scan/2" as const,
+      staticScanSha256: createHash("sha256").update(canonicalJson(staticScan)).digest("hex"),
+      staticScan,
+      runtimeFingerprintHash: "2".repeat(64),
+      pythonExecutableRealPath: "/runtime/bin/python3.13",
+      pythonExecutableSha256: "3".repeat(64),
+      packageArtifact: {
+        version: "0.56.0",
+        metadataSha256: "4".repeat(64),
+        recordSha256: "5".repeat(64),
+        installedFilesSha256: "6".repeat(64),
+        recordVerified: true as const,
+        editable: false,
+      },
+    };
+    const attached = assistant.attachInstalledPackageDriver({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      authority,
+      confirmed: true,
+    });
+    const migrationResponse = await adapter.handle(request("station.assistant.import.migration.get", {
+      draftId: draft.draftId,
+    }));
+    expect(migrationResponse).toMatchObject({
+      ok: true,
+      payload: {
+        migration: {
+          schemaVersion: "qdevbot.station-import-migration/2",
+          status: "waiting-for-capabilities",
+          model: null,
+          instruments: [{
+            name: "dac",
+            driverType: importedDriverType,
+            bindingStatus: "capability-review-required",
+            matches: [{
+              artifactKind: "installed-package",
+              attachmentId: attached.attachment.attachmentId,
+              driverRevisionId: attached.attachment.driverRevisionId,
+              reviewStatus: "confirmed",
+            }],
+          }],
+          bindings: [{
+            artifactKind: "installed-package",
+            instrumentName: "dac",
+            importedDriverType,
+            attachmentId: attached.attachment.attachmentId,
+            driverRevisionId: attached.attachment.driverRevisionId,
+            authoritySha256: attached.attachment.driver.authoritySha256,
+            reviewId: attached.attachment.driverReview.reviewId,
+            reviewedDigest: attached.attachment.driverReview.reviewedDigest,
+          }],
+          issues: [expect.objectContaining({
+            severity: "warning",
+            code: "IMPORT_PACKAGE_CAPABILITY_REVIEW_REQUIRED",
+          })],
+          userDriverCodeExecuted: false,
+        },
+      },
+    });
+    const migration = (migrationResponse.payload as any).migration;
+    expect(await adapter.handle(request("station.assistant.import.migration.apply", {
+      draftId: draft.draftId,
+      expectedDraftRevision: attached.draft.revision,
+      expectedCandidateRevision: null,
+      expectedMigrationSha256: migration.migrationSha256,
+      bindings: migration.bindings.map((binding: any) => ({
+        artifactKind: binding.artifactKind,
+        instrumentName: binding.instrumentName,
+        importedDriverType: binding.importedDriverType,
+        attachmentId: binding.attachmentId,
+        driverRevisionId: binding.driverRevisionId,
+        reviewId: binding.reviewId,
+      })),
+    }))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/not ready|unsupported|capabilit/i) },
+    });
+    expect(await adapter.handle(request("station.assistant.candidate.get", { draftId: draft.draftId }))).toMatchObject({
+      ok: true,
+      payload: { candidate: null },
+    });
+    expect(() => assistant.saveImportedProfileCandidate({
+      draftId: draft.draftId,
+      expectedDraftRevision: attached.draft.revision,
+      expectedCandidateRevision: null,
+      model: {
+        schemaVersion: "qdevbot.station-yaml-builder/1",
+        instruments: [{
+          name: "dac",
+          driverRevisionId: attached.attachment.driverRevisionId,
+          init: [{ name: "num_channels", value: { kind: "number", value: 2 } }],
+          parameters: [],
+        }],
+      },
+      controlDescriptor: null,
+      importAuthority: {
+        schemaVersion: "qdevbot.station-import-authority/2",
+        stationId: station.stationId,
+        stationProfileSha256: station.profileHash,
+        controlDescriptorSha256: null,
+        migrationPolicyRevision: "qdevbot.station-import-migration/2",
+        migrationSha256: migration.migrationSha256,
+        qcodesVersion: "0.56.0",
+        qcodesSchemaSha256: "7".repeat(64),
+        pythonExecutableSha256: "8".repeat(64),
+        bindings: migration.bindings,
+      },
+      assertSourceCurrent: () => {},
+    })).toThrow(/capability review/i);
+    expect(assistant.getProfileCandidate(draft.draftId).candidate).toBeNull();
   });
 
   it("prevents a second attached revision from making an imported driver type ambiguous", async () => {
