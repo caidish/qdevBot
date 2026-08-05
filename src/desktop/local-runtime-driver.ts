@@ -1230,6 +1230,7 @@ export function writeKernelSpec(
     pythonPath,
     "-I",
     "-S",
+    "-B",
     "-c",
     isolatedPythonModuleLauncher("ipykernel_launcher", kernelImportPaths),
     "-f",
@@ -2191,7 +2192,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "print(json.dumps([f'{name}=={metadata.version(name)}' for name in names]))",
     ].join("\n");
     try {
-      const output = execFileSync(this.pythonPath, ["-c", script], {
+      const output = execFileSync(this.pythonPath, ["-B", "-c", script], {
         encoding: "utf8",
         timeout: 5_000,
         env: {
@@ -2249,7 +2250,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "    external.extend(str(candidate) for candidate in candidates)",
       "print(json.dumps({'prefix': str(environment_root), 'scripts': str(pathlib.Path(sys.executable).parent.resolve(strict=True)), 'paths': [os.path.realpath(path) for path in paths], 'external': sorted(set(external))}))",
     ].join("\n");
-    const output = execFileSync(this.pythonPath, ["-I", "-S", "-c", script, JSON.stringify(distributionNames)], {
+    const output = execFileSync(this.pythonPath, ["-I", "-S", "-B", "-c", script, JSON.stringify(distributionNames)], {
       encoding: "utf8",
       timeout: 5_000,
       env: {
@@ -2508,6 +2509,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const child = spawn(this.pythonPath, [
         "-I",
         "-S",
+        "-B",
         "-c",
         isolatedJupyterModuleLauncher(kernelImportPaths),
         "lab",

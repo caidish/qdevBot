@@ -434,7 +434,7 @@ export class DesktopManagedRuntimeService {
       "    except metadata.PackageNotFoundError: packages[name] = None",
       "print(json.dumps({'pythonVersion': platform.python_version(), 'packages': packages}))",
     ].join("\n");
-    const output = execFileSync(pythonPath, ["-I", "-c", script], {
+    const output = execFileSync(pythonPath, ["-I", "-B", "-c", script], {
       encoding: "utf8",
       timeout: 15_000,
       env: {

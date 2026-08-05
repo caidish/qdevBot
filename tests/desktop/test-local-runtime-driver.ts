@@ -2587,6 +2587,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
           fakeRuntime.pythonPath,
           "-I",
           "-S",
+          "-B",
           "-c",
           expect.stringMatching(/runpy.*jupyter/i),
           "lab",
@@ -3544,6 +3545,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
                 fakeRuntime.pythonPath,
                 "-I",
                 "-S",
+                "-B",
                 "-c",
                 expect.stringMatching(/runpy.*jupyter/i),
                 "lab",
@@ -6317,11 +6319,11 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
         parkedExecutablePath: fakeRuntime.parkedExecutablePath,
       });
       const validationArgv = Array.isArray(validationSignal.argv) ? validationSignal.argv : [];
-      expect.soft(validationArgv).toHaveLength(5);
-      expect.soft(validationArgv.slice(0, 3)).toEqual(["-I", "-S", "-c"]);
-      expect.soft(validationArgv[3]).toEqual(expect.stringMatching(/metadata\.distribution|isolated import roots|sysconfig/i));
+      expect.soft(validationArgv).toHaveLength(6);
+      expect.soft(validationArgv.slice(0, 4)).toEqual(["-I", "-S", "-B", "-c"]);
+      expect.soft(validationArgv[4]).toEqual(expect.stringMatching(/metadata\.distribution|isolated import roots|sysconfig/i));
       let validatedDistributionNames: unknown = null;
-      try { validatedDistributionNames = JSON.parse(String(validationArgv[4])); } catch {}
+      try { validatedDistributionNames = JSON.parse(String(validationArgv[5])); } catch {}
       expect.soft(validatedDistributionNames).toEqual(["instrmcp", "ipykernel", "jupyterlab", "qcodes", "qmeasure"]);
       const validationJournal = jsonLines<{
         phase?: unknown;
@@ -6443,6 +6445,7 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
             fakeRuntime.pythonPath,
             "-I",
             "-S",
+            "-B",
             "-c",
             expect.stringMatching(/attestation_fd.*acceptance_fd.*os\.read.*runpy\.run_module/s),
             "lab",

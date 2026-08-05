@@ -201,7 +201,7 @@ export function probeRuntimePython(pythonPath, runtimeRoot) {
     "    modulePaths[distribution] = os.path.realpath(spec.origin)",
     "print(json.dumps({'pythonVersion': platform.python_version(), 'packages': packages, 'executable': os.path.realpath(sys.executable), 'modulePaths': modulePaths}))",
   ].join("\n");
-  const output = execFileSync(pythonPath, ["-I", "-c", script], {
+  const output = execFileSync(pythonPath, ["-I", "-B", "-c", script], {
     encoding: "utf8",
     timeout: 30_000,
     env: {
