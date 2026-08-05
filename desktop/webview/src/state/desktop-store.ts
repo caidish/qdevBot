@@ -3745,6 +3745,10 @@ export class DesktopStore {
   importStation = async (input: { sourcePath: string; name?: string }): Promise<{ imported: boolean; assistantOpened: boolean }> => {
     if (!this.allowRecoveredAction("Importing a Station")) return { imported: false, assistantOpened: false };
     try {
+      // Import validation uses the selected Python/QCoDeS schema. A fresh
+      // Desktop profile must prepare the bundled runtime before this first
+      // Station action, just as Project creation and driver staging do.
+      await this.ensureRuntimeReady();
       const { station } = await this.client.call("station.import", {
         sourcePath: input.sourcePath,
         name: input.name,

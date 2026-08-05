@@ -400,6 +400,9 @@ class InstalledPackageTransport extends MockTransport {
 
 async function renderImportedPackageAssistant() {
   const transport = new InstalledPackageTransport();
+  transport.setManagedState("not-installed");
+  transport.clearEnvironmentSelection();
+  const requestSpy = vi.spyOn(transport, "request");
   const client = new DesktopClient(transport);
   const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(<StoreProvider value={store}><App /></StoreProvider>);
@@ -413,13 +416,12 @@ async function renderImportedPackageAssistant() {
   fireEvent.change(within(form).getByRole("textbox", { name: "Station file path" }), { target: { value: "/tmp/mockdac.yaml" } });
   fireEvent.change(within(form).getByRole("textbox", { name: "Import station name" }), { target: { value: "Installed package Station" } });
   fireEvent.click(within(form).getByRole("button", { name: "Import", exact: true }));
-  return { transport, store, assistant: await within(panel).findByTestId("station-assistant") };
+  return { transport, store, requestSpy, assistant: await within(panel).findByTestId("station-assistant") };
 }
 
 describe("PKG-UI: imported installed-package Station journey", () => {
   it("reviews exact package authority, reviews sandboxed parameters, and reaches the imported capability gate", async () => {
-    const { transport, store, assistant } = await renderImportedPackageAssistant();
-    const requestSpy = vi.spyOn(transport, "request");
+    const { store, requestSpy, assistant } = await renderImportedPackageAssistant();
 
     await within(assistant).findByTestId(`imported-binding-status-${INSTRUMENT}`);
     expect(within(assistant).getByTestId(`imported-binding-status-${INSTRUMENT}`).textContent).toBe("driver needed");
@@ -455,6 +457,8 @@ describe("PKG-UI: imported installed-package Station journey", () => {
     expect(within(assistant).getByTestId(`capability-package-reviewed-${INSTRUMENT}`).textContent).toContain("hardware access");
 
     const methods = requestSpy.mock.calls.map(([request]) => request.method);
+    expect(methods.indexOf("runtime.managed.install")).toBeGreaterThanOrEqual(0);
+    expect(methods.indexOf("runtime.managed.install")).toBeLessThan(methods.indexOf("station.import"));
     expect(methods).toContain("station.assistant.driver.package.review");
     expect(methods).toContain("station.assistant.driver.package.attach");
     expect(methods).toContain("station.assistant.driver.package.capability.inspect");
