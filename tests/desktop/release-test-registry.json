@@ -327,7 +327,7 @@
       "requiresRealComponents": ["packaged-app", "primary-workbench", "adapter", "macos-native-dialog"],
       "paid": false,
       "trace": "retain-on-failure",
-      "requirements": ["UI-005", "GATE-ATTEST-001"]
+      "requirements": ["UI-005", "UI-012", "GATE-ATTEST-001"]
     },
     {
       "id": "native-simulated-journey",
@@ -562,7 +562,7 @@
     { "id": "UI-009", "title": "InstrMCP/runtime settings", "coveredBy": ["contracts", "integration", "real-runtime", "native-package"] },
     { "id": "UI-010", "title": "Diagnostics/privacy/update settings", "coveredBy": ["contracts", "native-package"] },
     { "id": "UI-011", "title": "Station entry choice", "coveredBy": ["integration", "native-package"] },
-    { "id": "UI-012", "title": "Station Builder and driver assistant", "coveredBy": ["contracts", "integration"] },
+    { "id": "UI-012", "title": "Station Builder and driver assistant", "coveredBy": ["contracts", "integration", "native-picker"] },
     { "id": "UI-013", "title": "Station import", "coveredBy": ["contracts", "integration"] },
     { "id": "UI-014", "title": "Station library", "coveredBy": ["contracts", "integration"] },
     { "id": "UI-015", "title": "Project Manager hierarchy", "coveredBy": ["integration", "native-simulated-journey"] },
