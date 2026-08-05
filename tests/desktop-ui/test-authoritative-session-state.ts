@@ -76,6 +76,55 @@ function setup() {
 }
 
 describe("authoritative per-Session view projection", () => {
+  it("does not claim control when the saved default model has no configured provider", async () => {
+    const project = fixtureProject();
+    const experiment = project.experiments[0]!;
+    const transport = new MockTransport({ latency: 0, models: [] });
+    transport.setAuthoritativeState({
+      project,
+      runtime: {
+        projectServer: "stopped",
+        agent: "stopped",
+        kernel: "stopped",
+        instrMcp: "disconnected",
+        safetyLock: false,
+      },
+      selection: { experimentId: experiment.experimentId, sessionId: null },
+      harness: null,
+      safety: null,
+    });
+    const original = transport.request.bind(transport);
+    const requestSpy = vi.spyOn(transport, "request").mockImplementation((request) => {
+      if (request.method === "config.get") {
+        return Promise.resolve({
+          schemaVersion: "1.0.0",
+          requestId: request.requestId,
+          sessionId: null,
+          ok: true,
+          payload: {
+            configuredProviders: [],
+            defaultModel: "anthropic/claude-sonnet-4-5",
+            thinkingLevel: "medium",
+            environment: { kind: "managed", path: "/tmp/qdevbot-runtime" },
+          },
+        } as DesktopResponse);
+      }
+      return original(request);
+    });
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+    await store.bootstrap();
+    requestSpy.mockClear();
+
+    expect(await store.startExperiment(experiment, "control")).toBe(false);
+    expect(requestSpy.mock.calls.some(([request]) => request.method === "experiment.start")).toBe(false);
+    expect(store.getState().screen).toBe("settings");
+    expect(store.getState().runtime?.controlExperimentId).toBeUndefined();
+    expect(store.getState().toasts.at(-1)).toMatchObject({
+      severity: "warning",
+      title: "Model setup required",
+    });
+  });
+
   it("queues cold deep links until restore, resolves exact entities, and fails closed to a branded safe state", async () => {
     const { project, experiment, first, second, transport, store } = setup();
     store.applyDeepLink({ projectId: project.projectId, experimentId: experiment.experimentId, sessionId: second.sessionId });

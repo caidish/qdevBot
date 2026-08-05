@@ -130,8 +130,8 @@ Station 指“这次允许 QDevBot 使用的仪器清单、地址、驱动和安
 1. 用一个没有 QDevBot 历史数据的普通 macOS 账户。
 2. 核对 App 文件指纹与第 2.1 节一致，再把 App 放进“应用程序”。
 3. 双击 App。若 macOS 阻止打开，只在确认文件来源和指纹正确后，进入“系统设置 → 隐私与安全性 → 安全性”，点“打开/仍要打开”，再输入登录密码。这个按钮通常只在首次尝试打开后的一小时内出现。操作路径以 [Apple 官方说明](https://support.apple.com/zh-cn/guide/mac-help/mh40617/mac) 为准。
-4. 不打开 Terminal，完成首次设置。
-5. 跑一遍软件自带的模拟 Tutorial：批准一次模拟测量，看到 Notebook、数据和 Stop 完成。
+4. 不打开 Terminal。点 **Model provider settings**，填写验收专用的 Provider、API key 和模型，保存后点 **Verify**。只有看到“密钥已接受、所选模型可用”才能继续；否则停在这里处理，不能开始仪器控制。
+5. 跑一遍软件自带的模拟 Tutorial：批准一次模拟测量，看到 Notebook、数据和 Stop 完成。如果软件又把你带回模型设置页，说明模型还没配好，不能算通过。
 6. 退出 App，再打开，进入刚才的 Project。
 7. 导出诊断包，然后删除验收专用密钥。
 

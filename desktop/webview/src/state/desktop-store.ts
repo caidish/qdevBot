@@ -2340,14 +2340,32 @@ export class DesktopStore {
       );
       return false;
     }
-    if (!model && !this.state.settings.defaultModel) {
-      await this.loadSettings();
-    }
+    if (!model) await this.loadSettings();
     const effectiveModel = model ?? this.state.settings.defaultModel;
     if (!effectiveModel) {
       this.pushToast("warning", "Model configuration required", "Choose a default model in Settings before starting.");
       this.showSettings();
       return false;
+    }
+    if (!model) {
+      const separator = effectiveModel.indexOf("/");
+      const provider = separator > 0 ? effectiveModel.slice(0, separator) : "";
+      const modelId = separator > 0 ? effectiveModel.slice(separator + 1) : "";
+      const providerReady = this.state.settings.providers.some(
+        (candidate) => candidate.provider === provider && candidate.hasCredential,
+      );
+      const modelReady = this.state.settings.models.some(
+        (candidate) => candidate.provider === provider && candidate.modelId === modelId,
+      );
+      if (this.state.settings.error || !providerReady || !modelReady) {
+        this.pushToast(
+          "warning",
+          "Model setup required",
+          "Set up and verify the selected model in Settings before starting instrument control.",
+        );
+        this.showSettings();
+        return false;
+      }
     }
     if (kernelMode === "control") {
       this.pendingControlExperimentId = experiment.experimentId;
