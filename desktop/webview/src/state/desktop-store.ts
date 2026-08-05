@@ -4272,6 +4272,11 @@ export class DesktopStore {
     if (!draft || wizard.mutating) return false;
     this.setWizard({ mutating: true, error: null });
     try {
+      // Driver staging records an exact runtime fingerprint. A clean Desktop
+      // profile has no selected environment until the bundled managed runtime
+      // is installed, so prepare it here just as Project and Tutorial creation
+      // do. Laboratory users should not need to discover Settings first.
+      await this.ensureRuntimeReady();
       await this.client.call("station.assistant.driver.attachment.stage", {
         draftId: draft.draftId,
         expectedRevision: draft.revision,

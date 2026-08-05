@@ -733,6 +733,25 @@ const FILE_DRIVER_SOURCE = [
 ].join("\n");
 
 describe("FILE: driver source staging via the browser File API", () => {
+  it("FILE-0 prepares the bundled managed runtime before staging on a clean Desktop profile", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    transport.setManagedState("not-installed");
+    transport.clearEnvironmentSelection();
+    const requestSpy = vi.spyOn(transport, "request");
+    const { panel } = await renderStations({ transport });
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant);
+
+    await stageDriver(assistant);
+
+    expect(within(assistant).getByTestId("attachment-list").textContent).toContain("mock_dmm.MockDmm");
+    const methods = requestSpy.mock.calls.map(([request]) => request.method);
+    expect(methods.indexOf("runtime.managed.install")).toBeGreaterThanOrEqual(0);
+    expect(methods.indexOf("runtime.managed.install")).toBeLessThan(
+      methods.indexOf("station.assistant.driver.attachment.stage"),
+    );
+  });
+
   it("FILE-1 a successful read fills the textarea with real content, attribution, and module name", async () => {
     const { panel } = await renderStations();
     const assistant = await openAssistant(panel);
