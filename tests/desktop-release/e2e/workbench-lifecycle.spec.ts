@@ -1,6 +1,6 @@
 import type { ElectronApplication } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
-import { clickQdevbotNativeAlertButton, qdevbotNativeAlertButtons } from "../support/macos-native-dialog.js";
+import { clickQdevbotNativeAlertButton, qdevbotNativeAlertButtons, requestQdevbotNativeQuit } from "../support/macos-native-dialog.js";
 import { readIsolatedOperationLedger, terminalSafetyOperationsSince } from "../support/native-faults.js";
 import {
   launchPackagedApplication,
@@ -30,7 +30,7 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   const owner = (await appWindow.locator(NATIVE_SAFETY_SELECTORS.owner).innerText()).trim();
   expect(owner).not.toBe("");
 
-  await appWindow.keyboard.press("Meta+Q");
+  requestQdevbotNativeQuit(nativeApp.process().pid);
   expect(qdevbotNativeAlertButtons(nativeApp.process().pid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
   clickQdevbotNativeAlertButton(nativeApp.process().pid, "Cancel");
   await expect(appWindow.locator("body")).toBeVisible();
@@ -39,7 +39,7 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
 
   const beforeStop = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
   const beforeIds = new Set(beforeStop.map((entry) => entry.ledgerEntryId));
-  await appWindow.keyboard.press("Meta+Q");
+  requestQdevbotNativeQuit(nativeApp.process().pid);
   expect(qdevbotNativeAlertButtons(nativeApp.process().pid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
   clickQdevbotNativeAlertButton(nativeApp.process().pid, "Stop then Quit");
   await waitForApplicationExit(nativeApp);
@@ -56,7 +56,7 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   expect(supervisorBeforeLeave).not.toBeNull();
   const ledgerBeforeLeave = readIsolatedOperationLedger(releaseHome);
 
-  await leaveRunningWindow.keyboard.press("Meta+Q");
+  requestQdevbotNativeQuit(leaveRunningApp.process().pid);
   expect(qdevbotNativeAlertButtons(leaveRunningApp.process().pid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
   clickQdevbotNativeAlertButton(leaveRunningApp.process().pid, "Leave Running");
   await waitForApplicationExit(leaveRunningApp);

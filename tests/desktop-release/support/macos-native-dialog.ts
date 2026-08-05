@@ -107,19 +107,29 @@ end run
   }).trim();
   if (delivery === "frontmost") return;
   if (delivery !== "targeted") throw new Error(`Unexpected native close delivery: ${delivery}`);
-  const targetedCommandW = `
+  postCommandKeyToProcess(processId, 13);
+}
+
+function postCommandKeyToProcess(processId: number, virtualKey: number): void {
+  const targetedCommandKey = `
 import CoreGraphics
 import Foundation
 
-guard CommandLine.arguments.count == 2, let processId = Int32(CommandLine.arguments[1]) else { exit(64) }
+guard CommandLine.arguments.count == 3,
+      let processId = Int32(CommandLine.arguments[1]),
+      let virtualKey = UInt16(CommandLine.arguments[2]) else { exit(64) }
 let source = CGEventSource(stateID: .combinedSessionState)
 for keyDown in [true, false] {
-  guard let event = CGEvent(keyboardEventSource: source, virtualKey: 13, keyDown: keyDown) else { exit(65) }
+  guard let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(virtualKey), keyDown: keyDown) else { exit(65) }
   event.flags = .maskCommand
   event.postToPid(processId)
 }
 `;
-  execFileSync("/usr/bin/swift", ["-e", targetedCommandW, processId], { stdio: "pipe", timeout: 30_000 });
+  execFileSync("/usr/bin/swift", ["-e", targetedCommandKey, processId, virtualKey], { stdio: "pipe", timeout: 30_000 });
+}
+
+export function requestQdevbotNativeQuit(pid: number | undefined): void {
+  postCommandKeyToProcess(requirePid(pid), 12);
 }
 
 export function cancelQdevbotNativePanel(pid: number | undefined): void {

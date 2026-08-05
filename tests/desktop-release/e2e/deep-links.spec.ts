@@ -64,14 +64,16 @@ test.describe.serial("WB-PKG-DEEP-01 LaunchServices URL handling", () => {
     const pid = nativeApp.process().pid;
     closeQdevbotNativeWindow(pid);
     await waitForZeroWindows(nativeApp);
-    const opened = nativeApp.waitForEvent("window", { timeout: 30_000 });
+    expect(appWindow.isClosed()).toBe(false);
     openDeepLink(target.url);
-    const window = await opened;
-    rejectDevelopmentWindow(window);
-    const webview = await discoverPrimaryWorkbenchFrame(window, { timeoutMs: 90_000 });
+    await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length), { timeout: 30_000 }).toBe(1);
+    rejectDevelopmentWindow(appWindow);
+    const webview = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
     await expect(webview.getByTestId("session-id")).toHaveText(target.sessionId, { timeout: 60_000 });
     expect(nativeApp.process().pid).toBe(pid);
     expect(nativeApp.windows()).toHaveLength(1);
+    expect(nativeApp.windows()[0]).toBe(appWindow);
   });
 
   test("malicious URL corpus opens only a branded safe state", async ({ nativeApp, qdevbotWebview, releaseHome }) => {

@@ -472,7 +472,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(nativeCloseMethods[0].getText(menubar)).toContain("window?.win?.close()");
   });
 
-  it("WB-HOST-02 owns exact macOS Command-W before nested WebContents can consume it", () => {
+  it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {
     const application = sourceFile(applicationPath);
     const inputListeners = calls(application, "on").filter((call) => (
       ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "before-input-event"
@@ -485,9 +485,11 @@ describe("primary Workbench executable source architecture", () => {
     const source = listener.getText(application);
     for (const required of [
       "input.type !== 'keyDown'",
-      "input.key.toLowerCase() !== 'w'",
+      "const key = input.key.toLowerCase()",
+      "key !== 'q' && key !== 'w'",
       "!input.meta",
       "input.control || input.alt || input.shift || input.isAutoRepeat",
+      "void app.emit('qdevbot-quit-requested')",
       "BrowserWindow.fromWebContents(contents)",
       "BrowserWindow.fromWebContents(contents.hostWebContents)",
       "event.preventDefault()",

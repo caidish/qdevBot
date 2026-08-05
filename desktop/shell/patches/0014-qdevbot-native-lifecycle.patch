@@ -113,10 +113,30 @@
 +		}
 +	}
 +
- 	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
- 		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
- 		if (!target) throw new Error('STALE_SAFETY_OWNER');
-@@ -1159,6 +1243,13 @@
+	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
+		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
+		if (!target) throw new Error('STALE_SAFETY_OWNER');
+@@ -562,11 +646,17 @@
+ 
+ 			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
+ 				contents.on('before-input-event', (event, input) => {
+-					if (input.type !== 'keyDown' || input.key.toLowerCase() !== 'w' || !input.meta || input.control || input.alt || input.shift || input.isAutoRepeat) return;
++					if (input.type !== 'keyDown' || !input.meta || input.control || input.alt || input.shift || input.isAutoRepeat) return;
++					const key = input.key.toLowerCase();
++					if (key !== 'q' && key !== 'w') return;
++					event.preventDefault();
++					if (key === 'q') {
++						void app.emit('qdevbot-quit-requested');
++						return;
++					}
+ 					const owner = BrowserWindow.fromWebContents(contents)
+ 						?? BrowserWindow.fromWebContents(contents.hostWebContents);
+ 					if (!owner) return;
+-					event.preventDefault();
+ 					owner.close();
+ 				});
+ 			}
+@@ -1159,6 +1249,13 @@
  
  	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
