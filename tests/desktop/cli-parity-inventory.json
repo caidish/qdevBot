@@ -4,9 +4,9 @@
     "tests/desktop/test-cli-parity-executable.ts"
   ],
   "sourceHashes": {
-    "src/tui/commands.ts": "3574c5038ac1dbd81ab9ee8377547862f685ec542bb8b3035f46e994bd724910",
+    "src/tui/commands.ts": "3187377c21269b2a12722ff693781ca55bbb3af6b4e43c7b14a4067c66525e89",
     "src/tui/mode-commands.ts": "1ed1c6e42a5ced5b03bb0aeac7bd9d2071dcd9e77ed7b300ace4ada3ddc47536",
-    "src/desktop/harness-commands.ts": "ed0a5d004b68bf2bf5b2edb3a7f19bcdf79ad852c2d552504a6ac119c0420857"
+    "src/desktop/harness-commands.ts": "8dfb35522a868ca734122cfc027eff884879ee0a2310e87c99bc2bdbbe917a30"
   },
   "commands": [
     {

@@ -16,6 +16,7 @@ import {
   matchesActiveCellFrontendSnapshot,
   normalizeQcodesParameterBounds,
   validateNotebookSaveStatus,
+  writeKernelSpec,
 } from "../../src/desktop/local-runtime-driver.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import type {
@@ -46,6 +47,8 @@ import { DesktopStationDriverAssistantService } from "../../src/desktop/station-
 import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "../../src/desktop/station-promotion-service.js";
+import { inspectInstalledPackageDriverWithoutImport } from "../../src/desktop/installed-package-driver-service.js";
+import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopDriverProbeSandbox } from "../../src/desktop/macos-driver-probe-sandbox.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
 import {
@@ -3917,8 +3920,192 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         sourceSha256: sha256(SIMULATED_STATION_DRIVER_SOURCE),
         source: SIMULATED_STATION_DRIVER_SOURCE,
       }],
+      packages: [],
     });
   });
+
+  it("captures the complete reviewed installed-package authority for child-side runtime re-attestation", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-package-execution-payload-"));
+    roots.push(root);
+    const snapshot = frozenSimulatorSnapshot(root);
+    const packageArtifact = {
+      version: "0.56.0",
+      metadataSha256: sha256("qcodes metadata"),
+      recordSha256: sha256("qcodes record"),
+      installedFilesSha256: sha256("qcodes installed files"),
+      recordVerified: true as const,
+      editable: false,
+    };
+    const authority = {
+      schemaVersion: "qdevbot.installed-package-driver/1" as const,
+      importedDriverType: "qcodes.instrument_drivers.mock_instruments.MockDAC",
+      distribution: "qcodes",
+      version: "0.56.0",
+      moduleName: "qcodes.instrument_drivers.mock_instruments",
+      className: "MockDAC",
+      moduleRelativePath: "qcodes/instrument_drivers/mock_instruments/__init__.py",
+      moduleSourceSha256: sha256("reviewed qcodes module"),
+      moduleSourceSize: 4096,
+      staticScanPolicyRevision: "qdevbot.driver-static-scan/2" as const,
+      staticScanSha256: sha256("reviewed static scan"),
+      staticScan: { userDriverCodeExecuted: false },
+      runtimeFingerprintHash: sha256("reviewed runtime"),
+      pythonExecutableRealPath: "/controlled/runtime/bin/python",
+      pythonExecutableSha256: sha256("controlled python"),
+      packageArtifact,
+    };
+    const authoritySha256 = sha256(canonicalJson(authority));
+    const packageBinding = {
+      artifactKind: "installed-package" as const,
+      attachmentId: "11111111-1111-4111-8111-111111111111",
+      driverRevisionId: sha256(`installed-package\0${authoritySha256}`),
+      reviewId: "22222222-2222-4222-8222-222222222222",
+      authoritySha256,
+      reviewedDigest: sha256("reviewed package digest"),
+      capabilities: [],
+      capabilityRevisionId: sha256("package capability revision"),
+      moduleName: authority.moduleName,
+      className: authority.className,
+      dependencies: ["qcodes==0.56.0"],
+      runtimeFingerprintHash: authority.runtimeFingerprintHash,
+    };
+    snapshot.executionTrustStatus = "authorized";
+    snapshot.driverSources = [];
+    snapshot.packageDrivers = [{
+      ...packageBinding,
+      distribution: authority.distribution,
+      version: authority.version,
+      driverManifestSha256: sha256("package manifest"),
+      attachmentReviewSha256: sha256("package attachment review"),
+      reviewEvidenceSha256: sha256("package review evidence"),
+      capabilitiesSha256: sha256("package capabilities"),
+      authority,
+      probeStatus: "observed",
+    }] as never;
+    snapshot.driverExecutionAuthorization = {
+      authority: { drivers: [], packageDrivers: [packageBinding] },
+    } as never;
+
+    expect(captureFrozenStationExecutionPayload(snapshot)).toEqual({
+      stationYaml: SIMULATED_STATION_PROFILE_YAML,
+      drivers: [],
+      packages: [{
+        authoritySha256,
+        importedDriverType: authority.importedDriverType,
+        distribution: authority.distribution,
+        version: authority.version,
+        moduleName: authority.moduleName,
+        className: authority.className,
+        moduleRelativePath: authority.moduleRelativePath,
+        moduleSourceSha256: authority.moduleSourceSha256,
+        moduleSourceSize: authority.moduleSourceSize,
+        runtimeFingerprintHash: authority.runtimeFingerprintHash,
+        pythonExecutableRealPath: authority.pythonExecutableRealPath,
+        pythonExecutableSha256: authority.pythonExecutableSha256,
+        packageArtifact,
+      }],
+    });
+
+    snapshot.packageDrivers![0]!.authority.moduleSourceSha256 = sha256("tampered qcodes module");
+    expect(() => captureFrozenStationExecutionPayload(snapshot)).toThrow(/not bound to the exact execution authority/);
+  });
+
+  it.skipIf(!existsSync("/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python"))(
+    "runs the generated child attestation against the exact installed QCoDeS artifact before importing its driver",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "qdevbot-package-child-attestation-"));
+      roots.push(root);
+      const environmentRoot = "/Users/andrewwayne/anaconda3/envs/instrMCPdev";
+      const pythonPath = join(environmentRoot, "bin", "python");
+      const runtimeService = new DesktopRuntimeEnvironmentService({ configDirectory: join(root, "config") });
+      runtimeService.select("conda", environmentRoot);
+      const runtime = runtimeService.fingerprint([]);
+      const importedDriverType = "qcodes.instrument_drivers.mock_instruments.MockDAC";
+      const inspected = inspectInstalledPackageDriverWithoutImport(
+        pythonPath,
+        runtime.python.sitePackagesRealPaths,
+        importedDriverType,
+      );
+      const payload = {
+        authoritySha256: sha256("child package authority"),
+        importedDriverType,
+        distribution: inspected.distribution,
+        version: inspected.version,
+        moduleName: inspected.moduleName,
+        className: inspected.className,
+        moduleRelativePath: inspected.moduleRelativePath,
+        moduleSourceSha256: inspected.sourceSha256,
+        moduleSourceSize: inspected.sourceSize,
+        runtimeFingerprintHash: runtime.fingerprintHash,
+        pythonExecutableRealPath: runtime.python.executableRealPath,
+        pythonExecutableSha256: runtime.python.executableSha256,
+        packageArtifact: runtime.packageArtifacts[inspected.distribution]!,
+      };
+      const snapshot = frozenSimulatorSnapshot(root);
+      writeKernelSpec(
+        join(root, "jupyter-path"),
+        "qdevbot-package-attestation",
+        pythonPath,
+        "control",
+        runtime.python.sitePackagesRealPaths,
+        snapshot,
+        { stationYaml: snapshot.profilePath, drivers: [], packages: [payload] },
+        "a".repeat(32),
+        join(root, "status.json"),
+        join(root, "qcodes.db"),
+        join(root, "observability.json"),
+        join(root, "consent.json"),
+        {},
+      );
+      const startup = readFileSync(
+        join(root, "jupyter-path", "kernels", "qdevbot-package-attestation", "qdevbot_startup.py"),
+        "utf8",
+      );
+      const start = startup.indexOf("__qdb_environment_root =");
+      const end = startup.indexOf("def __qdb_write_status");
+      expect(start).toBeGreaterThan(0);
+      expect(end).toBeGreaterThan(start);
+      const attestationDefinitions = startup.slice(start, end);
+      const runChild = (candidate: typeof payload) => execFileSync(pythonPath, [
+        "-I", "-S", "-B", "-c", [
+          "import base64, binascii, csv, hashlib, importlib, importlib.metadata, io, json, os, pathlib, platform, re, stat, sys, sysconfig",
+          `sys.path.extend(${JSON.stringify(runtime.python.sitePackagesRealPaths)})`,
+          attestationDefinitions,
+          `payload = json.loads(${JSON.stringify(JSON.stringify(candidate))})`,
+          "path = __qdb_attest_package(payload)",
+          "assert payload['moduleName'] not in sys.modules",
+          "module = importlib.import_module(payload['moduleName'])",
+          "assert pathlib.Path(module.__file__).resolve(strict=True) == path",
+          "driver_class = getattr(module, payload['className'])",
+          "from qcodes.instrument import Instrument",
+          "assert isinstance(driver_class, type) and issubclass(driver_class, Instrument)",
+          "assert __qdb_attest_package(payload) == path",
+          "from qcodes import Station",
+          "station = Station()",
+          `station.load_config(${JSON.stringify("instruments:\n  mock_dac:\n    type: qcodes.instrument_drivers.mock_instruments.MockDAC\n    init:\n      num_channels: 1\n")})`,
+          "station.load_all_instruments()",
+          "assert 'mock_dac' in station.components",
+          "print(json.dumps({'modulePath': str(path), 'className': driver_class.__name__, 'instrumentName': station.components['mock_dac'].name}, sort_keys=True))",
+          "station.close_all_registered_instruments()",
+        ].join("\n"),
+      ], {
+        encoding: "utf8",
+        timeout: 60_000,
+        maxBuffer: 2 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { HOME: root, PATH: `${dirname(pythonPath)}:/usr/bin:/bin`, PYTHONNOUSERSITE: "1" },
+      });
+
+      expect(JSON.parse(runChild(payload))).toEqual({
+        modulePath: expect.stringMatching(/qcodes\/instrument_drivers\/mock_instruments\/__init__\.py$/),
+        className: "MockDAC",
+        instrumentName: "mock_dac",
+      });
+      expect(() => runChild({ ...payload, moduleSourceSha256: "f".repeat(64) }))
+        .toThrow(/Installed package module changed after review/);
+    },
+    120_000,
+  );
 
   it("fails closed when executable Station bytes change after snapshot validation", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-execution-drift-"));

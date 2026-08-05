@@ -20,6 +20,7 @@ import {
   MACOS_DRIVER_PROBE_PROFILE_SHA256,
   MACOS_DRIVER_PROBE_WORKER,
   MACOS_DRIVER_PROBE_WORKER_SHA256,
+  type DesktopPackageDriverProbeInput,
   type DesktopDriverProbeInput,
 } from "../../src/desktop/macos-driver-probe-sandbox.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
@@ -76,6 +77,29 @@ function input(source: string, overrides: Partial<DesktopDriverProbeInput["drive
   };
 }
 
+function packageInput(overrides: Partial<DesktopPackageDriverProbeInput["driver"]> = {}): DesktopPackageDriverProbeInput {
+  const moduleRelativePath = "qcodes/instrument_drivers/mock_instruments/__init__.py";
+  const modulePath = runtime.python.sitePackagesRealPaths
+    .map((root) => join(root, moduleRelativePath))
+    .find((candidate) => existsSync(candidate));
+  expect(modulePath).toBeDefined();
+  return {
+    runtimeFingerprint: runtime,
+    driver: {
+      driverRevisionId: sha256("installed-package-driver-revision"),
+      authoritySha256: sha256("installed-package-authority"),
+      distribution: "qcodes",
+      version: runtime.packages.qcodes!,
+      moduleName: "qcodes.instrument_drivers.mock_instruments",
+      className: "MockDAC",
+      moduleRelativePath,
+      moduleSourceSha256: sha256(readFileSync(modulePath!)),
+      runtimeFingerprintHash: runtime.fingerprintHash,
+      ...overrides,
+    },
+  };
+}
+
 function expectSandboxCode(error: unknown, code: DesktopDriverProbeSandboxError["code"]): boolean {
   expect(error).toBeInstanceOf(DesktopDriverProbeSandboxError);
   expect((error as DesktopDriverProbeSandboxError).code).toBe(code);
@@ -116,6 +140,38 @@ describe.sequential("DesktopMacOSDriverProbeSandbox", () => {
       trustedImportCompletion: false,
     }));
     expect(probe.failureCode).toBeUndefined();
+  }, 60_000);
+
+  it("probes the exact installed QCoDeS package module without freezing it as source", async () => {
+    const exactPackage = packageInput();
+
+    const result = await sandbox().probePackageDriver(exactPackage);
+
+    expect(result).toEqual({
+      artifactKind: "installed-package",
+      driverRevisionId: exactPackage.driver.driverRevisionId,
+      authoritySha256: exactPackage.driver.authoritySha256,
+      moduleSourceSha256: exactPackage.driver.moduleSourceSha256,
+      runtimeFingerprintHash: runtime.fingerprintHash,
+      distribution: "qcodes",
+      version: runtime.packages.qcodes,
+      moduleName: "qcodes.instrument_drivers.mock_instruments",
+      className: "MockDAC",
+      staticInspection: "verified",
+      sandboxObservation: "clean-exit",
+      status: "observed",
+      durationMs: expect.any(Number),
+      userDriverCodeExecuted: true,
+      trustedImportCompletion: false,
+    });
+  }, 60_000);
+
+  it("rejects installed-package module or runtime drift before claiming an observation", async () => {
+    const provider = sandbox();
+    await expect(provider.probePackageDriver(packageInput({ moduleSourceSha256: "f".repeat(64) })))
+      .rejects.toSatisfy((error: unknown) => expectSandboxCode(error, "driver-probe-protocol"));
+    await expect(provider.probePackageDriver(packageInput({ runtimeFingerprintHash: "e".repeat(64) })))
+      .rejects.toSatisfy((error: unknown) => expectSandboxCode(error, "driver-integrity-failed"));
   }, 60_000);
 
   it("lets a real driver import only after forbidden file, credential, FD, process, socket, and device attempts are denied", async () => {

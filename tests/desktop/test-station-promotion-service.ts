@@ -31,6 +31,7 @@ import {
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import { DesktopStationDraftService } from "../../src/desktop/station-draft-service.js";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
+import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
 import {
   DesktopStationProfileRevisionService,
   type DesktopStationVerifiedRevisionBundle,
@@ -1024,6 +1025,84 @@ describe("DesktopStationPromotionService", () => {
     });
     expect(await fixture.service.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId }))
       .toMatchObject({ station: { stationId: station.stationId, executionTrustStatus: "authorized" } });
+
+    const receiptAuthority = new DesktopStationProfileRevisionService({
+      storagePath: join(fixture.root, "package-probe-receipts"),
+      driverAssistant: {} as never,
+      stationDraftService: {} as never,
+      runtimeEnvironmentService: {} as never,
+    });
+    const probeService = new DesktopStationDriverProbeService({
+      revisionService: {
+        getVerifiedCommittedRevisionBundle: fixture.revisionService.getVerifiedCommittedRevisionBundle,
+        issueDriverProbeReceipt: receiptAuthority.issueDriverProbeReceipt.bind(receiptAuthority),
+        verifyDriverProbeReceipt: receiptAuthority.verifyDriverProbeReceipt.bind(receiptAuthority),
+      },
+      runtimeEnvironmentService: fixture.runtimeEnvironmentService,
+      stationRegistry: fixture.registry,
+      sandbox: {
+        async selfTest(runtime) {
+          return {
+            schemaVersion: "qdevbot.driver-probe-sandbox-attestation/1",
+            providerId: "qdevbot.macos-seatbelt",
+            policyRevision: "qdevbot.macos-seatbelt/1",
+            sandboxExecutablePath: "/usr/bin/sandbox-exec",
+            sandboxExecutableSha256: hash("package-sandbox-executable"),
+            profileSha256: hash("package-sandbox-profile"),
+            workerSha256: hash("package-sandbox-worker"),
+            runtimeFingerprintHash: runtime.fingerprintHash,
+            selfTestHash: hash("package-sandbox-self-test"),
+            verifiedAt: "2026-07-29T12:02:00.000Z",
+          };
+        },
+        async probeDriver() { throw new Error("Package-only revision must not probe a frozen source."); },
+        async probePackageDriver({ driver }) {
+          return {
+            artifactKind: "installed-package",
+            driverRevisionId: driver.driverRevisionId,
+            authoritySha256: driver.authoritySha256,
+            moduleSourceSha256: driver.moduleSourceSha256,
+            runtimeFingerprintHash: driver.runtimeFingerprintHash,
+            distribution: driver.distribution,
+            version: driver.version,
+            moduleName: driver.moduleName,
+            className: driver.className,
+            staticInspection: "verified",
+            sandboxObservation: "clean-exit",
+            status: "observed",
+            durationMs: 8,
+            userDriverCodeExecuted: true,
+            trustedImportCompletion: false,
+          };
+        },
+      },
+      now: (() => {
+        const times = [new Date("2026-07-29T12:02:00.000Z"), new Date("2026-07-29T12:02:01.000Z")];
+        return () => times.shift() ?? new Date("2026-07-29T12:02:01.000Z");
+      })(),
+      createProbeId: () => "55555555-5555-4555-8555-555555555555",
+    });
+    const { station: probed, probe } = await probeService.probe({
+      stationId: station.stationId,
+      stationRevisionId: sourceBundle.revision.stationRevisionId,
+    });
+    expect(probe.schemaVersion).toBe("qdevbot.station-driver-probe/3");
+    expect(probe.drivers).toHaveLength(sourceBundle.packageDrivers!.length);
+    expect(probed.controlReadiness).toBe("ready");
+    expect(probed.packageDrivers).toHaveLength(sourceBundle.packageDrivers!.length);
+    for (const driver of sourceBundle.packageDrivers!) {
+      expect(probed.packageDrivers).toContainEqual(expect.objectContaining({
+        driverRevisionId: driver.binding.driverRevisionId,
+        probeStatus: "observed",
+      }));
+    }
+    const snapshot = fixture.registry.snapshot(join(fixture.root, "package-project"), station.stationId, {
+      interpreter: sourceBundle.runtimeFingerprint.python.executableRealPath,
+      dependencies: sourceBundle.runtimeFingerprint.dependencies.map((dependency) => dependency.requirement),
+      endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+    });
+    expect(snapshot.driverSources).toEqual([]);
+    expect(snapshot.packageDrivers).toEqual(probed.packageDrivers);
 
     const stationRecordPath = join(fixture.root, "library", station.stationId, "station.json");
     const tamperedRecord = JSON.parse(readFileSync(stationRecordPath, "utf8"));

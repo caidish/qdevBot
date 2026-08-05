@@ -949,7 +949,10 @@ export class DesktopAdapter {
       this.stationProfileRevisionService.verifyDriverProbeReceipt(evidence, receipt);
     this.stationDriverProbeRuntimeVerifier = (station) => {
       try {
-        const dependencies = [...new Set((station.drivers ?? []).flatMap((driver) => driver.dependencies))].sort();
+        const dependencies = [...new Set([
+          ...(station.drivers ?? []).flatMap((driver) => driver.dependencies),
+          ...(station.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
+        ])].sort();
         return this.runtimeEnvironmentService.fingerprint(dependencies).fingerprintHash === station.runtimeFingerprintHash;
       } catch {
         return false;
@@ -959,7 +962,10 @@ export class DesktopAdapter {
       this.stationProfileRevisionService.verifyDriverExecutionAuthorizationReceipt(authorization, receipt);
     this.stationDriverExecutionAuthorizationRuntimeVerifier = (station) => {
       try {
-        const dependencies = [...new Set((station.drivers ?? []).flatMap((driver) => driver.dependencies))].sort();
+        const dependencies = [...new Set([
+          ...(station.drivers ?? []).flatMap((driver) => driver.dependencies),
+          ...(station.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
+        ])].sort();
         return this.runtimeEnvironmentService.fingerprint(dependencies).fingerprintHash === station.runtimeFingerprintHash;
       } catch {
         return false;
@@ -1006,7 +1012,10 @@ export class DesktopAdapter {
         stationSnapshotExecutionAuthorizationVerifier: (authorization, receipt, snapshot) => {
           if (!this.stationDriverExecutionAuthorizationReceiptVerifier(authorization, receipt)) return false;
           try {
-            const dependencies = [...new Set(authorization.authority.drivers.flatMap((driver) => driver.dependencies))].sort();
+            const dependencies = [...new Set([
+              ...authorization.authority.drivers.flatMap((driver) => driver.dependencies),
+              ...(authorization.authority.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
+            ])].sort();
             const runtime = this.runtimeEnvironmentService.fingerprint(dependencies);
             const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(
               authorization.authority.stationRevisionId,
@@ -2463,7 +2472,12 @@ export class DesktopAdapter {
             trustedImportCompletion: result.probe.trustedImportCompletion,
             failureCode: result.probe.failureCode,
             driverRevisionIds: result.probe.drivers.map((driver) => driver.driverRevisionId),
-            driverSourceSha256: result.probe.drivers.map((driver) => driver.sourceSha256),
+            driverSourceSha256: result.probe.drivers
+              .filter((driver) => driver.artifactKind !== "installed-package")
+              .map((driver) => driver.sourceSha256),
+            packageDriverAuthoritySha256: result.probe.drivers
+              .filter((driver) => driver.artifactKind === "installed-package")
+              .map((driver) => driver.authoritySha256),
             userDriverCodeExecuted: result.probe.userDriverCodeExecuted,
             connectivityChecked: false,
           });

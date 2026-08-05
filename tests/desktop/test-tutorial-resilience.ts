@@ -185,9 +185,19 @@ function resilienceFixture(): ResilienceFixture {
     makeAdapter(options = {}) {
       const bridges: ResilienceBridge[] = [];
       const events: DesktopEvent[] = [];
-      const createAgentBridge = vi.fn(async (agentOptions?: { resumeSession?: string }) => {
+      const createAgentBridge = vi.fn(async (agentOptions?: { resumeSession?: string; cwd?: string }) => {
+        const sessionRef = agentOptions?.resumeSession ? undefined : join(root, `agent-${bridges.length}.jsonl`);
+        if (sessionRef) {
+          writeFileSync(sessionRef, `${JSON.stringify({
+            type: "session",
+            version: 3,
+            id: `pi-session-${bridges.length}`,
+            timestamp: "2026-07-29T00:00:00.000Z",
+            cwd: agentOptions?.cwd ?? tutorialPath,
+          })}\n`);
+        }
         const bridge = new ResilienceBridge(
-          agentOptions?.resumeSession ? undefined : join(root, `agent-${bridges.length}.jsonl`),
+          sessionRef,
           options.retainLateListeners ?? false,
         );
         bridges.push(bridge);

@@ -247,7 +247,7 @@ function seedPreparedRestoreAndArgvCorpus(home: string): void {
 export const test = base.extend<Fixtures, WorkerFixtures>({
   preparedTree: [async ({}, use) => use(realPreparedTree()), { scope: "worker" }],
   codeossHome: [async ({}, use) => {
-    const home = mkdtempSync(join(tmpdir(), "qdevbot-codeoss-fixture-"));
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-codeoss-fixture-")));
     mkdirSync(join(home, "tmp"), { mode: 0o700 });
     seedPreparedRestoreAndArgvCorpus(home);
     try {

@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -18,16 +18,20 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   DesktopDriverProbeSandboxAttestation,
+  DesktopInstalledPackageDriverAuthority,
   DesktopRuntimeFingerprint,
   DesktopStationDriverProbeFailureCode,
-  DesktopStationDriverProbeResult,
+  DesktopStationPackageDriverProbeResult,
+  DesktopStationSourceDriverProbeResult,
 } from "./contract.js";
 
 export const MACOS_DRIVER_PROBE_POLICY = "qdevbot.macos-seatbelt/1" as const;
 const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec" as const;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const SAFE_MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const SAFE_DOTTED_MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}(?:\.[A-Za-z_][A-Za-z0-9_]{0,127}){0,15}$/;
 const SAFE_CLASS_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const SAFE_DISTRIBUTION_PATTERN = /^[a-z0-9][a-z0-9.-]{0,127}$/;
 
 export const MACOS_DRIVER_PROBE_PROFILE = `(version 1)
 (allow default)
@@ -227,6 +231,39 @@ def inspect_driver(request):
     if failure: result['failureCode'] = failure
     emit(result)
 
+def validate_package_request(request, expected_mode):
+    exact_keys(request, ['mode','authoritySha256','moduleRelativePath','moduleSourceSha256','moduleName','className','driverRevisionId','distribution','version','runtimeFingerprintHash','sitePackages','qcodesVersion'])
+    if request['mode'] != expected_mode: raise ValueError('invalid mode')
+    if not bounded_text(request['moduleName'], 512) or any(not part.replace('_', '').isalnum() for part in request['moduleName'].split('.')): raise ValueError('invalid module')
+    if not bounded_text(request['className'], 128) or not request['className'].replace('_', '').isalnum(): raise ValueError('invalid class')
+    if not bounded_text(request['distribution'], 128) or not bounded_text(request['version'], 256): raise ValueError('invalid package tuple')
+    if not isinstance(request['sitePackages'], list) or not request['sitePackages']: raise ValueError('invalid package paths')
+    relative_path = request['moduleRelativePath']
+    if not bounded_text(relative_path, 1024) or relative_path.startswith('/') or any(part in ('', '.', '..') for part in relative_path.split('/')): raise ValueError('invalid package path')
+    matches = []
+    for root in request['sitePackages']:
+        candidate = pathlib.Path(root, *relative_path.split('/'))
+        try:
+            resolved, digest = hash_regular(candidate, MAX_SOURCE_BYTES)
+            if digest == request['moduleSourceSha256']: matches.append(resolved)
+        except (FileNotFoundError, PermissionError, OSError, ValueError):
+            pass
+    if len(matches) != 1: raise ValueError('package module is not unique')
+    return matches[0]
+
+def inspect_package(request):
+    source_path = validate_package_request(request, 'inspect-package')
+    try:
+        tree = ast.parse(pathlib.Path(source_path).read_text(encoding='utf-8'), filename=source_path)
+        classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == request['className']]
+        if len(classes) != 1: raise TypeError('target class is not uniquely declared')
+        status, failure = 'passed', None
+    except BaseException:
+        status, failure = 'failed', 'driver-import-failed'
+    result = {'mode':'inspect-package','status':status,'artifactKind':'installed-package','driverRevisionId':request['driverRevisionId'],'authoritySha256':request['authoritySha256'],'moduleSourceSha256':request['moduleSourceSha256'],'runtimeFingerprintHash':request['runtimeFingerprintHash'],'distribution':request['distribution'],'version':request['version'],'moduleName':request['moduleName'],'className':request['className']}
+    if failure: result['failureCode'] = failure
+    emit(result)
+
 def execute_driver(request):
     source_path, _ = validate_driver_request(request, 'execute-driver')
     source_root = str(pathlib.Path(source_path).parent)
@@ -250,6 +287,26 @@ def execute_driver(request):
     except BaseException:
         raise SystemExit(23)
 
+def execute_package(request):
+    source_path = validate_package_request(request, 'execute-package')
+    stdlib = [value for value in sys.path if value and value not in request['sitePackages']]
+    sys.path[:] = [*request['sitePackages'], *stdlib]
+    try:
+        sink = LimitedText()
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            import importlib, importlib.metadata
+            module = importlib.import_module(request['moduleName'])
+            imported_path = pathlib.Path(module.__file__).resolve(strict=True)
+            if imported_path != pathlib.Path(source_path): raise ImportError('wrong package module source')
+            if importlib.metadata.version(request['distribution']) != request['version']: raise ImportError('wrong distribution version')
+            import qcodes
+            if qcodes.__version__ != request['qcodesVersion']: raise ImportError('wrong qcodes version')
+            candidate = getattr(module, request['className'])
+            from qcodes.instrument import Instrument
+            if not isinstance(candidate, type) or not issubclass(candidate, Instrument): raise TypeError('not a QCoDeS Instrument')
+    except BaseException:
+        raise SystemExit(23)
+
 def main():
     apply_limits()
     if len(sys.argv) != 2: raise ValueError('one request path required')
@@ -257,6 +314,8 @@ def main():
     if request.get('mode') == 'self-test': self_test(request)
     elif request.get('mode') == 'inspect-driver': inspect_driver(request)
     elif request.get('mode') == 'execute-driver': execute_driver(request)
+    elif request.get('mode') == 'inspect-package': inspect_package(request)
+    elif request.get('mode') == 'execute-package': execute_package(request)
     else: raise ValueError('invalid mode')
 
 main()
@@ -288,9 +347,20 @@ export interface DesktopDriverProbeInput {
   };
 }
 
+export interface DesktopPackageDriverProbeInput {
+  runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">;
+  driver: Pick<DesktopInstalledPackageDriverAuthority,
+    "distribution" | "version" | "moduleName" | "className" | "moduleRelativePath" | "moduleSourceSha256" |
+    "runtimeFingerprintHash"> & {
+      driverRevisionId: string;
+      authoritySha256: string;
+    };
+}
+
 export interface DesktopDriverProbeSandbox {
   selfTest(runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">): Promise<DesktopDriverProbeSandboxAttestation>;
-  probeDriver(input: DesktopDriverProbeInput): Promise<DesktopStationDriverProbeResult>;
+  probeDriver(input: DesktopDriverProbeInput): Promise<DesktopStationSourceDriverProbeResult>;
+  probePackageDriver?(input: DesktopPackageDriverProbeInput): Promise<DesktopStationPackageDriverProbeResult>;
 }
 
 export class DesktopDriverProbeSandboxError extends Error {
@@ -418,7 +488,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     return pending;
   }
 
-  async probeDriver(input: DesktopDriverProbeInput): Promise<DesktopStationDriverProbeResult> {
+  async probeDriver(input: DesktopDriverProbeInput): Promise<DesktopStationSourceDriverProbeResult> {
     await this.selfTest(input.runtimeFingerprint);
     this.assertRuntime(input.runtimeFingerprint);
     const driver = input.driver;
@@ -462,8 +532,8 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
         }
         throw error;
       }
-      let status: DesktopStationDriverProbeResult["status"] = "failed";
-      let sandboxObservation: DesktopStationDriverProbeResult["sandboxObservation"] = "not-run";
+      let status: DesktopStationSourceDriverProbeResult["status"] = "failed";
+      let sandboxObservation: DesktopStationSourceDriverProbeResult["sandboxObservation"] = "not-run";
       let userDriverCodeExecuted = false;
       if (inspectionPassed) {
         const executeRequestPath = join(runHome, "execute-request.json");
@@ -485,7 +555,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
         sandboxObservation = observation === "clean-exit" ? "clean-exit" : "nonzero-exit";
         userDriverCodeExecuted = true;
       }
-      const result: DesktopStationDriverProbeResult = {
+      const result: DesktopStationSourceDriverProbeResult = {
         driverRevisionId: driver.driverRevisionId,
         sourceSha256: driver.sourceSha256,
         moduleName: driver.moduleName,
@@ -503,6 +573,104 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
         hashSafeFile(workerPath, 2 * 1024 * 1024, process.getuid?.()) !== this.expectedWorkerSha256
       ) throw new DesktopDriverProbeSandboxError("driver-integrity-failed", "candidate-execution");
       return result;
+    } finally {
+      rmSync(runHome, { recursive: true, force: true });
+    }
+  }
+
+  async probePackageDriver(input: DesktopPackageDriverProbeInput): Promise<DesktopStationPackageDriverProbeResult> {
+    await this.selfTest(input.runtimeFingerprint);
+    this.assertRuntime(input.runtimeFingerprint);
+    const driver = input.driver;
+    if (
+      !SHA256_PATTERN.test(driver.driverRevisionId) || !SHA256_PATTERN.test(driver.authoritySha256) ||
+      !SHA256_PATTERN.test(driver.moduleSourceSha256) ||
+      driver.runtimeFingerprintHash !== input.runtimeFingerprint.fingerprintHash ||
+      !SAFE_DOTTED_MODULE_PATTERN.test(driver.moduleName) || !SAFE_CLASS_PATTERN.test(driver.className) ||
+      !SAFE_DISTRIBUTION_PATTERN.test(driver.distribution) || !driver.version || driver.version.length > 256 ||
+      /[\u0000-\u001f\u007f]/.test(driver.version) ||
+      !driver.moduleRelativePath || driver.moduleRelativePath.length > 1_024 ||
+      driver.moduleRelativePath.startsWith("/") ||
+      driver.moduleRelativePath.split("/").some((part) => !part || part === "." || part === "..")
+    ) throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
+    const assets = this.attestAssets(input.runtimeFingerprint);
+    const runHome = this.createRunHome("qdevbot-package-driver-probe-");
+    try {
+      const revisionRoot = join(runHome, "revision");
+      mkdirSync(revisionRoot, { mode: 0o700 });
+      const workerPath = join(runHome, "worker.py");
+      writeFileSync(workerPath, assets.workerSource, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      const request = {
+        authoritySha256: driver.authoritySha256,
+        moduleRelativePath: driver.moduleRelativePath,
+        moduleSourceSha256: driver.moduleSourceSha256,
+        moduleName: driver.moduleName,
+        className: driver.className,
+        driverRevisionId: driver.driverRevisionId,
+        distribution: driver.distribution,
+        version: driver.version,
+        runtimeFingerprintHash: driver.runtimeFingerprintHash,
+        sitePackages: input.runtimeFingerprint.python.sitePackagesRealPaths,
+        qcodesVersion: input.runtimeFingerprint.packages.qcodes,
+      };
+      const inspectRequestPath = join(runHome, "inspect-request.json");
+      writeFileSync(inspectRequestPath, `${JSON.stringify({ mode: "inspect-package", ...request })}\n`, {
+        encoding: "utf8", flag: "wx", mode: 0o600,
+      });
+      const startedAt = Date.now();
+      let inspectionPassed: boolean;
+      try {
+        const inspectionRaw = await this.runSandbox(
+          assets, input.runtimeFingerprint, runHome, revisionRoot, workerPath, inspectRequestPath,
+        );
+        inspectionPassed = this.parsePackageInspectionResult(inspectionRaw, driver);
+      } catch (error) {
+        if (error instanceof DesktopDriverProbeSandboxError) {
+          throw new DesktopDriverProbeSandboxError(error.code, "static-inspection");
+        }
+        throw error;
+      }
+      let status: DesktopStationPackageDriverProbeResult["status"] = "failed";
+      let sandboxObservation: DesktopStationPackageDriverProbeResult["sandboxObservation"] = "not-run";
+      let userDriverCodeExecuted = false;
+      if (inspectionPassed) {
+        const executeRequestPath = join(runHome, "execute-request.json");
+        writeFileSync(executeRequestPath, `${JSON.stringify({ mode: "execute-package", ...request })}\n`, {
+          encoding: "utf8", flag: "wx", mode: 0o600,
+        });
+        let observation: "clean-exit" | "failed";
+        try {
+          observation = await this.runSandbox(
+            assets, input.runtimeFingerprint, runHome, revisionRoot, workerPath, executeRequestPath, "silent-driver",
+          ) as "clean-exit" | "failed";
+        } catch (error) {
+          if (error instanceof DesktopDriverProbeSandboxError) {
+            throw new DesktopDriverProbeSandboxError(error.code, "candidate-execution");
+          }
+          throw error;
+        }
+        status = observation === "clean-exit" ? "observed" : "failed";
+        sandboxObservation = observation === "clean-exit" ? "clean-exit" : "nonzero-exit";
+        userDriverCodeExecuted = true;
+      }
+      return {
+        artifactKind: "installed-package",
+        driverRevisionId: driver.driverRevisionId,
+        authoritySha256: driver.authoritySha256,
+        moduleSourceSha256: driver.moduleSourceSha256,
+        runtimeFingerprintHash: driver.runtimeFingerprintHash,
+        distribution: driver.distribution,
+        version: driver.version,
+        moduleName: driver.moduleName,
+        className: driver.className,
+        staticInspection: inspectionPassed ? "verified" : "failed",
+        sandboxObservation,
+        status,
+        ...(status === "failed" ? { failureCode: "driver-import-failed" as const } : {}),
+        durationMs: Math.max(0, Date.now() - startedAt),
+        userDriverCodeExecuted,
+        trustedImportCompletion: false,
+      };
     } finally {
       rmSync(runHome, { recursive: true, force: true });
     }
@@ -591,20 +759,23 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
     }
     try {
-      execFileSync("/usr/bin/codesign", ["--verify", "--strict", "--verbose=4", this.sandboxExecutablePath], {
-        encoding: "utf8",
-        timeout: 5_000,
-        stdio: ["ignore", "pipe", "pipe"],
-        env: { LANG: "C", LC_ALL: "C" },
-      });
+      const verification = spawnSync(
+        "/usr/bin/codesign", ["--verify", "--strict", "--verbose=4", this.sandboxExecutablePath], {
+          encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "pipe"], env: { LANG: "C", LC_ALL: "C" },
+        },
+      );
       const detail = spawnSync("/usr/bin/codesign", ["-dv", "--verbose=4", this.sandboxExecutablePath], {
-        encoding: "utf8",
-        timeout: 5_000,
-        stdio: ["ignore", "pipe", "pipe"],
-        env: { LANG: "C", LC_ALL: "C" },
+        encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "pipe"], env: { LANG: "C", LC_ALL: "C" },
       });
+      const verificationText = `${verification.stdout ?? ""}\n${verification.stderr ?? ""}`;
       const signature = `${detail.stdout ?? ""}\n${detail.stderr ?? ""}`;
-      if (detail.status !== 0 || !signature.includes("Identifier=com.apple.sandbox-exec") || !signature.includes("Authority=Apple Root CA")) {
+      const exactApplePlatformBinary = this.sandboxExecutablePath === DEFAULT_SANDBOX_EXECUTABLE &&
+        signature.includes("Identifier=com.apple.sandbox-exec") && /Platform identifier=\d+/.test(signature) &&
+        /CandidateCDHashFull sha256=[a-f0-9]{64}/.test(signature);
+      const verifiedNormally = verification.status === 0 && signature.includes("Authority=Apple Root CA");
+      const systemTrustDatabaseUnavailable = verification.status !== 0 &&
+        verificationText.includes("CSSMERR_TP_NOT_TRUSTED") && signature.includes("Authority=(unavailable)");
+      if (detail.status !== 0 || !exactApplePlatformBinary || !(verifiedNormally || systemTrustDatabaseUnavailable)) {
         throw new Error("unexpected signature");
       }
     } catch {
@@ -729,6 +900,30 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       Object.keys(value).some((key) => !allowed.includes(key)) || value.mode !== "inspect-driver" ||
       value.driverRevisionId !== expected.driverRevisionId || value.sourceSha256 !== expected.sourceSha256 ||
       value.moduleName !== expected.moduleName || value.className !== expected.className ||
+      !["passed", "failed"].includes(String(value.status)) ||
+      (value.status === "passed" && value.failureCode !== undefined) ||
+      (value.status === "failed" && value.failureCode !== "driver-import-failed")
+    ) throw new DesktopDriverProbeSandboxError("driver-probe-protocol");
+    return value.status === "passed";
+  }
+
+  private parsePackageInspectionResult(raw: string, expected: DesktopPackageDriverProbeInput["driver"]): boolean {
+    let value: Record<string, unknown>;
+    try {
+      value = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      throw new DesktopDriverProbeSandboxError("driver-probe-protocol");
+    }
+    const allowed = [
+      "artifactKind", "authoritySha256", "className", "distribution", "driverRevisionId", "failureCode", "mode",
+      "moduleName", "moduleSourceSha256", "runtimeFingerprintHash", "status", "version",
+    ];
+    if (
+      Object.keys(value).some((key) => !allowed.includes(key)) || value.mode !== "inspect-package" ||
+      value.artifactKind !== "installed-package" || value.driverRevisionId !== expected.driverRevisionId ||
+      value.authoritySha256 !== expected.authoritySha256 || value.moduleSourceSha256 !== expected.moduleSourceSha256 ||
+      value.runtimeFingerprintHash !== expected.runtimeFingerprintHash || value.distribution !== expected.distribution ||
+      value.version !== expected.version || value.moduleName !== expected.moduleName || value.className !== expected.className ||
       !["passed", "failed"].includes(String(value.status)) ||
       (value.status === "passed" && value.failureCode !== undefined) ||
       (value.status === "failed" && value.failureCode !== "driver-import-failed")

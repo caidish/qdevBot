@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   DesktopRuntimeFingerprint,
   DesktopStationDriverProbeEvidence,
@@ -72,7 +72,39 @@ function exactRequest(input: { stationId: string; stationRevisionId: string }): 
 }
 
 function dependencies(bundle: DesktopStationVerifiedRevisionBundle): string[] {
-  return [...new Set(bundle.drivers.flatMap((driver) => driver.driverManifest.dependencies))].sort();
+  return [...new Set([
+    ...bundle.drivers.flatMap((driver) => driver.driverManifest.dependencies),
+    ...(bundle.packageDrivers ?? []).flatMap((driver) => driver.binding.dependencies),
+  ])].sort();
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function packageCapabilitiesSha256(capabilities: Array<{ inventory: unknown; review: unknown }>): string {
+  return sha256(canonicalJson(capabilities.map(({ inventory, review }) => ({
+    inventorySha256: sha256(canonicalJson(inventory)),
+    reviewSha256: sha256(canonicalJson(review)),
+  }))));
+}
+
+function packageReviewEvidenceSha256(
+  driver: NonNullable<DesktopStationVerifiedRevisionBundle["packageDrivers"]>[number],
+): string {
+  const attachmentReviewSha256 = sha256(canonicalJson(driver.review));
+  return sha256(canonicalJson({
+    policyRevision: "qdevbot.station-package-profile-review-evidence/1",
+    driverRevisionId: driver.binding.driverRevisionId,
+    authoritySha256: driver.binding.authoritySha256,
+    reviewedDigest: driver.binding.reviewedDigest,
+    capabilityRevisionId: driver.binding.capabilityRevisionId,
+    attachmentReviewSha256,
+    capabilities: driver.capabilities.map(({ inventory, review }) => ({
+      inventorySha256: sha256(canonicalJson(inventory)),
+      reviewSha256: sha256(canonicalJson(review)),
+    })),
+  }));
 }
 
 function sandboxFailure(error: unknown): Exclude<DesktopStationDriverProbeFailureCode, "runtime-mismatch" | "revision-mismatch"> {
@@ -92,7 +124,10 @@ export class DesktopStationDriverProbeService {
       options.revisionService.verifyDriverProbeReceipt(evidence, receipt));
     this.runtimeVerifier = options.runtimeVerifier ?? ((station) => {
       try {
-        const required = [...new Set((station.drivers ?? []).flatMap((driver) => driver.dependencies))].sort();
+        const required = [...new Set([
+          ...(station.drivers ?? []).flatMap((driver) => driver.dependencies),
+          ...(station.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
+        ])].sort();
         return options.runtimeEnvironmentService.fingerprint(required).fingerprintHash === station.runtimeFingerprintHash;
       } catch {
         return false;
@@ -178,6 +213,50 @@ export class DesktopStationDriverProbeService {
         });
       }
     }
+    for (const driver of bundle.packageDrivers ?? []) {
+      const authority = driver.driverManifest.authority;
+      try {
+        if (!this.options.sandbox.probePackageDriver) {
+          throw new DesktopDriverProbeSandboxError("sandbox-unavailable");
+        }
+        results.push(await this.options.sandbox.probePackageDriver({
+          runtimeFingerprint: runtimeIdentity,
+          driver: {
+            driverRevisionId: driver.binding.driverRevisionId,
+            authoritySha256: driver.binding.authoritySha256,
+            distribution: authority.distribution,
+            version: authority.version,
+            moduleName: driver.binding.moduleName,
+            className: driver.binding.className,
+            moduleRelativePath: authority.moduleRelativePath,
+            moduleSourceSha256: authority.moduleSourceSha256,
+            runtimeFingerprintHash: driver.binding.runtimeFingerprintHash,
+          },
+        }));
+      } catch (error) {
+        const code = sandboxFailure(error);
+        const executionStarted = error instanceof DesktopDriverProbeSandboxError && error.phase === "candidate-execution";
+        results.push({
+          artifactKind: "installed-package",
+          driverRevisionId: driver.binding.driverRevisionId,
+          authoritySha256: driver.binding.authoritySha256,
+          moduleSourceSha256: authority.moduleSourceSha256,
+          runtimeFingerprintHash: driver.binding.runtimeFingerprintHash,
+          distribution: authority.distribution,
+          version: authority.version,
+          moduleName: driver.binding.moduleName,
+          className: driver.binding.className,
+          staticInspection: executionStarted ? "verified" : "failed",
+          sandboxObservation: !executionStarted ? "not-run"
+            : code === "driver-probe-timeout" ? "timeout" : "protocol-violation",
+          status: "failed",
+          failureCode: code,
+          durationMs: 0,
+          userDriverCodeExecuted: executionStarted,
+          trustedImportCompletion: false,
+        });
+      }
+    }
     let failureCode: DesktopStationDriverProbeFailureCode | undefined = results
       .find((result) => result.status === "failed")?.failureCode;
     const bundleAfter = structuredClone(this.options.revisionService.getVerifiedCommittedRevisionBundle(input.stationRevisionId));
@@ -205,7 +284,8 @@ export class DesktopStationDriverProbeService {
       throw new Error("Station driver probe ID is invalid.");
     }
     return {
-      schemaVersion: "qdevbot.station-driver-probe/2",
+      schemaVersion: (bundle.packageDrivers?.length ?? 0) > 0
+        ? "qdevbot.station-driver-probe/3" : "qdevbot.station-driver-probe/2",
       probeId,
       stationId: input.stationId,
       stationRevisionId: input.stationRevisionId,
@@ -244,7 +324,8 @@ export class DesktopStationDriverProbeService {
     bundle: DesktopStationVerifiedRevisionBundle,
     failureCode: Exclude<DesktopStationDriverProbeFailureCode, "runtime-mismatch" | "revision-mismatch">,
   ): DesktopStationDriverProbeResult[] {
-    return bundle.drivers.map((driver) => ({
+    return [
+      ...bundle.drivers.map((driver) => ({
       driverRevisionId: driver.binding.driverRevisionId,
       sourceSha256: driver.binding.sourceSha256,
       moduleName: driver.binding.moduleName,
@@ -256,7 +337,26 @@ export class DesktopStationDriverProbeService {
       durationMs: 0,
       userDriverCodeExecuted: false,
       trustedImportCompletion: false,
-    }));
+      } as const)),
+      ...(bundle.packageDrivers ?? []).map((driver) => ({
+        artifactKind: "installed-package" as const,
+        driverRevisionId: driver.binding.driverRevisionId,
+        authoritySha256: driver.binding.authoritySha256,
+        moduleSourceSha256: driver.driverManifest.authority.moduleSourceSha256,
+        runtimeFingerprintHash: driver.binding.runtimeFingerprintHash,
+        distribution: driver.driverManifest.authority.distribution,
+        version: driver.driverManifest.authority.version,
+        moduleName: driver.binding.moduleName,
+        className: driver.binding.className,
+        staticInspection: "failed" as const,
+        sandboxObservation: "not-run" as const,
+        status: "failed" as const,
+        failureCode,
+        durationMs: 0,
+        userDriverCodeExecuted: false,
+        trustedImportCompletion: false as const,
+      })),
+    ];
   }
 
   private assertStationAuthority(
@@ -273,6 +373,28 @@ export class DesktopStationDriverProbeService {
       dependencies: driver.binding.dependencies,
     }));
     const actualDrivers = (station.drivers ?? []).map(({ probeStatus: _probeStatus, ...driver }) => driver);
+    const expectedPackageDrivers = (bundle.packageDrivers ?? []).map((driver) => ({
+      artifactKind: "installed-package" as const,
+      driverRevisionId: driver.binding.driverRevisionId,
+      authoritySha256: driver.binding.authoritySha256,
+      authority: structuredClone(driver.driverManifest.authority),
+      reviewedDigest: driver.binding.reviewedDigest,
+      capabilityRevisionId: driver.binding.capabilityRevisionId,
+      moduleName: driver.binding.moduleName,
+      className: driver.binding.className,
+      dependencies: driver.binding.dependencies,
+      runtimeFingerprintHash: driver.binding.runtimeFingerprintHash,
+      distribution: driver.driverManifest.authority.distribution,
+      version: driver.driverManifest.authority.version,
+      driverManifestSha256: sha256(canonicalJson(driver.driverManifest)),
+      attachmentReviewSha256: sha256(canonicalJson(driver.review)),
+      reviewEvidenceSha256: packageReviewEvidenceSha256(driver),
+      capabilitiesSha256: packageCapabilitiesSha256(driver.capabilities),
+      capabilities: driver.binding.capabilities,
+    })).sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
+    const actualPackageDrivers = (station.packageDrivers ?? [])
+      .map(({ probeStatus: _probeStatus, ...driver }) => driver)
+      .sort((left, right) => left.driverRevisionId.localeCompare(right.driverRevisionId));
     if (
       station.stationId !== input.stationId || station.stationRevisionId !== input.stationRevisionId ||
       station.stationRevisionManifestSha256 !== bundle.manifestSha256 ||
@@ -280,7 +402,8 @@ export class DesktopStationDriverProbeService {
       station.promotion?.stationId !== input.stationId || station.promotion.stationRevisionId !== input.stationRevisionId ||
       station.promotion.manifestSha256 !== bundle.manifestSha256 ||
       station.promotion.runtimeFingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
-      canonicalJson(actualDrivers) !== canonicalJson(expectedDrivers)
+      canonicalJson(actualDrivers) !== canonicalJson(expectedDrivers) ||
+      canonicalJson(actualPackageDrivers) !== canonicalJson(expectedPackageDrivers)
     ) throw new Error("Station driver probe does not match the immutable Station Library authority.");
   }
 

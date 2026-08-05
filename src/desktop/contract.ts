@@ -142,6 +142,7 @@ export interface DesktopStationLibraryPackageDriver {
   artifactKind: "installed-package";
   driverRevisionId: string;
   authoritySha256: string;
+  authority: DesktopInstalledPackageDriverAuthority;
   reviewedDigest: string;
   capabilityRevisionId: string;
   moduleName: string;
@@ -330,7 +331,8 @@ export interface DesktopDriverProbeSandboxAttestation {
   verifiedAt: string;
 }
 
-export interface DesktopStationDriverProbeResult {
+export interface DesktopStationSourceDriverProbeResult {
+  artifactKind?: "source";
   driverRevisionId: string;
   sourceSha256: string;
   moduleName: string;
@@ -346,8 +348,31 @@ export interface DesktopStationDriverProbeResult {
   trustedImportCompletion: false;
 }
 
+export interface DesktopStationPackageDriverProbeResult {
+  artifactKind: "installed-package";
+  driverRevisionId: string;
+  authoritySha256: string;
+  moduleSourceSha256: string;
+  runtimeFingerprintHash: string;
+  distribution: string;
+  version: string;
+  moduleName: string;
+  className: string;
+  staticInspection: "verified" | "failed";
+  sandboxObservation: "not-run" | "clean-exit" | "nonzero-exit" | "timeout" | "protocol-violation";
+  status: "observed" | "failed";
+  failureCode?: Exclude<DesktopStationDriverProbeFailureCode, "runtime-mismatch" | "revision-mismatch">;
+  durationMs: number;
+  userDriverCodeExecuted: boolean;
+  trustedImportCompletion: false;
+}
+
+export type DesktopStationDriverProbeResult =
+  | DesktopStationSourceDriverProbeResult
+  | DesktopStationPackageDriverProbeResult;
+
 export interface DesktopStationDriverProbeEvidence {
-  schemaVersion: "qdevbot.station-driver-probe/2";
+  schemaVersion: "qdevbot.station-driver-probe/2" | "qdevbot.station-driver-probe/3";
   probeId: string;
   stationId: string;
   stationRevisionId: string;

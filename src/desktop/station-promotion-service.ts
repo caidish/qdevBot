@@ -444,6 +444,7 @@ export class DesktopStationPromotionService {
         artifactKind: "installed-package" as const,
         driverRevisionId: driver.binding.driverRevisionId,
         authoritySha256: driver.binding.authoritySha256,
+        authority: structuredClone(authority),
         reviewedDigest: driver.binding.reviewedDigest,
         capabilityRevisionId: driver.binding.capabilityRevisionId,
         moduleName: driver.binding.moduleName,

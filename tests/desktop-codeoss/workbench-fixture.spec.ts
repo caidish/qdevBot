@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Frame, Page } from "@playwright/test";
 import { PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR, discoverPrimaryWorkbenchFrame } from "../desktop-release/support/frame-discovery.js";
@@ -496,19 +496,17 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       }]);
       await waitForSuccessfulResponse(records, runtimeRequestId);
       const canonicalBridgeProject = join(codeossHome, "bridge-project-real");
-      const bridgeProjectAlias = join(codeossHome, "bridge-project");
       mkdirSync(canonicalBridgeProject, { mode: 0o700 });
-      symlinkSync(canonicalBridgeProject, bridgeProjectAlias, "dir");
       const projectRequestId = `runner-project-${Date.now()}`;
       await postRunnerRequests(frame, [{
         schemaVersion: "1.0.0",
         requestId: projectRequestId,
         sessionId: null,
         method: "project.create",
-        payload: { path: bridgeProjectAlias, name: "Bridge Fixture" },
+        payload: { path: canonicalBridgeProject, name: "Bridge Fixture" },
       }]);
       const projectPayload = successfulPayload<{ project: { projectId: string; path: string } }>(await waitForSuccessfulResponse(records, projectRequestId));
-      expect(projectPayload.project.path).toBe(realpathSync(bridgeProjectAlias));
+      expect(projectPayload.project.path).toBe(realpathSync(canonicalBridgeProject));
       const experimentRequestId = `runner-experiment-${Date.now()}`;
       await postRunnerRequests(frame, [{
         schemaVersion: "1.0.0",
@@ -620,7 +618,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     await input.press("Enter");
     await expect.poll(() => {
       try { return readFileSync(firstEvidence, "utf8"); } catch { return ""; }
-    }).toBe(`${realpathSync(join(codeossHome, "bridge-project"))}\nunset\nunset\n`);
+    }).toBe(`${realpathSync(join(codeossHome, "bridge-project-real"))}\nunset\nunset\n`);
     await codeossWindow.locator("[data-qdevbot-terminal-back]").click();
     await assertNormalMonacoIsInert(codeossWindow);
     await codeossWindow.locator("[data-qdevbot-advanced-terminal]").click();

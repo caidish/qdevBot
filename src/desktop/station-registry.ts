@@ -63,6 +63,7 @@ export interface DesktopStationSnapshot {
   controlDescriptorHash: string;
   safetyProvider: { providerId: string; providerRevision: string };
   driverSources: DesktopFrozenDriverSource[];
+  packageDrivers?: DesktopStationLibraryPackageDriver[];
   interpreter: string;
   dependencies: string[];
   endpoint: Omit<DesktopMcpEndpoint, "headers">;
@@ -263,7 +264,8 @@ function assertDriverProbeEvidence(evidence: DesktopStationDriverProbeEvidence):
   ];
   if (
     !evidence || typeof evidence !== "object" || !exactObjectKeys(evidence, required, ["sandbox", "failureCode"]) ||
-    evidence.schemaVersion !== "qdevbot.station-driver-probe/2" || !UUID_PATTERN.test(evidence.probeId) ||
+    !["qdevbot.station-driver-probe/2", "qdevbot.station-driver-probe/3"].includes(evidence.schemaVersion) ||
+    !UUID_PATTERN.test(evidence.probeId) ||
     !STATION_ID_PATTERN.test(evidence.stationId) || !SHA256_PATTERN.test(evidence.stationRevisionId) ||
     !SHA256_PATTERN.test(evidence.manifestSha256) || !SHA256_PATTERN.test(evidence.runtimeFingerprintHash) ||
     !SHA256_PATTERN.test(evidence.stationAuthoritySha256) ||
@@ -276,6 +278,11 @@ function assertDriverProbeEvidence(evidence: DesktopStationDriverProbeEvidence):
     evidence.deviceAccessAllowed !== false || evidence.subprocessAllowed !== false ||
     (evidence.failureCode !== undefined && !DRIVER_PROBE_FAILURE_CODES.has(evidence.failureCode))
   ) throw new Error("Station driver probe evidence is invalid or contains a forbidden claim.");
+  const packageResults = evidence.drivers.filter((result) => result.artifactKind === "installed-package");
+  if (
+    (evidence.schemaVersion === "qdevbot.station-driver-probe/2" && packageResults.length > 0) ||
+    (evidence.schemaVersion === "qdevbot.station-driver-probe/3" && packageResults.length === 0)
+  ) throw new Error("Station driver probe evidence version does not match its driver artifacts.");
   if (evidence.sandbox) {
     const sandbox = evidence.sandbox;
     if (
@@ -292,14 +299,9 @@ function assertDriverProbeEvidence(evidence: DesktopStationDriverProbeEvidence):
     ) throw new Error("Station driver probe sandbox evidence is invalid.");
   }
   for (const result of evidence.drivers) {
-    if (
-      !result || typeof result !== "object" ||
-      !exactObjectKeys(result, [
-        "driverRevisionId", "sourceSha256", "moduleName", "className", "staticInspection", "sandboxObservation",
-        "status", "durationMs", "userDriverCodeExecuted", "trustedImportCompletion",
-      ], ["failureCode"]) ||
-      !SHA256_PATTERN.test(result.driverRevisionId) || !SHA256_PATTERN.test(result.sourceSha256) ||
-      !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(result.moduleName) ||
+    const commonInvalid = !result || typeof result !== "object" ||
+      !SHA256_PATTERN.test(result.driverRevisionId) ||
+      !/^[A-Za-z_][A-Za-z0-9_]{0,127}(?:\.[A-Za-z_][A-Za-z0-9_]{0,127}){0,15}$/.test(result.moduleName) ||
       !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(result.className) ||
       !["verified", "failed"].includes(result.staticInspection) ||
       !["not-run", "clean-exit", "nonzero-exit", "timeout", "protocol-violation"].includes(result.sandboxObservation) ||
@@ -311,8 +313,28 @@ function assertDriverProbeEvidence(evidence: DesktopStationDriverProbeEvidence):
         result.failureCode !== undefined || result.userDriverCodeExecuted !== true
       )) ||
       (result.status === "failed" && result.failureCode === undefined) ||
-      (result.staticInspection === "failed" && result.sandboxObservation !== "not-run")
-    ) throw new Error("Station driver probe result is invalid.");
+      (result.staticInspection === "failed" && result.sandboxObservation !== "not-run");
+    if (commonInvalid) throw new Error("Station driver probe result is invalid.");
+    if (result.artifactKind === "installed-package") {
+      if (
+        !exactObjectKeys(result, [
+          "artifactKind", "driverRevisionId", "authoritySha256", "moduleSourceSha256", "runtimeFingerprintHash",
+          "distribution", "version", "moduleName", "className", "staticInspection", "sandboxObservation", "status",
+          "durationMs", "userDriverCodeExecuted", "trustedImportCompletion",
+        ], ["failureCode"]) ||
+        ![result.authoritySha256, result.moduleSourceSha256, result.runtimeFingerprintHash]
+          .every((value) => SHA256_PATTERN.test(value)) ||
+        !/^[a-z0-9][a-z0-9.-]{0,127}$/.test(result.distribution) ||
+        !result.version || result.version.length > 256 || /[\u0000-\u001f\u007f]/.test(result.version)
+      ) throw new Error("Station package driver probe result is invalid.");
+    } else if (
+      !exactObjectKeys(result, [
+        "driverRevisionId", "sourceSha256", "moduleName", "className", "staticInspection", "sandboxObservation",
+        "status", "durationMs", "userDriverCodeExecuted", "trustedImportCompletion",
+      ], ["artifactKind", "failureCode"]) ||
+      (result.artifactKind !== undefined && result.artifactKind !== "source") ||
+      !SHA256_PATTERN.test(result.sourceSha256)
+    ) throw new Error("Station source driver probe result is invalid.");
   }
   const anyExecuted = evidence.drivers.some((driver) => driver.userDriverCodeExecuted);
   if (
@@ -497,20 +519,38 @@ export class DesktopStationRegistry {
     ) throw new Error("Station driver probe evidence does not match the immutable Library authority.");
     const evidence = structuredClone(input.evidence);
     const results = new Map(evidence.drivers.map((driver) => [driver.driverRevisionId, driver]));
-    if (results.size !== evidence.drivers.length || (record.drivers ?? []).length !== evidence.drivers.length) {
+    if (
+      results.size !== evidence.drivers.length ||
+      (record.drivers ?? []).length + (record.packageDrivers ?? []).length !== evidence.drivers.length
+    ) {
       throw new Error("Station driver probe evidence does not cover the exact Library driver set.");
     }
     const drivers = (record.drivers ?? []).map((driver) => {
       const result = results.get(driver.driverRevisionId);
       if (
-        !result || result.sourceSha256 !== driver.sourceSha256 || result.moduleName !== driver.moduleName ||
+        !result || result.artifactKind === "installed-package" || result.sourceSha256 !== driver.sourceSha256 ||
+        result.moduleName !== driver.moduleName ||
         result.className !== driver.className
       ) throw new Error("Station driver probe result does not match the immutable driver binding.");
       let probeStatus: DesktopStationLibraryDriver["probeStatus"] = result.status === "observed" ? "observed" : "failed";
       if (evidence.failureCode === "runtime-mismatch" || evidence.failureCode === "revision-mismatch") probeStatus = "stale";
       return { ...driver, probeStatus };
     });
-    if (evidence.status === "observed" && drivers.some((driver) => driver.probeStatus !== "observed")) {
+    const packageDrivers = (record.packageDrivers ?? []).map((driver) => {
+      const result = results.get(driver.driverRevisionId);
+      if (
+        !result || result.artifactKind !== "installed-package" || result.authoritySha256 !== driver.authoritySha256 ||
+        result.runtimeFingerprintHash !== driver.runtimeFingerprintHash || result.distribution !== driver.distribution ||
+        result.version !== driver.version || result.moduleName !== driver.moduleName || result.className !== driver.className
+      ) throw new Error("Station package driver probe result does not match the immutable driver binding.");
+      let probeStatus: DesktopStationLibraryPackageDriver["probeStatus"] = result.status === "observed" ? "observed" : "failed";
+      if (evidence.failureCode === "runtime-mismatch" || evidence.failureCode === "revision-mismatch") probeStatus = "stale";
+      return { ...driver, probeStatus };
+    });
+    if (
+      evidence.status === "observed" &&
+      [...drivers, ...packageDrivers].some((driver) => driver.probeStatus !== "observed")
+    ) {
       throw new Error("Observed Station driver probe evidence is incomplete.");
     }
     // Arbitrary Python can terminate its interpreter before the verifier returns.
@@ -526,6 +566,7 @@ export class DesktopStationRegistry {
     let next: DesktopStationRecord = {
       ...record,
       drivers,
+      packageDrivers,
       controlReadiness,
       promotion,
       driverProbe: evidence,
@@ -964,6 +1005,7 @@ export class DesktopStationRegistry {
         ...record,
         controlReadiness: record.controlReadiness === "ready" ? "driver-unverified" : record.controlReadiness,
         drivers: (record.drivers ?? []).map((driver) => ({ ...driver, probeStatus: "stale" as const })),
+        packageDrivers: (record.packageDrivers ?? []).map((driver) => ({ ...driver, probeStatus: "stale" as const })),
         driverProbe: undefined,
         driverProbeReceipt: undefined,
       };
@@ -972,7 +1014,8 @@ export class DesktopStationRegistry {
     }
     if (record.stationType === "local" && record.controlReadiness === "ready" && (
       record.executionTrustStatus !== "authorized" || record.driverProbe?.status !== "observed" ||
-      record.drivers?.some((driver) => driver.probeStatus !== "observed")
+      record.drivers?.some((driver) => driver.probeStatus !== "observed") ||
+      record.packageDrivers?.some((driver) => driver.probeStatus !== "observed")
     )) {
       const downgraded = record.driverProbe?.status === "observed"
         ? this.staleDriverProbe(record)
@@ -1020,6 +1063,7 @@ export class DesktopStationRegistry {
       && station.stationId.startsWith("qdst_")
       && station.driverProbe?.status === "observed"
       && station.drivers?.every((driver) => driver.probeStatus === "observed")
+      && (station.packageDrivers ?? []).every((driver) => driver.probeStatus === "observed")
       && this.observedProbeArtifactsMatch(station, join(this.registryPath, station.stationId))
       && this.executionAuthorizationArtifactsMatch(station, join(this.registryPath, station.stationId));
     if (!bundledPinned && !exactAuthorized) {
@@ -1063,6 +1107,7 @@ export class DesktopStationRegistry {
       controlDescriptorHash: station.controlDescriptorHash,
       safetyProvider: structuredClone(station.safetyProvider),
       driverSources,
+      packageDrivers: station.packageDrivers ? structuredClone(station.packageDrivers) : undefined,
       interpreter: runtime.interpreter,
       dependencies: [...runtime.dependencies].sort(),
       endpoint,
@@ -1119,11 +1164,23 @@ export class DesktopStationRegistry {
         (record.driverSources ?? []).length !== (record.drivers ?? []).length
       ) return false;
       const sources = new Map((record.driverSources ?? []).map((source) => [source.relativePath, source]));
-      return (record.drivers ?? []).every((driver) => {
+      const sourceArtifactsMatch = (record.drivers ?? []).every((driver) => {
         const relativePath = `${driver.moduleName}.py`;
         const source = sources.get(relativePath);
         return Boolean(source) && source!.path === join(stationPath, "drivers", relativePath) &&
           source!.sha256 === driver.sourceSha256 && hashFile(source!.path) === driver.sourceSha256;
+      });
+      if (!sourceArtifactsMatch) return false;
+      const packageResults = new Map((record.driverProbe?.drivers ?? [])
+        .filter((result) => result.artifactKind === "installed-package")
+        .map((result) => [result.driverRevisionId, result]));
+      if (packageResults.size !== (record.packageDrivers ?? []).length) return false;
+      if ((record.packageDrivers?.length ?? 0) > 0 && !this.driverProbeRuntimeVerifier?.(structuredClone(record))) return false;
+      return (record.packageDrivers ?? []).every((driver) => {
+        const result = packageResults.get(driver.driverRevisionId);
+        return Boolean(result) && result!.authoritySha256 === driver.authoritySha256 &&
+          result!.runtimeFingerprintHash === driver.runtimeFingerprintHash && result!.distribution === driver.distribution &&
+          result!.version === driver.version && result!.moduleName === driver.moduleName && result!.className === driver.className;
       });
     } catch {
       return false;
@@ -1227,6 +1284,7 @@ export class DesktopStationRegistry {
       controlReadiness,
       promotion,
       drivers: (record.drivers ?? []).map((driver) => ({ ...driver, probeStatus: "stale" as const })),
+      packageDrivers: (record.packageDrivers ?? []).map((driver) => ({ ...driver, probeStatus: "stale" as const })),
       driverProbe: {
         ...previous,
         status: "failed",
