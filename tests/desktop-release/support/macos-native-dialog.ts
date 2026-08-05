@@ -68,10 +68,20 @@ on run argv
   set processId to (item 1 of argv) as integer
   set processRef to exactProcess(processId)
   tell application "System Events"
-    tell processRef
-      set frontmost to true
-      keystroke "w" using {command down}
-    end tell
+    set frontmost of processRef to true
+    try
+      tell window 1 of processRef to perform action "AXRaise"
+    end try
+    set exactFrontmost to false
+    repeat with attempt from 1 to 50
+      if (unix id of (first process whose frontmost is true)) is processId then
+        set exactFrontmost to true
+        exit repeat
+      end if
+      delay 0.1
+    end repeat
+    if not exactFrontmost then error "Exact QDevBot process did not become frontmost"
+    tell processRef to keystroke "w" using {command down}
   end tell
 end run
 `;

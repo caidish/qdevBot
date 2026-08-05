@@ -25,7 +25,7 @@
  
  	constructor(
  		private readonly mainProcessNodeIpcServer: NodeIPCServer,
-@@ -764,6 +766,7 @@
+@@ -775,6 +777,7 @@
  				return app.handleProtocolUrl(windowsMainService, dialogMainService, urlService, uri, options);
  			}
  		});
@@ -33,7 +33,7 @@
  
  		const activeWindowManager = this._register(new ActiveWindowManager({
  			onDidOpenMainWindow: nativeHostMainService.onDidOpenMainWindow,
-@@ -779,8 +782,116 @@
+@@ -790,8 +793,116 @@
  		this._register(new ElectronURLListener(initialProtocolUrls?.urls, urlService, windowsMainService, this.environmentMainService, this.productService, this.logService));
  
  		return initialProtocolUrls;
@@ -150,7 +150,7 @@
  	private setupManagedRemoteResourceUrlHandler(mainProcessElectronServer: ElectronIPCServer) {
  		const notFound = (): Electron.ProtocolResponse => ({ statusCode: 404, data: 'Not found' });
  		const remoteResourceChannel = new Lazy(() => mainProcessElectronServer.getChannel(
-@@ -994,6 +1072,15 @@
+@@ -1005,6 +1083,15 @@
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
  		if (this.productService.applicationName === 'qdevbot-desktop' && !isQdevbotDesktopURL(uri)) {
  			this.logService.warn('QDevBot rejected an invalid or unauthorized protocol URL.');

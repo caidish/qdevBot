@@ -472,6 +472,29 @@ describe("primary Workbench executable source architecture", () => {
     expect(nativeCloseMethods[0].getText(menubar)).toContain("window?.win?.close()");
   });
 
+  it("WB-HOST-02 owns exact macOS Command-W before nested WebContents can consume it", () => {
+    const application = sourceFile(applicationPath);
+    const inputListeners = calls(application, "on").filter((call) => (
+      ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "before-input-event"
+    ));
+    expect(inputListeners, "QDevBot must register one native input boundary for every WebContents").toHaveLength(1);
+    const listener = inputListeners[0];
+    let guard: ts.Node | undefined = listener.parent;
+    while (guard && !ts.isIfStatement(guard)) guard = guard.parent;
+    expect(guard?.getText(application)).toContain("this.productService.applicationName === 'qdevbot-desktop' && isMacintosh");
+    const source = listener.getText(application);
+    for (const required of [
+      "input.type !== 'keyDown'",
+      "input.key.toLowerCase() !== 'w'",
+      "!input.meta",
+      "input.control || input.alt || input.shift || input.isAutoRepeat",
+      "BrowserWindow.fromWebContents(contents)",
+      "BrowserWindow.fromWebContents(contents.hostWebContents)",
+      "event.preventDefault()",
+      "owner.close()",
+    ]) expect(source).toContain(required);
+  });
+
   it("WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work", () => {
     const host = sourceFile(hostPath);
     const imports = host.statements.filter(ts.isImportDeclaration).map((node) => ({

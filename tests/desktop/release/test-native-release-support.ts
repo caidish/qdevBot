@@ -272,6 +272,8 @@ describe("native Code OSS release support", () => {
       .map((name) => readFileSync(new URL(`../../desktop-release/e2e/${name}.spec.ts`, import.meta.url), "utf8"))
       .join("\n");
     expect(dialogSource).toContain("export function closeQdevbotNativeWindow");
+    expect(dialogSource).toContain("unix id of (first process whose frontmost is true)");
+    expect(dialogSource).toContain("Exact QDevBot process did not become frontmost");
     expect(dialogSource).toContain('keystroke "w" using {command down}');
     expect(closeJourneys).not.toContain('keyboard.press("Meta+W")');
     expect(closeJourneys.match(/closeQdevbotNativeWindow/g)).toHaveLength(6);

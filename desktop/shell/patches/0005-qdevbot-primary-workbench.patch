@@ -165,7 +165,24 @@
  	private configureSession(): void {
  
  		//#region Security related measures (https://electronjs.org/docs/tutorial/security)
-@@ -878,6 +992,10 @@
+@@ -400,5 +514,16 @@
+ 		app.on('web-contents-created', (event, contents) => {
+ 
++			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
++				contents.on('before-input-event', (event, input) => {
++					if (input.type !== 'keyDown' || input.key.toLowerCase() !== 'w' || !input.meta || input.control || input.alt || input.shift || input.isAutoRepeat) return;
++					const owner = BrowserWindow.fromWebContents(contents)
++						?? BrowserWindow.fromWebContents(contents.hostWebContents);
++					if (!owner) return;
++					event.preventDefault();
++					owner.close();
++				});
++			}
++
+ 			// Auxiliary Window: delegate to `AuxiliaryWindow` class
+ 			if (contents?.opener?.url.startsWith(`${Schemas.vscodeFileResource}://${VSCODE_AUTHORITY}/`)) {
+ 				this.logService.trace('[aux window]  app.on("web-contents-created"): Registering auxiliary window');
+@@ -878,6 +1003,10 @@
  
  	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
