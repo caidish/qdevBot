@@ -178,34 +178,52 @@ function isInside(root: string, candidate: string): boolean {
   return back !== "" && back !== ".." && !back.startsWith(`..${sep}`) && !back.startsWith(sep);
 }
 
-function findFiles(root: string, name: string): string[] {
+function pathDisappeared(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+}
+
+function scanFiles(root: string, matches: (entry: string) => boolean): string[] {
   const result: string[] = [];
   const visit = (directory: string) => {
-    for (const entry of readdirSync(directory)) {
+    let entries: string[];
+    try {
+      entries = readdirSync(directory);
+    } catch (error) {
+      if (pathDisappeared(error)) return;
+      throw error;
+    }
+    for (const entry of entries) {
       const path = join(directory, entry);
-      const info = lstatSync(path);
+      let info: ReturnType<typeof lstatSync>;
+      try {
+        info = lstatSync(path);
+      } catch (error) {
+        // Project metadata uses atomic temporary-file replacement. A name
+        // observed by readdir may legitimately disappear before lstat.
+        if (pathDisappeared(error)) continue;
+        throw error;
+      }
       if (info.isSymbolicLink()) continue;
       if (info.isDirectory()) visit(path);
-      else if (info.isFile() && basename(path) === name) result.push(realpathSync(path));
+      else if (info.isFile() && matches(entry)) {
+        try {
+          result.push(realpathSync(path));
+        } catch (error) {
+          if (!pathDisappeared(error)) throw error;
+        }
+      }
     }
   };
   visit(root);
   return result;
 }
 
+function findFiles(root: string, name: string): string[] {
+  return scanFiles(root, (entry) => basename(entry) === name);
+}
+
 function findMatchingFiles(root: string, pattern: RegExp): string[] {
-  const result: string[] = [];
-  const visit = (directory: string) => {
-    for (const entry of readdirSync(directory)) {
-      const path = join(directory, entry);
-      const info = lstatSync(path);
-      if (info.isSymbolicLink()) continue;
-      if (info.isDirectory()) visit(path);
-      else if (info.isFile() && pattern.test(entry)) result.push(realpathSync(path));
-    }
-  };
-  visit(root);
-  return result;
+  return scanFiles(root, (entry) => pattern.test(entry));
 }
 
 export function readIsolatedOperationLedger(releaseHome: string, options: { allowAbsent?: boolean } = {}): OperationLedgerEntry[] {

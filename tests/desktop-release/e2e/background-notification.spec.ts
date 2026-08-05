@@ -15,7 +15,6 @@ import {
   readIsolatedOperationLedger,
   terminalSafetyOperationsSince,
 } from "../support/native-faults.js";
-import { closeQdevbotNativeWindow } from "../support/macos-native-dialog.js";
 import { readIsolatedSupervisorProcess, rejectDevelopmentWindow, test, expect, waitForZeroWindows } from "../support/native-app.js";
 import { NATIVE_SAFETY_SELECTORS } from "../support/primary-workbench.js";
 import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
@@ -81,7 +80,11 @@ test("WB-PKG-NOTIFY-01 clears baseline then delivers approval/completion/failure
     const { sessionId } = await ensureActiveTutorialControl(webview);
     const projectRoot = findIsolatedProjectRoot(releaseHome);
     await webview.getByTestId("tutorial-send-prompt").click();
-    closeQdevbotNativeWindow(applicationPid);
+    await nativeApp.evaluate(({ BrowserWindow }) => {
+      const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed() && candidate.isVisible());
+      if (windows.length !== 1) throw new Error(`Expected one visible QDevBot window to close; found ${windows.length}`);
+      windows[0].close();
+    });
     await waitForZeroWindows(nativeApp);
     const cards = await waitForQdevbotNotificationCards((current) => current.some((card) => FAMILY.approval.test(card.label)), 60_000);
     const labels = cards.map((card) => card.label);

@@ -23,22 +23,45 @@ function runHelper(command: "state" | "list" | "dismiss" | "activate", args: str
   return execFileSync(helperBinary, [command, ...args], { encoding: "utf8", timeout: 20_000 }).trim();
 }
 
+function notificationCardAlreadyGone(error: unknown): boolean {
+  const failure = error as { message?: unknown; stderr?: unknown };
+  const stderr = typeof failure.stderr === "string" ? failure.stderr
+    : Buffer.isBuffer(failure.stderr) ? failure.stderr.toString("utf8")
+      : "";
+  return `${typeof failure.message === "string" ? failure.message : ""}\n${stderr}`
+    .includes("QDevBot notification card identity is no longer present");
+}
+
 function notificationCenterIsOpen(): boolean {
   const state = JSON.parse(runHelper("state")) as { open?: unknown };
   return state.open === true;
 }
 
-function openNotificationCenter(): void {
-  if (notificationCenterIsOpen()) return;
+function toggleNotificationCenter(): void {
   execFileSync("/usr/bin/osascript", [
     "-e",
     'tell application "System Events" to tell process "ControlCenter" to click menu bar item 1 of menu bar 1',
   ], { encoding: "utf8", timeout: 20_000 });
+}
+
+function openNotificationCenter(): void {
+  if (notificationCenterIsOpen()) return;
+  toggleNotificationCenter();
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
     if (notificationCenterIsOpen()) return;
   }
   throw new Error("Could not open the macOS Notification Center history panel");
+}
+
+function closeNotificationCenter(): void {
+  if (!notificationCenterIsOpen()) return;
+  toggleNotificationCenter();
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (!notificationCenterIsOpen()) return;
+  }
+  throw new Error("Could not close the macOS Notification Center history panel");
 }
 
 export function readQdevbotNotificationCards(): QdevbotNotificationCard[] {
@@ -60,10 +83,22 @@ export function readQdevbotNotificationLabels(): string[] {
 }
 
 export async function clearQdevbotNotifications(timeoutMs = 15_000): Promise<void> {
-  for (const card of readQdevbotNotificationCards()) runHelper("dismiss", [card.identity, card.label]);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (readQdevbotNotificationLabels().length === 0) return;
+    const cards = readQdevbotNotificationCards();
+    if (cards.length === 0) {
+      closeNotificationCenter();
+      return;
+    }
+    for (const card of cards) {
+      try {
+        runHelper("dismiss", [card.identity, card.label]);
+      } catch (error) {
+        // Activation or macOS grouping can replace a card between list and
+        // dismiss. Re-list until the QDevBot baseline is actually empty.
+        if (!notificationCardAlreadyGone(error)) throw error;
+      }
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`Could not clear the QDevBot notification baseline; ${readQdevbotNotificationLabels().length} label(s) remain`);

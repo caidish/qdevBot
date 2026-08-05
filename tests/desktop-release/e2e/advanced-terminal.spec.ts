@@ -61,8 +61,11 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
     await expect(appWindow.locator("[data-qdevbot-terminal-title]")).toContainText(basename(projectRoot));
   });
 
-  test("removes secrets from PTY environment and preserves the PTY across Back", async ({ appWindow, releaseHome }) => {
+  test("removes secrets from PTY environment and preserves the PTY across Back", async ({ appWindow, qdevbotWebview, releaseHome }) => {
+    await ensureActiveTutorialControl(qdevbotWebview);
     const projectRoot = findIsolatedProjectRoot(releaseHome);
+    await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
+    await expect(appWindow.locator("#qdevbot-primary-workbench")).toHaveAttribute("data-qdevbot-state", "terminal");
     const environmentProof = join(projectRoot, ".qdevbot", "terminal-environment.txt");
     const secretNames = "API_KEY|BASE_URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE|QDEVBOT_HOST_CAPABILITY";
     const environmentProbe = Buffer.from(

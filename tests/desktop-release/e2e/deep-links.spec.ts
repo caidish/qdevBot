@@ -58,8 +58,10 @@ test.describe.serial("WB-PKG-DEEP-01 LaunchServices URL handling", () => {
   test("zero-window delivery reopens the same application process and selects once", async ({
     nativeApp,
     appWindow,
+    qdevbotWebview,
     releaseHome,
   }) => {
+    await ensureActiveTutorialControl(qdevbotWebview);
     const target = existingEntityLink(releaseHome);
     const pid = nativeApp.process().pid;
     closeQdevbotNativeWindow(pid);
@@ -77,6 +79,7 @@ test.describe.serial("WB-PKG-DEEP-01 LaunchServices URL handling", () => {
   });
 
   test("malicious URL corpus opens only a branded safe state", async ({ nativeApp, qdevbotWebview, releaseHome }) => {
+    await ensureActiveTutorialControl(qdevbotWebview);
     const corpus = [
       "qdevbot-desktop://open/../../etc/passwd",
       "qdevbot-desktop://user:password@open?projectId=x",

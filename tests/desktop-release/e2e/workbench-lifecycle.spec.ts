@@ -20,6 +20,16 @@ async function waitForApplicationExit(app: ElectronApplication, timeoutMs = 180_
   ]);
 }
 
+async function focusOnlyQdevbotWindow(application: ElectronApplication): Promise<void> {
+  await application.evaluate(({ app, BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed() && window.isVisible());
+    if (windows.length !== 1) throw new Error(`Expected one visible QDevBot window to focus; found ${windows.length}`);
+    app.focus({ steal: true });
+    windows[0].focus();
+  });
+  await expect.poll(() => application.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow() !== null)).toBe(true);
+}
+
 test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Running", async ({
   nativeApp,
   appWindow,
@@ -30,6 +40,7 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   const owner = (await appWindow.locator(NATIVE_SAFETY_SELECTORS.owner).innerText()).trim();
   expect(owner).not.toBe("");
 
+  await focusOnlyQdevbotWindow(nativeApp);
   requestQdevbotNativeQuit(nativeApp.process().pid);
   expect(qdevbotNativeAlertButtons(nativeApp.process().pid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
   clickQdevbotNativeAlertButton(nativeApp.process().pid, "Cancel");
@@ -40,6 +51,7 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
 
   const beforeStop = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
   const beforeIds = new Set(beforeStop.map((entry) => entry.ledgerEntryId));
+  await focusOnlyQdevbotWindow(nativeApp);
   requestQdevbotNativeQuit(nativeApp.process().pid);
   expect(qdevbotNativeAlertButtons(nativeApp.process().pid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
   clickQdevbotNativeAlertButton(nativeApp.process().pid, "Stop then Quit");
@@ -57,6 +69,7 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   expect(supervisorBeforeLeave).not.toBeNull();
   const ledgerBeforeLeave = readIsolatedOperationLedger(releaseHome);
 
+  await focusOnlyQdevbotWindow(leaveRunningApp);
   requestQdevbotNativeQuit(leaveRunningApp.process().pid);
   expect(qdevbotNativeAlertButtons(leaveRunningApp.process().pid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
   clickQdevbotNativeAlertButton(leaveRunningApp.process().pid, "Leave Running");

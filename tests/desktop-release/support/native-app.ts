@@ -23,9 +23,6 @@ type NativeFixtures = {
   appWindow: Page;
   qdevbotWebview: Frame;
   jupyterLabFrame: Frame;
-};
-
-type NativeWorkerFixtures = {
   nativeApp: ElectronApplication;
   releaseHome: string;
   releaseModel: ReleaseModelFixture | null;
@@ -263,10 +260,19 @@ export async function reopenWindowThroughLaunchServices(
   options: { newApplicationInstance?: boolean } = {},
 ): Promise<Page> {
   releaseHome = validatedReleaseHome(releaseHome);
-  const visible = await nativeApp.evaluate(({ BrowserWindow }) =>
-    BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length);
+  const { total, visible } = await nativeApp.evaluate(({ BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed());
+    return { total: windows.length, visible: windows.filter((window) => window.isVisible()).length };
+  });
   if (visible !== 0) throw new Error("LaunchServices reopen requires the zero-visible-window background state");
-  const existing = nativeApp.windows().find((page) => !page.isClosed()) ?? null;
+  if (total > 1) throw new Error(`LaunchServices reopen found ${total} hidden native windows; expected at most one`);
+  // BrowserWindow destruction and Playwright's Page close event are not atomic.
+  // When the native window is already gone, ignore a stale non-closed Page and
+  // wait for the new LaunchServices target instead of returning a dying page.
+  const existing = total === 1
+    ? [...nativeApp.windows()].reverse().find((candidate) => !candidate.isClosed()) ?? null
+    : null;
+  if (total === 1 && !existing) throw new Error("LaunchServices reopen could not resolve the hidden native window");
   const created = existing ? null : nativeApp.waitForEvent("window", { timeout: 30_000 });
   execFileSync("/usr/bin/open", [
     ...(options.newApplicationInstance === false ? [] : ["-n"]),
@@ -282,8 +288,11 @@ export async function reopenWindowThroughLaunchServices(
   return page;
 }
 
-export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
-  releaseHome: [async ({}, use) => {
+export const test = base.extend<NativeFixtures>({
+  // Release oracles intentionally destroy windows, renderers, extension hosts,
+  // kernels, and supervisors. Keep every test on a fresh app and HOME so one
+  // fault boundary cannot make a later oracle pass or fail through shared state.
+  releaseHome: async ({}, use) => {
     const home = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
     mkdirSync(join(home, "tmp"), { recursive: true, mode: 0o700 });
     try {
@@ -293,8 +302,8 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
       await terminateManagedJupyterServer(home);
       rmSync(validatedReleaseHome(home), { recursive: true, force: true });
     }
-  }, { scope: "worker" }],
-  releaseModel: [async ({ releaseHome }, use) => {
+  },
+  releaseModel: async ({ releaseHome }, use) => {
     const suite = process.env.QDEVBOT_RELEASE_SUITE;
     const kind = suite === "native-paid" ? "paid"
       : suite?.startsWith("native-simulated-") || suite === "native-accessibility" ? "deterministic"
@@ -302,15 +311,15 @@ export const test = base.extend<NativeFixtures, NativeWorkerFixtures>({
     const fixture = kind ? await startReleaseModelFixture(kind, releaseHome) : null;
     await use(fixture);
     await fixture?.close();
-  }, { scope: "worker" }],
-  nativeApp: [async ({ releaseHome, releaseModel: _releaseModel }, use) => {
+  },
+  nativeApp: async ({ releaseHome, releaseModel: _releaseModel }, use) => {
     const app = await launchPackagedApplication(releaseHome);
     try {
       await use(app);
     } finally {
       await app.close().catch(() => undefined);
     }
-  }, { scope: "worker" }],
+  },
   appWindow: async ({ nativeApp }, use) => {
     const page = await nativeApp.firstWindow();
     rejectDevelopmentWindow(page);
