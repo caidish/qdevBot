@@ -509,6 +509,13 @@ describe("primary Workbench executable source architecture", () => {
     expect(services).toContain("input.activeProjectPath.split('/')");
   });
 
+  it("WB-A11Y-SRC-01 preserves a system-color focus boundary on native safety actions", () => {
+    const host = sourceFile(hostPath).getText();
+    expect(host).toContain("[data-qdevbot-native-stop]:focus-visible");
+    expect(host).toContain("[data-qdevbot-native-estop]:focus-visible");
+    expect(host).toContain("outline:2px solid Highlight");
+  });
+
   it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {
     const application = sourceFile(applicationPath);
     const inputListeners = calls(application, "on").filter((call) => (

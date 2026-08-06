@@ -36,7 +36,7 @@
  	let attachmentReady: Promise<void> | undefined;
  	const queuedDeliveries: unknown[] = [];
  	const sendToWebview = (message: unknown): void => {
-@@ -155,9 +158,9 @@
+@@ -157,9 +160,9 @@
  				terminalProjectPath.title = project.path;
  				terminalContext.hidden = false;
  				root.setAttribute('data-qdevbot-state', 'terminal');
@@ -48,7 +48,7 @@
  					activeTerminalProjectPath = project.path;
  				}
  			} catch (error) {
-@@ -243,6 +246,95 @@
+@@ -245,6 +248,95 @@
  		rotateBridge(cause);
  		await attachGeneration();
  	};
@@ -144,7 +144,7 @@
  	let extensionRecoveryPending = false;
  	services.registerExtensionHostLifecycle((state) => {
  		if (state === 'failed') {
-@@ -261,7 +353,7 @@
+@@ -263,7 +355,7 @@
  		});
  	});
  
@@ -153,7 +153,7 @@
  		providedViewType: 'qdevbot.primaryWorkbench',
  		title: 'QDevBot Desktop',
  		options: { disableServiceWorker: false },
-@@ -276,8 +368,17 @@
+@@ -278,8 +370,17 @@
  				if (inbound.channel === 'webview-ready') {
 +					hostReloadAlreadyRotated = false;
 -					await attachmentReady;
@@ -172,7 +172,7 @@
  					terminalLauncher.disabled = false;
 +					void startRendererMonitor().catch(error => showFatalError(String((error as Error).message ?? error)));
  					return;
-@@ -309,10 +410,13 @@
+@@ -311,10 +412,13 @@
  			onReload() {
 +				stopRendererMonitor();
  				webviewReady = false;
@@ -191,7 +191,7 @@
 -				});
 +				void rotate(cause).catch(error => showFatalError(String((error as Error).message ?? error)));
  			},
-@@ -319,43 +423,5 @@
+@@ -321,43 +425,5 @@
  			onFatalError(message: string) {
 -				root.setAttribute('data-qdevbot-state', 'fatal');
 -				if (root.querySelector('[data-qdevbot-fatal]')) return;
@@ -236,7 +236,7 @@
  			},
  		},
  	});
-@@ -390,4 +456,5 @@
+@@ -392,4 +458,5 @@
  	});
  	webview.mountTo(slot, services.targetWindow);
 +	startRendererStartupTimeout();

@@ -170,7 +170,7 @@
 
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -286,7 +286,7 @@
+@@ -288,7 +288,7 @@
  				root.setAttribute('data-qdevbot-state', 'skeleton');
  				fatal.remove();
  				void rotate('webview-crash').then(() => {
@@ -179,7 +179,7 @@
  					startRendererStartupTimeout();
  				}).catch(error => {
  					hostReloadAlreadyRotated = false;
-@@ -456,5 +456,6 @@
+@@ -458,5 +458,6 @@
  	});
  	webview.mountTo(slot, services.targetWindow);
 +	slot.querySelector<HTMLIFrameElement>('iframe.webview')?.setAttribute('title', 'QDevBot Desktop application');

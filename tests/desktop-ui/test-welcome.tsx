@@ -104,6 +104,7 @@ describe("WEL: Welcome information architecture", () => {
     expect(screen.getByTestId("action-tutorial")).toBeTruthy();
     expect(screen.getByTestId("action-stations")).toBeTruthy();
     expect(screen.getByTestId("open-settings")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Status notifications" })).toBeTruthy();
     // Secondary flows are collapsed by default.
     expect(screen.queryByTestId("open-project-form")).toBeNull();
     fireEvent.click(screen.getByTestId("action-stations"));

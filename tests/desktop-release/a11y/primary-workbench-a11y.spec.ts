@@ -438,18 +438,26 @@ test("WB-A11Y-AX-01 validates complete macOS AX naming and safety → navigation
   await appWindow.bringToFront();
   await expect(qdevbotWebview.getByTestId("action-open")).toBeVisible();
   const nodes = qdevbotMacOsAxSnapshot(nativeApp.process().pid);
-  const actionable = nodes.filter((node) => ["AXButton", "AXLink", "AXTextField", "AXPopUpButton"].some((role) => node.role.includes(role)) && node.enabled);
-  expect(actionable.length).toBeGreaterThan(0);
-  const unnamed = actionable.filter((node) => !node.name.trim() && !node.description.trim());
+  const systemWindowControls = new Set(["AXCloseButton", "AXFullScreenButton", "AXMinimizeButton"]);
+  const productActionable = nodes.filter((node) =>
+    ["AXButton", "AXLink", "AXTextField", "AXPopUpButton"].some((role) => node.role.includes(role))
+    && node.enabled
+    && !systemWindowControls.has(node.subrole),
+  );
+  expect(productActionable.length).toBeGreaterThan(0);
+  const unnamed = productActionable.filter((node) => !node.name.trim() && !node.description.trim());
   expect(unnamed, `unnamed enabled AX actions: ${JSON.stringify(unnamed)}`).toEqual([]);
   const names = nodes.map((node) => `${node.name} ${node.description}`.trim());
   const indices = {
     safety: names.findIndex((name) => name.includes("Stop Experiment")),
-    navigation: names.findIndex((name) => name.includes("Home") || name.includes("Navigation")),
-    main: names.findIndex((name) => name.includes("Open Project") || name.includes("Get started")),
-    status: names.findIndex((name) => name.includes("Status") || name.includes("Runtime")),
+    navigation: names.findIndex((name) => name.includes("Get started")),
+    main: names.findIndex((name) => name.includes("Open Project")),
+    status: names.findIndex((name) => name.includes("Status notifications")),
   };
-  expect(Object.values(indices).every((index) => index >= 0)).toBe(true);
+  expect(
+    Object.values(indices).every((index) => index >= 0),
+    `missing AX reading-order anchor: ${JSON.stringify({ indices, names })}`,
+  ).toBe(true);
   expect([indices.safety, indices.navigation, indices.main, indices.status]).toEqual([...Object.values(indices)].sort((left, right) => left - right));
   expect(names.join("\n")).not.toMatch(/Explorer|Extensions|Command Palette|Monaco/);
   expect(nodes.filter((node) => /AXHeading|AXLandmark/.test(node.role)).length).toBeGreaterThan(0);
