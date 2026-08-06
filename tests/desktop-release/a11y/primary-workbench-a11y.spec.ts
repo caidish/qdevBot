@@ -344,11 +344,22 @@ async function assertVisibleControlsUnclipped(context: BrowserContext, label: st
         if (intersects) overlaps.push(`${(a.node as HTMLElement).dataset.testid ?? a.node.tagName}/${(b.node as HTMLElement).dataset.testid ?? b.node.tagName}`);
       }
     }
-    return { clipped, overlaps, pageScroll: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+    const documentRight = document.documentElement.clientWidth;
+    const overflowSources = [...document.querySelectorAll("body *")]
+      .map((node) => ({ node, rect: node.getBoundingClientRect() }))
+      .filter(({ rect }) => rect.right > documentRight + 1 || rect.left < -1)
+      .slice(0, 12)
+      .map(({ node, rect }) => {
+        const element = node as HTMLElement;
+        const identity = element.dataset.testid ?? element.getAttribute("aria-label")
+          ?? `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().replace(/\s+/g, ".")}` : ""}`;
+        return `${identity}[${Math.round(rect.left)},${Math.round(rect.right)}]`;
+      });
+    return { clipped, overlaps, overflowSources, pageScroll: document.documentElement.scrollWidth - document.documentElement.clientWidth };
   });
   expect(result.clipped, `${label}: clipped controls`).toEqual([]);
   expect(result.overlaps, `${label}: overlapping controls`).toEqual([]);
-  expect(result.pageScroll, `${label}: page horizontal scroll`).toBeLessThanOrEqual(1);
+  expect(result.pageScroll, `${label}: page horizontal scroll; sources=${result.overflowSources.join(", ")}`).toBeLessThanOrEqual(1);
 }
 
 test("WB-A11Y-AXE-01 has zero serious/critical axe findings across every required product state", async ({ nativeApp, appWindow, qdevbotWebview }) => {

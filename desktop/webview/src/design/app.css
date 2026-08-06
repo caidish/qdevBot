@@ -324,7 +324,10 @@ button:disabled {
 .qdb-runtime-strip {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--qdb-space-4);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .qdb-runtime-item {
@@ -1205,15 +1208,19 @@ button:disabled {
 .qdb-session-strip {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--qdb-space-3);
+  min-width: 0;
   padding: 6px var(--qdb-space-6);
   border-bottom: 1px solid var(--qdb-border);
   background: var(--qdb-bg-subtle);
 }
 
 .qdb-session-strip-item {
+  min-width: 0;
   color: var(--qdb-text-secondary);
   font-size: var(--qdb-font-size-xs);
+  overflow-wrap: anywhere;
 }
 
 .qdb-session-strip-id {
