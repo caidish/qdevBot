@@ -729,6 +729,7 @@ button:disabled {
 .qdb-notebook-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--qdb-space-2);
   padding: 6px var(--qdb-space-3);
   border-bottom: 1px solid var(--qdb-border);

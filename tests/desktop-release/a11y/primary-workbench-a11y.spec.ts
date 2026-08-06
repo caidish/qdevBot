@@ -1,3 +1,5 @@
+import { existsSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import type { Frame, Locator, Page } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame, PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import { qdevbotMacOsAxSnapshot } from "../support/macos-native-dialog.js";
@@ -137,7 +139,9 @@ async function visibleOrdinals(context: BrowserContext, prefix: string): Promise
   return context.locator(INTERACTIVE).evaluateAll((nodes, value) => nodes.filter((node) => {
     const element = node as HTMLElement;
     const style = getComputedStyle(element);
+    const modal = document.querySelector<HTMLDialogElement>("dialog[open]");
     return element.tagName !== "IFRAME" && !element.closest("[inert],[aria-hidden=true]")
+      && (!modal || modal.contains(element))
       && style.display !== "none" && style.visibility !== "hidden" && element.getClientRects().length > 0;
   }).map((node, index) => {
     const ordinal = `${value}-${index}`;
@@ -221,16 +225,23 @@ async function assertActionableInventoryPreserved(
 }
 
 async function activeOrdinal(page: Page, frame: Frame): Promise<string> {
+  await expect.poll(async () => page.evaluate(() => document.activeElement !== document.body), {
+    message: "focus must never settle in the outer body",
+  }).toBe(true);
   const outer = await page.evaluate(() => {
     const active = document.activeElement as HTMLElement | null;
-    return { ordinal: active?.dataset.qdevbotA11yOrdinal ?? "", iframe: active?.tagName === "IFRAME", body: active === document.body };
+    const fallback = active
+      ? `untracked:${active.tagName}:${active.dataset.testid ?? ""}:${active.getAttribute("aria-label") ?? ""}`
+      : "untracked:none";
+    return { ordinal: active?.dataset.qdevbotA11yOrdinal ?? fallback, iframe: active?.tagName === "IFRAME", body: active === document.body };
   });
-  expect(outer.body, "focus must never fall into the outer body").toBe(false);
+  expect(outer.body, "focus must never settle in the outer body").toBe(false);
   if (!outer.iframe) return outer.ordinal;
   return frame.evaluate(() => {
     const active = document.activeElement as HTMLElement | null;
     if (!active || active === document.body) throw new Error("focus fell into the WebApp body");
-    return active.dataset.qdevbotA11yOrdinal ?? "";
+    return active.dataset.qdevbotA11yOrdinal
+      ?? `untracked:${active.tagName}:${active.dataset.testid ?? ""}:${active.getAttribute("aria-label") ?? ""}`;
   });
 }
 
@@ -278,7 +289,8 @@ async function traverseVisibleControls(appWindow: Page, frame: Frame, state: str
   await expect(appWindow.locator('[tabindex]:not([tabindex="0"]):not([tabindex="-1"])'), `${state}: outer tabindex`).toHaveCount(0);
   await expect(frame.locator('[tabindex]:not([tabindex="0"]):not([tabindex="-1"])'), `${state}: WebApp tabindex`).toHaveCount(0);
   const frameElement = primaryFrameElement(appWindow);
-  const frameAvailable = await frameElement.isVisible() && await frameElement.getAttribute("inert") === null;
+  const frameAvailable = await frameElement.isVisible()
+    && await frameElement.evaluate((node) => !node.closest("[inert],[aria-hidden=true]"));
   const outerInventory = await captureActionableInventory(appWindow, `${state}-kbd-outer`);
   await assertActionableInventoryPreserved(appWindow, outerInventory, `${state}: outer actionable inventory`);
   if (frameAvailable) {
@@ -430,7 +442,7 @@ test("WB-A11Y-MODAL-01 traps outer and iframe dialogs, chooses initial focus, ca
   await assertModal(appWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog), stop);
   await ensureActiveTutorialControl(qdevbotWebview);
   const experiment = qdevbotWebview.getByTestId("exp-new");
-  await experiment.focus(); await experiment.press("Enter");
+  await experiment.focus(); await expect(experiment).toBeFocused(); await appWindow.keyboard.press("Enter");
   await assertModal(qdevbotWebview.getByTestId("experiment-create"), experiment);
 });
 
@@ -579,8 +591,12 @@ test("WB-A11Y-TERM-01 focuses a Project-named PTY, reaches Back/safety, preserve
   await assertNormalMonacoIsInert(appWindow);
   await launcher.click();
   await expect(terminal).toBeFocused();
-  await terminal.pressSequentially("echo $QDB_A11Y_PTY"); await terminal.press("Enter");
-  await expect(appWindow.locator(".xterm-accessibility-tree")).toContainText("preserved");
+  const projectPath = (await appWindow.locator("[data-qdevbot-terminal-project-path]").innerText()).trim();
+  const markerName = ".qdevbot-a11y-terminal-preserved";
+  const markerPath = join(projectPath, markerName);
+  await terminal.pressSequentially(`test "$QDB_A11Y_PTY" = preserved && touch ${markerName}`); await terminal.press("Enter");
+  await expect.poll(() => existsSync(markerPath), { message: "reopened terminal must preserve the same PTY environment" }).toBe(true);
+  unlinkSync(markerPath);
   await appWindow.locator("[data-qdevbot-terminal-back]").click();
 });
 
