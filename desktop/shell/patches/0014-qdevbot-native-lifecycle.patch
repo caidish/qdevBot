@@ -167,3 +167,13 @@
  			menubar.append(new MenuItem({ label: 'QDevBot Desktop', submenu: applicationMenu }));
  			if (!this.appMenuInstalled) {
  				this.appMenuInstalled = true;
+
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -456,5 +456,6 @@
+ 	});
+ 	webview.mountTo(slot, services.targetWindow);
++	slot.querySelector<HTMLIFrameElement>('iframe.webview')?.setAttribute('title', 'QDevBot Desktop application');
+ 	startRendererStartupTimeout();
+ 	await safetyChrome.refresh();
+ }

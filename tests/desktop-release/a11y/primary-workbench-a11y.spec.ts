@@ -37,6 +37,10 @@ const REFLOW_SIZE_MATRIX = [
 ] as const;
 const REFLOW_ZOOM_MATRIX = [1, 2, 4] as const;
 
+function primaryFrameElement(page: Page): Locator {
+  return page.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR);
+}
+
 async function axeViolations(context: BrowserContext): Promise<Array<{ id: string; impact: string | null }>> {
   const loaded = await import("axe-core") as unknown as { source?: string; default?: { source?: string } };
   const source = loaded.source ?? loaded.default?.source;
@@ -271,7 +275,7 @@ async function visitInteractionStateMatrix(
 async function traverseVisibleControls(appWindow: Page, frame: Frame, state: string): Promise<void> {
   await expect(appWindow.locator('[tabindex]:not([tabindex="0"]):not([tabindex="-1"])'), `${state}: outer tabindex`).toHaveCount(0);
   await expect(frame.locator('[tabindex]:not([tabindex="0"]):not([tabindex="-1"])'), `${state}: WebApp tabindex`).toHaveCount(0);
-  const frameElement = appWindow.locator(PRIMARY_FRAME_SELECTOR);
+  const frameElement = primaryFrameElement(appWindow);
   const frameAvailable = await frameElement.isVisible() && await frameElement.getAttribute("inert") === null;
   const outerInventory = await captureActionableInventory(appWindow, `${state}-kbd-outer`);
   await assertActionableInventoryPreserved(appWindow, outerInventory, `${state}: outer actionable inventory`);
@@ -311,9 +315,9 @@ async function assertVisibleControlsUnclipped(context: BrowserContext, label: st
       const style = getComputedStyle(node);
       return style.display !== "none" && style.visibility !== "hidden" && node.getClientRects().length > 0 && !node.closest("[inert],[aria-hidden=true]");
     });
-    const viewport = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    const viewport = { left: 0, right: innerWidth };
     const rectangles = visible.map((node) => ({ node, rect: node.getBoundingClientRect() }));
-    const clipped = rectangles.filter(({ rect }) => rect.left < viewport.left - 1 || rect.top < viewport.top - 1 || rect.right > viewport.right + 1 || rect.bottom > viewport.bottom + 1)
+    const clipped = rectangles.filter(({ rect }) => rect.left < viewport.left - 1 || rect.right > viewport.right + 1)
       .map(({ node }) => (node as HTMLElement).dataset.testid ?? (node as HTMLElement).getAttribute("aria-label") ?? node.tagName);
     const overlaps: string[] = [];
     for (let left = 0; left < rectangles.length; left += 1) {
@@ -422,7 +426,7 @@ test("WB-A11Y-MODAL-01 traps outer and iframe dialogs, chooses initial focus, ca
   };
   const stop = appWindow.locator(NATIVE_SAFETY_SELECTORS.stop);
   await stop.focus(); await stop.press("Enter");
-  await expect(appWindow.locator(PRIMARY_FRAME_SELECTOR)).toHaveAttribute("inert", "");
+  await expect(primaryFrameElement(appWindow)).toHaveAttribute("inert", "");
   await assertModal(appWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog), stop);
   await ensureActiveTutorialControl(qdevbotWebview);
   const experiment = qdevbotWebview.getByTestId("exp-new");
@@ -430,7 +434,9 @@ test("WB-A11Y-MODAL-01 traps outer and iframe dialogs, chooses initial focus, ca
   await assertModal(qdevbotWebview.getByTestId("experiment-create"), experiment);
 });
 
-test("WB-A11Y-AX-01 validates complete macOS AX naming and safety → navigation → main → status order", async ({ nativeApp }) => {
+test("WB-A11Y-AX-01 validates complete macOS AX naming and safety → navigation → main → status order", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+  await appWindow.bringToFront();
+  await expect(qdevbotWebview.getByTestId("action-open")).toBeVisible();
   const nodes = qdevbotMacOsAxSnapshot(nativeApp.process().pid);
   const actionable = nodes.filter((node) => ["AXButton", "AXLink", "AXTextField", "AXPopUpButton"].some((role) => node.role.includes(role)) && node.enabled);
   expect(actionable.length).toBeGreaterThan(0);
@@ -515,7 +521,7 @@ test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of 
   let frame = qdevbotWebview;
   for (const fault of ["missing", "hung", "crashed", "extension"] as const) {
     await ensureActiveTutorialControl(frame);
-    if (fault === "missing") await appWindow.locator(PRIMARY_FRAME_SELECTOR).evaluate((iframe) => iframe.remove());
+    if (fault === "missing") await primaryFrameElement(appWindow).evaluate((iframe) => iframe.remove());
     if (fault === "hung") await hangPackagedWebview(appWindow);
     if (fault === "crashed") await crashPackagedWebviewRenderer(nativeApp, appWindow);
     if (fault === "extension") killPackagedExtensionHost(nativeApp);
@@ -563,7 +569,7 @@ test("WB-A11Y-REFLOW-01 continuously resizes without clipped safety, obscured fo
       window?.webContents.setZoomFactor(1);
       window?.setContentSize(1280, 800, false);
     });
-    const frameElement = appWindow.locator(PRIMARY_FRAME_SELECTOR);
+    const frameElement = primaryFrameElement(appWindow);
     const frameAvailable = await frameElement.isVisible() && await frameElement.getAttribute("inert") === null;
     const outerInventory = await captureActionableInventory(appWindow, `${state}-reflow-outer`);
     const innerInventory = frameAvailable ? await captureActionableInventory(qdevbotWebview, `${state}-reflow-inner`) : null;

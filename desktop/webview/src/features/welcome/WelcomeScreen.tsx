@@ -44,7 +44,7 @@ export function WelcomeScreen() {
   const recentRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
-    recentRefs.current[activeRecent]?.focus();
+    if (section === null) recentRefs.current[activeRecent]?.focus();
   }, [activeRecent, section]);
 
   const moveRecent = (next: number) => {
@@ -493,6 +493,7 @@ function TutorialDeletedPanel() {
 
 function StationsPanel() {
   const store = useDesktopStore();
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const { stations, stationsLoading, tutorialBusy, driverProbe, stationDetail } = useDesktopState();
   const [trustStationId, setTrustStationId] = useState<string | null>(null);
   const trustStation = trustStationId
@@ -519,8 +520,11 @@ function StationsPanel() {
       .includes(stationQuery.trim().toLowerCase()),
   );
 
+  useEffect(() => headingRef.current?.focus({ preventScroll: true }), []);
+
   return (
     <section className="qdb-panel" data-testid="welcome-stations">
+      <h2 className="qdb-panel-title" ref={headingRef} tabIndex={-1}>Stations</h2>
       <label className="qdb-field qdb-station-search">
         <span>Find a Station</span>
         <input

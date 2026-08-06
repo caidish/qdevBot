@@ -888,7 +888,7 @@
 +}
 --- /dev/null
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,358 @@
 +import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 +import { KeybindingWeight, KeybindingsRegistry } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 +import { createQdevbotBridgeRouter } from '../common/qdevbotBridgeRouter.js';
@@ -1019,6 +1019,7 @@
 +		body.qdevbot-terminal-mode .monaco-workbench .part.panel { display:flex !important; flex-direction:column !important; position:fixed !important; inset:44px 0 0 !important; width:auto !important; height:auto !important; }
 +		body.qdevbot-terminal-mode .monaco-workbench .part.panel > .composite.title { display:none !important; }
 +		body.qdevbot-terminal-mode .monaco-workbench .part.panel > .content { position:absolute !important; inset:0 !important; width:auto !important; height:auto !important; }
++		@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration:0s!important; animation-delay:0s!important; transition-duration:0s!important; scroll-behavior:auto!important; } }
 +	`;
 +	document.head.appendChild(terminalStyle);
 +	let activeTerminalProjectPath: string | undefined;
@@ -1670,7 +1671,8 @@
 --- a/src/vs/platform/windows/electron-main/windows.ts
 +++ b/src/vs/platform/windows/electron-main/windows.ts
 @@ -136,7 +136,7 @@ export function defaultBrowserWindowOptions(accessor: ServicesAccessor, windowSt
- 		minWidth: WindowMinimumSize.WIDTH,
+-		minWidth: WindowMinimumSize.WIDTH,
++		minWidth: productService.applicationName === 'qdevbot-desktop' ? 320 : WindowMinimumSize.WIDTH,
  		minHeight: WindowMinimumSize.HEIGHT,
  		title: productService.nameLong,
 -		show: windowState.mode !== WindowMode.Maximized && windowState.mode !== WindowMode.Fullscreen, // reduce flicker by showing later

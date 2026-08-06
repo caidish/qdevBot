@@ -80,7 +80,7 @@ import {
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
 
 const LOCAL_MCP_PORT = 8123;
-const START_TIMEOUT_MS = 45_000;
+const START_TIMEOUT_MS = 90_000;
 const CODE_OSS_WEBVIEW_FRAME_ANCESTORS = [
   "vscode-file://vscode-app",
   "vscode-webview:",

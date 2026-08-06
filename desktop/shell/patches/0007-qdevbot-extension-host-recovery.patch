@@ -39,7 +39,7 @@
  				this._onRemoteExtensionHostCrashed(extensionHost, signal);
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -229,15 +229,35 @@
+@@ -230,15 +230,35 @@
 -	const rotate = async (cause: 'reload' | 'webview-crash' | 'extension-host-recovery'): Promise<void> => {
 +	const rotateBridge = (cause: 'reload' | 'webview-crash' | 'extension-host-recovery'): void => {
  		router.rotate(services.windowId, cause);

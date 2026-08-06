@@ -106,6 +106,9 @@ describe("WEL: Welcome information architecture", () => {
     expect(screen.getByTestId("open-settings")).toBeTruthy();
     // Secondary flows are collapsed by default.
     expect(screen.queryByTestId("open-project-form")).toBeNull();
+    fireEvent.click(screen.getByTestId("action-stations"));
+    const stationsHeading = await screen.findByRole("heading", { name: "Stations" });
+    await waitFor(() => expect(document.activeElement).toBe(stationsHeading));
   });
 
   it("WEL-2 marks unavailable recents and refuses them without faking success", async () => {
