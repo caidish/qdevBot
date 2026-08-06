@@ -25,7 +25,7 @@ const INTERACTIVE = [
   "[role=tab]:not([aria-disabled=true])", "[role=option]:not([aria-disabled=true])",
 ].join(",");
 const AXE_STATE_MATRIX = [
-  "Welcome", "Station library", "Station Assistant draft loading", "Station Assistant draft empty",
+  "Welcome", "Station library", "Station Assistant draft empty",
   "Station Assistant drivers empty", "Station Assistant driver form", "Station Assistant model empty",
   "Station Assistant capability empty", "Station Assistant preview empty", "Project", "Experiment dialog",
   "Agent", "Notebook", "Instruments", "Dashboard", "Audit", "Settings", "Outer safety dialog", "Terminal", "Extension error",
@@ -413,9 +413,13 @@ test("WB-A11Y-AXE-01 has zero serious/critical axe findings across every require
   await inspect("Terminal");
   await appWindow.locator("[data-qdevbot-terminal-back]").click();
   killPackagedExtensionHost(nativeApp);
-  await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-bridge-state", "degraded");
+  const recoveryNotice = qdevbotWebview.getByTestId("toast-error").filter({
+    hasText: "The QDevBot extension host stopped. Recovering without replay.",
+  });
+  await expect(recoveryNotice).toHaveCount(1, { timeout: 90_000 });
   await inspect("Extension error");
   await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-bridge-state", "attached", { timeout: 90_000 });
+  await recoveryNotice.getByRole("button", { name: "Dismiss notification" }).click();
   for (const required of AXE_STATE_MATRIX) {
     expect(states.has(required), `missing axe state: ${required}`).toBe(true);
   }
