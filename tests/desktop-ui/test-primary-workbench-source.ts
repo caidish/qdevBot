@@ -514,6 +514,9 @@ describe("primary Workbench executable source architecture", () => {
     expect(host).toContain("[data-qdevbot-native-stop]:focus-visible");
     expect(host).toContain("[data-qdevbot-native-estop]:focus-visible");
     expect(host).toContain("outline:2px solid Highlight");
+    expect(host).toContain("QDevBot WebApp frame was removed unexpectedly.");
+    expect(host).toContain("event.key !== 'F6'");
+    expect(host).toContain("terminalBack.focus()");
   });
 
   it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {

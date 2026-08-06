@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, type PointerEvent, type ReactNode } from "react";
 import { useDesktopState, useDesktopStore, type FloatingWindowId } from "../../state/desktop-store";
 
 /**
@@ -22,8 +22,13 @@ export function FloatingWindow({
   const store = useDesktopStore();
   const { windows } = useDesktopState();
   const window = windows[id];
+  const invokerRef = useRef<HTMLElement | null>(null);
   const dragRef = useRef<{ offsetX: number; offsetY: number } | null>(null);
   const resizeRef = useRef<{ startX: number; startY: number; width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    if (window.open && document.activeElement instanceof HTMLElement) invokerRef.current = document.activeElement;
+  }, [window.open]);
 
   if (!window.open) return null;
 
@@ -102,7 +107,10 @@ export function FloatingWindow({
         </button>
         <button
           className="qdb-icon-button"
-          onClick={() => store.closeWindow(id)}
+          onClick={() => {
+            store.closeWindow(id);
+            invokerRef.current?.focus();
+          }}
           aria-label={`Close ${title}`}
           data-testid={`${testId}-close`}
         >

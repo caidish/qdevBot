@@ -179,8 +179,23 @@
  					startRendererStartupTimeout();
  				}).catch(error => {
  					hostReloadAlreadyRotated = false;
-@@ -458,5 +458,6 @@
+@@ -330,5 +330,9 @@
+ 		rendererMonitor = window.setInterval(() => {
+ 			if (rendererMonitor === undefined || rendererAttestationPending) return;
++			if (!slot.querySelector(':scope > iframe.webview')) {
++				showFatalError('QDevBot WebApp frame was removed unexpectedly.');
++				return;
++			}
+ 			rendererAttestationPending = true;
+ 			void services.attestWebviewRenderer({ url, pid }).then(result => {
+ 				if (!result.alive) showFatalError(`Renderer process ${pid} exited unexpectedly.`);
+@@ -458,5 +462,11 @@
  	});
++	window.addEventListener('keydown', event => {
++		if (event.key !== 'F6' || root.getAttribute('data-qdevbot-state') !== 'terminal') return;
++		event.preventDefault();
++		terminalBack.focus();
++	});
  	webview.mountTo(slot, services.targetWindow);
 +	slot.querySelector<HTMLIFrameElement>('iframe.webview')?.setAttribute('title', 'QDevBot Desktop application');
  	startRendererStartupTimeout();

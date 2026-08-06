@@ -195,7 +195,9 @@ describe("INST: Instrument List", () => {
 describe("DASH: Measurement Dashboard", () => {
   it("DASH-1 starts with an Experiment-scoped empty layout and offers all five card kinds", async () => {
     await renderWorkspace();
-    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    const launcher = screen.getByTestId("toggle-dashboard-window");
+    launcher.focus();
+    fireEvent.click(launcher);
     const window = await screen.findByTestId("dashboard-window");
     await within(window).findByTestId("dashboard-empty");
 
@@ -208,6 +210,8 @@ describe("DASH: Measurement Dashboard", () => {
       "status",
       "reading",
     ]);
+    fireEvent.click(within(window).getByTestId("dashboard-window-close"));
+    expect(document.activeElement).toBe(launcher);
   });
 
   it("DASH-2 renders all five card kinds from real measurement/readings events", async () => {
