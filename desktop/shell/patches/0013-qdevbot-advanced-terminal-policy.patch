@@ -467,7 +467,7 @@
 +			if (!alive || !frame) return { alive: false };
 +			const responsive = await Promise.race([
 +				Promise.all([frame, ...frame.framesInSubtree].map(target => target.executeJavaScript('true'))).then(() => true, () => false),
-+				new Promise<boolean>(resolve => setTimeout(() => resolve(false), 5000)),
++				new Promise<boolean>(resolve => setTimeout(() => resolve(false), 20000)),
 +			]);
 +			return responsive ? { alive: true, pid } : { alive: false };
  		});
