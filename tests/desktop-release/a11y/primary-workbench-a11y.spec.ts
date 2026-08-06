@@ -497,10 +497,16 @@ test("WB-A11Y-CONTRAST-01 preserves measured contrast, focus boundaries, and non
     expect((await axeViolations(context)).filter((violation) => violation.id === "color-contrast")).toEqual([]);
   }
   await appWindow.emulateMedia({ forcedColors: "active" });
+  await ensureActiveTutorialControl(qdevbotWebview);
   const estop = appWindow.locator(NATIVE_SAFETY_SELECTORS.estop);
+  const stop = appWindow.locator(NATIVE_SAFETY_SELECTORS.stop);
   await expect(estop).toHaveAccessibleName(/Emergency Stop/i);
-  await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stop)).toHaveAccessibleName(/Stop Experiment/i);
-  await estop.focus();
+  await expect(stop).toHaveAccessibleName(/Stop Experiment/i);
+  await expect(estop).toBeEnabled();
+  await expect(stop).toBeEnabled();
+  await stop.focus();
+  await appWindow.keyboard.press("Tab");
+  await expect(estop).toBeFocused();
   expect(await estop.evaluate((node) => {
     const style = getComputedStyle(node);
     return style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0;
