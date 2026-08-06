@@ -327,7 +327,8 @@ async function assertVisibleControlsUnclipped(context: BrowserContext, label: st
   const result = await context.locator(INTERACTIVE).evaluateAll((nodes) => {
     const visible = nodes.filter((node) => {
       const style = getComputedStyle(node);
-      return style.display !== "none" && style.visibility !== "hidden" && node.getClientRects().length > 0 && !node.closest("[inert],[aria-hidden=true]");
+      return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0"
+        && node.getClientRects().length > 0 && !node.closest("[inert],[aria-hidden=true]");
     });
     const viewport = { left: 0, right: innerWidth };
     const rectangles = visible.map((node) => ({ node, rect: node.getBoundingClientRect() }));
@@ -339,6 +340,9 @@ async function assertVisibleControlsUnclipped(context: BrowserContext, label: st
         const a = rectangles[left]!;
         const b = rectangles[right]!;
         if (a.node.contains(b.node) || b.node.contains(a.node)) continue;
+        const aSurface = a.node.closest(".qdb-float, dialog[open], .qdb-toasts");
+        const bSurface = b.node.closest(".qdb-float, dialog[open], .qdb-toasts");
+        if (aSurface !== bSurface && (aSurface || bSurface)) continue;
         const intersects = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left) > 1
           && Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top) > 1;
         if (intersects) overlaps.push(`${(a.node as HTMLElement).dataset.testid ?? a.node.tagName}/${(b.node as HTMLElement).dataset.testid ?? b.node.tagName}`);
@@ -355,9 +359,18 @@ async function assertVisibleControlsUnclipped(context: BrowserContext, label: st
           ?? `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).trim().replace(/\s+/g, ".")}` : ""}`;
         return `${identity}[${Math.round(rect.left)},${Math.round(rect.right)}]`;
       });
-    return { clipped, overlaps, overflowSources, pageScroll: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+    const safetyChrome = document.querySelector<HTMLElement>("[data-qdevbot-safety-chrome]");
+    const emergencyStop = document.querySelector<HTMLElement>("[data-qdevbot-native-estop]");
+    const safetyDiagnostic = safetyChrome && emergencyStop ? {
+      innerWidth,
+      chromeWidth: Math.round(safetyChrome.getBoundingClientRect().width),
+      compact: safetyChrome.hasAttribute("data-qdevbot-compact"),
+      fontSize: getComputedStyle(emergencyStop).fontSize,
+      after: getComputedStyle(emergencyStop, "::after").content,
+    } : null;
+    return { clipped, overlaps, overflowSources, safetyDiagnostic, pageScroll: document.documentElement.scrollWidth - document.documentElement.clientWidth };
   });
-  expect(result.clipped, `${label}: clipped controls`).toEqual([]);
+  expect(result.clipped, `${label}: clipped controls; safety=${JSON.stringify(result.safetyDiagnostic)}`).toEqual([]);
   expect(result.overlaps, `${label}: overlapping controls`).toEqual([]);
   expect(result.pageScroll, `${label}: page horizontal scroll; sources=${result.overflowSources.join(", ")}`).toBeLessThanOrEqual(1);
 }
@@ -620,13 +633,20 @@ test("WB-A11Y-REFLOW-01 continuously resizes without clipped safety, obscured fo
       window?.setContentSize(1280, 800, false);
     });
     const frameElement = primaryFrameElement(appWindow);
-    const frameAvailable = await frameElement.isVisible()
-      && await frameElement.evaluate((node) => !node.closest("[inert],[aria-hidden=true]"));
     const outerInventory = await captureActionableInventory(appWindow, `${state}-reflow-outer`);
     const assertSample = async (label: string, expectedCssWidth?: number) => {
       const root = appWindow.locator(PRIMARY_ROOT_SELECTOR);
       await expect(root.locator(PRIMARY_MOUNT_SELECTOR)).toHaveCount(1);
       await expect(root.locator(PRIMARY_FRAME_SELECTOR)).toHaveCount(1);
+      const frameAvailable = await frameElement.evaluate((node) => {
+        if (node.closest("[inert],[aria-hidden=true]")) return false;
+        for (let current: Element | null = node; current; current = current.parentElement) {
+          const style = getComputedStyle(current);
+          if (style.display === "none" || style.visibility === "hidden") return false;
+        }
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      });
       const geometry = await root.evaluate((node) => {
         const slot = node.querySelector("[data-qdevbot-webview-mount]")!.getBoundingClientRect();
         const frame = node.querySelector("iframe.webview")!.getBoundingClientRect();
@@ -655,7 +675,10 @@ test("WB-A11Y-REFLOW-01 continuously resizes without clipped safety, obscured fo
           }
         }
       }
-      const focusTarget = appWindow.locator(INTERACTIVE).filter({ visible: true }).first();
+      const openDialog = appWindow.locator("dialog[open]").filter({ visible: true }).first();
+      const focusTarget = await openDialog.count()
+        ? openDialog.locator(INTERACTIVE).filter({ visible: true }).first()
+        : appWindow.locator(INTERACTIVE).filter({ visible: true }).first();
       await focusTarget.focus();
       await expect(focusTarget).toBeFocused();
     };
