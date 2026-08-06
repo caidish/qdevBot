@@ -1,0 +1,10 @@
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -174,7 +174,6 @@
+ 		})();
+ 	});
+ 	const leaveTerminal = (): void => {
+-		void services.executeCommand('workbench.action.closePanel', {});
+ 		document.body.classList.remove('qdevbot-terminal-mode');
+ 		if (stock) {
+ 			stock.inert = true;

@@ -33,7 +33,7 @@ export function ConnectivityDialog({
 
   return (
     <div className="qdb-dialog-backdrop" role="presentation">
-      <div className="qdb-dialog qdb-dialog--wide" role="dialog" aria-label={`Read-only connectivity for ${station.name}`} data-testid="connectivity-dialog">
+      <div className="qdb-dialog qdb-dialog--wide" role="dialog" aria-modal="true" aria-label={`Read-only connectivity for ${station.name}`} data-testid="connectivity-dialog">
         <h3>Read-only connectivity — {station.name}</h3>
         <p className="qdb-panel-note" data-testid="connectivity-honesty">
           This is a separate live device operation. Review the exact instrument and read before continuing. QDevBot

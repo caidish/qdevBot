@@ -622,7 +622,9 @@ test("WB-A11Y-REFLOW-01 continuously resizes without clipped safety, obscured fo
         window?.setContentSize(size[0], size[1], false);
         return window?.getContentSize() ?? size;
       }, [width, height]);
-      expect(actual[0], `${state}/${width}x${height}: narrow-window coverage`).toBeLessThanOrEqual(400);
+      if (width <= 400) {
+        expect(actual[0], `${state}/${width}x${height}: narrow-window coverage`).toBeLessThanOrEqual(400);
+      }
       await assertSample(`${state}/${width}x${height}`, actual[0]);
     }
     await nativeApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800, false));

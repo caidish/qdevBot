@@ -277,6 +277,7 @@ function NewExperimentDialog({ onClose }: { onClose: () => void }) {  const stor
       <form
         className="qdb-dialog"
         role="dialog"
+        aria-modal="true"
         aria-label="New Experiment"
         data-testid="experiment-create"
         onSubmit={async (event) => {

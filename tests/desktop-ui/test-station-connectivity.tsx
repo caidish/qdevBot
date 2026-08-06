@@ -101,6 +101,7 @@ async function renderAuthorizedStation(transport: MockTransport = new MockTransp
   const panel = await screen.findByTestId("welcome-stations");
   fireEvent.click(within(panel).getByTestId(`station-trust-review-${STATION_ID}`));
   const trust = await screen.findByTestId("execution-trust-dialog");
+  expect(trust.getAttribute("aria-modal")).toBe("true");
   await within(trust).findByTestId("trust-authority-stationRevisionId");
   fireEvent.click(within(trust).getByTestId("execution-trust-check"));
   fireEvent.click(within(trust).getByTestId("execution-trust-confirm"));
@@ -116,6 +117,7 @@ describe("Station read-only connectivity", () => {
     const requestSpy = vi.spyOn(transport, "request");
     fireEvent.click(within(panel).getByTestId(`station-connectivity-review-${STATION_ID}-mock_dmm`));
     const dialog = await screen.findByTestId("connectivity-dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
     const review = await within(dialog).findByTestId("connectivity-review");
     const expectedReview = store.getState().connectivity.review!;
 

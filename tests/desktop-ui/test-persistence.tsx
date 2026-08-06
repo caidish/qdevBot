@@ -216,6 +216,10 @@ describe("SPLIT: splitter keyboard and collapse behavior", () => {
     );
     await screen.findByTestId("agent-pane");
 
+    const toggle = screen.getByTestId("split-toggle");
+    const notebook = screen.getByTestId("notebook-pane");
+    expect(Boolean(toggle.compareDocumentPosition(notebook) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
     const divider = screen.getByTestId("split-divider");
     expect(divider.getAttribute("role")).toBe("separator");
     expect(divider.getAttribute("aria-orientation")).toBe("vertical");

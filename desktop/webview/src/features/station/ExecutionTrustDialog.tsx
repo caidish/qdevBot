@@ -56,6 +56,7 @@ export function ExecutionTrustDialog({
       <div
         className="qdb-dialog qdb-dialog--wide"
         role="dialog"
+        aria-modal="true"
         aria-label={`Driver execution trust for ${station.name}`}
         data-testid="execution-trust-dialog"
       >

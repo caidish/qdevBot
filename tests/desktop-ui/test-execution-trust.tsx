@@ -51,6 +51,7 @@ async function renderStations(transport = new MockTransport({ latency: 0 })) {
 async function openReview(panel: HTMLElement, stationId: string) {
   fireEvent.click(within(panel).getByTestId(`station-trust-review-${stationId}`));
   const dialog = await screen.findByTestId("execution-trust-dialog");
+  expect(dialog.getAttribute("aria-modal")).toBe("true");
   await within(dialog).findByTestId("trust-authority-stationRevisionId");
   return dialog;
 }

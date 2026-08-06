@@ -34,6 +34,7 @@ describe("EXP: Experiment lifecycle", () => {
     const { store } = await renderWorkspace();
     fireEvent.click(screen.getByTestId("exp-new"));
     const dialog = await screen.findByTestId("experiment-create");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
     fireEvent.change(within(dialog).getByTestId("exp-create-name"), { target: { value: "Field sweep" } });
     fireEvent.change(within(dialog).getByTestId("exp-create-station"), { target: { value: "station-sim-01" } });
     fireEvent.click(within(dialog).getByTestId("exp-create-submit"));

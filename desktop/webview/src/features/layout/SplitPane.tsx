@@ -79,6 +79,15 @@ export function SplitPane({ left, right }: { left: ReactNode; right: ReactNode }
       <div className="qdb-split-left" style={{ width: rightCollapsed ? "100%" : `${percent}%` }}>
         {left}
       </div>
+      <button
+        ref={toggleRef}
+        className="qdb-split-toggle"
+        onClick={toggle}
+        aria-label={rightCollapsed ? "Restore notebook pane" : "Collapse notebook pane"}
+        data-testid="split-toggle"
+      >
+        {rightCollapsed ? "◂" : "▸"}
+      </button>
       {!rightCollapsed && (
         <>
           <div
@@ -105,15 +114,6 @@ export function SplitPane({ left, right }: { left: ReactNode; right: ReactNode }
           </div>
         </>
       )}
-      <button
-        ref={toggleRef}
-        className="qdb-split-toggle"
-        onClick={toggle}
-        aria-label={rightCollapsed ? "Restore notebook pane" : "Collapse notebook pane"}
-        data-testid="split-toggle"
-      >
-        {rightCollapsed ? "◂" : "▸"}
-      </button>
     </div>
   );
 }
