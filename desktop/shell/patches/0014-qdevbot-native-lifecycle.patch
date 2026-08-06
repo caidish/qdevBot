@@ -201,6 +201,16 @@
  	startRendererStartupTimeout();
  	await safetyChrome.refresh();
  }
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+@@ -87,6 +87,7 @@
+ ): HTMLDialogElement {
+ 	const dialog = document.createElement('dialog');
+ 	dialog.setAttribute(attribute, 'true');
++	dialog.setAttribute('aria-modal', 'true');
+ 	const form = document.createElement('form');
+ 	form.method = 'dialog';
+ 	const heading = document.createElement('h3');
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 @@ -15,7 +15,7 @@

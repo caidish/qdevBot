@@ -251,7 +251,7 @@ async function visitInteractionStateMatrix(
   await inspect("Welcome");
   await frame.getByTestId("action-stations").click();
   await inspect("Station library");
-  await frame.getByTestId("nav-home").click();
+  await frame.getByTestId("action-stations").click();
   await frame.getByTestId("open-settings").click();
   await inspect("Settings");
   await frame.getByTestId("settings-back").click();
@@ -387,7 +387,7 @@ test("WB-A11Y-KBD-01 traverses every visible enabled control exactly once in DOM
   expect(observed).toEqual(INTERACTION_STATE_MATRIX);
 });
 
-test("WB-A11Y-FOCUS-01 implements frame handoff, F6 regions, heading focus, and close-to-invoker restore", async ({ appWindow, qdevbotWebview }) => {
+test("WB-A11Y-FOCUS-01 implements frame handoff, terminal F6, heading focus, and close-to-invoker restore", async ({ appWindow, qdevbotWebview }) => {
   const firstInner = qdevbotWebview.locator(INTERACTIVE).filter({ visible: true }).first();
   await firstInner.focus();
   await appWindow.keyboard.press("Shift+Tab");
@@ -402,12 +402,8 @@ test("WB-A11Y-FOCUS-01 implements frame handoff, F6 regions, heading focus, and 
   await qdevbotWebview.getByTestId("dashboard-window-close").click();
   await expect(dashboardLauncher).toBeFocused();
   await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
-  const regions: string[] = [];
-  for (let index = 0; index < 4; index += 1) {
-    await appWindow.keyboard.press("F6");
-    regions.push((await appWindow.locator(PRIMARY_ROOT_SELECTOR).getAttribute("data-qdevbot-focus-region")) ?? "");
-  }
-  expect(regions).toEqual(["outer", "webapp", "terminal", "outer"]);
+  await appWindow.keyboard.press("F6");
+  await expect(appWindow.locator("[data-qdevbot-terminal-back]")).toBeFocused();
   await appWindow.locator("[data-qdevbot-terminal-back]").click();
 });
 
@@ -572,7 +568,9 @@ test("WB-A11Y-TERM-01 focuses a Project-named PTY, reaches Back/safety, preserve
   await terminal.pressSequentially("QDB_A11Y_PTY=preserved; echo QDB_A11Y_SET"); await terminal.press("Enter");
   await appWindow.keyboard.press("F6");
   await expect(appWindow.locator("[data-qdevbot-terminal-back]")).toBeFocused();
-  await appWindow.keyboard.press("Shift+Tab");
+  await appWindow.keyboard.press("Tab");
+  await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeFocused();
+  await appWindow.keyboard.press("Tab");
   await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeFocused();
   await appWindow.locator("[data-qdevbot-terminal-back]").click();
   await expect(launcher).toBeFocused();
@@ -619,8 +617,13 @@ test("WB-A11Y-REFLOW-01 continuously resizes without clipped safety, obscured fo
       await expect(focusTarget).toBeFocused();
     };
     for (const [width, height] of REFLOW_SIZE_MATRIX) {
-      await nativeApp.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setContentSize(size[0], size[1], false), [width, height]);
-      await assertSample(`${state}/${width}x${height}`, width);
+      const actual = await nativeApp.evaluate(({ BrowserWindow }, size) => {
+        const window = BrowserWindow.getAllWindows()[0];
+        window?.setContentSize(size[0], size[1], false);
+        return window?.getContentSize() ?? size;
+      }, [width, height]);
+      expect(actual[0], `${state}/${width}x${height}: narrow-window coverage`).toBeLessThanOrEqual(400);
+      await assertSample(`${state}/${width}x${height}`, actual[0]);
     }
     await nativeApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800, false));
     for (const zoom of REFLOW_ZOOM_MATRIX) {

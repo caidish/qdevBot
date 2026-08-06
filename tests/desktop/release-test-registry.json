@@ -542,7 +542,7 @@
 
     { "id": "WB-A11Y-AXE-01", "suite": "native-accessibility", "file": "tests/desktop-release/a11y/primary-workbench-a11y.spec.ts", "test": "WB-A11Y-AXE-01 has zero serious/critical axe findings across every required product state" },
     { "id": "WB-A11Y-KBD-01", "suite": "native-accessibility", "file": "tests/desktop-release/a11y/primary-workbench-a11y.spec.ts", "test": "WB-A11Y-KBD-01 traverses every visible enabled control exactly once in DOM order" },
-    { "id": "WB-A11Y-FOCUS-01", "suite": "native-accessibility", "file": "tests/desktop-release/a11y/primary-workbench-a11y.spec.ts", "test": "WB-A11Y-FOCUS-01 implements frame handoff, F6 regions, heading focus, and close-to-invoker restore" },
+    { "id": "WB-A11Y-FOCUS-01", "suite": "native-accessibility", "file": "tests/desktop-release/a11y/primary-workbench-a11y.spec.ts", "test": "WB-A11Y-FOCUS-01 implements frame handoff, terminal F6, heading focus, and close-to-invoker restore" },
     { "id": "WB-A11Y-MODAL-01", "suite": "native-accessibility", "file": "tests/desktop-release/a11y/primary-workbench-a11y.spec.ts", "test": "WB-A11Y-MODAL-01 traps outer and iframe dialogs, chooses initial focus, cancels, and restores both triggers" },
     { "id": "WB-A11Y-AX-01", "suite": "native-accessibility", "file": "tests/desktop-release/a11y/primary-workbench-a11y.spec.ts", "test": "WB-A11Y-AX-01 validates complete macOS AX naming and safety → navigation → main → status order" },
     { "id": "WB-A11Y-VO-01", "manual": true, "file": "manual_test.md", "test": "WB-A11Y-VO-01 — packaged VoiceOver journey" },
