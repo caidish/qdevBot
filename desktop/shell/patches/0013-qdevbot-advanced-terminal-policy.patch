@@ -425,7 +425,7 @@
  import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
  import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
  import { hostname, release } from 'os';
-@@ -190,6 +191,41 @@
+@@ -190,6 +191,47 @@
  			attestSender: senderId => BrowserWindow.getAllWindows().some(window => window.webContents.id === senderId),
  			currentOwner: () => this.qdevbotSafetyOwner,
  			dispatch: input => this.dispatchQdevbotSafety(input),
@@ -461,9 +461,15 @@
 +				}
 +			});
 +			if (frames.length > 1) throw new Error('Ambiguous QDevBot renderer monitor target.');
-+			const pid = frames[0]?.osProcessId;
++			const frame = frames[0];
++			const pid = frame?.osProcessId;
 +			const alive = Number.isSafeInteger(pid) && Number(pid) >= 2 && (candidate.pid === undefined || pid === candidate.pid);
-+			return alive ? { alive: true, pid } : { alive: false };
++			if (!alive || !frame) return { alive: false };
++			const responsive = await Promise.race([
++				Promise.all([frame, ...frame.framesInSubtree].map(target => target.executeJavaScript('true'))).then(() => true, () => false),
++				new Promise<boolean>(resolve => setTimeout(() => resolve(false), 5000)),
++			]);
++			return responsive ? { alive: true, pid } : { alive: false };
  		});
  		validatedIpcMain.handle('vscode:qdevbotSafety', async (event, action: unknown, input: unknown) => {
  			if (!['refresh', 'stop', 'emergencyStop'].includes(String(action))) throw new Error('Unknown QDevBot main-process safety action.');

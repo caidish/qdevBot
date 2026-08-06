@@ -2398,7 +2398,8 @@ button:disabled {
 .qdb-hash {
   font-family: var(--qdb-font-mono);
   font-size: 10px;
-  color: var(--qdb-text-tertiary);
+  color: var(--qdb-text-secondary);
+  background: var(--qdb-bg);
   word-break: break-all;
 }
 

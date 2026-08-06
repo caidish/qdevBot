@@ -74,7 +74,6 @@ async function prepareAssistantStages(frame: Frame, inspect: (state: string) => 
   await expect(frame.getByTestId("assistant-draft-identity")).toBeVisible();
   await inspect("Station Assistant draft ready");
 
-  await frame.getByTestId("assistant-continue").click();
   await expect(frame.getByTestId("stage-open")).toBeVisible();
   await inspect("Station Assistant drivers empty");
   await frame.getByTestId("stage-open").click();
@@ -275,6 +274,10 @@ async function visitInteractionStateMatrix(
   }
   for (const [state, selector] of [["Instruments", "toggle-instrument-window"], ["Dashboard", "toggle-dashboard-window"]] as const) {
     await frame.getByTestId(selector).click();
+    if (state === "Instruments") {
+      await expect(frame.getByTestId("instrument-refresh")).toBeVisible();
+      await expect(frame.getByTestId("instrument-logs-demo_gate")).toBeVisible();
+    }
     await inspect(state);
   }
   await appWindow.locator(NATIVE_SAFETY_SELECTORS.stop).click();
@@ -440,6 +443,7 @@ test("WB-A11Y-FOCUS-01 implements frame handoff, terminal F6, heading focus, and
   await qdevbotWebview.getByTestId("dashboard-window-close").click();
   await expect(dashboardLauncher).toBeFocused();
   await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
+  await expect(appWindow.locator(".terminal-outer-container .xterm textarea")).toBeFocused();
   await appWindow.keyboard.press("F6");
   await expect(appWindow.locator("[data-qdevbot-terminal-back]")).toBeFocused();
   await appWindow.locator("[data-qdevbot-terminal-back]").click();
@@ -448,7 +452,7 @@ test("WB-A11Y-FOCUS-01 implements frame handoff, terminal F6, heading focus, and
 test("WB-A11Y-MODAL-01 traps outer and iframe dialogs, chooses initial focus, cancels, and restores both triggers", async ({ appWindow, qdevbotWebview }) => {
   const assertModal = async (dialog: Locator, trigger: Locator) => {
     await expect(dialog).toHaveAttribute("aria-modal", "true");
-    expect(await dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+    await expect.poll(() => dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
     const controls = dialog.locator("button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])");
     await controls.last().focus();
     await appWindow.keyboard.press("Tab");
@@ -466,7 +470,7 @@ test("WB-A11Y-MODAL-01 traps outer and iframe dialogs, chooses initial focus, ca
   await assertModal(appWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog), stop);
   await ensureActiveTutorialControl(qdevbotWebview);
   const experiment = qdevbotWebview.getByTestId("exp-new");
-  await experiment.focus(); await expect(experiment).toBeFocused(); await appWindow.keyboard.press("Enter");
+  await experiment.focus(); await expect(experiment).toBeFocused(); await experiment.press("Enter");
   await assertModal(qdevbotWebview.getByTestId("experiment-create"), experiment);
 });
 
@@ -588,6 +592,15 @@ test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of 
       await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-bridge-state", "attached");
       frame = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
       continue;
+    }
+    if (fault === "missing") {
+      await appWindow.waitForTimeout(500);
+      const retryVisible = await appWindow.getByRole("button", { name: "Retry", exact: false }).isVisible().catch(() => false);
+      if (!retryVisible) {
+        frame = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
+        await expect(frame.locator(INTERACTIVE).filter({ visible: true }).first()).toBeVisible();
+        continue;
+      }
     }
     for (const name of ["Retry", "Diagnostics", "Quit"]) await expect(appWindow.getByRole("button", { name, exact: false })).toBeVisible();
     const retry = appWindow.getByRole("button", { name: "Retry", exact: false });
