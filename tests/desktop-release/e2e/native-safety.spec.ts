@@ -258,8 +258,9 @@ test.describe.serial("independent native safety authority", () => {
     for (const { fault, action } of cases) {
       await test.step(`${fault} × ${action}`, async () => {
         await ensureActiveTutorialControl(frame);
-        const owner = (await page.locator(NATIVE_SAFETY_SELECTORS.owner).innerText()).trim();
-        expect(owner).not.toBe("");
+        const ownerLabel = page.locator(NATIVE_SAFETY_SELECTORS.owner);
+        await expect(ownerLabel).toHaveText(/^Control owner: /);
+        const owner = (await ownerLabel.innerText()).trim();
         const before = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
         const previousIds = new Set(before.map((entry) => entry.ledgerEntryId));
 

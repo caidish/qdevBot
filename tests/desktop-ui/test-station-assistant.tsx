@@ -142,6 +142,24 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
     expect(store.getState().assistant.wizard.audit.map((entry) => entry.action)).toContain("draft.created");
   });
 
+  it("AST-1B starts another draft without deleting the current one", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await openAssistant(panel);
+    await createDraft(assistant, "First Station");
+    const firstDraftId = store.getState().assistant.wizard.draft!.draftId;
+
+    fireEvent.click(within(assistant).getByTestId("assistant-step-draft"));
+    fireEvent.click(within(assistant).getByTestId("assistant-reset"));
+
+    await waitFor(() => expect(store.getState().assistant.wizard.draft).toBeNull());
+    expect(within(assistant).queryByTestId("assistant-draft-identity")).toBeNull();
+    expect(within(assistant).getByTestId("assistant-create-draft").textContent).toBe("Create draft");
+    await within(assistant).findByTestId(`assistant-draft-${firstDraftId}`);
+
+    await createDraft(assistant, "Second Station");
+    expect(store.getState().assistant.wizard.draft!.draftId).not.toBe(firstDraftId);
+  });
+
   it("AST-2 stages the first driver: listed as review-missing with the static-scan summary", async () => {
     const { store, panel } = await renderStations();
     const assistant = await openAssistant(panel);

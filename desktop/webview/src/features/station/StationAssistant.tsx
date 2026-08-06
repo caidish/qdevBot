@@ -406,6 +406,14 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
 
       {wizard.step === "draft" && (
         <div data-testid="assistant-draft-step">
+          {wizard.draft && (
+            <div className="qdb-panel-actions">
+              <button className="qdb-button" type="button" onClick={() => store.wizardReset()} data-testid="assistant-reset">
+                Start a new draft
+              </button>
+              <span className="qdb-panel-note">The current draft stays in the list and can be resumed later.</span>
+            </div>
+          )}
           <section className="qdb-assistant-drafts" aria-labelledby="assistant-drafts-heading">
             <div className="qdb-assistant-section-head">
               <div>

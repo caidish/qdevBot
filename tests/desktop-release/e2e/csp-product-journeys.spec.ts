@@ -19,7 +19,7 @@ const EXPECTED_METHOD: Record<(typeof EXPECTED_FORMS)[number], string | null> = 
   "endpoint-form": "station.endpoint.add",
   "builder-form": "station.draft.validate",
   "assistant-create-form": "station.assistant.draft.save",
-  "assistant-resume-form": "station.assistant.draft.get",
+  "assistant-resume-form": "station.assistant.candidate.get",
   "driver-stage-form": "station.assistant.driver.attachment.stage",
   "model-add-form": null,
   "save-provider-form": "config.saveProvider",
@@ -271,6 +271,9 @@ async function exerciseForm(
     await expect(form).toHaveAttribute("data-testid", id);
     await expect(form).toBeVisible();
     await fillForm(form, id, values, activation);
+    const submit = form.locator('button[type="submit"],input[type="submit"]').first();
+    await expect(submit).toBeVisible();
+    await expect(submit, `${id}/${activation} must be ready before submission`).toBeEnabled();
     const beforeMutation = await localMutationSnapshot(frame);
     const topBefore = await page.evaluate(() => ({ url: location.href }));
     const before = await frame.evaluate(() => {
@@ -286,8 +289,6 @@ async function exerciseForm(
       responses: scope.__qdevbotCspResponses?.length ?? 0,
     };
     });
-    const submit = form.locator('button[type="submit"],input[type="submit"]').first();
-    await expect(submit).toBeVisible();
     if (activation === "button") await submit.click();
     else {
       const input = form.locator("input:not([type=hidden]):not([type=file]):not([disabled]),textarea:not([disabled])").first();
@@ -528,14 +529,27 @@ test.describe.serial("shipped CSP product journeys", () => {
     await qdevbotWebview.getByTestId("station-peer-import").click(); await exercise("import-station-form", async () => qdevbotWebview.getByTestId("import-station-form"));
     await exercise("endpoint-form", async () => qdevbotWebview.getByTestId("endpoint-form"));
     await qdevbotWebview.getByTestId("advanced-builder").click(); await exercise("builder-form", async () => qdevbotWebview.getByTestId("builder-form"));
-    await qdevbotWebview.getByTestId("station-peer-assistant").click();
+    const openStationAssistant = async () => {
+      const assistant = qdevbotWebview.getByTestId("station-assistant");
+      if (await assistant.count() === 0) {
+        await qdevbotWebview.getByTestId("station-peer-assistant").click();
+      }
+      await expect(assistant).toBeVisible();
+      if (await qdevbotWebview.getByTestId("assistant-create-form").count() === 0) {
+        await qdevbotWebview.getByTestId("assistant-step-draft").click();
+      }
+      await expect(qdevbotWebview.getByTestId("assistant-create-form")).toBeVisible();
+    };
+    await openStationAssistant();
+    if (await qdevbotWebview.getByTestId("assistant-draft-identity").count() > 0) {
+      await qdevbotWebview.getByTestId("assistant-reset").click();
+      await expect(qdevbotWebview.getByTestId("assistant-draft-identity")).toHaveCount(0);
+    }
     await exercise("assistant-create-form", undefined, async (activation) => {
       if (activation !== "button") return;
       await qdevbotWebview.getByTestId("assistant-exit").click();
       await expect(qdevbotWebview.getByTestId("station-assistant")).toHaveCount(0);
-      await qdevbotWebview.getByTestId("station-peer-assistant").click();
-      await qdevbotWebview.getByTestId("assistant-step-draft").click();
-      await expect(qdevbotWebview.getByTestId("assistant-create-form")).toBeVisible();
+      await openStationAssistant();
     });
     values.draftId = (await qdevbotWebview.getByTestId("assistant-draft-identity").locator("code").innerText()).trim();
     await exercise("assistant-resume-form", async () => {
@@ -549,9 +563,16 @@ test.describe.serial("shipped CSP product journeys", () => {
       return qdevbotWebview.getByTestId("assistant-resume-form");
     });
     await exercise("driver-stage-form", async () => {
+      const form = qdevbotWebview.getByTestId("driver-stage-form");
+      if (await form.count() > 0) {
+        const submit = form.locator('button[type="submit"]');
+        if (await submit.isEnabled()) return form;
+        await expect(form).toHaveCount(0);
+      }
       const opener = qdevbotWebview.getByTestId("stage-open");
-      if (await opener.isVisible()) await opener.click();
-      return qdevbotWebview.getByTestId("driver-stage-form");
+      await expect(opener).toBeVisible();
+      await opener.click();
+      return form;
     });
     const reviewOpeners = qdevbotWebview.locator('[data-testid^="attachment-review-open-"]');
     for (let index = 0; index < await reviewOpeners.count(); index += 1) {
