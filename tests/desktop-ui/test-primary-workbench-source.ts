@@ -15,6 +15,7 @@ const applicationPath = join(preparedRoot, "src/vs/code/electron-main/app.ts");
 const mainSupervisorClientPath = join(preparedRoot, "src/vs/code/electron-main/qdevbotMainSupervisorClient.ts");
 const desktopStartupPath = join(preparedRoot, "src/vs/workbench/electron-sandbox/desktop.main.ts");
 const webviewElementPath = join(preparedRoot, "src/vs/workbench/contrib/webview/browser/webviewElement.ts");
+const workbenchServicesPath = join(preparedRoot, "src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts");
 const menubarPath = join(preparedRoot, "src/vs/platform/menubar/electron-main/menubar.ts");
 const windowsPath = join(preparedRoot, "src/vs/platform/windows/electron-main/windows.ts");
 const windowImplPath = join(preparedRoot, "src/vs/platform/windows/electron-main/windowImpl.ts");
@@ -442,6 +443,10 @@ describe("primary Workbench executable source architecture", () => {
     expect(fatalActions).toEqual(["Retry", "Diagnostics", "Quit"]);
     expect(host.getText()).toContain("hostReloadAlreadyRotated = true;\n\t\t\t\trequestedReloadCause = 'webview-crash';");
     expect(host.getText()).toContain("void rotate('webview-crash').then(() =>");
+    expect(host.getText()).toContain("webview.recoverFromCrash(slot)");
+    const webviewElement = sourceFile(webviewElementPath).getText();
+    expect(webviewElement).toContain("recoverFromCrash(recoveryParent: HTMLElement)");
+    expect(webviewElement).toContain("else parent.appendChild(replacement)");
     const startupTimeouts = calls(host, "setTimeout").filter((call) => expressionName(call.expression) === "window.setTimeout");
     expect(startupTimeouts, "a WebApp that never reports ready must leave the skeleton for the fatal recovery surface").toHaveLength(1);
     expect(startupTimeouts[0].arguments[1]?.getText(host)).toBe("8000");
@@ -496,6 +501,12 @@ describe("primary Workbench executable source architecture", () => {
     expect(nativeCloseMethods[0].getText(menubar)).toContain("this.windowsMainService.getFocusedWindow()");
     expect(nativeCloseMethods[0].getText(menubar)).toContain("this.windowsMainService.getLastActiveWindow()");
     expect(nativeCloseMethods[0].getText(menubar)).toContain("window?.win?.close()");
+  });
+
+  it("WB-TERM-SRC-01 gives the advanced terminal a Project-specific accessible name", () => {
+    const services = sourceFile(workbenchServicesPath).getText();
+    expect(services).toContain("Project Terminal`");
+    expect(services).toContain("input.activeProjectPath.split('/')");
   });
 
   it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {
@@ -690,6 +701,8 @@ describe("primary Workbench executable source architecture", () => {
     expect(objectBoolean(options, "allowForms")).toBe(true);
     expect(objectBoolean(options, "enableCommandUris")).toBe(false);
     const policyTemplate = assignedTemplate(host, webviewIdentifier);
+    expect(policyTemplate.getText(host)).toContain('<html lang="en">');
+    expect(policyTemplate.getText(host)).toContain("<title>QDevBot Desktop</title>");
     const htmlAssignments = walk(host).filter((node): node is ts.BinaryExpression => (
       ts.isBinaryExpression(node) && expressionName(node.left as ts.Expression) === `${webviewIdentifier}.html`
     ));

@@ -170,6 +170,15 @@
 
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -286,7 +286,7 @@
+ 				root.setAttribute('data-qdevbot-state', 'skeleton');
+ 				fatal.remove();
+ 				void rotate('webview-crash').then(() => {
+-					webview.recoverFromCrash();
++					webview.recoverFromCrash(slot);
+ 					startRendererStartupTimeout();
+ 				}).catch(error => {
+ 					hostReloadAlreadyRotated = false;
 @@ -456,5 +456,6 @@
  	});
  	webview.mountTo(slot, services.targetWindow);
@@ -177,3 +186,50 @@
  	startRendererStartupTimeout();
  	await safetyChrome.refresh();
  }
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
+@@ -15,7 +15,7 @@
+ 	onFatalError(listener: (event: { message: string }) => void): { dispose(): void };
+ 	postMessage(message: unknown): Promise<boolean>;
+ 	reload(): void;
+-	recoverFromCrash(): void;
++	recoverFromCrash(parent: HTMLElement): void;
+ }
+ 
+ export interface QdevbotWorkbenchServices {
+@@ -68,6 +68,7 @@
+ 	if (!launch.ok) throw new Error(launch.code);
+ 	const instance = await terminalService.createTerminal({
+ 		config: {
++			name: `${input.activeProjectPath.split('/').filter(Boolean).at(-1) ?? 'QDevBot'} Project Terminal`,
+ 			cwd: launch.value.cwd,
+ 			env: launch.value.env,
+ 			executable: launch.value.env.SHELL,
+--- a/src/vs/workbench/contrib/webview/browser/webviewElement.ts
++++ b/src/vs/workbench/contrib/webview/browser/webviewElement.ts
+@@ -691,20 +691,21 @@
+ 		});
+ 	}
+ 
+-	public recoverFromCrash(): void {
++	public recoverFromCrash(recoveryParent: HTMLElement): void {
+ 		const previous = this.element;
+-		const parent = previous?.parentElement;
++		const parent = previous?.parentElement ?? recoveryParent;
+ 		const targetWindow = this.window;
+-		if (!previous || !parent || !targetWindow || !this._encodedWebviewOrigin || this._disposed) {
++		if (!previous || !targetWindow || !this._encodedWebviewOrigin || this._disposed) {
+ 			throw new Error('Cannot recover an unmounted webview renderer.');
+ 		}
+ 
+ 		this._messagePort?.close();
+ 		this._messagePort = undefined;
+ 		this._state = new WebviewState.Initializing([]);
+ 		const replacement = this._createElement(this._options, this._content.options);
+ 		replacement.id = this.id;
+-		parent.replaceChild(replacement, previous);
++		if (previous.parentElement === parent) parent.replaceChild(replacement, previous);
++		else parent.appendChild(replacement);
+ 		this._element = replacement;
+ 		this._registerMessageHandler(targetWindow);
+ 

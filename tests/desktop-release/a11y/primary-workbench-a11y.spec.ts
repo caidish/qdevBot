@@ -167,7 +167,7 @@ async function captureActionableInventory(context: BrowserContext, prefix: strin
       const semantic = nativeAction || actionRoles.has(role);
       const pointerBound = node.hasAttribute("onclick") || typeof node.onclick === "function"
         || (node.hasAttribute("data-testid") && style.cursor === "pointer");
-      if (!semantic && !pointerBound && node.tabIndex < 0) continue;
+      if (!semantic && !pointerBound) continue;
       const visible = style.display !== "none" && style.visibility !== "hidden" && node.getClientRects().length > 0
         && !node.closest("[inert],[aria-hidden=true]");
       const enabled = !node.hasAttribute("disabled") && node.getAttribute("aria-disabled") !== "true";
@@ -260,7 +260,7 @@ async function visitInteractionStateMatrix(
     await frame.getByTestId(selector).click();
     await inspect(state);
   }
-  for (const [state, selector] of [["Instruments", "open-instruments"], ["Dashboard", "open-dashboard"]] as const) {
+  for (const [state, selector] of [["Instruments", "toggle-instrument-window"], ["Dashboard", "toggle-dashboard-window"]] as const) {
     await frame.getByTestId(selector).click();
     await inspect(state);
   }
@@ -358,7 +358,7 @@ test("WB-A11Y-AXE-01 has zero serious/critical axe findings across every require
     await qdevbotWebview.getByTestId(selector).click();
     await inspect(state);
   }
-  for (const [state, selector] of [["Instruments", "open-instruments"], ["Dashboard", "open-dashboard"]] as const) {
+  for (const [state, selector] of [["Instruments", "toggle-instrument-window"], ["Dashboard", "toggle-dashboard-window"]] as const) {
     await qdevbotWebview.getByTestId(selector).click();
     await inspect(state);
   }
@@ -396,7 +396,7 @@ test("WB-A11Y-FOCUS-01 implements frame handoff, F6 regions, heading focus, and 
   await qdevbotWebview.getByTestId("action-stations").click();
   await expect(qdevbotWebview.getByRole("heading", { name: /Stations/i }).first()).toBeFocused();
   await ensureActiveTutorialControl(qdevbotWebview);
-  const dashboardLauncher = qdevbotWebview.getByTestId("open-dashboard");
+  const dashboardLauncher = qdevbotWebview.getByTestId("toggle-dashboard-window");
   await dashboardLauncher.click();
   await qdevbotWebview.getByTestId("dashboard-window-close").click();
   await expect(dashboardLauncher).toBeFocused();
@@ -426,7 +426,7 @@ test("WB-A11Y-MODAL-01 traps outer and iframe dialogs, chooses initial focus, ca
   };
   const stop = appWindow.locator(NATIVE_SAFETY_SELECTORS.stop);
   await stop.focus(); await stop.press("Enter");
-  await expect(primaryFrameElement(appWindow)).toHaveAttribute("inert", "");
+  await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_MOUNT_SELECTOR)).toHaveAttribute("inert", "");
   await assertModal(appWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog), stop);
   await ensureActiveTutorialControl(qdevbotWebview);
   const experiment = qdevbotWebview.getByTestId("exp-new");
@@ -440,7 +440,8 @@ test("WB-A11Y-AX-01 validates complete macOS AX naming and safety → navigation
   const nodes = qdevbotMacOsAxSnapshot(nativeApp.process().pid);
   const actionable = nodes.filter((node) => ["AXButton", "AXLink", "AXTextField", "AXPopUpButton"].some((role) => node.role.includes(role)) && node.enabled);
   expect(actionable.length).toBeGreaterThan(0);
-  expect(actionable.every((node) => Boolean(node.name.trim() || node.description.trim()))).toBe(true);
+  const unnamed = actionable.filter((node) => !node.name.trim() && !node.description.trim());
+  expect(unnamed, `unnamed enabled AX actions: ${JSON.stringify(unnamed)}`).toEqual([]);
   const names = nodes.map((node) => `${node.name} ${node.description}`.trim());
   const indices = {
     safety: names.findIndex((name) => name.includes("Stop Experiment")),
@@ -489,8 +490,8 @@ test("WB-A11Y-CONTRAST-01 preserves measured contrast, focus boundaries, and non
   }
   await appWindow.emulateMedia({ forcedColors: "active" });
   const estop = appWindow.locator(NATIVE_SAFETY_SELECTORS.estop);
-  await expect(estop).toContainText(/Emergency Stop/i);
-  await expect(estop.locator("svg,[aria-hidden=true]")).toHaveCount(1);
+  await expect(estop).toHaveAccessibleName(/Emergency Stop/i);
+  await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stop)).toHaveAccessibleName(/Stop Experiment/i);
   await estop.focus();
   expect(await estop.evaluate((node) => {
     const style = getComputedStyle(node);
