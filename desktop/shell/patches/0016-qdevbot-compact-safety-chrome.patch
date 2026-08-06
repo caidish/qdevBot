@@ -1,0 +1,50 @@
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+@@ -120,9 +120,11 @@ export function createQdevbotSafetyChrome(root: HTMLElement, client: QdevbotSafe
+ 	owner.textContent = 'No active control Experiment';
+ 	const stop = document.createElement('button');
+ 	stop.setAttribute('data-qdevbot-native-stop', 'true');
++	stop.setAttribute('aria-label', 'Stop Experiment');
+ 	stop.textContent = 'Stop Experiment';
+ 	const estop = document.createElement('button');
+ 	estop.setAttribute('data-qdevbot-native-estop', 'true');
++	estop.setAttribute('aria-label', 'Emergency Stop');
+ 	estop.textContent = 'Emergency Stop';
+ 	estop.style.cssText = 'background:#b42318;color:white;border:0;border-radius:6px;padding:7px 11px;font-weight:650';
+ 	stop.style.cssText = 'background:#273449;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:6px 11px';
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -111,11 +111,13 @@ export async function mountQdevbotPrimaryWorkbench(services: QdevbotWorkbenchServ
+ 	terminalContext.append(terminalTitle, terminalProjectPath);
+ 	const terminalLauncher = document.createElement('button');
+ 	terminalLauncher.setAttribute('data-qdevbot-advanced-terminal', 'true');
++	terminalLauncher.setAttribute('aria-label', 'Advanced Terminal');
+ 	terminalLauncher.textContent = 'Advanced Terminal';
+ 	terminalLauncher.disabled = true;
+ 	terminalLauncher.style.cssText = 'background:transparent;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:6px 10px';
+ 	const terminalBack = document.createElement('button');
+ 	terminalBack.setAttribute('data-qdevbot-terminal-back', 'true');
++	terminalBack.setAttribute('aria-label', 'Back to QDevBot');
+ 	terminalBack.textContent = 'Back to QDevBot';
+ 	terminalBack.hidden = true;
+ 	terminalBack.style.cssText = terminalLauncher.style.cssText;
+@@ -126,6 +128,17 @@ export async function mountQdevbotPrimaryWorkbench(services: QdevbotWorkbenchServ
+ 	terminalStyle.textContent = `
+ 		[data-qdevbot-native-stop]:focus-visible,
+ 		[data-qdevbot-native-estop]:focus-visible { outline:2px solid Highlight; outline-offset:2px; }
++		@media (max-width: 520px) {
++			[data-qdevbot-safety-chrome] { gap:6px!important; padding-right:8px!important; }
++			[data-qdevbot-advanced-terminal], [data-qdevbot-terminal-back],
++			[data-qdevbot-native-stop], [data-qdevbot-native-estop] { padding-left:6px!important; padding-right:6px!important; font-size:0!important; }
++			[data-qdevbot-advanced-terminal]::after, [data-qdevbot-terminal-back]::after,
++			[data-qdevbot-native-stop]::after, [data-qdevbot-native-estop]::after { font-size:12px; }
++			[data-qdevbot-advanced-terminal]::after { content:'Terminal'; }
++			[data-qdevbot-terminal-back]::after { content:'Back'; }
++			[data-qdevbot-native-stop]::after { content:'Stop'; }
++			[data-qdevbot-native-estop]::after { content:'Emergency'; }
++		}
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.titlebar,
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.activitybar,
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.sidebar,

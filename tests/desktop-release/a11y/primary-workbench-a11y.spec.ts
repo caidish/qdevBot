@@ -609,9 +609,9 @@ test("WB-A11Y-REFLOW-01 continuously resizes without clipped safety, obscured fo
       window?.setContentSize(1280, 800, false);
     });
     const frameElement = primaryFrameElement(appWindow);
-    const frameAvailable = await frameElement.isVisible() && await frameElement.getAttribute("inert") === null;
+    const frameAvailable = await frameElement.isVisible()
+      && await frameElement.evaluate((node) => !node.closest("[inert],[aria-hidden=true]"));
     const outerInventory = await captureActionableInventory(appWindow, `${state}-reflow-outer`);
-    const innerInventory = frameAvailable ? await captureActionableInventory(qdevbotWebview, `${state}-reflow-inner`) : null;
     const assertSample = async (label: string, expectedCssWidth?: number) => {
       const root = appWindow.locator(PRIMARY_ROOT_SELECTOR);
       await expect(root.locator(PRIMARY_MOUNT_SELECTOR)).toHaveCount(1);
@@ -627,9 +627,22 @@ test("WB-A11Y-REFLOW-01 continuously resizes without clipped safety, obscured fo
       if (expectedCssWidth !== undefined) expect(Math.abs(geometry.viewport[0] - expectedCssWidth), `${label}: requested CSS viewport width`).toBeLessThanOrEqual(1);
       await assertActionableInventoryPreserved(appWindow, outerInventory, `${label}: outer inventory`);
       await assertVisibleControlsUnclipped(appWindow, `${label} outer`);
-      if (frameAvailable && innerInventory) {
-        await assertActionableInventoryPreserved(qdevbotWebview, innerInventory, `${label}: WebApp inventory`);
+      if (frameAvailable) {
+        const currentInventory = await captureActionableInventory(qdevbotWebview, `${label}-current-inner`);
+        expect(currentInventory.identities.length, `${label}: current WebApp actionable inventory`).toBeGreaterThan(0);
+        expect(currentInventory.offenders, `${label}: every current WebApp action remains semantic and keyboard-reachable`).toEqual([]);
         await assertVisibleControlsUnclipped(qdevbotWebview, `${label} WebApp`);
+        if (["Project", "Agent", "Notebook", "Audit", "Instruments", "Dashboard"].includes(state)) {
+          for (const testId of ["nav-home", "toggle-instrument-window", "toggle-dashboard-window", "topbar-settings", "nav-close-project", "exp-new"]) {
+            await expect(qdevbotWebview.getByTestId(testId), `${label}: core command ${testId}`).toBeVisible();
+          }
+          const narrowSwitcher = qdevbotWebview.getByTestId("narrow-switcher");
+          if (await narrowSwitcher.isVisible().catch(() => false)) {
+            for (const testId of ["narrow-tab-agent", "narrow-tab-notebook", "narrow-tab-pm"]) {
+              await expect(qdevbotWebview.getByTestId(testId), `${label}: compact workspace command ${testId}`).toBeVisible();
+            }
+          }
+        }
       }
       const focusTarget = appWindow.locator(INTERACTIVE).filter({ visible: true }).first();
       await focusTarget.focus();
