@@ -257,7 +257,8 @@ async function visitInteractionStateMatrix(
   await frame.getByTestId("settings-back").click();
   await ensureActiveTutorialControl(frame);
   await inspect("Project");
-  for (const [state, selector] of [["Agent", "tab-agent"], ["Notebook", "tab-notebook"], ["Audit", "tab-audit"]] as const) {
+  await inspect("Agent");
+  for (const [state, selector] of [["Notebook", "tab-notebook"], ["Audit", "tab-audit"]] as const) {
     await frame.getByTestId(selector).click();
     await inspect(state);
   }
@@ -352,10 +353,11 @@ test("WB-A11Y-AXE-01 has zero serious/critical axe findings across every require
   await qdevbotWebview.getByTestId("settings-back").click();
   await ensureTutorialResult(qdevbotWebview);
   await inspect("Project");
+  await inspect("Agent");
   await qdevbotWebview.getByTestId("exp-new").click();
   await inspect("Experiment dialog");
   await qdevbotWebview.getByRole("button", { name: /Cancel/i }).click();
-  for (const [state, selector] of [["Agent", "tab-agent"], ["Notebook", "tab-notebook"], ["Audit", "tab-audit"]] as const) {
+  for (const [state, selector] of [["Notebook", "tab-notebook"], ["Audit", "tab-audit"]] as const) {
     await qdevbotWebview.getByTestId(selector).click();
     await inspect(state);
   }
@@ -576,8 +578,9 @@ test("WB-A11Y-TERM-01 focuses a Project-named PTY, reaches Back/safety, preserve
   await expect(launcher).toBeFocused();
   await assertNormalMonacoIsInert(appWindow);
   await launcher.click();
+  await expect(terminal).toBeFocused();
   await terminal.pressSequentially("echo $QDB_A11Y_PTY"); await terminal.press("Enter");
-  await expect(appWindow.locator(".xterm-rows")).toContainText("preserved");
+  await expect(appWindow.locator(".xterm-accessibility-tree")).toContainText("preserved");
   await appWindow.locator("[data-qdevbot-terminal-back]").click();
 });
 

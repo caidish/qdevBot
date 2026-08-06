@@ -1809,6 +1809,7 @@ button:disabled {
 .qdb-provider-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--qdb-space-2);
   padding: 7px 0;
   font-size: var(--qdb-font-size-sm);

@@ -35,6 +35,13 @@ describe("EXP: Experiment lifecycle", () => {
     fireEvent.click(screen.getByTestId("exp-new"));
     const dialog = await screen.findByTestId("experiment-create");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
+    const focusable = [...dialog.querySelectorAll<HTMLElement>("button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])")];
+    for (const control of focusable) {
+      vi.spyOn(control, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+    }
+    focusable.at(-1)!.focus();
+    fireEvent.keyDown(dialog, { key: "Tab" });
+    expect(document.activeElement).toBe(focusable[0]);
     fireEvent.change(within(dialog).getByTestId("exp-create-name"), { target: { value: "Field sweep" } });
     fireEvent.change(within(dialog).getByTestId("exp-create-station"), { target: { value: "station-sim-01" } });
     fireEvent.click(within(dialog).getByTestId("exp-create-submit"));

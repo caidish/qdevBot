@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DesktopStationSummary } from "../../../../../src/desktop/contract";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
+import { useModalFocusTrap } from "../../accessibility/useModalFocusTrap";
 
 function HashRow({ label, value, testId }: { label: string; value: string; testId: string }) {
   return (
@@ -50,10 +51,13 @@ export function ExecutionTrustDialog({
   }, [review, authorization]);
 
   const providerResolved = station.promotion?.providerResolved === true;
+  const modal = useModalFocusTrap<HTMLDivElement>(onClose);
 
   return (
     <div className="qdb-dialog-backdrop" role="presentation">
       <div
+        ref={modal.dialogRef}
+        onKeyDown={modal.onKeyDown}
         className="qdb-dialog qdb-dialog--wide"
         role="dialog"
         aria-modal="true"

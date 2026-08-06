@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { DesktopResponsePayloads, DesktopStationHealth } from "../../../../../src/desktop/contract";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
+import { useModalFocusTrap } from "../../accessibility/useModalFocusTrap";
 
 /**
  * Experiment lifecycle controls: create, and start control or analysis
@@ -271,15 +272,18 @@ function NewExperimentDialog({ onClose }: { onClose: () => void }) {  const stor
   const [notebook, setNotebook] = useState("experiment.ipynb");
   const [stationId, setStationId] = useState(stations[0]?.stationId ?? "");
   const [error, setError] = useState<string | null>(null);
+  const modal = useModalFocusTrap<HTMLFormElement>(onClose);
 
   return (
     <div className="qdb-dialog-backdrop" role="presentation">
       <form
+        ref={modal.dialogRef}
         className="qdb-dialog"
         role="dialog"
         aria-modal="true"
         aria-label="New Experiment"
         data-testid="experiment-create"
+        onKeyDown={modal.onKeyDown}
         onSubmit={async (event) => {
           event.preventDefault();
           if (!name.trim() || !stationId) {

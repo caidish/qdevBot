@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { DesktopStationSummary } from "../../../../../src/desktop/contract";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
+import { useModalFocusTrap } from "../../accessibility/useModalFocusTrap";
 
 export function ConnectivityDialog({
   station,
@@ -30,10 +31,11 @@ export function ConnectivityDialog({
     store.clearConnectivity();
     onClose();
   };
+  const modal = useModalFocusTrap<HTMLDivElement>(close);
 
   return (
     <div className="qdb-dialog-backdrop" role="presentation">
-      <div className="qdb-dialog qdb-dialog--wide" role="dialog" aria-modal="true" aria-label={`Read-only connectivity for ${station.name}`} data-testid="connectivity-dialog">
+      <div ref={modal.dialogRef} onKeyDown={modal.onKeyDown} className="qdb-dialog qdb-dialog--wide" role="dialog" aria-modal="true" aria-label={`Read-only connectivity for ${station.name}`} data-testid="connectivity-dialog">
         <h3>Read-only connectivity — {station.name}</h3>
         <p className="qdb-panel-note" data-testid="connectivity-honesty">
           This is a separate live device operation. Review the exact instrument and read before continuing. QDevBot
