@@ -295,7 +295,7 @@ export function AuditDataPane() {
         if (await store.recordProjectOutput(outputKind, outputPath)) setOutputPath("");
       }} data-testid="record-output-form">
         <div className="qdb-form-row">
-          <select className="qdb-input" value={outputKind} onChange={(event) => setOutputKind(event.target.value as typeof outputKind)} data-testid="output-kind">
+          <select className="qdb-input" value={outputKind} onChange={(event) => setOutputKind(event.target.value as typeof outputKind)} aria-label="Output kind" data-testid="output-kind">
             <option value="measureit">MeasureIt</option>
             <option value="qdevbot">QDevBot</option>
             <option value="instrmcp">InstrMCP</option>
