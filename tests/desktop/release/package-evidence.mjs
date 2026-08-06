@@ -11,27 +11,29 @@ import {
   statSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { verifyManagedRuntimeBundle } from "../../../desktop/runtime/runtime-bundle.mjs";
 import { sha256File, sha256Text, sha256Tree, treeEntries } from "../../../desktop/shell/integrity.mjs";
 import { verifyPackagedQdevbotBundles } from "../../../desktop/shell/extension-policy.mjs";
 
 const SHA256 = /^[a-f0-9]{64}$/;
-export const EXPECTED_PATCHES = [
-  "0001-qdevbot-build-info.patch",
-  "0002-qdevbot-extension-policy.patch",
-  "0003-qdevbot-extension-mutation-lockdown.patch",
-  "0004-qdevbot-vscode-type-resolution.patch",
-  "0005-qdevbot-primary-workbench.patch",
-  "0006-qdevbot-background-notifications.patch",
-  "0007-qdevbot-extension-host-recovery.patch",
-  "0008-qdevbot-webview-content-nonce.patch",
-  "0009-qdevbot-main-supervisor-owner.patch",
-  "0010-qdevbot-safety-readiness.patch",
-  "0011-qdevbot-renderer-recovery.patch",
-  "0012-qdevbot-reload-interface.patch",
-  "0013-qdevbot-advanced-terminal-policy.patch",
-  "0014-qdevbot-native-lifecycle.patch",
-];
+const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+
+function expectedPatches(repoRoot) {
+  const patchesRoot = join(repoRoot, "desktop", "shell", "patches");
+  const entries = readFileSync(join(patchesRoot, "series"), "utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"));
+  if (entries.length === 0 || new Set(entries).size !== entries.length) fail("patch series must be non-empty and contain no duplicates");
+  for (const entry of entries) {
+    if (basename(entry) !== entry || !entry.endsWith(".patch")) fail(`invalid patch series entry: ${entry}`);
+    regularFile(join(patchesRoot, entry), `patch series entry ${entry}`);
+  }
+  return entries;
+}
+
+export const EXPECTED_PATCHES = expectedPatches(DEFAULT_REPO_ROOT);
 
 function fail(message) {
   throw new Error(`Package evidence rejected: ${message}`);
@@ -150,7 +152,7 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
   if (manifest.codeOssCommit !== upstream.commit || upstream.commit !== "fabdb6a30b49f79a7aba0f2ad9df9b399473380f") {
     fail("Code OSS commit does not match the immutable release pin");
   }
-  if (JSON.stringify(manifest.patches) !== JSON.stringify(EXPECTED_PATCHES)) fail("manifest does not attest the exact ordered fourteen-patch queue");
+  if (JSON.stringify(manifest.patches) !== JSON.stringify(expectedPatches(repoRoot))) fail("manifest does not attest the exact ordered patch queue");
   if (!SHA256.test(manifest.preparedSourceSha256 ?? "")) fail("preparedSourceSha256 is not a SHA-256");
   exactSha(manifest, "policySha256", sha256File(regularFile(join(repoRoot, "desktop", "shell", "extensions.allowlist.json"), "extension policy")));
   const runtimeLockPath = regularFile(join(repoRoot, "desktop", "runtime", "managed-runtime.lock.json"), "managed runtime build lock");
