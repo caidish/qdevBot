@@ -1,0 +1,12 @@
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -150,7 +150,7 @@ export async function mountQdevbotPrimaryWorkbench(services: QdevbotWorkbenchServ
+ 	`;
+ 	document.head.appendChild(terminalStyle);
+ 	const updateCompactSafetyChrome = () => {
+-		nativeChrome.toggleAttribute('data-qdevbot-compact', nativeChrome.getBoundingClientRect().width <= 520);
++		nativeChrome.toggleAttribute('data-qdevbot-compact', window.innerWidth <= 520);
+ 	};
+ 	updateCompactSafetyChrome();
+ 	window.addEventListener('resize', updateCompactSafetyChrome, { passive: true });
