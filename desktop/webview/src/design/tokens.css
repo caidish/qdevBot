@@ -30,7 +30,7 @@
   --qdb-focus-ring: 0 0 0 2px rgba(43, 89, 195, 0.28);
 
   /* Semantic status (dots, text, bars only) */
-  --qdb-ok: #2e7d4f;
+  --qdb-ok: #276b44;
   --qdb-ok-subtle: #e6f2ea;
   --qdb-warn: #97620a;
   --qdb-warn-subtle: #f7efdd;

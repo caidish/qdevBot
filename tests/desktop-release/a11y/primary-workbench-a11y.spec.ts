@@ -4,9 +4,11 @@ import type { Frame, Locator, Page } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame, PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import { qdevbotMacOsAxSnapshot } from "../support/macos-native-dialog.js";
 import {
+  clickNativeWorkbenchRetry,
   crashPackagedWebviewRenderer,
   hangPackagedWebview,
   killPackagedExtensionHost,
+  readNativeWorkbenchRecoveryState,
 } from "../support/native-faults.js";
 import { NATIVE_SAFETY_SELECTORS, assertNormalMonacoIsInert } from "../support/primary-workbench.js";
 import { test, expect } from "../support/native-app.js";
@@ -574,12 +576,43 @@ test("WB-A11Y-MONACO-01 keeps normal Monaco hidden, inert, aria-hidden, absent f
 
 test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of all four focus black holes", async ({ nativeApp, appWindow, qdevbotWebview }) => {
   let frame = qdevbotWebview;
-  for (const fault of ["missing", "hung", "crashed", "extension"] as const) {
+  for (const fault of ["missing", "hung", "extension", "crashed"] as const) {
     await ensureActiveTutorialControl(frame);
     if (fault === "missing") await primaryFrameElement(appWindow).evaluate((iframe) => iframe.remove());
     if (fault === "hung") await hangPackagedWebview(appWindow);
     if (fault === "crashed") await crashPackagedWebviewRenderer(nativeApp, appWindow);
     if (fault === "extension") killPackagedExtensionHost(nativeApp);
+    if (fault === "crashed") {
+      await expect.poll(() => readNativeWorkbenchRecoveryState(nativeApp), { timeout: 30_000 }).toEqual({
+        state: "fatal",
+        frameCount: 1,
+        stopEnabled: true,
+        emergencyStopEnabled: true,
+        retryVisible: true,
+        focusedLabel: "Retry",
+      });
+      const recovery = await nativeApp.evaluate(async ({ BrowserWindow }) => {
+        const window = BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed());
+        if (!window) throw new Error("QDevBot window is unavailable after WebApp renderer crash");
+        return window.webContents.mainFrame.executeJavaScript(`(() => {
+          const selectors = ['[data-qdevbot-native-stop]', '[data-qdevbot-native-estop]'];
+          const safetyFocused = selectors.map((selector) => {
+            const control = document.querySelector(selector);
+            if (!(control instanceof HTMLButtonElement) || control.disabled) return false;
+            control.focus();
+            return document.activeElement === control;
+          });
+          const recoveryActions = [...document.querySelectorAll('[data-qdevbot-fatal-action]')]
+            .map((control) => control.textContent?.trim());
+          return { safetyFocused, recoveryActions };
+        })()`);
+      });
+      expect(recovery).toEqual({ safetyFocused: [true, true], recoveryActions: ["Retry", "Diagnostics", "Quit"] });
+      const ax = qdevbotMacOsAxSnapshot(nativeApp.process().pid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`).join("\n");
+      expect(ax).toMatch(/Stop Experiment/); expect(ax).toMatch(/Emergency Stop/);
+      await clickNativeWorkbenchRetry(nativeApp);
+      continue;
+    }
     for (const selector of [NATIVE_SAFETY_SELECTORS.stop, NATIVE_SAFETY_SELECTORS.estop]) {
       await expect(appWindow.locator(selector)).toBeEnabled();
       await appWindow.locator(selector).focus();
@@ -591,6 +624,13 @@ test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of 
     if (fault === "extension") {
       await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-bridge-state", "attached");
       frame = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
+      await expect(frame.getByTestId("composer-degraded")).toHaveCount(0, { timeout: 90_000 });
+      const recoveryNotice = frame.getByTestId("toast-error").filter({
+        hasText: "The QDevBot extension host stopped. Recovering without replay.",
+      });
+      await expect(recoveryNotice).toHaveCount(1);
+      await recoveryNotice.getByRole("button", { name: "Dismiss notification" }).click();
+      await expect(frame.getByTestId("toast-error")).toHaveCount(0);
       continue;
     }
     if (fault === "missing") {
