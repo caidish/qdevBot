@@ -1436,6 +1436,7 @@ export class DesktopStationProfileRevisionService {
           structuredModelSha256: entry.binding.structuredModelSha256,
         })),
         moduleName: entry.attachment.driver.authority.moduleName,
+        moduleSourceSha256: entry.attachment.driver.authority.moduleSourceSha256,
         className: entry.attachment.driver.authority.className,
         allowedInitKeys: [...new Set(instrumentModels.flatMap((instrument) => instrument.init.map(({ name }) => name)))].sort(),
         requiredInitKeys: existing?.requiredInitKeys ?? instrumentModels[0]!.init.map(({ name }) => name)

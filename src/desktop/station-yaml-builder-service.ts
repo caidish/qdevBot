@@ -121,6 +121,7 @@ export interface DesktopStationYamlResolvedDriver {
   driverRevisionId: string;
   capabilityRevisionId: string;
   moduleName: string;
+  moduleSourceSha256?: string;
   className: string;
   allowedInitKeys: string[];
   requiredInitKeys: string[];
@@ -268,6 +269,7 @@ function normalizeDriverBinding(value: unknown, expectedRevisionId: string): Des
     "driverRevisionId",
     "capabilityRevisionId",
     "moduleName",
+    "moduleSourceSha256",
     "className",
     "allowedInitKeys",
     "requiredInitKeys",
@@ -298,6 +300,9 @@ function normalizeDriverBinding(value: unknown, expectedRevisionId: string): Des
     throw new Error("Resolved driver capability evidence kind is invalid.");
   }
   if (typeof value.runtimeVerified !== "boolean") throw new Error("Resolved driver runtime verification flag is invalid.");
+  if (value.moduleSourceSha256 !== undefined && (
+    typeof value.moduleSourceSha256 !== "string" || !SHA256_PATTERN.test(value.moduleSourceSha256)
+  )) throw new Error("Resolved driver module source hash is invalid.");
   if (["reviewed-static", "reviewed-runtime-observation"].includes(String(value.capabilityEvidence)) && value.runtimeVerified) {
     throw new Error("Reviewed static or observed driver capabilities cannot claim runtime verification.");
   }
@@ -326,6 +331,7 @@ function normalizeDriverBinding(value: unknown, expectedRevisionId: string): Des
     driverRevisionId: expectedRevisionId,
     capabilityRevisionId: value.capabilityRevisionId,
     moduleName,
+    ...(value.moduleSourceSha256 !== undefined ? { moduleSourceSha256: value.moduleSourceSha256 } : {}),
     className,
     allowedInitKeys,
     requiredInitKeys,
@@ -786,13 +792,16 @@ export class DesktopStationYamlBuilderService {
 
     const driverBindings = [...bindingCache.values()]
       .sort((left, right) => codeUnitCompare(left.driverRevisionId, right.driverRevisionId));
-    const moduleBindings = new Map<string, string>();
+    const moduleBindings = new Map<string, DesktopStationYamlResolvedDriver>();
     for (const binding of driverBindings) {
       const previous = moduleBindings.get(binding.moduleName);
-      if (previous && previous !== binding.driverRevisionId) {
+      if (
+        previous && previous.driverRevisionId !== binding.driverRevisionId &&
+        (!previous.moduleSourceSha256 || previous.moduleSourceSha256 !== binding.moduleSourceSha256)
+      ) {
         throw new Error("Station references different immutable drivers with the same Python module name.");
       }
-      moduleBindings.set(binding.moduleName, binding.driverRevisionId);
+      moduleBindings.set(binding.moduleName, binding);
     }
     return {
       stationYaml,

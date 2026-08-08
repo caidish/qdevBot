@@ -1312,7 +1312,7 @@ export class DesktopStationDriverAssistantService {
     ]));
     const moduleRevisionIds = new Map(capabilities.map((capability) => [
       capability.binding.moduleName,
-      capability.driver.driverRevisionId,
+      { driverRevisionId: capability.driver.driverRevisionId, moduleSourceSha256: undefined as string | undefined },
     ]));
     const packageCapabilityReviewIds = new Map<string, Set<string>>();
     for (const binding of packageBindings) {
@@ -1334,11 +1334,17 @@ export class DesktopStationDriverAssistantService {
       if (!reviewed) {
         throw new Error("Installed-package migration cannot create a candidate until package capability review authority is attached.");
       }
-      const previousModuleRevisionId = moduleRevisionIds.get(attachment.driver.authority.moduleName);
-      if (previousModuleRevisionId && previousModuleRevisionId !== binding.driverRevisionId) {
+      const previousModule = moduleRevisionIds.get(attachment.driver.authority.moduleName);
+      if (
+        previousModule && previousModule.driverRevisionId !== binding.driverRevisionId &&
+        (!previousModule.moduleSourceSha256 || previousModule.moduleSourceSha256 !== attachment.driver.authority.moduleSourceSha256)
+      ) {
         throw new Error("Station references different immutable drivers with the same Python module name.");
       }
-      moduleRevisionIds.set(attachment.driver.authority.moduleName, binding.driverRevisionId);
+      moduleRevisionIds.set(attachment.driver.authority.moduleName, {
+        driverRevisionId: binding.driverRevisionId,
+        moduleSourceSha256: attachment.driver.authority.moduleSourceSha256,
+      });
       const reviewIds = packageCapabilityReviewIds.get(binding.driverRevisionId) ?? new Set<string>();
       reviewIds.add(reviewed.capabilityRevisionId);
       packageCapabilityReviewIds.set(binding.driverRevisionId, reviewIds);
@@ -1357,6 +1363,7 @@ export class DesktopStationDriverAssistantService {
           reviewIds: [...reviewIds].sort(),
         })),
         moduleName: attachment.driver.authority.moduleName,
+        moduleSourceSha256: attachment.driver.authority.moduleSourceSha256,
         className: attachment.driver.authority.className,
         allowedInitKeys,
         requiredInitKeys,

@@ -361,6 +361,32 @@ describe("DesktopStationYamlBuilderService", () => {
     })).toThrow(/same Python module name/i);
   });
 
+  it("allows reviewed installed-package classes from the same immutable module source", () => {
+    const sharedModuleSource = "a".repeat(64);
+    const builder = new DesktopStationYamlBuilderService((driverRevisionId) => ({
+      driverRevisionId,
+      capabilityRevisionId: driverRevisionId === SOURCE_DRIVER_ID ? "1".repeat(64) : "2".repeat(64),
+      moduleName: "qcodes.instrument_drivers.mock_instruments",
+      moduleSourceSha256: sharedModuleSource,
+      className: driverRevisionId === SOURCE_DRIVER_ID ? "MockDAC" : "MockParabola",
+      allowedInitKeys: [],
+      requiredInitKeys: [],
+      allowsAddress: false,
+      requiresAddress: false,
+      allowsPort: false,
+      requiresPort: false,
+      allowedParameterPaths: [],
+      reservedAliasNames: [],
+      capabilityEvidence: "reviewed-runtime-observation",
+      runtimeVerified: false,
+    }));
+
+    expect(builder.preview({
+      schemaVersion: "qdevbot.station-yaml-builder/1",
+      instruments: [instrument("dac", SOURCE_DRIVER_ID), instrument("parabola", METER_DRIVER_ID)],
+    }).driverBindings).toHaveLength(2);
+  });
+
   it("resolves each immutable driver and capability revision once per preview", () => {
     let calls = 0;
     const racing = new DesktopStationYamlBuilderService((driverRevisionId) => {
