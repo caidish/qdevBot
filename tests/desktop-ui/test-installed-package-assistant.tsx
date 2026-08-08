@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { createHash } from "node:crypto";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
@@ -23,6 +23,8 @@ afterEach(() => cleanup());
 
 const DRIVER_TYPE = "qcodes.instrument_drivers.mock_instruments.MockDAC";
 const INSTRUMENT = "imported_instrument";
+const PROVIDER_ID = "reviewed.mock-dac-safety";
+const PROVIDER_REVISION = "a".repeat(64);
 
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -39,7 +41,19 @@ class InstalledPackageTransport extends MockTransport {
   private readonly capabilityInventory: DesktopResponsePayloads["station.assistant.driver.package.capability.inspect"]["inventory"];
 
   constructor() {
-    super({ latency: 0 });
+    super({
+      latency: 0,
+      safetyProviderPackages: [{
+        providerId: PROVIDER_ID,
+        providerRevision: PROVIDER_REVISION,
+        implementationSha256: PROVIDER_REVISION,
+        provenance: "station-owned-reviewed-package",
+        packageRelativePath: `station-safety/providers/${PROVIDER_ID}/${PROVIDER_REVISION}`,
+        valid: true,
+        activeResolvable: true,
+        issues: [],
+      }],
+    });
     this.capabilityInventory = {
       schemaVersion: "qdevbot.station-driver-package-capability/1",
       artifactKind: "installed-package",
@@ -365,7 +379,7 @@ class InstalledPackageTransport extends MockTransport {
         draftRevision: draft.revision,
         candidateRevision: 1,
         model: migration.model,
-        controlDescriptor: null,
+        controlDescriptor: typed.payload.controlDescriptor,
         importAuthority: {
           schemaVersion: "qdevbot.station-import-authority/2" as const,
           stationId: migration.stationId,
@@ -449,6 +463,11 @@ describe("PKG-UI: imported installed-package Station journey", () => {
       expect(within(assistant).getByTestId(`imported-binding-status-${INSTRUMENT}`).textContent).toBe("driver ready");
     });
     expect(within(assistant).getByTestId("assistant-import-migration-status").textContent).toContain("ready");
+    const draftId = store.getState().assistant.wizard.draft!.draftId;
+    await act(async () => {
+      await store.wizardLoadDraft(draftId);
+    });
+    expect(store.getState().assistant.wizard.installedPackageCapabilities).toEqual({});
     fireEvent.click(within(assistant).getByTestId("assistant-continue"));
     await within(assistant).findByTestId("model-editor");
     fireEvent.click(within(assistant).getByTestId("assistant-continue"));
@@ -459,6 +478,24 @@ describe("PKG-UI: imported installed-package Station journey", () => {
     const preview = await within(assistant).findByTestId("preview-panel");
     expect((within(preview).getByTestId("preview-generate") as HTMLButtonElement).disabled).toBe(false);
     expect(within(preview).getByTestId("preview-health-readback").textContent).toContain("ch01.voltage");
+    const readbackValue = JSON.stringify([INSTRUMENT, "ch01.voltage"]);
+    fireEvent.change(within(preview).getByTestId("preview-provider-select"), {
+      target: { value: `${PROVIDER_ID}/${PROVIDER_REVISION}` },
+    });
+    fireEvent.change(within(preview).getByTestId("preview-health-readback"), { target: { value: readbackValue } });
+    fireEvent.change(within(preview).getByTestId("preview-final-readback"), { target: { value: readbackValue } });
+    fireEvent.click(within(preview).getByTestId("preview-provider-use"));
+    await act(async () => {
+      await store.wizardSaveCandidate();
+    });
+    const applyRequests = requestSpy.mock.calls
+      .map(([request]) => request)
+      .filter((request) => request.method === "station.assistant.import.migration.apply");
+    expect(applyRequests.at(-1)?.payload).toMatchObject({
+      controlDescriptor: {
+        safetyProvider: { providerId: PROVIDER_ID, providerRevision: PROVIDER_REVISION },
+      },
+    });
 
     const methods = requestSpy.mock.calls.map(([request]) => request.method);
     expect(methods.indexOf("runtime.managed.install")).toBeGreaterThanOrEqual(0);

@@ -173,6 +173,7 @@ export class DesktopStationImportMigrationService {
     expectedDraftRevision: number;
     expectedCandidateRevision: number | null;
     expectedMigrationSha256: string;
+    controlDescriptor: DesktopStationControlDescriptorV1 | null;
     bindings: Array<{
       artifactKind?: "source" | "installed-package";
       instrumentName: string;
@@ -187,13 +188,16 @@ export class DesktopStationImportMigrationService {
     migration: DesktopStationAssistantImportMigration;
   }> {
     exactKeys(input as unknown as Record<string, unknown>, [
-      "draftId", "expectedDraftRevision", "expectedCandidateRevision", "expectedMigrationSha256", "bindings",
+      "draftId", "expectedDraftRevision", "expectedCandidateRevision", "expectedMigrationSha256", "bindings", "controlDescriptor",
     ], "Imported Station migration apply request");
     if (
       !UUID_PATTERN.test(input.draftId) ||
       !Number.isInteger(input.expectedDraftRevision) || input.expectedDraftRevision < 1 ||
       (input.expectedCandidateRevision !== null && (!Number.isInteger(input.expectedCandidateRevision) || input.expectedCandidateRevision < 1)) ||
-      !SHA256_PATTERN.test(input.expectedMigrationSha256) || !Array.isArray(input.bindings) || input.bindings.length > 64
+      !SHA256_PATTERN.test(input.expectedMigrationSha256) || !Array.isArray(input.bindings) || input.bindings.length > 64 ||
+      (input.controlDescriptor !== null && (
+        !input.controlDescriptor || typeof input.controlDescriptor !== "object" || Array.isArray(input.controlDescriptor)
+      ))
     ) throw new Error("Imported Station migration apply request is invalid.");
     for (const binding of input.bindings) {
       if (!binding || typeof binding !== "object" || Array.isArray(binding)) throw new Error("Imported Station migration binding is invalid.");
@@ -232,6 +236,12 @@ export class DesktopStationImportMigrationService {
       if (!same(input.bindings, expectedBindings)) {
         throw new Error("Imported Station migration bindings changed; reload them before applying.");
       }
+      if (
+        derived.controlDescriptor !== null && input.controlDescriptor !== null &&
+        !same(input.controlDescriptor, derived.controlDescriptor)
+      ) {
+        throw new Error("An imported Station control descriptor cannot be replaced during migration.");
+      }
 
       const authority: DesktopStationAssistantImportAuthority = derived.migration.schemaVersion === "qdevbot.station-import-migration/2" ? {
         schemaVersion: "qdevbot.station-import-authority/2",
@@ -262,7 +272,7 @@ export class DesktopStationImportMigrationService {
         expectedDraftRevision: input.expectedDraftRevision,
         expectedCandidateRevision: input.expectedCandidateRevision,
         model: derived.migration.model,
-        controlDescriptor: derived.controlDescriptor,
+        controlDescriptor: derived.controlDescriptor ?? input.controlDescriptor,
         importAuthority: authority,
         assertSourceCurrent: () => derived.sourceGuard.assertUnchanged(),
       });
@@ -356,7 +366,7 @@ export class DesktopStationImportMigrationService {
     if (
       !same(candidate.importAuthority, authority) ||
       !same(candidate.model, derived.migration.model) ||
-      !same(candidate.controlDescriptor, derived.controlDescriptor)
+      (derived.controlDescriptor !== null && !same(candidate.controlDescriptor, derived.controlDescriptor))
     ) throw new Error("Imported Station candidate no longer matches its exact source migration authority.");
   }
 

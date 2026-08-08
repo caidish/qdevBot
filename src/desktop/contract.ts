@@ -1549,6 +1549,7 @@ export interface DesktopRequestPayloads {
     expectedCandidateRevision: number | null;
     expectedMigrationSha256: string;
     bindings: DesktopStationAssistantImportApplyBinding[];
+    controlDescriptor: DesktopStationControlDescriptorV1 | null;
   };
   "station.assistant.candidate.get": { draftId: string };
   "station.assistant.candidate.save": {

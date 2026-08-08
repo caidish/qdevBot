@@ -79,13 +79,29 @@ export function StationPreviewPanel() {
   const readbackCandidates = wizard.model.instruments.flatMap((instrument) => {
     const sourceCapability = wizard.capabilities[instrument.name];
     const packageCapability = wizard.installedPackageCapabilities[instrument.name];
+    const restoredPackageBinding = wizard.importMigration?.schemaVersion === "qdevbot.station-import-migration/2"
+      ? wizard.importMigration.bindings.find((binding) => (
+          binding.artifactKind === "installed-package" &&
+          binding.instrumentName === instrument.name &&
+          Boolean(binding.capabilityInventoryId && binding.capabilityReviewId && binding.reviewedParameterPathsSha256)
+        ))
+      : undefined;
+    const restoredModelPaths = restoredPackageBinding
+      ? instrument.parameters.map((parameter) => parameter.path)
+      : [];
     const reviewed = new Set(
-      sourceCapability?.review?.allowedParameterPaths ?? packageCapability?.review?.allowedParameterPaths ?? [],
+      sourceCapability?.review?.allowedParameterPaths ??
+      packageCapability?.review?.allowedParameterPaths ??
+      restoredModelPaths,
     );
     const readable = new Set(
-      (sourceCapability?.inventory?.parameters ?? packageCapability?.inventory?.parameters ?? [])
-        .filter((parameter) => parameter.gettable)
-        .map((parameter) => parameter.path),
+      sourceCapability?.inventory?.parameters
+        ?.filter((parameter) => parameter.gettable)
+        .map((parameter) => parameter.path) ??
+      packageCapability?.inventory?.parameters
+        ?.filter((parameter) => parameter.gettable)
+        .map((parameter) => parameter.path) ??
+      restoredModelPaths,
     );
     return instrument.parameters
       .filter((parameter) => reviewed.has(parameter.path) && readable.has(parameter.path))

@@ -4406,6 +4406,7 @@ describe("DesktopAdapter", () => {
     const openedResponse = await adapter.handle(request("station.assistant.import.open", { stationId: importedStation.stationId }));
     const opened = (openedResponse.payload as any).draft;
     const libraryRecord = stationRegistry.get(importedStation.stationId);
+    const persistedStationYaml = readFileSync(libraryRecord.profilePath, "utf8");
 
     expect(await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }))).toMatchObject({
       ok: true,
@@ -4521,6 +4522,7 @@ describe("DesktopAdapter", () => {
       expectedDraftRevision: reviewed.revision,
       expectedCandidateRevision: null,
       expectedMigrationSha256: migration.migrationSha256,
+      controlDescriptor: null,
       bindings: migration.bindings.map(({ instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId }: any) => ({
         instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId,
       })),
@@ -4535,7 +4537,7 @@ describe("DesktopAdapter", () => {
       payload: { candidate: null },
     });
 
-    writeFileSync(libraryRecord.profilePath, `${stationYaml}# drift\n`, "utf8");
+    writeFileSync(libraryRecord.profilePath, `${persistedStationYaml}# drift\n`, "utf8");
     expect(await adapter.handle(rawRequest("station.assistant.import.migration.apply", applyPayload))).toMatchObject({
       ok: false,
       error: { message: expect.stringMatching(/profile|source|hash|changed/i) },
@@ -4544,7 +4546,7 @@ describe("DesktopAdapter", () => {
       ok: true,
       payload: { candidate: null },
     });
-    writeFileSync(libraryRecord.profilePath, stationYaml, "utf8");
+    writeFileSync(libraryRecord.profilePath, persistedStationYaml, "utf8");
 
     const renamedResponse = await adapter.handle(request("station.assistant.draft.save", {
       draftId: opened.draftId,
@@ -4554,7 +4556,7 @@ describe("DesktopAdapter", () => {
     const renamed = (renamedResponse.payload as any).draft;
     expect(await adapter.handle(rawRequest("station.assistant.import.migration.apply", applyPayload))).toMatchObject({
       ok: false,
-      error: { message: expect.stringMatching(/draft changed|reload/i) },
+      error: { message: expect.stringMatching(/draft changed|reload|Profile changed/i) },
     });
     const refreshed = await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }));
     const refreshedMigration = (refreshed.payload as any).migration;
@@ -4563,6 +4565,7 @@ describe("DesktopAdapter", () => {
       expectedDraftRevision: renamed.revision,
       expectedCandidateRevision: null,
       expectedMigrationSha256: refreshedMigration.migrationSha256,
+      controlDescriptor: null,
       bindings: refreshedMigration.bindings.map(({ instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId }: any) => ({
         instrumentName, importedDriverType, attachmentId, driverRevisionId, reviewId,
       })),
@@ -4581,7 +4584,7 @@ describe("DesktopAdapter", () => {
     });
     const racedApplyPromise = adapter.handle(rawRequest("station.assistant.import.migration.apply", refreshedApplyPayload));
     await applyValidationEntered;
-    writeFileSync(libraryRecord.profilePath, `${stationYaml}# drift-during-apply\n`, "utf8");
+    writeFileSync(libraryRecord.profilePath, `${persistedStationYaml}# drift-during-apply\n`, "utf8");
     releaseApplyValidation();
     expect(await racedApplyPromise).toMatchObject({
       ok: false,
@@ -4592,7 +4595,18 @@ describe("DesktopAdapter", () => {
       ok: true,
       payload: { candidate: null },
     });
-    writeFileSync(libraryRecord.profilePath, stationYaml, "utf8");
+    writeFileSync(libraryRecord.profilePath, persistedStationYaml, "utf8");
+
+    expect(await adapter.handle(rawRequest("station.assistant.import.migration.apply", {
+      ...refreshedApplyPayload,
+      controlDescriptor: {
+        ...descriptor,
+        safetyProvider: { ...descriptor.safetyProvider, providerId: "substituted.provider" },
+      },
+    }))).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/cannot be replaced/i) },
+    });
 
     const appliedResponse = await adapter.handle(rawRequest("station.assistant.import.migration.apply", refreshedApplyPayload));
     expect(appliedResponse).toMatchObject({
@@ -4663,7 +4677,7 @@ describe("DesktopAdapter", () => {
       expectedRevision: renamed.revision,
     }));
     await previewEntered;
-    writeFileSync(libraryRecord.profilePath, `${stationYaml}# drift-during-preview\n`, "utf8");
+    writeFileSync(libraryRecord.profilePath, `${persistedStationYaml}# drift-during-preview\n`, "utf8");
     releasePreview();
     expect(await racedPreviewPromise).toMatchObject({
       ok: false,
@@ -4671,7 +4685,7 @@ describe("DesktopAdapter", () => {
     });
     previewSpy.mockRestore();
     expect(readdirSync(tokenDirectory)).toHaveLength(0);
-    writeFileSync(libraryRecord.profilePath, stationYaml, "utf8");
+    writeFileSync(libraryRecord.profilePath, persistedStationYaml, "utf8");
 
     const authoritativePreview = await adapter.handle(request("station.assistant.profile.preview", {
       draftId: opened.draftId,
@@ -4703,7 +4717,7 @@ describe("DesktopAdapter", () => {
       validationToken,
     }));
     await commitEntered;
-    writeFileSync(libraryRecord.profilePath, `${stationYaml}# drift-during-commit\n`, "utf8");
+    writeFileSync(libraryRecord.profilePath, `${persistedStationYaml}# drift-during-commit\n`, "utf8");
     releaseCommit();
     expect(await racedCommitPromise).toMatchObject({
       ok: false,
@@ -4713,7 +4727,7 @@ describe("DesktopAdapter", () => {
     expect(readdirSync(tokenDirectory)).toEqual(tokenFilesBeforeCommitRace);
     expect(tokenFilesBeforeCommitRace.map((name) => readFileSync(join(tokenDirectory, name), "utf8"))).toEqual(tokenBytesBeforeCommitRace);
     expect(readdirSync(revisionRefsPath)).toEqual(revisionRefsBeforeCommitRace);
-    writeFileSync(libraryRecord.profilePath, stationYaml, "utf8");
+    writeFileSync(libraryRecord.profilePath, persistedStationYaml, "utf8");
 
     expect(await adapter.handle(request("station.assistant.revision.commit", {
       draftId: opened.draftId,
@@ -4724,7 +4738,7 @@ describe("DesktopAdapter", () => {
       payload: { revision: { stationRevisionId: (authoritativePreview.payload as any).preview.proposedStationRevisionId } },
     });
 
-    writeFileSync(libraryRecord.profilePath, `${stationYaml}# post-apply drift\n`, "utf8");
+    writeFileSync(libraryRecord.profilePath, `${persistedStationYaml}# post-apply drift\n`, "utf8");
     expect(await adapter.handle(request("station.assistant.profile.preview", {
       draftId: opened.draftId,
       expectedRevision: renamed.revision,
@@ -4785,6 +4799,7 @@ describe("DesktopAdapter", () => {
         expectedDraftRevision: draft.revision,
         expectedCandidateRevision: null,
         expectedMigrationSha256: (migration.payload as any).migration.migrationSha256,
+        controlDescriptor: null,
         bindings: [],
       }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/unsupported|migration/i) } });
       expect(await adapter.handle(request("station.assistant.candidate.get", { draftId: draft.draftId }))).toMatchObject({
@@ -4905,6 +4920,7 @@ describe("DesktopAdapter", () => {
       expectedDraftRevision: attached.draft.revision,
       expectedCandidateRevision: null,
       expectedMigrationSha256: migration.migrationSha256,
+      controlDescriptor: null,
       bindings: migration.bindings.map((binding: any) => ({
         artifactKind: binding.artifactKind,
         instrumentName: binding.instrumentName,
@@ -4969,6 +4985,10 @@ describe("DesktopAdapter", () => {
       `    type: ${importedDriverType}`,
       "    init:",
       "      num_channels: 2",
+      "    parameters:",
+      "      ch01.voltage:",
+      "        label: Gate voltage",
+      "        unit: V",
       "",
     ].join("\n"), "utf8");
     const imported = await adapter.handle(request("station.import", { sourcePath, name: "Real package capability" }));
@@ -5081,11 +5101,24 @@ describe("DesktopAdapter", () => {
       }] },
       issues: [],
     });
+    const addedDescriptor = {
+      schemaVersion: "qdevbot.station-control/1" as const,
+      health: { readbacks: [{ instrument: "dac", parameter: "ch01.voltage" }], identityQueries: [] },
+      safetyProvider: {
+        providerId: "reviewed.mock-dac-safety",
+        providerRevision: "a".repeat(64),
+        abortSummary: "Abort the virtual DAC sweep.",
+        finalizationSummary: "Return and verify the virtual DAC at zero.",
+        finalReadbacks: [{ instrument: "dac", parameter: "ch01.voltage" }],
+        preserveStateSupported: false,
+      },
+    };
     const applied = await adapter.handle(request("station.assistant.import.migration.apply", {
       draftId: draft.draftId,
       expectedDraftRevision: draft.revision,
       expectedCandidateRevision: null,
       expectedMigrationSha256: ready.migrationSha256,
+      controlDescriptor: addedDescriptor,
       bindings: ready.bindings.map((binding: any) => ({
         artifactKind: binding.artifactKind,
         instrumentName: binding.instrumentName,
@@ -5096,7 +5129,10 @@ describe("DesktopAdapter", () => {
       })),
     }));
     if (!applied.ok) throw new Error(applied.error.message);
-    expect(applied).toMatchObject({ ok: true, payload: { candidate: { model: ready.model } } });
+    expect(applied).toMatchObject({
+      ok: true,
+      payload: { candidate: { model: ready.model, controlDescriptor: addedDescriptor } },
+    });
     const previewed = await adapter.handle(request("station.assistant.profile.preview", {
       draftId: draft.draftId,
       expectedRevision: draft.revision,

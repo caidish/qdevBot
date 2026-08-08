@@ -4530,7 +4530,9 @@ export class DesktopStore {
     }
   };
 
-  wizardApplyImportMigration = async (): Promise<boolean> => {
+  wizardApplyImportMigration = async (
+    controlDescriptor: DesktopStationControlDescriptorV1 | null = null,
+  ): Promise<boolean> => {
     const wizard = this.state.assistant.wizard;
     const draft = wizard.draft;
     const migration = wizard.importMigration;
@@ -4544,6 +4546,7 @@ export class DesktopStore {
         expectedDraftRevision: draft.revision,
         expectedCandidateRevision: wizard.profileCandidate?.candidateRevision ?? null,
         expectedMigrationSha256: migration.migrationSha256,
+        controlDescriptor,
         bindings: migration.bindings.map((binding) => ({
           ...(migration.schemaVersion === "qdevbot.station-import-migration/2"
             ? { artifactKind: (binding as { artifactKind: "source" | "installed-package" }).artifactKind }
@@ -5010,7 +5013,10 @@ export class DesktopStore {
   };
 
   wizardSetControlDescriptorDraft = (controlDescriptorDraft: string): void => {
-    if (this.state.assistant.wizard.draft?.importSource) {
+    if (
+      this.state.assistant.wizard.draft?.importSource &&
+      this.state.assistant.wizard.importMigration?.controlDescriptorSha256 !== null
+    ) {
       this.pushToast("warning", "Imported safety configuration is source-bound", "The migrated descriptor must remain byte-bound to the imported Library Station.");
       return;
     }
@@ -5033,14 +5039,6 @@ export class DesktopStore {
     const wizard = this.state.assistant.wizard;
     const draft = wizard.draft;
     if (!draft || wizard.candidateSaving) return false;
-    if (draft.importSource) {
-      if (
-        wizard.profileCandidate?.schemaVersion === "qdevbot.station-assistant-candidate/2" &&
-        wizard.profileCandidate.importAuthority?.migrationSha256 === wizard.importMigration?.migrationSha256 &&
-        !wizard.candidateStale
-      ) return true;
-      return this.wizardApplyImportMigration();
-    }
     let controlDescriptor: DesktopStationControlDescriptorV1 | null;
     if (explicitControlDescriptor !== undefined) {
       controlDescriptor = explicitControlDescriptor;
@@ -5053,6 +5051,15 @@ export class DesktopStore {
         this.pushToast("warning", "Control descriptor needs attention", "Fix the control descriptor JSON before saving the Station profile.");
         return false;
       }
+    }
+    if (draft.importSource) {
+      if (
+        wizard.profileCandidate?.schemaVersion === "qdevbot.station-assistant-candidate/2" &&
+        wizard.profileCandidate.importAuthority?.migrationSha256 === wizard.importMigration?.migrationSha256 &&
+        !wizard.candidateStale &&
+        canonicalJson(wizard.profileCandidate.controlDescriptor) === canonicalJson(controlDescriptor)
+      ) return true;
+      return this.wizardApplyImportMigration(controlDescriptor);
     }
     const sequence = ++this.wizardCandidateSequence;
     this.setWizard({ candidateSaving: true, error: null });

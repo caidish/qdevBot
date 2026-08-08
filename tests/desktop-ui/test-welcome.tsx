@@ -273,7 +273,7 @@ describe("WEL: Welcome information architecture", () => {
     const apply = requests.mock.calls.find(([request]) => request.method === "station.assistant.import.migration.apply")?.[0];
     expect(apply?.payload).toMatchObject({ bindings: [expect.objectContaining({ importedDriverType: "lab_drivers.ImportedInstrument" })] });
     expect(apply?.payload).not.toHaveProperty("model");
-    expect(apply?.payload).not.toHaveProperty("controlDescriptor");
+    expect(apply?.payload).toHaveProperty("controlDescriptor", null);
   });
 
   it("WEL-8b does not initialize the advanced Station YAML assistant while its disclosure is closed", async () => {

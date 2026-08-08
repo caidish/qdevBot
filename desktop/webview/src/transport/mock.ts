@@ -2463,7 +2463,7 @@ export class MockTransport implements DesktopTransport {
   private assistantApplyImportMigration(payload: DesktopRequestPayloads["station.assistant.import.migration.apply"]):
     DesktopResponsePayloads["station.assistant.import.migration.apply"] {
     if (Object.keys(payload as Record<string, unknown>).some((key) => ![
-      "draftId", "expectedDraftRevision", "expectedCandidateRevision", "expectedMigrationSha256", "bindings",
+      "draftId", "expectedDraftRevision", "expectedCandidateRevision", "expectedMigrationSha256", "bindings", "controlDescriptor",
     ].includes(key))) throw new MockAssistantError("Imported Station migration apply request contains unknown fields.", "INVALID_MIGRATION");
     const current = this.assistantGetImportMigration({ draftId: payload.draftId });
     const stored = this.requireAssistantDraft(payload.draftId);
@@ -2491,7 +2491,7 @@ export class MockTransport implements DesktopTransport {
       draftRevision: stored.revision,
       candidateRevision: (existing?.candidateRevision ?? 0) + 1,
       model: structuredClone(current.migration.model),
-      controlDescriptor: null,
+      controlDescriptor: structuredClone(payload.controlDescriptor),
       importAuthority: {
         schemaVersion: "qdevbot.station-import-authority/1" as const,
         stationId: current.migration.stationId,
