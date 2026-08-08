@@ -1385,10 +1385,10 @@ export class MockTransport implements DesktopTransport {
           defaultModel: string;
           thinkingLevel?: DesktopResponsePayloads["config.get"]["thinkingLevel"];
         };
-        if (!payload.provider || !payload.apiKey || !payload.defaultModel) {
-          return this.failure(request, "INVALID_CONFIG", "provider, apiKey and defaultModel are required.", true);
-        }
         const existing = this.config.configuredProviders.find((p) => p.provider === payload.provider);
+        if (!payload.provider || (!payload.apiKey && !existing?.hasCredential) || !payload.defaultModel) {
+          return this.failure(request, "INVALID_CONFIG", "provider, credential and defaultModel are required.", true);
+        }
         if (existing) {
           existing.hasCredential = true;
           existing.baseUrl = payload.baseUrl ?? existing.baseUrl;

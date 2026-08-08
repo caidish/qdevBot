@@ -68,13 +68,17 @@ export function SettingsScreen() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!provider.trim() || !apiKey.trim() || !defaultModel.trim()) {
-      setFormError("Provider, API key, and default model are required.");
+    const providerName = provider.trim();
+    const hasStoredCredential = settings.providers.some(
+      (entry) => entry.provider === providerName && entry.hasCredential,
+    );
+    if (!providerName || (!apiKey.trim() && !hasStoredCredential) || !defaultModel.trim()) {
+      setFormError("Provider, a credential for new providers, and default model are required.");
       return;
     }
     setFormError(null);
     const saved = await store.saveProvider({
-      provider: provider.trim(),
+      provider: providerName,
       baseUrl: baseUrl.trim() || undefined,
       apiKey: apiKey.trim(),
       defaultModel: defaultModel.trim(),
@@ -201,7 +205,11 @@ export function SettingsScreen() {
                 type="password"
                 value={apiKey}
                 onChange={(event) => setApiKey(event.target.value)}
-                placeholder={provider ? "leave unchanged if blank is not allowed — re-enter to rotate" : "sk-…"}
+                placeholder={
+                  settings.providers.some((entry) => entry.provider === provider.trim() && entry.hasCredential)
+                    ? "Leave blank to keep the stored key"
+                    : "sk-…"
+                }
                 aria-label="API key"
               />
             </label>

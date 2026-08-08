@@ -75,6 +75,22 @@ describe("Settings (BYOK)", () => {
     expect(screen.getByTestId("settings-current").textContent).toContain("xhigh");
   });
 
+  it("keeps an existing credential when only the provider model is changed", async () => {
+    await renderSettings();
+    fireEvent.click(screen.getByText("Edit"));
+    fireEvent.change(screen.getByTestId("settings-model-select"), {
+      target: { value: "anthropic/claude-opus-4-1" },
+    });
+    expect((screen.getByLabelText("API key") as HTMLInputElement).value).toBe("");
+
+    fireEvent.click(screen.getByText("Save provider"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-current").textContent).toContain("anthropic/claude-opus-4-1");
+    });
+    expect(screen.queryByTestId("settings-form-error")).toBeNull();
+  });
+
   it("validates required fields before calling the backend", async () => {
     await renderSettings();
     fireEvent.click(screen.getByText("Save provider"));
