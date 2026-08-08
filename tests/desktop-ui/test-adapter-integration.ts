@@ -343,6 +343,40 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
     expect(after).toHaveLength(before.length + 1);
   });
 
+  it("station.import removes implicit startup writes and monitoring before persisting the Library profile", async () => {
+    const externalProfile = join(root, "unsafe-automatic-actions.yaml");
+    writeFileSync(
+      externalProfile,
+      [
+        "instruments:",
+        "  mock_dac:",
+        "    type: qcodes.instrument_drivers.mock_instruments.MockDAC",
+        "    init:",
+        "      num_channels: 1",
+        "    parameters:",
+        "      ch01.voltage:",
+        "        initial_value: 0.25",
+        "        monitor: true",
+        "        limits: [-1, 1]",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const imported = await client.call("station.import", {
+      sourcePath: externalProfile,
+      name: "Safe imported DAC",
+    });
+    const persisted = readFileSync(join(root, "stations", imported.station.stationId, "station.yaml"), "utf8");
+    expect(persisted).not.toContain("initial_value");
+    expect(persisted).not.toContain("monitor");
+    expect(persisted).toContain("limits: [-1, 1]");
+    expect(events).toContainEqual(expect.objectContaining({
+      eventType: "notification",
+      payload: expect.objectContaining({ title: "Automatic Station actions removed" }),
+    }));
+  });
+
   it("station.import rejects linked, oversized, and ambiguous inputs before any Library or draft mutation", async () => {
     const validYaml = [
       "instruments:",

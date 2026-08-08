@@ -1832,7 +1832,8 @@ export class DesktopAdapter {
           } catch {
             throw new Error("Station Profile parent is unavailable or unsafe.");
           }
-          const stationYaml = readPinnedStationImportFile(canonicalSourcePath, 256 * 1024, "Station Profile");
+          const sourceStationYaml = readPinnedStationImportFile(canonicalSourcePath, 256 * 1024, "Station Profile");
+          const stationYaml = await this.stationDraftService.sanitizeImportedProfile(sourceStationYaml);
           const descriptorPaths = controlDescriptorCandidates(canonicalSourcePath).filter(pathEntryExists);
           if (descriptorPaths.length > 1) {
             throw new Error("Station import found multiple companion control descriptors; keep exactly one unambiguous station.control.json.");
@@ -1864,6 +1865,13 @@ export class DesktopAdapter {
             controlReadiness: validation.controlReadiness,
             controlDescriptor,
           });
+          if (stationYaml !== sourceStationYaml) {
+            this.emit("notification", {
+              severity: "warning",
+              title: "Automatic Station actions removed",
+              body: "QDevBot removed initial_value and monitor entries so importing this Station cannot write hardware or start background reads.",
+            }, request.requestId);
+          }
           return this.success(request, { station: this.stationSummary(station) }) as DesktopResponse<M>;
         }
         case "station.list":

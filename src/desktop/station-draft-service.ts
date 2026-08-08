@@ -340,6 +340,10 @@ export class DesktopStationDraftService {
     };
   }
 
+  async sanitizeImportedProfile(stationYaml: string): Promise<string> {
+    return this.sanitizeSafeStarter(stationYaml);
+  }
+
   async validate(input: {
     name: string;
     stationYaml: string;
