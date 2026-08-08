@@ -24,6 +24,7 @@ import type {
   DesktopStationPackageDriverProbeResult,
   DesktopStationSourceDriverProbeResult,
 } from "./contract.js";
+import { resolveSelectedPythonLayout } from "./runtime-environment-service.js";
 
 export const MACOS_DRIVER_PROBE_POLICY = "qdevbot.macos-seatbelt/1" as const;
 const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec" as const;
@@ -786,9 +787,18 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
   }
 
   private assertRuntime(runtime: Omit<DesktopRuntimeFingerprint, "createdAt">): void {
-    const pythonReal = realpathSync(runtime.environment.pythonPath);
+    let layout: ReturnType<typeof resolveSelectedPythonLayout>;
+    try {
+      layout = resolveSelectedPythonLayout(runtime.environment.pythonPath);
+    } catch {
+      throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
+    }
+    const environmentReal = realpathSync(runtime.environment.path);
+    const pythonReal = layout.executableRealPath;
     if (
-      !SHA256_PATTERN.test(runtime.fingerprintHash) || pythonReal !== runtime.python.executableRealPath ||
+      !SHA256_PATTERN.test(runtime.fingerprintHash) || layout.declaredRootRealPath !== environmentReal ||
+      pythonReal !== runtime.python.executableRealPath || layout.prefixRealPath !== runtime.python.prefixRealPath ||
+      (layout.managedBasePrefixRealPath ?? layout.prefixRealPath) !== runtime.python.basePrefixRealPath ||
       hashSafeFile(pythonReal, 256 * 1024 * 1024) !== runtime.python.executableSha256 ||
       !within(pythonReal, runtime.python.prefixRealPath) && !within(pythonReal, runtime.python.basePrefixRealPath) ||
       runtime.python.sitePackagesRealPaths.length === 0 ||

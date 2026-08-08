@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   linkSync,
+  mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   readFileSync,
   symlinkSync,
@@ -323,6 +326,41 @@ describe.sequential("DesktopMacOSDriverProbeSandbox", () => {
       }),
       runtimeFingerprint: changedRuntime,
     })).rejects.toSatisfy((error: unknown) => expectSandboxCode(error, "driver-integrity-failed"));
+  });
+
+  it("accepts the verified managed-runtime launcher layout", async () => {
+    const root = realpathSync(tempRoot("qdevbot-driver-probe-managed-runtime-"));
+    const pythonVersion = runtime.python.version;
+    const pythonName = `python${pythonVersion.split(".").slice(0, 2).join(".")}`;
+    const launcher = "#!/bin/sh\nRUNTIME_ROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd -P)\nexec \"$RUNTIME_ROOT/venv/bin/python\" \"$@\"\n";
+    const basePython = join(root, "python", "bin", pythonName);
+    const venvPython = join(root, "venv", "bin", "python");
+    const sitePackages = join(root, "venv", "lib", pythonName, "site-packages");
+    mkdirSync(join(root, "bin"), { recursive: true });
+    mkdirSync(dirname(basePython), { recursive: true });
+    mkdirSync(dirname(venvPython), { recursive: true });
+    mkdirSync(sitePackages, { recursive: true });
+    writeFileSync(join(root, "bin", "python"), launcher, { encoding: "utf8", mode: 0o755 });
+    writeFileSync(join(root, "venv", "pyvenv.cfg"), `version = ${pythonVersion}\n`, "utf8");
+    copyFileSync(runtime.python.executableRealPath, basePython);
+    symlinkSync(`../../python/bin/${pythonName}`, venvPython);
+    const managedRuntime = {
+      ...runtime,
+      environment: { kind: "managed" as const, path: root, pythonPath: join(root, "bin", "python") },
+      python: {
+        ...runtime.python,
+        executableRealPath: basePython,
+        executableSha256: sha256(readFileSync(basePython)),
+        prefixRealPath: join(root, "venv"),
+        basePrefixRealPath: join(root, "python"),
+        sitePackagesRealPaths: [sitePackages],
+      },
+    };
+    const provider = sandbox({ storagePath: join(root, "sandbox"), platform: "linux" });
+
+    await expect(provider.selfTest(managedRuntime)).rejects.toSatisfy(
+      (error: unknown) => expectSandboxCode(error, "sandbox-unavailable"),
+    );
   });
 
   it.each([
