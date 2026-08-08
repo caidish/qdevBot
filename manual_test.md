@@ -136,7 +136,7 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   3. Ask the real Agent to perform a small reversible simulated gate experiment and return the gate to its initial value.
   4. Verify Agent/tool output, notebook content, and Compact Flow in the packaged UI.
 - **Expected**: A fresh Agent Session starts without replaying the failed Session; the simulated measurement completes within declared limits; the notebook shows executable evidence; Compact Flow renders a concise cell view without an error.
-- [ ] Pass / Fail
+- [x] Pass — 2026-08-08 packaged Desktop Computer Use: real configured model completed a reversible simulated gate run, restored the gate to 0, produced executable Notebook evidence, and Compact Flow rendered successfully.
 
 ## Test: Home-to-Project journey with local MockDAC Station YAML
 - **Precondition**: `~/instrMCP/config/station.yaml`, its local QCoDeS mock drivers, the packaged app, and an already configured real model credential.
@@ -160,7 +160,8 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
 
 ### Results
 
-- Passed: 0 / 12
-- Failed: 0 / 12
-- Skipped: 12 / 12 (human or approved laboratory hardware required)
-- Date: 2026-08-06
+- Passed: 1 / 15
+- Failed: 0 / 15
+- Pending: 2 / 15 (local MockDAC and QDB virtual Station journeys)
+- Skipped: 12 / 15 (human or approved laboratory hardware required)
+- Date: 2026-08-08
