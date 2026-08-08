@@ -30,9 +30,12 @@
 | 当前安装包身份与运行时完整性 | 1/1 通过 |
 | 当前安装包完整虚拟实验用户旅程 | 4/4 通过 |
 | 当前安装包后台通知与窗口生命周期 | 2/2 通过 |
+| 真实 Credential + 真实 Agent 付费模型旅程（2026-08-08） | 1/1 通过；10 次 `gpt-5.6-terra` / `xhigh` 请求全部 HTTP 200，上游响应模型一致，无 fallback |
 | 当前包本地发布预检 | L0-L6 的本机自动化套件全部就绪；洁净 Mac 冷启动单列 |
 
 完整虚拟实验用户旅程实际覆盖：跳过向导无副作用、Project/Experiment/Session、计划、JupyterLab、InstrMCP 模拟站、测量、数据、Dashboard、审计、恢复、Stop、Emergency Stop，以及关窗后回到同一 Session 且不重放操作。
+
+2026-08-08 的付费验收使用当前打包 App、真实 qdevBot Agent 和真实 Credential。注册用例 `WB-PAID-PKG-01` 完成 Tutorial、测量、恢复、Stop 和诊断导出，并扫描隔离 HOME、浏览器 DOM/storage、通知、进程参数、应用包、诊断内容和测试产物。密钥只出现在权限为 `0600` 的隔离模型配置中；其余位置未发现泄漏。原始 Playwright 报告保存在 `tests/desktop-release/artifacts/native-paid-real-20260808-r1/native-paid-runner.json`。
 
 ## 交付后必须做的现场验收
 
