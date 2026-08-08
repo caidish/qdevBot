@@ -1848,6 +1848,7 @@ export interface DesktopResponsePayloads {
   "safety.status": { safety: DesktopSafetyState };
   "safety.resolve": {
     safety: DesktopSafetyState;
+    runtime: DesktopRuntimeStatus;
     verificationReadbacks: Record<string, unknown>;
     verificationEvidence?: unknown;
   };

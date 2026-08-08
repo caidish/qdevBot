@@ -1869,6 +1869,13 @@ describe("DesktopLifecycleSupervisor", () => {
     await expect(restarted.resolveSafetyLock(first.experimentId, false)).rejects.toThrow(/explicit confirmation/i);
     await expect(restarted.resolveSafetyLock(first.experimentId, true)).resolves.toEqual({
       safety: { safetyLock: false },
+      runtime: {
+        projectServer: "stopped",
+        agent: "stopped",
+        kernel: "stopped",
+        instrMcp: "disconnected",
+        safetyLock: false,
+      },
       verificationReadbacks: { voltage: 0 },
     });
   });
@@ -2602,8 +2609,18 @@ describe("DesktopLifecycleSupervisor", () => {
     const resolved = await supervisor.resolveSafetyLock(first.experimentId, true);
     expect(resolved).toEqual({
       safety: { safetyLock: false },
+      runtime: {
+        projectServer: "ready",
+        agent: "stopped",
+        kernel: "stopped",
+        instrMcp: "disconnected",
+        jupyterLabUrl: "http://127.0.0.1:8888/lab",
+        safetyLock: false,
+      },
       verificationReadbacks: { voltage: 0 },
     });
+    expect(resolved.runtime.controlExperimentId).toBeUndefined();
+    expect(resolved.runtime.controlSessionId).toBeUndefined();
     expect(supervisor.getStatus().safetyLock).toBe(false);
     const entries = readFileSync(join(store.projectPath, ".qdevbot", "operations.jsonl"), "utf8")
       .trim()

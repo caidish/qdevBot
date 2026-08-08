@@ -388,6 +388,7 @@ export class DesktopLifecycleSupervisor {
     confirmVerifiedRecovery: boolean,
   ): Promise<{
     safety: DesktopSafetyState;
+    runtime: DesktopRuntimeStatus;
     verificationReadbacks: Record<string, unknown>;
     verificationEvidence?: unknown;
   }> {
@@ -496,6 +497,7 @@ export class DesktopLifecycleSupervisor {
       this.lastRecoveryEvidence = structuredClone(recoveryEvidence);
       return {
         safety: this.getSafetyState(),
+        runtime: this.getStatus(),
         verificationReadbacks: verification.readbacks,
         ...(verification.verificationEvidence === undefined
           ? {}

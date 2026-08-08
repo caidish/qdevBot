@@ -2619,12 +2619,13 @@ export class DesktopStore {
       return;
     }
     try {
-      const { safety, verificationReadbacks } = await this.client.call("safety.resolve", {
+      const { safety, runtime, verificationReadbacks } = await this.client.call("safety.resolve", {
         projectId: project.projectId,
         experimentId,
         confirmVerifiedRecovery: true,
       });
-      this.set({ safety });
+      this.runtimeStatusSequence += 1;
+      this.set({ safety, runtime, recoveryNotice: restoredRuntimeRecoveryNotice(runtime) });
       this.pushToast("success", "Safety lock reconciled", `Verified readbacks: ${JSON.stringify(verificationReadbacks)}`);
     } catch (error) {
       this.pushToast("error", "Reconcile failed", describeError(error));

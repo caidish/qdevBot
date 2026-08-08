@@ -1990,6 +1990,21 @@ export class MockTransport implements DesktopTransport {
           return this.failure(request, "NO_LOCK", "No safety lock is active.", true);
         }
         this.safety = { safetyLock: false };
+        this.runtime = {
+          ...this.runtime,
+          controlExperimentId: undefined,
+          controlSessionId: undefined,
+          controlFrontend: undefined,
+          agent: "stopped",
+          kernel: "stopped",
+          instrMcp: "disconnected",
+          safetyLock: false,
+        };
+        this.authoritative = {
+          ...this.authoritative,
+          runtime: this.runtime,
+          safety: this.safety,
+        };
         this.schedule("notification", {
           severity: "success" as const,
           title: "Safety lock reconciled",
@@ -1997,6 +2012,7 @@ export class MockTransport implements DesktopTransport {
         });
         return this.success(request, {
           safety: this.safety,
+          runtime: this.runtime,
           verificationReadbacks: { field_T: 0, vti_K: 4.21 },
         });
       }

@@ -196,6 +196,10 @@ describe("EXP: Experiment lifecycle", () => {
 describe("SAFE/REC: safety reconcile and runtime recovery", () => {
   it("SAFE-1 reconcile requires an explicit verified-recovery confirmation", async () => {
     const { store } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("recovery-banner");
+
     fireEvent.click(screen.getByTestId("exp-estop"));
     fireEvent.click(await screen.findByTestId("estop-confirm-yes"));
     await screen.findByTestId("safety-lock-banner");
@@ -205,6 +209,9 @@ describe("SAFE/REC: safety reconcile and runtime recovery", () => {
     await screen.findByTestId("toast-success");
     expect(store.getState().safety?.safetyLock).toBe(false);
     expect(screen.queryByTestId("safety-lock-banner")).toBeNull();
+    expect(store.getState().runtime?.controlExperimentId).toBeUndefined();
+    expect(store.getState().recoveryNotice).toBeNull();
+    expect(screen.queryByTestId("recovery-banner")).toBeNull();
   });
 
   it("REC-1 runtime failure shows a component banner and recover clears it", async () => {
