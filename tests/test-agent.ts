@@ -679,6 +679,50 @@ describe("events", () => {
     listener?.({ type: "message_end", message });
     expect(seen).toEqual([message]);
   });
+
+  it("forwards thinking found only in a completed assistant message", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    let listener: ((event: any) => void) | undefined;
+    const session = {
+      subscribe: (fn: (event: any) => void) => {
+        listener = fn;
+        return () => {};
+      },
+    };
+    const seen: string[] = [];
+    subscribeToSession(session as any, { onThinkingDelta: (text) => seen.push(text) });
+
+    listener?.({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "thinking", thinking: "final-only thinking" }] },
+    });
+
+    expect(seen).toEqual(["final-only thinking"]);
+  });
+
+  it("does not duplicate thinking already delivered as deltas", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    let listener: ((event: any) => void) | undefined;
+    const session = {
+      subscribe: (fn: (event: any) => void) => {
+        listener = fn;
+        return () => {};
+      },
+    };
+    const seen: string[] = [];
+    subscribeToSession(session as any, { onThinkingDelta: (text) => seen.push(text) });
+
+    listener?.({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", delta: "streamed" },
+    });
+    listener?.({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "thinking", thinking: "streamed and final" }] },
+    });
+
+    expect(seen).toEqual(["streamed", " and final"]);
+  });
 });
 
 describe("mcp", () => {

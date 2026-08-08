@@ -53,6 +53,7 @@ export function subscribeToSession(
   const heartbeatMs = options.heartbeatIntervalMs ?? 30000;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let activeToolCalls = 0;
+  let streamedThinking = "";
 
   function startHeartbeat(): void {
     if (heartbeatMs > 0 && !heartbeatTimer && callbacks.onHeartbeat) {
@@ -93,6 +94,7 @@ export function subscribeToSession(
         if (ame.type === "text_delta") {
           callbacks.onTextDelta?.(ame.delta);
         } else if (ame.type === "thinking_delta") {
+          streamedThinking += ame.delta;
           callbacks.onThinkingDelta?.(ame.delta);
         }
         // Forward live usage from partial AssistantMessage
@@ -109,9 +111,25 @@ export function subscribeToSession(
         break;
       }
 
-      case "message_end":
+      case "message_end": {
+        const message = event.message as { role?: unknown; content?: unknown };
+        if (message?.role === "assistant" && Array.isArray(message.content)) {
+          const completedThinking = message.content
+            .filter((part): part is { type: "thinking"; thinking: string } => (
+              Boolean(part) && typeof part === "object" &&
+              (part as { type?: unknown }).type === "thinking" &&
+              typeof (part as { thinking?: unknown }).thinking === "string"
+            ))
+            .map((part) => part.thinking)
+            .join("");
+          if (completedThinking.startsWith(streamedThinking) && completedThinking.length > streamedThinking.length) {
+            callbacks.onThinkingDelta?.(completedThinking.slice(streamedThinking.length));
+          }
+          streamedThinking = "";
+        }
         callbacks.onMessageEnd?.(event.message);
         break;
+      }
 
       case "tool_execution_start":
         activeToolCalls++;
