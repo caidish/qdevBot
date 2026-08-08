@@ -721,6 +721,39 @@ function emptySessionView(): SessionViewState {
   };
 }
 
+function restoredRuntimeRecoveryNotice(runtime: DesktopRuntimeStatus): DesktopState["recoveryNotice"] {
+  if (!runtime.controlExperimentId) return null;
+  if (runtime.projectServer === "failed") {
+    return {
+      component: "JupyterLab",
+      summary: "The restored control Session has a failed JupyterLab server.",
+      recoverable: true,
+    };
+  }
+  if (runtime.kernel === "failed") {
+    return {
+      component: "control kernel",
+      summary: "The restored control Session has a failed control kernel.",
+      recoverable: true,
+    };
+  }
+  if (runtime.instrMcp === "failed") {
+    return {
+      component: "InstrMCP",
+      summary: "The restored control Session has a failed InstrMCP connection.",
+      recoverable: true,
+    };
+  }
+  if (runtime.agent === "failed") {
+    return {
+      component: "Agent",
+      summary: "The restored control Session has a failed Agent runtime.",
+      recoverable: true,
+    };
+  }
+  return null;
+}
+
 function clampWindowToViewport(
   window: { open: boolean; minimized: boolean; x: number; y: number; width: number; height: number },
   viewport: { width: number; height: number },
@@ -1729,6 +1762,7 @@ export class DesktopStore {
       this.set({
         project,
         runtime,
+        recoveryNotice: restoredRuntimeRecoveryNotice(runtime),
         harness,
         safety: safety ?? { safetyLock: false },
         selection: { experimentId: selection.experimentId, sessionId: selection.sessionId },

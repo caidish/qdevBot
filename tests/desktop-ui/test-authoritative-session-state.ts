@@ -76,6 +76,39 @@ function setup() {
 }
 
 describe("authoritative per-Session view projection", () => {
+  it("rehydrates an active failed InstrMCP runtime into an explicit recovery action", async () => {
+    const project = fixtureProject();
+    const experiment = project.experiments[0]!;
+    const session = experiment.sessions.find((candidate) => candidate.status === "running")!;
+    const transport = new MockTransport({ latency: 0 });
+    transport.setAuthoritativeState({
+      project,
+      runtime: {
+        ...fixtureRuntime(),
+        instrMcp: "failed",
+        controlExperimentId: experiment.experimentId,
+        controlSessionId: session.sessionId,
+      },
+      selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
+      harness: fixtureHarnessState(),
+      safety: { safetyLock: false },
+    });
+    const requestSpy = vi.spyOn(transport, "request");
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+
+    await store.bootstrap();
+
+    expect(store.getState().recoveryNotice).toEqual({
+      component: "InstrMCP",
+      summary: "The restored control Session has a failed InstrMCP connection.",
+      recoverable: true,
+    });
+    await store.recoverRuntime();
+    expect(requestSpy.mock.calls.find(([request]) => request.method === "runtime.recover")?.[0].payload)
+      .toMatchObject({ experimentId: experiment.experimentId, component: "InstrMCP" });
+    expect(store.getState().recoveryNotice).toBeNull();
+  });
+
   it("does not claim control when the saved default model has no configured provider", async () => {
     const project = fixtureProject();
     const experiment = project.experiments[0]!;
