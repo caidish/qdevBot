@@ -128,6 +128,36 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
 
 - [ ] Skipped (requires human)
 
+## Test: Restored Tutorial simulation through packaged Agent
+- **Precondition**: The newly packaged app, the existing QDevBot Tutorial Project, its reconciled safe state, and an already configured real model credential.
+- **Steps**:
+  1. Launch the packaged app with Desktop Computer Use and verify the old failed Session does not retain control or a stale Recover action.
+  2. Start a fresh control Session from the existing simulated Experiment.
+  3. Ask the real Agent to perform a small reversible simulated gate experiment and return the gate to its initial value.
+  4. Verify Agent/tool output, notebook content, and Compact Flow in the packaged UI.
+- **Expected**: A fresh Agent Session starts without replaying the failed Session; the simulated measurement completes within declared limits; the notebook shows executable evidence; Compact Flow renders a concise cell view without an error.
+- [ ] Pass / Fail
+
+## Test: Home-to-Project journey with local MockDAC Station YAML
+- **Precondition**: `~/instrMCP/config/station.yaml`, its local QCoDeS mock drivers, the packaged app, and an already configured real model credential.
+- **Steps**:
+  1. Return to Welcome and register a new Station from the YAML using Desktop Computer Use.
+  2. Complete any required review/safety setup exposed by the product, then create a new Project and Experiment from the UI.
+  3. Start a fresh control Agent and run a small reversible experiment across the two MockDAC devices, keeping every value inside the YAML limits.
+  4. Verify successful Agent conversation, notebook evidence, and Compact Flow rendering.
+- **Expected**: The Station is registered from the real file, the new Project and Experiment use its frozen revision, the Agent completes a safe mock-DAC experiment, and Jupyter/Compact Flow show the result without errors.
+- [ ] Pass / Fail
+
+## Test: New benchmark Project with QDB_XNEDOFZGI Station YAML
+- **Precondition**: `/Volumes/RandomData/Release/qdevbench-delivery_batch_extra/benchmark_deliver/QDB_XNEDOFZGI/station.yaml`, its packaged data/driver dependencies, the packaged app, and an already configured real model credential.
+- **Steps**:
+  1. Return to Welcome and register a separate new Station from the benchmark YAML using Desktop Computer Use.
+  2. Create a completely new Project and Experiment bound to that Station.
+  3. Start a fresh control Agent and run a conservative barrier-voltage/crosstalk characterization inside declared limits.
+  4. Verify conversation, instrument/tool evidence, notebook output, and Compact Flow rendering.
+- **Expected**: The benchmark Station resolves its exact driver and data dependency, the new Project freezes it, the Agent completes a bounded virtual physics experiment, and notebook plus Compact Flow show usable evidence without errors.
+- [ ] Pass / Fail
+
 ### Results
 
 - Passed: 0 / 12
