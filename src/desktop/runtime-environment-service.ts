@@ -615,6 +615,8 @@ export class DesktopRuntimeEnvironmentService {
       "        for candidate in candidates:",
       "            if candidate.is_symlink(): return None",
       "            if candidate.is_dir(): continue",
+      "            relative_candidate = candidate.relative_to(base)",
+      "            if '__pycache__' in relative_candidate.parts or candidate.suffix in ('.pyc', '.pyo'): continue",
       "            try: actual_hex, size, resolved = digest(candidate)",
       "            except (OSError, ValueError): return None",
       "            containing = next(((index, allowed) for index, allowed in enumerate(allowed_roots) if within(resolved, allowed)), None)",

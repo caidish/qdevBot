@@ -4071,6 +4071,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       expect(end).toBeGreaterThan(start);
       const attestationDefinitions = startup.slice(start, end);
       expect(attestationDefinitions).toContain(`pathlib.Path(${JSON.stringify(environmentRoot)}).resolve(strict=True)`);
+      expect(attestationDefinitions).toContain("'__pycache__' in relative_candidate.parts");
       const runChild = (candidate: typeof payload) => execFileSync(pythonPath, [
         "-I", "-S", "-B", "-c", [
           "import base64, binascii, csv, hashlib, importlib, importlib.metadata, io, json, os, pathlib, platform, re, stat, sys, sysconfig",
