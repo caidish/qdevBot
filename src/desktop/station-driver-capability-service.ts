@@ -458,6 +458,10 @@ from qcodes.instrument import Instrument
 from qcodes.instrument.channel import ChannelList, ChannelTuple
 from qcodes.parameters import ArrayParameter, DelegateParameter, MultiParameter, ParameterBase
 if qcodes.__version__ != request['qcodesVersion']: raise ValueError('qcodes version mismatch')
+try:
+    import pyarrow.vendored.version
+except ImportError:
+    pass
 
 protocol = os.fdopen(os.dup(1), 'w', encoding='utf-8', closefd=True)
 allowed_roots = tuple(os.path.abspath(value) for value in request['allowedReadRoots'])

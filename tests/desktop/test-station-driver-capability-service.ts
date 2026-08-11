@@ -396,6 +396,27 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     })).rejects.toThrow(/runtime fingerprint/i);
   }, 60_000);
 
+  it("allows pandas CSV parsing to finish without mistaking PyArrow's namedtuple bootstrap for driver dynamic code", async () => {
+    const source = [
+      "import io",
+      "import pandas as pd",
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        pd.read_table(io.StringIO('x,y\\n1,2\\n'), sep=',')",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter(name='reading')",
+      "",
+    ].join("\n");
+
+    const inventory = await service().inspect(inspection(source));
+
+    expect(inventory.observationStatus).toBe("observed");
+    expect(inventory.failureCode).toBeUndefined();
+    expect(inventory.suggestedParameterPaths).toContain("reading");
+    expect(inventory.attempts).toEqual([]);
+  }, 60_000);
+
   it("requires a separate exact local-user review before suggestions become a reviewed allowlist", async () => {
     const source = [
       "from qcodes.instrument import Instrument",
