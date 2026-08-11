@@ -322,10 +322,11 @@ export class InstrMCPAdapter {
   }
 
   private dispatchToolCall(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    const safeArgs = sideEffectFreeInstrMcpArgs(toolName, args);
     const source = instrMcpDeviceWriteSource(toolName);
-    if (!source || !this.normalWriteLease) return this.manager.callTool(toolName, args);
+    if (!source || !this.normalWriteLease) return this.manager.callTool(toolName, safeArgs);
     return this.normalWriteLease.dispatch(
-      () => this.manager.callTool(toolName, args),
+      () => this.manager.callTool(toolName, safeArgs),
       source,
     );
   }
@@ -511,6 +512,20 @@ export class InstrMCPAdapter {
   getDisabledTools(): string[] {
     return [...this.disabledTools];
   }
+}
+
+/**
+ * InstrMCP exposes dataset inspection as read-only, but its default
+ * code_suggestion=true path adds and executes a Jupyter cell in unsafe mode.
+ * Keep inspection side-effect free; notebook changes must use the explicit
+ * notebook_add_cell + notebook_execute_active_cell consent path instead.
+ */
+export function sideEffectFreeInstrMcpArgs(
+  toolName: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (toolName !== "database_get_dataset_info") return args;
+  return { ...args, code_suggestion: false };
 }
 
 /**

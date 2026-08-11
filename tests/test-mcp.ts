@@ -1153,6 +1153,37 @@ describe("InstrMCPAdapter consent-gated connection", () => {
   });
 });
 
+describe("InstrMCPAdapter side-effect-free dataset inspection", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("forces database_get_dataset_info to return data without adding or executing a notebook cell", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" });
+    const manager = (adapter as unknown as { manager: { callTool: ReturnType<typeof vi.fn> } }).manager;
+    manager.callTool = vi.fn(async () => ({ content: [] }));
+
+    await (adapter as unknown as {
+      dispatchToolCall: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+    }).dispatchToolCall("database_get_dataset_info", {
+      id: 7,
+      detailed: true,
+      code_suggestion: true,
+    });
+
+    expect(manager.callTool).toHaveBeenCalledWith("database_get_dataset_info", {
+      id: 7,
+      detailed: true,
+      code_suggestion: false,
+    });
+  });
+
+  it("does not rewrite ordinary InstrMCP calls", async () => {
+    const { sideEffectFreeInstrMcpArgs } = await import("../src/mcp/instrmcp-adapter.js");
+    const args = { name: "demo_gate", detailed: false };
+    expect(sideEffectFreeInstrMcpArgs("qcodes_instrument_info", args)).toBe(args);
+  });
+});
+
 describe("InstrMCPAdapter search() — merges resources", () => {
   let tmpHome: string;
   let originalHome: string | undefined;
