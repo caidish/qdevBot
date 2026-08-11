@@ -4059,6 +4059,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         join(root, "observability.json"),
         join(root, "consent.json"),
         {},
+        environmentRoot,
       );
       const startup = readFileSync(
         join(root, "jupyter-path", "kernels", "qdevbot-package-attestation", "qdevbot_startup.py"),
@@ -4069,6 +4070,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       expect(start).toBeGreaterThan(0);
       expect(end).toBeGreaterThan(start);
       const attestationDefinitions = startup.slice(start, end);
+      expect(attestationDefinitions).toContain(`pathlib.Path(${JSON.stringify(environmentRoot)}).resolve(strict=True)`);
       const runChild = (candidate: typeof payload) => execFileSync(pythonPath, [
         "-I", "-S", "-B", "-c", [
           "import base64, binascii, csv, hashlib, importlib, importlib.metadata, io, json, os, pathlib, platform, re, stat, sys, sysconfig",

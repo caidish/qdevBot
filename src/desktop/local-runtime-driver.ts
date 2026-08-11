@@ -1223,6 +1223,7 @@ export function writeKernelSpec(
   observabilityPath?: string,
   consentPath?: string,
   environment?: Record<string, string>,
+  kernelEnvironmentRoot?: string,
 ): string | undefined {
   const directory = join(kernelsRoot, "kernels", kernelName);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -1245,8 +1246,8 @@ export function writeKernelSpec(
   }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 
   if (mode === "analysis") return undefined;
-  if (!snapshot || !executionPayload || !bindingNonce || !startupStatusPath || !databasePath || !observabilityPath || !consentPath) {
-    throw new Error("A control kernelspec requires captured Station execution bytes, a frozen snapshot, binding nonce, startup status path, Experiment database path, observability path, and consent path.");
+  if (!snapshot || !executionPayload || !bindingNonce || !startupStatusPath || !databasePath || !observabilityPath || !consentPath || !kernelEnvironmentRoot) {
+    throw new Error("A control kernelspec requires captured Station execution bytes, a frozen snapshot, binding nonce, startup status path, Experiment database path, observability path, consent path, and the verified kernel environment root.");
   }
   const binding = `${snapshot.snapshotId}:${bindingNonce}`;
   const startup = [
@@ -1295,7 +1296,7 @@ export function writeKernelSpec(
     "__qdb_pending_execution_sources = []",
     "__qdb_pending_execution_lock = threading.Lock()",
     "__qdb_phase = 'database-load'",
-    "__qdb_environment_root = pathlib.Path(sys.prefix).resolve()",
+    `__qdb_environment_root = pathlib.Path(${JSON.stringify(kernelEnvironmentRoot)}).resolve(strict=True)`,
     "__qdb_base_environment_root = pathlib.Path(sys.base_prefix).resolve()",
     "__qdb_package_roots = tuple(dict.fromkeys((__qdb_environment_root, __qdb_base_environment_root)))",
     "__qdb_include_base_packages = False",
@@ -1979,6 +1980,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
   private runtimeDependencies: string[] | null = null;
   private readonly kernelImportPaths = new Map<string, string[]>();
+  private kernelEnvironmentRoot: string | null = null;
   private pythonScriptsPath: string | null = null;
   private deviceWriteBroker: DesktopDeviceWriteBroker | null;
 
@@ -2265,6 +2267,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       result.external.some((path) => typeof path !== "string")
     ) throw new Error("Managed Desktop Python returned invalid isolated import roots.");
     const prefix = realpathSync(result.prefix);
+    if (this.kernelEnvironmentRoot && this.kernelEnvironmentRoot !== prefix) {
+      throw new Error("Managed Desktop Python environment root changed after validation.");
+    }
+    this.kernelEnvironmentRoot = prefix;
     const paths = (result.paths as string[]).map((path) => realpathSync(path));
     if (paths.some((path) => path !== prefix && !path.startsWith(`${prefix}/`))) {
       throw new Error("Managed Desktop Python import roots escape the selected environment.");
@@ -2743,15 +2749,17 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       rmSync(observabilityPath, { force: true });
       rmSync(consentPath, { force: true });
       kernelName = `qdevbot-control-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}`;
+      const controlKernelImportPaths = this.getKernelImportPaths([
+        ...(snapshot.driverExecutionAuthorization?.authority.drivers ?? []).flatMap((driver) => driver.dependencies),
+        ...(snapshot.driverExecutionAuthorization?.authority.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
+      ]);
+      if (!this.kernelEnvironmentRoot) throw new Error("Managed Desktop Python environment root is unavailable.");
       const startupSha256 = writeKernelSpec(
         join(this.runtimePath, "jupyter-path"),
         kernelName,
         this.pythonPath,
         "control",
-        this.getKernelImportPaths([
-          ...(snapshot.driverExecutionAuthorization?.authority.drivers ?? []).flatMap((driver) => driver.dependencies),
-          ...(snapshot.driverExecutionAuthorization?.authority.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
-        ]),
+        controlKernelImportPaths,
         snapshot,
         executionPayload,
         bindingNonce,
@@ -2768,6 +2776,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           QDEVBOT_DEVICE_WRITE_LOCK_PATH: this.getDeviceWriteBroker().lockPath,
           QDEVBOT_DEVICE_WRITE_KERNEL_EPOCH: String(this.getDeviceWriteBrokerStatus().epoch),
         },
+        this.kernelEnvironmentRoot,
       );
       if (!startupSha256) throw new Error("Control bootstrap source was not generated.");
       controlStartup = {
