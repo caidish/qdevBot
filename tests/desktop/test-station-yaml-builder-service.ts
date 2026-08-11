@@ -527,6 +527,23 @@ describe("DesktopStationYamlBuilderService", () => {
     expect(result.issues).toEqual([]);
   });
 
+  it("omits a redundant matching QCoDeS init.name but rejects a mismatch", () => {
+    const buildStationImportTemplate = (stationYamlBuilderModule as unknown as {
+      buildStationImportTemplate(config: unknown): any;
+    }).buildStationImportTemplate;
+    expect(buildStationImportTemplate({
+      instruments: { device: { type: "lab.device.Device", init: { name: "device", gain: 2 } } },
+    })).toMatchObject({
+      template: { instruments: [{ name: "device", init: [{ name: "gain", value: { kind: "number", value: 2 } }] }] },
+      issues: [],
+    });
+    const mismatch = buildStationImportTemplate({
+      instruments: { device: { type: "lab.device.Device", init: { name: "other" } } },
+    });
+    expect(mismatch.template).toBeNull();
+    expect(mismatch.issues).toContainEqual(expect.objectContaining({ code: "IMPORT_INSTRUMENT_UNSUPPORTED" }));
+  });
+
   it.each([
     [
       "initial_value",

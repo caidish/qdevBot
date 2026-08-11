@@ -35,6 +35,7 @@ import {
   SIMULATED_STATION_PROVIDER_REVISION,
   simulatedStationControlDescriptor,
 } from "./simulated-station-provider.js";
+import type { DesktopImportedDriverCandidate } from "./station-import-preparation-service.js";
 
 export interface DesktopFrozenDriverSource {
   relativePath: string;
@@ -45,6 +46,10 @@ export interface DesktopFrozenDriverSource {
 export interface DesktopStationRecord extends DesktopStationSummary {
   controlDescriptorPath?: string;
   driverSources?: DesktopFrozenDriverSource[];
+  /** Static, non-executed candidates captured with an imported station.yaml.
+   * They are never execution authority; the Assistant must still stage and
+   * receive an explicit local review before promotion. */
+  importedDriverCandidates?: DesktopImportedDriverCandidate[];
   importedAt: string;
   endpoint?: Omit<DesktopMcpEndpoint, "headers">;
   /** Host-authenticated internal trust record; never exposed in Station summaries. */
@@ -84,6 +89,7 @@ export interface PersistValidatedStationInput {
   controlReadiness: DesktopStationSummary["controlReadiness"];
   controlDescriptor?: DesktopStationControlDescriptorV1;
   driverSources?: Array<{ relativePath: string; source: string }>;
+  importedDriverCandidates?: DesktopImportedDriverCandidate[];
   endpoint?: Omit<DesktopMcpEndpoint, "headers">;
 }
 
@@ -722,6 +728,9 @@ export class DesktopStationRegistry {
         controlDescriptorHash,
         safetyProvider,
         driverSources,
+        ...(input.importedDriverCandidates?.length
+          ? { importedDriverCandidates: structuredClone(input.importedDriverCandidates) }
+          : {}),
         importedAt: new Date().toISOString(),
         health: "unknown",
         safetyLock: false,

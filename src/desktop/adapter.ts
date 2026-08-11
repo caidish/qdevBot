@@ -67,6 +67,7 @@ import {
 import { DesktopStationDraftService } from "./station-draft-service.js";
 import { readPinnedStationImportFile } from "./station-import-file.js";
 import { DesktopStationImportMigrationService } from "./station-import-migration-service.js";
+import { prepareStationImport } from "./station-import-preparation-service.js";
 import { DesktopStationDriverAssistantService } from "./station-driver-assistant-service.js";
 import { DesktopInstalledPackageDriverService } from "./installed-package-driver-service.js";
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
@@ -1896,7 +1897,14 @@ export class DesktopAdapter {
             throw new Error("Station Profile parent is unavailable or unsafe.");
           }
           const sourceStationYaml = readPinnedStationImportFile(canonicalSourcePath, 256 * 1024, "Station Profile");
-          const stationYaml = await this.stationDraftService.sanitizeImportedProfile(sourceStationYaml);
+          const safeStationYaml = await this.stationDraftService.sanitizeImportedProfile(sourceStationYaml);
+          const registry = this.requireStationRegistry();
+          const preparedImport = prepareStationImport({
+            sourcePath: canonicalSourcePath,
+            stationYaml: safeStationYaml,
+            assetRoot: join(registry.registryPath, ".assets"),
+          });
+          const stationYaml = preparedImport.stationYaml;
           const descriptorPaths = controlDescriptorCandidates(canonicalSourcePath).filter(pathEntryExists);
           if (descriptorPaths.length > 1) {
             throw new Error("Station import found multiple companion control descriptors; keep exactly one unambiguous station.control.json.");
@@ -1920,19 +1928,27 @@ export class DesktopAdapter {
             validatedHash: validation.validatedHash,
             instrumentNames: validation.instruments.map((instrument) => instrument.name),
           });
-          const station = this.requireStationRegistry().persistValidatedProfile({
+          const station = registry.persistValidatedProfile({
             name,
             stationYaml,
             stationType: "local",
             origin: "import",
             controlReadiness: validation.controlReadiness,
             controlDescriptor,
+            importedDriverCandidates: preparedImport.driverCandidates,
           });
-          if (stationYaml !== sourceStationYaml) {
+          if (safeStationYaml !== sourceStationYaml) {
             this.emit("notification", {
               severity: "warning",
               title: "Automatic Station actions removed",
               body: "QDevBot removed initial_value and monitor entries so importing this Station cannot write hardware or start background reads.",
+            }, request.requestId);
+          }
+          if (preparedImport.driverCandidates.length > 0 || preparedImport.assets.length > 0) {
+            this.emit("notification", {
+              severity: "info",
+              title: "Station package prepared",
+              body: `Found ${preparedImport.driverCandidates.length} local driver${preparedImport.driverCandidates.length === 1 ? "" : "s"} and froze ${preparedImport.assets.length} relative data file${preparedImport.assets.length === 1 ? "" : "s"}. Review the physical summary before enabling control.`,
             }, request.requestId);
           }
           return this.success(request, { station: this.stationSummary(station) }) as DesktopResponse<M>;
@@ -2022,7 +2038,7 @@ export class DesktopAdapter {
             validation.controlReadiness !== station.controlReadiness ||
             validation.instruments.length < 1
           ) throw new Error("Imported Station no longer matches its validated Library record.");
-          const draft = this.stationDriverAssistantService.openImportedDraft({
+          let draft = this.stationDriverAssistantService.openImportedDraft({
             name: station.name,
             source: {
               schemaVersion: "qdevbot.station-assistant-import/1",
@@ -2033,6 +2049,27 @@ export class DesktopAdapter {
               instruments: validation.instruments.map(({ name, driverType }) => ({ name, driverType })),
             },
           });
+          if (station.importedDriverCandidates?.length) {
+            const stagedTypes = new Set(this.stationDriverAssistantService.listDriverAttachments(draft.draftId).attachments
+              .map(({ driver }) => `${driver.moduleName}.${driver.className}`));
+            for (const candidate of station.importedDriverCandidates) {
+              if (stagedTypes.has(candidate.driverType)) continue;
+              const staged = await this.stationDriverAssistantService.stageDriverAttachment({
+                draftId: draft.draftId,
+                expectedRevision: draft.revision,
+                target: { kind: "add" },
+                sourceOrigin: "imported",
+                sourceFileName: candidate.sourceFileName,
+                source: candidate.source,
+                moduleName: candidate.moduleName,
+                className: candidate.className,
+                dependencies: candidate.dependencies,
+                evidence: candidate.evidence,
+              });
+              draft = staged.draft;
+              stagedTypes.add(candidate.driverType);
+            }
+          }
           this.appendAudit("station", "Imported Station opened in Station Assistant", {
             stationId: station.stationId,
             stationProfileSha256: station.profileHash,

@@ -20,6 +20,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Writable } from "node:stream";
+import { parse as parseYaml } from "yaml";
 import { InstrMCPAdapter, unwrapMCPResult } from "../mcp/instrmcp-adapter.js";
 import type {
   DesktopMcpEndpoint,
@@ -483,6 +484,7 @@ function canonicalJson(value: unknown): string {
 
 export interface FrozenStationExecutionPayload {
   stationYaml: string;
+  stationAssetRoots: string[];
   drivers: Array<{
     moduleName: string;
     sourceSha256: string;
@@ -592,6 +594,24 @@ export function captureFrozenStationExecutionPayload(
     snapshot.profileHash,
     "Frozen Station YAML",
   );
+  const stationAssetRoots = new Set<string>();
+  const collectAssetRoots = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(collectAssetRoots);
+      return;
+    }
+    if (value && typeof value === "object") {
+      Object.values(value as Record<string, unknown>).forEach(collectAssetRoots);
+      return;
+    }
+    if (typeof value !== "string" || !isAbsolute(value)) return;
+    const digestDirectory = dirname(resolve(value));
+    const root = dirname(digestDirectory);
+    if (basename(root) === ".assets" && /^[a-f0-9]{64}$/.test(basename(digestDirectory))) {
+      stationAssetRoots.add(root);
+    }
+  };
+  collectAssetRoots(parseYaml(stationYaml));
   const authorizedModules = snapshot.executionTrustStatus === "authorized"
     ? new Map(snapshot.driverExecutionAuthorization?.authority.drivers.map((driver) => [driver.moduleName, driver.sourceSha256]) ?? [])
     : new Map([[SIMULATED_STATION_DRIVER_FILENAME.replace(/\.py$/, ""),
@@ -600,7 +620,7 @@ export function captureFrozenStationExecutionPayload(
     const moduleName = driver.relativePath.replace(/\.py$/, "");
     const authorizedSha256 = authorizedModules.get(moduleName);
     if (
-      !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(moduleName)
+      !/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(moduleName)
       || driver.relativePath !== `${moduleName}.py`
       || authorizedSha256 !== driver.sha256
     ) {
@@ -657,7 +677,12 @@ export function captureFrozenStationExecutionPayload(
   if (packages.length !== authorizedPackages.size) {
     throw new Error("Frozen Station installed-package driver set does not match the exact execution authority.");
   }
-  return { stationYaml, drivers, packages };
+  return {
+    stationYaml,
+    stationAssetRoots: [...stationAssetRoots].sort(),
+    drivers,
+    packages,
+  };
 }
 
 function parseSnapshotAuthority(
@@ -1286,6 +1311,7 @@ export function writeKernelSpec(
     "__qdb_device_write_lock_path = os.environ['QDEVBOT_DEVICE_WRITE_LOCK_PATH']",
     "__qdb_device_write_kernel_epoch = int(os.environ['QDEVBOT_DEVICE_WRITE_KERNEL_EPOCH'])",
     `__qdb_station_yaml = ${JSON.stringify(executionPayload.stationYaml)}`,
+    `__qdb_station_asset_roots = ${JSON.stringify(executionPayload.stationAssetRoots)}`,
     `__qdb_driver_payloads = ${JSON.stringify(executionPayload.drivers)}`,
     `__qdb_package_payloads = json.loads(${JSON.stringify(JSON.stringify(executionPayload.packages))})`,
     `__qdb_project_path = os.path.realpath(${JSON.stringify(resolve(databasePath, "..", "..", ".."))})`,
@@ -1809,9 +1835,48 @@ export function writeKernelSpec(
     "        exec(compile(__qdb_source, __qdb_module.__file__, 'exec'), __qdb_module.__dict__, __qdb_module.__dict__)",
     "    if __qdb_driver_payloads:",
     "        del __qdb_driver, __qdb_source, __qdb_module",
+    "    def __qdb_attest_station_assets(value):",
+    "        roots = tuple(pathlib.Path(path).resolve() for path in __qdb_station_asset_roots)",
+    "        found = {}",
+    "        def digest_asset(path):",
+    "            candidate = pathlib.Path(path)",
+    "            resolved = candidate.resolve(strict=True)",
+    "            if candidate.is_symlink(): raise RuntimeError('Frozen Station data is symbolic')",
+    "            before = resolved.stat()",
+    "            if not stat.S_ISREG(before.st_mode) or before.st_size > 128 * 1024 * 1024: raise RuntimeError('Frozen Station data is not a bounded regular file')",
+    "            digest = hashlib.sha256()",
+    "            with open(resolved, 'rb') as source:",
+    "                for chunk in iter(lambda: source.read(1024 * 1024), b''): digest.update(chunk)",
+    "            after = resolved.stat()",
+    "            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns): raise RuntimeError('Frozen Station data changed during attestation')",
+    "            return digest.hexdigest(), resolved",
+    "        def walk(candidate):",
+    "            if isinstance(candidate, dict):",
+    "                for child in candidate.values(): walk(child)",
+    "            elif isinstance(candidate, (list, tuple)):",
+    "                for child in candidate: walk(child)",
+    "            elif isinstance(candidate, str) and os.path.isabs(candidate):",
+    "                path = pathlib.Path(candidate)",
+    "                try: resolved = path.resolve(strict=True)",
+    "                except (FileNotFoundError, OSError): return",
+    "                containing = next((root for root in roots if __qdb_within(resolved, root)), None)",
+    "                if containing is None: return",
+    "                relative_path = resolved.relative_to(containing)",
+    "                if len(relative_path.parts) != 2 or len(relative_path.parts[0]) != 64 or any(character not in '0123456789abcdef' for character in relative_path.parts[0]):",
+    "                    raise RuntimeError('Frozen Station data path is malformed')",
+    "                actual_hash, actual_path = digest_asset(resolved)",
+    "                if actual_hash != relative_path.parts[0] or actual_path != resolved:",
+    "                    raise RuntimeError('Frozen Station data changed after import')",
+    "                found[str(resolved)] = actual_hash",
+    "        walk(value)",
+    "        return found",
     "    __qdb_station = Station()",
     "    __qdb_station.load_config(__qdb_station_yaml)",
+    "    __qdb_station_assets = __qdb_attest_station_assets(__qdb_station.config)",
     "    __qdb_station.load_all_instruments()",
+    "    if __qdb_attest_station_assets(__qdb_station.config) != __qdb_station_assets:",
+    "        raise RuntimeError('Frozen Station data changed while instruments were loaded')",
+    "    del __qdb_station_assets",
     "    __qdb_ip.user_ns['station'] = __qdb_station",
     "    for __qdb_name, __qdb_instrument in __qdb_station.components.items():",
     "        __qdb_ip.user_ns[__qdb_name] = __qdb_instrument",

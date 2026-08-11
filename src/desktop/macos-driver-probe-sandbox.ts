@@ -29,7 +29,6 @@ import { resolveSelectedPythonLayout } from "./runtime-environment-service.js";
 export const MACOS_DRIVER_PROBE_POLICY = "qdevbot.macos-seatbelt/1" as const;
 const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec" as const;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
-const SAFE_MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const SAFE_DOTTED_MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}(?:\.[A-Za-z_][A-Za-z0-9_]{0,127}){0,15}$/;
 const SAFE_CLASS_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const SAFE_DISTRIBUTION_PATTERN = /^[a-z0-9][a-z0-9.-]{0,127}$/;
@@ -212,7 +211,7 @@ class LimitedText:
 def validate_driver_request(request, expected_mode):
     exact_keys(request, ['mode','sourcePath','sourceSha256','moduleName','className','driverRevisionId','sitePackages','qcodesVersion'])
     if request['mode'] != expected_mode: raise ValueError('invalid mode')
-    if not bounded_text(request['moduleName'], 128) or not request['moduleName'].replace('_', '').isalnum(): raise ValueError('invalid module')
+    if not bounded_text(request['moduleName'], 512) or any(not part or not part.replace('_', '').isalnum() or part[0].isdigit() for part in request['moduleName'].split('.')): raise ValueError('invalid module')
     if not bounded_text(request['className'], 128) or not request['className'].replace('_', '').isalnum(): raise ValueError('invalid class')
     if not isinstance(request['sitePackages'], list) or not request['sitePackages']: raise ValueError('invalid package paths')
     source_path, source_hash = hash_regular(request['sourcePath'], MAX_SOURCE_BYTES)
@@ -496,7 +495,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     if (
       !SHA256_PATTERN.test(driver.driverRevisionId) || !SHA256_PATTERN.test(driver.sourceSha256) ||
       sha256Text(driver.source) !== driver.sourceSha256 || Buffer.byteLength(driver.source) > this.maxSourceBytes ||
-      !SAFE_MODULE_PATTERN.test(driver.moduleName) || !SAFE_CLASS_PATTERN.test(driver.className)
+      !SAFE_DOTTED_MODULE_PATTERN.test(driver.moduleName) || !SAFE_CLASS_PATTERN.test(driver.className)
     ) throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
     const assets = this.attestAssets(input.runtimeFingerprint);
     const runHome = this.createRunHome("qdevbot-driver-probe-");

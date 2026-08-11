@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import {
   chmodSync,
   closeSync,
+  copyFileSync,
   constants,
   existsSync,
   fsyncSync,
@@ -42,6 +43,28 @@ const CREDENTIAL_MATERIAL = /\bsk-[a-zA-Z0-9_-]{8,}\b|bearer\s+\S|(?:authorizati
 const SENSITIVE_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec";
 const sandboxExecutableAttestations = new Map<string, string>();
+
+function materializeFrozenCapabilityAssets(value: unknown, runRoot: string): unknown {
+  if (Array.isArray(value)) return value.map((child) => materializeFrozenCapabilityAssets(child, runRoot));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+      .map(([key, child]) => [key, materializeFrozenCapabilityAssets(child, runRoot)]));
+  }
+  if (typeof value !== "string" || !isAbsolute(value)) return value;
+  const source = resolve(value);
+  const digest = basename(dirname(source));
+  if (basename(dirname(dirname(source))) !== ".assets" || !SHA256_PATTERN.test(digest)) return value;
+  const status = lstatSync(source);
+  if (!status.isFile() || status.isSymbolicLink() || status.size > 128 * 1024 * 1024 || sha256(readFileSync(source)) !== digest) {
+    throw new Error("Frozen Station data changed before capability inspection.");
+  }
+  const directory = join(runRoot, "station-assets", digest);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const target = join(directory, basename(source));
+  if (!existsSync(target)) copyFileSync(source, target);
+  chmodSync(target, 0o600);
+  return target;
+}
 
 export type DesktopStationDriverCapabilityFailureCode =
   | "source-import-failed"
@@ -1689,7 +1712,7 @@ export class DesktopStationDriverCapabilityService {
       qcodesVersion: normalized.input.runtimeFingerprint.packages.qcodes,
       sitePackages: normalized.sitePackages,
       allowedReadRoots: [runRoot, normalized.runtimeRoot, normalized.baseRuntimeRoot],
-      constructorArguments: normalized.constructorArguments,
+      constructorArguments: materializeFrozenCapabilityAssets(normalized.constructorArguments, runRoot),
       maxDepth: this.maxDepth,
       maxItems: this.maxItems,
       maxOutputBytes: this.maxOutputBytes,

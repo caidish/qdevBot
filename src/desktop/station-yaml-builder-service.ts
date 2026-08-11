@@ -651,11 +651,20 @@ export function buildStationImportTemplate(value: unknown): DesktopStationImport
         if (!isPlainRecord(rawInstrument.init)) throw new Error("Imported instrument init must be a mapping.");
         for (const [rawKey, initValue] of Object.entries(rawInstrument.init).sort(([left], [right]) => codeUnitCompare(left, right))) {
           const initName = normalizedText(rawKey, `Imported instrument ${name} init key`);
+          // QCoDeS load_instrument removes an init.name equal to the Station
+          // key before construction. Accept that conventional redundant form,
+          // while keeping a mismatch as an explicit import error.
+          if (initName === "name") {
+            if (typeof initValue !== "string" || initValue !== name) {
+              throw new Error("Imported init name must match the Station instrument name.");
+            }
+            continue;
+          }
           if (isSensitiveMaterialName(initName)) {
             error("IMPORT_CREDENTIAL_MATERIAL", `${path}.init.${initName}`, "Credential-like init fields cannot be stored in a Station profile.");
             continue;
           }
-          if (!IDENTIFIER_PATTERN.test(initName) || ["name", "address", "port"].includes(initName) || FORBIDDEN_MAP_KEYS.has(initName)) {
+          if (!IDENTIFIER_PATTERN.test(initName) || ["address", "port"].includes(initName) || FORBIDDEN_MAP_KEYS.has(initName)) {
             throw new Error(`Imported init key ${initName} cannot be represented safely.`);
           }
           instrument.init.push({ name: initName, value: importValueFromPlain(initValue, `${path}.init.${initName}`, 0, counter) });

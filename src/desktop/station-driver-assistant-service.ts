@@ -55,6 +55,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
+const PYTHON_MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const MAX_DRIVER_MANIFEST_BYTES = 256 * 1024;
 const MAX_AUDIT_BYTES = 16 * 1024 * 1024;
 const MAX_PROFILE_CANDIDATE_BYTES = 512 * 1024;
@@ -1645,8 +1646,8 @@ export class DesktopStationDriverAssistantService {
       }
       const moduleName = boundedText(input.moduleName, "Driver module name");
       const className = boundedText(input.className, "Driver class name");
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(moduleName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(className)) {
-        throw new Error("Driver module and class must be Python identifiers.");
+      if (!PYTHON_MODULE_PATTERN.test(moduleName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(className)) {
+        throw new Error("Driver module must be a Python module path and class must be a Python identifier.");
       }
       const sourceFileName = boundedText(input.sourceFileName, "Driver source filename");
       if (sourceFileName !== `${moduleName}.py`) throw new Error("Single-file driver source filename must match its module name.");
@@ -2768,10 +2769,10 @@ export class DesktopStationDriverAssistantService {
     if (
       manifest.driverRevisionId !== driverRevisionId ||
       !(["imported", "generated", "labview-wrapper"] as unknown[]).includes(manifest.sourceOrigin) ||
-      typeof manifest.sourceFileName !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*\.py$/.test(manifest.sourceFileName) ||
+      typeof manifest.sourceFileName !== "string" || !/^[A-Za-z_][A-Za-z0-9_.]*\.py$/.test(manifest.sourceFileName) ||
       manifest.sourceFileName !== `${manifest.moduleName}.py` ||
       typeof manifest.moduleName !== "string" || typeof manifest.className !== "string" ||
-      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(manifest.moduleName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(manifest.className) ||
+      !PYTHON_MODULE_PATTERN.test(manifest.moduleName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(manifest.className) ||
       typeof manifest.sourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(manifest.sourceSha256) ||
       !Number.isInteger(manifest.sourceSize) || Number(manifest.sourceSize) < 1 ||
       (!legacyScan && (

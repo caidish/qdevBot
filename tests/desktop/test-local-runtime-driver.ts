@@ -3918,6 +3918,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
 
     expect(captureFrozenStationExecutionPayload(snapshot)).toEqual({
       stationYaml: SIMULATED_STATION_PROFILE_YAML,
+      stationAssetRoots: [],
       drivers: [{
         moduleName: "qdevbot_desktop_simulator",
         sourceSha256: sha256(SIMULATED_STATION_DRIVER_SOURCE),
@@ -3991,6 +3992,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
 
     expect(captureFrozenStationExecutionPayload(snapshot)).toEqual({
       stationYaml: SIMULATED_STATION_PROFILE_YAML,
+      stationAssetRoots: [],
       drivers: [],
       packages: [{
         authoritySha256,
@@ -4052,7 +4054,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         "control",
         runtime.python.sitePackagesRealPaths,
         snapshot,
-        { stationYaml: snapshot.profilePath, drivers: [], packages: [payload] },
+        { stationYaml: snapshot.profilePath, stationAssetRoots: [], drivers: [], packages: [payload] },
         "a".repeat(32),
         join(root, "status.json"),
         join(root, "qcodes.db"),
