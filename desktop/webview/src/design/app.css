@@ -1116,7 +1116,6 @@ button:disabled {
 }
 
 .qdb-msg-body {
-  white-space: pre-wrap;
   word-break: break-word;
 }
 
@@ -1126,6 +1125,82 @@ button:disabled {
   border: 1px solid var(--qdb-border);
   border-radius: var(--qdb-radius-lg);
   background: var(--qdb-bg-subtle);
+}
+
+.qdb-markdown {
+  line-height: 1.55;
+}
+
+.qdb-markdown > :first-child {
+  margin-top: 0;
+}
+
+.qdb-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.qdb-markdown p,
+.qdb-markdown ul,
+.qdb-markdown ol,
+.qdb-markdown pre,
+.qdb-markdown blockquote,
+.qdb-markdown table {
+  margin: 0 0 var(--qdb-space-3);
+}
+
+.qdb-markdown ul,
+.qdb-markdown ol {
+  padding-left: var(--qdb-space-6);
+}
+
+.qdb-markdown code {
+  padding: 1px 4px;
+  border-radius: var(--qdb-radius-sm);
+  background: var(--qdb-bg-inset);
+  font-family: var(--qdb-font-mono);
+  font-size: 0.92em;
+}
+
+.qdb-markdown pre {
+  overflow-x: auto;
+  padding: var(--qdb-space-3);
+  border: 1px solid var(--qdb-border);
+  border-radius: var(--qdb-radius);
+  background: var(--qdb-bg-inset);
+}
+
+.qdb-markdown pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.qdb-markdown blockquote {
+  padding-left: var(--qdb-space-3);
+  border-left: 2px solid var(--qdb-border-strong);
+  color: var(--qdb-text-secondary);
+}
+
+.qdb-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.qdb-markdown th,
+.qdb-markdown td {
+  padding: 4px 8px;
+  border: 1px solid var(--qdb-border);
+  text-align: left;
+}
+
+.qdb-math--block {
+  overflow-x: auto;
+  margin: var(--qdb-space-3) 0;
+  padding: var(--qdb-space-2) 0;
+}
+
+.qdb-markdown-image-alt {
+  color: var(--qdb-text-tertiary);
+  font-style: italic;
 }
 
 .qdb-thinking {

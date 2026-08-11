@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useDesktopState, useDesktopStore, type StreamItem } from "../../state/desktop-store";
+import { MarkdownText } from "./MarkdownText";
 
 function ToolItem({ item }: { item: Extract<StreamItem, { kind: "tool" }> }) {
   const [open, setOpen] = useState(false);
@@ -113,14 +114,14 @@ function StreamView({ stream }: { stream: StreamItem[] }) {
               return (
                 <div key={item.id} className="qdb-msg qdb-msg--user" data-testid="msg-user">
                   <div className="qdb-msg-author">You</div>
-                  <div className="qdb-msg-body">{item.text}</div>
+                  <div className="qdb-msg-body"><MarkdownText text={item.text} /></div>
                 </div>
               );
             case "assistant":
               return (
                 <div key={item.id} className="qdb-msg" data-testid="msg-assistant">
                   <div className="qdb-msg-author">QDevBot</div>
-                  <div className="qdb-msg-body">{item.text}</div>
+                  <div className="qdb-msg-body"><MarkdownText text={item.text} /></div>
                 </div>
               );
             case "thinking":

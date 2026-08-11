@@ -370,6 +370,26 @@ describe("prompts", () => {
     expect(prompt).toContain("instrmcp({ tool:");
   });
 
+  it("keeps ordinary measurements visible in the Experiment notebook", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: [
+        "notebook_add_cell",
+        "notebook_execute_active_cell",
+        "notebook_execute_code",
+      ],
+    });
+
+    expect(prompt).toContain("Keep every measurement visible and reproducible");
+    expect(prompt).toContain("add the complete code with `notebook_add_cell`");
+    expect(prompt).toContain("execute that new cell with `notebook_execute_active_cell`");
+    expect(prompt).toContain("Do not use `notebook_execute_code` as the normal execution path");
+    expect(prompt).toContain("Only after two consecutive notebook frontend calls");
+    expect(prompt).toContain("Do not load an unrelated historical database");
+  });
+
   it("preloads station inventory and core MCP tool schemas", () => {
     const prompt = buildQdevBotSystemPrompt({
       mode: PromptMode.Full,
