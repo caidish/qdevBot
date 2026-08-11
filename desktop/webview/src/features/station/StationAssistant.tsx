@@ -314,6 +314,9 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
           <ul className="qdb-compact-list">
             {(wizard.importMigration?.instruments ?? wizard.draft.importSource.instruments).map((instrument) => {
               const status = wizard.importMigration?.instruments.find((candidate) => candidate.name === instrument.name)?.bindingStatus;
+              const allDriversAttached = wizard.importMigration?.instruments.every((candidate) =>
+                ["bound", "capability-review-required"].includes(candidate.bindingStatus),
+              ) ?? false;
               return (
                 <li key={instrument.name} data-testid={`imported-instrument-${instrument.name}`}>
                   <code>{instrument.name}</code> · expected driver <code>{instrument.driverType}</code>
@@ -338,8 +341,11 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
                       <span className="qdb-panel-note">If this is your own driver file, import its source in the Drivers section below.</span>
                     </div>
                   )}
-                  {status === "capability-review-required" && (
+                  {status === "capability-review-required" && allDriversAttached && (
                     <InstalledPackageCapabilityCard instrumentName={instrument.name} />
+                  )}
+                  {status === "capability-review-required" && !allDriversAttached && (
+                    <p className="qdb-panel-note">Attach the remaining Station drivers before reviewing parameters.</p>
                   )}
                 </li>
               );

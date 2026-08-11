@@ -115,9 +115,14 @@ export class DesktopStationImportMigrationService {
       if (
         derived.draft.revision !== input.expectedDraftRevision ||
         derived.migration.migrationSha256 !== input.expectedMigrationSha256 ||
-        derived.migration.schemaVersion !== PACKAGE_MIGRATION_POLICY_REVISION ||
-        derived.migration.status !== "waiting-for-capabilities" || !derived.capabilityModel
+        derived.migration.schemaVersion !== PACKAGE_MIGRATION_POLICY_REVISION
       ) throw new Error("Installed package capability migration changed; reload it before inspection.");
+      if (!derived.capabilityModel) {
+        throw new Error("Attach and review every required Station driver before inspecting installed package parameters.");
+      }
+      if (derived.migration.status !== "waiting-for-capabilities") {
+        throw new Error("This Station is not awaiting an installed package parameter review.");
+      }
       const bindings = derived.migration.bindings.filter((binding) => binding.instrumentName === input.instrumentName);
       const instruments = derived.migration.instruments.filter((instrument) => instrument.name === input.instrumentName);
       if (bindings.length !== 1 || instruments.length !== 1 || instruments[0]!.bindingStatus !== "capability-review-required") {
@@ -658,9 +663,12 @@ export class DesktopStationImportMigrationService {
     const hardBlocked = issues.some((issue) => issue.severity === "error") ||
       instruments.some((instrument) => ["ambiguous", "unsupported-package-driver"].includes(instrument.bindingStatus));
     const awaitingCapabilities = instruments.some((instrument) => instrument.bindingStatus === "capability-review-required");
+    const awaitingDrivers = instruments.some((instrument) => ["missing", "review-required"].includes(instrument.bindingStatus));
     const model: DesktopStructuredStationV1 | null = !hardBlocked && allBound ? capabilityModel : null;
     const status: DesktopStationAssistantImportMigration["status"] = hardBlocked
       ? "blocked"
+      : awaitingDrivers
+        ? "waiting-for-drivers"
       : awaitingCapabilities
         ? "waiting-for-capabilities"
       : allBound && model

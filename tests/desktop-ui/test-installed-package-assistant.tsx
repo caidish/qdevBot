@@ -412,8 +412,24 @@ class InstalledPackageTransport extends MockTransport {
   }
 }
 
-async function renderImportedPackageAssistant() {
-  const transport = new InstalledPackageTransport();
+class MixedDriverTransport extends InstalledPackageTransport {
+  override async request(request: DesktopRequest): Promise<DesktopResponse> {
+    const response = await super.request(request);
+    if (request.method === "station.assistant.import.migration.get" && response.ok && response.payload) {
+      const migration = (response.payload as { migration: DesktopStationAssistantImportMigration }).migration;
+      migration.instruments.push({
+        name: "remaining_instrument",
+        driverType: "qcodes.instrument_drivers.mock_instruments.MockParabola",
+        bindingStatus: "missing",
+        matches: [],
+      });
+      migration.status = "waiting-for-drivers";
+    }
+    return response;
+  }
+}
+
+async function renderImportedPackageAssistant(transport = new InstalledPackageTransport()) {
   transport.setManagedState("not-installed");
   transport.clearEnvironmentSelection();
   const requestSpy = vi.spyOn(transport, "request");
@@ -434,6 +450,23 @@ async function renderImportedPackageAssistant() {
 }
 
 describe("PKG-UI: imported installed-package Station journey", () => {
+  it("keeps parameter inspection unavailable until every required driver is attached", async () => {
+    const { assistant } = await renderImportedPackageAssistant(new MixedDriverTransport());
+
+    fireEvent.click(await within(assistant).findByTestId(`installed-package-review-open-${INSTRUMENT}`));
+    const review = await within(assistant).findByTestId("installed-package-review");
+    fireEvent.click(within(review).getByTestId("installed-package-review-check"));
+    fireEvent.click(within(review).getByTestId("installed-package-attach"));
+
+    await waitFor(() => {
+      expect(within(assistant).getByTestId(`imported-binding-status-${INSTRUMENT}`).textContent).toBe("parameter review needed");
+    });
+    expect(within(assistant).queryByTestId(`installed-package-capability-inspect-${INSTRUMENT}`)).toBeNull();
+    expect(within(assistant).getByTestId(`imported-instrument-${INSTRUMENT}`).textContent).toContain(
+      "Attach the remaining Station drivers before reviewing parameters.",
+    );
+  });
+
   it("reviews exact package authority, reviews sandboxed parameters, and reaches the imported capability gate", async () => {
     const { store, requestSpy, assistant } = await renderImportedPackageAssistant();
 
