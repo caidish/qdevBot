@@ -376,6 +376,16 @@ function stationOptionLabel(station: DesktopStationSummary, older = false): stri
   return `${station.name} (${station.stationType} · ${station.controlReadiness}${revision}${older ? " · older" : ""})`;
 }
 
+function newestReadyStation(stations: DesktopStationSummary[]): DesktopStationSummary | undefined {
+  return stations
+    .filter((station) => station.controlReadiness === "ready")
+    .sort((left, right) => (
+      stationRevisionTime(right) - stationRevisionTime(left)
+      || left.name.localeCompare(right.name)
+      || left.stationId.localeCompare(right.stationId)
+    ))[0];
+}
+
 function NewExperimentDialog({
   onClose,
   preferredStationId,
@@ -387,10 +397,11 @@ function NewExperimentDialog({
   const { stations, stationHealth } = useDesktopState();
   const stationChoices = preferredExperimentStations(stations);
   const preferredStation = stations.find((station) => station.stationId === preferredStationId);
+  const defaultReadyStation = newestReadyStation(stationChoices.current);
   const [name, setName] = useState("");
   const [notebook, setNotebook] = useState("experiment.ipynb");
   const [stationId, setStationId] = useState(
-    preferredStation?.stationId ?? stationChoices.current[0]?.stationId ?? "",
+    preferredStation?.stationId ?? defaultReadyStation?.stationId ?? "",
   );
   const [error, setError] = useState<string | null>(null);
   const modal = useModalFocusTrap<HTMLFormElement>(onClose);

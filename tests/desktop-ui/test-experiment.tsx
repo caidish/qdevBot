@@ -75,6 +75,24 @@ describe("EXP: Experiment lifecycle", () => {
     const stations = [
       {
         ...base,
+        stationId: "alphabetically-first-unready",
+        name: "AAA unready rack",
+        origin: "import" as const,
+        controlReadiness: "driver-unverified" as const,
+        stationRevisionId: undefined,
+        promotion: undefined,
+      },
+      {
+        ...base,
+        stationId: "alphabetically-first-ready",
+        name: "AAA simulated rack",
+        origin: "simulated" as const,
+        controlReadiness: "ready" as const,
+        stationRevisionId: undefined,
+        promotion: undefined,
+      },
+      {
+        ...base,
         stationId: "source-station",
         name: "Shared lab rack",
         origin: "import" as const,
@@ -132,7 +150,7 @@ describe("EXP: Experiment lifecycle", () => {
     const dialog = await screen.findByTestId("experiment-create");
     const select = within(dialog).getByTestId("exp-create-station") as HTMLSelectElement;
     expect(select.value).toBe("qdst_newer");
-    expect(select.options[1]?.textContent).toContain("revision ffffffff");
+    expect(select.selectedOptions[0]?.textContent).toContain("revision ffffffff");
     expect([...select.querySelectorAll("optgroup")].map((group) => group.label)).toEqual([
       "Current Stations",
       "Older revisions",
