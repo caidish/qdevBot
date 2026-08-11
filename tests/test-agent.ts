@@ -392,6 +392,12 @@ describe("prompts", () => {
     expect(prompt).toContain("monitor it with bounded `measureit_get_status` calls");
     expect(prompt).toContain("Desktop does not expose `measureit_wait_for_sweep`");
     expect(prompt).toContain("Keep ordinary diagnostics visible too");
+    expect(prompt).toContain("do not search repeatedly for `qcodes_set_parameter`");
+    expect(prompt).toContain("Never use `time.sleep()`");
+    expect(prompt).toContain("use `load_by_id(run_id)` without a `path` keyword");
+    expect(prompt).toContain("conservative shared interior setpoint");
+    expect(prompt).toContain("resolved virtual safety provider");
+    expect(prompt).toContain("execute it directly instead of delegating a planning subtask");
   });
 
   it("preloads station inventory and core MCP tool schemas", () => {

@@ -391,7 +391,7 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
           after the adapter revalidates the exact model, runtime, driver source, and source review.
         </p>
       )}
-      {wizard.candidateStale && wizard.draft && (
+      {wizard.candidateStale && wizard.draft && !wizard.preview && (
         <p className="qdb-panel-note" role="status" data-testid="assistant-candidate-stale">
           The Station profile has unsaved edits or belongs to an older driver-graph revision. Save it before
           capability review; the previous profile cannot be previewed or committed.

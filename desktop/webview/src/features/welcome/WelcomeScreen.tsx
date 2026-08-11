@@ -513,12 +513,21 @@ function StationsPanel() {
   const [endpointHeaderName, setEndpointHeaderName] = useState("X-API-Key");
   const [endpointSecret, setEndpointSecret] = useState("");
   const [stationQuery, setStationQuery] = useState("");
+  const [showSupersededImports, setShowSupersededImports] = useState(false);
   const [advancedBuilderOpen, setAdvancedBuilderOpen] = useState(false);
-  const visibleStations = stations.filter((station) =>
-    `${station.name} ${station.profilePath} ${station.stationType} ${station.controlReadiness}`
-      .toLowerCase()
-      .includes(stationQuery.trim().toLowerCase()),
+  const promotedNames = new Set(
+    stations.filter((station) => station.origin === "promotion").map((station) => station.name.trim().toLowerCase()),
   );
+  const isSupersededImport = (station: (typeof stations)[number]) =>
+    station.origin === "import" && promotedNames.has(station.name.trim().toLowerCase());
+  const supersededImportCount = stations.filter(isSupersededImport).length;
+  const visibleStations = stations
+    .filter((station) => showSupersededImports || !isSupersededImport(station))
+    .filter((station) =>
+      `${station.name} ${station.profilePath} ${station.stationType} ${station.controlReadiness}`
+        .toLowerCase()
+        .includes(stationQuery.trim().toLowerCase()),
+    );
 
   useEffect(() => headingRef.current?.focus({ preventScroll: true }), []);
 
@@ -536,6 +545,18 @@ function StationsPanel() {
           data-testid="station-search"
         />
       </label>
+      {supersededImportCount > 0 && (
+        <button
+          className="qdb-button"
+          type="button"
+          onClick={() => setShowSupersededImports((value) => !value)}
+          data-testid="station-toggle-setup-sources"
+        >
+          {showSupersededImports
+            ? "Hide completed setup sources"
+            : `Show ${supersededImportCount} completed setup source${supersededImportCount === 1 ? "" : "s"}`}
+        </button>
+      )}
       {stationsLoading ? (
         <p className="qdb-home-hint">Loading Stations…</p>
       ) : stations.length === 0 ? (
@@ -569,6 +590,26 @@ function StationsPanel() {
                 >
                   {station.controlReadiness}
                 </span>
+              </span>
+              {station.stationType === "local" && station.origin === "import" && !station.promotion && (
+                <span className="qdb-station-subrow" data-testid={`station-import-setup-${station.stationId}`}>
+                  <span className="qdb-panel-note">
+                    Imported source · control stays blocked until its drivers, capabilities, and safety provider are reviewed.
+                  </span>
+                  <button
+                    className="qdb-button"
+                    onClick={async () => {
+                      if (await store.continueImportedStationSetup(station.stationId)) setPeer("assistant");
+                    }}
+                    data-testid={`station-import-continue-${station.stationId}`}
+                  >
+                    Continue setup…
+                  </button>
+                </span>
+              )}
+              <details className="qdb-station-advanced" data-testid={`station-advanced-${station.stationId}`}>
+                <summary>Technical details and maintenance</summary>
+                <span className="qdb-station-subrow">
                 <span className="qdb-station-health" data-testid={`station-registry-health-${station.stationId}`}>
                   registry: {station.health} · not live
                 </span>
@@ -587,23 +628,7 @@ function StationsPanel() {
                     {station.safetyProvider.providerId}@{station.safetyProvider.providerRevision.slice(0, 10)}
                   </code>
                 )}
-              </span>
-              {station.stationType === "local" && station.origin === "import" && !station.promotion && (
-                <span className="qdb-station-subrow" data-testid={`station-import-setup-${station.stationId}`}>
-                  <span className="qdb-panel-note">
-                    Imported source · control stays blocked until its drivers, capabilities, and safety provider are reviewed.
-                  </span>
-                  <button
-                    className="qdb-button"
-                    onClick={async () => {
-                      if (await store.continueImportedStationSetup(station.stationId)) setPeer("assistant");
-                    }}
-                    data-testid={`station-import-continue-${station.stationId}`}
-                  >
-                    Continue setup…
-                  </button>
                 </span>
-              )}
               {station.promotion && (
                 <span className="qdb-station-subrow" data-testid={`station-promoted-${station.stationId}`}>
                   <span className="qdb-tag">promoted revision</span>
@@ -713,6 +738,7 @@ function StationsPanel() {
                   </button>
                 )}
               </span>
+              </details>
               {stationDetail.stationId === station.stationId && <StationDetailPanel stationId={station.stationId} />}
             </li>
           ))}

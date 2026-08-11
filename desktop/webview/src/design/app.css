@@ -2567,6 +2567,17 @@ button:disabled {
   color: var(--qdb-text-tertiary);
 }
 
+.qdb-station-advanced {
+  margin: 2px 0 4px 24px;
+  color: var(--qdb-text-muted);
+}
+
+.qdb-station-advanced > summary {
+  cursor: pointer;
+  font-size: 12px;
+  user-select: none;
+}
+
 .qdb-assistant-revisions {
   margin-top: var(--qdb-space-4);
   border-top: 1px solid var(--qdb-border);

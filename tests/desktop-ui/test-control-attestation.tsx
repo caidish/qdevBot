@@ -101,6 +101,9 @@ describe("ATT: control attestation honesty", () => {
     const dialog = await screen.findByTestId("switch-control-confirm");
     fireEvent.click(within(dialog).getByTestId("switch-control-yes"));
 
+    const starting = await screen.findByTestId("experiment-start-notice", undefined, { timeout: 3000 });
+    expect(starting.textContent).toContain("preparing the Station, Jupyter notebook, Agent, and InstrMCP");
+
     // The consent-frontend notice appears while the start is in flight.
     const notice = await screen.findByTestId("control-frontend-notice", undefined, { timeout: 3000 });
     expect(notice.textContent).toContain("Waiting for the JupyterLab consent frontend to attach");

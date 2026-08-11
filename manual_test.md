@@ -135,8 +135,8 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   2. Start a fresh control Session from the existing simulated Experiment.
   3. Ask the real Agent to perform a small reversible simulated gate experiment and return the gate to its initial value.
   4. Verify Agent/tool output, notebook content, and Compact Flow in the packaged UI.
-- **Expected**: A fresh Agent Session starts without replaying the failed Session; the simulated measurement completes within declared limits; the notebook shows executable evidence; Compact Flow renders a concise cell view without an error.
-- [x] Pass — 2026-08-08 packaged Desktop Computer Use: real configured model completed a reversible simulated gate run, restored the gate to 0, produced executable Notebook evidence, and Compact Flow rendered successfully.
+- **Expected**: Startup immediately shows visible progress and rejects duplicate starts. A fresh Agent Session starts without replaying the failed Session; the simulated measurement completes within declared limits; the notebook shows executable evidence; Compact Flow renders a concise cell view without an error; Stop removes the Jupyter child frame without misreporting a workspace-renderer crash.
+- [ ] Pending — rerun on the newly packaged build after the 2026-08-12 lifecycle and Agent-guidance fixes.
 
 ## Test: Home-to-Project journey with local MockDAC Station YAML
 - **Precondition**: `~/instrMCP/config/station.yaml`, its local QCoDeS mock drivers, the packaged app, and an already configured real model credential.
@@ -145,8 +145,8 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   2. Complete any required review/safety setup exposed by the product, then create a new Project and Experiment from the UI.
   3. Start a fresh control Agent and run a small reversible experiment across the two MockDAC devices, keeping every value inside the YAML limits.
   4. Verify successful Agent conversation, notebook evidence, and Compact Flow rendering.
-- **Expected**: The Station is registered from the real file, the new Project and Experiment use its frozen revision, the Agent completes a safe mock-DAC experiment, and Jupyter/Compact Flow show the result without errors.
-- [x] Fail — 2026-08-11 packaged Desktop Computer Use: Station registration, new Project/Experiment, real Agent Thinking, an 81-point opposed MockDAC/Parabola sweep, Notebook evidence, Compact Flow, and final zero readbacks all completed. Acceptance still failed because the Agent repeatedly searched tool/consent mechanics, submitted one `time.sleep()` scan that policy correctly blocked, called a disabled wait tool, hit ambiguous Notebook execution timeouts during restoration/analysis, required several one-shot restore approvals, and Stop initially misclassified retained `s (done)` history as active MeasureIt work. The terminal-history Stop defect was fixed and the virtual Station reconciled, but the complete journey has not yet been rerun cleanly.
+- **Expected**: The Station is registered from the real file, its completed promoted revision is the normal Library entry while the raw setup source stays recoverable behind an explicit toggle, the new Project and Experiment use its frozen revision, the Agent completes a safe mock-DAC experiment without searching for nonexistent write tools or using `time.sleep()`, and Jupyter/Compact Flow show the result without errors.
+- [ ] Pending — rerun from Home on the newly packaged build after the 2026-08-12 Station Library and Agent-guidance fixes.
 
 ## Test: New benchmark Project with QDB_XNEDOFZGI Station YAML
 - **Precondition**: `/Volumes/RandomData/Release/qdevbench-delivery_batch_extra/benchmark_deliver/QDB_XNEDOFZGI/station.yaml`, its packaged data/driver dependencies, the packaged app, and an already configured real model credential.
@@ -155,13 +155,13 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   2. Create a completely new Project and Experiment bound to that Station.
   3. Start a fresh control Agent and run a conservative barrier-voltage/crosstalk characterization inside declared limits.
   4. Verify conversation, instrument/tool evidence, notebook output, and Compact Flow rendering.
-- **Expected**: The benchmark Station resolves its exact driver and data dependency, the new Project freezes it, the Agent completes a bounded virtual physics experiment, and notebook plus Compact Flow show usable evidence without errors.
-- [x] Fail — 2026-08-11 packaged Desktop Computer Use: the exact YAML was registered from Home, but the Station Assistant could not produce a controllable Station. It rejected redundant `init.name: qdb_xnedofzgi`, correctly refused implicit `initial_value` startup writes, could not resolve the source-only `generations.devices.QDB_XNEDOFZGI.device` module as an installed distribution, and supports only a single Python driver file with no hashed attachment for the required 1.07 MB `.data/QDB-XNEDOFZGI_barrier_crosstalk.csv`. An absolute external CSV path would not be frozen or attested, so no unsafe workaround was used and a new control Project/Experiment was not created.
+- **Expected**: The benchmark Station resolves its exact driver and data dependency, the new Project freezes it, the Agent treats the registered virtual safety provider as the applicable acceptance basis, performs a bounded matched-condition experiment with finite preflights, and notebook plus Compact Flow show usable evidence without errors.
+- [ ] Pending — rerun from Home on the newly packaged build after the 2026-08-12 virtual-Station, selector-domain, and QCoDeS analysis guidance fixes.
 
 ### Results
 
-- Passed: 1 / 15
-- Failed: 2 / 15 (local MockDAC requires a clean rerun; QDB requires Station asset/import support)
-- Pending: 0 / 15
+- Passed: 0 / 15
+- Failed: 0 / 15
+- Pending: 3 / 15 (the three packaged Desktop Use gates above)
 - Skipped: 12 / 15 (human or approved laboratory hardware required)
-- Date: 2026-08-11
+- Date: 2026-08-12

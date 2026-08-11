@@ -1,5 +1,13 @@
 # qdevBot TODO
 
+## Current Desktop release acceptance
+- [x] Show immediate control-start progress and reject duplicate starts
+- [x] Accept canonical Python cache files only when derived from an attested runtime source
+- [x] Replace stale Agent examples for nonexistent direct write tools, `time.sleep()`, and incorrect QCoDeS loading
+- [x] Collapse Station maintenance evidence and hide completed import sources by default without deleting them
+- [x] Keep Jupyter child-frame shutdown from being misreported as a WebApp renderer crash
+- [ ] Package the exact source and rerun all three Desktop Use acceptance journeys on that one build
+
 ## Phase 1: Subagent Configurations
 - [x] Create `.claude/agents/instrmcp-expert.md`
 - [x] Create `.claude/agents/measureit-expert.md`

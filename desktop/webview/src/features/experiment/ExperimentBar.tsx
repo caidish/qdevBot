@@ -12,7 +12,7 @@ import { useModalFocusTrap } from "../../accessibility/useModalFocusTrap";
  */
 export function ExperimentBar() {
   const store = useDesktopStore();
-  const { project, selection, runtime, settings, stations } = useDesktopState();
+  const { project, selection, runtime, settings, stations, experimentStart } = useDesktopState();
   const [creating, setCreating] = useState(false);
   const [confirmStartControl, setConfirmStartControl] = useState(false);
   const [confirmIdentityQueries, setConfirmIdentityQueries] = useState(false);
@@ -116,11 +116,13 @@ export function ExperimentBar() {
             <button
               className="qdb-button"
               onClick={() => void startControl()}
-              disabled={switchLoading || Boolean(controlBlockedReason)}
+              disabled={switchLoading || Boolean(controlBlockedReason) || Boolean(experimentStart)}
               title={controlBlockedReason ?? undefined}
               data-testid="exp-start-control"
             >
-              {controlRunning
+              {experimentStart?.kernelMode === "control"
+                ? "Starting control…"
+                : controlRunning
                 ? (runtime?.controlExperimentId === experiment.experimentId ? "Restart control…" : "Switch control…")
                 : retryControl ? "Retry experiment…" : "Start control"}
             </button>
@@ -129,8 +131,8 @@ export function ExperimentBar() {
                 {controlBlockedReason}
               </span>
             )}
-            <button className="qdb-button" onClick={startAnalysis} data-testid="exp-start-analysis">
-              Start analysis
+            <button className="qdb-button" onClick={startAnalysis} disabled={Boolean(experimentStart)} data-testid="exp-start-analysis">
+              {experimentStart?.kernelMode === "analysis" ? "Starting analysis…" : "Start analysis"}
             </button>
           </>
         )}
@@ -444,10 +446,12 @@ function StationHealthResult({ health }: { health: DesktopStationHealth }) {
   return (
     <div className="qdb-review" data-testid="exp-create-health-result">
       <div className="qdb-inst-reading">
-        <span className="qdb-inst-key">endpoint</span>
-        <span data-testid="exp-create-health-endpoint">{health.endpointStatus}</span>
-        <span className="qdb-inst-key qdb-inst-key--gap">safety lock</span>
-        <span>{health.safetyLock ? "yes" : "no"}</span>
+        <span className="qdb-inst-key">InstrMCP</span>
+        <span data-testid="exp-create-health-endpoint">
+          {health.endpointStatus === "reachable" ? "responded" : "did not respond"}
+        </span>
+        <span className="qdb-inst-key qdb-inst-key--gap">Writes</span>
+        <span>{health.safetyLock ? "blocked until Station state is verified" : "not safety-locked"}</span>
       </div>
       {health.instruments.map((instrument) => (
         <div key={instrument.id} className="qdb-inst-reading" data-testid={`exp-create-health-${instrument.id}`}>
@@ -455,14 +459,16 @@ function StationHealthResult({ health }: { health: DesktopStationHealth }) {
             className={`qdb-dot qdb-dot--${instrument.status === "healthy" ? "ok" : instrument.status === "degraded" ? "busy" : "danger"}`}
           />
           <span>{instrument.name}</span>
-          <span className="qdb-inst-key">{instrument.status}</span>
+          <span className="qdb-inst-key">
+            {instrument.status === "healthy" ? "ready" : instrument.status === "degraded" ? "needs attention" : "unavailable"}
+          </span>
         </div>
       ))}
       {health.failures.length > 0 && <p className="qdb-error-text">{health.failures.join("; ")}</p>}
       <p className="qdb-panel-note" data-testid="exp-create-health-gate">
         {blocked
-          ? "Health gate: this Station would block a control Session start (unhealthy, locked, or unreachable)."
-          : "Health gate: this Station passes — a control Session may start."}
+          ? "This Station is not ready to start yet. Resolve the item above, then check again."
+          : "This Station is ready. You can create the Experiment and start control."}
       </p>
     </div>
   );

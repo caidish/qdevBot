@@ -110,7 +110,18 @@ function ExitRequestBanner() {
  */
 function ControlFrontendNotice() {
   const store = useDesktopStore();
-  const { controlFrontend, selection, project } = useDesktopState();
+  const { controlFrontend, experimentStart, selection, project } = useDesktopState();
+  if (
+    experimentStart?.kernelMode === "control"
+    && experimentStart.experimentId === selection.experimentId
+    && !controlFrontend
+  ) {
+    return (
+      <div className="qdb-control-notice" role="status" data-testid="experiment-start-notice">
+        Starting control: preparing the Station, Jupyter notebook, Agent, and InstrMCP. This can take about 30 seconds.
+      </div>
+    );
+  }
   if (!controlFrontend || controlFrontend.experimentId !== selection.experimentId) return null;
   if (controlFrontend.phase === "failed") {
     const experiment = project?.experiments.find((candidate) => candidate.experimentId === controlFrontend.experimentId);

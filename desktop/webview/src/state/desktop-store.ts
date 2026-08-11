@@ -508,6 +508,8 @@ export interface DesktopState {
     phase: "required" | "attested" | "safety-only" | "failed";
     failure?: "attestation-failed";
   } | null;
+  /** Local request state shown immediately, before backend lifecycle events arrive. */
+  experimentStart: { experimentId: string; kernelMode: "control" | "analysis" } | null;
   /** Latest analysis-kernel readiness (experiment.analysis.ready); cleared when that Session stops. */
   analysisKernel: { experimentId: string; sessionId: string; analysisKernelId: string } | null;
   notebook: DesktopResponsePayloads["notebook.summary"]["notebook"] | null;
@@ -670,6 +672,7 @@ const initialState: DesktopState = {
   safety: null,
   recoveryNotice: null,
   controlFrontend: null,
+  experimentStart: null,
   analysisKernel: null,
   notebook: null,
   notebookLoading: false,
@@ -2422,7 +2425,7 @@ export class DesktopStore {
     manualSafetyEvidence = "",
   ): Promise<boolean> => {
     const project = this.state.project;
-    if (!project) return false;
+    if (!project || this.state.experimentStart) return false;
     if (kernelMode === "control" && this.state.runtime?.controlExperimentId) {
       this.pushToast(
         "warning",
@@ -2472,6 +2475,7 @@ export class DesktopStore {
     } else {
       this.pendingAnalysisExperimentId = experiment.experimentId;
     }
+    this.set({ experimentStart: { experimentId: experiment.experimentId, kernelMode } });
     try {
       const { session, runtime, experiment: authoritativeExperiment, harness } = await this.client.call("experiment.start", {
         projectId: project.projectId,
@@ -2558,6 +2562,12 @@ export class DesktopStore {
       }
       return false;
     } finally {
+      if (
+        this.state.experimentStart?.experimentId === experiment.experimentId
+        && this.state.experimentStart.kernelMode === kernelMode
+      ) {
+        this.set({ experimentStart: null });
+      }
       if (kernelMode === "control" && this.pendingControlExperimentId === experiment.experimentId) {
         this.pendingControlExperimentId = null;
         this.pendingControlSessionId = null;

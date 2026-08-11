@@ -101,6 +101,18 @@ function validateRelativePath(value: string, label: string): string {
   return normalized;
 }
 
+function isGeneratedPythonCache(
+  itemPath: string,
+  info: NonNullable<ReturnType<typeof lstatSync>>,
+  expected: DesktopManagedRuntimeManifest["files"],
+): boolean {
+  if (!info.isFile()) return false;
+  const match = /^(.*\/)?__pycache__\/([^/]+)\.(?:cpython|pypy)-\d+(?:\.opt-\d+)?\.pyc$/.exec(itemPath);
+  if (!match) return false;
+  const sourcePath = `${match[1] ?? ""}${match[2]}.py`;
+  return sourcePath in expected;
+}
+
 function pathExists(path: string): boolean {
   try {
     lstatSync(path);
@@ -407,7 +419,15 @@ export class DesktopManagedRuntimeService {
         }
         actual.add(itemPath);
         const attestation = expected[itemPath];
-        if (!attestation) throw new Error(`Managed runtime contains an unattested file: ${itemPath}.`);
+        if (!attestation) {
+          // CPython can create a cache beside an attested source module even
+          // when most Desktop launch paths disable bytecode writes. Such a
+          // cache is derived, not shipped runtime content. Accept only the
+          // canonical cache name for an attested sibling source; every other
+          // extra file still fails closed.
+          if (isGeneratedPythonCache(itemPath, info, expected)) continue;
+          throw new Error(`Managed runtime contains an unattested file: ${itemPath}.`);
+        }
         if (info.isSymbolicLink()) {
           if (!("symlink" in attestation) || readlinkSync(path) !== attestation.symlink) {
             throw new Error(`Managed runtime symbolic link does not match its manifest: ${itemPath}.`);

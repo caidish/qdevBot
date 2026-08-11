@@ -770,6 +770,12 @@ describe("authoritative Experiment observability projection", () => {
 
     const starting = store.startExperiment(target, "control", "openai/gpt-5.6-terra");
     await vi.waitFor(() => expect(startRequest).toBeDefined());
+    expect(store.getState().experimentStart).toEqual({
+      experimentId: target.experimentId,
+      kernelMode: "control",
+    });
+    expect(await store.startExperiment(target, "control", "openai/gpt-5.6-terra")).toBe(false);
+    expect(vi.mocked(transport.request).mock.calls.filter(([request]) => request.method === "experiment.start")).toHaveLength(1);
     const session = {
       sessionId: "pending-control-session",
       experimentId: target.experimentId,
@@ -805,6 +811,7 @@ describe("authoritative Experiment observability projection", () => {
       },
     } as DesktopResponse);
     expect(await starting).toBe(true);
+    expect(store.getState().experimentStart).toBeNull();
     expect(store.getState().measurements["early-sweep"]?.progress?.completed).toBe(3);
   });
 });

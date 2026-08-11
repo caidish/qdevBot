@@ -79,9 +79,9 @@ describe("EXP: Experiment lifecycle", () => {
     fireEvent.click(within(dialog).getByTestId("exp-create-health"));
 
     const result = await within(dialog).findByTestId("exp-create-health-result");
-    expect(within(result).getByTestId("exp-create-health-endpoint").textContent).toBe("reachable");
-    expect(within(result).getByTestId("exp-create-health-nanonis").textContent).toContain("degraded");
-    expect(within(result).getByTestId("exp-create-health-gate").textContent).toContain("would block a control Session start");
+    expect(within(result).getByTestId("exp-create-health-endpoint").textContent).toBe("responded");
+    expect(within(result).getByTestId("exp-create-health-nanonis").textContent).toContain("needs attention");
+    expect(within(result).getByTestId("exp-create-health-gate").textContent).toContain("not ready to start yet");
   });
 
   it("EXP-2 starts a control session and shows running state in the tree", async () => {
