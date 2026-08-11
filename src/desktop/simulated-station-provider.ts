@@ -18,6 +18,10 @@ export const SIMULATED_STATION_PROFILE_YAML = [
   "        unit: V",
   "        limits: [-1.0, 1.0]",
   "        monitor: true",
+  "      response:",
+  "        label: Demo sensor response",
+  "        unit: a.u.",
+  "        monitor: true",
   "",
 ].join("\n");
 
@@ -61,6 +65,12 @@ class QDevBotSimulatedInstrument(Instrument):
                 "/v1/parameter/demo_gate/dac1",
                 {"value": float(value)},
             ),
+        )
+        self.add_parameter(
+            "response",
+            label="Demo sensor response",
+            unit="a.u.",
+            get_cmd=lambda: _request("GET", "/v1/parameter/demo_gate/response")["value"],
         )
 `;
 
@@ -133,6 +143,11 @@ function defaultState(): PersistedSimulatorState {
   };
 }
 
+function simulatedGateResponse(gateVoltage: number): number {
+  const offsetFromDip = (gateVoltage - 0.04) / 0.075;
+  return 1 - 0.8 * Math.exp(-(offsetFromDip ** 2));
+}
+
 function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
@@ -198,6 +213,12 @@ export class SimulatedStationProviderService {
         const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
         if (request.method === "GET" && path === "/v1/parameter/demo_gate/dac1") {
           response.end(JSON.stringify({ value: this.state.parameters["demo_gate.dac1"] }));
+          return;
+        }
+        if (request.method === "GET" && path === "/v1/parameter/demo_gate/response") {
+          response.end(JSON.stringify({
+            value: simulatedGateResponse(this.state.parameters["demo_gate.dac1"]),
+          }));
           return;
         }
         if (request.method === "POST" && path === "/v1/parameter/demo_gate/dac1") {
