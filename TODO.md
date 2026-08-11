@@ -8,6 +8,7 @@
 - [x] Keep Jupyter child-frame shutdown from being misreported as a WebApp renderer crash
 - [x] Refresh product-managed Agent workspace instructions on Desktop upgrades while preserving user memory, plans, and configuration
 - [x] Make short bounded measurements execute directly instead of forcing planner delegation and todo ceremony
+- [x] Replace an idle persistent supervisor when its attested build identity differs from the installed Desktop package
 - [ ] Package the exact source and rerun all three Desktop Use acceptance journeys on that one build
 
 ## Phase 1: Subagent Configurations

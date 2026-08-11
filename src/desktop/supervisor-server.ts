@@ -27,6 +27,7 @@ import {
 
 export interface DesktopSupervisorServerOptions extends Omit<DesktopAdapterOptions, "emitEvent"> {
   runtimeDirectory?: string;
+  buildId?: string;
   errorOutput?: Writable;
   createAdapter?: (emitEvent: (event: DesktopEvent) => void) => DesktopRequestHandler;
 }
@@ -34,7 +35,14 @@ export interface DesktopSupervisorServerOptions extends Omit<DesktopAdapterOptio
 export interface DesktopSupervisorServer {
   socketPath: string;
   pidPath: string;
+  buildPath: string;
   close(): Promise<void>;
+}
+
+export const DESKTOP_SUPERVISOR_BUILD_FILE = "qdevbot-desktop-build.json";
+
+function validBuildId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 }
 
 function assertPrivateOwner(path: string, kind: string): void {
@@ -75,6 +83,29 @@ function writePidFile(runtimeDirectory: string, pidPath: string): void {
   } finally {
     closeSync(directoryDescriptor);
   }
+}
+
+function writeBuildFile(runtimeDirectory: string, buildPath: string, buildId: string): void {
+  if (!validBuildId(buildId)) throw new Error("Desktop supervisor build identity is invalid.");
+  if (existsSync(buildPath)) {
+    if (lstatSync(buildPath).isSymbolicLink() || !lstatSync(buildPath).isFile()) {
+      throw new Error("Desktop supervisor build identity path must be a regular non-symbolic-link file.");
+    }
+    unlinkSync(buildPath);
+  }
+  const temporary = join(runtimeDirectory, `.qdevbot-desktop.${process.pid}.${randomUUID()}.build.tmp`);
+  writeFileSync(temporary, `${JSON.stringify({ schemaVersion: 1, buildId, pid: process.pid })}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  const descriptor = openSync(temporary, "r");
+  try {
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+  renameSync(temporary, buildPath);
+  chmodSync(buildPath, 0o600);
 }
 
 function isLiveSocket(path: string): Promise<boolean> {
@@ -134,6 +165,7 @@ export async function startDesktopSupervisorServer(
   assertPrivateOwner(runtimeDirectory, "runtime directory");
   const socketPath = supervisorSocketPath(runtimeDirectory);
   const pidPath = join(runtimeDirectory, "qdevbot-desktop.pid");
+  const buildPath = join(runtimeDirectory, DESKTOP_SUPERVISOR_BUILD_FILE);
   if (existsSync(socketPath)) {
     const info = lstatSync(socketPath);
     if (!info.isSocket()) throw new Error("Desktop supervisor path exists and is not a Unix socket.");
@@ -199,9 +231,12 @@ export async function startDesktopSupervisorServer(
   assertPrivateOwner(socketPath, "socket");
   try {
     writePidFile(runtimeDirectory, pidPath);
+    if (options.buildId) writeBuildFile(runtimeDirectory, buildPath, options.buildId);
   } catch (error) {
     await closeServer(server);
     if (existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
+    if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) unlinkSync(pidPath);
+    if (existsSync(buildPath) && !lstatSync(buildPath).isSymbolicLink() && lstatSync(buildPath).isFile()) unlinkSync(buildPath);
     throw error;
   }
 
@@ -209,6 +244,7 @@ export async function startDesktopSupervisorServer(
   return {
     socketPath,
     pidPath,
+    buildPath,
     async close() {
       if (closed) return;
       closed = true;
@@ -219,6 +255,10 @@ export async function startDesktopSupervisorServer(
       if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) {
         const recordedPid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
         if (recordedPid === process.pid) unlinkSync(pidPath);
+      }
+      if (existsSync(buildPath) && !lstatSync(buildPath).isSymbolicLink() && lstatSync(buildPath).isFile()) {
+        const record = JSON.parse(readFileSync(buildPath, "utf8")) as { pid?: unknown };
+        if (record.pid === process.pid) unlinkSync(buildPath);
       }
     },
   };

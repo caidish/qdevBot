@@ -9,6 +9,7 @@ type Attachment = { generation: number };
 export interface WorkbenchCommandRouterOptions {
   command: string;
   args: string[];
+  expectedBuildId: string;
 }
 
 function attachmentInput(value: unknown): { windowId: string; generation: number } {
@@ -33,6 +34,7 @@ export class WorkbenchCommandRouter implements vscode.Disposable {
       command: options.command,
       args: options.args,
       expectedSchemaVersion: SCHEMA_VERSION,
+      expectedBuildId: options.expectedBuildId,
       onEvent: (event) => this.publish({ channel: "desktop-event", event }),
       onDiagnostics: (diagnostics) => this.onDiagnostics(diagnostics),
     });

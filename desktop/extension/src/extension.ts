@@ -5,8 +5,18 @@
  */
 
 import * as vscode from "vscode";
+import { readFileSync } from "node:fs";
 import { resolveAdapterCommandFor } from "./commands";
 import { WorkbenchCommandRouter } from "./workbench-command-router";
+
+function installedBuildId(context: vscode.ExtensionContext): string {
+  const manifestPath = vscode.Uri.joinPath(context.extensionUri, "INSTALL-MANIFEST.json").fsPath;
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { payloadSha256?: unknown };
+  if (typeof manifest.payloadSha256 !== "string" || !/^[a-f0-9]{64}$/.test(manifest.payloadSha256)) {
+    throw new Error("QDevBot Desktop install manifest has no valid payload identity.");
+  }
+  return manifest.payloadSha256;
+}
 
 export function activate(context: vscode.ExtensionContext): void {
   const { command, args } = resolveAdapterCommandFor({
@@ -14,7 +24,7 @@ export function activate(context: vscode.ExtensionContext): void {
     envAdapterPath: process.env.QDEVBOT_ADAPTER_PATH,
     extensionMode: context.extensionMode as number,
   });
-  const router = new WorkbenchCommandRouter({ command, args });
+  const router = new WorkbenchCommandRouter({ command, args, expectedBuildId: installedBuildId(context) });
   router.register(context);
 }
 

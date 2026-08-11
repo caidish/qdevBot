@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -187,5 +187,90 @@ describe("Desktop persistent supervisor bridge", () => {
     await stopDaemon(pid);
     daemonPids.splice(daemonPids.indexOf(pid), 1);
     expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  it("replaces an idle supervisor from an older installed application build", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-build-upgrade-"));
+    roots.push(runtimeDirectory);
+    const oldBuildId = "1".repeat(64);
+    const newBuildId = "2".repeat(64);
+    const environment = { HOME: runtimeDirectory };
+
+    const oldBridge = new DesktopSupervisorBridge({
+      command: process.execPath,
+      args: [CLI, "--mode", "desktop-supervisor"],
+      runtimeDirectory,
+      environment,
+      expectedSchemaVersion: DESKTOP_SCHEMA_VERSION,
+      expectedBuildId: oldBuildId,
+      onEvent: () => {},
+      onDiagnostics: () => {},
+    });
+    await oldBridge.start();
+    const oldPid = oldBridge.pid!;
+    await oldBridge.dispose();
+
+    const upgradedBridge = new DesktopSupervisorBridge({
+      command: process.execPath,
+      args: [CLI, "--mode", "desktop-supervisor"],
+      runtimeDirectory,
+      environment,
+      expectedSchemaVersion: DESKTOP_SCHEMA_VERSION,
+      expectedBuildId: newBuildId,
+      onEvent: () => {},
+      onDiagnostics: () => {},
+    });
+    await upgradedBridge.start();
+    const upgradedPid = upgradedBridge.pid!;
+    daemonPids.push(upgradedPid);
+
+    expect(upgradedPid).not.toBe(oldPid);
+    expect(() => process.kill(oldPid, 0)).toThrow();
+    expect(JSON.parse(readFileSync(upgradedBridge.buildPath, "utf8"))).toEqual({
+      schemaVersion: 1,
+      buildId: newBuildId,
+      pid: upgradedPid,
+    });
+    await upgradedBridge.dispose();
+  });
+
+  it("keeps an older supervisor alive while it still owns an active control Experiment", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-active-build-"));
+    roots.push(runtimeDirectory);
+    const oldBuildId = "3".repeat(64);
+    const newBuildId = "4".repeat(64);
+    const diagnostics: string[] = [];
+    const supervisor = await startDesktopSupervisorServer({
+      runtimeDirectory,
+      buildId: oldBuildId,
+      createAdapter: () => ({
+        handle: async (request) => ({
+          schemaVersion: DESKTOP_SCHEMA_VERSION,
+          requestId: request.requestId,
+          sessionId: null,
+          ok: true,
+          payload: request.method === "desktop.state.get"
+            ? { project: null, runtime: { controlExperimentId: "active-experiment" } }
+            : { projects: [] },
+        }) as unknown as DesktopResponse,
+      }),
+    });
+    supervisors.push(supervisor);
+
+    const bridge = new DesktopSupervisorBridge({
+      command: "/must/not/spawn/while/control-is-active",
+      args: [],
+      runtimeDirectory,
+      expectedSchemaVersion: DESKTOP_SCHEMA_VERSION,
+      expectedBuildId: newBuildId,
+      onEvent: () => {},
+      onDiagnostics: (entry) => diagnostics.push(entry.detail ?? ""),
+    });
+    await bridge.start();
+
+    expect(bridge.pid).toBe(process.pid);
+    expect(() => process.kill(process.pid, 0)).not.toThrow();
+    expect(diagnostics.some((detail) => detail.includes("active Experiment"))).toBe(true);
+    await bridge.dispose();
   });
 });

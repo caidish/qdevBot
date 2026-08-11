@@ -34,6 +34,7 @@ export interface DesktopSupervisorBridgeOptions {
   command: string;
   args: string[];
   expectedSchemaVersion: string;
+  expectedBuildId?: string;
   runtimeDirectory?: string;
   environment?: NodeJS.ProcessEnv;
   startupTimeoutMs?: number;
@@ -74,6 +75,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   readonly runtimeDirectory: string;
   readonly socketPath: string;
   readonly pidPath: string;
+  readonly buildPath: string;
   private socket: Socket | null = null;
   private lines: ReadlineInterface | null = null;
   private supervisorPid: number | undefined;
@@ -87,6 +89,10 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     this.runtimeDirectory = canonicalFutureDirectory(directory);
     this.socketPath = supervisorSocketPath(this.runtimeDirectory);
     this.pidPath = join(this.runtimeDirectory, "qdevbot-desktop.pid");
+    this.buildPath = join(this.runtimeDirectory, "qdevbot-desktop-build.json");
+    if (options.expectedBuildId !== undefined && !/^[a-f0-9]{64}$/.test(options.expectedBuildId)) {
+      throw new Error("Expected Desktop supervisor build identity is invalid.");
+    }
   }
 
   get pid(): number | undefined {
@@ -110,12 +116,10 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     if (!connected) throw new Error("Desktop supervisor did not create a reachable private socket.");
 
     this.supervisorPid = await this.waitForPidAttestation();
-    this.lines = createInterface({ input: this.socket!, crlfDelay: Infinity, terminal: false });
-    this.lines.on("line", (line) => this.dispatch(line));
-    this.socket!.on("error", (error) => this.report("running", error.message));
-    this.socket!.on("close", () => this.onSocketClosed());
+    this.attachProtocolHandlers();
     try {
       await this.handshake();
+      await this.ensureExpectedBuild();
     } catch (error) {
       this.report("handshake", error instanceof Error ? error.message : String(error));
       await this.dispose();
@@ -228,6 +232,9 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
         // the bundled supervisor CLI.
         ELECTRON_RUN_AS_NODE: "1",
         QDEVBOT_DESKTOP_RUNTIME_DIRECTORY: this.runtimeDirectory,
+        ...(this.options.expectedBuildId
+          ? { QDEVBOT_DESKTOP_BUILD_ID: this.options.expectedBuildId }
+          : {}),
       },
     });
     await new Promise<void>((resolvePromise, rejectPromise) => {
@@ -291,6 +298,110 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     }
   }
 
+  private attachProtocolHandlers(): void {
+    const socket = this.socket!;
+    this.lines = createInterface({ input: socket, crlfDelay: Infinity, terminal: false });
+    this.lines.on("line", (line) => this.dispatch(line));
+    socket.on("error", (error) => this.report("running", error.message));
+    socket.on("close", () => this.onSocketClosed(socket));
+  }
+
+  private readBuildIdentity(): { buildId: string; pid: number } | null {
+    if (!existsSync(this.buildPath)) return null;
+    const info = lstatSync(this.buildPath);
+    if (info.isSymbolicLink() || !info.isFile() || info.size > 1024 || !currentUserOwns(this.buildPath) || (info.mode & 0o077) !== 0) {
+      throw new Error("Desktop supervisor build identity is not a private regular file owned by the current user.");
+    }
+    const record = JSON.parse(readFileSync(this.buildPath, "utf8")) as {
+      schemaVersion?: unknown;
+      buildId?: unknown;
+      pid?: unknown;
+    };
+    if (
+      record.schemaVersion !== 1
+      || typeof record.buildId !== "string"
+      || !/^[a-f0-9]{64}$/.test(record.buildId)
+      || !Number.isSafeInteger(record.pid)
+      || Number(record.pid) < 1
+    ) {
+      throw new Error("Desktop supervisor build identity is invalid.");
+    }
+    return { buildId: record.buildId, pid: Number(record.pid) };
+  }
+
+  private async ensureExpectedBuild(): Promise<void> {
+    const expected = this.options.expectedBuildId;
+    if (!expected) return;
+    const current = this.readBuildIdentity();
+    if (current?.buildId === expected && current.pid === this.supervisorPid) return;
+
+    const state = await this.request({
+      schemaVersion: this.options.expectedSchemaVersion,
+      requestId: "__build_state__",
+      sessionId: null,
+      method: "desktop.state.get",
+      payload: {},
+    }, this.options.handshakeTimeoutMs ?? 5_000);
+    const payload = state.payload as {
+      project?: { projectId?: unknown } | null;
+      runtime?: { controlExperimentId?: unknown };
+    } | undefined;
+    if (typeof payload?.runtime?.controlExperimentId === "string") {
+      this.report("running", "A newer QDevBot backend is installed; the active Experiment remains on its original supervised backend until it is stopped and the app is reopened.");
+      return;
+    }
+
+    if (typeof payload?.project?.projectId === "string") {
+      const closed = await this.request({
+        schemaVersion: this.options.expectedSchemaVersion,
+        requestId: "__build_project_close__",
+        sessionId: null,
+        method: "project.close",
+        payload: { projectId: payload.project.projectId },
+      }, 30_000);
+      if (closed.ok !== true) throw new Error("The old Desktop supervisor could not close its idle Project before upgrade.");
+    }
+    await this.restartSupervisorForBuild(expected);
+  }
+
+  private async restartSupervisorForBuild(expectedBuildId: string): Promise<void> {
+    const stalePid = this.readAndValidatePid();
+    const socket = this.socket;
+    this.lines?.close();
+    this.lines = null;
+    this.socket = null;
+    if (socket && !socket.destroyed) socket.destroy();
+    process.kill(stalePid, "SIGTERM");
+
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(stalePid, 0);
+      } catch {
+        break;
+      }
+      await delay(50);
+    }
+    try {
+      process.kill(stalePid, 0);
+      throw new Error("The old Desktop supervisor did not stop for the application upgrade.");
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("did not stop")) throw error;
+    }
+
+    await this.spawnSupervisor();
+    const connected = await this.waitForSupervisor();
+    if (!connected) throw new Error("The updated Desktop supervisor did not create a reachable private socket.");
+    this.supervisorPid = await this.waitForPidAttestation();
+    this.attachProtocolHandlers();
+    await this.handshake();
+    const current = this.readBuildIdentity();
+    if (current?.buildId !== expectedBuildId || current.pid !== this.supervisorPid) {
+      throw new Error("The restarted Desktop supervisor does not match the installed application build.");
+    }
+    this.report("running", "updated the idle Desktop supervisor to the installed application build");
+  }
+
   private dispatch(line: string): void {
     const trimmed = line.trim();
     if (!trimmed) return;
@@ -326,7 +437,8 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     this.report("running", `socket write failed for ${requestId}: ${error.message}`);
   }
 
-  private onSocketClosed(): void {
+  private onSocketClosed(socket: Socket): void {
+    if (this.socket !== socket) return;
     const wasDisposed = this.disposed;
     this.socket = null;
     if (!wasDisposed) {

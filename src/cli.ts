@@ -6,6 +6,7 @@
 
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { createQdevBotSession } from "./agent.js";
 import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, getWorkspaceDir, type Profile } from "./config.js";
@@ -28,6 +29,25 @@ const CLI_COMMANDS = new Set<CLICommand>(["run", "onboard", "setup", "uninstall"
 const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
 
 class CLIUsageError extends Error {}
+
+function desktopSupervisorBuildId(): string | undefined {
+  const override = process.env.QDEVBOT_DESKTOP_BUILD_ID;
+  if (override !== undefined) {
+    if (!/^[a-f0-9]{64}$/.test(override)) throw new Error("QDEVBOT_DESKTOP_BUILD_ID is invalid.");
+    return override;
+  }
+  const manifestPath = resolve(__dirname, "..", "INSTALL-MANIFEST.json");
+  if (!existsSync(manifestPath)) return undefined;
+  const info = lstatSync(manifestPath);
+  if (!info.isFile() || info.isSymbolicLink() || realpathSync(manifestPath) !== manifestPath || info.size > 4 * 1024 * 1024) {
+    throw new Error("Packaged Desktop install manifest is not a canonical regular file.");
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { payloadSha256?: unknown };
+  if (typeof manifest.payloadSha256 !== "string" || !/^[a-f0-9]{64}$/.test(manifest.payloadSha256)) {
+    throw new Error("Packaged Desktop install manifest has no valid payload identity.");
+  }
+  return manifest.payloadSha256;
+}
 
 function usageError(message: string): never {
   throw new CLIUsageError(`${message}\nRun 'qdevbot help' for usage.`);
@@ -581,6 +601,7 @@ async function main(): Promise<void> {
           {
             const supervisor = await startDesktopSupervisorServer({
               runtimeDirectory: process.env.QDEVBOT_DESKTOP_RUNTIME_DIRECTORY,
+              buildId: desktopSupervisorBuildId(),
             });
             await new Promise<void>((resolvePromise, rejectPromise) => {
               let closing = false;
