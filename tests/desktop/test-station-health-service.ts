@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
@@ -23,6 +24,42 @@ function setup() {
   const registry = new DesktopStationRegistry(join(root, "stations"));
   const projectPath = join(root, "project");
   return { root, credentialStore, registry, projectPath };
+}
+
+function readyLocalStation(registry: DesktopStationRegistry, root: string) {
+  const station = registry.persistValidatedProfile({
+    name: "Ready Local",
+    stationType: "local",
+    stationYaml: "instruments:\n  mock_dac1:\n    type: qcodes.instrument_drivers.mock_instruments.MockDAC\n",
+    controlReadiness: "driver-unverified",
+  });
+  const providerRevision = "a".repeat(64);
+  const descriptorPath = join(root, "station.control.json");
+  const descriptor = {
+    schemaVersion: "qdevbot.station-control/1" as const,
+    health: {
+      readbacks: [{ instrument: "mock_dac1", parameter: "ch01.voltage" }],
+      identityQueries: [],
+    },
+    safetyProvider: {
+      providerId: "qdevbot.test-local",
+      providerRevision,
+      abortSummary: "Return voltage to zero.",
+      finalizationSummary: "Return voltage to zero.",
+      finalReadbacks: [{ instrument: "mock_dac1", parameter: "ch01.voltage" }],
+      preserveStateSupported: false,
+    },
+  };
+  const bytes = `${JSON.stringify(descriptor)}\n`;
+  writeFileSync(descriptorPath, bytes);
+  return {
+    ...station,
+    stationRevisionId: "b".repeat(64),
+    controlReadiness: "ready" as const,
+    controlDescriptorPath: descriptorPath,
+    controlDescriptorHash: createHash("sha256").update(bytes).digest("hex"),
+    safetyProvider: { providerId: descriptor.safetyProvider.providerId, providerRevision },
+  };
 }
 
 describe("DesktopStationHealthService", () => {
@@ -127,6 +164,64 @@ describe("DesktopStationHealthService", () => {
       endpointStatus: "not-configured",
       instruments: [],
       failures: [expect.stringMatching(/driver-unverified.*driver probe.*safety provider/i)],
+    });
+  });
+
+  it("uses the exact reviewed provider for a read-only ready local Station health check", async () => {
+    const { root, credentialStore, registry, projectPath } = setup();
+    const station = readyLocalStation(registry, root);
+    const checkHealth = vi.fn(async () => ({
+      healthy: true,
+      readbacks: [{ instrument: "mock_dac1", parameter: "ch01.voltage", value: 0 }],
+    }));
+    const loader = vi.fn(async () => ({
+      providerId: station.safetyProvider.providerId,
+      providerRevision: station.safetyProvider.providerRevision,
+      checkHealth,
+      abort: vi.fn(),
+      finalize: vi.fn(),
+      readFinal: vi.fn(),
+    }));
+    const service = new DesktopStationHealthService({
+      credentialStore,
+      localProviderLoader: loader,
+    });
+
+    await expect(service.check(station, projectPath, true)).resolves.toMatchObject({
+      endpointStatus: "reachable",
+      failures: [],
+      instruments: [{ id: "mock_dac1", status: "healthy", readings: { "ch01.voltage": 0 } }],
+    });
+    expect(loader).toHaveBeenCalledWith({
+      providerId: station.safetyProvider.providerId,
+      providerRevision: station.safetyProvider.providerRevision,
+      implementationSha256: station.safetyProvider.providerRevision,
+    });
+    expect(checkHealth).toHaveBeenCalledWith(station.stationRevisionId, true);
+  });
+
+  it("rejects local provider readbacks outside the reviewed control descriptor", async () => {
+    const { root, credentialStore, registry, projectPath } = setup();
+    const station = readyLocalStation(registry, root);
+    const service = new DesktopStationHealthService({
+      credentialStore,
+      localProviderLoader: async () => ({
+        providerId: station.safetyProvider.providerId,
+        providerRevision: station.safetyProvider.providerRevision,
+        checkHealth: async () => ({
+          healthy: true,
+          readbacks: [{ instrument: "mock_dac1", parameter: "undeclared", value: 0 }],
+        }),
+        abort: vi.fn(),
+        finalize: vi.fn(),
+        readFinal: vi.fn(),
+      }),
+    });
+
+    await expect(service.check(station, projectPath, false)).resolves.toMatchObject({
+      endpointStatus: "unreachable",
+      instruments: [],
+      failures: [expect.stringMatching(/readbacks do not match the control descriptor/i)],
     });
   });
 });

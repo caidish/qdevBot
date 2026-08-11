@@ -71,7 +71,10 @@ import { DesktopStationDriverAssistantService } from "./station-driver-assistant
 import { DesktopInstalledPackageDriverService } from "./installed-package-driver-service.js";
 import { DesktopStationProfileRevisionService } from "./station-profile-revision-service.js";
 import { DesktopStationPromotionService } from "./station-promotion-service.js";
-import { isReviewedStationSafetyProviderPackageAvailable } from "./station-safety-provider-package-loader.js";
+import {
+  isReviewedStationSafetyProviderPackageAvailable,
+  loadReviewedStationSafetyProviderPackage,
+} from "./station-safety-provider-package-loader.js";
 import { DesktopStationSafetyProviderPackageService } from "./station-safety-provider-package-service.js";
 import { DesktopStationDriverProbeService } from "./station-driver-probe-service.js";
 import { DesktopStationConnectivityService } from "./station-connectivity-service.js";
@@ -880,7 +883,15 @@ export class DesktopAdapter {
       ledgerPath: join(this.configService.configDirectory, "station-assistant-operations.jsonl"),
     });
     this.credentialStore = options.credentialStore ?? new DesktopCredentialStore(this.configService.configDirectory);
-    this.stationHealthService = new DesktopStationHealthService({ credentialStore: this.credentialStore });
+    this.stationHealthService = new DesktopStationHealthService({
+      credentialStore: this.credentialStore,
+      localProviderLoader: async (input) => (
+        await loadReviewedStationSafetyProviderPackage({
+          configDirectory: this.configService.configDirectory,
+          ...input,
+        })
+      ).provider,
+    });
     this.stationDraftService = options.stationDraftService ?? new DesktopStationDraftService(
       () => this.runtimeEnvironmentService.getSelectedPythonPath(),
       undefined,
