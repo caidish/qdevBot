@@ -56,6 +56,81 @@ describe("EXP: Experiment lifecycle", () => {
     expect(screen.getByTestId("experiment-current").textContent).toContain("Field sweep");
   });
 
+  it("EXP-1a prefers the newest ready Station and separates older same-name revisions", async () => {
+    const base = fixtureStations()[0]!;
+    const stations = [
+      {
+        ...base,
+        stationId: "source-station",
+        name: "Shared lab rack",
+        origin: "import" as const,
+        controlReadiness: "missing-safety" as const,
+        stationRevisionId: undefined,
+        promotion: undefined,
+      },
+      {
+        ...base,
+        stationId: "qdst_older",
+        name: "Shared lab rack",
+        origin: "promotion" as const,
+        stationRevisionId: "a".repeat(64),
+        promotion: {
+          schemaVersion: "qdevbot.station-promotion/2" as const,
+          stationId: "qdst_older",
+          stationRevisionId: "a".repeat(64),
+          manifestSha256: "b".repeat(64),
+          runtimeFingerprintHash: "c".repeat(64),
+          qcodesValidatedHash: "d".repeat(64),
+          providerResolved: true,
+          promotedAt: "2026-08-10T00:00:00.000Z",
+          userDriverCodeExecuted: false as const,
+          controlReadiness: "ready" as const,
+          executionTrustStatus: "authorized" as const,
+          executionAuthorizationId: "older-authorization",
+          executionAuthoritySha256: "e".repeat(64),
+        },
+      },
+      {
+        ...base,
+        stationId: "qdst_newer",
+        name: "Shared lab rack",
+        origin: "promotion" as const,
+        stationRevisionId: "f".repeat(64),
+        promotion: {
+          schemaVersion: "qdevbot.station-promotion/2" as const,
+          stationId: "qdst_newer",
+          stationRevisionId: "f".repeat(64),
+          manifestSha256: "1".repeat(64),
+          runtimeFingerprintHash: "2".repeat(64),
+          qcodesValidatedHash: "3".repeat(64),
+          providerResolved: true,
+          promotedAt: "2026-08-11T00:00:00.000Z",
+          userDriverCodeExecuted: false as const,
+          controlReadiness: "ready" as const,
+          executionTrustStatus: "authorized" as const,
+          executionAuthorizationId: "newer-authorization",
+          executionAuthoritySha256: "4".repeat(64),
+        },
+      },
+    ];
+    await renderWorkspace(stations);
+    fireEvent.click(screen.getByTestId("exp-new"));
+    const dialog = await screen.findByTestId("experiment-create");
+    const select = within(dialog).getByTestId("exp-create-station") as HTMLSelectElement;
+    expect(select.value).toBe("qdst_newer");
+    expect(select.options[1]?.textContent).toContain("revision ffffffff");
+    expect([...select.querySelectorAll("optgroup")].map((group) => group.label)).toEqual([
+      "Current Stations",
+      "Older revisions",
+    ]);
+    const olderLabels = [...select.querySelectorAll('optgroup[label="Older revisions"] option')]
+      .map((option) => option.textContent);
+    expect(olderLabels).toEqual(expect.arrayContaining([
+      expect.stringContaining("revision aaaaaaaa"),
+      expect.stringContaining("missing-safety"),
+    ]));
+  });
+
   it("EXP-1b blocks control honestly when an unfrozen Station is not control-ready", async () => {
     const { store } = await renderWorkspace();
     expect(await store.addStationEndpoint({

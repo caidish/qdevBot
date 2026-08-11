@@ -553,12 +553,9 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
     const reviewedParameter = store.getState().assistant.wizard.model.instruments[0]!.parameters[0]!.path;
     const readbackValue = JSON.stringify(["dmm", reviewedParameter]);
     fireEvent.change(providerSelect, { target: { value: `lab-safety/${providerRevision}` } });
-    fireEvent.change(within(providerPicker).getByTestId("preview-health-readback"), {
-      target: { value: readbackValue },
-    });
-    fireEvent.change(within(providerPicker).getByTestId("preview-final-readback"), {
-      target: { value: readbackValue },
-    });
+    expect((within(providerPicker).getByTestId("preview-health-readback") as HTMLSelectElement).value).toBe(readbackValue);
+    expect((within(providerPicker).getByTestId("preview-final-readback") as HTMLSelectElement).value).toBe(readbackValue);
+    expect(within(providerPicker).getByTestId("preview-readback-default-note").textContent).toContain("first reviewed readable parameter");
     fireEvent.click(within(providerPicker).getByTestId("preview-provider-use"));
     const descriptorInput = within(descriptorDetails).getByTestId("preview-descriptor") as HTMLTextAreaElement;
     expect(JSON.parse(descriptorInput.value)).toEqual({

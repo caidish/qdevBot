@@ -1,5 +1,9 @@
 import { useState } from "react";
-import type { DesktopResponsePayloads, DesktopStationHealth } from "../../../../../src/desktop/contract";
+import type {
+  DesktopResponsePayloads,
+  DesktopStationHealth,
+  DesktopStationSummary,
+} from "../../../../../src/desktop/contract";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 import { useModalFocusTrap } from "../../accessibility/useModalFocusTrap";
 
@@ -323,11 +327,56 @@ export function ExperimentBar() {
   );
 }
 
+function stationRevisionTime(station: DesktopStationSummary): number {
+  const value = station.promotion?.promotedAt;
+  return value ? Date.parse(value) || 0 : 0;
+}
+
+function stationReadinessRank(station: DesktopStationSummary): number {
+  return ["ready", "driver-unverified", "provider-unavailable", "missing-safety", "invalid"]
+    .indexOf(station.controlReadiness);
+}
+
+function preferredExperimentStations(stations: DesktopStationSummary[]): {
+  current: DesktopStationSummary[];
+  older: DesktopStationSummary[];
+} {
+  const byName = new Map<string, DesktopStationSummary[]>();
+  for (const station of stations) {
+    const group = byName.get(station.name) ?? [];
+    group.push(station);
+    byName.set(station.name, group);
+  }
+  const current: DesktopStationSummary[] = [];
+  const older: DesktopStationSummary[] = [];
+  for (const group of byName.values()) {
+    group.sort((left, right) => (
+      stationReadinessRank(left) - stationReadinessRank(right)
+      || stationRevisionTime(right) - stationRevisionTime(left)
+      || left.stationId.localeCompare(right.stationId)
+    ));
+    current.push(group[0]!);
+    older.push(...group.slice(1));
+  }
+  const byNameThenReadiness = (left: DesktopStationSummary, right: DesktopStationSummary) => (
+    left.name.localeCompare(right.name)
+    || stationReadinessRank(left) - stationReadinessRank(right)
+    || stationRevisionTime(right) - stationRevisionTime(left)
+  );
+  return { current: current.sort(byNameThenReadiness), older: older.sort(byNameThenReadiness) };
+}
+
+function stationOptionLabel(station: DesktopStationSummary, older = false): string {
+  const revision = station.stationRevisionId ? ` · revision ${station.stationRevisionId.slice(0, 8)}` : "";
+  return `${station.name} (${station.stationType} · ${station.controlReadiness}${revision}${older ? " · older" : ""})`;
+}
+
 function NewExperimentDialog({ onClose }: { onClose: () => void }) {  const store = useDesktopStore();
   const { stations, stationHealth } = useDesktopState();
+  const stationChoices = preferredExperimentStations(stations);
   const [name, setName] = useState("");
   const [notebook, setNotebook] = useState("experiment.ipynb");
-  const [stationId, setStationId] = useState(stations[0]?.stationId ?? "");
+  const [stationId, setStationId] = useState(stationChoices.current[0]?.stationId ?? "");
   const [error, setError] = useState<string | null>(null);
   const modal = useModalFocusTrap<HTMLFormElement>(onClose);
 
@@ -388,11 +437,22 @@ function NewExperimentDialog({ onClose }: { onClose: () => void }) {  const stor
             data-testid="exp-create-station"
           >
             <option value="" disabled>Choose a Station</option>
-            {stations.map((station) => (
-              <option key={station.stationId} value={station.stationId}>
-                {station.name} ({station.stationType} · {station.controlReadiness})
-              </option>
-            ))}
+            <optgroup label="Current Stations">
+              {stationChoices.current.map((station) => (
+                <option key={station.stationId} value={station.stationId}>
+                  {stationOptionLabel(station)}
+                </option>
+              ))}
+            </optgroup>
+            {stationChoices.older.length > 0 && (
+              <optgroup label="Older revisions">
+                {stationChoices.older.map((station) => (
+                  <option key={station.stationId} value={station.stationId}>
+                    {stationOptionLabel(station, true)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </label>
         <div className="qdb-panel-actions">

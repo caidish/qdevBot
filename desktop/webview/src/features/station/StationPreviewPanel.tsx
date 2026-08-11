@@ -184,7 +184,12 @@ export function StationPreviewPanel() {
               <select
                 className="qdb-input"
                 value={selectedProvider}
-                onChange={(event) => setSelectedProvider(event.target.value)}
+                onChange={(event) => {
+                  setSelectedProvider(event.target.value);
+                  const recommended = readbackCandidates[0]?.value ?? "";
+                  setHealthReadback(recommended);
+                  setFinalReadback(recommended);
+                }}
                 data-testid="preview-provider-select"
               >
                 <option value="">Choose a provider…</option>
@@ -235,6 +240,12 @@ export function StationPreviewPanel() {
               </select>
             </label>
           </div>
+          {selectedProvider && readbackCandidates.length > 0 && (
+            <p className="qdb-panel-note" data-testid="preview-readback-default-note">
+              QDevBot selected the first reviewed readable parameter for both checks. Change it only when the
+              reviewed provider contract names a different readback.
+            </p>
+          )}
           {readbackCandidates.length === 0 && (
             <p className="qdb-error-text" data-testid="preview-readback-empty">
               No reviewed parameter is available. Return to Capability and review at least one readable parameter.
