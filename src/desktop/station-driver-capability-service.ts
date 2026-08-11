@@ -1098,7 +1098,7 @@ export class DesktopStationDriverCapabilityService {
 
   constructor(options: DesktopStationDriverCapabilityServiceOptions = {}) {
     this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? DEFAULT_SANDBOX_EXECUTABLE);
-    this.timeoutMs = options.timeoutMs ?? 10_000;
+    this.timeoutMs = options.timeoutMs ?? 30_000;
     this.maxDepth = options.maxDepth ?? 8;
     this.maxItems = options.maxItems ?? 2_048;
     this.maxOutputBytes = options.maxOutputBytes ?? 2 * 1024 * 1024;
