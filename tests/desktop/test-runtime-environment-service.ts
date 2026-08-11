@@ -299,6 +299,25 @@ describe("DesktopRuntimeEnvironmentService", () => {
     expect(() => service.fingerprint(["https://example.invalid/package.whl"])).toThrow(/package requirement/i);
   });
 
+  it("reuses one expensive fingerprint during a Station-list verification window", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-verification-cache-"));
+    const conda = makeEnvironment(root, "conda-env");
+    const runner = vi.fn((pythonPath: string, dependencies: string[]) => compatibleFingerprint(pythonPath, dependencies));
+    const service = makeFingerprintService(root, conda, { fingerprintRunner: runner });
+    const dependencies = ["qcodes==0.56.0"];
+    const fingerprintHash = service.fingerprint(dependencies).fingerprintHash;
+    runner.mockClear();
+
+    expect(service.verifyFingerprint(dependencies, fingerprintHash)).toBe(true);
+    expect(service.verifyFingerprint(dependencies, fingerprintHash)).toBe(true);
+    expect(service.verifyFingerprint(dependencies, "0".repeat(64))).toBe(false);
+    expect(runner).toHaveBeenCalledTimes(1);
+
+    service.invalidateFingerprintVerificationCache();
+    expect(service.verifyFingerprint(dependencies, fingerprintHash)).toBe(true);
+    expect(runner).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects incomplete or malformed fingerprint evidence", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-invalid-"));
     const conda = makeEnvironment(root, "conda-env");

@@ -1030,7 +1030,7 @@ export class DesktopAdapter {
           ...(station.drivers ?? []).flatMap((driver) => driver.dependencies),
           ...(station.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
         ])].sort();
-        return this.runtimeEnvironmentService.fingerprint(dependencies).fingerprintHash === station.runtimeFingerprintHash;
+        return this.runtimeEnvironmentService.verifyFingerprint(dependencies, station.runtimeFingerprintHash ?? "");
       } catch {
         return false;
       }
@@ -1043,7 +1043,7 @@ export class DesktopAdapter {
           ...(station.drivers ?? []).flatMap((driver) => driver.dependencies),
           ...(station.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
         ])].sort();
-        return this.runtimeEnvironmentService.fingerprint(dependencies).fingerprintHash === station.runtimeFingerprintHash;
+        return this.runtimeEnvironmentService.verifyFingerprint(dependencies, station.runtimeFingerprintHash ?? "");
       } catch {
         return false;
       }

@@ -296,6 +296,10 @@ export class DesktopRuntimeEnvironmentService {
   private readonly fingerprintRunner: (pythonPath: string, dependencies: string[]) => RuntimeFingerprintProbeResult;
   private readonly dependencyNormalizer: (pythonPath: string, dependencies: string[]) => NormalizedRuntimeDependency[];
   private readonly condaEnvironmentRunner: () => string[];
+  private readonly verificationFingerprintCache = new Map<string, {
+    fingerprintHash: string;
+    expiresAt: number;
+  }>();
 
   constructor(options: DesktopRuntimeEnvironmentServiceOptions = {}) {
     const configDirectory = options.configDirectory ?? join(homedir(), ".qdevbot", "config");
@@ -403,6 +407,7 @@ export class DesktopRuntimeEnvironmentService {
       schemaVersion: 1,
       selected: { kind, path: result.path },
     } satisfies EnvironmentSelectionFile);
+    this.invalidateFingerprintVerificationCache();
     return result;
   }
 
@@ -483,6 +488,27 @@ export class DesktopRuntimeEnvironmentService {
       fingerprintHash: createHash("sha256").update(canonicalJson(identity)).digest("hex"),
       createdAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * Runtime verification is intentionally short-lived, but one Station list
+   * may verify many immutable revisions against the same Python environment.
+   * Reuse that expensive full-package attestation only within one UI refresh
+   * window so listing Stations cannot block the supervisor once per revision.
+   */
+  verifyFingerprint(dependencies: string[], expectedFingerprintHash: string): boolean {
+    const dependencyInputs = validateFingerprintDependencyInputs(dependencies);
+    const key = JSON.stringify(dependencyInputs);
+    const now = Date.now();
+    const cached = this.verificationFingerprintCache.get(key);
+    if (cached && cached.expiresAt > now) return cached.fingerprintHash === expectedFingerprintHash;
+    const fingerprintHash = this.fingerprint(dependencyInputs).fingerprintHash;
+    this.verificationFingerprintCache.set(key, { fingerprintHash, expiresAt: Date.now() + 5_000 });
+    return fingerprintHash === expectedFingerprintHash;
+  }
+
+  invalidateFingerprintVerificationCache(): void {
+    this.verificationFingerprintCache.clear();
   }
 
   private readSelection(): EnvironmentSelectionFile["selected"] | null {
