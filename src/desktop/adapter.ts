@@ -1566,7 +1566,7 @@ export class DesktopAdapter {
                   manualEvidenceSha256: createHash("sha256").update(manualEvidence).digest("hex"),
                 };
               }
-              const authorization = authorize.call(
+              const authorization = await authorize.call(
                 this.runtimeDriver,
                 experiment.stationSnapshotId,
                 confirmation,

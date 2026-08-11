@@ -125,14 +125,14 @@ export interface DesktopRuntimeDriver {
   authorizeStationSafetyProvider?(
     stationSnapshotId: string,
     confirmation?: { confirmed: true; manualEvidenceSha256: string },
-  ): {
+  ): Promise<{
     authorizationId: string;
     authoritySha256: string;
     manualEvidenceSha256: string;
     providerId: string;
     providerRevision: string;
     issued: boolean;
-  };
+  }>;
   revokeDeviceWrites?(operationId: string): Promise<unknown>;
   recoverDeviceWrites?(operationId: string): Promise<unknown>;
   previewSafetyFinalization?(
@@ -955,9 +955,15 @@ export class DesktopLifecycleSupervisor {
         this.runtime.instrMcp = "failed";
         this.runtime.agent = "failed";
       }
+      const persistedSession = this.store.getProject().experiments
+        .flatMap((experiment) => experiment.sessions)
+        .find((candidate) => candidate.sessionId === active.sessionId);
+      const terminalStatus = persistedSession && ["completed", "failed", "interrupted", "stopped"].includes(persistedSession.status)
+        ? persistedSession.status
+        : safetyFinalization === "completed" && cleanupSucceeded ? "stopped" : "failed";
       const session = this.store.updateSession(active.sessionId, {
-        status: safetyFinalization === "completed" && cleanupSucceeded ? "stopped" : "failed",
-        endedAt: new Date().toISOString(),
+        status: terminalStatus,
+        endedAt: persistedSession?.endedAt ?? new Date().toISOString(),
       });
       this.emit("experiment.stopped", {
         source,

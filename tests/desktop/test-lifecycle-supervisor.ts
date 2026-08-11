@@ -1325,6 +1325,33 @@ describe("DesktopLifecycleSupervisor", () => {
     expect(restarted.getStatus().safetyLock).toBe(true);
   });
 
+  it("preserves a Session already stopped by the backend when safety finalization fails", async () => {
+    const { store, first, driver, events, supervisor } = setup();
+    vi.mocked(driver.requestGracefulStop).mockImplementationOnce(async () => {
+      const session = store.getProject().experiments[0]!.sessions.at(-1)!;
+      store.updateSession(session.sessionId, {
+        status: "stopped",
+        endedAt: "2026-08-12T12:00:00.000Z",
+      });
+      return { taskStatus: "stopped" };
+    });
+    vi.mocked(driver.runSafetyFinalization).mockRejectedValueOnce(new Error("final readback authority mismatch"));
+    await supervisor.openProject();
+    await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+
+    await expect(supervisor.stopExperiment(first.experimentId, "user")).resolves.toMatchObject({
+      session: { status: "stopped", endedAt: "2026-08-12T12:00:00.000Z" },
+      runtime: { safetyLock: true, kernel: "stopped", instrMcp: "disconnected" },
+    });
+    expect(events).toContain("runtime.failed");
+    expect(events).toContain("experiment.stopped");
+  });
+
   it.each([
     { status: "failed" as const, stepId: "preserve-source", detail: "provider refused declared bias" },
     { status: "timed-out" as const, stepId: "zero-source", detail: "source finalization deadline exceeded" },

@@ -859,10 +859,14 @@ async function driverWithAuthorizedPreserveProvider(
   driver: LocalDesktopRuntimeDriver;
   authority: DesktopStationSafetyProviderAuthority;
   snapshot: DesktopStationSnapshot;
+  configDirectory: string;
+  authorizationDriver: LocalDesktopRuntimeDriver;
   restartDriver: () => LocalDesktopRuntimeDriver;
 }> {
   const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-local-authorized-safety-provider-"));
   roots.push(projectPath);
+  const configDirectory = mkdtempSync(join(tmpdir(), "qdevbot-local-safety-config-"));
+  roots.push(configDirectory);
   const stationStoragePath = join(projectPath, "station-authority");
   const driverAssistant = new DesktopStationDriverAssistantService(
     stationStoragePath,
@@ -1180,6 +1184,13 @@ async function driverWithAuthorizedPreserveProvider(
     driver: restartDriver(),
     authority,
     snapshot,
+    configDirectory,
+    authorizationDriver: new LocalDesktopRuntimeDriver({
+      projectPath,
+      configDirectory,
+      stationSafetyProviderRegistry: authorizedSafetyRegistry,
+      stationSnapshotExecutionAuthorizationVerifier: executionAuthorizationVerifier,
+    }),
     restartDriver,
   };
 }
@@ -5766,6 +5777,59 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
         { phase: "read-final", stepId: "read-final", status: "completed", detail: "Captured 1 final readback." },
       ],
     });
+  });
+
+  it("refuses safety authorization when provider health identities differ from the frozen descriptor", async () => {
+    const providerId = "lab.mismatched-health-provider";
+    const providerSource = [
+      "export default async function createProvider(manifest) {",
+      "  return {",
+      "    providerId: manifest.providerId,",
+      "    providerRevision: manifest.providerRevision,",
+      "    async checkHealth() {",
+      "      return { healthy: true, readbacks: [{ instrument: 'meter', parameter: 'current', value: 0 }] };",
+      "    },",
+      "    async abort(operationId) { return { operationId, steps: [] }; },",
+      "    async finalize(operationId) { return { operationId, steps: [] }; },",
+      "    async readFinal(operationId) { return { operationId, safe: true, ruleId: 'test', readbacks: [] }; },",
+      "  };",
+      "}",
+      "",
+    ].join("\n");
+    const providerRevision = sha256(providerSource);
+    const provider: DesktopStationSafetyProvider = {
+      ...safetyProvider(),
+      providerId,
+      providerRevision,
+      checkHealth: vi.fn(async () => ({
+        healthy: true,
+        readbacks: [{ instrument: "meter", parameter: "current", value: 0 }],
+      })),
+    };
+    const { snapshot, configDirectory, authorizationDriver } = await driverWithAuthorizedPreserveProvider(provider);
+    const providerRoot = join(configDirectory, "station-safety", "providers", providerId, providerRevision);
+    mkdirSync(providerRoot, { recursive: true, mode: 0o700 });
+    for (const path of [
+      join(configDirectory, "station-safety"),
+      join(configDirectory, "station-safety", "providers"),
+      join(configDirectory, "station-safety", "providers", providerId),
+      providerRoot,
+    ]) chmodSync(path, 0o700);
+    writeFileSync(join(providerRoot, "provider.mjs"), providerSource, { mode: 0o600 });
+    writeFileSync(join(providerRoot, "manifest.json"), JSON.stringify({
+      schemaVersion: "qdevbot.station-safety-provider-package/1",
+      providerId,
+      providerRevision,
+      implementationSha256: providerRevision,
+      provenance: "station-owned-reviewed-package",
+      entrypoint: "provider.mjs",
+      reviewed: true,
+    }), { mode: 0o600 });
+
+    await expect(authorizationDriver.authorizeStationSafetyProvider(snapshot.snapshotId, {
+      confirmed: true,
+      manualEvidenceSha256: sha256("operator acceptance record"),
+    })).rejects.toThrow(/health readbacks.*exactly match.*descriptor/i);
   });
 
   it.each([

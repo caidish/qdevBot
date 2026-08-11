@@ -360,7 +360,7 @@ function setup(options: {
       failedInstruments: [],
       readbacks: { "demo_gate.dac1": 0 },
     })),
-    authorizeStationSafetyProvider: vi.fn((_stationSnapshotId, confirmation) => {
+    authorizeStationSafetyProvider: vi.fn(async (_stationSnapshotId, confirmation) => {
       if (!confirmation) {
         throw new Error("Confirm the Station safety acceptance check before starting control.");
       }

@@ -3840,17 +3840,17 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     };
   }
 
-  authorizeStationSafetyProvider(
+  async authorizeStationSafetyProvider(
     stationSnapshotId: string,
     confirmation?: { confirmed: true; manualEvidenceSha256: string },
-  ): {
+  ): Promise<{
     authorizationId: string;
     authoritySha256: string;
     manualEvidenceSha256: string;
     providerId: string;
     providerRevision: string;
     issued: boolean;
-  } {
+  }> {
     if (!this.projectPath || !this.configDirectory) {
       throw new Error("Trusted Project and QDevBot config are required for Station safety authorization.");
     }
@@ -3862,6 +3862,17 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       throw new Error("The bundled simulated Station does not require a manual safety authorization.");
     }
     const authority = this.stationSafetyAuthority(snapshot, descriptor);
+    const loaded = await loadReviewedStationSafetyProviderPackage({
+      configDirectory: this.configDirectory,
+      providerId: authority.providerId,
+      providerRevision: authority.providerRevision,
+      implementationSha256: authority.providerImplementationSha256,
+    });
+    const health = await this.callSafetyProviderWithDeadline(
+      "checkHealth",
+      () => loaded.provider.checkHealth(stationSnapshotId, false),
+    );
+    this.requireExactProviderHealth(health, authority.healthReadbacks);
     const service = new DesktopStationSafetyProviderAuthorizationService({
       configDirectory: this.configDirectory,
       projectPath: this.projectPath,
@@ -3887,6 +3898,34 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       providerRevision: evidence.authorization.providerRevision,
       issued: existing === null,
     };
+  }
+
+  private requireExactProviderHealth(
+    value: Awaited<ReturnType<DesktopStationSafetyProvider["checkHealth"]>>,
+    expected: DesktopStationSafetyReadback[],
+  ): void {
+    if (!value || typeof value !== "object" || typeof value.healthy !== "boolean" || !Array.isArray(value.readbacks)) {
+      throw new Error("Reviewed Station safety provider returned a malformed health result.");
+    }
+    const actualNames = value.readbacks.map((readback) => {
+      if (
+        !readback || typeof readback !== "object"
+        || typeof readback.instrument !== "string"
+        || typeof readback.parameter !== "string"
+      ) throw new Error("Reviewed Station safety provider returned a malformed health readback.");
+      return `${readback.instrument}.${readback.parameter}`;
+    }).sort();
+    const expectedNames = expected.map(({ instrument, parameter }) => `${instrument}.${parameter}`).sort();
+    if (
+      new Set(actualNames).size !== actualNames.length
+      || actualNames.length !== expectedNames.length
+      || actualNames.some((name, index) => name !== expectedNames[index])
+    ) {
+      throw new Error("Reviewed Station safety provider health readbacks do not exactly match the frozen control descriptor.");
+    }
+    if (!value.healthy) {
+      throw new Error("Reviewed Station safety provider did not verify a safe health state; safety authorization was not issued.");
+    }
   }
 
   private callSafetyProviderWithDeadline<T>(
