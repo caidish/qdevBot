@@ -2083,7 +2083,7 @@ export interface DesktopEventPayloads {
   "agent.tool.updated": { toolCallId: string; name: string; partialResult: unknown };
   "agent.tool.completed": { toolCallId: string; name: string; output: unknown; isError: boolean };
   "agent.turn.started": Record<string, never>;
-  "agent.turn.completed": { usage?: Record<string, number> };
+  "agent.turn.completed": { usage?: Record<string, number>; finalText?: string };
   "agent.error": { message: string; recoverable: boolean };
   "agent.view.clear": Record<string, never>;
   "experiment.exit.requested": { source: "slash-command" };

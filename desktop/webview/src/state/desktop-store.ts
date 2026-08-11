@@ -855,7 +855,10 @@ export class DesktopStore {
     });
     client.on("agent.turn.completed", (payload, event) => {
       if (!this.forCurrent(event, "agent.turn.completed", payload)) return;
-      this.set({ turnActive: false });
+      this.set({
+        turnActive: false,
+        stream: this.reconcileCompletedAssistantText(this.state.stream, payload.finalText),
+      });
       this.syncCurrentBucket();
     });
     client.on("agent.message.delta", (payload, event) => {
@@ -1551,7 +1554,10 @@ export class DesktopStore {
       next.turnActive = true;
       next.agentUnavailable = false;
       next.agentError = null;
-    } else if (eventType === "agent.turn.completed") next.turnActive = false;
+    } else if (eventType === "agent.turn.completed") {
+      next.turnActive = false;
+      next.stream = this.reconcileCompletedAssistantText(next.stream, String(body.finalText ?? ""));
+    }
     else if (eventType === "harness.state") {
       const harness = payload as DesktopHarnessState;
       if (!next.approvalFromEvent) next.approval = harness.approval;
@@ -1698,6 +1704,21 @@ export class DesktopStore {
     }
     this.set({ stream });
     this.syncCurrentBucket();
+  }
+
+  private reconcileCompletedAssistantText(stream: StreamItem[], finalText?: string): StreamItem[] {
+    if (!finalText) return stream;
+    const next = [...stream];
+    const last = next[next.length - 1];
+    if (last?.kind === "assistant") {
+      if (last.text === finalText || last.text.includes(finalText)) return stream;
+      if (finalText.includes(last.text)) {
+        next[next.length - 1] = { ...last, text: finalText };
+        return next;
+      }
+    }
+    next.push({ kind: "assistant", id: (streamSeq += 1), text: finalText });
+    return next;
   }
 
   private patchTool(

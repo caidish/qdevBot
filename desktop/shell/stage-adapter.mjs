@@ -20,17 +20,77 @@ function lockHash() {
   return createHash("sha256").update(readFileSync(join(REPO_ROOT, "package-lock.json"))).digest("hex");
 }
 
-export function stageAdapterDeps({ force = false } = {}) {
-  const hash = lockHash();
-  if (!force && existsSync(MARKER_PATH) && readFileSync(MARKER_PATH, "utf8") === hash && existsSync(join(STAGE_DIR, "node_modules"))) {
-    console.log("[stage-adapter] production dependencies up to date");
-    return STAGE_DIR;
+function preparedElectron(cacheDir) {
+  const stampPath = join(cacheDir, "PREPARED.json");
+  if (!existsSync(stampPath)) throw new Error("No prepared Code OSS stamp. Run desktop:prepare first.");
+  const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
+  const executable = join(
+    cacheDir,
+    `vscode-${stamp.commit}`,
+    "node_modules",
+    "electron",
+    "dist",
+    "Electron.app",
+    "Contents",
+    "MacOS",
+    "Electron",
+  );
+  if (!existsSync(executable)) throw new Error(`Prepared Electron executable is missing: ${executable}`);
+  return executable;
+}
+
+function electronRuntime(executable) {
+  const output = execFileSync(executable, [
+    "-p",
+    "JSON.stringify({ electron: process.versions.electron, modules: process.versions.modules })",
+  ], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 30_000,
+  });
+  const runtime = JSON.parse(output);
+  if (typeof runtime.electron !== "string" || typeof runtime.modules !== "string") {
+    throw new Error("Prepared Electron did not report a valid native-module runtime.");
   }
-  rmSync(STAGE_DIR, { recursive: true, force: true });
-  mkdirSync(STAGE_DIR, { recursive: true });
+  return runtime;
+}
+
+export function verifyAdapterNativeRuntime(stageDir, executable) {
+  execFileSync(executable, ["-e", [
+    "const Database = require('better-sqlite3');",
+    "const db = new Database(':memory:');",
+    "const row = db.prepare('select 1 as value').get();",
+    "db.close();",
+    "if (row.value !== 1) throw new Error('better-sqlite3 smoke query failed');",
+  ].join(" ")], {
+    cwd: stageDir,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    stdio: "pipe",
+    timeout: 30_000,
+  });
+}
+
+export function stageAdapterDeps({
+  force = false,
+  cacheDir = process.env.QDEVBOT_SHELL_CACHE ?? join(REPO_ROOT, ".cache", "qdevbot-desktop-shell"),
+  stageDir = STAGE_DIR,
+  electronExecutable = preparedElectron(cacheDir),
+} = {}) {
+  const hash = lockHash();
+  const runtime = electronRuntime(electronExecutable);
+  const markerPath = stageDir === STAGE_DIR ? MARKER_PATH : join(stageDir, ".stage-marker");
+  const marker = `${JSON.stringify({ schemaVersion: 2, packageLockSha256: hash, runtime })}\n`;
+  if (!force && existsSync(markerPath) && readFileSync(markerPath, "utf8") === marker && existsSync(join(stageDir, "node_modules"))) {
+    verifyAdapterNativeRuntime(stageDir, electronExecutable);
+    console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
+    return stageDir;
+  }
+  rmSync(stageDir, { recursive: true, force: true });
+  mkdirSync(stageDir, { recursive: true });
   const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
   writeFileSync(
-    join(STAGE_DIR, "package.json"),
+    join(stageDir, "package.json"),
     JSON.stringify(
       {
         name: "qdevbot-adapter-bundle",
@@ -44,12 +104,26 @@ export function stageAdapterDeps({ force = false } = {}) {
     ),
   );
   execFileSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
-    cwd: STAGE_DIR,
+    cwd: stageDir,
     stdio: "inherit",
   });
-  writeFileSync(MARKER_PATH, hash, "utf8");
-  console.log(`[stage-adapter] staged production dependencies at ${STAGE_DIR}`);
-  return STAGE_DIR;
+  execFileSync("npm", ["rebuild", "better-sqlite3", "--loglevel=error"], {
+    cwd: stageDir,
+    env: {
+      ...process.env,
+      npm_config_runtime: "electron",
+      npm_config_target: runtime.electron,
+      npm_config_target_arch: process.arch,
+      npm_config_disturl: "https://electronjs.org/headers",
+      npm_config_build_from_source: "true",
+    },
+    stdio: "inherit",
+    timeout: 15 * 60 * 1000,
+  });
+  verifyAdapterNativeRuntime(stageDir, electronExecutable);
+  writeFileSync(markerPath, marker, "utf8");
+  console.log(`[stage-adapter] staged production dependencies for Electron ${runtime.electron} (ABI ${runtime.modules}) at ${stageDir}`);
+  return stageDir;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

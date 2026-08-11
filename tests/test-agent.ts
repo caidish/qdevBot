@@ -769,6 +769,24 @@ describe("events", () => {
     expect(seen).toEqual([message]);
   });
 
+  it("forwards the authoritative final message when a turn ends", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    let listener: ((event: any) => void) | undefined;
+    const session = {
+      subscribe: (fn: (event: any) => void) => {
+        listener = fn;
+        return () => {};
+      },
+    };
+    const message = { role: "assistant", content: [{ type: "text", text: "final answer" }] };
+    const seen: unknown[] = [];
+
+    subscribeToSession(session as any, { onTurnEnd: (completed) => seen.push(completed) });
+    listener?.({ type: "turn_end", message, toolResults: [] });
+
+    expect(seen).toEqual([message]);
+  });
+
   it("forwards thinking found only in a completed assistant message", async () => {
     const { subscribeToSession } = await import("../src/events.js");
     let listener: ((event: any) => void) | undefined;

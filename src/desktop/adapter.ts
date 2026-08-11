@@ -296,6 +296,17 @@ function sessionContentText(content: unknown): string {
   }).filter(Boolean).join("\n");
 }
 
+function completedAssistantText(message: unknown): string {
+  if (!message || typeof message !== "object" || Array.isArray(message)) return "";
+  const candidate = message as Record<string, unknown>;
+  if (candidate.role !== "assistant" || !Array.isArray(candidate.content)) return "";
+  return candidate.content.map((part) => {
+    if (!part || typeof part !== "object") return "";
+    const value = part as Record<string, unknown>;
+    return value.type === "text" ? String(value.text ?? "") : "";
+  }).join("");
+}
+
 function sessionViewValue(value: unknown, depth = 0): unknown {
   if (value === null || typeof value === "number" || typeof value === "boolean") return value;
   if (typeof value === "string") {
@@ -671,9 +682,13 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
         this.commands.setAgentTurnRunning(true);
         this.publish({ eventType: "agent.turn.started", payload: {} });
       },
-      onTurnEnd: () => {
+      onTurnEnd: (message) => {
         this.commands.setAgentTurnRunning(false);
-        this.publish({ eventType: "agent.turn.completed", payload: { usage: this.lastUsage } });
+        const finalText = completedAssistantText(message);
+        this.publish({
+          eventType: "agent.turn.completed",
+          payload: { usage: this.lastUsage, ...(finalText ? { finalText } : {}) },
+        });
         this.publishHarnessState();
       },
       onAgentEnd: () => {

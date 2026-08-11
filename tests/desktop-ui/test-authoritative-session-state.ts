@@ -242,6 +242,30 @@ describe("authoritative per-Session view projection", () => {
     expect(store.getState().stream).toEqual([]);
   });
 
+  it("restores authoritative final text when the provider emits no visible text delta", async () => {
+    const { experiment, first, transport, store } = setup();
+    await store.bootstrap();
+    await vi.waitFor(() => expect(store.getState().viewBySession[first.sessionId]?.hydrated).toBe(true));
+
+    transport.emitForSession("agent.turn.started", {}, {
+      experimentId: experiment.experimentId,
+      sessionId: first.sessionId,
+    });
+    transport.emitForSession("agent.turn.completed", { finalText: "authoritative final answer" }, {
+      experimentId: experiment.experimentId,
+      sessionId: first.sessionId,
+    });
+    transport.emitForSession("agent.turn.completed", { finalText: "authoritative final answer" }, {
+      experimentId: experiment.experimentId,
+      sessionId: first.sessionId,
+    });
+
+    expect(store.getState().turnActive).toBe(false);
+    expect(store.getState().stream.filter((item) => (
+      item.kind === "assistant" && item.text === "authoritative final answer"
+    ))).toHaveLength(1);
+  });
+
   it("restores background tool/error/approval state, including pending before harness", async () => {
     const { experiment, first, second, transport, store } = setup();
     await store.bootstrap();
