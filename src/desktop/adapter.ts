@@ -3065,8 +3065,6 @@ export class DesktopAdapter {
       };
       if (failureContext) {
         this.emitWithContext("agent.error", payload, failureContext, request.requestId);
-      } else {
-        this.emit("agent.error", payload, request.requestId);
       }
       const failure = this.failure(
         request,

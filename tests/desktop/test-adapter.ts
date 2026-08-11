@@ -754,6 +754,19 @@ describe("DesktopAdapter", () => {
     });
   });
 
+  it("does not report an ordinary Desktop request failure as an Agent failure", async () => {
+    const { adapter, events, projectPath } = setup();
+    const opened = await adapter.handle(request("project.open", { path: projectPath }));
+    const projectId = (opened.payload as { project: { projectId: string } }).project.projectId;
+    events.length = 0;
+
+    expect(await adapter.handle(request("tutorial.status", { projectId }))).toMatchObject({
+      ok: false,
+      error: { message: "This Project has no Tutorial journey." },
+    });
+    expect(events.some((event) => event.eventType === "agent.error")).toBe(false);
+  });
+
   it("rejects initialize re-entry without disturbing an active control Experiment", async () => {
     const { adapter, createAgentBridge, experiment, projectPath, runtimeDriver } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
