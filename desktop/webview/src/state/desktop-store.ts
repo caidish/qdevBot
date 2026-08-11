@@ -898,14 +898,22 @@ export class DesktopStore {
     });
     client.on("agent.error", (payload, event) => {
       if (!this.forCurrent(event, "agent.error", payload)) return;
-      this.set({ agentError: payload.message, turnActive: false, agentUnavailable: true });
+      this.set({
+        agentError: payload.message,
+        turnActive: false,
+        agentUnavailable: !payload.recoverable,
+      });
       this.syncCurrentBucket();
     });
     client.on("harness.state", (payload, event) => {
       if (!this.forCurrent(event, "harness.state", payload)) return;
       const bucket = this.state.viewBySession[this.contextKey()];
       const approval = bucket?.approvalFromEvent ? bucket.approval : payload.approval;
-      this.set({ harness: { ...payload, approval }, approval });
+      this.set({
+        harness: { ...payload, approval },
+        approval,
+        agentUnavailable: false,
+      });
       this.syncCurrentBucket();
     });
     client.on("project.updated", (payload, event) => {
@@ -1548,10 +1556,11 @@ export class DesktopStore {
         ...harness,
         approval: next.approvalFromEvent ? next.approval : harness.approval,
       };
+      next.agentUnavailable = false;
     }
     else if (eventType === "agent.error") {
       next.agentError = String(body.message ?? "");
-      next.agentUnavailable = true;
+      next.agentUnavailable = body.recoverable !== true;
       next.turnActive = false;
     } else if (eventType === "agent.view.clear") {
       next.stream = [];
@@ -1759,18 +1768,29 @@ export class DesktopStore {
       this.client.setSessionContext(selection.sessionId);
       const contextKey = this.eventKey(selection.sessionId);
       const existingView = this.state.viewBySession[contextKey] ?? emptySessionView();
+      const reattachedView: SessionViewState = {
+        ...existingView,
+        harness,
+        turnActive: harness?.execution.agentTurnRunning ?? existingView.turnActive,
+        agentError: harness ? null : existingView.agentError,
+        agentUnavailable: harness ? false : existingView.agentUnavailable,
+        hydrated: selection.sessionId === null,
+      };
       this.set({
         project,
         runtime,
         recoveryNotice: restoredRuntimeRecoveryNotice(runtime),
         harness,
+        turnActive: reattachedView.turnActive,
+        agentError: reattachedView.agentError,
+        agentUnavailable: reattachedView.agentUnavailable,
         safety: safety ?? { safetyLock: false },
         selection: { experimentId: selection.experimentId, sessionId: selection.sessionId },
         agentSessionId: selection.sessionId,
         tutorial: authoritative.tutorial ?? null,
         viewBySession: {
           ...this.state.viewBySession,
-          [contextKey]: { ...existingView, harness, hydrated: selection.sessionId === null },
+          [contextKey]: reattachedView,
         },
         screen: "workspace",
         expandedExperiments: project.experiments.map((experiment) => experiment.experimentId),
@@ -1890,7 +1910,13 @@ export class DesktopStore {
       runtime: null,
       selection: { experimentId: null, sessionId: null },
       stream: [],
+      turnActive: false,
+      agentError: null,
+      agentUnavailable: false,
       harness: null,
+      approval: { pending: false },
+      recoveryNotice: null,
+      sessionViewUnavailable: false,
       controlFrontend: null,
       analysisKernel: null,
       tutorial: null,
@@ -2486,16 +2512,21 @@ export class DesktopStore {
       this.client.setSessionContext(session.sessionId);
       const key = session.sessionId;
       const bucket = this.state.viewBySession[key] ?? emptySessionView();
+      const attachedBucket: SessionViewState = {
+        ...bucket,
+        agentError: null,
+        agentUnavailable: false,
+      };
       this.set({
         viewBySession: {
           ...this.state.viewBySession,
-          [key]: { ...bucket, hydrated: true, hydrating: false, hydrateError: null },
+          [key]: { ...attachedBucket, hydrated: true, hydrating: false, hydrateError: null },
         },
-        stream: bucket.stream,
-        harness: bucket.harness,
-        turnActive: bucket.turnActive,
-        agentError: bucket.agentError,
-        agentUnavailable: bucket.agentUnavailable,
+        stream: attachedBucket.stream,
+        harness: attachedBucket.harness,
+        turnActive: attachedBucket.turnActive,
+        agentError: null,
+        agentUnavailable: false,
         sessionViewUnavailable: false,
       });
       if (this.state.tutorial?.experimentId === experiment.experimentId) {
@@ -3297,7 +3328,16 @@ export class DesktopStore {
   // ---------- project lifecycle ----------
 
   private async enterWorkspace(project: DesktopProjectSummary): Promise<void> {
-    this.set({ project, busy: true, agentError: null });
+    this.set({
+      project,
+      busy: true,
+      turnActive: false,
+      agentError: null,
+      agentUnavailable: false,
+      approval: { pending: false },
+      recoveryNotice: null,
+      sessionViewUnavailable: false,
+    });
     this.client.setSessionContext(null);
     try {
       const result = await this.client.call("initialize", { projectPath: project.path });
@@ -5399,6 +5439,11 @@ export class DesktopStore {
       this.client.setSessionContext(result.session.sessionId);
       const key = result.session.sessionId;
       const bucket = this.state.viewBySession[key] ?? emptySessionView();
+      const attachedBucket: SessionViewState = {
+        ...bucket,
+        agentError: null,
+        agentUnavailable: false,
+      };
       this.set({
         project: updatedProject,
         runtime: result.runtime,
@@ -5407,12 +5452,12 @@ export class DesktopStore {
         agentSessionId: result.session.sessionId,
         viewBySession: {
           ...this.state.viewBySession,
-          [key]: { ...bucket, hydrating: true, hydrateError: null },
+          [key]: { ...attachedBucket, hydrating: true, hydrateError: null },
         },
-        stream: bucket.stream,
-        harness: bucket.harness,
-        turnActive: bucket.turnActive,
-        agentError: bucket.agentError,
+        stream: attachedBucket.stream,
+        harness: attachedBucket.harness,
+        turnActive: attachedBucket.turnActive,
+        agentError: null,
         agentUnavailable: false,
         sessionViewUnavailable: false,
       });

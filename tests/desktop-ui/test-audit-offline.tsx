@@ -154,15 +154,16 @@ describe("AUD: audit timeline and data browsing", () => {
 });
 
 describe("OFF: offline / degraded UX", () => {
-  it("OFF-1 agent failure names the problem while audit and files keep working", async () => {
-    await renderWorkspace();
+  it("OFF-1 recoverable Agent failure names the turn problem without claiming the Agent is unavailable", async () => {
+    const { store } = await renderWorkspace();
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "trigger-error" } });
     fireEvent.click(screen.getByTestId("send-button"));
 
     await screen.findByTestId("agent-error");
     expect(screen.getByTestId("agent-error").textContent).toContain("Simulated agent failure");
-    expect(await screen.findByTestId("session-unavailable")).toBeTruthy();
-    expect(await screen.findByTestId("composer-degraded")).toBeTruthy();
+    expect(screen.queryByTestId("session-unavailable")).toBeNull();
+    expect(screen.queryByTestId("composer-degraded")).toBeNull();
+    expect(store.getState().agentUnavailable).toBe(false);
 
     // Local reads unaffected.
     fireEvent.click(screen.getByTestId("tab-audit"));
@@ -182,20 +183,42 @@ describe("OFF: offline / degraded UX", () => {
     expect(await screen.findByTestId("audit-list")).toBeTruthy();
   });
 
-  it("OFF-3 unavailable state clears only on a real turn, never by itself", async () => {
+  it("OFF-3 a new real turn clears the previous recoverable turn error without changing Agent availability", async () => {
     const { store } = await renderWorkspace();
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "trigger-error" } });
     fireEvent.click(screen.getByTestId("send-button"));
-    await screen.findByTestId("session-unavailable");
+    await screen.findByTestId("agent-error");
 
-    // Nothing magically recovers.
-    expect(store.getState().agentUnavailable).toBe(true);
+    expect(store.getState().agentUnavailable).toBe(false);
 
-    // A real prompt turn starts → availability restored by the real event.
+    // A real prompt turn starts → the stale turn error clears.
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "check the field" } });
     fireEvent.click(screen.getByTestId("send-button"));
     await waitFor(() => {
+      expect(store.getState().agentError).toBeNull();
       expect(store.getState().agentUnavailable).toBe(false);
+    });
+  });
+
+  it("OFF-4 closing and reopening a Project does not carry a previous turn error into the reattached Agent", async () => {
+    const { store } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "trigger-error" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("agent-error");
+
+    await store.closeProjectConfirmed(true);
+    expect(store.getState()).toMatchObject({
+      project: null,
+      agentError: null,
+      agentUnavailable: false,
+      turnActive: false,
+    });
+
+    await store.openProject("/Users/scientist/Projects/auto-tip");
+    expect(store.getState()).toMatchObject({
+      agentError: null,
+      agentUnavailable: false,
+      turnActive: false,
     });
   });
 });
