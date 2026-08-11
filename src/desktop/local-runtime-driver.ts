@@ -3486,9 +3486,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       for (let statusCall = 2; statusCall <= MEASUREIT_STOP_STATUS_CALL_LIMIT; statusCall += 1) {
         await sleep(MEASUREIT_STOP_POLL_MS);
         status = await readStatus();
-        if (!this.activeMeasureItWork(status).length) return { taskStatus: "stopped" };
+        if (!this.activeMeasureItWork(status, false).length) return { taskStatus: "stopped" };
       }
-      const remaining = this.activeMeasureItWork(status);
+      const remaining = this.activeMeasureItWork(status, false);
       throw new Error(`MeasureIt did not become quiescent; active work remains: ${remaining.join(", ")}.`);
     })();
     // The caller still receives the original rejecting Promise. Installing a
@@ -4050,7 +4050,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
   }
 
-  private activeMeasureItWork(value: unknown): string[] {
+  private activeMeasureItWork(value: unknown, includeTerminal = true): string[] {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error("MeasureIt status response is malformed.");
     }
@@ -4074,13 +4074,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (typeof state !== "string" || !knownStates.has(state.toLowerCase())) {
         throw new Error(`MeasureIt status response has a malformed sweep state: ${id}.`);
       }
-      if (activeStates.has(state.toLowerCase())) hasActiveSweep = true;
-      return `${id} (${state.toLowerCase()})`;
+      const active = activeStates.has(state.toLowerCase());
+      if (active) hasActiveSweep = true;
+      return { active, description: `${id} (${state.toLowerCase()})` };
     });
     if (record.active !== hasActiveSweep) {
       throw new Error("MeasureIt status response is ambiguous: active does not match its sweep states.");
     }
-    return resources;
+    return resources
+      .filter((resource) => includeTerminal || resource.active)
+      .map((resource) => resource.description);
   }
 
   private assertProviderOperationId(actual: string, expected: string, phase: string): void {

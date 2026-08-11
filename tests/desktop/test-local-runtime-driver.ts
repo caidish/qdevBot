@@ -5123,6 +5123,53 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
     ]);
   });
 
+  it("accepts a terminal sweep record retained after a successful kill when no MeasureIt work remains active", async () => {
+    const terminalStatus = {
+      active: false,
+      sweeps: {
+        s: {
+          variable_name: "s",
+          type: "SimulSweep",
+          module: "measureit.sweep.sweep_simultaneous",
+          state: "done",
+          progress: 1,
+          time_elapsed: 4,
+          time_remaining: 0,
+        },
+      },
+    };
+    const callUnfiltered = vi.fn(async (toolName: string) => {
+      if (toolName === "measureit_get_status") return instrMcpTextContent(terminalStatus);
+      if (toolName === "measureit_kill_sweep") return instrMcpTextContent({
+        success: true,
+        killed_count: 1,
+        total_sweeps: 1,
+        results: {
+          s: {
+            success: true,
+            sweep_name: "s",
+            sweep_type: "SimulSweep",
+            previous_state: "done",
+            new_state: "done",
+            message: "Sweep 's' resources released; terminal history retained.",
+          },
+        },
+        errors: null,
+        message: "Killed 1/1 sweeps",
+      });
+      throw new Error(`Unexpected MCP tool ${toolName}`);
+    });
+    const driver = driverWithInstrMcpClient(callUnfiltered);
+
+    await expect(driver.requestGracefulStop("experiment-terminal-history"))
+      .resolves.toEqual({ taskStatus: "stopped" });
+    expect(callUnfiltered.mock.calls).toEqual([
+      ["measureit_get_status", { detailed: true }],
+      ["measureit_kill_sweep", { all: true, detailed: true }],
+      ["measureit_get_status", { detailed: true }],
+    ]);
+  });
+
   it.each([
     { condition: "missing active", status: { sweeps: {} } },
     { condition: "null active", status: { active: null, sweeps: {} } },
