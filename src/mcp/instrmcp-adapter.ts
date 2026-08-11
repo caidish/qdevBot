@@ -321,14 +321,16 @@ export class InstrMCPAdapter {
     return this.dispatchToolCall(toolName, args);
   }
 
-  private dispatchToolCall(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+  private async dispatchToolCall(toolName: string, args: Record<string, unknown>): Promise<unknown> {
     const safeArgs = sideEffectFreeInstrMcpArgs(toolName, args);
     const source = instrMcpDeviceWriteSource(toolName);
-    if (!source || !this.normalWriteLease) return this.manager.callTool(toolName, safeArgs);
-    return this.normalWriteLease.dispatch(
-      () => this.manager.callTool(toolName, safeArgs),
-      source,
-    );
+    const result = !source || !this.normalWriteLease
+      ? await this.manager.callTool(toolName, safeArgs)
+      : await this.normalWriteLease.dispatch(
+        () => this.manager.callTool(toolName, safeArgs),
+        source,
+      );
+    return normalizeDesktopInstrMcpGuidance(result);
   }
 
   /**
@@ -526,6 +528,35 @@ export function sideEffectFreeInstrMcpArgs(
 ): Record<string, unknown> {
   if (toolName !== "database_get_dataset_info") return args;
   return { ...args, code_suggestion: false };
+}
+
+const DESKTOP_SWEEP_WAIT_GUIDANCE =
+  "Use bounded measureit_get_status calls with detailed=true. If progress and elapsed time remain at zero after two checks, stop the stalled sweep and return controlled parameters to safe values.";
+
+/** Keep upstream guidance aligned with the smaller, consent-safe Desktop tool surface. */
+export function normalizeDesktopInstrMcpGuidance(result: unknown): unknown {
+  if (!result || typeof result !== "object") return result;
+  const obj = result as Record<string, unknown>;
+  if (!Array.isArray(obj.content)) return result;
+
+  let changed = false;
+  const content = obj.content.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const block = item as Record<string, unknown>;
+    if (block.type !== "text" || typeof block.text !== "string" || !block.text.includes("measureit_wait_for_sweep")) {
+      return item;
+    }
+    changed = true;
+    return {
+      ...block,
+      text: block.text.replace(
+        /Use measureit_wait_for_sweep[^\n"]*/g,
+        DESKTOP_SWEEP_WAIT_GUIDANCE,
+      ),
+    };
+  });
+
+  return changed ? { ...obj, content } : result;
 }
 
 /**

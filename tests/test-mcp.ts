@@ -1184,6 +1184,30 @@ describe("InstrMCPAdapter side-effect-free dataset inspection", () => {
   });
 });
 
+describe("InstrMCPAdapter Desktop sweep guidance", () => {
+  it("replaces suggestions for a sweep wait tool that Desktop intentionally hides", async () => {
+    const { normalizeDesktopInstrMcpGuidance } = await import("../src/mcp/instrmcp-adapter.js");
+    const result = {
+      content: [{
+        type: "text",
+        text: '{"suggestion":"Use measureit_wait_for_sweep with sweep name map2d to wait."}',
+      }],
+      details: {},
+    };
+
+    const normalized = normalizeDesktopInstrMcpGuidance(result) as typeof result;
+    expect(normalized.content[0].text).not.toContain("measureit_wait_for_sweep");
+    expect(normalized.content[0].text).toContain("bounded measureit_get_status");
+    expect(normalized.content[0].text).toContain("return controlled parameters to safe values");
+  });
+
+  it("preserves ordinary MCP results by identity", async () => {
+    const { normalizeDesktopInstrMcpGuidance } = await import("../src/mcp/instrmcp-adapter.js");
+    const result = { content: [{ type: "text", text: '{"status":"completed"}' }] };
+    expect(normalizeDesktopInstrMcpGuidance(result)).toBe(result);
+  });
+});
+
 describe("InstrMCPAdapter search() — merges resources", () => {
   let tmpHome: string;
   let originalHome: string | undefined;

@@ -388,6 +388,10 @@ describe("prompts", () => {
     expect(prompt).toContain("Do not use `notebook_execute_code` as the normal execution path");
     expect(prompt).toContain("Only after two consecutive notebook frontend calls");
     expect(prompt).toContain("Do not load an unrelated historical database");
+    expect(prompt).toContain("call `ensure_qt()` in the same visible notebook cell");
+    expect(prompt).toContain("monitor it with bounded `measureit_get_status` calls");
+    expect(prompt).toContain("Desktop does not expose `measureit_wait_for_sweep`");
+    expect(prompt).toContain("Keep ordinary diagnostics visible too");
   });
 
   it("preloads station inventory and core MCP tool schemas", () => {
