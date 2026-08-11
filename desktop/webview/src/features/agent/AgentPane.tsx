@@ -198,7 +198,8 @@ function Composer() {
     const text = value.trim();
     if (!text || composerDisabled) return;
     closeMenu();
-    if (await store.sendPrompt(text)) setValue("");
+    setValue("");
+    if (!await store.sendPrompt(text)) setValue((current) => current || text);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -263,6 +264,11 @@ function Composer() {
           <p className="qdb-composer-degraded" role="status" data-testid="composer-degraded">
             The Agent reported an error — prompts remain available; notebook, files, audit, and data browsing are
             unaffected.
+          </p>
+        )}
+        {turnActive && (
+          <p className="qdb-composer-status" role="status" data-testid="composer-status">
+            QDevBot is working… You can send another message to steer it, or stop this turn.
           </p>
         )}
         <div className="qdb-composer-box">

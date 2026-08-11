@@ -2195,10 +2195,12 @@ describe("DesktopAdapter", () => {
     } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    let attachedBridge: FakeBridge | null = null;
     createAgentBridge.mockImplementationOnce(async (options) => {
       expect(events.some((event) => event.eventType === "experiment.control.ready")).toBe(false);
       expect(options.instrMcpAdapter).toBe(sharedInstrMcpAdapter);
-      return new FakeBridge(99, fakeSessionRef);
+      attachedBridge = new FakeBridge(99, fakeSessionRef);
+      return attachedBridge;
     });
 
     const started = await adapter.handle(request("experiment.start", {
@@ -2247,6 +2249,7 @@ describe("DesktopAdapter", () => {
       profile: "coding",
       instrumentAccess: "required",
     }));
+    expect(attachedBridge!.continueAfterResume).not.toHaveBeenCalled();
     const ready = events.find((event) => event.eventType === "experiment.control.ready")!;
     const reopened = DesktopProjectStore.open(projectPath).getProject().experiments[0]!;
     expect(startedPayload.experiment.stationSnapshotId).toBe(

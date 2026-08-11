@@ -1326,6 +1326,12 @@ button:disabled {
   font-size: var(--qdb-font-size-xs);
 }
 
+.qdb-composer-status {
+  margin: 0 0 var(--qdb-space-2);
+  color: var(--qdb-text-muted);
+  font-size: var(--qdb-font-size-xs);
+}
+
 .qdb-completion {
   position: absolute;
   left: var(--qdb-space-6);

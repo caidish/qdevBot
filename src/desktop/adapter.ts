@@ -1575,9 +1575,6 @@ export class DesktopAdapter {
                   qdevbotSessionRef: binding.agent.sessionRef,
                 });
               }
-              if (result.stationHealth) {
-                await binding.agent.continueAfterResume(result.stationHealth);
-              }
             }
             const committed = lifecycle.commitExperimentStart(result.session.sessionId);
             result.session = committed.session;
