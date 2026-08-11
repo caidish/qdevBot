@@ -16,7 +16,14 @@ import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-
 import { parse as parseYaml } from "yaml";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
-import { getQdevBotDir, initializeUserDir, isInitialized, type MCPServerConfig } from "../config.js";
+import {
+  getQdevBotDir,
+  getWorkspaceDir,
+  initializeUserDir,
+  isInitialized,
+  syncWorkspaceFromTemplate,
+  type MCPServerConfig,
+} from "../config.js";
 import { subscribeToSession } from "../events.js";
 import { runSessionMaintenance } from "../session-maintenance.js";
 import { computeBudgetReport, GoalStore } from "../goal/store.js";
@@ -849,11 +856,13 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
 async function createDefaultAgentBridge(
   options: CreateDesktopAgentBridgeOptions,
 ): Promise<DesktopAgentBridge> {
-  if (!isInitialized()) {
-    const templateDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "workspace");
-    if (!existsSync(templateDirectory)) {
-      throw new Error("QDevBot Desktop workspace template is missing from the application package.");
-    }
+  const templateDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "workspace");
+  if (!existsSync(templateDirectory)) {
+    throw new Error("QDevBot Desktop workspace template is missing from the application package.");
+  }
+  if (isInitialized()) {
+    syncWorkspaceFromTemplate(templateDirectory, getWorkspaceDir());
+  } else {
     initializeUserDir(templateDirectory);
   }
   const bot = await createQdevBotSession({

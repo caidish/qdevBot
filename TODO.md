@@ -6,6 +6,8 @@
 - [x] Replace stale Agent examples for nonexistent direct write tools, `time.sleep()`, and incorrect QCoDeS loading
 - [x] Collapse Station maintenance evidence and hide completed import sources by default without deleting them
 - [x] Keep Jupyter child-frame shutdown from being misreported as a WebApp renderer crash
+- [x] Refresh product-managed Agent workspace instructions on Desktop upgrades while preserving user memory, plans, and configuration
+- [x] Make short bounded measurements execute directly instead of forcing planner delegation and todo ceremony
 - [ ] Package the exact source and rerun all three Desktop Use acceptance journeys on that one build
 
 ## Phase 1: Subagent Configurations
