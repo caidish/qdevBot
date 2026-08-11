@@ -142,7 +142,12 @@ export function ExperimentBar() {
         )}
       </div>
 
-      {creating && <NewExperimentDialog onClose={() => setCreating(false)} />}
+      {creating && (
+        <NewExperimentDialog
+          onClose={() => setCreating(false)}
+          preferredStationId={experiment?.stationId}
+        />
+      )}
 
       {confirmStartControl && experiment && (
         <div className="qdb-dialog-backdrop" role="presentation">
@@ -371,12 +376,22 @@ function stationOptionLabel(station: DesktopStationSummary, older = false): stri
   return `${station.name} (${station.stationType} · ${station.controlReadiness}${revision}${older ? " · older" : ""})`;
 }
 
-function NewExperimentDialog({ onClose }: { onClose: () => void }) {  const store = useDesktopStore();
+function NewExperimentDialog({
+  onClose,
+  preferredStationId,
+}: {
+  onClose: () => void;
+  preferredStationId?: string;
+}) {
+  const store = useDesktopStore();
   const { stations, stationHealth } = useDesktopState();
   const stationChoices = preferredExperimentStations(stations);
+  const preferredStation = stations.find((station) => station.stationId === preferredStationId);
   const [name, setName] = useState("");
   const [notebook, setNotebook] = useState("experiment.ipynb");
-  const [stationId, setStationId] = useState(stationChoices.current[0]?.stationId ?? "");
+  const [stationId, setStationId] = useState(
+    preferredStation?.stationId ?? stationChoices.current[0]?.stationId ?? "",
+  );
   const [error, setError] = useState<string | null>(null);
   const modal = useModalFocusTrap<HTMLFormElement>(onClose);
 

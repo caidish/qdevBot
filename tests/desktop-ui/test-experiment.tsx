@@ -56,6 +56,20 @@ describe("EXP: Experiment lifecycle", () => {
     expect(screen.getByTestId("experiment-current").textContent).toContain("Field sweep");
   });
 
+  it("EXP-1c defaults to the Station used by the selected Experiment", async () => {
+    const stations = fixtureStations().slice().reverse();
+    const { store } = await renderWorkspace(stations);
+    const selectedExperiment = store.getState().project?.experiments.find(
+      (experiment) => experiment.experimentId === store.getState().selection.experimentId,
+    );
+    expect(selectedExperiment?.stationId).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("exp-new"));
+    const dialog = await screen.findByTestId("experiment-create");
+    const select = within(dialog).getByTestId("exp-create-station") as HTMLSelectElement;
+    expect(select.value).toBe(selectedExperiment?.stationId);
+  });
+
   it("EXP-1a prefers the newest ready Station and separates older same-name revisions", async () => {
     const base = fixtureStations()[0]!;
     const stations = [
