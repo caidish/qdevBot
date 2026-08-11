@@ -21,8 +21,13 @@ function DetailRow({ label, value, testId }: { label: string; value?: string; te
  */
 export function TutorialGuide() {
   const store = useDesktopStore();
-  const { tutorial, project, runtime, tutorialAction, measurements, windows } = useDesktopState();
-  if (!tutorial || !project || project.projectId !== tutorial.projectId) return null;
+  const { tutorial, project, selection, runtime, tutorialAction, measurements, windows } = useDesktopState();
+  if (
+    !tutorial ||
+    !project ||
+    project.projectId !== tutorial.projectId ||
+    selection.experimentId !== tutorial.experimentId
+  ) return null;
 
   const experiment = project.experiments.find((candidate) => candidate.experimentId === tutorial.experimentId);
   const journeySession = tutorial.sessionId

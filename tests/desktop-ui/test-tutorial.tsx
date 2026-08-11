@@ -133,6 +133,29 @@ describe("TUT: Tutorial journey", () => {
     expect(store.getState().recents.filter((entry) => entry.name === "QDevBot Tutorial").length).toBe(before);
   });
 
+  it("TUT-2b hides the guide when another Experiment in the Tutorial Project is selected", async () => {
+    const { store } = await renderWelcome();
+    await createTutorial();
+    const journey = store.getState().tutorial!;
+    const tutorialExperiment = store.getState().project!.experiments.find(
+      (experiment) => experiment.experimentId === journey.experimentId,
+    )!;
+
+    await act(async () => {
+      await store.createExperiment({
+        name: "Independent simulation",
+        stationId: tutorialExperiment.stationId,
+      });
+    });
+
+    expect(store.getState().selection.experimentId).not.toBe(journey.experimentId);
+    expect(screen.queryByTestId("tutorial-guide")).toBeNull();
+    expect(screen.getByTestId("agent-pane")).toBeTruthy();
+
+    act(() => store.selectExperiment(tutorialExperiment));
+    expect(await screen.findByTestId("tutorial-guide")).toBeTruthy();
+  });
+
   it("TUT-2a starting control waits for the in-flight model settings instead of navigating away", async () => {
     const transport = new HeldSettingsTransport({ latency: 0 });
     const { store } = await renderWelcome(transport);
