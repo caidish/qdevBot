@@ -2088,13 +2088,33 @@ button:disabled {
 
 .qdb-dash-add {
   display: grid;
-  grid-template-columns: 110px 1fr 1fr auto;
+  grid-template-columns: minmax(150px, 0.8fr) minmax(180px, 1.2fr);
   gap: var(--qdb-space-2);
   margin-bottom: var(--qdb-space-3);
   padding: var(--qdb-space-2);
   border: 1px solid var(--qdb-border);
   border-radius: var(--qdb-radius);
   background: var(--qdb-bg-subtle);
+}
+
+.qdb-dash-source-picker {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--qdb-space-2);
+}
+
+.qdb-dash-source-picker label {
+  display: grid;
+  gap: 3px;
+  color: var(--qdb-text-secondary);
+  font-size: var(--qdb-font-size-xs);
+}
+
+.qdb-dash-source-picker .qdb-panel-note,
+.qdb-dash-add .qdb-error-text {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 
 .qdb-dash-grid {

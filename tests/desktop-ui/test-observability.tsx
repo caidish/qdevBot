@@ -34,7 +34,23 @@ async function addCard(kind: string, title: string, source: string) {
   fireEvent.click(screen.getByTestId("dashboard-add-toggle"));
   fireEvent.change(screen.getByTestId("dashboard-add-kind"), { target: { value: kind } });
   fireEvent.change(screen.getByTestId("dashboard-add-title"), { target: { value: title } });
-  fireEvent.change(screen.getByTestId("dashboard-add-source"), { target: { value: source } });
+  if (kind === "status") {
+    fireEvent.change(screen.getByTestId("dashboard-source-status"), { target: { value: source } });
+  } else if (source.startsWith("measurement:")) {
+    const [measurementId, channel] = source.slice("measurement:".length).split("#");
+    fireEvent.change(screen.getByTestId("dashboard-source-measurement"), { target: { value: measurementId } });
+    if (channel) {
+      fireEvent.change(screen.getByTestId("dashboard-source-channel"), { target: { value: channel } });
+    }
+  } else if (source.startsWith("instrument:")) {
+    const [instrumentId, parameter] = source.slice("instrument:".length).split("#");
+    fireEvent.change(screen.getByTestId("dashboard-source-instrument"), { target: { value: instrumentId } });
+    if (parameter) {
+      fireEvent.change(screen.getByTestId("dashboard-source-parameter"), { target: { value: parameter } });
+    }
+  } else {
+    fireEvent.change(screen.getByTestId("dashboard-source-status"), { target: { value: source } });
+  }
   fireEvent.click(screen.getByText("Add"));
 }
 
@@ -210,6 +226,13 @@ describe("DASH: Measurement Dashboard", () => {
       "status",
       "reading",
     ]);
+    fireEvent.change(kindSelect, { target: { value: "reading" } });
+    await waitFor(() => expect(within(window).getByTestId("dashboard-source-instrument")).toBeTruthy());
+    const instrumentSelect = within(window).getByTestId("dashboard-source-instrument") as HTMLSelectElement;
+    const parameterSelect = within(window).getByTestId("dashboard-source-parameter") as HTMLSelectElement;
+    expect([...instrumentSelect.options].map((option) => option.value)).toContain("vi-mapper");
+    expect([...parameterSelect.options].map((option) => option.value)).toContain("field_T");
+    expect(within(window).queryByRole("textbox", { name: "Card source" })).toBeNull();
     fireEvent.click(within(window).getByTestId("dashboard-window-close"));
     expect(document.activeElement).toBe(launcher);
   });
@@ -225,16 +248,17 @@ describe("DASH: Measurement Dashboard", () => {
     fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
     await screen.findByTestId("dashboard-empty");
 
+    // Drive the live stream through the Agent (mock emits the same event
+    // families the adapter does), then choose from the discovered sources.
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "run a V-I sweep" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await waitFor(() => expect(store.getState().measurements["vi-sweep"]?.map).toBeTruthy());
+
     await addCard("progress", "Sweep progress", "measurement:vi-sweep");
     await addCard("time-series", "Lock-in X", "measurement:vi-sweep#lockin_x");
     await addCard("map-2d", "Bias × field", "measurement:vi-sweep");
     await addCard("status", "Run status", "measurement:vi-sweep");
     await addCard("reading", "Field", "instrument:vi-mapper");
-
-    // Drive the live stream through the Agent (mock emits the same event
-    // families the adapter does).
-    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "run a V-I sweep" } });
-    fireEvent.click(screen.getByTestId("send-button"));
 
     const cards = await screen.findByTestId("dashboard-grid");
     const firstCard = cards.querySelector("[data-testid^='card-card-']");
@@ -272,7 +296,6 @@ describe("DASH: Measurement Dashboard", () => {
     store.selectSession(experiment, controlSession);
     fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
     await screen.findByTestId("dashboard-empty");
-    await addCard("time-series", "Bounded trace", "measurement:bounded#current");
 
     act(() => {
       transport.emitForSession("measurement.series", {
@@ -282,6 +305,8 @@ describe("DASH: Measurement Dashboard", () => {
         append: false,
       }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
     });
+
+    await addCard("time-series", "Bounded trace", "measurement:bounded#current");
 
     const warning = await screen.findByText(/Showing latest 10,000 points/);
     expect(warning.textContent).toContain("earlier points truncated");
@@ -296,7 +321,6 @@ describe("DASH: Measurement Dashboard", () => {
     store.selectSession(experiment, controlSession);
     fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
     await screen.findByTestId("dashboard-empty");
-    await addCard("map-2d", "Large map", "measurement:large-map");
 
     act(() => {
       transport.emitForSession("measurement.map", {
@@ -309,6 +333,8 @@ describe("DASH: Measurement Dashboard", () => {
         values: Array.from({ length: 128 * 128 }, (_, index) => index),
       }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
     });
+
+    await addCard("map-2d", "Large map", "measurement:large-map");
 
     await screen.findByText(/display sampled/);
     expect(document.querySelectorAll(".qdb-heatmap-cell")).toHaveLength(4_096);
@@ -343,10 +369,22 @@ describe("DASH: Measurement Dashboard", () => {
   });
 
   it("DASH-4 saves a named template for reuse across Experiments", async () => {
-    const { store, client } = await renderWorkspace();
+    const { store, client, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.sessionId === store.getState().runtime?.controlSessionId,
+    )!;
     fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
     await screen.findByTestId("dashboard-empty");
 
+    act(() => {
+      transport.emitForSession("measurement.progress", {
+        measurementId: "vi-sweep",
+        completed: 0,
+        total: 201,
+        status: "queued",
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+    });
     await addCard("progress", "Sweep", "measurement:vi-sweep");
     fireEvent.click(screen.getByTestId("dashboard-save"));
     await waitFor(() => expect(store.getState().dashboard.dirty).toBe(false));
@@ -542,7 +580,6 @@ describe("D: observability verification gaps", () => {
     )!;
     fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
     await screen.findByTestId("dashboard-empty");
-    await addCard("time-series", "Channel sweep", "measurement:multi#ch-512");
 
     act(() => {
       for (let index = 0; index <= 512; index += 1) {
@@ -554,6 +591,8 @@ describe("D: observability verification gaps", () => {
         }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
       }
     });
+
+    await addCard("time-series", "Channel sweep", "measurement:multi#ch-512");
 
     // The oldest channel fell outside the retention window — the card says so.
     await screen.findByText(/Older channels are outside the live retention window/);

@@ -1,12 +1,15 @@
 import { useDesktopState, type DashboardCard, type MeasurementState } from "../../state/desktop-store";
 
-/** Parse a card source: measurement:<id> · measurement:<id>#<channel> · instrument:<id> · station:current */
+/** Parse a persisted card source. The picker owns these internal keys; users never type them. */
 export function parseCardSource(source: string): { kind: "measurement" | "instrument" | "station"; id?: string; channel?: string } {
   if (source.startsWith("measurement:")) {
     const [id, channel] = source.slice("measurement:".length).split("#");
     return { kind: "measurement", id, channel };
   }
-  if (source.startsWith("instrument:")) return { kind: "instrument", id: source.slice("instrument:".length) };
+  if (source.startsWith("instrument:")) {
+    const [id, channel] = source.slice("instrument:".length).split("#");
+    return { kind: "instrument", id, channel };
+  }
   return { kind: "station" };
 }
 
@@ -147,9 +150,12 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
   } else if (card.kind === "reading" && source.kind === "instrument" && source.id) {
     const instrument = ownsControl ? instruments.byId[source.id] : undefined;
     if (instrument) {
+      const values = source.channel
+        ? Object.entries(instrument.values).filter(([key]) => key === source.channel)
+        : Object.entries(instrument.values);
       body = (
         <div data-testid={`card-body-${card.cardId}`}>
-          {Object.entries(instrument.values).map(([key, value]) => (
+          {values.map(([key, value]) => (
             <div key={key} className="qdb-inst-reading">
               <span className="qdb-inst-key">{key}</span>
               <span className="qdb-card-value">{typeof value === "number" ? value.toPrecision(4) : String(value ?? "—")}</span>
@@ -163,6 +169,9 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
     }
   } else if (card.kind === "status") {
     const measurement = source.kind === "measurement" && source.id ? measurements[source.id] : undefined;
+    const instrument = source.kind === "instrument" && source.id && ownsControl
+      ? instruments.byId[source.id]
+      : undefined;
     body = (
       <div data-testid={`card-body-${card.cardId}`}>
         {measurement?.progress && (
@@ -172,6 +181,12 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
         )}
         {ownsControl ? (
           <>
+            {instrument && (
+              <div className="qdb-inst-reading">
+                <span className="qdb-inst-key">{instrument.name ?? source.id}</span>
+                <span className="qdb-card-value">{instrument.health ?? "unknown"}</span>
+              </div>
+            )}
             <div className="qdb-inst-reading">
               <span className="qdb-inst-key">InstrMCP</span>
               <span className="qdb-card-value">{runtime?.instrMcp ?? "unknown"}</span>
@@ -198,7 +213,7 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
         <b>{card.title}</b>
       </header>
       <div className="qdb-card-body">{body}</div>
-      {meta && <footer className="qdb-card-meta">{meta} · source {card.source}</footer>}
+      {meta && <footer className="qdb-card-meta">{meta}</footer>}
     </article>
   );
 }

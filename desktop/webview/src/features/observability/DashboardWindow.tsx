@@ -1,14 +1,14 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { LIVE_MEASUREMENT_LIMIT, useDesktopState, useDesktopStore, type DashboardCard } from "../../state/desktop-store";
 import { DashboardCardView } from "./DashboardCard";
 import { FloatingWindow } from "./FloatingWindow";
 
-const CARD_KINDS: Array<{ value: DashboardCard["kind"]; hint: string }> = [
-  { value: "progress", hint: "measurement:<id>" },
-  { value: "time-series", hint: "measurement:<id>#<channel>" },
-  { value: "map-2d", hint: "measurement:<id>" },
-  { value: "status", hint: "station:current" },
-  { value: "reading", hint: "instrument:<id>" },
+const CARD_KINDS: Array<{ value: DashboardCard["kind"]; label: string }> = [
+  { value: "progress", label: "Measurement progress" },
+  { value: "time-series", label: "Time trace" },
+  { value: "map-2d", label: "2D map" },
+  { value: "status", label: "Status" },
+  { value: "reading", label: "Instrument reading" },
 ];
 
 /**
@@ -20,34 +20,117 @@ const CARD_KINDS: Array<{ value: DashboardCard["kind"]; hint: string }> = [
  */
 export function DashboardWindow() {
   const store = useDesktopStore();
-  const { dashboard, dashboardTemplates, dashboardTemplatesLoading, measurementRetention, selection } = useDesktopState();
+  const {
+    dashboard,
+    dashboardTemplates,
+    dashboardTemplatesLoading,
+    instrMcpConfig,
+    instruments,
+    measurements,
+    measurementRetention,
+    runtime,
+    selection,
+    windows,
+  } = useDesktopState();
   const [adding, setAdding] = useState(false);
   const [kind, setKind] = useState<DashboardCard["kind"]>("progress");
   const [title, setTitle] = useState("");
-  const [source, setSource] = useState("");
+  const [instrumentId, setInstrumentId] = useState("");
+  const [parameter, setParameter] = useState("");
+  const [measurementId, setMeasurementId] = useState("");
+  const [channel, setChannel] = useState("");
+  const [statusSource, setStatusSource] = useState("station:current");
   const [templateName, setTemplateName] = useState("");
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [overwriteTemplateName, setOverwriteTemplateName] = useState<string | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
-  const commitCard = (element: HTMLFormElement | null) => {
-    if (!element) return;
-    const form = new FormData(element);
-    const submittedKind = String(form.get("kind") ?? "") as DashboardCard["kind"];
-    const submittedTitle = String(form.get("title") ?? "").trim();
-    const submittedSource = String(form.get("source") ?? "").trim();
-    if (!CARD_KINDS.some((candidate) => candidate.value === submittedKind) || !submittedTitle || !submittedSource) {
-      setCardError("Choose a card kind, title, and live source.");
+  useEffect(() => {
+    if (windows.dashboard.open && selection.sessionId && runtime?.agent === "ready") {
+      void store.loadInstrMcpConfig();
+    }
+  }, [runtime?.agent, selection.sessionId, store, windows.dashboard.open]);
+
+  const configuredInstruments = instrMcpConfig.config?.instruments ?? [];
+  const instrumentOptions = [...new Set([
+    ...configuredInstruments.map((instrument) => instrument.name),
+    ...Object.keys(instruments.byId),
+  ])].map((id) => {
+    const configured = configuredInstruments.find((instrument) => instrument.name === id);
+    const live = instruments.byId[id];
+    return {
+      id,
+      label: live?.name && live.name !== id ? `${live.name} (${id})` : id,
+      parameters: [...new Set([
+        ...(configured?.parameters ?? []),
+        ...Object.keys(live?.values ?? {}),
+      ])],
+    };
+  });
+  const selectedInstrument = instrumentOptions.find((instrument) => instrument.id === instrumentId)
+    ?? instrumentOptions[0];
+  const selectedParameter = selectedInstrument?.parameters.includes(parameter)
+    ? parameter
+    : selectedInstrument?.parameters[0] ?? "";
+  const measurementEntries = Object.entries(measurements);
+  const measurementCandidates = kind === "progress"
+    ? measurementEntries.filter(([, measurement]) => measurement.progress)
+    : kind === "time-series"
+      ? measurementEntries.filter(([, measurement]) => Object.keys(measurement.series).length > 0)
+      : kind === "map-2d"
+        ? measurementEntries.filter(([, measurement]) => measurement.map)
+        : measurementEntries;
+  const selectedMeasurement = measurementCandidates.find(([id]) => id === measurementId)
+    ?? measurementCandidates[0];
+  const selectedMeasurementId = selectedMeasurement?.[0] ?? "";
+  const selectedMeasurementState = selectedMeasurement?.[1];
+  const seriesChannels = Object.keys(selectedMeasurementState?.series ?? {});
+  const selectedChannel = seriesChannels.includes(channel) ? channel : seriesChannels[0] ?? "";
+  const map = selectedMeasurementState?.map;
+
+  let source = "";
+  let defaultTitle = "";
+  if (kind === "reading" && selectedInstrument && selectedParameter) {
+    source = `instrument:${selectedInstrument.id}#${selectedParameter}`;
+    defaultTitle = `${selectedInstrument.label} · ${selectedParameter}`;
+  } else if (kind === "progress" && selectedMeasurementId) {
+    source = `measurement:${selectedMeasurementId}`;
+    defaultTitle = `${selectedMeasurementId} progress`;
+  } else if (kind === "time-series" && selectedMeasurementId && selectedChannel) {
+    source = `measurement:${selectedMeasurementId}#${selectedChannel}`;
+    defaultTitle = selectedChannel;
+  } else if (kind === "map-2d" && selectedMeasurementId && map) {
+    source = `measurement:${selectedMeasurementId}`;
+    defaultTitle = `${map.xChannel} × ${map.yChannel} → ${map.valueChannel}`;
+  } else if (kind === "status") {
+    source = statusSource;
+    defaultTitle = statusSource === "station:current"
+      ? "Station status"
+      : statusSource.startsWith("instrument:")
+        ? `${statusSource.slice("instrument:".length)} status`
+        : `${statusSource.slice("measurement:".length)} status`;
+  }
+
+  const commitCard = () => {
+    if (!source) {
+      setCardError(
+        kind === "map-2d"
+          ? "No 2D measurement is available yet. Run or load a measurement with X, Y, and value channels first."
+          : kind === "time-series"
+            ? "No measured channel is available yet. Run or load a measurement first."
+            : kind === "progress"
+              ? "No measurement run is available yet. Start a measurement first."
+              : "No instrument parameter is available from the current Station.",
+      );
       return;
     }
-    store.addDashboardCard(submittedKind, submittedTitle, submittedSource);
+    store.addDashboardCard(kind, title.trim() || defaultTitle, source);
     setCardError(null);
     setTitle("");
-    setSource("");
     setAdding(false);
   };
   const submitCard = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    commitCard(event.currentTarget);
+    commitCard();
   };
 
   return (
@@ -146,29 +229,137 @@ export function DashboardWindow() {
               >
                 {CARD_KINDS.map((option) => (
                   <option key={option.value} value={option.value}>
-                    {option.value}
+                    {option.label}
                   </option>
                 ))}
               </select>
               <input
                 className="qdb-input"
-                name="title"
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
-                placeholder="Card title"
+                placeholder={defaultTitle ? `Optional title · ${defaultTitle}` : "Optional card title"}
                 aria-label="Card title"
                 data-testid="dashboard-add-title"
               />
-              <input
-                className="qdb-input"
-                name="source"
-                value={source}
-                onChange={(event) => setSource(event.target.value)}
-                placeholder={CARD_KINDS.find((option) => option.value === kind)?.hint}
-                aria-label="Card source"
-                data-testid="dashboard-add-source"
-              />
-              <button className="qdb-button qdb-button--primary" type="submit">
+              <div className="qdb-dash-source-picker" data-testid="dashboard-add-source">
+                {kind === "reading" && (
+                  <>
+                    <label>
+                      Instrument
+                      <select
+                        className="qdb-input"
+                        value={selectedInstrument?.id ?? ""}
+                        onChange={(event) => {
+                          setInstrumentId(event.target.value);
+                          setParameter("");
+                          setCardError(null);
+                        }}
+                        data-testid="dashboard-source-instrument"
+                      >
+                        {instrumentOptions.length === 0 && <option value="">No instruments available</option>}
+                        {instrumentOptions.map((instrument) => (
+                          <option key={instrument.id} value={instrument.id}>{instrument.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Parameter
+                      <select
+                        className="qdb-input"
+                        value={selectedParameter}
+                        onChange={(event) => {
+                          setParameter(event.target.value);
+                          setCardError(null);
+                        }}
+                        data-testid="dashboard-source-parameter"
+                      >
+                        {!selectedInstrument || selectedInstrument.parameters.length === 0
+                          ? <option value="">No parameters available</option>
+                          : selectedInstrument.parameters.map((candidate) => (
+                            <option key={candidate} value={candidate}>{candidate}</option>
+                          ))}
+                      </select>
+                    </label>
+                  </>
+                )}
+                {(kind === "progress" || kind === "time-series" || kind === "map-2d") && (
+                  <label>
+                    Measurement
+                    <select
+                      className="qdb-input"
+                      value={selectedMeasurementId}
+                      onChange={(event) => {
+                        setMeasurementId(event.target.value);
+                        setChannel("");
+                        setCardError(null);
+                      }}
+                      data-testid="dashboard-source-measurement"
+                    >
+                      {measurementCandidates.length === 0 && (
+                        <option value="">
+                          {kind === "map-2d" ? "No 2D measurements available" : "No measurements available"}
+                        </option>
+                      )}
+                      {measurementCandidates.map(([id, measurement]) => (
+                        <option key={id} value={id}>
+                          {kind === "map-2d" && measurement.map
+                            ? `${id} · ${measurement.map.xChannel} × ${measurement.map.yChannel} → ${measurement.map.valueChannel}`
+                            : id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {kind === "time-series" && (
+                  <label>
+                    Measured quantity
+                    <select
+                      className="qdb-input"
+                      value={selectedChannel}
+                      onChange={(event) => {
+                        setChannel(event.target.value);
+                        setCardError(null);
+                      }}
+                      data-testid="dashboard-source-channel"
+                    >
+                      {seriesChannels.length === 0 && <option value="">No channels available</option>}
+                      {seriesChannels.map((candidate) => (
+                        <option key={candidate} value={candidate}>{candidate}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {kind === "map-2d" && map && (
+                  <p className="qdb-panel-note" data-testid="dashboard-map-axes">
+                    X: <b>{map.xChannel}</b> · Y: <b>{map.yChannel}</b> · Color: <b>{map.valueChannel}</b>
+                  </p>
+                )}
+                {kind === "status" && (
+                  <label>
+                    Status to show
+                    <select
+                      className="qdb-input"
+                      value={statusSource}
+                      onChange={(event) => {
+                        setStatusSource(event.target.value);
+                        setCardError(null);
+                      }}
+                      data-testid="dashboard-source-status"
+                    >
+                      <option value="station:current">Current Station</option>
+                      {instrumentOptions.map((instrument) => (
+                        <option key={`instrument:${instrument.id}`} value={`instrument:${instrument.id}`}>
+                          Instrument · {instrument.label}
+                        </option>
+                      ))}
+                      {measurementEntries.map(([id]) => (
+                        <option key={`measurement:${id}`} value={`measurement:${id}`}>Measurement · {id}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+              <button className="qdb-button qdb-button--primary" type="submit" disabled={!source}>
                 Add
               </button>
               {cardError && <p className="qdb-error-text" role="alert" data-testid="dashboard-add-error">{cardError}</p>}

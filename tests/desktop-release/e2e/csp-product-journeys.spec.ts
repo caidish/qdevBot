@@ -420,12 +420,12 @@ test.describe.serial("shipped CSP product journeys", () => {
     await qdevbotWebview.getByTestId("dashboard-add-toggle").click();
     await qdevbotWebview.getByTestId("dashboard-add-kind").selectOption("map-2d");
     await qdevbotWebview.getByTestId("dashboard-add-title").fill("CSP map");
-    await qdevbotWebview.getByTestId("dashboard-add-source").fill(`measurement:${measurementId}`);
+    await qdevbotWebview.getByTestId("dashboard-source-measurement").selectOption(measurementId);
     await qdevbotWebview.getByTestId("dashboard-add-form").getByRole("button", { name: "Add", exact: true }).click();
     await qdevbotWebview.getByTestId("dashboard-add-toggle").click();
     await qdevbotWebview.getByTestId("dashboard-add-kind").selectOption("progress");
     await qdevbotWebview.getByTestId("dashboard-add-title").fill("CSP progress");
-    await qdevbotWebview.getByTestId("dashboard-add-source").fill(`measurement:${measurementId}`);
+    await qdevbotWebview.getByTestId("dashboard-source-measurement").selectOption(measurementId);
     await qdevbotWebview.getByTestId("dashboard-add-form").getByRole("button", { name: "Add", exact: true }).click();
     await expect(qdevbotWebview.locator(".qdb-heatmap[style]")).toBeVisible();
     await expect(qdevbotWebview.locator(".qdb-heatmap-cell[style]").first()).toBeVisible();
