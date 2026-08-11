@@ -110,6 +110,19 @@ function expectSandboxCode(error: unknown, code: DesktopDriverProbeSandboxError[
 }
 
 describe.sequential("DesktopMacOSDriverProbeSandbox", () => {
+  it("refreshes private bundled probe assets after an application upgrade", () => {
+    const storagePath = tempRoot("qdevbot-driver-probe-upgrade-");
+    const profilePath = join(storagePath, "seatbelt-profile.sb");
+    const workerPath = join(storagePath, "driver-probe-worker.py");
+    writeFileSync(profilePath, "old profile", { mode: 0o600 });
+    writeFileSync(workerPath, "old worker", { mode: 0o600 });
+
+    sandbox({ storagePath });
+
+    expect(readFileSync(profilePath, "utf8")).toBe(MACOS_DRIVER_PROBE_PROFILE);
+    expect(readFileSync(workerPath, "utf8")).toBe(MACOS_DRIVER_PROBE_WORKER);
+  });
+
   it("attests the real Apple sandbox and records a clean observation without claiming trusted import completion", async () => {
     const provider = sandbox();
     const attestation = await provider.selfTest(runtime);

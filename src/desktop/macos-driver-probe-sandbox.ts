@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -417,8 +418,25 @@ function hashSafeFile(path: string, maxBytes: number, expectedOwner?: number): s
 function writePrivateAsset(path: string, source: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   chmodSync(dirname(path), 0o700);
-  if (!existsSync(path)) writeFileSync(path, source, { encoding: "utf8", flag: "wx", mode: 0o600 });
+  const expectedSha256 = sha256Text(source);
+  if (existsSync(path)) {
+    const currentSha256 = hashSafeFile(path, 2 * 1024 * 1024, process.getuid?.());
+    if (currentSha256 === expectedSha256) {
+      chmodSync(path, 0o600);
+      return;
+    }
+  }
+  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporaryPath, source, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    renameSync(temporaryPath, path);
+  } finally {
+    rmSync(temporaryPath, { force: true });
+  }
   chmodSync(path, 0o600);
+  if (hashSafeFile(path, 2 * 1024 * 1024, process.getuid?.()) !== expectedSha256) {
+    throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
+  }
 }
 
 function listen(server: Server, pathOrPort: string | number): Promise<void> {
