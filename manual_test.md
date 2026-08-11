@@ -146,7 +146,7 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   3. Start a fresh control Agent and run a small reversible experiment across the two MockDAC devices, keeping every value inside the YAML limits.
   4. Verify successful Agent conversation, notebook evidence, and Compact Flow rendering.
 - **Expected**: The Station is registered from the real file, the new Project and Experiment use its frozen revision, the Agent completes a safe mock-DAC experiment, and Jupyter/Compact Flow show the result without errors.
-- [ ] Pass / Fail
+- [x] Fail — 2026-08-11 packaged Desktop Computer Use: Station registration, new Project/Experiment, real Agent Thinking, an 81-point opposed MockDAC/Parabola sweep, Notebook evidence, Compact Flow, and final zero readbacks all completed. Acceptance still failed because the Agent repeatedly searched tool/consent mechanics, submitted one `time.sleep()` scan that policy correctly blocked, called a disabled wait tool, hit ambiguous Notebook execution timeouts during restoration/analysis, required several one-shot restore approvals, and Stop initially misclassified retained `s (done)` history as active MeasureIt work. The terminal-history Stop defect was fixed and the virtual Station reconciled, but the complete journey has not yet been rerun cleanly.
 
 ## Test: New benchmark Project with QDB_XNEDOFZGI Station YAML
 - **Precondition**: `/Volumes/RandomData/Release/qdevbench-delivery_batch_extra/benchmark_deliver/QDB_XNEDOFZGI/station.yaml`, its packaged data/driver dependencies, the packaged app, and an already configured real model credential.
@@ -156,12 +156,12 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   3. Start a fresh control Agent and run a conservative barrier-voltage/crosstalk characterization inside declared limits.
   4. Verify conversation, instrument/tool evidence, notebook output, and Compact Flow rendering.
 - **Expected**: The benchmark Station resolves its exact driver and data dependency, the new Project freezes it, the Agent completes a bounded virtual physics experiment, and notebook plus Compact Flow show usable evidence without errors.
-- [ ] Pass / Fail
+- [x] Fail — 2026-08-11 packaged Desktop Computer Use: the exact YAML was registered from Home, but the Station Assistant could not produce a controllable Station. It rejected redundant `init.name: qdb_xnedofzgi`, correctly refused implicit `initial_value` startup writes, could not resolve the source-only `generations.devices.QDB_XNEDOFZGI.device` module as an installed distribution, and supports only a single Python driver file with no hashed attachment for the required 1.07 MB `.data/QDB-XNEDOFZGI_barrier_crosstalk.csv`. An absolute external CSV path would not be frozen or attested, so no unsafe workaround was used and a new control Project/Experiment was not created.
 
 ### Results
 
 - Passed: 1 / 15
-- Failed: 0 / 15
-- Pending: 2 / 15 (local MockDAC and QDB virtual Station journeys)
+- Failed: 2 / 15 (local MockDAC requires a clean rerun; QDB requires Station asset/import support)
+- Pending: 0 / 15
 - Skipped: 12 / 15 (human or approved laboratory hardware required)
-- Date: 2026-08-08
+- Date: 2026-08-11
