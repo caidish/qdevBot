@@ -24,6 +24,8 @@ import { createBaseToolsOverride, createCustomTools, SnapshotMap } from "../src/
 import { resolveToolsConfig } from "../src/config.js";
 import { DEFAULT_HOOKS } from "../src/hooks/index.js";
 import { MemoryManager } from "../src/memory/index.js";
+import { BackgroundTaskManager } from "../src/background/manager.js";
+import { BackgroundSignal } from "../src/background/signal.js";
 import {
   createAutoRecallTransform,
   extractLastUserText,
@@ -524,6 +526,63 @@ describe("tools", () => {
     expect(names).toContain("measurement_plan");
     expect(names).toContain("memory_save");
     expect(names).toContain("memory_search");
+  });
+
+  it("moves a long-running delegate to the background", async () => {
+    const manager = new BackgroundTaskManager();
+    const signal = new BackgroundSignal();
+    const orchestrator = {
+      runMany: vi.fn(async () => new Promise<never>(() => {})),
+    };
+    const roles = new Map([["scout", {
+      role: "scout",
+      label: "Scout",
+      workspaceFiles: [],
+      baseTools: [],
+      customTools: [],
+      mcpAccess: "shared-readonly",
+      maxTurns: 1,
+      maxTokens: 1,
+      promptBody: "Inspect the station.",
+    }]]) as any;
+    const tools = createCustomTools(
+      "/tmp/test",
+      toolsConfig,
+      DEFAULT_HOOKS,
+      new SnapshotMap(),
+      null,
+      memoryManager,
+      null,
+      {
+        manager,
+        signal,
+        instrMcpTimeoutMs: 60_000,
+        bashTimeoutMs: 120_000,
+        delegateTimeoutMs: 5,
+        enabled: true,
+      },
+      orchestrator as any,
+      roles,
+    );
+
+    const delegate = tools.find((tool) => tool.name === "delegate")!;
+    const result = await delegate.execute(
+      "delegate-1",
+      { tasks: [{ role: "scout", task: "Inspect the station." }] },
+      undefined,
+      undefined,
+      undefined as any,
+    );
+
+    expect(JSON.parse((result.content[0] as any).text)).toMatchObject({
+      backgrounded: true,
+      taskId: "bg-001",
+    });
+    expect(manager.get("bg-001")).toMatchObject({
+      toolName: "delegate",
+      status: "running",
+      triggerReason: "timeout",
+    });
   });
 
   it("omits the InstrMCP proxy entirely when Desktop instrument access is disabled", () => {

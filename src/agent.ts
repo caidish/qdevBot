@@ -294,6 +294,7 @@ export async function createQdevBotSession(
       signal: bgSignal,
       instrMcpTimeoutMs: bgSettings.instrMcpTimeoutMs,
       bashTimeoutMs: bgSettings.bashTimeoutMs,
+      delegateTimeoutMs: bgSettings.delegateTimeoutMs,
       enabled: true,
     };
   }

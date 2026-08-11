@@ -733,6 +733,7 @@ describe("resolveBackgroundConfig", () => {
     expect(bg.enabled).toBe(true);
     expect(bg.instrMcpTimeoutMs).toBe(60_000);
     expect(bg.bashTimeoutMs).toBe(120_000);
+    expect(bg.delegateTimeoutMs).toBe(60_000);
   });
 
   it("merges partial overrides", async () => {
@@ -747,5 +748,6 @@ describe("resolveBackgroundConfig", () => {
     expect(bg.enabled).toBe(false);
     expect(bg.instrMcpTimeoutMs).toBe(60_000); // Default
     expect(bg.bashTimeoutMs).toBe(60_000); // Overridden
+    expect(bg.delegateTimeoutMs).toBe(60_000); // Default
   });
 });

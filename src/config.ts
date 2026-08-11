@@ -31,6 +31,7 @@ export interface BackgroundConfig {
   enabled: boolean;
   instrMcpTimeoutMs: number;
   bashTimeoutMs: number;
+  delegateTimeoutMs: number;
 }
 
 export type Profile = "measurement" | "coding";
@@ -700,6 +701,7 @@ const DEFAULT_BACKGROUND: BackgroundConfig = {
   enabled: true,
   instrMcpTimeoutMs: 60_000,
   bashTimeoutMs: 120_000,
+  delegateTimeoutMs: 60_000,
 };
 
 const DEFAULT_TOOLS: ToolsConfig = {

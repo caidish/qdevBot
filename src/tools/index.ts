@@ -41,6 +41,7 @@ export interface BackgroundWrapConfig {
   signal: BackgroundSignal;
   instrMcpTimeoutMs: number;
   bashTimeoutMs: number;
+  delegateTimeoutMs: number;
   enabled: boolean;
 }
 
@@ -135,7 +136,15 @@ export function createCustomTools(
   }
 
   if (orchestrator && roles) {
-    tools.push(wrap(createDelegateTool(orchestrator, roles)));
+    let delegate: ToolDefinition = createDelegateTool(orchestrator, roles);
+    if (bgConfig?.enabled && bgConfig.delegateTimeoutMs > 0) {
+      delegate = wrapToolDefinitionForBackground(delegate, {
+        autoBackgroundMs: bgConfig.delegateTimeoutMs,
+        manager: bgConfig.manager,
+        signal: bgConfig.signal,
+      }) as ToolDefinition;
+    }
+    tools.push(wrap(delegate));
   }
 
   return tools;
