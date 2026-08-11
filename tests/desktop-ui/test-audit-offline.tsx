@@ -201,18 +201,32 @@ describe("OFF: offline / degraded UX", () => {
   });
 
   it("OFF-4 closing and reopening a Project does not carry a previous turn error into the reattached Agent", async () => {
-    const { store } = await renderWorkspace();
+    const { store, transport } = await renderWorkspace();
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "trigger-error" } });
     fireEvent.click(screen.getByTestId("send-button"));
     await screen.findByTestId("agent-error");
 
+    const experiment = store.getState().project!.experiments[0]!;
+    const session = experiment.sessions.find(
+      (candidate) => candidate.sessionId === store.getState().runtime?.controlSessionId,
+    )!;
+    transport.emitForSession("safety.locked", {
+      operationId: "op-close-safety-lock",
+      failedInstruments: ["nanonis"],
+      lastReadings: { field_T: 0.0004 },
+      summary: "Safety state unknown — finalization readbacks failed.",
+    }, { experimentId: experiment.experimentId, sessionId: session.sessionId });
+    expect(await screen.findByTestId("safety-lock-banner")).toBeTruthy();
+
     await store.closeProjectConfirmed(true);
     expect(store.getState()).toMatchObject({
       project: null,
+      safety: null,
       agentError: null,
       agentUnavailable: false,
       turnActive: false,
     });
+    expect(screen.queryByTestId("safety-lock-banner")).toBeNull();
 
     await store.openProject("/Users/scientist/Projects/auto-tip");
     expect(store.getState()).toMatchObject({

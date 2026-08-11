@@ -1917,6 +1917,7 @@ export class DesktopStore {
       agentError: null,
       agentUnavailable: false,
       harness: null,
+      safety: null,
       approval: { pending: false },
       recoveryNotice: null,
       sessionViewUnavailable: false,
@@ -2562,9 +2563,10 @@ export class DesktopStore {
       }
       return false;
     } finally {
+      const experimentStart = this.getState().experimentStart;
       if (
-        this.state.experimentStart?.experimentId === experiment.experimentId
-        && this.state.experimentStart.kernelMode === kernelMode
+        experimentStart?.experimentId === experiment.experimentId
+        && experimentStart.kernelMode === kernelMode
       ) {
         this.set({ experimentStart: null });
       }
