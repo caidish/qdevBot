@@ -44,6 +44,7 @@ import { DesktopStationDraftService } from "../../src/desktop/station-draft-serv
 import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support.mjs";
 import { GoalStore } from "../../src/goal/store.js";
 import { TodoStore } from "../../src/planning/store.js";
+import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
 
 const roots: string[] = [];
 
@@ -328,6 +329,9 @@ function setup(options: {
     failures: [],
     safetyLock: false,
   };
+  const sharedInstrMcpAdapter = {
+    isConnected: () => true,
+  } as unknown as InstrMCPAdapter;
   const runtimeDriver: DesktopRuntimeDriver = {
     getRuntimeIdentity: () => ({
       interpreter: "/managed/python",
@@ -343,6 +347,7 @@ function setup(options: {
     })),
     stopKernel: vi.fn(async () => {}),
     bindInstrMcp: vi.fn(async () => ({ url: "http://127.0.0.1:8123/mcp", transport: "http", local: true })),
+    getAgentInstrMcpAdapter: vi.fn(() => sharedInstrMcpAdapter),
     waitForControlFrontend: vi.fn(async () => {}),
     issueIdentityQueryConsentReceipt,
     checkStation: vi.fn(async () => backendStationHealth),
@@ -414,6 +419,7 @@ function setup(options: {
     projectPath,
     runtimeDriver,
     runtimeDriverContexts,
+    sharedInstrMcpAdapter,
     station,
     stationRegistry,
     trustedConfigDirectory,
@@ -804,6 +810,53 @@ describe("DesktopAdapter", () => {
               experimentId: experiment.experimentId,
               sessions: expect.arrayContaining([
                 expect.objectContaining({ kernelMode: "analysis", status: "stopped" }),
+              ]),
+            }),
+          ]),
+        },
+      },
+    });
+  });
+
+  it("does not publish control ready and returns to an idle retryable runtime when Agent attachment fails", async () => {
+    const { adapter, createAgentBridge, events, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    createAgentBridge.mockRejectedValueOnce(new Error("agent attachment failed"));
+
+    const response = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+
+    expect(response).toMatchObject({ ok: false, error: { message: "agent attachment failed" } });
+    expect(events.some((event) => event.eventType === "experiment.control.ready")).toBe(false);
+    expect(runtimeDriver.stopKernel).toHaveBeenCalledOnce();
+    const runtimeResponse = await adapter.handle(request("runtime.status", { projectId }));
+    expect(runtimeResponse).toMatchObject({
+      ok: true,
+      payload: {
+        runtime: {
+          kernel: "stopped",
+          instrMcp: "disconnected",
+        },
+      },
+    });
+    const runtime = (runtimeResponse.payload as { runtime: Record<string, unknown> }).runtime;
+    expect(runtime).not.toHaveProperty("controlExperimentId");
+    expect(runtime).not.toHaveProperty("controlSessionId");
+    const update = events.filter((event) => event.eventType === "project.updated").at(-1);
+    expect(update).toMatchObject({
+      payload: {
+        project: {
+          experiments: expect.arrayContaining([
+            expect.objectContaining({
+              experimentId: experiment.experimentId,
+              sessions: expect.arrayContaining([
+                expect.objectContaining({ kernelMode: "control", status: "stopped" }),
               ]),
             }),
           ]),
@@ -2130,9 +2183,23 @@ describe("DesktopAdapter", () => {
   });
 
   it("freezes Station identity, binds runtime before health, and wires the Agent to the real endpoint", async () => {
-    const { adapter, createAgentBridge, events, experiment, fakeSessionRef, projectPath, runtimeDriver } = setup();
+    const {
+      adapter,
+      createAgentBridge,
+      events,
+      experiment,
+      fakeSessionRef,
+      projectPath,
+      runtimeDriver,
+      sharedInstrMcpAdapter,
+    } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    createAgentBridge.mockImplementationOnce(async (options) => {
+      expect(events.some((event) => event.eventType === "experiment.control.ready")).toBe(false);
+      expect(options.instrMcpAdapter).toBe(sharedInstrMcpAdapter);
+      return new FakeBridge(99, fakeSessionRef);
+    });
 
     const started = await adapter.handle(request("experiment.start", {
       projectId,
@@ -2176,6 +2243,7 @@ describe("DesktopAdapter", () => {
     expect(runtimeDriver.bindInstrMcp).toHaveBeenCalledBefore(vi.mocked(runtimeDriver.checkStation));
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
       instrMcpConfig: { url: "http://127.0.0.1:8123/mcp" },
+      instrMcpAdapter: sharedInstrMcpAdapter,
       profile: "coding",
       instrumentAccess: "required",
     }));

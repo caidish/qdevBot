@@ -21,7 +21,11 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Writable } from "node:stream";
 import { parse as parseYaml } from "yaml";
-import { InstrMCPAdapter, unwrapMCPResult } from "../mcp/instrmcp-adapter.js";
+import {
+  DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS,
+  InstrMCPAdapter,
+  unwrapMCPResult,
+} from "../mcp/instrmcp-adapter.js";
 import type {
   DesktopMcpEndpoint,
   DesktopIdentityQueryConsentReceipt,
@@ -3113,7 +3117,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const adapter = new InstrMCPAdapter(
         { url: endpoint.url },
         {
-          ignoreConfiguredDisabledTools: true,
+          additionalDisabledTools: DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS,
           deviceWriteBroker: this.getDeviceWriteBroker(),
           normalWriteLease: this.getDeviceWriteBroker().acquireNormalWriteLease("instrmcp"),
         },
@@ -3124,7 +3128,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         // discovery performs a qcodes_instrument_info read and must remain
         // behind waitForControlFrontend().
         await adapter.connect({ discoverInstruments: false });
-        const toolFailures = validateControlToolNames(adapter.getToolNames());
+        const toolFailures = validateControlToolNames(adapter.searchAll("").map((tool) => tool.name));
         if (toolFailures.length > 0) throw new Error(toolFailures.join(" "));
         await this.mcp?.disconnect().catch(() => {});
         this.mcp = adapter;
@@ -3140,6 +3144,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       }
     }
     throw new Error(`InstrMCP did not become ready: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+  }
+
+  getAgentInstrMcpAdapter(): InstrMCPAdapter | null {
+    return this.mcp?.isConnected() ? this.mcp : null;
   }
 
   async waitForControlFrontend(

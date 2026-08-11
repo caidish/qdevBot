@@ -34,6 +34,7 @@ import { DESKTOP_SCHEMA_VERSION } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
 import { DesktopOperationLedger, type DesktopOperationKind } from "./operation-ledger.js";
 import { RUNTIME_MAP_MAX_CELLS } from "./runtime-observability-bridge.js";
+import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 
 const EMERGENCY_RUNTIME_CLEANUP_TIMEOUT_MS = 30_000;
 const SAFETY_VERIFICATION_TIMEOUT_MS = 5_000;
@@ -87,6 +88,8 @@ export interface DesktopRuntimeDriver {
   flushNotebook?(projectPath: string, experimentId: string): Promise<{ notebookPath: string; saved: true }>;
   stopKernel(kernelId: string, options?: { preserveSessionAuthority?: boolean }): Promise<void>;
   bindInstrMcp(kernelId: string, stationSnapshotId: string): Promise<DesktopMcpEndpoint | void>;
+  /** Borrow the single Desktop-owned, health-verified control connection. */
+  getAgentInstrMcpAdapter?(): InstrMCPAdapter | null;
   waitForControlFrontend(
     kernelId: string,
     stationSnapshotId: string,
@@ -216,6 +219,8 @@ interface ActiveKernel {
   identityQueryConsentReceipt?: DesktopIdentityQueryConsentReceipt;
   cancelledByEmergency?: boolean;
   emergencyKernelCleanup?: Promise<void>;
+  mcpEndpoint?: DesktopMcpEndpoint;
+  startCommitted?: boolean;
 }
 
 export interface StartExperimentInput {
@@ -226,6 +231,8 @@ export interface StartExperimentInput {
   profile?: DesktopAgentProfile;
   confirmConcurrentAnalysis?: boolean;
   confirmIdentityQueries?: boolean;
+  /** Desktop Adapter commits only after its Agent has attached. */
+  deferAgentAttachment?: boolean;
 }
 
 const initialRuntime = (safetyLock = false): DesktopRuntimeStatus => ({
@@ -719,24 +726,8 @@ export class DesktopLifecycleSupervisor {
         this.runtime.controlSessionId = session.sessionId;
         this.control = active;
         this.pendingControl = null;
+        active.mcpEndpoint = endpoint ?? undefined;
         this.emitHealthReadings(stationHealth, active);
-        this.startObservability(active);
-        const readyPayload = {
-          experimentId: input.experimentId,
-          sessionId: session.sessionId,
-          controlKernelId: kernel.kernelId,
-          instrMcpEndpoint: endpoint ?? { url: "managed://instrmcp", transport: "stdio" as const, local: true },
-          stationSnapshotId: experiment.stationSnapshotId!,
-        };
-        if (this.runtime.controlFrontend?.phase === "safety-only") {
-          this.emit("experiment.control.safety-only.ready", {
-            ...readyPayload,
-            normalWritesAllowed: false,
-            agentAvailable: false,
-          }, input.experimentId, session.sessionId);
-        } else {
-          this.emit("experiment.control.ready", readyPayload, input.experimentId, session.sessionId);
-        }
       } catch (error) {
         const stillOwnsPendingStart = this.pendingControl === active;
         if (!stillOwnsPendingStart) throw error;
@@ -772,18 +763,71 @@ export class DesktopLifecycleSupervisor {
         this.runtime.agent = "stopped";
         throw error;
       }
-    } else {
-      this.emit("experiment.analysis.ready", {
-        experimentId: input.experimentId,
-        sessionId: session.sessionId,
-        analysisKernelId: kernel.kernelId,
-        instrumentControl: false,
-      }, input.experimentId, session.sessionId);
     }
     this.runtime.kernel = "ready";
-    this.runtime.agent = this.runtime.controlFrontend?.phase === "safety-only" ? "stopped" : "ready";
-    const updated = this.store.updateSession(session.sessionId, { status: "running" });
-    return { session: updated, runtime: this.getStatus(), stationHealth, mcpEndpoint };
+    this.runtime.agent = this.runtime.controlFrontend?.phase === "safety-only" ? "stopped" : "starting";
+    if (!input.deferAgentAttachment) {
+      const committed = this.commitExperimentStart(session.sessionId);
+      return { ...committed, stationHealth, mcpEndpoint };
+    }
+    return { session, runtime: this.getStatus(), stationHealth, mcpEndpoint };
+  }
+
+  /**
+   * Publish a Session as ready only after the Desktop Agent has attached to
+   * the same prepared runtime. This is the commit point for experiment.start.
+   */
+  commitExperimentStart(sessionId: string): { session: DesktopSessionSummary; runtime: DesktopRuntimeStatus } {
+    const active = this.kernels.get(sessionId);
+    if (!active) throw new Error(`Prepared Desktop Session is unavailable: ${sessionId}.`);
+    if (active.startCommitted) throw new Error(`Desktop Session ${sessionId} is already committed.`);
+    const session = this.store.getProject().experiments
+      .flatMap((experiment) => experiment.sessions)
+      .find((candidate) => candidate.sessionId === sessionId);
+    if (!session || session.status !== "starting") {
+      throw new Error(`Desktop Session ${sessionId} is not awaiting Agent attachment.`);
+    }
+    if (active.mode === "control") {
+      if (this.control !== active || !active.stationSnapshotId) {
+        throw new Error("Prepared control ownership changed before the Agent attachment committed.");
+      }
+    }
+    active.startCommitted = true;
+    const updated = this.store.updateSession(sessionId, { status: "running" });
+    if (active.mode === "control") {
+      const readyPayload = {
+        experimentId: active.experimentId,
+        sessionId: active.sessionId,
+        controlKernelId: active.kernelId,
+        instrMcpEndpoint: active.mcpEndpoint
+          ?? { url: "managed://instrmcp", transport: "stdio" as const, local: true },
+        stationSnapshotId: active.stationSnapshotId!,
+      };
+      if (this.runtime.controlFrontend?.phase === "safety-only") {
+        this.emit("experiment.control.safety-only.ready", {
+          ...readyPayload,
+          normalWritesAllowed: false,
+          agentAvailable: false,
+        }, active.experimentId, active.sessionId);
+        this.runtime.agent = "stopped";
+      } else {
+        this.startObservability(active);
+        this.emit("experiment.control.ready", readyPayload, active.experimentId, active.sessionId);
+        this.runtime.agent = "ready";
+      }
+    } else {
+      this.emit("experiment.analysis.ready", {
+        experimentId: active.experimentId,
+        sessionId: active.sessionId,
+        analysisKernelId: active.kernelId,
+        instrumentControl: false,
+      }, active.experimentId, active.sessionId);
+      this.runtime.agent = "ready";
+    }
+    return {
+      session: updated,
+      runtime: this.getStatus(),
+    };
   }
 
   async stopExperiment(

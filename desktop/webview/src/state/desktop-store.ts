@@ -2509,6 +2509,15 @@ export class DesktopStore {
       return true;
     } catch (error) {
       this.pushToast("error", `Start ${kernelMode} failed`, describeError(error));
+      // experiment.start is a multi-process transaction. Its backend rollback
+      // may finish before this webview has seen the newly-created Session, so
+      // an experiment.stopped event alone cannot safely clear a stale control
+      // projection. Re-read the authoritative runtime after every failed start.
+      try {
+        await this.refreshRuntime();
+      } catch (refreshError) {
+        this.pushToast("error", "Runtime state resync failed", describeError(refreshError));
+      }
       // A failed start never reaches control.ready, and the backend marks the
       // Session failed WITHOUT an experiment.stopped event — do not leave a
       // stale "waiting for attestation" notice behind.

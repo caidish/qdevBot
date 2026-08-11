@@ -46,6 +46,11 @@ export function ExperimentBar() {
     : null;
 
   const controlRunning = runtime?.controlExperimentId != null;
+  const latestControlSession = experiment?.sessions
+    .filter((session) => session.kernelMode === "control")
+    .at(-1);
+  const retryControl = !controlRunning
+    && (latestControlSession?.status === "failed" || latestControlSession?.status === "interrupted");
   const requiresSafetyAuthorization = selectedStation?.safetyProvider?.providerId !== undefined
     && selectedStation.safetyProvider.providerId !== "qdevbot.simulated-station";
   const controlSessionId = project.experiments
@@ -115,7 +120,9 @@ export function ExperimentBar() {
               title={controlBlockedReason ?? undefined}
               data-testid="exp-start-control"
             >
-              {controlRunning ? (runtime?.controlExperimentId === experiment.experimentId ? "Restart control…" : "Switch control…") : "Start control"}
+              {controlRunning
+                ? (runtime?.controlExperimentId === experiment.experimentId ? "Restart control…" : "Switch control…")
+                : retryControl ? "Retry experiment…" : "Start control"}
             </button>
             {controlBlockedReason && (
               <span className="qdb-expbar-meta qdb-expbar-warning" role="status" data-testid="exp-control-blocked">

@@ -86,6 +86,12 @@ export interface CreateQdevBotSessionOptions {
   /** Desktop-scoped InstrMCP endpoint override; never persisted to user config. */
   instrMcpConfig?: MCPServerConfig;
   /**
+   * Desktop-owned, health-verified InstrMCP adapter. When supplied, the Agent
+   * borrows the existing control connection instead of opening a second MCP
+   * Session against the same Jupyter kernel.
+   */
+  instrMcpAdapter?: InstrMCPAdapter;
+  /**
    * Instrument access policy. CLI keeps `configured`; Desktop uses `disabled`
    * until its Station health gate passes, then `required` with a frozen endpoint.
    */
@@ -239,13 +245,19 @@ export async function createQdevBotSession(
   // --- InstrMCP Adapter (eager connection) ---
   let instrMCPAdapter: InstrMCPAdapter | null = null;
   const instrumentAccess = opts.instrumentAccess ?? "configured";
-  if (instrumentAccess === "required" && !opts.instrMcpConfig) {
+  if (instrumentAccess === "required" && !opts.instrMcpConfig && !opts.instrMcpAdapter) {
     throw new Error("Instrument access is required but no health-verified Desktop InstrMCP endpoint was provided.");
   }
   const mcpConfig = instrumentAccess === "disabled"
     ? undefined
     : opts.instrMcpConfig ?? (instrumentAccess === "configured" ? config.mcp?.instrMCP : undefined);
-  if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
+  const borrowedInstrMCPAdapter = opts.instrMcpAdapter !== undefined;
+  if (opts.instrMcpAdapter) {
+    if (!opts.instrMcpAdapter.isConnected()) {
+      throw new Error("The health-verified Desktop InstrMCP connection is no longer active.");
+    }
+    instrMCPAdapter = opts.instrMcpAdapter;
+  } else if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
     instrMCPAdapter = new InstrMCPAdapter(mcpConfig, {
       additionalDisabledTools: instrumentAccess === "required"
         ? DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS
@@ -327,7 +339,10 @@ export async function createQdevBotSession(
       subagentConfig,
       workspaceDir,
       parentAdapter: instrMCPAdapter,
-      mcpConfig: instrumentAccess === "disabled" ? undefined : mcpConfig,
+      // Desktop control Sessions must not create another MCP connection from
+      // an own-readwrite subagent. They inherit the same reviewed parent
+      // adapter instead.
+      mcpConfig: instrumentAccess === "disabled" || borrowedInstrMCPAdapter ? undefined : mcpConfig,
       memoryManager,
       indexer: workspaceIndexer,
       modelRegistry,
@@ -496,7 +511,7 @@ export async function createQdevBotSession(
     if (bgManager) bgManager.dispose();
     if (bgSignal) bgSignal.dispose();
     if (workspaceIndexer) workspaceIndexer.close();
-    if (instrMCPAdapter) {
+    if (instrMCPAdapter && !borrowedInstrMCPAdapter) {
       await instrMCPAdapter.disconnect();
     }
   }

@@ -14,6 +14,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path
 import { fileURLToPath } from "node:url";
 import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-agent";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
+import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import { getQdevBotDir, initializeUserDir, isInitialized, type MCPServerConfig } from "../config.js";
 import { subscribeToSession } from "../events.js";
 import { runSessionMaintenance } from "../session-maintenance.js";
@@ -512,6 +513,7 @@ export interface CreateDesktopAgentBridgeOptions {
   profile?: DesktopAgentProfile;
   resumeSession?: string;
   instrMcpConfig?: MCPServerConfig;
+  instrMcpAdapter?: InstrMCPAdapter;
   instrumentAccess: "disabled" | "required";
 }
 
@@ -812,6 +814,7 @@ async function createDefaultAgentBridge(
     profile: options.profile,
     resumeSession: options.resumeSession,
     instrMcpConfig: options.instrMcpConfig,
+    instrMcpAdapter: options.instrMcpAdapter,
     instrumentAccess: options.instrumentAccess,
     ephemeral: false,
   });
@@ -1538,6 +1541,7 @@ export class DesktopAdapter {
             profile: payload.profile ?? "measurement",
             confirmConcurrentAnalysis: payload.confirmConcurrentAnalysis,
             confirmIdentityQueries: payload.confirmIdentityQueries === true,
+            deferAgentAttachment: true,
           }).catch((error) => {
             const failedSession = project.getProject().experiments
               .find((item) => item.experimentId === payload.experimentId)
@@ -1553,14 +1557,17 @@ export class DesktopAdapter {
           let binding: DesktopAgentBinding | null = null;
           const safetyOnly = payload.kernelMode === "control"
             && result.runtime.controlFrontend?.phase === "safety-only";
-          if (!safetyOnly) {
-            try {
+          try {
+            if (!safetyOnly) {
               binding = await this.createSessionAgent({
                 cwd: project.projectPath,
                 model: payload.model,
                 thinkingLevel: payload.thinkingLevel,
                 profile: payload.profile ?? "measurement",
                 instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
+                instrMcpAdapter: payload.kernelMode === "control"
+                  ? this.requireAgentInstrMcpAdapter()
+                  : undefined,
                 instrumentAccess: payload.kernelMode === "control" ? "required" : "disabled",
               }, payload.experimentId, result.session.sessionId, payload.kernelMode);
               if (binding.agent.sessionRef) {
@@ -1571,24 +1578,27 @@ export class DesktopAdapter {
               if (result.stationHealth) {
                 await binding.agent.continueAfterResume(result.stationHealth);
               }
-              if (payload.kernelMode === "control") {
-                this.observeTutorialAuthority({
-                  type: "control-ready",
-                  projectId: project.getProject().projectId,
-                  experimentId: payload.experimentId,
-                  sessionId: result.session.sessionId,
-                });
-              }
-            } catch (error) {
-              if (binding) await this.disposeBinding(binding).catch(() => {});
-              if (payload.kernelMode === "control") {
-                await lifecycle.stopExperiment(payload.experimentId, "user").catch(() => {});
-              } else {
-                await lifecycle.stopAnalysisSession(result.session.sessionId, "user").catch(() => {});
-              }
-              emitAuthoritativeProject(result.session.sessionId);
-              throw error;
             }
+            const committed = lifecycle.commitExperimentStart(result.session.sessionId);
+            result.session = committed.session;
+            result.runtime = committed.runtime;
+            if (payload.kernelMode === "control") {
+              this.observeTutorialAuthority({
+                type: "control-ready",
+                projectId: project.getProject().projectId,
+                experimentId: payload.experimentId,
+                sessionId: result.session.sessionId,
+              });
+            }
+          } catch (error) {
+            if (binding) await this.disposeBinding(binding).catch(() => {});
+            if (payload.kernelMode === "control") {
+              await lifecycle.stopExperiment(payload.experimentId, "user").catch(() => {});
+            } else {
+              await lifecycle.stopAnalysisSession(result.session.sessionId, "user").catch(() => {});
+            }
+            emitAuthoritativeProject(result.session.sessionId);
+            throw error;
           }
           this.appendAudit("lifecycle", "Experiment Session started", {
             sessionId: result.session.sessionId,
@@ -1798,6 +1808,7 @@ export class DesktopAdapter {
               cwd: project.projectPath,
               resumeSession: session.qdevbotSessionRef,
               instrMcpConfig: this.mcpEndpoint ? { url: this.mcpEndpoint.url } : undefined,
+              instrMcpAdapter: this.requireAgentInstrMcpAdapter(),
               instrumentAccess: "required",
             }, payload.experimentId, session.sessionId, "control");
             await recoveredBinding.agent.continueAfterResume(recovered.stationHealth);
@@ -3133,6 +3144,7 @@ export class DesktopAdapter {
       profile,
       confirmConcurrentAnalysis: payload.confirmConcurrentAnalysis,
       confirmIdentityQueries: payload.confirmIdentityQueries === true,
+      deferAgentAttachment: true,
     });
     this.experimentId = payload.experimentId;
     this.sessionId = result.session.sessionId;
@@ -3146,9 +3158,18 @@ export class DesktopAdapter {
         resumeSession: payload.sessionRef,
         profile,
         instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
+        instrMcpAdapter: sourceSession.kernelMode === "control"
+          ? this.requireAgentInstrMcpAdapter()
+          : undefined,
         instrumentAccess: sourceSession.kernelMode === "control" ? "required" : "disabled",
       }, payload.experimentId, result.session.sessionId, sourceSession.kernelMode);
       await binding.agent.continueAfterResume(result.stationHealth);
+      result.session = project.updateSession(result.session.sessionId, {
+        qdevbotSessionRef: binding.agent.sessionRef ?? payload.sessionRef,
+      });
+      const committed = lifecycle.commitExperimentStart(result.session.sessionId);
+      result.session = committed.session;
+      result.runtime = committed.runtime;
       if (tutorial?.experimentId === payload.experimentId) {
         const next = this.tutorialJourney!.resumeSession({
           projectId: project.getProject().projectId,
@@ -3172,9 +3193,6 @@ export class DesktopAdapter {
       }
       throw error;
     }
-    result.session = project.updateSession(result.session.sessionId, {
-      qdevbotSessionRef: binding.agent.sessionRef ?? payload.sessionRef,
-    });
     this.appendAudit("recovery", "Persistent Agent Session resumed as a new run segment", {
       sourceSessionId: sourceSession.sessionId,
       resumedSessionId: result.session.sessionId,
@@ -4281,6 +4299,14 @@ export class DesktopAdapter {
         ? "failed" as const
         : hasAgent ? lifecycle.agent === "busy" ? "busy" as const : "ready" as const : lifecycle.agent,
     };
+  }
+
+  private requireAgentInstrMcpAdapter(): InstrMCPAdapter {
+    const adapter = this.runtimeDriver?.getAgentInstrMcpAdapter?.();
+    if (!adapter?.isConnected()) {
+      throw new Error("The Desktop-owned InstrMCP control connection is unavailable for the Agent.");
+    }
+    return adapter;
   }
 
   private success<M extends DesktopRequestMethod>(
