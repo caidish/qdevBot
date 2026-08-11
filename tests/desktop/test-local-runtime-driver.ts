@@ -4072,21 +4072,30 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const attestationDefinitions = startup.slice(start, end);
       expect(attestationDefinitions).toContain(`pathlib.Path(${JSON.stringify(environmentRoot)}).resolve(strict=True)`);
       expect(attestationDefinitions).toContain("'__pycache__' in relative_candidate.parts");
+      const preImportGuard = startup.indexOf("if __qdb_package['moduleName'] in sys.modules:");
+      const initialAttestation = startup.indexOf("__qdb_preimport_package_paths =");
+      const qcodesImport = startup.indexOf("from qcodes import Station");
+      const packageImport = startup.indexOf("__qdb_module = importlib.import_module(__qdb_package['moduleName'])");
+      expect(preImportGuard).toBeGreaterThan(end);
+      expect(initialAttestation).toBeGreaterThan(preImportGuard);
+      expect(qcodesImport).toBeGreaterThan(initialAttestation);
+      expect(packageImport).toBeGreaterThan(qcodesImport);
       const runChild = (candidate: typeof payload) => execFileSync(pythonPath, [
         "-I", "-S", "-B", "-c", [
           "import base64, binascii, csv, hashlib, importlib, importlib.metadata, io, json, os, pathlib, platform, re, stat, sys, sysconfig",
           `sys.path.extend(${JSON.stringify(runtime.python.sitePackagesRealPaths)})`,
           attestationDefinitions,
           `payload = json.loads(${JSON.stringify(JSON.stringify(candidate))})`,
-          "path = __qdb_attest_package(payload)",
           "assert payload['moduleName'] not in sys.modules",
+          "path = __qdb_attest_package(payload)",
+          "from qcodes import Station",
+          "assert __qdb_attest_package(payload) == path",
           "module = importlib.import_module(payload['moduleName'])",
           "assert pathlib.Path(module.__file__).resolve(strict=True) == path",
           "driver_class = getattr(module, payload['className'])",
           "from qcodes.instrument import Instrument",
           "assert isinstance(driver_class, type) and issubclass(driver_class, Instrument)",
           "assert __qdb_attest_package(payload) == path",
-          "from qcodes import Station",
           "station = Station()",
           `station.load_config(${JSON.stringify("instruments:\n  mock_dac:\n    type: qcodes.instrument_drivers.mock_instruments.MockDAC\n    init:\n      num_channels: 1\n")})`,
           "station.load_all_instruments()",
