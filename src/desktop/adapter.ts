@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-agent";
+import { parse as parseYaml } from "yaml";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import { getQdevBotDir, initializeUserDir, isInitialized, type MCPServerConfig } from "../config.js";
@@ -215,6 +216,55 @@ function validateInstrMcpParamFilter(value: DesktopInstrMcpParamFilter): Desktop
     drivers[driver] = { hidden: [...new Set(hidden)] };
   }
   return { enabled: value.enabled, drivers };
+}
+
+function stationInstrumentInventory(stationYaml: string): DesktopInstrMcpConfiguration["instruments"] {
+  const parsed = parseYaml(stationYaml) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Frozen Station Profile must contain a YAML object.");
+  }
+  const instruments = (parsed as Record<string, unknown>).instruments;
+  if (!instruments || typeof instruments !== "object" || Array.isArray(instruments)) {
+    throw new Error("Frozen Station Profile does not contain an instrument map.");
+  }
+  return Object.entries(instruments as Record<string, unknown>).map(([name, rawInstrument]) => {
+    if (!rawInstrument || typeof rawInstrument !== "object" || Array.isArray(rawInstrument)) {
+      throw new Error(`Frozen Station instrument ${name} is invalid.`);
+    }
+    const instrument = rawInstrument as Record<string, unknown>;
+    const rawParameters = instrument.parameters;
+    const parameters = rawParameters && typeof rawParameters === "object" && !Array.isArray(rawParameters)
+      ? Object.entries(rawParameters as Record<string, unknown>).map(([path, rawParameter]) => {
+        if (!rawParameter || typeof rawParameter !== "object" || Array.isArray(rawParameter)) return path;
+        const alias = (rawParameter as Record<string, unknown>).alias;
+        return typeof alias === "string" && alias.trim() ? alias.trim() : path;
+      })
+      : [];
+    return {
+      name,
+      ...(typeof instrument.type === "string" && instrument.type.trim()
+        ? { type: instrument.type.trim() }
+        : {}),
+      parameters: [...new Set(parameters)],
+    };
+  });
+}
+
+function mergeInstrumentInventory(
+  declared: DesktopInstrMcpConfiguration["instruments"],
+  discovered: DesktopInstrMcpConfiguration["instruments"],
+): DesktopInstrMcpConfiguration["instruments"] {
+  const discoveredByName = new Map(discovered.map((instrument) => [instrument.name, instrument]));
+  const merged = declared.map((instrument) => {
+    const live = discoveredByName.get(instrument.name);
+    discoveredByName.delete(instrument.name);
+    return {
+      name: instrument.name,
+      ...(live?.type || instrument.type ? { type: live?.type ?? instrument.type } : {}),
+      parameters: [...new Set([...(instrument.parameters ?? []), ...(live?.parameters ?? [])])],
+    };
+  });
+  return [...merged, ...discoveredByName.values()].map((instrument) => structuredClone(instrument));
 }
 
 const MAX_SESSION_VIEW_FILE_BYTES = 32 * 1024 * 1024;
@@ -1615,6 +1665,7 @@ export class DesktopAdapter {
             session: result.session,
             runtime: this.runtimeStatus(),
             experiment: authoritativeExperiment,
+            harness: binding ? this.harnessStateForBinding(binding) : null,
           }, result.session.sessionId) as DesktopResponse<M>;
         }
         case "experiment.stop.preview": {
@@ -2854,10 +2905,12 @@ export class DesktopAdapter {
             payload.confirm,
           )) as DesktopResponse<M>;
         }
-        case "instrmcp.config.get":
+        case "instrmcp.config.get": {
+          const binding = this.requireAgentBinding(request.sessionId);
           return this.success(request, {
-            config: this.requireAgentBinding(request.sessionId).agent.getInstrMcpConfiguration(),
+            config: this.instrMcpConfigurationForBinding(binding),
           }) as DesktopResponse<M>;
+        }
         case "instrmcp.tool.setEnabled": {
           const payload = request.payload as DesktopRequest<"instrmcp.tool.setEnabled">["payload"];
           const binding = this.requireAgentBinding(request.sessionId);
@@ -2868,7 +2921,10 @@ export class DesktopAdapter {
           if (tool.policyLocked && payload.enabled) {
             throw new Error(`Tool is disabled by Desktop safety policy and cannot be enabled: ${toolName}.`);
           }
-          const config = binding.agent.setInstrMcpToolEnabled(toolName, payload.enabled);
+          const config = this.instrMcpConfigurationForBinding(
+            binding,
+            binding.agent.setInstrMcpToolEnabled(toolName, payload.enabled),
+          );
           this.appendAudit(
             "tool",
             "InstrMCP tool visibility changed",
@@ -2882,7 +2938,10 @@ export class DesktopAdapter {
           const payload = request.payload as DesktopRequest<"instrmcp.paramFilter.save">["payload"];
           const binding = this.requireAgentBinding(request.sessionId);
           const paramFilter = validateInstrMcpParamFilter(payload.paramFilter);
-          const config = binding.agent.setInstrMcpParamFilter(paramFilter);
+          const config = this.instrMcpConfigurationForBinding(
+            binding,
+            binding.agent.setInstrMcpParamFilter(paramFilter),
+          );
           this.appendAudit("tool", "InstrMCP parameter visibility changed", {
             enabled: paramFilter.enabled,
             driverCount: Object.keys(paramFilter.drivers).length,
@@ -3387,6 +3446,44 @@ export class DesktopAdapter {
     const control = this.lifecycle?.getControlSession();
     if (!control || experimentId && control.experimentId !== experimentId) return null;
     return this.agentsBySession.get(control.sessionId) ?? null;
+  }
+
+  private instrMcpConfigurationForBinding(
+    binding: DesktopAgentBinding,
+    config = binding.agent.getInstrMcpConfiguration(),
+  ): DesktopInstrMcpConfiguration {
+    if (!binding.experimentId || !this.project) return config;
+    const experiment = this.project.getProject().experiments.find(
+      (candidate) => candidate.experimentId === binding.experimentId,
+    );
+    if (!experiment?.stationSnapshotId) return config;
+    const snapshotRoot = resolve(
+      this.project.projectPath,
+      ".qdevbot",
+      "station-snapshots",
+      experiment.stationSnapshotId,
+    );
+    const manifestPath = join(snapshotRoot, "snapshot.json");
+    const manifest = JSON.parse(
+      readPinnedStationImportFile(manifestPath, 1024 * 1024, "Frozen Station manifest"),
+    ) as { snapshotId?: unknown; profilePath?: unknown; profileHash?: unknown };
+    const profilePath = join(snapshotRoot, "station.yaml");
+    if (
+      manifest.snapshotId !== experiment.stationSnapshotId
+      || manifest.profilePath !== profilePath
+      || typeof manifest.profileHash !== "string"
+      || !/^[a-f0-9]{64}$/.test(manifest.profileHash)
+    ) {
+      throw new Error("Frozen Station manifest does not match this Experiment.");
+    }
+    const stationYaml = readPinnedStationImportFile(profilePath, 256 * 1024, "Frozen Station Profile");
+    if (createHash("sha256").update(stationYaml).digest("hex") !== manifest.profileHash) {
+      throw new Error("Frozen Station Profile no longer matches its immutable snapshot.");
+    }
+    return {
+      ...config,
+      instruments: mergeInstrumentInventory(stationInstrumentInventory(stationYaml), config.instruments),
+    };
   }
 
   private preserveDeclaredStateAllowed(experimentId: string): boolean {

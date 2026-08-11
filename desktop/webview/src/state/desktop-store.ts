@@ -2473,7 +2473,7 @@ export class DesktopStore {
       this.pendingAnalysisExperimentId = experiment.experimentId;
     }
     try {
-      const { session, runtime, experiment: authoritativeExperiment } = await this.client.call("experiment.start", {
+      const { session, runtime, experiment: authoritativeExperiment, harness } = await this.client.call("experiment.start", {
         projectId: project.projectId,
         experimentId: experiment.experimentId,
         kernelMode,
@@ -2514,6 +2514,7 @@ export class DesktopStore {
       const bucket = this.state.viewBySession[key] ?? emptySessionView();
       const attachedBucket: SessionViewState = {
         ...bucket,
+        harness: bucket.harness ?? harness,
         agentError: null,
         agentUnavailable: false,
       };

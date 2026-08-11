@@ -1815,6 +1815,8 @@ export interface DesktopResponsePayloads {
     runtime: DesktopRuntimeStatus;
     /** Authoritative Experiment after any first-control Station freeze. */
     experiment: DesktopExperimentSummary;
+    /** Authoritative Agent state captured after attachment; avoids a startup event race. */
+    harness: DesktopHarnessState | null;
   };
   "experiment.stop": {
     session: DesktopSessionSummary;

@@ -229,6 +229,7 @@ function setup(options: {
   stationDriverAssistantService?: DesktopStationDriverAssistantService;
   installedPackageDriverService?: DesktopInstalledPackageDriverService;
   frozenControlDescriptor?: DesktopStationControlDescriptorV1;
+  frozenStationProfile?: string;
   liveObservability?: DesktopLiveObservabilitySnapshot;
   eventObserver?: (event: DesktopEvent) => void;
   agentStateDirectory?: string;
@@ -263,7 +264,7 @@ function setup(options: {
     const driverPath = join(snapshotRoot, "lab_driver.py");
     const controlDescriptorPath = join(snapshotRoot, "station.control.json");
     const manifestPath = join(snapshotRoot, "snapshot.json");
-    const profile = "instruments: {}\n";
+    const profile = options.frozenStationProfile ?? "instruments: {}\n";
     const descriptorText = JSON.stringify(options.frozenControlDescriptor);
     mkdirSync(snapshotRoot, { recursive: true });
     writeFileSync(profilePath, profile);
@@ -764,6 +765,15 @@ describe("DesktopAdapter", () => {
       model: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
     }));
+    expect(started).toMatchObject({
+      ok: true,
+      payload: {
+        harness: {
+          model: { provider: "openai", modelId: "gpt-5.6-terra", thinkingLevel: "xhigh" },
+          workspace: { path: "/tmp/project-1" },
+        },
+      },
+    });
     const activeSessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
 
     const reinitialized = await adapter.handle(request("initialize", { projectPath }));
@@ -2011,6 +2021,46 @@ describe("DesktopAdapter", () => {
     expect(await adapter.handle(request("instrmcp.paramFilter.save", {
       paramFilter: { enabled: true, drivers: { MockDAC: { hidden: ["../../secret"] } } },
     }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/pattern is invalid/i) } });
+  });
+
+  it("merges every parameter declared by the frozen Station into the live Dashboard inventory", async () => {
+    const frozenStationProfile = [
+      "instruments:",
+      "  qdb_xnedofzgi:",
+      "    type: lab.QdbDevice",
+      "    parameters:",
+      "      barrier_compensation: {}",
+      "      barrier_voltage_V: {unit: V}",
+      "      extra_barrier_angle_rad: {unit: rad}",
+      "      readout_expectation: {}",
+      "",
+    ].join("\n");
+    const { adapter, experiment, projectPath } = setup({
+      frozenControlDescriptor: simulatedStationControlDescriptor(),
+      frozenStationProfile,
+    });
+    await adapter.handle(request("initialize", { projectPath, experimentId: experiment.experimentId }));
+
+    expect(await adapter.handle(request("instrmcp.config.get", {}))).toMatchObject({
+      ok: true,
+      payload: {
+        config: {
+          instruments: [
+            {
+              name: "qdb_xnedofzgi",
+              type: "lab.QdbDevice",
+              parameters: [
+                "barrier_compensation",
+                "barrier_voltage_V",
+                "extra_barrier_angle_rad",
+                "readout_expectation",
+              ],
+            },
+            { name: "demo_gate", type: "MockDAC", parameters: ["dac1"] },
+          ],
+        },
+      },
+    });
   });
 
   it("stores remote Station credentials privately and returns only non-secret Station metadata", async () => {

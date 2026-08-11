@@ -1920,7 +1920,12 @@ export class MockTransport implements DesktopTransport {
           selection: { experimentId: payload.experimentId, sessionId: session.sessionId },
           harness: fixtureHarnessState(),
         };
-        return this.success(request, { session, runtime: this.runtime, experiment: structuredClone(experiment) });
+        return this.success(request, {
+          session,
+          runtime: this.runtime,
+          experiment: structuredClone(experiment),
+          harness: fixtureHarnessState(),
+        });
       }
       case "experiment.stop.preview": {
         return this.success(request, {

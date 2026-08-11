@@ -365,7 +365,13 @@ export function AgentPane() {
       {sessionViewUnavailable && session && (
         <div className="qdb-agent-error" role="status" data-testid="session-resume-cta">
           <span>{view?.hydrateError ?? "This Session is not attached to a live Agent."}</span>
-          {canResume && <button className="qdb-button" onClick={() => void resume()} data-testid="session-resume">Resume Session</button>}
+          {canResume && <button className="qdb-button" onClick={() => void resume()} data-testid="session-resume">Continue Session</button>}
+        </div>
+      )}
+      {canResume && !sessionViewUnavailable && (
+        <div className="qdb-agent-error" role="status" data-testid="session-continue-cta">
+          <span>This Session is stopped. Its conversation and Notebook are preserved.</span>
+          <button className="qdb-button" onClick={() => void resume()} data-testid="session-resume">Continue Session</button>
         </div>
       )}
       <StreamView stream={stream} />
@@ -380,14 +386,14 @@ export function AgentPane() {
       <Composer />
       {confirmResume && experiment && session && (
         <div className="qdb-dialog-backdrop" role="presentation">
-          <div className="qdb-dialog" role="alertdialog" aria-label="Resume analysis Session" data-testid="resume-analysis-confirm">
-            <h3>Resume analysis Session?</h3>
+          <div className="qdb-dialog" role="alertdialog" aria-label="Continue analysis Session" data-testid="resume-analysis-confirm">
+            <h3>Continue this analysis Session?</h3>
             <p>The active control Experiment keeps exclusive instrument access. This resumed analysis Agent has no Station or InstrMCP tools.</p>
             <div className="qdb-panel-actions">
               <button className="qdb-button qdb-button--primary" onClick={async () => {
                 setConfirmResume(false);
                 await store.resumeSession(experiment, session, true);
-              }} data-testid="resume-analysis-yes">Resume without instruments</button>
+              }} data-testid="resume-analysis-yes">Continue without instruments</button>
               <button className="qdb-button" onClick={() => setConfirmResume(false)} data-testid="resume-analysis-no">Cancel</button>
             </div>
           </div>
@@ -395,8 +401,8 @@ export function AgentPane() {
       )}
       {confirmControlResume && experiment && session && (
         <div className="qdb-dialog-backdrop" role="presentation">
-          <div className="qdb-dialog" role="alertdialog" aria-label="Resume control Session" data-testid="resume-control-confirm">
-            <h3>Resume control Session?</h3>
+          <div className="qdb-dialog" role="alertdialog" aria-label="Continue Session with instrument control" data-testid="resume-control-confirm">
+            <h3>Continue this Session with instrument control?</h3>
             <p>A fresh control kernel and Station health check will run; interrupted hardware actions are never replayed.</p>
             <label className="qdb-dialog-check">
               <input
@@ -416,7 +422,7 @@ export function AgentPane() {
                 setConfirmControlResume(false);
                 setConfirmIdentityQueries(false);
                 await store.resumeSession(experiment, session, false, consent);
-              }} data-testid="resume-control-yes">Resume control</button>
+              }} data-testid="resume-control-yes">Start control and continue</button>
               <button className="qdb-button" onClick={() => {
                 setConfirmControlResume(false);
                 setConfirmIdentityQueries(false);

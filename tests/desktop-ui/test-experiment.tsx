@@ -99,6 +99,8 @@ describe("EXP: Experiment lifecycle", () => {
     const start = requestSpy.mock.calls.find(([request]) => request.method === "experiment.start")?.[0];
     expect(start?.payload).toMatchObject({ confirmIdentityQueries: true });
     expect(store.getState().selection.sessionId).toBeTruthy();
+    expect(store.getState().harness).not.toBeNull();
+    expect(screen.getByTestId("agent-pane").textContent).not.toContain("Agent not initialized");
   });
 
   it("EXP-2c keeps declared identity/status queries denied until the user explicitly consents for this control Session", async () => {

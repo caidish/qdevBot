@@ -221,4 +221,22 @@ describe("OFF: offline / degraded UX", () => {
       turnActive: false,
     });
   });
+
+  it("OFF-5 a stopped persistent Session keeps its history and offers an explicit continue action", async () => {
+    const { store } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const stopped = experiment.sessions.find((session) => session.status === "completed")!;
+
+    store.selectSession(experiment, stopped);
+    await screen.findByTestId("session-continue-cta");
+    expect(screen.getByTestId("session-continue-cta").textContent).toContain(
+      "conversation and Notebook are preserved",
+    );
+    expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId("session-resume"));
+    expect((await screen.findByTestId("resume-control-confirm")).textContent).toContain(
+      "Continue this Session with instrument control",
+    );
+  });
 });
