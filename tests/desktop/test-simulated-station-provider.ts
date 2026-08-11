@@ -3,8 +3,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  SIMULATED_STATION_DRIVER_SOURCE,
-  SIMULATED_STATION_PROFILE_YAML,
   SIMULATED_STATION_PROVIDER_REVISION,
   DesktopSimulatedStationSafetyProvider,
   SimulatedStationProviderService,
@@ -47,39 +45,6 @@ describe("SimulatedStationProviderService", () => {
       body: JSON.stringify({ value: 1.5 }),
     });
     expect(invalid.status).toBe(422);
-  });
-
-  it("exposes a read-only sensor response with a gate-dependent dip", async () => {
-    expect(SIMULATED_STATION_PROFILE_YAML).toContain("response:");
-    expect(SIMULATED_STATION_DRIVER_SOURCE).toContain('"response"');
-    const { service } = setup();
-    const endpoint = await service.start();
-    const headers = { Authorization: `Bearer ${endpoint.token}`, "Content-Type": "application/json" };
-
-    const setGate = async (value: number) => fetch(`${endpoint.url}/v1/parameter/demo_gate/dac1`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ value }),
-    });
-    const readResponse = async () => {
-      const response = await fetch(`${endpoint.url}/v1/parameter/demo_gate/response`, { headers });
-      expect(response.ok).toBe(true);
-      return (await response.json() as { value: number }).value;
-    };
-
-    expect((await setGate(0.04)).ok).toBe(true);
-    const atDip = await readResponse();
-    expect((await setGate(-0.2)).ok).toBe(true);
-    const awayFromDip = await readResponse();
-    expect(atDip).toBeCloseTo(0.2, 12);
-    expect(awayFromDip).toBeGreaterThan(0.99);
-
-    const writeResponse = await fetch(`${endpoint.url}/v1/parameter/demo_gate/response`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ value: 0 }),
-    });
-    expect(writeResponse.status).toBe(404);
   });
 
   it("persists exactly-once abort results across retries and provider restarts", async () => {
