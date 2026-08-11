@@ -11,6 +11,10 @@ import {
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DesktopStationSafetyProvider } from "./station-safety-provider-registry.js";
+import {
+  normalizeStationOwnedVirtualStateBridge,
+  type DesktopStationSafetyProviderHost,
+} from "./station-owned-virtual-state.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/;
@@ -261,6 +265,7 @@ export async function loadReviewedStationSafetyProviderPackage(input: {
   providerId: string;
   providerRevision: string;
   implementationSha256: string;
+  host?: DesktopStationSafetyProviderHost;
 }): Promise<{
   provider: DesktopStationSafetyProvider;
   implementationSha256: string;
@@ -273,8 +278,12 @@ export async function loadReviewedStationSafetyProviderPackage(input: {
   if (typeof module.default !== "function") {
     throw new Error("Reviewed Station safety provider package must export one default factory.");
   }
-  const provider = await (module.default as (value: Readonly<ReviewedProviderPackageManifest>) => unknown)(
+  const provider = await (module.default as (
+    value: Readonly<ReviewedProviderPackageManifest>,
+    host?: DesktopStationSafetyProviderHost,
+  ) => unknown)(
     Object.freeze(structuredClone(manifest)),
+    input.host,
   );
   if (
     !provider
@@ -287,8 +296,23 @@ export async function loadReviewedStationSafetyProviderPackage(input: {
     || typeof (provider as { finalize?: unknown }).finalize !== "function"
     || typeof (provider as { readFinal?: unknown }).readFinal !== "function"
   ) throw new Error("Reviewed Station safety provider factory returned an invalid provider contract.");
+  const rawProvider = provider as DesktopStationSafetyProvider;
+  const virtualStateBridge = rawProvider.virtualStateBridge === undefined
+    ? undefined
+    : normalizeStationOwnedVirtualStateBridge(rawProvider.virtualStateBridge);
+  const normalizedProvider: DesktopStationSafetyProvider = virtualStateBridge === undefined
+    ? rawProvider
+    : Object.freeze({
+        providerId: rawProvider.providerId,
+        providerRevision: rawProvider.providerRevision,
+        virtualStateBridge,
+        checkHealth: rawProvider.checkHealth.bind(rawProvider),
+        abort: rawProvider.abort.bind(rawProvider),
+        finalize: rawProvider.finalize.bind(rawProvider),
+        readFinal: rawProvider.readFinal.bind(rawProvider),
+      });
   return {
-    provider: provider as DesktopStationSafetyProvider,
+    provider: normalizedProvider,
     implementationSha256: manifest.implementationSha256,
     provenance: manifest.provenance,
   };

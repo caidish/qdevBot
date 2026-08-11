@@ -136,7 +136,7 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   3. Ask the real Agent to perform a small reversible simulated gate experiment and return the gate to its initial value.
   4. Verify Agent/tool output, notebook content, and Compact Flow in the packaged UI.
 - **Expected**: Startup immediately shows visible progress and rejects duplicate starts. A fresh Agent Session starts without replaying the failed Session; the simulated measurement completes within declared limits; the notebook shows executable evidence; Compact Flow renders a concise cell view without an error; Stop removes the Jupyter child frame without misreporting a workspace-renderer crash.
-- [ ] Pending — rerun on the newly packaged build after the 2026-08-12 lifecycle and Agent-guidance fixes.
+- [x] Passed — packaged Desktop Use on 2026-08-12. Real `openai/gpt-5.6-luna` (`xhigh`) Session `b2b22756…` completed a reversible 49-point simulated gate sweep with visible Thinking and Agent output. The executed notebook and Compact Flow both rendered usable evidence. Stop completed without a false runtime failure, and reopening preserved the stopped Session instead of creating a replacement.
 
 ## Test: Home-to-Project journey with local MockDAC Station YAML
 - **Precondition**: `~/instrMCP/config/station.yaml`, its local QCoDeS mock drivers, the packaged app, and an already configured real model credential.
@@ -146,7 +146,7 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   3. Start a fresh control Agent and run a small reversible experiment across the two MockDAC devices, keeping every value inside the YAML limits.
   4. Verify successful Agent conversation, notebook evidence, and Compact Flow rendering.
 - **Expected**: The Station is registered from the real file, its completed promoted revision is the normal Library entry while the raw setup source stays recoverable behind an explicit toggle, the new Project and Experiment use its frozen revision, the Agent completes a safe mock-DAC experiment without searching for nonexistent write tools or using `time.sleep()`, and Jupyter/Compact Flow show the result without errors.
-- [ ] Pending — rerun from Home on the newly packaged build after the 2026-08-12 Station Library and Agent-guidance fixes.
+- [x] Passed — packaged Desktop Use on 2026-08-12. Imported `~/instrMCP/config/station.yaml`, created a new Station, Project, Experiment, and real `openai/gpt-5.6-luna` (`xhigh`) Session `78c6…`. The Agent completed an 81-point opposite-direction two-DAC sweep, returned both DACs to `0 V`, produced an executed notebook, and rendered Compact Flow without an error. Stop completed and preserved the stopped Session.
 
 ## Test: New benchmark Project with QDB_XNEDOFZGI Station YAML
 - **Precondition**: `/Volumes/RandomData/Release/qdevbench-delivery_batch_extra/benchmark_deliver/QDB_XNEDOFZGI/station.yaml`, its packaged data/driver dependencies, the packaged app, and an already configured real model credential.
@@ -160,8 +160,8 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
 
 ### Results
 
-- Passed: 0 / 15
+- Passed: 2 / 15
 - Failed: 0 / 15
-- Pending: 3 / 15 (the three packaged Desktop Use gates above)
+- Pending: 1 / 15 (the QDB packaged Desktop Use gate above)
 - Skipped: 12 / 15 (human or approved laboratory hardware required)
 - Date: 2026-08-12

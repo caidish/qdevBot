@@ -48,12 +48,15 @@ The descriptor must never include credentials, endpoint headers, arbitrary Pytho
 interface DesktopStationSafetyProvider {
   readonly providerId: string;
   readonly providerRevision: string;
+  readonly virtualStateBridge?: StationOwnedVirtualStateBridge;
   checkHealth(snapshotId: string, allowIdentityQueries: boolean): Promise<HealthResult>;
   abort(operationId: string): Promise<StepResults>;
   finalize(operationId: string, preserveDeclaredState: boolean): Promise<StepResults>;
   readFinal(operationId: string): Promise<ReadbackResults>;
 }
 ```
+
+A reviewed provider may optionally declare a `qdevbot.station-owned-virtual-state/1` bridge for a virtual instrument. The declaration is part of the provider's hashed executable source and lists exact instrument/parameter identities, finite scalar domains, initial values, and safe values. Desktop then gives the control driver and the independent provider one persistent state source. Normal endpoint writes remain subject to the Project device-write epoch; provider abort/finalization bypasses that normal-write channel and is still exactly-once by operation ID. This bridge is virtual-only evidence and must never be presented as physical-hardware safety acceptance.
 
 The registry resolves an exact `providerId + providerRevision`. A text descriptor cannot register or modify a provider. Providers are shipped, signed/reviewed integration code or explicitly installed Station-owned code that has passed the manual hardware review protocol.
 

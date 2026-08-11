@@ -66,6 +66,7 @@ import {
 } from "./station-safety-provider-registry.js";
 import { DesktopStationSafetyProviderAuthorizationService } from "./station-safety-provider-authorization-service.js";
 import { loadReviewedStationSafetyProviderPackage } from "./station-safety-provider-package-loader.js";
+import { DesktopStationOwnedVirtualStateHost } from "./station-owned-virtual-state.js";
 import {
   DesktopDeviceWriteBroker,
   type DesktopDeviceWriteBrokerStatus,
@@ -1305,6 +1306,9 @@ export function writeKernelSpec(
     "import threading",
     "import time",
     "import types",
+    "import urllib.error",
+    "import urllib.parse",
+    "import urllib.request",
     `__qdb_status_path = ${JSON.stringify(startupStatusPath)}`,
     `__qdb_snapshot_id = ${JSON.stringify(snapshot.snapshotId)}`,
     `__qdb_binding = ${JSON.stringify(binding)}`,
@@ -1314,6 +1318,9 @@ export function writeKernelSpec(
     "__qdb_device_write_ledger_path = os.environ['QDEVBOT_DEVICE_WRITE_LEDGER_PATH']",
     "__qdb_device_write_lock_path = os.environ['QDEVBOT_DEVICE_WRITE_LOCK_PATH']",
     "__qdb_device_write_kernel_epoch = int(os.environ['QDEVBOT_DEVICE_WRITE_KERNEL_EPOCH'])",
+    "__qdb_station_owned_virtual_url = os.environ.get('QDEVBOT_STATION_OWNED_VIRTUAL_STATE_URL')",
+    "__qdb_station_owned_virtual_token = os.environ.get('QDEVBOT_STATION_OWNED_VIRTUAL_STATE_TOKEN')",
+    "__qdb_station_owned_virtual_bridge = json.loads(os.environ.get('QDEVBOT_STATION_OWNED_VIRTUAL_STATE_BRIDGE', 'null'))",
     `__qdb_station_yaml = ${JSON.stringify(executionPayload.stationYaml)}`,
     `__qdb_station_asset_roots = ${JSON.stringify(executionPayload.stationAssetRoots)}`,
     `__qdb_driver_payloads = ${JSON.stringify(executionPayload.drivers)}`,
@@ -1662,6 +1669,64 @@ export function writeKernelSpec(
     "            __qdb_release_device_write_lock(lock_token)",
     "    guarded.__qdevbot_device_write_guard__ = True",
     "    parameter.set = guarded",
+    "def __qdb_virtual_state_request(method, instrument, parameter, value=None):",
+    "    if not __qdb_station_owned_virtual_url or not __qdb_station_owned_virtual_token:",
+    "        raise RuntimeError('Station-owned virtual-state endpoint is unavailable')",
+    "    path = '/v1/parameter/' + urllib.parse.quote(instrument, safe='') + '/' + urllib.parse.quote(parameter, safe='')",
+    "    payload = None if method == 'GET' else json.dumps({'value': value}, separators=(',', ':')).encode('utf-8')",
+    "    request = urllib.request.Request(__qdb_station_owned_virtual_url + path, data=payload, method=method, headers={'Authorization': 'Bearer ' + __qdb_station_owned_virtual_token, 'Content-Type': 'application/json'})",
+    "    try:",
+    "        with urllib.request.urlopen(request, timeout=5) as response:",
+    "            result = json.loads(response.read().decode('utf-8'))",
+    "    except urllib.error.HTTPError as exc:",
+    "        try: detail = json.loads(exc.read().decode('utf-8')).get('error', str(exc))",
+    "        except Exception: detail = str(exc)",
+    "        raise RuntimeError('Station-owned virtual-state request failed: ' + str(detail)) from exc",
+    "    if not isinstance(result, dict) or 'value' not in result:",
+    "        raise RuntimeError('Station-owned virtual-state response is malformed')",
+    "    return result['value']",
+    "class __qdb_virtual_state_values(dict):",
+    "    def __init__(self, values, instrument, parameters):",
+    "        super().__init__(values)",
+    "        self.__qdb_instrument = instrument",
+    "        self.__qdb_parameters = frozenset(parameters)",
+    "    def __getitem__(self, key):",
+    "        if key in self.__qdb_parameters:",
+    "            value = __qdb_virtual_state_request('GET', self.__qdb_instrument, key)",
+    "            dict.__setitem__(self, key, value)",
+    "            return value",
+    "        return dict.__getitem__(self, key)",
+    "    def get(self, key, default=None):",
+    "        if key in self.__qdb_parameters:",
+    "            return self[key]",
+    "        return dict.get(self, key, default)",
+    "    def __setitem__(self, key, value):",
+    "        if key in self.__qdb_parameters:",
+    "            value = __qdb_virtual_state_request('POST', self.__qdb_instrument, key, value)",
+    "        dict.__setitem__(self, key, value)",
+    "def __qdb_install_station_owned_virtual_bridge():",
+    "    bridge = __qdb_station_owned_virtual_bridge",
+    "    if bridge is None:",
+    "        return",
+    "    if not isinstance(bridge, dict) or set(bridge) != {'schemaVersion', 'parameters'} or bridge.get('schemaVersion') != 'qdevbot.station-owned-virtual-state/1' or not isinstance(bridge.get('parameters'), list) or not bridge['parameters']:",
+    "        raise RuntimeError('Station-owned virtual-state bridge is malformed')",
+    "    grouped = {}",
+    "    for item in bridge['parameters']:",
+    "        if not isinstance(item, dict) or set(item) != {'instrument', 'parameter', 'initialValue', 'safeValue', 'allowedValues'}:",
+    "            raise RuntimeError('Station-owned virtual parameter is malformed')",
+    "        instrument_name, parameter_name = item.get('instrument'), item.get('parameter')",
+    "        if not isinstance(instrument_name, str) or not isinstance(parameter_name, str):",
+    "            raise RuntimeError('Station-owned virtual parameter identity is malformed')",
+    "        instrument = __qdb_station.components.get(instrument_name)",
+    "        if instrument is None or parameter_name not in getattr(instrument, 'parameters', {}):",
+    "            raise RuntimeError('Station-owned virtual parameter is missing from the frozen Station')",
+    "        grouped.setdefault(instrument_name, set()).add(parameter_name)",
+    "    for instrument_name, parameter_names in grouped.items():",
+    "        instrument = __qdb_station.components[instrument_name]",
+    "        values = getattr(instrument, '_param_values', None)",
+    "        if not isinstance(values, dict):",
+    "            raise RuntimeError('Station-owned virtual-state bridge requires a driver-owned parameter value mapping')",
+    "        instrument._param_values = __qdb_virtual_state_values(values, instrument_name, parameter_names)",
     "def __qdb_write_consent_event(event):",
     "    __qdb_consent_events.append(event)",
     "    while len(__qdb_consent_events) > 512:",
@@ -1881,6 +1946,7 @@ export function writeKernelSpec(
     "    if __qdb_attest_station_assets(__qdb_station.config) != __qdb_station_assets:",
     "        raise RuntimeError('Frozen Station data changed while instruments were loaded')",
     "    del __qdb_station_assets",
+    "    __qdb_install_station_owned_virtual_bridge()",
     "    __qdb_ip.user_ns['station'] = __qdb_station",
     "    for __qdb_name, __qdb_instrument in __qdb_station.components.items():",
     "        __qdb_ip.user_ns[__qdb_name] = __qdb_instrument",
@@ -2052,6 +2118,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     stationHealth?: DesktopStationHealth;
   } | null = null;
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
+  private readonly stationOwnedVirtualStateHost: DesktopStationOwnedVirtualStateHost | null;
   private runtimeDependencies: string[] | null = null;
   private readonly kernelImportPaths = new Map<string, string[]>();
   private kernelEnvironmentRoot: string | null = null;
@@ -2091,6 +2158,15 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       ?? (this.projectPath && !this.runtimeRootValidationError
         ? this.createProjectDeviceWriteBroker(this.projectPath)
         : null);
+    this.stationOwnedVirtualStateHost = this.projectPath
+      ? new DesktopStationOwnedVirtualStateHost(
+          join(this.projectPath, ".qdevbot", "runtime", "station-owned-virtual-state"),
+          () => {
+            const status = this.deviceWriteBroker?.getStatus();
+            return status?.normalWritesAuthorized === true && status.writesRevoked === false;
+          },
+        )
+      : null;
   }
 
   getDeviceWriteBroker(): DesktopDeviceWriteBroker {
@@ -2738,6 +2814,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     this.controlBinding = null;
     await Promise.all([...this.simulatedProviders.values()].map((provider) => provider.stop()));
     this.simulatedProviders.clear();
+    await this.stationOwnedVirtualStateHost?.stopAll();
   }
 
   async startKernel(
@@ -2797,9 +2874,15 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         throw new Error(`InstrMCP loopback port ${this.mcpPort} is already occupied; no foreign process was stopped.`);
       }
       const snapshot = this.parseStationSnapshot(projectPath, stationSnapshotId);
-      await this.providerForSnapshotId(stationSnapshotId);
+      const stationSafetyProvider = await this.providerForSnapshotId(stationSnapshotId);
       controlProvider = await this.requireSimulatedProvider(snapshot);
       const providerEndpoint = await controlProvider.start();
+      const stationOwnedVirtualEndpoint = stationSafetyProvider.virtualStateBridge
+        ? await this.requireStationOwnedVirtualStateHost().startBridge(
+            stationSnapshotId,
+            stationSafetyProvider.virtualStateBridge,
+          )
+        : null;
       // Re-open and authenticate every executable input after the asynchronous
       // provider start. The kernel receives these captured bytes, never paths
       // that could be replaced after the authorization check.
@@ -2849,6 +2932,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           QDEVBOT_DEVICE_WRITE_LEDGER_PATH: this.getDeviceWriteBroker().ledgerPath,
           QDEVBOT_DEVICE_WRITE_LOCK_PATH: this.getDeviceWriteBroker().lockPath,
           QDEVBOT_DEVICE_WRITE_KERNEL_EPOCH: String(this.getDeviceWriteBrokerStatus().epoch),
+          ...(stationOwnedVirtualEndpoint && stationSafetyProvider.virtualStateBridge ? {
+            QDEVBOT_STATION_OWNED_VIRTUAL_STATE_URL: stationOwnedVirtualEndpoint.url,
+            QDEVBOT_STATION_OWNED_VIRTUAL_STATE_TOKEN: stationOwnedVirtualEndpoint.token,
+            QDEVBOT_STATION_OWNED_VIRTUAL_STATE_BRIDGE: JSON.stringify(stationSafetyProvider.virtualStateBridge),
+          } : {}),
         },
         this.kernelEnvironmentRoot,
       );
@@ -3867,6 +3955,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       providerId: authority.providerId,
       providerRevision: authority.providerRevision,
       implementationSha256: authority.providerImplementationSha256,
+      host: this.requireStationOwnedVirtualStateHost().providerHost,
     });
     const health = await this.callSafetyProviderWithDeadline(
       "checkHealth",
@@ -4012,6 +4101,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         providerId: authority.providerId,
         providerRevision: authority.providerRevision,
         implementationSha256: authority.providerImplementationSha256,
+        host: this.requireStationOwnedVirtualStateHost().providerHost,
       });
       this.stationSafetyProviderRegistry.register({
         provider: loaded.provider,
@@ -4240,6 +4330,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const provider = new SimulatedStationProviderService(statePath);
     this.simulatedProviders.set(snapshot.snapshotId, provider);
     return provider;
+  }
+
+  private requireStationOwnedVirtualStateHost(): DesktopStationOwnedVirtualStateHost {
+    if (!this.stationOwnedVirtualStateHost) {
+      throw new Error("Project-scoped Station-owned virtual state is unavailable.");
+    }
+    return this.stationOwnedVirtualStateHost;
   }
 
   private async readFreshReadbacks(

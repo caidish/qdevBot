@@ -86,6 +86,7 @@ import {
   loadReviewedStationSafetyProviderPackage,
 } from "./station-safety-provider-package-loader.js";
 import { DesktopStationSafetyProviderPackageService } from "./station-safety-provider-package-service.js";
+import { DesktopStationOwnedVirtualStateHost } from "./station-owned-virtual-state.js";
 import { DesktopStationDriverProbeService } from "./station-driver-probe-service.js";
 import { DesktopStationConnectivityService } from "./station-connectivity-service.js";
 import { DesktopStationDriverConnectivityRunner } from "./station-driver-connectivity-runner.js";
@@ -895,6 +896,7 @@ export class DesktopAdapter {
   private readonly stationProfileRevisionService: DesktopStationProfileRevisionService;
   private readonly stationImportMigrationService: DesktopStationImportMigrationService;
   private readonly stationSafetyProviderPackageService: DesktopStationSafetyProviderPackageService;
+  private readonly stationOwnedVirtualStateHost: DesktopStationOwnedVirtualStateHost;
   private readonly stationDriverProbeReceiptVerifier: DesktopStationDriverProbeReceiptVerifier;
   private readonly stationDriverProbeRuntimeVerifier: DesktopStationDriverProbeRuntimeVerifier;
   private readonly stationDriverExecutionAuthorizationReceiptVerifier: DesktopStationDriverExecutionAuthorizationReceiptVerifier;
@@ -946,12 +948,16 @@ export class DesktopAdapter {
       ledgerPath: join(this.configService.configDirectory, "station-assistant-operations.jsonl"),
     });
     this.credentialStore = options.credentialStore ?? new DesktopCredentialStore(this.configService.configDirectory);
+    this.stationOwnedVirtualStateHost = new DesktopStationOwnedVirtualStateHost(
+      join(this.configService.configDirectory, "virtual-station-library-state"),
+    );
     this.stationHealthService = new DesktopStationHealthService({
       credentialStore: this.credentialStore,
       localProviderLoader: async (input) => (
         await loadReviewedStationSafetyProviderPackage({
           configDirectory: this.configService.configDirectory,
           ...input,
+          host: this.stationOwnedVirtualStateHost.providerHost,
         })
       ).provider,
     });
@@ -1119,6 +1125,7 @@ export class DesktopAdapter {
   /** Release every Project-owned Agent, kernel, simulator, and Jupyter process. */
   async dispose(): Promise<void> {
     await this.closeCurrentProject(true);
+    await this.stationOwnedVirtualStateHost.stopAll();
   }
 
   async handle<M extends DesktopRequestMethod>(request: DesktopRequest<M>): Promise<DesktopResponse<M>> {

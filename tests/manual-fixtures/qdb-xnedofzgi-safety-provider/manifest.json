@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "qdevbot.station-safety-provider-package/1",
+  "providerId": "qdevbot.virtual-qdb-xnedofzgi",
+  "providerRevision": "00b16fd87610636fe2ed16ca41fc655583c70e0878219faafdf1e0dbebbb318b",
+  "implementationSha256": "00b16fd87610636fe2ed16ca41fc655583c70e0878219faafdf1e0dbebbb318b",
+  "provenance": "station-owned-reviewed-package",
+  "entrypoint": "provider.mjs",
+  "reviewed": true
+}

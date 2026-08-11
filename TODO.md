@@ -9,6 +9,7 @@
 - [x] Refresh product-managed Agent workspace instructions on Desktop upgrades while preserving user memory, plans, and configuration
 - [x] Make short bounded measurements execute directly instead of forcing planner delegation and todo ceremony
 - [x] Replace an idle persistent supervisor when its attested build identity differs from the installed Desktop package
+- [x] Give reviewed virtual Station providers and their control drivers one persisted, broker-fenced state source instead of trusting fixed provider readbacks
 - [ ] Package the exact source and rerun all three Desktop Use acceptance journeys on that one build
 
 ## Phase 1: Subagent Configurations

@@ -6,6 +6,7 @@ import {
   SIMULATED_STATION_PROVIDER_REVISION,
   simulatedStationControlDescriptor,
 } from "./simulated-station-provider.js";
+import type { DesktopStationOwnedVirtualStateBridge } from "./station-owned-virtual-state.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
@@ -27,6 +28,7 @@ export interface DesktopStationSafetyStep {
 export interface DesktopStationSafetyProvider {
   readonly providerId: string;
   readonly providerRevision: string;
+  readonly virtualStateBridge?: DesktopStationOwnedVirtualStateBridge;
   checkHealth(snapshotId: string, allowIdentityQueries: boolean): Promise<{
     healthy: boolean;
     readbacks: DesktopStationSafetyReadback[];
@@ -295,9 +297,13 @@ function immutableProviderFacade(provider: DesktopStationSafetyProvider): Deskto
   const abort = provider.abort.bind(provider);
   const finalize = provider.finalize.bind(provider);
   const readFinal = provider.readFinal.bind(provider);
+  const virtualStateBridge = provider.virtualStateBridge === undefined
+    ? undefined
+    : structuredClone(provider.virtualStateBridge);
   return Object.freeze({
     providerId,
     providerRevision,
+    ...(virtualStateBridge === undefined ? {} : { virtualStateBridge }),
     checkHealth,
     abort,
     finalize,
