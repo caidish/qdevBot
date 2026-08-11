@@ -126,6 +126,23 @@ describe("DesktopStationSafetyProviderRegistry", () => {
     expect(verifyAuthorization).toHaveBeenCalledWith(authority, evidence.authorization, evidence.receipt);
   });
 
+  it("accepts an installed-package-only Station authority with no copied driver source files", () => {
+    const exact = customAuthority({ driverSourceSha256s: [] });
+    const evidence = authorization(exact);
+    const registry = new DesktopStationSafetyProviderRegistry({
+      verifyAuthorization: (authority, auth) => (
+        auth.authoritySha256 === canonicalStationSafetyAuthorityHash(authority)
+      ),
+    });
+    registry.register({
+      provider: provider(),
+      implementationSha256: exact.providerImplementationSha256,
+      provenance: "station-owned-reviewed-package",
+    });
+
+    expect(registry.resolve(exact, evidence)).not.toBeNull();
+  });
+
   it("rejects cross-Station, cross-snapshot, implementation, endpoint, and readback-set replay", () => {
     const exact = customAuthority();
     const evidence = authorization(exact);

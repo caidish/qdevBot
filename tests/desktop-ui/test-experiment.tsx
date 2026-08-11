@@ -13,11 +13,12 @@ import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/des
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
+import { fixtureStations } from "../../desktop/webview/src/transport/fixtures";
 
 afterEach(() => cleanup());
 
-async function renderWorkspace() {
-  const transport = new MockTransport({ latency: 0 });
+async function renderWorkspace(stations = fixtureStations()) {
+  const transport = new MockTransport({ latency: 0, stations });
   const client = new DesktopClient(transport);
   const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(
@@ -123,6 +124,45 @@ describe("EXP: Experiment lifecycle", () => {
         experimentId,
         kernelMode: "control",
         confirmIdentityQueries: true,
+      });
+    });
+  });
+
+  it("requires a safety acceptance record before a non-bundled Station control start", async () => {
+    const stations = fixtureStations().map((station) => station.stationId === "station-sim-01" ? {
+      ...station,
+      stationType: "local" as const,
+      executionTrustStatus: "authorized" as const,
+      safetyProvider: {
+        providerId: "qdevbot.virtual-dual-mock-dac",
+        providerRevision: "c".repeat(64),
+      },
+    } : station);
+    const { store, transport } = await renderWorkspace(stations);
+    const experimentId = store.getState().runtime!.controlExperimentId!;
+    expect(await store.stopExperiment(experimentId)).toBe(true);
+    await waitFor(() => expect(store.getState().runtime?.controlExperimentId).toBeUndefined());
+    const requestSpy = vi.spyOn(transport, "request");
+    requestSpy.mockClear();
+
+    fireEvent.click(screen.getByTestId("exp-start-control"));
+    const dialog = await screen.findByTestId("control-start-confirm");
+    const start = within(dialog).getByTestId("control-start-yes") as HTMLButtonElement;
+    expect(dialog.textContent).toContain("Safety acceptance record");
+    expect(start.disabled).toBe(true);
+
+    fireEvent.click(within(dialog).getByTestId("control-safety-confirm"));
+    fireEvent.change(within(dialog).getByTestId("control-safety-evidence"), {
+      target: { value: "Virtual MockDAC zero-state check, 2026-08-11" },
+    });
+    expect(start.disabled).toBe(false);
+    fireEvent.click(start);
+
+    await waitFor(() => {
+      const request = requestSpy.mock.calls.find(([candidate]) => candidate.method === "experiment.start")?.[0];
+      expect(request?.payload).toMatchObject({
+        confirmSafetyProvider: true,
+        manualSafetyEvidence: "Virtual MockDAC zero-state check, 2026-08-11",
       });
     });
   });

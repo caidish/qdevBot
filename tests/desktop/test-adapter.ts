@@ -26,7 +26,10 @@ import { DesktopStationRegistry, type DesktopStationSnapshot } from "../../src/d
 import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
 import type { DesktopLiveObservabilitySnapshot, DesktopRuntimeDriver } from "../../src/desktop/lifecycle-supervisor.js";
 import { LocalDesktopRuntimeDriver, normalizeMeasureItStatus } from "../../src/desktop/local-runtime-driver.js";
-import { simulatedStationControlDescriptor } from "../../src/desktop/simulated-station-provider.js";
+import {
+  SIMULATED_STATION_PROVIDER_ID,
+  simulatedStationControlDescriptor,
+} from "../../src/desktop/simulated-station-provider.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import { DesktopManagedRuntimeService, type DesktopManagedRuntimeManifest } from "../../src/desktop/managed-runtime-service.js";
 import { DesktopStationResourceService } from "../../src/desktop/station-resource-service.js";
@@ -245,7 +248,12 @@ function setup(options: {
   })}\n`);
   mkdirSync(join(agentStateDirectory, "workspace"), { recursive: true });
   const stationRegistry = new DesktopStationRegistry(join(projectPath, "test-stations"));
-  const station = stationRegistry.createSimulated(simulatedStationControlDescriptor(), "ready");
+  const customFrozenProvider = options.frozenControlDescriptor
+    && options.frozenControlDescriptor.safetyProvider.providerId !== SIMULATED_STATION_PROVIDER_ID;
+  const station = stationRegistry.createSimulated(
+    customFrozenProvider ? options.frozenControlDescriptor! : simulatedStationControlDescriptor(),
+    customFrozenProvider ? "missing-safety" : "ready",
+  );
   let stationSnapshotId: string | undefined;
   if (options.frozenControlDescriptor) {
     stationSnapshotId = "qdsnap_preserve_capable";
@@ -346,6 +354,20 @@ function setup(options: {
       failedInstruments: [],
       readbacks: { "demo_gate.dac1": 0 },
     })),
+    authorizeStationSafetyProvider: vi.fn((_stationSnapshotId, confirmation) => {
+      if (!confirmation) {
+        throw new Error("Confirm the Station safety acceptance check before starting control.");
+      }
+      return {
+        authorizationId: "qdsafety_adapter_test",
+        authoritySha256: createHash("sha256").update("adapter-safety-authority").digest("hex"),
+        manualEvidenceSha256: confirmation.manualEvidenceSha256,
+        providerId: options.frozenControlDescriptor?.safetyProvider.providerId ?? "qdevbot.test-provider",
+        providerRevision: options.frozenControlDescriptor?.safetyProvider.providerRevision
+          ?? createHash("sha256").update("adapter-test-provider").digest("hex"),
+        issued: true,
+      };
+    }),
     ...(options.liveObservability ? {
       readLiveObservability: vi.fn(async () => structuredClone(options.liveObservability!)),
     } : {}),
@@ -399,6 +421,61 @@ function setup(options: {
 }
 
 describe("DesktopAdapter", () => {
+  it("requires and hashes manual safety acceptance for a non-bundled Station before control starts", async () => {
+    const descriptor = simulatedStationControlDescriptor();
+    descriptor.safetyProvider = {
+      ...descriptor.safetyProvider,
+      providerId: "qdevbot.virtual-test-provider",
+      providerRevision: createHash("sha256").update("virtual-test-provider").digest("hex"),
+    };
+    const {
+      adapter,
+      events,
+      experiment,
+      projectPath,
+      runtimeDriver,
+    } = setup({ frozenControlDescriptor: descriptor });
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const base = {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control" as const,
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh" as const,
+    };
+
+    const refused = await adapter.handle(typedRequest("experiment.start", base));
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/confirm.*safety acceptance/i) },
+    });
+    expect(runtimeDriver.startKernel).not.toHaveBeenCalled();
+
+    const manualEvidence = "Virtual MockDAC zero-state check, 2026-08-11";
+    const started = await adapter.handle(typedRequest("experiment.start", {
+      ...base,
+      confirmSafetyProvider: true,
+      manualSafetyEvidence: manualEvidence,
+    }));
+    expect(started.ok).toBe(true);
+    expect(runtimeDriver.authorizeStationSafetyProvider).toHaveBeenLastCalledWith(
+      experiment.stationSnapshotId,
+      {
+        confirmed: true,
+        manualEvidenceSha256: createHash("sha256").update(manualEvidence).digest("hex"),
+      },
+    );
+    const audit = events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Station safety acceptance authorized"
+    ));
+    expect(audit).toMatchObject({
+      payload: { entry: { details: { plainEvidenceStored: false } } },
+    });
+    expect(JSON.stringify(audit)).not.toContain(manualEvidence);
+  });
+
   it("passes the executed identity-consent public/internal contract typecheck", () => {
     expect(() => execFileSync(
       join(process.cwd(), "node_modules", ".bin", "tsc"),

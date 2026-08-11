@@ -2392,6 +2392,8 @@ export class DesktopStore {
     model?: string,
     confirmConcurrentAnalysis = false,
     confirmIdentityQueries = false,
+    confirmSafetyProvider = false,
+    manualSafetyEvidence = "",
   ): Promise<boolean> => {
     const project = this.state.project;
     if (!project) return false;
@@ -2453,6 +2455,10 @@ export class DesktopStore {
         thinkingLevel: this.state.settings.thinkingLevel,
         ...(confirmConcurrentAnalysis ? { confirmConcurrentAnalysis: true } : {}),
         ...(confirmIdentityQueries ? { confirmIdentityQueries: true } : {}),
+        ...(confirmSafetyProvider ? {
+          confirmSafetyProvider: true,
+          manualSafetyEvidence: manualSafetyEvidence.trim(),
+        } : {}),
       });
       const currentProject = this.state.project;
       if (!currentProject || currentProject.projectId !== project.projectId) return false;

@@ -119,6 +119,17 @@ export interface DesktopRuntimeDriver {
       packageIntegrity: "verified";
     };
   }>;
+  authorizeStationSafetyProvider?(
+    stationSnapshotId: string,
+    confirmation?: { confirmed: true; manualEvidenceSha256: string },
+  ): {
+    authorizationId: string;
+    authoritySha256: string;
+    manualEvidenceSha256: string;
+    providerId: string;
+    providerRevision: string;
+    issued: boolean;
+  };
   revokeDeviceWrites?(operationId: string): Promise<unknown>;
   recoverDeviceWrites?(operationId: string): Promise<unknown>;
   previewSafetyFinalization?(

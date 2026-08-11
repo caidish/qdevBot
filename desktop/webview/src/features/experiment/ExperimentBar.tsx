@@ -16,6 +16,8 @@ export function ExperimentBar() {
   const [creating, setCreating] = useState(false);
   const [confirmStartControl, setConfirmStartControl] = useState(false);
   const [confirmIdentityQueries, setConfirmIdentityQueries] = useState(false);
+  const [confirmSafetyProvider, setConfirmSafetyProvider] = useState(false);
+  const [manualSafetyEvidence, setManualSafetyEvidence] = useState("");
   const [confirmAnalysis, setConfirmAnalysis] = useState(false);
   const [suppressAnalysisWarning, setSuppressAnalysisWarning] = useState(false);
   const [suppressionScope, setSuppressionScope] = useState<"project" | "session">("project");
@@ -44,6 +46,8 @@ export function ExperimentBar() {
     : null;
 
   const controlRunning = runtime?.controlExperimentId != null;
+  const requiresSafetyAuthorization = selectedStation?.safetyProvider?.providerId !== undefined
+    && selectedStation.safetyProvider.providerId !== "qdevbot.simulated-station";
   const controlSessionId = project.experiments
     .find((item) => item.experimentId === runtime?.controlExperimentId)
     ?.sessions.slice().reverse().find((session) => session.kernelMode === "control" && session.status === "running")?.sessionId;
@@ -61,6 +65,8 @@ export function ExperimentBar() {
     const owner = runtime?.controlExperimentId;
     if (!owner) {
       setConfirmIdentityQueries(false);
+      setConfirmSafetyProvider(false);
+      setManualSafetyEvidence("");
       setConfirmStartControl(true);
       return;
     }
@@ -146,16 +152,58 @@ export function ExperimentBar() {
               Off by default. Consent is bound to this exact Session and frozen Station. It permits no setting,
               reset, or network-scan commands.
             </p>
+            {requiresSafetyAuthorization && (
+              <>
+                <label className="qdb-dialog-check">
+                  <input
+                    type="checkbox"
+                    checked={confirmSafetyProvider}
+                    onChange={(event) => setConfirmSafetyProvider(event.target.checked)}
+                    data-testid="control-safety-confirm"
+                  />
+                  I confirm this Station&apos;s independent safety Provider has passed the applicable lab or virtual-Station acceptance check.
+                </label>
+                <label className="qdb-field">
+                  <span>Safety acceptance record</span>
+                  <input
+                    value={manualSafetyEvidence}
+                    onChange={(event) => setManualSafetyEvidence(event.target.value)}
+                    placeholder="For example: LAB-2026-0811 or virtual zero-state check"
+                    maxLength={500}
+                    data-testid="control-safety-evidence"
+                  />
+                </label>
+                <p className="qdb-panel-note">
+                  Desktop stores only a SHA-256 fingerprint of this note and binds it to the exact frozen Station snapshot.
+                </p>
+              </>
+            )}
             <div className="qdb-panel-actions">
               <button className="qdb-button qdb-button--primary" onClick={async () => {
                 const consent = confirmIdentityQueries;
+                const safetyConfirmed = confirmSafetyProvider;
+                const safetyEvidence = manualSafetyEvidence;
                 setConfirmStartControl(false);
                 setConfirmIdentityQueries(false);
-                await store.startExperiment(experiment, "control", undefined, false, consent);
-              }} data-testid="control-start-yes">Start control</button>
+                setConfirmSafetyProvider(false);
+                setManualSafetyEvidence("");
+                await store.startExperiment(
+                  experiment,
+                  "control",
+                  undefined,
+                  false,
+                  consent,
+                  safetyConfirmed,
+                  safetyEvidence,
+                );
+              }} disabled={requiresSafetyAuthorization && (
+                !confirmSafetyProvider || manualSafetyEvidence.trim().length === 0
+              )} data-testid="control-start-yes">Start control</button>
               <button className="qdb-button" onClick={() => {
                 setConfirmStartControl(false);
                 setConfirmIdentityQueries(false);
+                setConfirmSafetyProvider(false);
+                setManualSafetyEvidence("");
               }} data-testid="control-start-no">Cancel</button>
             </div>
           </div>

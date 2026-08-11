@@ -198,7 +198,6 @@ function validAuthority(authority: DesktopStationSafetyProviderAuthority): boole
       typeof authority.credentialRef === "string" && CREDENTIAL_REF.test(authority.credentialRef)
     ))
     && Array.isArray(authority.driverSourceSha256s)
-    && authority.driverSourceSha256s.length > 0
     && authority.driverSourceSha256s.length <= 1_000
     && authority.driverSourceSha256s.every((value) => SHA256.test(value))
     && new Set(authority.driverSourceSha256s).size === authority.driverSourceSha256s.length

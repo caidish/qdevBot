@@ -1522,6 +1522,8 @@ export interface DesktopRequestPayloads {
     profile?: DesktopAgentProfile;
     confirmConcurrentAnalysis?: boolean;
     confirmIdentityQueries?: boolean;
+    confirmSafetyProvider?: boolean;
+    manualSafetyEvidence?: string;
   };
   "experiment.stop": { projectId: string; experimentId: string; preserveDeclaredState?: boolean };
   "experiment.stop.preview": { projectId: string; experimentId: string };

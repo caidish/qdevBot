@@ -3753,6 +3753,55 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     };
   }
 
+  authorizeStationSafetyProvider(
+    stationSnapshotId: string,
+    confirmation?: { confirmed: true; manualEvidenceSha256: string },
+  ): {
+    authorizationId: string;
+    authoritySha256: string;
+    manualEvidenceSha256: string;
+    providerId: string;
+    providerRevision: string;
+    issued: boolean;
+  } {
+    if (!this.projectPath || !this.configDirectory) {
+      throw new Error("Trusted Project and QDevBot config are required for Station safety authorization.");
+    }
+    const { snapshot, descriptor } = this.parseStationSnapshotAuthority(this.projectPath, stationSnapshotId);
+    if (
+      descriptor.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
+      && descriptor.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION
+    ) {
+      throw new Error("The bundled simulated Station does not require a manual safety authorization.");
+    }
+    const authority = this.stationSafetyAuthority(snapshot, descriptor);
+    const service = new DesktopStationSafetyProviderAuthorizationService({
+      configDirectory: this.configDirectory,
+      projectPath: this.projectPath,
+    });
+    const existing = service.find(authority);
+    const evidence = existing ?? (() => {
+      if (!confirmation) {
+        throw new Error(
+          "Confirm that this virtual or laboratory Station passed its safety acceptance check and provide the acceptance record before starting control.",
+        );
+      }
+      return service.issue({
+        authority,
+        manualEvidenceSha256: confirmation.manualEvidenceSha256,
+        confirmed: confirmation.confirmed,
+      });
+    })();
+    return {
+      authorizationId: evidence.authorization.authorizationId,
+      authoritySha256: evidence.authorization.authoritySha256,
+      manualEvidenceSha256: evidence.authorization.manualEvidenceSha256,
+      providerId: evidence.authorization.providerId,
+      providerRevision: evidence.authorization.providerRevision,
+      issued: existing === null,
+    };
+  }
+
   private callSafetyProviderWithDeadline<T>(
     phase: "abort" | "finalize" | "read-final" | "checkHealth",
     action: () => Promise<T>,

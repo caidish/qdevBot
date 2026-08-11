@@ -1469,6 +1469,58 @@ export class DesktopAdapter {
               endpoint: snapshot.endpoint,
             }, experiment.experimentId);
           }
+          if (payload.kernelMode === "control" && experiment.stationSnapshotId) {
+            const libraryProvider = experiment.stationId
+              ? this.requireStationRegistry().get(experiment.stationId).safetyProvider
+              : undefined;
+            if (libraryProvider?.providerId !== undefined && libraryProvider.providerId !== SIMULATED_STATION_PROVIDER_ID) {
+              const provider = this.frozenSafetyProviderTuple(experiment.experimentId);
+              if (
+                provider.providerId !== libraryProvider.providerId
+                || provider.providerRevision !== libraryProvider.providerRevision
+              ) {
+                throw new Error("The frozen Station safety Provider no longer matches its Station Library authority.");
+              }
+              const authorize = this.runtimeDriver?.authorizeStationSafetyProvider;
+              if (!authorize) {
+                throw new Error("The Desktop runtime cannot record Station safety acceptance.");
+              }
+              let confirmation: { confirmed: true; manualEvidenceSha256: string } | undefined;
+              if (payload.confirmSafetyProvider === true) {
+                if (typeof payload.manualSafetyEvidence !== "string") {
+                  throw new Error("Enter the safety acceptance record before starting control.");
+                }
+                const manualEvidence = payload.manualSafetyEvidence.trim();
+                if (
+                  manualEvidence.length === 0
+                  || manualEvidence.length > 500
+                  || /[\u0000-\u001f\u007f]/.test(manualEvidence)
+                ) {
+                  throw new Error("The safety acceptance record must be 1–500 printable characters.");
+                }
+                confirmation = {
+                  confirmed: true,
+                  manualEvidenceSha256: createHash("sha256").update(manualEvidence).digest("hex"),
+                };
+              }
+              const authorization = authorize.call(
+                this.runtimeDriver,
+                experiment.stationSnapshotId,
+                confirmation,
+              );
+              if (authorization.issued) {
+                this.appendAudit("consent", "Station safety acceptance authorized", {
+                  stationSnapshotId: experiment.stationSnapshotId,
+                  authorizationId: authorization.authorizationId,
+                  authoritySha256: authorization.authoritySha256,
+                  manualEvidenceSha256: authorization.manualEvidenceSha256,
+                  providerId: provider.providerId,
+                  providerRevision: provider.providerRevision,
+                  plainEvidenceStored: false,
+                }, experiment.experimentId);
+              }
+            }
+          }
           const existingSessionIds = new Set(experiment.sessions.map((session) => session.sessionId));
           const emitAuthoritativeProject = (sessionId: string | null): void => {
             this.emitWithContext(

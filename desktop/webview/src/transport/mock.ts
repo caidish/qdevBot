@@ -86,6 +86,7 @@ export interface MockTransportOptions {
   stationCatalog?: DesktopStationAssistantCatalog;
   models?: DesktopResponsePayloads["model.list"]["models"];
   safetyProviderPackages?: DesktopResponsePayloads["station.safetyProvider.package.list"]["packages"];
+  stations?: DesktopStationSummary[];
 }
 
 // ---------- Station Assistant fixtures (drafts / drivers / reviews / previews) ----------
@@ -314,7 +315,7 @@ export class MockTransport implements DesktopTransport {
     paramFilter: { enabled: true, drivers: {} },
   };
   private runtime = fixtureRuntime();
-  private readonly stations = fixtureStations();
+  private readonly stations: DesktopStationSummary[];
   private recents = fixtureRecentProjects();
   private layouts = new Map<string, DesktopDashboardLayout>();
   private templates = new Map<string, DesktopDashboardTemplate>();
@@ -405,6 +406,7 @@ export class MockTransport implements DesktopTransport {
     this.stationCatalog = structuredClone(options.stationCatalog ?? fixtureStationCatalog());
     this.modelCatalog = structuredClone(options.models ?? fixtureModels().models);
     this.safetyProviderPackages = structuredClone(options.safetyProviderPackages ?? []);
+    this.stations = structuredClone(options.stations ?? fixtureStations());
   }
 
   onEvent(listener: (event: DesktopEvent) => void): () => void {
