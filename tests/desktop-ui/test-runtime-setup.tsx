@@ -88,6 +88,18 @@ describe("RUN: Runtime Setup", () => {
     expect(screen.getByTestId("runtime-setup-error").textContent).toContain("bundle is missing or corrupt");
   });
 
+  it("RUN-3b updates an older valid release without presenting it as damage", async () => {
+    const { store, transport } = await renderIdleSettings();
+    transport.setManagedState("update-available");
+    await store.loadRuntimeSetup();
+
+    expect(screen.getByTestId("managed-state").textContent).toBe("update available");
+    expect(screen.queryByTestId("managed-repair")).toBeNull();
+    fireEvent.click(screen.getByTestId("managed-update"));
+    await waitFor(() => expect(store.getState().runtimeSetup.managed?.state).toBe("ready"));
+    await screen.findByText(/updated/);
+  });
+
   it("RUN-4 repair requires an explicit second confirmation", async () => {
     const { store } = await renderIdleSettings();
     fireEvent.click(screen.getByTestId("managed-repair"));

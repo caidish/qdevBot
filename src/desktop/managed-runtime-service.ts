@@ -40,7 +40,7 @@ export interface DesktopManagedRuntimeManifest {
 }
 
 export interface DesktopManagedRuntimeStatus {
-  state: "bundle-missing" | "not-installed" | "ready" | "invalid";
+  state: "bundle-missing" | "not-installed" | "update-available" | "ready" | "invalid";
   managedPath: string;
   runtimeId?: string;
   releasePath?: string;
@@ -249,8 +249,16 @@ export class DesktopManagedRuntimeService {
       if (!lstatSync(this.managedPath).isSymbolicLink()) throw new Error("Managed runtime activation path is not an atomic release link.");
       const releasePath = realpathSync(this.managedPath);
       const canonicalReleasesPath = realpathSync(this.releasesPath);
-      const canonicalExpectedRelease = realpathSync(expectedRelease);
-      if (!within(canonicalReleasesPath, releasePath) || releasePath !== canonicalExpectedRelease) {
+      if (!within(canonicalReleasesPath, releasePath)) throw new Error("Managed runtime activation resolves outside its release directory.");
+      if (!pathExists(expectedRelease)) {
+        const versions = this.probeRelease(releasePath, manifest);
+        return {
+          state: "update-available", managedPath: this.managedPath, runtimeId: manifest.runtimeId,
+          releasePath: expectedRelease, manifestHash: hash, versions,
+          issues: ["A newer packaged managed runtime is available."],
+        };
+      }
+      if (releasePath !== realpathSync(expectedRelease)) {
         throw new Error("Managed runtime activation does not match the packaged manifest.");
       }
       const versions = this.verifyRelease(releasePath, manifest);
@@ -325,6 +333,20 @@ export class DesktopManagedRuntimeService {
     if (!within(canonicalReleasesPath, canonical)) {
       throw new Error("Managed runtime release resolves outside its release directory.");
     }
+    const versions = this.probeRelease(canonical, manifest);
+    this.verifyTree(canonical, manifest.files);
+    for (const [name, expected] of Object.entries(manifest.versions)) {
+      if (versions[name] !== expected) throw new Error(`Managed runtime ${name} version mismatch: expected ${expected}, received ${versions[name] ?? "missing"}.`);
+    }
+    return versions;
+  }
+
+  private probeRelease(releasePath: string, manifest: DesktopManagedRuntimeManifest): Record<string, string> {
+    const canonical = realpathSync(releasePath);
+    const canonicalReleasesPath = realpathSync(this.releasesPath);
+    if (!within(canonicalReleasesPath, canonical)) {
+      throw new Error("Managed runtime release resolves outside its release directory.");
+    }
     const pythonPath = resolve(canonical, validateRelativePath(manifest.pythonRelativePath, "Managed runtime Python path"));
     if (!within(canonical, pythonPath) || !existsSync(pythonPath) || !statSync(pythonPath).isFile()) {
       throw new Error("Managed runtime Python executable is missing.");
@@ -334,16 +356,12 @@ export class DesktopManagedRuntimeService {
     } catch {
       throw new Error("Managed runtime Python executable is not executable.");
     }
-    this.verifyTree(canonical, manifest.files);
     const result = this.probeRunner(pythonPath);
     const versions: Record<string, string> = { python: result.pythonVersion };
     for (const name of REQUIRED_PACKAGES) {
       const version = result.packages[name];
       if (!version) throw new Error(`Managed runtime package is missing: ${name}.`);
       versions[name] = version;
-    }
-    for (const [name, expected] of Object.entries(manifest.versions)) {
-      if (versions[name] !== expected) throw new Error(`Managed runtime ${name} version mismatch: expected ${expected}, received ${versions[name] ?? "missing"}.`);
     }
     return versions;
   }

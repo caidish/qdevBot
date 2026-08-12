@@ -4,13 +4,14 @@ import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 const STATE_BADGE: Record<string, { label: string; className: string }> = {
   "bundle-missing": { label: "bundle missing", className: "qdb-tag--warn" },
   "not-installed": { label: "not installed", className: "qdb-tag--warn" },
+  "update-available": { label: "update available", className: "qdb-tag--warn" },
   ready: { label: "ready", className: "qdb-tag--ok" },
   invalid: { label: "invalid", className: "qdb-tag--warn" },
 };
 
 /**
  * Runtime Setup (PRD managed-runtime loop): precise managed-runtime state
- * (bundle-missing / not-installed / ready / invalid) with versions, manifest
+ * (bundle-missing / not-installed / update-available / ready / invalid) with versions, manifest
  * hash and managed path; live install progress; two-step explicit repair;
  * managed/Conda/venv discovery, probe and selection. While a Project runtime
  * is active, mutations are disabled and the backend's refusal reason is
@@ -90,6 +91,17 @@ export function RuntimeSetupSection() {
                 data-testid="managed-install"
               >
                 {installing ? "Installing…" : "Install managed runtime"}
+              </button>
+            )}
+            {managed.state === "update-available" && (
+              <button
+                className="qdb-button qdb-button--primary"
+                disabled={installing || runtimeActive}
+                title={runtimeActive ? activeReason : undefined}
+                onClick={() => store.installManagedRuntime({ repair: false })}
+                data-testid="managed-update"
+              >
+                {installing ? "Updating…" : "Update managed runtime"}
               </button>
             )}
             {(managed.state === "ready" || managed.state === "invalid") && (

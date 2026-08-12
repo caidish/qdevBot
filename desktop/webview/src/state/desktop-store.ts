@@ -3183,6 +3183,7 @@ export class DesktopStore {
   /** Install (or repair) the managed runtime. Repair always carries the
    * explicit confirmation; the backend refuses without it. */
   installManagedRuntime = async (options: { repair: boolean; confirmRepair?: boolean }): Promise<boolean> => {
+    const previousState = this.state.runtimeSetup.managed?.state;
     this.set({ runtimeSetup: { ...this.state.runtimeSetup, installing: true, error: null } });
     try {
       const { runtime, environment } = await this.client.call("runtime.managed.install", {
@@ -3199,7 +3200,10 @@ export class DesktopStore {
           ),
         },
       });
-      this.pushToast("success", options.repair ? "Runtime repaired" : "Runtime installed", runtime.runtimeId ?? runtime.managedPath);
+      const title = options.repair
+        ? "Runtime repaired"
+        : previousState === "update-available" ? "Runtime updated" : "Runtime installed";
+      this.pushToast("success", title, runtime.runtimeId ?? runtime.managedPath);
       return true;
     } catch (error) {
       this.set({ runtimeSetup: { ...this.state.runtimeSetup, installing: false, error: describeError(error) } });
@@ -3270,7 +3274,7 @@ export class DesktopStore {
       if (await this.installManagedRuntime({ repair: false })) return;
       throw new Error(this.state.runtimeSetup.error ?? "The managed Desktop runtime could not be installed.");
     }
-    if (runtime.state === "ready") {
+    if (runtime.state === "ready" || runtime.state === "update-available") {
       if (await this.selectEnvironment("managed", runtime.managedPath)) return;
       throw new Error(this.state.runtimeSetup.error ?? "The managed Desktop runtime could not be selected.");
     }

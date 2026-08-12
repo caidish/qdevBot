@@ -1297,7 +1297,7 @@ export interface DesktopRuntimeFingerprint {
 }
 
 export interface DesktopManagedRuntimeSummary {
-  state: "bundle-missing" | "not-installed" | "ready" | "invalid";
+  state: "bundle-missing" | "not-installed" | "update-available" | "ready" | "invalid";
   managedPath: string;
   runtimeId?: string;
   releasePath?: string;

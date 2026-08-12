@@ -25,16 +25,18 @@ export function fixtureManagedRuntime(state: DesktopManagedRuntimeSummary["state
   return {
     state,
     managedPath: "/Users/scientist/.qdevbot/runtime/py311",
-    runtimeId: state === "ready" ? "qdevbot-runtime-2026.07" : undefined,
+    runtimeId: state === "ready" || state === "update-available" ? "qdevbot-runtime-2026.07" : undefined,
     releasePath: "/Users/scientist/.qdevbot/runtime/releases/qdevbot-runtime-2026.07.tar.gz",
-    manifestHash: state === "ready" ? "sha256:runtime-manifest-9f2c" : undefined,
+    manifestHash: state === "ready" || state === "update-available" ? "sha256:runtime-manifest-9f2c" : undefined,
     versions:
-      state === "ready"
+      state === "ready" || state === "update-available"
         ? { python: "3.11.9", qcodes: "0.56.0", instrmcp: "2.4.3", jupyterlab: "4.2.5" }
         : {},
     issues:
       state === "invalid"
         ? ["manifest hash mismatch", "python binary missing"]
+        : state === "update-available"
+          ? ["A newer packaged managed runtime is available."]
         : state === "bundle-missing"
           ? ["runtime bundle not found at the release path"]
           : [],

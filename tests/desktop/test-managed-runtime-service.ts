@@ -97,7 +97,7 @@ function makeFixture(options: { omitMarkerAttestation?: boolean; escapingLink?: 
     probeRunner: compatibleProbe,
     onProgress: (event) => progress.push(event),
   });
-  return { root, bundle, managedPath, manifestPath, archivePath, manifest, progress, service };
+  return { root, source, bundle, managedPath, manifestPath, archivePath, manifest, progress, service };
 }
 
 describe("DesktopManagedRuntimeService", () => {
@@ -136,6 +136,29 @@ describe("DesktopManagedRuntimeService", () => {
     expect(() => fixture.service.install({ repair: true })).toThrow(/explicit confirmation/i);
     expect(fixture.service.install({ repair: true, confirmRepair: true }).state).toBe("ready");
     expect(readdirSync(dirname(installed.releasePath!)).some((name) => name.includes(".replaced-"))).toBe(true);
+  });
+
+  it("reports an active older release as update-available and switches atomically without repair", () => {
+    const fixture = makeFixture();
+    const installed = fixture.service.install();
+    const oldRelease = installed.releasePath!;
+    const markerPath = join(fixture.source, "share", "marker.txt");
+    writeFileSync(markerPath, "qdevbot-managed-runtime-v2\n", "utf8");
+    fixture.manifest.files["share/marker.txt"] = { sha256: sha256(markerPath) };
+    rmSync(fixture.archivePath);
+    execFileSync("tar", ["-czf", fixture.archivePath, "-C", fixture.source, "."]);
+    fixture.manifest.archiveSha256 = sha256(fixture.archivePath);
+    writeFileSync(fixture.manifestPath, `${JSON.stringify(fixture.manifest, null, 2)}\n`, "utf8");
+
+    const available = fixture.service.status();
+    expect(available).toMatchObject({ state: "update-available" });
+    expect(available.releasePath).not.toBe(oldRelease);
+
+    const updated = fixture.service.install();
+    expect(updated).toMatchObject({ state: "ready" });
+    expect(realpathSync(available.releasePath!)).toBe(updated.releasePath);
+    expect(realpathSync(fixture.managedPath)).toBe(updated.releasePath);
+    expect(lstatSync(oldRelease).isDirectory()).toBe(true);
   });
 
   it("reports a broken activation link as invalid and repairs it only when confirmed", () => {
