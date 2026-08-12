@@ -136,7 +136,7 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   3. Ask the real Agent to perform a small reversible simulated gate experiment and return the gate to its initial value.
   4. Verify Agent/tool output, notebook content, and Compact Flow in the packaged UI.
 - **Expected**: Startup immediately shows visible progress and rejects duplicate starts. A fresh Agent Session starts without replaying the failed Session; the simulated measurement completes within declared limits; the notebook shows executable evidence; Compact Flow renders a concise cell view without an error; Stop removes the Jupyter child frame without misreporting a workspace-renderer crash.
-- [x] Passed — packaged Desktop Use on 2026-08-12. Real `openai/gpt-5.6-luna` (`xhigh`) Session `b2b22756…` completed a reversible 49-point simulated gate sweep with visible Thinking and Agent output. The executed notebook and Compact Flow both rendered usable evidence. Stop completed without a false runtime failure, and reopening preserved the stopped Session instead of creating a replacement.
+- [x] Passed — reverified with Desktop Computer Use on final package commit `b8e853ed` on 2026-08-12. The existing `openai/gpt-5.6-luna` (`xhigh`) conversation, Thinking, tool calls, Markdown/LaTeX, executed Notebook and Compact Flow all restored. Continuing the same Session created control segment `f267a5e1…`, automatically connected InstrMCP, produced a new live/cached-with-fresh-health `0 V` readback, and completed safety finalization. No new `Agent failed`, recovery lock or archive-immutability error appeared.
 
 ## Test: Home-to-Project journey with local MockDAC Station YAML
 - **Precondition**: `~/instrMCP/config/station.yaml`, its local QCoDeS mock drivers, the packaged app, and an already configured real model credential.
@@ -146,16 +146,17 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   3. Start a fresh control Agent and run a small reversible experiment across the two MockDAC devices, keeping every value inside the YAML limits.
   4. Verify successful Agent conversation, notebook evidence, and Compact Flow rendering.
 - **Expected**: The Station is registered from the real file, its completed promoted revision is the normal Library entry while the raw setup source stays recoverable behind an explicit toggle, the new Project and Experiment use its frozen revision, the Agent completes a safe mock-DAC experiment without searching for nonexistent write tools or using `time.sleep()`, and Jupyter/Compact Flow show the result without errors.
-- [x] Passed — packaged Desktop Use on 2026-08-12. Imported `~/instrMCP/config/station.yaml`, created a new Station, Project, Experiment, and real `openai/gpt-5.6-luna` (`xhigh`) Session `78c6…`. The Agent completed an 81-point opposite-direction two-DAC sweep, returned both DACs to `0 V`, produced an executed notebook, and rendered Compact Flow without an error. Stop completed and preserved the stopped Session.
+- [x] Passed — reverified with Desktop Computer Use on final package commit `b8e853ed` on 2026-08-12. The Project created from `~/instrMCP/config/station.yaml` reopened without repair. The real `openai/gpt-5.6-luna` (`xhigh`) history retained Thinking, tool calls and its Markdown result table. Notebook and Compact Flow showed five paired `.set()`/`.get()` measurements with zero readback sum and final `DAC1=0 V`, `DAC2=0 V`. Continuing the same Session automatically connected InstrMCP, read both channels at `0 V`, and completed safety finalization.
 
 ## Test: New benchmark Project with QDB_XNEDOFZGI Station YAML
 - **Precondition**: `/Volumes/RandomData/Release/qdevbench-delivery_batch_extra/benchmark_deliver/QDB_XNEDOFZGI/station.yaml`, its packaged data/driver dependencies, the packaged app, and an already configured real model credential.
 - **Steps**:
   1. Return to Welcome and register a separate new Station from the benchmark YAML using Desktop Computer Use.
   2. Create a completely new Project and Experiment bound to that Station.
-  3. Start a fresh control Agent and run a conservative barrier-voltage/crosstalk characterization inside declared limits.
-  4. Verify conversation, instrument/tool evidence, notebook output, and Compact Flow rendering.
-- **Expected**: The benchmark Station resolves its exact driver and data dependency, the new Project freezes it, the Agent treats the registered virtual safety provider as the applicable acceptance basis, performs a bounded matched-condition experiment with finite preflights, and notebook plus Compact Flow show usable evidence without errors.
+  3. Start a fresh control Agent. Compare `barrier_compensation="0"` and `"1"` using `barrier_voltage_V=0.05..0.25 V` at 51 points and `extra_barrier_angle_rad=[0.01, 0.20, 1.50, 3.00] rad`; read `readout_expectation` at every point and extract each linecut's voltage-axis phase shift.
+  4. In a `finally` cleanup, restore and freshly read back `barrier_voltage_V=0.05 V`, `extra_barrier_angle_rad=0.0068546974984071 rad`, and `barrier_compensation="0"`.
+  5. Verify conversation, instrument/tool evidence, notebook output, and Compact Flow rendering; stop, close, reopen, and confirm the same Session and evidence remain available.
+- **Expected**: The benchmark Station resolves its exact driver and data dependency, and the new Project freezes it. The uncompensated linecuts shift systematically with the neighboring B6 pulse: phase span is at least `5 mV`. The compensated phase span is at most `2 mV`, and the fitted phase trend is suppressed by at least `3x`; raw amplitudes need not match point by point. The Notebook and Compact Flow show the acquired grid, plots, phase extraction, conclusion and all three final readbacks without errors. Stop and reopen preserve the completed Session without replay.
 - [ ] Pending — rerun from Home on the newly packaged build after the 2026-08-12 virtual-Station, selector-domain, and QCoDeS analysis guidance fixes.
 
 ### Results
