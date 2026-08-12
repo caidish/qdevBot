@@ -496,18 +496,6 @@ describe("PKG-UI: imported installed-package Station journey", () => {
       expect(within(assistant).getByTestId(`imported-binding-status-${INSTRUMENT}`).textContent).toBe("driver ready");
     });
     expect(within(assistant).getByTestId("assistant-import-migration-status").textContent).toContain("ready");
-    const draftId = store.getState().assistant.wizard.draft!.draftId;
-    await act(async () => {
-      await store.wizardLoadDraft(draftId);
-    });
-    expect(store.getState().assistant.wizard.installedPackageCapabilities).toEqual({});
-    fireEvent.click(within(assistant).getByTestId("assistant-continue"));
-    await within(assistant).findByTestId("model-editor");
-    fireEvent.click(within(assistant).getByTestId("assistant-continue"));
-    await within(assistant).findByTestId("capability-panel");
-    expect(within(assistant).getByTestId("capability-progress").textContent).toContain("1 of 1 instruments reviewed");
-    expect(within(assistant).getByTestId(`capability-package-reviewed-${INSTRUMENT}`).textContent).toContain("hardware access");
-    fireEvent.click(within(assistant).getByTestId("assistant-continue"));
     const preview = await within(assistant).findByTestId("preview-panel");
     expect((within(preview).getByTestId("preview-generate") as HTMLButtonElement).disabled).toBe(false);
     expect(within(preview).getByTestId("preview-health-readback").textContent).toContain("ch01.voltage");

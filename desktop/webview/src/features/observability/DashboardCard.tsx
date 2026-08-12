@@ -1,7 +1,14 @@
 import { useDesktopState, type DashboardCard, type MeasurementState } from "../../state/desktop-store";
 
 /** Parse a persisted card source. The picker owns these internal keys; users never type them. */
-export function parseCardSource(source: string): { kind: "measurement" | "instrument" | "station"; id?: string; channel?: string } {
+export function parseCardSource(source: string): {
+  kind: "measurement" | "instrument" | "mapping" | "station";
+  id?: string;
+  channel?: string;
+  x?: string;
+  y?: string;
+  value?: string;
+} {
   if (source.startsWith("measurement:")) {
     const [id, channel] = source.slice("measurement:".length).split("#");
     return { kind: "measurement", id, channel };
@@ -10,7 +17,17 @@ export function parseCardSource(source: string): { kind: "measurement" | "instru
     const [id, channel] = source.slice("instrument:".length).split("#");
     return { kind: "instrument", id, channel };
   }
+  if (source.startsWith("mapping:")) {
+    const [x, y, value] = source.slice("mapping:".length).split("|").map((part) => decodeURIComponent(part));
+    return { kind: "mapping", x, y, value };
+  }
   return { kind: "station" };
+}
+
+function channelMatches(channel: string, parameterPath: string | undefined): boolean {
+  if (!parameterPath) return false;
+  const parameter = parameterPath.split("#").at(-1) ?? parameterPath;
+  return channel === parameterPath || channel === parameter || channel.endsWith(`.${parameter}`);
 }
 
 function Sparkline({ points, testId }: { points: Array<{ x: number; y: number }>; testId: string }) {
@@ -146,6 +163,23 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
     if (map) {
       body = <HeatMap map={map} testId={`card-body-${card.cardId}`} />;
       meta = `measurement:${source.id}`;
+    }
+  } else if (card.kind === "map-2d" && source.kind === "mapping") {
+    const map = Object.values(measurements).find((measurement) => (
+      measurement.map &&
+      channelMatches(measurement.map.xChannel, source.x) &&
+      channelMatches(measurement.map.yChannel, source.y) &&
+      channelMatches(measurement.map.valueChannel, source.value)
+    ))?.map;
+    if (map) {
+      body = <HeatMap map={map} testId={`card-body-${card.cardId}`} />;
+      meta = `${map.width} × ${map.height}`;
+    } else {
+      body = (
+        <span className="qdb-empty-hint">
+          Waiting for a map of {source.x} × {source.y} → {source.value}…
+        </span>
+      );
     }
   } else if (card.kind === "reading" && source.kind === "instrument" && source.id) {
     const instrument = ownsControl ? instruments.byId[source.id] : undefined;

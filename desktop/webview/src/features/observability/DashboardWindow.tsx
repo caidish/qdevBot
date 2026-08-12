@@ -39,6 +39,10 @@ export function DashboardWindow() {
   const [parameter, setParameter] = useState("");
   const [measurementId, setMeasurementId] = useState("");
   const [channel, setChannel] = useState("");
+  const [mapSourceMode, setMapSourceMode] = useState<"station" | "measurement">("station");
+  const [mapX, setMapX] = useState("");
+  const [mapY, setMapY] = useState("");
+  const [mapValue, setMapValue] = useState("");
   const [statusSource, setStatusSource] = useState("station:current");
   const [templateName, setTemplateName] = useState("");
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
@@ -86,6 +90,23 @@ export function DashboardWindow() {
   const seriesChannels = Object.keys(selectedMeasurementState?.series ?? {});
   const selectedChannel = seriesChannels.includes(channel) ? channel : seriesChannels[0] ?? "";
   const map = selectedMeasurementState?.map;
+  const stationParameters = instrumentOptions.flatMap((instrument) => instrument.parameters
+    .filter((candidate) => candidate !== "IDN")
+    .map((candidate) => ({
+      value: `${instrument.id}#${candidate}`,
+      label: `${instrument.label} · ${candidate}`,
+    })));
+  const selectedMapX = stationParameters.some((candidate) => candidate.value === mapX)
+    ? mapX
+    : stationParameters[0]?.value ?? "";
+  const selectedMapY = stationParameters.some((candidate) => candidate.value === mapY && candidate.value !== selectedMapX)
+    ? mapY
+    : stationParameters.find((candidate) => candidate.value !== selectedMapX)?.value ?? "";
+  const selectedMapValue = stationParameters.some((candidate) => (
+    candidate.value === mapValue && candidate.value !== selectedMapX && candidate.value !== selectedMapY
+  ))
+    ? mapValue
+    : stationParameters.find((candidate) => candidate.value !== selectedMapX && candidate.value !== selectedMapY)?.value ?? "";
 
   let source = "";
   let defaultTitle = "";
@@ -98,9 +119,12 @@ export function DashboardWindow() {
   } else if (kind === "time-series" && selectedMeasurementId && selectedChannel) {
     source = `measurement:${selectedMeasurementId}#${selectedChannel}`;
     defaultTitle = selectedChannel;
-  } else if (kind === "map-2d" && selectedMeasurementId && map) {
+  } else if (kind === "map-2d" && mapSourceMode === "measurement" && selectedMeasurementId && map) {
     source = `measurement:${selectedMeasurementId}`;
     defaultTitle = `${map.xChannel} × ${map.yChannel} → ${map.valueChannel}`;
+  } else if (kind === "map-2d" && mapSourceMode === "station" && selectedMapX && selectedMapY && selectedMapValue) {
+    source = `mapping:${[selectedMapX, selectedMapY, selectedMapValue].map(encodeURIComponent).join("|")}`;
+    defaultTitle = `${selectedMapX} × ${selectedMapY} → ${selectedMapValue}`;
   } else if (kind === "status") {
     source = statusSource;
     defaultTitle = statusSource === "station:current"
@@ -114,7 +138,7 @@ export function DashboardWindow() {
     if (!source) {
       setCardError(
         kind === "map-2d"
-          ? "No 2D measurement is available yet. Run or load a measurement with X, Y, and value channels first."
+          ? "Choose two Station sweep parameters and one measured value, or select an existing 2D measurement."
           : kind === "time-series"
             ? "No measured channel is available yet. Run or load a measurement first."
             : kind === "progress"
@@ -282,7 +306,24 @@ export function DashboardWindow() {
                     </label>
                   </>
                 )}
-                {(kind === "progress" || kind === "time-series" || kind === "map-2d") && (
+                {kind === "map-2d" && (
+                  <label>
+                    Data source
+                    <select
+                      className="qdb-input"
+                      value={mapSourceMode}
+                      onChange={(event) => {
+                        setMapSourceMode(event.target.value as "station" | "measurement");
+                        setCardError(null);
+                      }}
+                      data-testid="dashboard-map-source-mode"
+                    >
+                      <option value="station">Current Station parameters</option>
+                      <option value="measurement">Existing 2D measurement</option>
+                    </select>
+                  </label>
+                )}
+                {(kind === "progress" || kind === "time-series" || (kind === "map-2d" && mapSourceMode === "measurement")) && (
                   <label>
                     Measurement
                     <select
@@ -310,6 +351,33 @@ export function DashboardWindow() {
                     </select>
                   </label>
                 )}
+                {kind === "map-2d" && mapSourceMode === "station" && (
+                  <>
+                    {([
+                      ["X sweep", selectedMapX, setMapX, "dashboard-map-x"],
+                      ["Y sweep", selectedMapY, setMapY, "dashboard-map-y"],
+                      ["Measured value", selectedMapValue, setMapValue, "dashboard-map-value"],
+                    ] as const).map(([label, value, setter, testId]) => (
+                      <label key={testId}>
+                        {label}
+                        <select
+                          className="qdb-input"
+                          value={value}
+                          onChange={(event) => {
+                            setter(event.target.value);
+                            setCardError(null);
+                          }}
+                          data-testid={testId}
+                        >
+                          {stationParameters.length === 0 && <option value="">No Station parameters available</option>}
+                          {stationParameters.map((candidate) => (
+                            <option key={candidate.value} value={candidate.value}>{candidate.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                    ))}
+                  </>
+                )}
                 {kind === "time-series" && (
                   <label>
                     Measured quantity
@@ -329,7 +397,7 @@ export function DashboardWindow() {
                     </select>
                   </label>
                 )}
-                {kind === "map-2d" && map && (
+                {kind === "map-2d" && mapSourceMode === "measurement" && map && (
                   <p className="qdb-panel-note" data-testid="dashboard-map-axes">
                     X: <b>{map.xChannel}</b> · Y: <b>{map.yChannel}</b> · Color: <b>{map.valueChannel}</b>
                   </p>

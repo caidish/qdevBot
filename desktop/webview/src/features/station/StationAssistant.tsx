@@ -19,6 +19,13 @@ const STEPS: Array<{ id: StationAssistantWizardStep; label: string }> = [
   { id: "done", label: "Receipt" },
 ];
 
+const IMPORT_STEPS: Array<{ id: StationAssistantWizardStep; label: string }> = [
+  { id: "drivers", label: "Driver source" },
+  { id: "capability", label: "Parameters" },
+  { id: "preview", label: "Safety & create" },
+  { id: "done", label: "Ready" },
+];
+
 const IMPORT_BINDING_LABELS = {
   missing: "driver needed",
   "review-required": "source review needed",
@@ -258,7 +265,8 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizard.draft?.draftId]);
 
-  const stepIndex = STEPS.findIndex((step) => step.id === wizard.step);
+  const steps = wizard.draft?.importSource ? IMPORT_STEPS : STEPS;
+  const stepIndex = steps.findIndex((step) => step.id === wizard.step);
   const capabilityProgress = store.wizardCapabilityReviewProgress();
   const importedMigrationReady = wizard.importMigration?.status === "ready" && Boolean(wizard.importMigration.model);
   const canContinue =
@@ -280,7 +288,7 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
 
       <nav aria-label="Station Assistant steps">
         <ol className="qdb-steps">
-          {STEPS.map((step, index) => (
+          {steps.map((step, index) => (
             <li key={step.id}>
               <button
                 type="button"
@@ -579,7 +587,7 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
         {stepIndex > 0 && wizard.step !== "done" && (
           <button
             className="qdb-button"
-            onClick={() => store.wizardGoToStep(STEPS[stepIndex - 1]!.id)}
+            onClick={() => store.wizardGoToStep(steps[stepIndex - 1]!.id)}
             data-testid="assistant-back"
           >
             Back
@@ -590,7 +598,7 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
             className="qdb-button qdb-button--primary"
             disabled={!canContinue || wizard.candidateSaving || wizard.importMigrationApplying}
             onClick={() => {
-              const next = STEPS[stepIndex + 1]!.id;
+              const next = steps[stepIndex + 1]!.id;
               if (wizard.step === "model") {
                 void store.wizardSaveCandidate().then((saved) => {
                   if (saved) store.wizardGoToStep(next);

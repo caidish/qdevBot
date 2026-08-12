@@ -375,7 +375,11 @@ export function DriverAttachmentPanel() {
                         onClick={() => void store.wizardConfirmReview(attachment.attachmentId)}
                         data-testid="review-confirm"
                       >
-                        {wizard.mutating ? "Confirming…" : "Confirm review of this source and digest"}
+                        {wizard.mutating
+                          ? "Confirming…"
+                          : wizard.draft?.importSource
+                            ? "Confirm source and continue to parameters"
+                            : "Confirm review of this source and digest"}
                       </button>
                     </div>
                   )}

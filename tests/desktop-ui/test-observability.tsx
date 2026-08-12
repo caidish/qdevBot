@@ -37,6 +37,9 @@ async function addCard(kind: string, title: string, source: string) {
   if (kind === "status") {
     fireEvent.change(screen.getByTestId("dashboard-source-status"), { target: { value: source } });
   } else if (source.startsWith("measurement:")) {
+    if (kind === "map-2d") {
+      fireEvent.change(screen.getByTestId("dashboard-map-source-mode"), { target: { value: "measurement" } });
+    }
     const [measurementId, channel] = source.slice("measurement:".length).split("#");
     fireEvent.change(screen.getByTestId("dashboard-source-measurement"), { target: { value: measurementId } });
     if (channel) {
@@ -233,6 +236,16 @@ describe("DASH: Measurement Dashboard", () => {
     expect([...instrumentSelect.options].map((option) => option.value)).toContain("vi-mapper");
     expect([...parameterSelect.options].map((option) => option.value)).toContain("field_T");
     expect(within(window).queryByRole("textbox", { name: "Card source" })).toBeNull();
+
+    fireEvent.change(kindSelect, { target: { value: "map-2d" } });
+    const x = await within(window).findByTestId("dashboard-map-x") as HTMLSelectElement;
+    const y = within(window).getByTestId("dashboard-map-y") as HTMLSelectElement;
+    const value = within(window).getByTestId("dashboard-map-value") as HTMLSelectElement;
+    expect([...x.options].map((option) => option.value)).toContain("vi-mapper#field_T");
+    expect(x.value).not.toBe(y.value);
+    expect(value.value).not.toBe(x.value);
+    expect(value.value).not.toBe(y.value);
+    expect(within(window).queryByTestId("dashboard-source-measurement")).toBeNull();
     fireEvent.click(within(window).getByTestId("dashboard-window-close"));
     expect(document.activeElement).toBe(launcher);
   });
@@ -338,6 +351,43 @@ describe("DASH: Measurement Dashboard", () => {
 
     await screen.findByText(/display sampled/);
     expect(document.querySelectorAll(".qdb-heatmap-cell")).toHaveLength(4_096);
+  });
+
+  it("DASH-2d binds a Station-parameter map card to matching live data", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.kernelMode === "control" && session.status === "running",
+    )!;
+    store.selectSession(experiment, controlSession);
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+
+    fireEvent.click(screen.getByTestId("dashboard-add-toggle"));
+    fireEvent.change(screen.getByTestId("dashboard-add-kind"), { target: { value: "map-2d" } });
+    fireEvent.change(screen.getByTestId("dashboard-map-x"), { target: { value: "vi-mapper#field_T" } });
+    fireEvent.change(screen.getByTestId("dashboard-map-y"), { target: { value: "vi-mapper#vti_K" } });
+    fireEvent.change(screen.getByTestId("dashboard-map-value"), { target: { value: "lockin#x_uV" } });
+    fireEvent.click(screen.getByText("Add"));
+
+    expect(store.getState().dashboard.cards.at(-1)?.source).toBe(
+      "mapping:vi-mapper%23field_T|vi-mapper%23vti_K|lockin%23x_uV",
+    );
+    expect(await screen.findByText(/Waiting for a map of/)).toBeTruthy();
+
+    act(() => {
+      transport.emitForSession("measurement.map", {
+        measurementId: "station-selected-map",
+        xChannel: "field_T",
+        yChannel: "vti_K",
+        valueChannel: "x_uV",
+        width: 2,
+        height: 2,
+        values: [0, 1, 2, 3],
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+    });
+
+    await screen.findByRole("img", { name: /2D map field_T.*vti_K/ });
   });
 
   it("DASH-3 saves, restores, and isolates layouts per Experiment via dashboard.layout.*", async () => {

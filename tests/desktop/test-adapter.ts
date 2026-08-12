@@ -6,6 +6,7 @@ import { arch, homedir, platform, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   DesktopAdapter,
+  QdevBotDesktopAgentBridge,
   type CreateDesktopAgentBridgeOptions,
   type DesktopAgentBridge,
   type DesktopAgentBridgeEvent,
@@ -61,6 +62,27 @@ interface FrontendAttestedDeviceWriteBroker {
 afterEach(() => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+it("records resume context without starting an unsolicited Agent turn", async () => {
+  const sendCustomMessage = vi.fn(async () => {});
+  const bridge = new QdevBotDesktopAgentBridge({
+    sessionManager: { getSessionFile: () => "/tmp/resumed.jsonl" },
+    session: {
+      subscribe: () => () => {},
+      sendCustomMessage,
+    },
+    todoManager: { subscribe: () => () => {} },
+  } as any);
+
+  await bridge.continueAfterResume({ status: "healthy" } as DesktopStationHealth);
+
+  expect(sendCustomMessage).toHaveBeenCalledOnce();
+  expect(sendCustomMessage).toHaveBeenCalledWith(expect.objectContaining({
+    customType: "qdevbot-desktop-resume",
+    display: false,
+    content: expect.stringContaining("Continue from the current Station state"),
+  }), { triggerTurn: false });
 });
 
 class FakeBridge implements DesktopAgentBridge {

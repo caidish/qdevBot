@@ -28,8 +28,8 @@ export interface QdevBotEventCallbacks {
   onMessageEnd?: (message: unknown) => void;
   /** Called on agent start. */
   onAgentStart?: () => void;
-  /** Called on agent end. */
-  onAgentEnd?: () => void;
+  /** Called when the complete Agent run ends, with every message produced by that run. */
+  onAgentEnd?: (messages: unknown[]) => void;
   /** Called when live token usage is updated during streaming. */
   onUsageUpdate?: (usage: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number }) => void;
   /** Called periodically during tool execution (heartbeat). */
@@ -78,7 +78,7 @@ export function subscribeToSession(
 
       case "agent_end":
         stopHeartbeat();
-        callbacks.onAgentEnd?.();
+        callbacks.onAgentEnd?.(event.messages);
         break;
 
       case "turn_start":

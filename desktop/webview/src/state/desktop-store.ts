@@ -1120,8 +1120,19 @@ export class DesktopStore {
     client.on("safety.resolved", () => {
       this.set({
         safety: { safetyLock: false },
+        recoveryNotice: null,
         ...(this.state.runtime
-          ? { runtime: { ...this.state.runtime, safetyLock: false } }
+          ? {
+              runtime: {
+                ...this.state.runtime,
+                safetyLock: false,
+                agent: "stopped" as const,
+                instrMcp: "disconnected" as const,
+                controlExperimentId: undefined,
+                controlSessionId: undefined,
+                controlFrontend: undefined,
+              },
+            }
           : {}),
       });
     });
@@ -2721,9 +2732,23 @@ export class DesktopStore {
   recoverRuntime = async (): Promise<void> => {
     const project = this.state.project;
     const notice = this.state.recoveryNotice;
-    const experimentId = this.state.runtime?.controlExperimentId;
-    if (!project || !notice || !experimentId) return;
+    if (!project || !notice) return;
     try {
+      const { runtime: currentRuntime } = await this.client.call("runtime.status", {
+        projectId: project.projectId,
+      });
+      this.runtimeStatusSequence += 1;
+      this.set({ runtime: currentRuntime });
+      const experimentId = currentRuntime.controlExperimentId;
+      if (!experimentId) {
+        this.set({ recoveryNotice: null });
+        this.pushToast(
+          "info",
+          "The previous run has ended",
+          "Safety reconciliation closed the failed control run. Resume its Session to continue with the same Agent context.",
+        );
+        return;
+      }
       const { runtime } = await this.client.call("runtime.recover", {
         projectId: project.projectId,
         experimentId,
@@ -4603,6 +4628,11 @@ export class DesktopStore {
         },
       });
       if (!await this.wizardRefreshImportMigration()) return false;
+      if (this.state.assistant.wizard.importMigration?.status === "ready") {
+        const applied = await this.wizardApplyImportMigration();
+        if (!applied) return false;
+        this.setWizard({ step: "preview" });
+      }
       this.pushToast("success", "Installed driver parameters reviewed", instrumentName);
       return true;
     } catch (error) {
@@ -4755,6 +4785,16 @@ export class DesktopStore {
       this.setWizard({ mutating: false });
       this.invalidateWizardPreview();
       void this.wizardLoadAudit();
+      const current = this.state.assistant.wizard;
+      if (
+        current.draft?.importSource &&
+        current.importMigration?.status === "ready" &&
+        current.attachments.every((candidate) => candidate.attachment.reviewStatus === "confirmed")
+      ) {
+        const applied = await this.wizardApplyImportMigration();
+        if (!applied) return false;
+        this.setWizard({ step: "capability" });
+      }
       return true;
     } catch (error) {
       if (await this.recoverWizardCasConflict(error)) return false;
@@ -5059,6 +5099,14 @@ export class DesktopStore {
           error: null,
         },
       });
+      const progress = this.wizardCapabilityReviewProgress();
+      if (
+        this.state.assistant.wizard.draft?.importSource &&
+        progress.total > 0 &&
+        progress.reviewed === progress.total
+      ) {
+        this.setWizard({ step: "preview" });
+      }
       return true;
     } catch (error) {
       if (capabilitySequence !== this.wizardCapabilityRecoverySequence) return false;

@@ -307,6 +307,14 @@ function completedAssistantText(message: unknown): string {
   }).join("");
 }
 
+function completedAgentText(messages: unknown[]): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const text = completedAssistantText(messages[index]);
+    if (text) return text;
+  }
+  return "";
+}
+
 function sessionViewValue(value: unknown, depth = 0): unknown {
   if (value === null || typeof value === "number" || typeof value === "boolean") return value;
   if (typeof value === "string") {
@@ -642,7 +650,7 @@ function pathEntryExists(path: string): boolean {
   }
 }
 
-class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
+export class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
   readonly sessionRef?: string;
   private readonly listeners = new Set<(event: DesktopAgentBridgeEvent) => void>();
   private readonly unsubscribers: Array<() => void> = [];
@@ -678,20 +686,21 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
         eventType: "agent.tool.completed",
         payload: { toolCallId, name, output, isError: isError || isToolError(output) },
       }),
-      onTurnStart: () => {
+      onAgentStart: () => {
         this.commands.setAgentTurnRunning(true);
         this.publish({ eventType: "agent.turn.started", payload: {} });
       },
-      onTurnEnd: (message) => {
+      onTurnEnd: () => {
+        this.publishHarnessState();
+      },
+      onAgentEnd: (messages) => {
         this.commands.setAgentTurnRunning(false);
-        const finalText = completedAssistantText(message);
+        const finalText = completedAgentText(messages);
         this.publish({
           eventType: "agent.turn.completed",
           payload: { usage: this.lastUsage, ...(finalText ? { finalText } : {}) },
         });
         this.publishHarnessState();
-      },
-      onAgentEnd: () => {
         void this.runMaintenance();
       },
       onUsageUpdate: (usage) => {
@@ -736,7 +745,12 @@ class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
       "Continue from the current Station state. Do not replay an interrupted notebook cell, tool call, or hardware action.",
       "Any new hardware action must use the existing consent flow.",
     ].join("\n");
-    await this.bot.session.prompt(summary);
+    await this.bot.session.sendCustomMessage({
+      customType: "qdevbot-desktop-resume",
+      content: summary,
+      display: false,
+      details: { stationHealthAttached: Boolean(health) },
+    }, { triggerTurn: false });
   }
 
   private async runMaintenance(): Promise<void> {

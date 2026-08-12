@@ -376,6 +376,28 @@ describe("SAFE/REC: safety reconcile and runtime recovery", () => {
     });
     await screen.findByText("Runtime recovered");
   });
+
+  it("REC-2 refreshes runtime authority before recovery and clears a stale recovery action", async () => {
+    const { store, transport } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("recovery-banner");
+
+    const requestSpy = vi.spyOn(transport, "request");
+    transport.setAuthoritativeState({ runtime: {
+      ...store.getState().runtime!,
+      agent: "stopped",
+      instrMcp: "disconnected",
+      controlExperimentId: undefined,
+      controlSessionId: undefined,
+    } });
+    fireEvent.click(screen.getByTestId("recovery-retry"));
+
+    await screen.findByText("The previous run has ended");
+    expect(store.getState().recoveryNotice).toBeNull();
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).toContain("runtime.status");
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).not.toContain("runtime.recover");
+  });
 });
 
 describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {

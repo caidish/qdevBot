@@ -281,6 +281,7 @@ describe("prompts", () => {
     // Always present sections
     expect(prompt).toContain("Available Tools");
     expect(prompt).toContain("Tool Call Instructions");
+    expect(prompt).toContain("Do not narrate routine tool calls");
     expect(prompt).toContain("## instrMCP");
     expect(prompt).toContain("Interpreting Results");
     expect(prompt).toContain("Response Style");
@@ -747,6 +748,26 @@ describe("events", () => {
   it("subscribeToSession should be importable", async () => {
     const { subscribeToSession } = await import("../src/events.js");
     expect(typeof subscribeToSession).toBe("function");
+  });
+
+  it("reports the complete message list only when the Agent run ends", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    let listener: ((event: any) => void) | undefined;
+    const session = {
+      subscribe(callback: (event: any) => void) {
+        listener = callback;
+        return () => {};
+      },
+    };
+    const ended: unknown[][] = [];
+    subscribeToSession(session as any, { onAgentEnd: (messages) => ended.push(messages) });
+
+    listener?.({ type: "turn_end", message: { role: "assistant" }, toolResults: [] });
+    expect(ended).toEqual([]);
+
+    const messages = [{ role: "assistant", content: [{ type: "text", text: "done" }] }];
+    listener?.({ type: "agent_end", messages });
+    expect(ended).toEqual([messages]);
   });
 
   it("forwards completed messages to subscribers", async () => {
