@@ -393,6 +393,9 @@ describe("prompts", () => {
     expect(prompt).toContain("call each readable parameter after every set operation");
     expect(prompt).toContain("A declined Notebook consent rejects only that proposed execution");
     expect(prompt).toContain("rewrite the cell to satisfy the corrected measurement goal and request consent again");
+    expect(prompt).toContain("ask at most one clarification round");
+    expect(prompt).toContain("do not demand an unrelated response channel");
+    expect(prompt).toContain("proceed to the visible Notebook cell and consent request");
     expect(prompt).toContain("call `ensure_qt()` in the same visible notebook cell");
     expect(prompt).toContain("monitor it with bounded `measureit_get_status` calls");
     expect(prompt).toContain("Desktop does not expose `measureit_wait_for_sweep`");
