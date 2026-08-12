@@ -1629,6 +1629,33 @@ describe("DesktopAdapter", () => {
         },
       },
     });
+
+    await adapter.handle(request("session.stop", {
+      projectId: initializedProject.projectId,
+      experimentId: experiment.experimentId,
+      sessionId: resumedSession.sessionId,
+    }, resumedSession.sessionId));
+    writeFileSync(fakeSessionRef, `${JSON.stringify({
+      type: "message",
+      id: "later-resumed-entry-user",
+      parentId: "resumed-entry-user",
+      timestamp: "2026-07-29T00:02:00.000Z",
+      message: { role: "user", content: "a later continued segment", timestamp: Date.parse("2026-07-29T00:02:00.000Z") },
+    })}\n`, { flag: "a" });
+
+    const resumedAgain = await adapter.handle(typedRequest("session.resume", {
+      sessionRef: fakeSessionRef,
+      sourceSessionId,
+      projectPath,
+      experimentId: experiment.experimentId,
+    }));
+
+    expect(resumedAgain).toMatchObject({
+      ok: true,
+      payload: { session: { kernelMode: "analysis", sessionId: expect.any(String) } },
+    });
+    expect((resumedAgain.payload as { session: { sessionId: string } }).session.sessionId)
+      .not.toBe(resumedSession.sessionId);
   });
 
   it("securely ignores caller health and consent fields on analysis resume and audits the omission", async () => {

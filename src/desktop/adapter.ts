@@ -3218,22 +3218,25 @@ export class DesktopAdapter {
     }
     if (!sourceSession.qdevbotSessionRef) throw new Error("The source Session lost its persistent Agent history reference.");
     const sourceHistory = readPersistentSessionHistory(sourceSession.qdevbotSessionRef, project.projectPath);
-    const sourceView = sessionViewItems(sourceHistory.entries);
-    new DesktopSessionArchiveStore(project.projectPath).write({
-      projectId: project.getProject().projectId,
-      experimentId: payload.experimentId,
-      sessionId: sourceSession.sessionId,
-      agentSessionId: sourceHistory.agentSessionId,
-      historyLeafId: sourceHistory.entries.at(-1)?.id ?? sourceHistory.agentSessionId,
-      items: sourceView.items,
-      truncated: sourceView.truncated,
-      harness: historicalHarnessState(
-        sourceSession,
-        sourceHistory.entries,
-        sourceHistory.agentSessionId,
-        this.agentStateDirectory,
-      ),
-    });
+    const archiveStore = new DesktopSessionArchiveStore(project.projectPath);
+    if (!archiveStore.read(sourceSession.sessionId)) {
+      const sourceView = sessionViewItems(sourceHistory.entries);
+      archiveStore.write({
+        projectId: project.getProject().projectId,
+        experimentId: payload.experimentId,
+        sessionId: sourceSession.sessionId,
+        agentSessionId: sourceHistory.agentSessionId,
+        historyLeafId: sourceHistory.entries.at(-1)?.id ?? sourceHistory.agentSessionId,
+        items: sourceView.items,
+        truncated: sourceView.truncated,
+        harness: historicalHarnessState(
+          sourceSession,
+          sourceHistory.entries,
+          sourceHistory.agentSessionId,
+          this.agentStateDirectory,
+        ),
+      });
+    }
     const profile = payload.profile ?? sourceSession.profile ?? "measurement";
     const result = await lifecycle.startExperiment({
       experimentId: payload.experimentId,
