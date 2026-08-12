@@ -396,6 +396,9 @@ describe("prompts", () => {
     expect(prompt).toContain("ask at most one clarification round");
     expect(prompt).toContain("do not demand an unrelated response channel");
     expect(prompt).toContain("proceed to the visible Notebook cell and consent request");
+    expect(prompt).toContain("fresh readbacks of the controlled parameters themselves");
+    expect(prompt).toContain("Do not search for MeasureIt, SimulSweep, resource templates");
+    expect(prompt).toContain("Put final-state restoration and verification in `finally`");
     expect(prompt).toContain("call `ensure_qt()` in the same visible notebook cell");
     expect(prompt).toContain("monitor it with bounded `measureit_get_status` calls");
     expect(prompt).toContain("Desktop does not expose `measureit_wait_for_sweep`");
