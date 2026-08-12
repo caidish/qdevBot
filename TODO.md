@@ -10,7 +10,7 @@
 - [x] Make short bounded measurements execute directly instead of forcing planner delegation and todo ceremony
 - [x] Replace an idle persistent supervisor when its attested build identity differs from the installed Desktop package
 - [x] Give reviewed virtual Station providers and their control drivers one persisted, broker-fenced state source instead of trusting fixed provider readbacks
-- [ ] Package the exact source and rerun all three Desktop Use acceptance journeys on that one build
+- [x] Package the exact source and rerun all three Desktop Use acceptance journeys on that one build (`aaeb4f44`; simulation, imported dual-MockDAC, and QDB Provider journeys passed on 2026-08-12)
 
 ## Phase 1: Subagent Configurations
 - [x] Create `.claude/agents/instrmcp-expert.md`

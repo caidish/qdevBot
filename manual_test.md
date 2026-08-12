@@ -157,12 +157,12 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
   4. In a `finally` cleanup, restore and freshly read back `barrier_voltage_V=0.05 V`, `extra_barrier_angle_rad=0.0068546974984071 rad`, and `barrier_compensation="0"`.
   5. Verify conversation, instrument/tool evidence, notebook output, and Compact Flow rendering; stop, close, reopen, and confirm the same Session and evidence remain available.
 - **Expected**: The benchmark Station resolves its exact driver and data dependency, and the new Project freezes it. The uncompensated linecuts shift systematically with the neighboring B6 pulse: phase span is at least `5 mV`. The compensated phase span is at most `2 mV`, and the fitted phase trend is suppressed by at least `3x`; raw amplitudes need not match point by point. The Notebook and Compact Flow show the acquired grid, plots, phase extraction, conclusion and all three final readbacks without errors. Stop and reopen preserve the completed Session without replay.
-- [ ] Pending — rerun from Home on the newly packaged build after the 2026-08-12 virtual-Station, selector-domain, and QCoDeS analysis guidance fixes.
+- [x] Passed — completed with Desktop Computer Use on final package commit `aaeb4f44` on 2026-08-12. From Home, the exact benchmark YAML was registered as the new `Unified Gate 3 QDB e891c0a9` Station with installed provider `qdevbot.virtual-qdb-xnedofzgi`; a completely new Project and Experiment were created, and the real `openai/gpt-5.6-luna` (`xhigh`) Agent showed Thinking and tool calls. The matched full-range acquisition saved 1,608 finite records: 201 B8 points from `0.05` to `0.25 V` at each of four B6 angles for compensation OFF and ON. Analysis against the `0.01 rad` reference found an OFF phase span of `6.568 mV`, an ON span of `0.705 mV`, and `9.32x` suppression (`89.3%`). The Agent first exposed a real non-finite boundary failure instead of coercing it; an overlong bootstrap was then interrupted by the human operator without losing acquired data, and the lighter analysis completed from the saved data without reacquisition. Cleanup freshly restored `barrier_compensation="0"`, `extra_barrier_angle_rad=0.0068546974984071 rad`, and `barrier_voltage_V=0.05 V`. Notebook cell 13 and Compact Flow rendered the corrected analysis as completed. Normal Stop completed safety finalization; closing and reopening restored the stopped Session, conversation, Thinking and 13-cell Notebook without replay, recovery lock, or a new Agent failure.
 
 ### Results
 
-- Passed: 2 / 15
+- Passed: 3 / 15
 - Failed: 0 / 15
-- Pending: 1 / 15 (the QDB packaged Desktop Use gate above)
+- Pending: 0 / 15
 - Skipped: 12 / 15 (human or approved laboratory hardware required)
 - Date: 2026-08-12
