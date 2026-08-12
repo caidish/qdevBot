@@ -4135,6 +4135,55 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     120_000,
   );
 
+  it("keeps the generated virtual-state request callable from the bridge mapping class", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-virtual-state-name-"));
+    roots.push(root);
+    const snapshot = frozenSimulatorSnapshot(root);
+    writeKernelSpec(
+      join(root, "jupyter-path"),
+      "qdevbot-virtual-state-name",
+      "/usr/bin/python3",
+      "control",
+      [],
+      snapshot,
+      captureFrozenStationExecutionPayload(snapshot),
+      "a".repeat(32),
+      join(root, "status.json"),
+      join(root, "qcodes.db"),
+      join(root, "observability.json"),
+      join(root, "consent.json"),
+      {},
+      root,
+    );
+    const startup = readFileSync(
+      join(root, "jupyter-path", "kernels", "qdevbot-virtual-state-name", "qdevbot_startup.py"),
+      "utf8",
+    );
+    const classStart = startup.indexOf("class __qdb_virtual_state_values(dict):");
+    const classEnd = startup.indexOf("def __qdb_install_station_owned_virtual_bridge():");
+    expect(startup).toContain("def _qdb_virtual_state_request(method, instrument, parameter, value=None):");
+    expect(classStart).toBeGreaterThan(0);
+    expect(classEnd).toBeGreaterThan(classStart);
+
+    const probe = [
+      "calls = []",
+      "def _qdb_virtual_state_request(method, instrument, parameter, value=None):",
+      "    calls.append((method, instrument, parameter, value))",
+      "    return 0.125 if method == 'GET' else value",
+      startup.slice(classStart, classEnd),
+      "values = __qdb_virtual_state_values({'barrier_voltage_V': 0.05}, 'qdb', {'barrier_voltage_V'})",
+      "assert values['barrier_voltage_V'] == 0.125",
+      "values['barrier_voltage_V'] = 0.2",
+      "assert calls == [('GET', 'qdb', 'barrier_voltage_V', None), ('POST', 'qdb', 'barrier_voltage_V', 0.2)]",
+    ].join("\n");
+    const result = spawnSync("/usr/bin/python3", ["-I", "-S", "-B", "-c", probe], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
+
   it("fails closed when executable Station bytes change after snapshot validation", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-execution-drift-"));
     roots.push(root);
