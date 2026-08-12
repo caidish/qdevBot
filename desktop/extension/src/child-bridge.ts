@@ -71,6 +71,11 @@ export function desktopRequestTimeout(request: Record<string, unknown>): number 
     case "station.health":
     case "station.resource.discover":
       return 5 * 60_000;
+    case "station.assistant.driver.capability.inspect":
+    case "station.assistant.driver.package.capability.inspect":
+      // The sandbox itself remains capped at 30s. Leave transport headroom for
+      // worker teardown, signed inventory persistence, audit, and IPC delivery.
+      return 2 * 60_000;
     default:
       return 30_000;
   }
