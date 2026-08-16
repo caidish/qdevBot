@@ -129,11 +129,13 @@ export class DesktopCredentialStore {
       descriptor = undefined;
       renameSync(temporary, this.path);
       chmodSync(this.path, 0o600);
-      const directoryDescriptor = openSync(dirname(this.path), "r");
-      try {
-        fsyncSync(directoryDescriptor);
-      } finally {
-        closeSync(directoryDescriptor);
+      if (process.platform !== "win32") {
+        const directoryDescriptor = openSync(dirname(this.path), "r");
+        try {
+          fsyncSync(directoryDescriptor);
+        } finally {
+          closeSync(directoryDescriptor);
+        }
       }
     } catch (error) {
       if (descriptor !== undefined) closeSync(descriptor);

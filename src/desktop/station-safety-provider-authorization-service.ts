@@ -24,6 +24,7 @@ import {
   type DesktopStationSafetyAuthorizationReceipt,
   type DesktopStationSafetyProviderAuthority,
 } from "./station-safety-provider-registry.js";
+import { hasCurrentUserOwnership } from "./platform-filesystem.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const KEY_FILE = ".station-safety-host-key";
@@ -69,26 +70,20 @@ function ensurePrivateDirectory(path: string): void {
   if (
     info.isSymbolicLink()
     || !info.isDirectory()
-    || info.uid !== currentUid()
-    || (info.mode & 0o777) !== 0o700
+    || !hasCurrentUserOwnership(info)
+    || (process.platform !== "win32" && (info.mode & 0o777) !== 0o700)
   ) {
     throw new Error("Station safety authorization storage must be a current-user 0700 private directory, not a symbolic link.");
   }
 }
 
-function currentUid(): number {
-  const getuid = process.getuid;
-  if (typeof getuid !== "function") throw new Error("Station safety authorization requires an operating system user identity.");
-  return getuid();
-}
-
 function requirePrivateFile(path: string, label: string): void {
   const info = lstatSync(path);
   if (info.isSymbolicLink()) throw new Error(`${label} cannot be a symbolic link.`);
-  if (!info.isFile() || info.nlink !== 1 || info.uid !== currentUid()) {
+  if (!info.isFile() || info.nlink !== 1 || !hasCurrentUserOwnership(info)) {
     throw new Error(`${label} must be a current-user private regular file with one link.`);
   }
-  if ((info.mode & 0o777) !== 0o600) throw new Error(`${label} must have exact 0600 permissions.`);
+  if (process.platform !== "win32" && (info.mode & 0o777) !== 0o600) throw new Error(`${label} must have exact 0600 permissions.`);
 }
 
 function readPrivateFile(path: string, label: string): string {
@@ -100,13 +95,13 @@ function readPrivateFile(path: string, label: string): string {
     if (
       !opened.isFile()
       || opened.nlink !== 1
-      || opened.uid !== currentUid()
-      || (opened.mode & 0o777) !== 0o600
+      || !hasCurrentUserOwnership(opened)
+      || (process.platform !== "win32" && (opened.mode & 0o777) !== 0o600)
       || current.isSymbolicLink()
       || !current.isFile()
       || current.nlink !== 1
-      || current.uid !== currentUid()
-      || (current.mode & 0o777) !== 0o600
+      || !hasCurrentUserOwnership(current)
+      || (process.platform !== "win32" && (current.mode & 0o777) !== 0o600)
       || current.dev !== opened.dev
       || current.ino !== opened.ino
     ) throw new Error(`${label} changed while it was being opened.`);
@@ -117,13 +112,13 @@ function readPrivateFile(path: string, label: string): string {
     if (
       !finished.isFile()
       || finished.nlink !== 1
-      || finished.uid !== currentUid()
-      || (finished.mode & 0o777) !== 0o600
+      || !hasCurrentUserOwnership(finished)
+      || (process.platform !== "win32" && (finished.mode & 0o777) !== 0o600)
       || after.isSymbolicLink()
       || !after.isFile()
       || after.nlink !== 1
-      || after.uid !== currentUid()
-      || (after.mode & 0o777) !== 0o600
+      || !hasCurrentUserOwnership(after)
+      || (process.platform !== "win32" && (after.mode & 0o777) !== 0o600)
       || opened.dev !== finished.dev
       || opened.ino !== finished.ino
       || opened.dev !== after.dev
@@ -156,8 +151,8 @@ function writePrivateNoReplaceAtomic(path: string, content: string): void {
     if (
       !written.isFile()
       || written.nlink !== 1
-      || written.uid !== currentUid()
-      || (written.mode & 0o777) !== 0o600
+      || !hasCurrentUserOwnership(written)
+      || (process.platform !== "win32" && (written.mode & 0o777) !== 0o600)
       || written.size !== Buffer.byteLength(content, "utf8")
     ) throw new Error("Station safety authorization temporary record is not trusted.");
     closeSync(descriptor);
@@ -165,11 +160,13 @@ function writePrivateNoReplaceAtomic(path: string, content: string): void {
     linkSync(temporary, path);
     unlinkSync(temporary);
     requirePrivateFile(path, "Station safety authorization record");
-    const directoryDescriptor = openSync(realpathSync(directory), constants.O_RDONLY);
-    try {
-      fsyncSync(directoryDescriptor);
-    } finally {
-      closeSync(directoryDescriptor);
+    if (process.platform !== "win32") {
+      const directoryDescriptor = openSync(realpathSync(directory), constants.O_RDONLY);
+      try {
+        fsyncSync(directoryDescriptor);
+      } finally {
+        closeSync(directoryDescriptor);
+      }
     }
   } catch (error) {
     if (descriptor !== null) closeSync(descriptor);

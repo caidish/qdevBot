@@ -276,6 +276,11 @@ describe("prepared Code OSS executable URL, path, restore, and lifecycle policie
       { selected: "/Users/tester/.qdevbot/workspace", canonical: "/Users/tester/.qdevbot/workspace" },
       { selected: "/Users/tester/work/link", canonical: "/private/etc" },
     ]) expect(validateQdevbotSelectedPath({ ...base, kind: "open-project", ...candidate })).toMatchObject({ ok: false });
+
+    const windowsBase = { home: "C:\\Users\\tester", productState: "C:\\Users\\tester\\.qdevbot", legacyWorkspace: "C:\\Users\\tester\\.qdevbot\\workspace" };
+    expect(validateQdevbotSelectedPath({ ...windowsBase, kind: "open-project", selected: "C:\\Users\\tester\\work\\p1", canonical: "C:\\Users\\tester\\work\\p1" })).toMatchObject({ ok: true });
+    expect(validateQdevbotSelectedPath({ ...windowsBase, kind: "open-project", selected: "C:\\", canonical: "C:\\" })).toMatchObject({ ok: false });
+    expect(validateQdevbotSelectedPath({ ...windowsBase, kind: "open-project", selected: "\\\\server\\share", canonical: "\\\\server\\share" })).toMatchObject({ ok: false });
   });
 
   it("WB-RESTORE-01 consumes legacy/stock state without an editor or placeholder", async () => {
@@ -490,6 +495,11 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
     }
     expect(createQdevbotTerminalLaunch({ ...validInput, activeProjectPath: "/Users/tester/work/p2" })).toEqual({ ok: false, code: "INVALID_TERMINAL_CWD" });
     expect(createQdevbotTerminalLaunch({ ...validInput, environment: { PATH: "/usr/bin:/bin" } })).toEqual({ ok: false, code: "INVALID_TERMINAL_ENVIRONMENT" });
+
+    const windowsEnvironment = { Path: "C:\\Windows\\System32", SYSTEMROOT: "C:\\Windows", COMSPEC: "C:\\Windows\\System32\\cmd.exe", UserProfile: "C:\\Users\\tester", OPENAI_API_KEY: "secret" };
+    const windowsInput = { projectPath: "C:\\Users\\tester\\work\\p1", activeProjectPath: "C:\\Users\\tester\\work\\p1", canonicalProjectPath: "C:\\Users\\tester\\work\\p1", home: "C:\\Users\\tester", productState: "C:\\Users\\tester\\.qdevbot", environment: windowsEnvironment };
+    expect(createQdevbotTerminalLaunch(windowsInput)).toEqual({ ok: true, value: { cwd: windowsInput.projectPath, env: { PATH: windowsEnvironment.Path, SystemRoot: windowsEnvironment.SYSTEMROOT, ComSpec: windowsEnvironment.COMSPEC, USERPROFILE: windowsEnvironment.UserProfile } } });
+    expect(createQdevbotTerminalLaunch({ ...windowsInput, environment: { Path: windowsEnvironment.Path } })).toEqual({ ok: false, code: "INVALID_TERMINAL_ENVIRONMENT" });
 
     const { launchQdevbotAdvancedTerminal } = await importPreparedModule<{
       launchQdevbotAdvancedTerminal(

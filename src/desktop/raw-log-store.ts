@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
+import { hasCurrentUserOwnership } from "./platform-filesystem.js";
 
 export const DESKTOP_RAW_LOG_SOURCES = [
   "agent",
@@ -87,12 +88,6 @@ function redact(value: unknown, seen = new WeakSet<object>()): unknown {
 
 function requireSource(source: string): asserts source is DesktopRawLogSource {
   if (!SOURCE_SET.has(source)) throw new Error("Raw log source is not allowlisted.");
-}
-
-function currentUid(): number {
-  const getuid = process.getuid;
-  if (typeof getuid !== "function") throw new Error("Raw logs require an operating system user identity.");
-  return getuid();
 }
 
 export class DesktopRawLogStore {
@@ -251,8 +246,8 @@ export class DesktopRawLogStore {
   private isPrivateFile(info: Stats): boolean {
     return info.isFile()
       && info.nlink === 1
-      && info.uid === currentUid()
-      && (info.mode & 0o777) === 0o600;
+      && hasCurrentUserOwnership(info)
+      && (process.platform === "win32" || (info.mode & 0o777) === 0o600);
   }
 
   private requirePrivateDirectory(path: string, label: string): void {
@@ -261,8 +256,8 @@ export class DesktopRawLogStore {
     if (
       info.isSymbolicLink()
       || !info.isDirectory()
-      || info.uid !== currentUid()
-      || (info.mode & 0o777) !== 0o700
+      || !hasCurrentUserOwnership(info)
+      || (process.platform !== "win32" && (info.mode & 0o777) !== 0o700)
     ) {
       throw new Error(`${label} must be a current-user 0700 private directory, not a symbolic link.`);
     }

@@ -24,17 +24,10 @@ function preparedElectron(cacheDir) {
   const stampPath = join(cacheDir, "PREPARED.json");
   if (!existsSync(stampPath)) throw new Error("No prepared Code OSS stamp. Run desktop:prepare first.");
   const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
-  const executable = join(
-    cacheDir,
-    `vscode-${stamp.commit}`,
-    "node_modules",
-    "electron",
-    "dist",
-    "Electron.app",
-    "Contents",
-    "MacOS",
-    "Electron",
-  );
+  const electronRoot = join(cacheDir, `vscode-${stamp.commit}`, "node_modules", "electron", "dist");
+  const executable = process.platform === "win32"
+    ? join(electronRoot, "electron.exe")
+    : join(electronRoot, "Electron.app", "Contents", "MacOS", "Electron");
   if (!existsSync(executable)) throw new Error(`Prepared Electron executable is missing: ${executable}`);
   return executable;
 }
@@ -103,11 +96,12 @@ export function stageAdapterDeps({
       2,
     ),
   );
-  execFileSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  execFileSync(npm, ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
     cwd: stageDir,
     stdio: "inherit",
   });
-  execFileSync("npm", ["rebuild", "better-sqlite3", "--loglevel=error"], {
+  execFileSync(npm, ["rebuild", "better-sqlite3", "--loglevel=error"], {
     cwd: stageDir,
     env: {
       ...process.env,

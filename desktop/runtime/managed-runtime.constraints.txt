@@ -1,9 +1,9 @@
-# QDevBot Desktop managed runtime lock for macOS arm64 / CPython 3.12.12.
+# QDevBot Desktop managed runtime lock for macOS arm64 and Windows x64 / CPython 3.12.12.
 # Regenerate only after the Station/QCoDeS compatibility suite is reviewed.
 aiofile==3.11.1
 annotated-types==0.8.0
 anyio==4.14.2
-appnope==0.1.4
+appnope==0.1.4; sys_platform == "darwin"
 argon2-cffi==25.1.0
 argon2-cffi-bindings==25.1.0
 arrow==1.4.0
@@ -114,13 +114,13 @@ pandocfilters==1.5.1
 parso==0.8.7
 partd==1.4.2
 pathable==0.6.0
-pexpect==4.9.0
+pexpect==4.9.0; sys_platform != "win32"
 pillow==12.3.0
 platformdirs==4.11.0
 prometheus-client==0.26.0
 prompt-toolkit==3.0.53
 psutil==7.2.2
-ptyprocess==0.7.0
+ptyprocess==0.7.0; sys_platform != "win32"
 pure-eval==0.2.3
 py-key-value-aio==0.4.5
 pyarrow==25.0.0
@@ -141,6 +141,8 @@ python-dotenv==1.2.2
 python-json-logger==4.1.0
 python-multipart==0.0.32
 pyvisa==1.16.2
+pywin32==311; sys_platform == "win32"
+pywinpty==3.0.2; sys_platform == "win32"
 pyyaml==6.0.3
 pyzmq==27.1.0
 qcodes==0.56.0

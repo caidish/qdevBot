@@ -41,7 +41,7 @@ function ensurePrivateDirectory(path: string): void {
   if (!info.isDirectory() || info.isSymbolicLink()) {
     throw new Error("Station safety provider storage contains an unsafe non-directory or symbolic link.");
   }
-  if ((info.mode & 0o777) !== 0o700) {
+  if (process.platform !== "win32" && (info.mode & 0o777) !== 0o700) {
     throw new Error("Station safety provider storage directories must have exact 0700 permissions.");
   }
 }
@@ -60,7 +60,7 @@ interface PrivateDirectorySnapshot extends OwnedDirectoryIdentity {
 
 function ownedDirectoryIdentity(path: string): OwnedDirectoryIdentity {
   const info = lstatSync(path);
-  if (!info.isDirectory() || info.isSymbolicLink() || (info.mode & 0o777) !== 0o700) {
+  if (!info.isDirectory() || info.isSymbolicLink() || (process.platform !== "win32" && (info.mode & 0o777) !== 0o700)) {
     throw new Error("Station safety provider installation directory is unsafe.");
   }
   return { dev: info.dev, ino: info.ino };
@@ -75,7 +75,7 @@ function privateDirectorySnapshot(path: string): PrivateDirectorySnapshot {
 function assertPrivateDirectorySnapshot(snapshot: PrivateDirectorySnapshot, label: string): void {
   const current = lstatSync(snapshot.path);
   if (
-    !current.isDirectory() || current.isSymbolicLink() || (current.mode & 0o777) !== 0o700
+    !current.isDirectory() || current.isSymbolicLink() || (process.platform !== "win32" && (current.mode & 0o777) !== 0o700)
     || current.dev !== snapshot.dev || current.ino !== snapshot.ino
     || realpathSync(snapshot.path) !== snapshot.realPath
   ) throw new Error(`${label} changed during Station safety provider package operation.`);
@@ -100,7 +100,7 @@ function ownedPrivateFileIdentity(path: string, label: string): OwnedFileIdentit
   const info = lstatSync(path);
   if (
     !info.isFile() || info.isSymbolicLink() || info.nlink !== 1
-    || (info.mode & 0o777) !== 0o600
+    || (process.platform !== "win32" && (info.mode & 0o777) !== 0o600)
   ) throw new Error(`${label} is not an exact private owned file.`);
   return { dev: info.dev, ino: info.ino };
 }

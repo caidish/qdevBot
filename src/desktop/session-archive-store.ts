@@ -158,8 +158,10 @@ export class DesktopSessionArchiveStore {
       closeSync(descriptor);
       descriptor = null;
       renameSync(temporary, path);
-      const directory = openSync(dirname(path), "r");
-      try { fsyncSync(directory); } finally { closeSync(directory); }
+      if (process.platform !== "win32") {
+        const directory = openSync(dirname(path), "r");
+        try { fsyncSync(directory); } finally { closeSync(directory); }
+      }
       return archive;
     } catch (error) {
       if (descriptor !== null) closeSync(descriptor);

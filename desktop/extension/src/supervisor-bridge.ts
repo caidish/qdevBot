@@ -1,8 +1,9 @@
 /**
  * Persistent Desktop supervisor transport.
  *
- * The extension connects to a private Unix socket owned by a qdevBot daemon.
- * Closing a Code OSS window only closes this socket; the daemon continues to
+ * The extension connects to a private local endpoint owned by a qdevBot daemon
+ * (a Unix socket on macOS or a named pipe on Windows). Closing a Code OSS
+ * window only closes this connection; the daemon continues to
  * own the Agent, kernels, JupyterLab and instrument lifecycle. Requests that
  * become ambiguous after a disconnect are rejected and are never replayed.
  */
@@ -63,11 +64,15 @@ function canonicalFutureDirectory(path: string): string {
   return join(realpathSync(existing), ...missing);
 }
 
-function supervisorSocketPath(runtimeDirectory: string): string {
+export function desktopSupervisorEndpoint(
+  runtimeDirectory: string,
+  targetPlatform: NodeJS.Platform = process.platform,
+): string {
+  const digest = createHash("sha256").update(runtimeDirectory).digest("hex").slice(0, 24);
+  if (targetPlatform === "win32") return `\\\\.\\pipe\\qdevbot-desktop-${digest}`;
   const candidate = join(runtimeDirectory, "qdevbot-desktop.sock");
   if (Buffer.byteLength(candidate, "utf8") <= 103) return candidate;
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  const digest = createHash("sha256").update(runtimeDirectory).digest("hex").slice(0, 24);
   return join("/tmp", `qdevbot-${uid}-${digest}.sock`);
 }
 
@@ -87,7 +92,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
       ?? join(homedir(), ".qdevbot", "runtime", "desktop-supervisor");
     if (!isAbsolute(directory)) throw new Error("Desktop supervisor runtime directory must be absolute.");
     this.runtimeDirectory = canonicalFutureDirectory(directory);
-    this.socketPath = supervisorSocketPath(this.runtimeDirectory);
+    this.socketPath = desktopSupervisorEndpoint(this.runtimeDirectory);
     this.pidPath = join(this.runtimeDirectory, "qdevbot-desktop.pid");
     this.buildPath = join(this.runtimeDirectory, "qdevbot-desktop-build.json");
     if (options.expectedBuildId !== undefined && !/^[a-f0-9]{64}$/.test(options.expectedBuildId)) {
@@ -113,7 +118,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
       await this.spawnSupervisor();
       connected = await this.waitForSupervisor();
     }
-    if (!connected) throw new Error("Desktop supervisor did not create a reachable private socket.");
+    if (!connected) throw new Error("Desktop supervisor did not create a reachable private endpoint.");
 
     this.supervisorPid = await this.waitForPidAttestation();
     this.attachProtocolHandlers();
@@ -189,10 +194,13 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     if (!currentUserOwns(this.runtimeDirectory)) {
       throw new Error("Desktop supervisor runtime directory must be owned by the current user.");
     }
-    chmodSync(this.runtimeDirectory, 0o700);
+    if (process.platform !== "win32") {
+      chmodSync(this.runtimeDirectory, 0o700);
+    }
   }
 
   private validateSocketBoundary(): void {
+    if (process.platform === "win32") return;
     const socket = lstatSync(this.socketPath);
     if (!socket.isSocket() || socket.isSymbolicLink()) {
       throw new Error("Desktop supervisor endpoint must be a Unix socket, never a symlink or regular file.");
@@ -203,8 +211,10 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   }
 
   private async tryConnect(): Promise<boolean> {
-    if (!existsSync(this.socketPath)) return false;
-    this.validateSocketBoundary();
+    if (process.platform !== "win32") {
+      if (!existsSync(this.socketPath)) return false;
+      this.validateSocketBoundary();
+    }
     try {
       this.socket = await new Promise<Socket>((resolvePromise, rejectPromise) => {
         const socket = createConnection(this.socketPath);
@@ -264,7 +274,10 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   private readAndValidatePid(): number {
     if (!existsSync(this.pidPath)) throw new Error("Desktop supervisor PID attestation is missing.");
     const info = lstatSync(this.pidPath);
-    if (info.isSymbolicLink() || !info.isFile() || info.size > 32 || !currentUserOwns(this.pidPath) || (info.mode & 0o077) !== 0) {
+    if (
+      info.isSymbolicLink() || !info.isFile() || info.size > 32 || !currentUserOwns(this.pidPath) ||
+      (process.platform !== "win32" && (info.mode & 0o077) !== 0)
+    ) {
       throw new Error("Desktop supervisor PID attestation is not a private regular file owned by the current user.");
     }
     const pid = Number.parseInt(readFileSync(this.pidPath, "utf8").trim(), 10);
@@ -309,7 +322,10 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   private readBuildIdentity(): { buildId: string; pid: number } | null {
     if (!existsSync(this.buildPath)) return null;
     const info = lstatSync(this.buildPath);
-    if (info.isSymbolicLink() || !info.isFile() || info.size > 1024 || !currentUserOwns(this.buildPath) || (info.mode & 0o077) !== 0) {
+    if (
+      info.isSymbolicLink() || !info.isFile() || info.size > 1024 || !currentUserOwns(this.buildPath) ||
+      (process.platform !== "win32" && (info.mode & 0o077) !== 0)
+    ) {
       throw new Error("Desktop supervisor build identity is not a private regular file owned by the current user.");
     }
     const record = JSON.parse(readFileSync(this.buildPath, "utf8")) as {
@@ -391,7 +407,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
 
     await this.spawnSupervisor();
     const connected = await this.waitForSupervisor();
-    if (!connected) throw new Error("The updated Desktop supervisor did not create a reachable private socket.");
+    if (!connected) throw new Error("The updated Desktop supervisor did not create a reachable private endpoint.");
     this.supervisorPid = await this.waitForPidAttestation();
     this.attachProtocolHandlers();
     await this.handshake();

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Controlled first-phase macOS packager for the pinned Code - OSS host. */
+/** Controlled first-phase packager for the pinned Code - OSS host. */
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -108,7 +108,7 @@ function defaultBuild({ gulpPath, tasks, tree, environment }) {
 }
 
 function verifyExtensionTypeIsolation(tree) {
-  const compiler = join(tree, "node_modules", ".bin", "tsc");
+  const compiler = join(tree, "node_modules", "typescript", "bin", "tsc");
   const config = join(tree, "extensions", "ipynb", "tsconfig.json");
   if (!existsSync(compiler) || !existsSync(config)) {
     throw new Error("Code - OSS extension type-isolation prerequisites are missing.");
@@ -129,7 +129,9 @@ function verifyBuildNodeVersion(tree) {
 }
 
 function ensurePreparedDependencies(tree, allowInstall) {
-  const gulpPath = join(tree, "node_modules", ".bin", "gulp");
+  const directGulpPath = join(tree, "node_modules", "gulp", "bin", "gulp.js");
+  const shimGulpPath = join(tree, "node_modules", ".bin", "gulp");
+  const gulpPath = existsSync(directGulpPath) ? directGulpPath : shimGulpPath;
   if (existsSync(gulpPath)) return gulpPath;
   if (!allowInstall) {
     throw new Error(`Upstream Code - OSS gulp prerequisite is missing: ${gulpPath}. Install the pinned upstream dependencies first.`);
@@ -144,13 +146,16 @@ function ensurePreparedDependencies(tree, allowInstall) {
     cwd: tree,
     env: {
       ...process.env,
-      CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag,
+      ...(process.platform === "darwin"
+        ? { CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag }
+        : {}),
     },
     stdio: "inherit",
     timeout: 30 * 60 * 1000,
   });
-  if (!existsSync(gulpPath)) throw new Error(`Code - OSS dependency installation did not produce ${gulpPath}.`);
-  return gulpPath;
+  if (existsSync(directGulpPath)) return directGulpPath;
+  if (!existsSync(shimGulpPath)) throw new Error(`Code - OSS dependency installation did not produce ${directGulpPath}.`);
+  return shimGulpPath;
 }
 
 function signMacOSApplication(appPath) {
@@ -224,20 +229,24 @@ function verifyReusableBuiltHost({ appPath, cacheDir, manifestPath, prepared }) 
   }
 }
 
-export function packageMacOS(options = {}) {
+function packageDesktop(options, targetPlatform) {
   const platform = options.platform ?? process.platform;
   const hostArch = options.hostArch ?? process.arch;
   const requestedArch = options.arch ?? hostArch;
-  if (platform !== "darwin") throw new Error("desktop:package:macos requires macOS.");
-  if (!new Set(["arm64", "x64"]).has(requestedArch)) throw new Error(`Unsupported macOS architecture: ${requestedArch}`);
+  const targetName = targetPlatform === "darwin" ? "macOS" : "Windows";
+  if (platform !== targetPlatform) throw new Error(`desktop:package:${targetName.toLowerCase()} requires ${targetName}.`);
+  const supportedArchitectures = targetPlatform === "darwin" ? new Set(["arm64", "x64"]) : new Set(["x64"]);
+  if (!supportedArchitectures.has(requestedArch)) throw new Error(`Unsupported ${targetName} architecture: ${requestedArch}`);
   if (requestedArch !== hostArch) {
-    throw new Error("Phase-one macOS packaging supports the current host architecture only; universal packaging is not attested.");
+    throw new Error(`Phase-one ${targetName} packaging supports the current host architecture only; cross-architecture packaging is not attested.`);
   }
+
+  const targetSlug = targetPlatform === "darwin" ? "macos" : "windows";
 
   const runtimeBundlePath = resolve(
     options.managedRuntimeBundlePath
       ?? process.env.QDEVBOT_MANAGED_RUNTIME_BUNDLE
-      ?? join(options.repoRoot ?? REPO_ROOT, ".cache", "qdevbot-managed-runtime", `macos-${requestedArch}`),
+      ?? join(options.repoRoot ?? REPO_ROOT, ".cache", "qdevbot-managed-runtime", `${targetSlug}-${requestedArch}`),
   );
   // Verify before the expensive Code - OSS build, then verify the copied bytes
   // again in the final application. A fixture probe is an explicit test-only
@@ -247,7 +256,10 @@ export function packageMacOS(options = {}) {
     arch: requestedArch,
     probeRunner: options.managedRuntimeProbeRunner,
   });
-  const runtimeBuildLock = readManagedRuntimeBuildLock(options.managedRuntimeBuildLockPath, {
+  const runtimeBuildLockPath = options.managedRuntimeBuildLockPath ?? (targetPlatform === "win32"
+    ? join(options.repoRoot ?? REPO_ROOT, "desktop", "runtime", "managed-runtime.win32-x64.lock.json")
+    : undefined);
+  const runtimeBuildLock = readManagedRuntimeBuildLock(runtimeBuildLockPath, {
     platform,
     arch: requestedArch,
   });
@@ -286,10 +298,12 @@ export function packageMacOS(options = {}) {
   const staged = install(installOptions);
   verifyInstalledExtension(staged.target, sourceInputs);
 
-  const outputDirectory = join(prepared.cacheDir, `VSCode-darwin-${requestedArch}`);
+  const outputDirectory = join(prepared.cacheDir, `VSCode-${targetPlatform}-${requestedArch}`);
   if (!within(prepared.cacheDir, outputDirectory)) throw new Error("Refusing to clean an uncontrolled package output path.");
-  const appPath = join(outputDirectory, `${prepared.product.nameLong}.app`);
-  const manifestPath = join(prepared.cacheDir, `PACKAGE-macos-${requestedArch}.json`);
+  const appPath = targetPlatform === "darwin"
+    ? join(outputDirectory, `${prepared.product.nameLong}.app`)
+    : outputDirectory;
+  const manifestPath = join(prepared.cacheDir, `PACKAGE-${targetSlug}-${requestedArch}.json`);
   if (options.reuseBuiltHost) {
     if (!existsSync(appPath)) throw new Error(`Reusable packaged host is missing: ${appPath}`);
     verifyReusableBuiltHost({ appPath, cacheDir: prepared.cacheDir, manifestPath, prepared });
@@ -301,7 +315,7 @@ export function packageMacOS(options = {}) {
       "compile-extensions-build-pr",
       "compile-extension-media-build",
       "minify-vscode",
-      `vscode-darwin-${requestedArch}-min-ci`,
+      `vscode-${targetPlatform}-${requestedArch}-min-ci`,
       "compile-client",
     ];
     (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, tasks, gulpPath });
@@ -309,11 +323,15 @@ export function packageMacOS(options = {}) {
 
   if (!existsSync(appPath)) throw new Error(`Code - OSS build did not produce the expected app: ${appPath}`);
   if (options.runBuild === undefined) attestCompiled({ cacheDir: prepared.cacheDir });
-  const appRoot = join(appPath, "Contents", "Resources", "app");
+  const resourcesRoot = targetPlatform === "darwin" ? join(appPath, "Contents", "Resources") : join(appPath, "resources");
+  const appRoot = join(resourcesRoot, "app");
   const packagedNativeRuntime = options.runBuild === undefined
     ? verifyNativeRuntime({
         tree: appRoot,
-        electronExecutable: join(appPath, "Contents", "MacOS", "Electron"),
+        platform: targetPlatform,
+        electronExecutable: targetPlatform === "darwin"
+          ? join(appPath, "Contents", "MacOS", "Electron")
+          : join(appPath, `${prepared.product.nameShort}.exe`),
       })
     : null;
   const packagedProduct = json(join(appRoot, "product.json"), "Packaged product.json");
@@ -333,7 +351,7 @@ export function packageMacOS(options = {}) {
   const inventory = enforceBuiltInAllowlist(packagedExtensions, prepared.policy);
   const packagedExtensionManifest = verifyInstalledExtension(packagedQdevbot, sourceInputs);
 
-  const packagedRuntime = join(appPath, "Contents", "Resources", "qdevbot-runtime");
+  const packagedRuntime = join(resourcesRoot, "qdevbot-runtime");
   rmSync(packagedRuntime, { recursive: true, force: true });
   mkdirSync(packagedRuntime, { recursive: true });
   cpSync(runtimeBundle.manifestPath, join(packagedRuntime, "manifest.json"));
@@ -351,12 +369,12 @@ export function packageMacOS(options = {}) {
   }
 
   const signApplication = options.signApplication
-    ?? (options.runBuild === undefined ? signMacOSApplication : null);
+    ?? (targetPlatform === "darwin" && options.runBuild === undefined ? signMacOSApplication : null);
   if (signApplication) signApplication(appPath);
 
   const manifest = {
     schemaVersion: 1,
-    kind: "qdevbot-code-oss-macos-phase-one",
+    kind: `qdevbot-code-oss-${targetSlug}-phase-one`,
     arch: requestedArch,
     codeOssCommit: prepared.pin.commit,
     qdevbotCommit: sourceEvidence.commit,
@@ -393,12 +411,21 @@ export function packageMacOS(options = {}) {
     } : {}),
     cleanMachineAttested: false,
     limitations: [
-      "Current-host architecture only; no universal binary attestation.",
+      `Current-host architecture only; no cross-architecture ${targetName} attestation.`,
+      ...(targetPlatform === "win32" ? ["Windows package signing has not been attested by this build step."] : []),
       "Clean-machine launch has not been attested by this build step.",
     ],
   };
   atomicJson(manifestPath, manifest);
   return { appPath, manifestPath, manifest };
+}
+
+export function packageMacOS(options = {}) {
+  return packageDesktop(options, "darwin");
+}
+
+export function packageWindows(options = {}) {
+  return packageDesktop(options, "win32");
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

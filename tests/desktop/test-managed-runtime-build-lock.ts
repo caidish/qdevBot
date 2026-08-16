@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { readManagedRuntimeBuildLock } from "../../desktop/runtime/build-managed-runtime.mjs";
 
@@ -49,7 +50,11 @@ const minimumConstraints = [
 
 describe("managed runtime build lock", () => {
   it("pins the checked-in macOS runtime, audited QCoDeS, and immutable source revisions", () => {
-    const result = readManagedRuntimeBuildLock();
+    const lockPath = fileURLToPath(new URL(
+      "../../desktop/runtime/managed-runtime.lock.json",
+      import.meta.url,
+    ));
+    const result = readManagedRuntimeBuildLock(lockPath, { platform: "darwin", arch: "arm64" });
 
     expect(result.lock).toMatchObject({
       schemaVersion: 1,
@@ -66,6 +71,21 @@ describe("managed runtime build lock", () => {
     expect(result.constraints.get("instrmcp")).toBe("2.4.3");
     expect(result.constraints.get("qmeasure")).toBe("1.2.7");
     expect(result.lock.constraintsSha256).toBe(sha256(readFileSync(result.constraintsPath, "utf8")));
+  });
+
+  it("pins a separate Windows x64 runtime with only applicable platform dependencies", () => {
+    const lockPath = fileURLToPath(new URL(
+      "../../desktop/runtime/managed-runtime.win32-x64.lock.json",
+      import.meta.url,
+    ));
+    const result = readManagedRuntimeBuildLock(lockPath, { platform: "win32", arch: "x64" });
+
+    expect(result.lock).toMatchObject({ platform: "win32", arch: "x64", python: "3.12.12" });
+    expect(result.constraints.get("pywin32")).toBe("311");
+    expect(result.constraints.get("pywinpty")).toBe("3.0.2");
+    expect(result.constraints.has("appnope")).toBe(false);
+    expect(result.constraints.has("pexpect")).toBe(false);
+    expect(result.constraints.has("ptyprocess")).toBe(false);
   });
 
   it("fails closed on a modified constraint set", () => {

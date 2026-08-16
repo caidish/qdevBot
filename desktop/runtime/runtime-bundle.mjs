@@ -14,7 +14,7 @@ import {
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256File } from "../shell/integrity.mjs";
 
@@ -37,6 +37,25 @@ const MODULE_BY_DISTRIBUTION = {
 };
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024;
 const MAX_FILES = 250_000;
+
+function platformSystemEnvironment(home = process.env.USERPROFILE) {
+  if (process.platform !== "win32") return {};
+  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  return {
+    ...(systemRoot ? { SystemRoot: systemRoot, WINDIR: systemRoot } : {}),
+    ...(process.env.ComSpec ? { ComSpec: process.env.ComSpec } : {}),
+    ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
+    ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
+    ...(process.env.TMP ? { TMP: process.env.TMP } : {}),
+    ...(home ? { USERPROFILE: home } : {}),
+  };
+}
+
+function isolatedExecutablePath(executable) {
+  if (process.platform !== "win32") return `${dirname(executable)}:/usr/bin:/bin`;
+  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  return [dirname(executable), systemRoot, systemRoot && join(systemRoot, "System32")].filter(Boolean).join(delimiter);
+}
 
 function within(root, candidate, allowRoot = true) {
   const path = relative(resolve(root), resolve(candidate));
@@ -132,8 +151,8 @@ function readRuntimeManifest(manifestPath, expectedPlatform, expectedArch) {
   return manifest;
 }
 
-function validateArchiveEntries(archivePath) {
-  const output = execFileSync("/usr/bin/tar", ["-tzf", archivePath], {
+function validateArchiveEntries(archivePath, tarExecutable) {
+  const output = execFileSync(tarExecutable, ["-tzf", archivePath], {
     encoding: "utf8",
     timeout: 60_000,
     maxBuffer: 32 * 1024 * 1024,
@@ -205,8 +224,9 @@ export function probeRuntimePython(pythonPath, runtimeRoot) {
     encoding: "utf8",
     timeout: 30_000,
     env: {
+      ...platformSystemEnvironment(runtimeRoot),
       HOME: runtimeRoot,
-      PATH: `${dirname(pythonPath)}:/usr/bin:/bin`,
+      PATH: isolatedExecutablePath(pythonPath),
       PYTHONNOUSERSITE: "1",
       PYTHONDONTWRITEBYTECODE: "1",
     },
@@ -248,11 +268,12 @@ export function verifyManagedRuntimeBundle(bundlePath, options = {}) {
   if (sha256File(archivePath) !== manifest.archiveSha256) {
     throw new Error("Managed runtime archive hash does not match its manifest.");
   }
-  validateArchiveEntries(archivePath);
+  const tarExecutable = options.tarExecutable ?? process.env.QDEVBOT_TAR ?? "tar";
+  validateArchiveEntries(archivePath, tarExecutable);
 
   const extractionRoot = mkdtempSync(join(tmpdir(), "qdevbot-runtime-verify-"));
   try {
-    execFileSync("/usr/bin/tar", ["-xzf", archivePath, "-C", extractionRoot], {
+    execFileSync(tarExecutable, ["-xzf", archivePath, "-C", extractionRoot], {
       stdio: "pipe",
       timeout: 10 * 60_000,
     });

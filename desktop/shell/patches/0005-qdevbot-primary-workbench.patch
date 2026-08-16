@@ -615,13 +615,24 @@
 +}
 --- /dev/null
 +++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotPathPolicy.ts
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,29 @@
 +type Result<T> = { ok: true; value: T } | { ok: false; code: string };
 +
-+function contains(parent: string, child: string): boolean {
-+	const base = parent.endsWith('/') ? parent : `${parent}/`;
-+	return child === parent || child.startsWith(base);
++function normalized(value: string): string {
++	const slash = value.replace(/\\/g, '/');
++	const trimmed = slash.length > 1 ? slash.replace(/\/+$/, '') : slash;
++	return /^[A-Za-z]:\//.test(trimmed) || trimmed.startsWith('//') ? trimmed.toLowerCase() : trimmed;
 +}
++
++function contains(parent: string, child: string): boolean {
++	const normalizedParent = normalized(parent);
++	const normalizedChild = normalized(child);
++	const base = normalizedParent.endsWith('/') ? normalizedParent : `${normalizedParent}/`;
++	return normalizedChild === normalizedParent || normalizedChild.startsWith(base);
++}
++
++function absolute(value: string): boolean { return normalized(value).startsWith('/') || /^[A-Za-z]:[\\/]/.test(value); }
++function root(value: string): boolean { return normalized(value) === '/' || /^[a-z]:\/$/.test(normalized(value)) || /^\/\/[^/]+\/[^/]+$/.test(normalized(value)); }
 +
 +export function validateQdevbotSelectedPath(input: Record<string, unknown>): Result<string> {
 +	const selected = input.selected;
@@ -630,7 +641,8 @@
 +	const productState = input.productState;
 +	const legacyWorkspace = input.legacyWorkspace;
 +	if (![selected, canonical, home, productState, legacyWorkspace].every(value => typeof value === 'string')) return { ok: false, code: 'INVALID_PATH' };
-+	if (!String(selected).startsWith('/') || selected !== canonical || canonical === '/' || canonical === home || contains(String(productState), String(canonical)) || contains(String(legacyWorkspace), String(canonical))) return { ok: false, code: 'INVALID_PATH' };
++	const normalizedCanonical = normalized(String(canonical));
++	if (!absolute(String(selected)) || selected !== canonical || root(normalizedCanonical) || normalizedCanonical === normalized(String(home)) || contains(String(productState), normalizedCanonical) || contains(String(legacyWorkspace), normalizedCanonical)) return { ok: false, code: 'INVALID_PATH' };
 +	return { ok: true, value: String(canonical) };
 +}
 --- /dev/null
@@ -643,23 +655,35 @@
 +}
 --- /dev/null
 +++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.ts
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,30 @@
 +type Result<T> = { ok: true; value: T } | { ok: false; code: string };
 +
-+const SAFE_ENVIRONMENT = new Set(['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'COLORTERM', 'SHELL', 'TMPDIR']);
++const SAFE_ENVIRONMENT = new Map(['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'COLORTERM', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH'].map(name => [name.toLowerCase(), name]));
++
++function normalized(value: string): string {
++	const slash = value.replace(/\\/g, '/');
++	const trimmed = slash.length > 1 ? slash.replace(/\/+$/, '') : slash;
++	return /^[A-Za-z]:\//.test(trimmed) || trimmed.startsWith('//') ? trimmed.toLowerCase() : trimmed;
++}
 +
 +function contains(parent: string, child: string): boolean {
-+	return child === parent || child.startsWith(parent.endsWith('/') ? parent : `${parent}/`);
++	const normalizedParent = normalized(parent);
++	const normalizedChild = normalized(child);
++	return normalizedChild === normalizedParent || normalizedChild.startsWith(normalizedParent.endsWith('/') ? normalizedParent : `${normalizedParent}/`);
 +}
++
++function absolute(value: string): boolean { return normalized(value).startsWith('/') || /^[A-Za-z]:[\\/]/.test(value); }
++function root(value: string): boolean { return normalized(value) === '/' || /^[a-z]:\/$/.test(normalized(value)) || /^\/\/[^/]+\/[^/]+$/.test(normalized(value)); }
 +
 +export function createQdevbotTerminalLaunch(input: Record<string, unknown>): Result<{ cwd: string; env: Record<string, string> }> {
 +	const project = input.projectPath;
 +	const canonical = input.canonicalProjectPath;
 +	const home = input.home;
 +	const state = input.productState;
-+	if (![project, canonical, home, state].every(value => typeof value === 'string') || project !== canonical || canonical === '/' || canonical === home || contains(String(state), String(canonical)) || canonical === `${home}/.qdevbot/workspace`) return { ok: false, code: 'INVALID_TERMINAL_CWD' };
++	const normalizedCanonical = normalized(String(canonical));
++	if (![project, canonical, home, state].every(value => typeof value === 'string') || project !== canonical || !absolute(normalizedCanonical) || root(normalizedCanonical) || normalizedCanonical === normalized(String(home)) || contains(String(state), normalizedCanonical) || normalizedCanonical === normalized(`${home}/.qdevbot/workspace`)) return { ok: false, code: 'INVALID_TERMINAL_CWD' };
 +	const source = input.environment && typeof input.environment === 'object' ? input.environment as Record<string, unknown> : {};
-+	const env = Object.fromEntries(Object.entries(source).filter(([key, value]) => SAFE_ENVIRONMENT.has(key) && typeof value === 'string')) as Record<string, string>;
++	const env = Object.fromEntries(Object.entries(source).filter(([key, value]) => SAFE_ENVIRONMENT.has(key.toLowerCase()) && typeof value === 'string').map(([key, value]) => [SAFE_ENVIRONMENT.get(key.toLowerCase())!, value])) as Record<string, string>;
 +	return { ok: true, value: { cwd: String(canonical), env } };
 +}
 --- /dev/null
@@ -1354,7 +1378,7 @@
 +}
 --- /dev/null
 +++ b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,178 @@
 +import { createHash } from 'node:crypto';
 +import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 +import { homedir } from 'node:os';
@@ -1375,14 +1399,16 @@
 +}
 +
 +function socketPath(directory: string): string {
++	const digest = createHash('sha256').update(directory).digest('hex').slice(0, 24);
++	if (process.platform === 'win32') return `\\\\.\\pipe\\qdevbot-desktop-${digest}`;
 +	const candidate = join(directory, 'qdevbot-desktop.sock');
 +	if (Buffer.byteLength(candidate, 'utf8') <= 103) return candidate;
 +	const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
-+	const digest = createHash('sha256').update(directory).digest('hex').slice(0, 24);
 +	return join('/tmp', `qdevbot-${uid}-${digest}.sock`);
 +}
 +
 +function validateSocket(path: string): void {
++	if (process.platform === 'win32') return;
 +	if (!existsSync(path)) throw new Error('QDevBot supervisor socket is unavailable.');
 +	const info = lstatSync(path);
 +	if (!info.isSocket() || info.isSymbolicLink()) throw new Error('QDevBot supervisor endpoint is not a Unix socket.');
@@ -1470,7 +1496,7 @@
 +		if (this.socket && !this.socket.destroyed) return Promise.resolve();
 +		if (this.connecting) return this.connecting;
 +		this.connecting = new Promise<void>((resolvePromise, rejectPromise) => {
-+			try { validateSocket(this.socketPath); } catch (error) { rejectPromise(error); return; }
++			if (process.platform !== 'win32') { try { validateSocket(this.socketPath); } catch (error) { rejectPromise(error); return; } }
 +			const socket = createConnection(this.socketPath);
 +			const fail = (error: Error) => { socket.destroy(); rejectPromise(error); };
 +			socket.once('error', fail);
@@ -1650,9 +1676,9 @@
 +		}
 +
 +		const navigate = new Menu();
-+		navigate.append(new MenuItem({ id: 'qdevbot.home', label: 'Home', accelerator: 'Command+1', click: invoke('qdevbot.action.home') }));
-+		navigate.append(new MenuItem({ id: 'qdevbot.stations', label: 'Stations', accelerator: 'Command+2', click: invoke('qdevbot.action.stations') }));
-+		navigate.append(new MenuItem({ id: 'qdevbot.advancedTerminal', label: 'Advanced Terminal', accelerator: 'Command+`', click: invoke('qdevbot.action.advancedTerminal') }));
++		navigate.append(new MenuItem({ id: 'qdevbot.home', label: 'Home', accelerator: 'CommandOrControl+1', click: invoke('qdevbot.action.home') }));
++		navigate.append(new MenuItem({ id: 'qdevbot.stations', label: 'Stations', accelerator: 'CommandOrControl+2', click: invoke('qdevbot.action.stations') }));
++		navigate.append(new MenuItem({ id: 'qdevbot.advancedTerminal', label: 'Advanced Terminal', accelerator: 'CommandOrControl+`', click: invoke('qdevbot.action.advancedTerminal') }));
 +		navigate.append(new MenuItem({ id: 'qdevbot.backToQdevbot', label: 'Back to QDevBot', click: invoke('qdevbot.action.backToQdevbot') }));
 +		menubar.append(new MenuItem({ label: 'Navigate', submenu: navigate }));
 +
@@ -1662,9 +1688,9 @@
 +		menubar.append(new MenuItem({ label: 'Experiment', submenu: experiment }));
 +
 +		const display = new Menu();
-+		display.append(new MenuItem({ label: 'Zoom In', accelerator: 'Command+Plus', role: 'zoomIn' }));
-+		display.append(new MenuItem({ label: 'Zoom Out', accelerator: 'Command+-', role: 'zoomOut' }));
-+		display.append(new MenuItem({ label: 'Reset Zoom', accelerator: 'Command+0', role: 'resetZoom' }));
++		display.append(new MenuItem({ label: 'Zoom In', accelerator: 'CommandOrControl+Plus', role: 'zoomIn' }));
++		display.append(new MenuItem({ label: 'Zoom Out', accelerator: 'CommandOrControl+-', role: 'zoomOut' }));
++		display.append(new MenuItem({ label: 'Reset Zoom', accelerator: 'CommandOrControl+0', role: 'resetZoom' }));
 +		menubar.append(new MenuItem({ label: 'Display', submenu: display }));
 +		this.doSetApplicationMenu(menubar);
  		this.menuGC.schedule();

@@ -24,9 +24,22 @@ const NATIVE_ARTIFACTS = [
   "node_modules/native-keymap/build/Release/keymapping.node",
   "node_modules/native-watchdog/build/Release/watchdog.node",
   "node_modules/node-pty/build/Release/pty.node",
-  "node_modules/node-pty/build/Release/spawn-helper",
-  "node_modules/@vscode/ripgrep/bin/rg",
 ];
+
+function nativeArtifacts(platform) {
+  return [
+    ...NATIVE_ARTIFACTS,
+    ...(platform === "win32"
+      ? [
+          "node_modules/node-pty/build/Release/conpty.node",
+          "node_modules/node-pty/build/Release/conpty_console_list.node",
+          "node_modules/node-pty/build/Release/winpty-agent.exe",
+          "node_modules/node-pty/build/Release/winpty.dll",
+        ]
+      : ["node_modules/node-pty/build/Release/spawn-helper"]),
+    `node_modules/@vscode/ripgrep/bin/rg${platform === "win32" ? ".exe" : ""}`,
+  ];
+}
 
 function preparedTree(cacheDir) {
   const stampPath = join(cacheDir, "PREPARED.json");
@@ -35,7 +48,8 @@ function preparedTree(cacheDir) {
   return join(cacheDir, `vscode-${stamp.commit}`);
 }
 
-function electronExecutable(tree) {
+function electronExecutable(tree, platform) {
+  if (platform === "win32") return join(tree, "node_modules", "electron", "dist", "electron.exe");
   return join(tree, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron");
 }
 
@@ -50,9 +64,11 @@ function assertArtifact(path, executable = false) {
 
 export function verifyNativeRuntime(options = {}) {
   const tree = resolve(options.tree);
-  const electron = resolve(options.electronExecutable ?? electronExecutable(tree));
-  assertArtifact(electron, true);
-  for (const relativePath of NATIVE_ARTIFACTS) {
+  const platform = options.platform ?? process.platform;
+  const artifacts = nativeArtifacts(platform);
+  const electron = resolve(options.electronExecutable ?? electronExecutable(tree, platform));
+  assertArtifact(electron, platform !== "win32");
+  for (const relativePath of artifacts) {
     assertArtifact(join(tree, relativePath), relativePath.endsWith("/spawn-helper") || relativePath.endsWith("/rg"));
   }
   execFileSync(electron, ["-e", `for (const name of ${JSON.stringify(NATIVE_PACKAGES)}) require(name);`], {
@@ -61,16 +77,16 @@ export function verifyNativeRuntime(options = {}) {
     stdio: "pipe",
     timeout: 30_000,
   });
-  execFileSync(join(tree, "node_modules", "@vscode", "ripgrep", "bin", "rg"), ["--version"], {
+  execFileSync(join(tree, "node_modules", "@vscode", "ripgrep", "bin", platform === "win32" ? "rg.exe" : "rg"), ["--version"], {
     cwd: tree,
     stdio: "pipe",
     timeout: 10_000,
   });
-  const hashes = Object.fromEntries(NATIVE_ARTIFACTS.map((path) => [path, sha256File(join(tree, path))]));
+  const hashes = Object.fromEntries(artifacts.map((path) => [path, sha256File(join(tree, path))]));
   return {
     tree,
     hashes,
-    sha256: sha256Text(NATIVE_ARTIFACTS.map((path) => `${path}:${hashes[path]}`).join("\n")),
+    sha256: sha256Text(artifacts.map((path) => `${path}:${hashes[path]}`).join("\n")),
   };
 }
 
@@ -85,14 +101,16 @@ export function prepareNativeRuntime(options = {}) {
     }
   }
   const existingCxxFlags = process.env.CXXFLAGS?.trim();
-  execFileSync("npm", ["rebuild", ...NATIVE_PACKAGES, "@vscode/ripgrep", "--build-from-source"], {
+  execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["rebuild", ...NATIVE_PACKAGES, "@vscode/ripgrep", "--build-from-source"], {
     cwd: tree,
     env: {
       ...process.env,
       // The fmt revision bundled by Code OSS 1.96.2 triggers an Apple Clang 21
       // consteval regression. Runtime formatting remains intact when this old
       // optional compile-time check is disabled.
-      CXXFLAGS: [existingCxxFlags, "-DFMT_CONSTEVAL="].filter(Boolean).join(" "),
+      ...(process.platform === "darwin"
+        ? { CXXFLAGS: [existingCxxFlags, "-DFMT_CONSTEVAL="].filter(Boolean).join(" ") }
+        : {}),
     },
     stdio: "inherit",
     timeout: 15 * 60 * 1000,
@@ -110,4 +128,4 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   }
 }
 
-export const __nativeRuntime = { NATIVE_ARTIFACTS, NATIVE_PACKAGES };
+export const __nativeRuntime = { NATIVE_ARTIFACTS, NATIVE_PACKAGES, nativeArtifacts };

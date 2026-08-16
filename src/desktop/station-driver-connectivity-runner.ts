@@ -20,6 +20,7 @@ import type {
 } from "./station-profile-revision-service.js";
 import type { DesktopStationValueV1 } from "./station-yaml-builder-service.js";
 import { DesktopOperationLedger } from "./operation-ledger.js";
+import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -345,9 +346,10 @@ export class DesktopStationDriverConnectivityRunner {
           cwd: root,
           shell: false,
           env: {
+            ...platformSystemEnvironment(homedir()),
             HOME: homedir(),
             TMPDIR: root,
-            PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+            PATH: isolatedExecutablePath(input.pythonPath),
             LANG: "C",
             LC_ALL: "C",
             PYTHONDONTWRITEBYTECODE: "1",

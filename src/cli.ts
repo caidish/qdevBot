@@ -183,7 +183,7 @@ Usage:
   qdevbot -m "sweep Vtg"          Single-shot message (JSON output)
   qdevbot --mode rpc              RPC mode (stdin/stdout JSON-RPC)
   qdevbot --mode desktop          Desktop adapter (stdin/stdout JSONL)
-  qdevbot --mode desktop-supervisor  Persistent Desktop adapter (private Unix socket)
+  qdevbot --mode desktop-supervisor  Persistent Desktop adapter (private local endpoint)
   qdevbot onboard                 First-time setup
   qdevbot setup <run_dir>         Setup workspace in a benchmark run directory
   qdevbot uninstall               Remove ~/.qdevbot/ (config, sessions, workspace)

@@ -386,6 +386,7 @@ function safeUnlink(path: string): boolean {
 }
 
 function fsyncDirectory(path: string): void {
+  if (process.platform === "win32") return;
   const descriptor = openSync(path, constants.O_RDONLY);
   try {
     fsyncSync(descriptor);
@@ -466,7 +467,7 @@ function readPrivateFile(path: string, maxBytes: number, label: string): string 
     const status = fstatSync(descriptor);
     if (
       !status.isFile() || status.nlink !== 1 || status.size > maxBytes ||
-      (status.mode & 0o077) !== 0 || (typeof process.getuid === "function" && status.uid !== process.getuid())
+      (process.platform !== "win32" && (status.mode & 0o077) !== 0) || (typeof process.getuid === "function" && status.uid !== process.getuid())
     ) throw new Error(`${label} is unsafe or corrupt.`);
     const buffer = Buffer.alloc(status.size + 1);
     let bytesRead = 0;
@@ -939,7 +940,7 @@ export class DesktopStationProfileRevisionService {
     if (!existsSync(root)) throw new Error("Immutable Station revision is unavailable or invalid.");
     const rootStatus = lstatSync(root);
     if (
-      !rootStatus.isDirectory() || rootStatus.isSymbolicLink() || (rootStatus.mode & 0o077) !== 0 ||
+      !rootStatus.isDirectory() || rootStatus.isSymbolicLink() || (process.platform !== "win32" && (rootStatus.mode & 0o077) !== 0) ||
       (typeof process.getuid === "function" && rootStatus.uid !== process.getuid())
     ) {
       throw new Error("Immutable Station revision is unsafe or corrupt.");
@@ -1967,7 +1968,7 @@ export class DesktopStationProfileRevisionService {
     ] as const) {
       const path = join(root, directory);
       const status = lstatSync(path);
-      if (!status.isDirectory() || status.isSymbolicLink() || (status.mode & 0o077) !== 0) {
+      if (!status.isDirectory() || status.isSymbolicLink() || (process.platform !== "win32" && (status.mode & 0o077) !== 0)) {
         throw new Error("Station revision driver directory is unsafe.");
       }
       if (canonicalJson(readdirSync(path).sort()) !== canonicalJson([...expected].sort())) {
@@ -2145,7 +2146,7 @@ export class DesktopStationProfileRevisionService {
     ] as const) {
       const path = join(root, directory);
       const status = lstatSync(path);
-      if (!status.isDirectory() || status.isSymbolicLink() || (status.mode & 0o077) !== 0) {
+      if (!status.isDirectory() || status.isSymbolicLink() || (process.platform !== "win32" && (status.mode & 0o077) !== 0)) {
         throw new Error("Station revision package driver directory is unsafe.");
       }
       if (canonicalJson(readdirSync(path).sort()) !== canonicalJson([...expected].sort())) {
@@ -2274,7 +2275,7 @@ export class DesktopStationProfileRevisionService {
       const path = join(this.revisionsPath, name);
       const status = lstatSync(path);
       if (
-        !status.isDirectory() || status.isSymbolicLink() || (status.mode & 0o077) !== 0 ||
+        !status.isDirectory() || status.isSymbolicLink() || (process.platform !== "win32" && (status.mode & 0o077) !== 0) ||
         (typeof process.getuid === "function" && status.uid !== process.getuid()) ||
         now - status.mtimeMs < ORPHAN_BUNDLE_GRACE_MS
       ) continue;

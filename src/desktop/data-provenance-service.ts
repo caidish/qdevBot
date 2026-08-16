@@ -216,11 +216,13 @@ export class DesktopDataProvenanceService {
       linkSync(temporary, destination);
       destinationCommitted = true;
       unlinkSync(temporary);
-      const directoryDescriptor = openSync(destinationDirectory, "r");
-      try {
-        fsyncSync(directoryDescriptor);
-      } finally {
-        closeSync(directoryDescriptor);
+      if (process.platform !== "win32") {
+        const directoryDescriptor = openSync(destinationDirectory, "r");
+        try {
+          fsyncSync(directoryDescriptor);
+        } finally {
+          closeSync(directoryDescriptor);
+        }
       }
       const copiedAt = new Date().toISOString();
       const provenance = this.record({

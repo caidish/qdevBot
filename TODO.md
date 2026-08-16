@@ -915,3 +915,13 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Complete local software-development acceptance and hand off the candidate for field testing. The exact package passes the virtual-instrument user journey, package identity, background notification and window-lifecycle checks; real hardware, clean-Mac and human accessibility checks remain post-delivery acceptance and are not software-development failures. See `docs/reports/qdevbot-desktop-development-acceptance-2026-08-06.md`.
 - [ ] Complete clean-machine acceptance after software delivery. The Code OSS host, built-in extension, JupyterLab embedding, full PRD UI and signed local macOS package are implemented and locally automated; disposable-macOS Gatekeeper and LaunchServices evidence is a post-build field check, not a software-development blocker.
 - [ ] Run the post-delivery human acceptance items: VoiceOver/manual UX and physical-hardware checks. These are not local software failures and do not block marking development complete. The Chinese handbook at `docs/qdevbot-desktop-lab-acceptance-handbook.zh-CN.md` is the step-by-step procedure for physics-laboratory operators; every physical verdict remains unchecked until laboratory staff execute and sign it.
+
+## QDevBot Desktop Windows source port (2026-08-16, review pending)
+
+- [x] Mirror the existing native Desktop target for Windows x64 without adding product features: Code OSS package entrypoint, product identity, native artifact names, managed-runtime layout, Windows Python/venv/Conda paths, supervisor named pipe, path policy, environment propagation and shell-free file opening.
+- [x] Preserve the existing safety boundary: macOS Seatbelt and POSIX descriptor-relative Station driver operations remain unavailable and fail closed on Windows instead of being bypassed.
+- [x] Add Windows-focused test source and package/runtime evidence handling without recording an executed pass.
+- [ ] Obtain collaborator/user review of the source diff before any commit, push or pull request.
+- [ ] On a native Windows x64 clean environment, resolve the exact runtime constraints and verify Code OSS output layout, Electron/native modules, ConPTY artifacts, junction activation/recovery, named-pipe access, packaged runtime relocation and application launch.
+- [ ] Add Windows-native release acceptance evidence before calling the Windows package releasable; the current macOS LaunchServices, Gatekeeper, VoiceOver and Notification Center suites are not Windows evidence.
+- [ ] Decide and perform Windows signing/installer work only as a separate explicitly approved scope; neither is claimed by this source port.

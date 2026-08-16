@@ -8,6 +8,7 @@ import type {
   DesktopStationResourceDiscovery,
 } from "./contract.js";
 import { DesktopOperationLedger } from "./operation-ledger.js";
+import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
 
 export interface DesktopResourceDiscoveryPart {
   resources: Array<Omit<DesktopStationResource, "resourceId">>;
@@ -197,10 +198,11 @@ export class DesktopStationResourceService {
       "    print(json.dumps({'resources': [], 'error': f'{type(exc).__name__}: {exc}'}))",
     ].join("\n");
     try {
-      const output = execFileSync(this.options.pythonPath(), ["-I", "-c", script], {
+      const pythonPath = this.options.pythonPath();
+      const output = execFileSync(pythonPath, ["-I", "-c", script], {
         encoding: "utf8",
         timeout: 10_000,
-        env: { HOME: homedir(), PATH: "/usr/bin:/bin:/usr/sbin:/sbin", PYTHONNOUSERSITE: "1" },
+        env: { ...platformSystemEnvironment(homedir()), HOME: homedir(), PATH: isolatedExecutablePath(pythonPath), PYTHONNOUSERSITE: "1" },
       });
       const result = JSON.parse(output.trim()) as {
         resources?: Array<{ address?: unknown; displayName?: unknown }>;
@@ -220,6 +222,12 @@ export class DesktopStationResourceService {
   }
 
   private discoverSerial(): DesktopResourceDiscoveryPart {
+    if (process.platform === "win32") {
+      return this.discoverWindowsPnP(
+        "Get-CimInstance Win32_SerialPort | Select-Object DeviceID,Name | ConvertTo-Json -Compress",
+        "serial",
+      );
+    }
     if (!existsSync("/dev")) return { resources: [], unavailableReason: "/dev is unavailable." };
     const paths = readdirSync("/dev")
       .filter((name) => /^(?:cu|tty)\./.test(name))
@@ -237,6 +245,12 @@ export class DesktopStationResourceService {
   }
 
   private discoverUsb(): DesktopResourceDiscoveryPart {
+    if (process.platform === "win32") {
+      return this.discoverWindowsPnP(
+        "Get-CimInstance Win32_PnPEntity -Filter \"PNPClass='USB'\" | Select-Object DeviceID,Name | ConvertTo-Json -Compress",
+        "usb",
+      );
+    }
     try {
       const output = execFileSync("/usr/sbin/system_profiler", ["SPUSBDataType", "-json"], {
         encoding: "utf8",
@@ -279,6 +293,41 @@ export class DesktopStationResourceService {
     }
   }
 
+  private discoverWindowsPnP(
+    command: string,
+    kind: "serial" | "usb",
+  ): DesktopResourceDiscoveryPart {
+    try {
+      const output = execFileSync("powershell.exe", [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        command,
+      ], { encoding: "utf8", timeout: 20_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+      const parsed = output.trim() ? JSON.parse(output) as unknown : [];
+      const entries = Array.isArray(parsed) ? parsed : [parsed];
+      const resources = entries.flatMap((value) => {
+        if (!value || typeof value !== "object") return [];
+        const item = value as { DeviceID?: unknown; Name?: unknown };
+        if (typeof item.DeviceID !== "string" || typeof item.Name !== "string") return [];
+        return [{
+          kind,
+          address: item.DeviceID,
+          displayName: item.Name,
+          source: `Windows PnP ${kind} metadata (not opened)`,
+          identityQuerySupported: false,
+        }];
+      });
+      return {
+        resources,
+        unavailableReason: resources.length === 0 ? `No Windows ${kind} device metadata is visible.` : undefined,
+      };
+    } catch (error) {
+      return { resources: [], unavailableReason: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   private queryVisaIdentity(address: string): string {
     const script = [
       "import pyvisa, sys",
@@ -292,11 +341,12 @@ export class DesktopStationResourceService {
       "    if instrument is not None: instrument.close()",
       "    manager.close()",
     ].join("\n");
-    return execFileSync(this.options.pythonPath(), ["-I", "-c", script, address], {
+    const pythonPath = this.options.pythonPath();
+    return execFileSync(pythonPath, ["-I", "-c", script, address], {
       encoding: "utf8",
       timeout: 5_000,
       maxBuffer: 16 * 1024,
-      env: { HOME: homedir(), PATH: "/usr/bin:/bin:/usr/sbin:/sbin", PYTHONNOUSERSITE: "1" },
+      env: { ...platformSystemEnvironment(homedir()), HOME: homedir(), PATH: isolatedExecutablePath(pythonPath), PYTHONNOUSERSITE: "1" },
     });
   }
 }

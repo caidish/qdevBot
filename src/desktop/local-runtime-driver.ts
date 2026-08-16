@@ -84,6 +84,7 @@ import {
   RUNTIME_CONSENT_SCHEMA,
 } from "./runtime-consent-bridge.js";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
+import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 90_000;
@@ -1135,8 +1136,10 @@ function experimentNotebook(projectPath: string, experimentId: string): string {
   };
   const experiment = metadata.experiments?.find((item) => item.experimentId === experimentId);
   if (!experiment) throw new Error(`Unknown Desktop Experiment: ${experimentId}`);
-  const absolute = resolve(projectPath, experiment.mainNotebook);
-  if (!absolute.startsWith(`${resolve(projectPath)}/`) || !existsSync(absolute)) {
+  const projectRoot = resolve(projectPath);
+  const absolute = resolve(projectRoot, experiment.mainNotebook);
+  const relation = relative(projectRoot, absolute);
+  if (relation === "" || relation === ".." || relation.startsWith(`..${sep}`) || isAbsolute(relation) || !existsSync(absolute)) {
     throw new Error(`Experiment notebook is outside the Project or missing: ${experiment.mainNotebook}`);
   }
   return experiment.mainNotebook;
@@ -1145,7 +1148,10 @@ function experimentNotebook(projectPath: string, experimentId: string): string {
 export function readNotebookEvidence(projectPath: string, relativePath: string): NonNullable<DesktopLiveObservabilitySnapshot["notebook"]> | null {
   const projectRoot = resolve(projectPath);
   const absolutePath = resolve(projectRoot, relativePath);
-  if (!absolutePath.startsWith(`${projectRoot}/`)) throw new Error("Experiment notebook escaped the Project boundary.");
+  const relation = relative(projectRoot, absolutePath);
+  if (relation === "" || relation === ".." || relation.startsWith(`..${sep}`) || isAbsolute(relation)) {
+    throw new Error("Experiment notebook escaped the Project boundary.");
+  }
   const descriptor = openSync(absolutePath, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const before = fstatSync(descriptor);
@@ -2348,8 +2354,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         encoding: "utf8",
         timeout: 5_000,
         env: {
-          HOME: process.env.HOME,
-          PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          ...platformSystemEnvironment(process.env.HOME ?? process.env.USERPROFILE),
+          HOME: process.env.HOME ?? process.env.USERPROFILE,
+          PATH: isolatedExecutablePath(this.pythonPath),
           PYTHONNOUSERSITE: "1",
         },
       });
@@ -2406,8 +2413,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       encoding: "utf8",
       timeout: 5_000,
       env: {
-        HOME: process.env.HOME,
-        PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+        ...platformSystemEnvironment(process.env.HOME ?? process.env.USERPROFILE),
+        HOME: process.env.HOME ?? process.env.USERPROFILE,
+        PATH: isolatedExecutablePath(this.pythonPath),
       },
     });
     const result = JSON.parse(output.trim()) as { prefix?: unknown; scripts?: unknown; paths?: unknown; external?: unknown };
@@ -2422,13 +2430,17 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
     this.kernelEnvironmentRoot = prefix;
     const paths = (result.paths as string[]).map((path) => realpathSync(path));
-    if (paths.some((path) => path !== prefix && !path.startsWith(`${prefix}/`))) {
+    if (paths.some((path) => {
+      const relation = relative(prefix, path);
+      return relation === ".." || relation.startsWith(`..${sep}`) || isAbsolute(relation);
+    })) {
       throw new Error("Managed Desktop Python import roots escape the selected environment.");
     }
     if (result.scripts !== undefined) {
       if (typeof result.scripts !== "string") throw new Error("Managed Desktop Python scripts root is invalid.");
       const scripts = realpathSync(result.scripts);
-      if (scripts !== prefix && !scripts.startsWith(`${prefix}/`)) {
+      const relation = relative(prefix, scripts);
+      if (relation === ".." || relation.startsWith(`..${sep}`) || isAbsolute(relation)) {
         throw new Error("Managed Desktop Python scripts root escapes the selected environment.");
       }
       this.pythonScriptsPath = scripts;
@@ -2644,13 +2656,14 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       fchmodSync(logFd, 0o600);
       rememberCreatedFile(requestedLogPath, logExisted);
       const childEnvironment: NodeJS.ProcessEnv = {
-        HOME: process.env.HOME,
+        ...platformSystemEnvironment(process.env.HOME ?? process.env.USERPROFILE),
+        HOME: process.env.HOME ?? process.env.USERPROFILE,
         USER: process.env.USER,
         LOGNAME: process.env.LOGNAME,
         SHELL: process.env.SHELL,
         TMPDIR: process.env.TMPDIR,
         LANG: process.env.LANG ?? "en_US.UTF-8",
-        PATH: `${this.pythonScriptsPath ?? dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+        PATH: isolatedExecutablePath(this.pythonPath, this.pythonScriptsPath ?? dirname(this.pythonPath)),
         PYTHONNOUSERSITE: "1",
         PYTHONDONTWRITEBYTECODE: "1",
         MPLBACKEND: "Agg",
@@ -4493,10 +4506,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const child = spawn(this.pythonPath, ["-c", runner, connectionPath, sourceName, String(timeoutSeconds)], {
         cwd: this.projectPath ?? undefined,
         env: {
-          HOME: process.env.HOME,
+          ...platformSystemEnvironment(process.env.HOME ?? process.env.USERPROFILE),
+          HOME: process.env.HOME ?? process.env.USERPROFILE,
           USER: process.env.USER,
           LOGNAME: process.env.LOGNAME,
-          PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          PATH: isolatedExecutablePath(this.pythonPath),
           PYTHONNOUSERSITE: "1",
         },
         stdio: ["pipe", "ignore", "pipe"],

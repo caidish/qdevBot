@@ -7,9 +7,9 @@ diff --git a/src/vs/platform/menubar/electron-main/menubar.ts b/src/vs/platform/
  		const display = new Menu();
 +		display.append(new MenuItem({ id: 'qdevbot.reloadInterface', label: 'Reload Interface', accelerator: 'CommandOrControl+R', click: invoke('qdevbot.action.reloadInterface') }));
 +		display.append(__separator__());
- 		display.append(new MenuItem({ label: 'Zoom In', accelerator: 'Command+Plus', role: 'zoomIn' }));
- 		display.append(new MenuItem({ label: 'Zoom Out', accelerator: 'Command+-', role: 'zoomOut' }));
- 		display.append(new MenuItem({ label: 'Reset Zoom', accelerator: 'Command+0', role: 'resetZoom' }));
+ 		display.append(new MenuItem({ label: 'Zoom In', accelerator: 'CommandOrControl+Plus', role: 'zoomIn' }));
+ 		display.append(new MenuItem({ label: 'Zoom Out', accelerator: 'CommandOrControl+-', role: 'zoomOut' }));
+ 		display.append(new MenuItem({ label: 'Reset Zoom', accelerator: 'CommandOrControl+0', role: 'resetZoom' }));
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 @@ -220,6 +220,7 @@

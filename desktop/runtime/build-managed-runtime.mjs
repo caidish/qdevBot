@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Build the relocatable macOS Python runtime consumed by QDevBot Desktop. */
+/** Build the relocatable Python runtime consumed by QDevBot Desktop. */
 
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256File } from "../shell/integrity.mjs";
 import {
@@ -34,6 +34,7 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
 const BUILD_LOCK_PATH = join(HERE, "managed-runtime.lock.json");
+const WINDOWS_BUILD_LOCK_PATH = join(HERE, "managed-runtime.win32-x64.lock.json");
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const REVISION_PATTERN = /^[a-f0-9]{40}$/;
 const DISTRIBUTION_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
@@ -120,17 +121,19 @@ export function readManagedRuntimeBuildLock(lockPath = BUILD_LOCK_PATH, expected
   for (const rawLine of readFileSync(constraintsPath, "utf8").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
-    const match = /^([a-z0-9][a-z0-9._-]*)==([^\s;]+)$/.exec(line);
+    const match = /^([a-z0-9][a-z0-9._-]*)==([^\s;]+)(?:;\s*sys_platform\s*(==|!=)\s*"(darwin|win32)")?$/.exec(line);
     if (!match || !DISTRIBUTION_PATTERN.test(match[1])) {
       throw new Error(`Managed runtime constraint must be an exact distribution pin: ${line}`);
     }
     const name = normalizeDistribution(match[1]);
-    if (constraints.has(name)) throw new Error(`Managed runtime constraint is duplicated: ${name}.`);
     if (previous && name.localeCompare(previous, "en-US") <= 0) {
       throw new Error("Managed runtime constraints must be sorted by normalized distribution name.");
     }
-    constraints.set(name, match[2]);
     previous = name;
+    const applies = !match[3] || (match[3] === "==") === (lock.platform === match[4]);
+    if (!applies) continue;
+    if (constraints.has(name)) throw new Error(`Managed runtime constraint is duplicated: ${name}.`);
+    constraints.set(name, match[2]);
   }
   for (const [name, version] of [
     ["instrmcp", lock.sources.instrmcp.version],
@@ -148,15 +151,15 @@ function exportPinnedPythonSource(repositoryPath, revision, destination, label) 
   const repository = assertPythonSource(repositoryPath, label);
   let resolvedRevision;
   try {
-    resolvedRevision = command("/usr/bin/git", ["-C", repository, "rev-parse", "--verify", `${revision}^{commit}`]).trim();
+    resolvedRevision = command("git", ["-C", repository, "rev-parse", "--verify", `${revision}^{commit}`]).trim();
   } catch {
     throw new Error(`${label} does not contain locked revision ${revision}.`);
   }
   if (resolvedRevision !== revision) throw new Error(`${label} revision does not match the build lock.`);
   const archivePath = `${destination}.tar`;
-  command("/usr/bin/git", ["-C", repository, "archive", "--format=tar", `--output=${archivePath}`, revision]);
+  command("git", ["-C", repository, "archive", "--format=tar", `--output=${archivePath}`, revision]);
   mkdirSync(destination, { recursive: true });
-  command("/usr/bin/tar", ["-xf", archivePath, "-C", destination]);
+  command("tar", ["-xf", archivePath, "-C", destination]);
   unlinkSync(archivePath);
   if (!existsSync(join(destination, "pyproject.toml"))) throw new Error(`${label} locked revision has no pyproject.toml.`);
   return destination;
@@ -171,8 +174,15 @@ function assertLockedEnvironment(pythonPath, constraints) {
     "    if name: items[name] = distribution.version",
     "print(json.dumps(items, sort_keys=True))",
   ].join("\n");
+  const environmentHome = dirname(dirname(pythonPath));
   const output = command(pythonPath, ["-I", "-c", script], {
-    env: { HOME: dirname(dirname(pythonPath)), PATH: `${dirname(pythonPath)}:/usr/bin:/bin`, PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" },
+    env: {
+      ...platformSystemEnvironment(environmentHome),
+      HOME: environmentHome,
+      PATH: isolatedPath(pythonPath),
+      PYTHONNOUSERSITE: "1",
+      PYTHONDONTWRITEBYTECODE: "1",
+    },
   });
   const installed = new Map(Object.entries(JSON.parse(output)).map(([name, version]) => [normalizeDistribution(name), version]));
   const unpinned = [...installed].filter(([name, version]) => constraints.get(name) !== version);
@@ -199,15 +209,42 @@ function assertPythonSource(path, label) {
 
 function resolveUv(configuredPath) {
   if (configuredPath) return resolve(configuredPath);
-  const userInstall = join(homedir(), ".local", "bin", "uv");
+  const userInstall = join(homedir(), ".local", "bin", process.platform === "win32" ? "uv.exe" : "uv");
   if (existsSync(userInstall)) return userInstall;
   try {
-    const discovered = command("/usr/bin/which", ["uv"]).trim();
+    const discovered = command(process.platform === "win32" ? "where.exe" : "which", ["uv"])
+      .split(/\r?\n/)[0]
+      .trim();
     if (isAbsolute(discovered)) return discovered;
   } catch {
     // The caller emits one stable diagnostic below.
   }
   return userInstall;
+}
+
+function isolatedPath(pythonPath) {
+  if (process.platform !== "win32") return `${dirname(pythonPath)}:/usr/bin:/bin`;
+  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  return [dirname(pythonPath), systemRoot, systemRoot && join(systemRoot, "System32")].filter(Boolean).join(delimiter);
+}
+
+function platformSystemEnvironment(home = process.env.USERPROFILE) {
+  if (process.platform !== "win32") return {};
+  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  return {
+    ...(systemRoot ? { SystemRoot: systemRoot, WINDIR: systemRoot } : {}),
+    ...(process.env.ComSpec ? { ComSpec: process.env.ComSpec } : {}),
+    ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
+    ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
+    ...(process.env.TMP ? { TMP: process.env.TMP } : {}),
+    ...(home ? { USERPROFILE: home } : {}),
+  };
+}
+
+function venvPython(venvRoot) {
+  return process.platform === "win32"
+    ? join(venvRoot, "Scripts", "python.exe")
+    : join(venvRoot, "bin", "python");
 }
 
 function replaceVenvPythonLinks(venvRoot, packagedPythonPath) {
@@ -251,8 +288,11 @@ function enumerateRuntime(root) {
 }
 
 export function buildManagedRuntime(options = {}) {
-  if (process.platform !== "darwin") throw new Error("Managed Desktop runtime builds currently require macOS.");
-  const buildLock = readManagedRuntimeBuildLock(options.lockPath ?? BUILD_LOCK_PATH);
+  if (!new Set(["darwin", "win32"]).has(process.platform)) {
+    throw new Error("Managed Desktop runtime builds require macOS or Windows.");
+  }
+  const defaultLockPath = process.platform === "win32" ? WINDOWS_BUILD_LOCK_PATH : BUILD_LOCK_PATH;
+  const buildLock = readManagedRuntimeBuildLock(options.lockPath ?? defaultLockPath);
   const uvPath = resolveUv(options.uvPath ?? process.env.UV);
   if (!existsSync(uvPath)) throw new Error(`uv is required to build the managed runtime: ${uvPath}`);
   const pythonVersion = options.pythonVersion ?? process.env.QDEVBOT_RUNTIME_PYTHON ?? buildLock.lock.python;
@@ -266,7 +306,12 @@ export function buildManagedRuntime(options = {}) {
 
   const outputPath = resolve(
     options.output ?? process.env.QDEVBOT_MANAGED_RUNTIME_BUNDLE
-      ?? join(REPO_ROOT, ".cache", "qdevbot-managed-runtime", `macos-${process.arch}`),
+      ?? join(
+        REPO_ROOT,
+        ".cache",
+        "qdevbot-managed-runtime",
+        `${process.platform === "win32" ? "windows" : "macos"}-${process.arch}`,
+      ),
   );
   if (existsSync(outputPath)) throw new Error(`Managed runtime output already exists; remove or archive it explicitly: ${outputPath}`);
   mkdirSync(dirname(outputPath), { recursive: true });
@@ -282,11 +327,13 @@ export function buildManagedRuntime(options = {}) {
     command(uvPath, ["python", "install", pythonVersion], { stdio: "inherit" });
     const managedPython = command(uvPath, ["python", "find", "--managed-python", "--resolve-links", pythonVersion]).trim();
     if (!isAbsolute(managedPython) || !existsSync(managedPython)) throw new Error("uv did not resolve an exact managed Python executable.");
-    const managedPythonRoot = dirname(dirname(managedPython));
+    const managedPythonRoot = process.platform === "win32" ? dirname(managedPython) : dirname(dirname(managedPython));
     const packagedPythonRoot = join(runtimeRoot, "python");
     mkdirSync(runtimeRoot, { recursive: true });
     cpSync(managedPythonRoot, packagedPythonRoot, { recursive: true, verbatimSymlinks: true });
-    const packagedPythonPath = join(packagedPythonRoot, "bin", basename(managedPython));
+    const packagedPythonPath = process.platform === "win32"
+      ? join(packagedPythonRoot, basename(managedPython))
+      : join(packagedPythonRoot, "bin", basename(managedPython));
 
     const venvRoot = join(runtimeRoot, "venv");
     command(uvPath, [
@@ -297,7 +344,7 @@ export function buildManagedRuntime(options = {}) {
       "--relocatable",
       venvRoot,
     ], { stdio: "inherit" });
-    replaceVenvPythonLinks(venvRoot, packagedPythonPath);
+    if (process.platform !== "win32") replaceVenvPythonLinks(venvRoot, packagedPythonPath);
     const dependencyLockPath = join(buildRoot, "managed-runtime.dependencies.txt");
     writeFileSync(
       dependencyLockPath,
@@ -309,29 +356,32 @@ export function buildManagedRuntime(options = {}) {
     );
     command(uvPath, [
       "pip", "install",
-      "--python", join(venvRoot, "bin", "python"),
+      "--python", venvPython(venvRoot),
       "--link-mode", "copy",
       "--requirement", dependencyLockPath,
     ], { stdio: "inherit", timeout: 60 * 60_000 });
     command(uvPath, [
       "pip", "install",
-      "--python", join(venvRoot, "bin", "python"),
+      "--python", venvPython(venvRoot),
       "--link-mode", "copy",
       "--no-deps",
       instrmcpInstall,
       qmeasureInstall,
     ], { stdio: "inherit", timeout: 60 * 60_000 });
-    command(uvPath, ["pip", "check", "--python", join(venvRoot, "bin", "python")], { stdio: "inherit" });
-    assertLockedEnvironment(join(venvRoot, "bin", "python"), buildLock.constraints);
+    command(uvPath, ["pip", "check", "--python", venvPython(venvRoot)], { stdio: "inherit" });
+    assertLockedEnvironment(venvPython(venvRoot), buildLock.constraints);
 
-    const launcherPath = join(runtimeRoot, "bin", "python");
-    mkdirSync(dirname(launcherPath), { recursive: true });
-    writeFileSync(
-      launcherPath,
-      "#!/bin/sh\nRUNTIME_ROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd -P)\nexec \"$RUNTIME_ROOT/venv/bin/python\" \"$@\"\n",
-      { mode: 0o755 },
-    );
-    chmodSync(launcherPath, 0o755);
+    let launcherPath = venvPython(venvRoot);
+    if (process.platform !== "win32") {
+      launcherPath = join(runtimeRoot, "bin", "python");
+      mkdirSync(dirname(launcherPath), { recursive: true });
+      writeFileSync(
+        launcherPath,
+        "#!/bin/sh\nRUNTIME_ROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd -P)\nexec \"$RUNTIME_ROOT/venv/bin/python\" \"$@\"\n",
+        { mode: 0o755 },
+      );
+      chmodSync(launcherPath, 0o755);
+    }
 
     const probe = probeRuntimePython(launcherPath, runtimeRoot);
     const sourceIdentity = {
@@ -347,7 +397,7 @@ export function buildManagedRuntime(options = {}) {
 
     mkdirSync(bundleRoot);
     const archivePath = join(bundleRoot, "runtime.tar.gz");
-    command("/usr/bin/tar", ["-czf", archivePath, "-C", runtimeRoot, "."], { stdio: "inherit" });
+    command("tar", ["-czf", archivePath, "-C", runtimeRoot, "."], { stdio: "inherit" });
     const manifest = {
       schemaVersion: 1,
       runtimeId,
@@ -355,7 +405,7 @@ export function buildManagedRuntime(options = {}) {
       arch: process.arch,
       archive: "runtime.tar.gz",
       archiveSha256: sha256File(archivePath),
-      pythonRelativePath: "bin/python",
+      pythonRelativePath: relative(runtimeRoot, launcherPath).split(sep).join("/"),
       versions: { python: probe.pythonVersion, ...probe.packages },
       buildLock: {
         sha256: buildLock.lockSha256,

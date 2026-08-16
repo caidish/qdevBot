@@ -7,6 +7,7 @@ import type {
 } from "./contract.js";
 import type { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
 import type { DesktopStationDriverAssistantService } from "./station-driver-assistant-service.js";
+import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const DRIVER_TYPE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2,63}$/;
 const DISTRIBUTION_PATTERN = /^[a-z0-9][a-z0-9.-]{0,127}$/;
@@ -207,7 +208,7 @@ export function inspectInstalledPackageDriverWithoutImport(
       encoding: "utf8",
       timeout: 30_000,
       maxBuffer: 2 * 1024 * 1024,
-      env: { PATH: "/usr/bin:/bin", PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" },
+      env: { ...platformSystemEnvironment(), PATH: isolatedExecutablePath(pythonPath), PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch {

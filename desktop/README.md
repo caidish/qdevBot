@@ -58,8 +58,20 @@ npm run desktop:build      # webview 产物（稳定资产名 assets/index.js/cs
 npm run desktop:typecheck  # webview 严格类型检查
 npm run desktop:ext:build  # 扩展编译（child-bridge/router/extension；无 source map）
 npm run desktop:prepare    # Code OSS 基座可复现准备（sha256 校验 + patch + overlay）
+npm run desktop:package:macos    # 在原生 macOS 主机生成现有 macOS package
+npm run desktop:package:windows  # 在原生 Windows x64 主机生成对应 Windows package
 npx vitest run tests/desktop-ui/   # 前端全部测试
 ```
+
+## Windows 源码兼容状态
+
+Windows 目标复用现有 Desktop 产品、内置扩展、adapter、managed runtime 和 Code OSS patch queue，不增加聊天模型、RAG、仪器控制协议或其他产品功能。平台差异限定为：supervisor 使用当前用户的 Windows named pipe；Python/Conda/venv 使用 Windows 可执行文件布局；文件路径、系统环境变量、原生模块、Code OSS 输出目录和默认文件打开命令使用 Windows 约定。
+
+- 仅声明原生 Windows x64 源码/package 入口；不声明 Windows ARM64、Linux 或 WSL package 支持。
+- `sandbox-exec`、POSIX `openat`/`linkat`/`flock` 没有不安全的 Windows 替代实现。依赖这些边界的 Station driver 操作在 Windows 上保持 fail closed。
+- 当前 Windows 改动只完成源码接入和静态审查，尚未安装依赖、构建 managed runtime、打包、启动或在 Windows 实机运行。
+- `desktop:package:windows` 产出的是与现有 macOS package 对应的 Windows 应用目录和完整性 manifest，不新增安装器或代码签名流程。
+- 真正发布前必须在原生 Windows x64 干净环境验证依赖解析、ConPTY/native artifacts、managed runtime relocation、named-pipe ACL、最终 exe 名称和完整用户流程；不能以 macOS release gate 代替这些证据。
 
 ## 反 mock 约定
 

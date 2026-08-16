@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -15,9 +14,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import type { DesktopRuntimeFingerprint } from "./contract.js";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
+import { applyPrivateMode, isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
 
 export type DesktopEnvironmentKind = "managed" | "conda" | "venv";
 
@@ -71,15 +71,21 @@ export interface DesktopRuntimeEnvironmentServiceOptions {
 
 function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  chmodSync(dirname(path), 0o700);
+  applyPrivateMode(dirname(path), 0o700);
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   renameSync(temporary, path);
-  chmodSync(path, 0o600);
+  applyPrivateMode(path, 0o600);
 }
 
-function pythonForEnvironment(path: string): string {
-  return join(path, "bin", "python");
+export function pythonForEnvironment(
+  path: string,
+  kind: DesktopEnvironmentKind,
+  targetPlatform: NodeJS.Platform = process.platform,
+): string {
+  if (targetPlatform !== "win32") return join(path, "bin", "python");
+  if (kind === "managed") return win32.join(path, "venv", "Scripts", "python.exe");
+  return kind === "conda" ? win32.join(path, "python.exe") : win32.join(path, "Scripts", "python.exe");
 }
 
 function versionAtLeast(version: string | undefined, major: number, minor: number): boolean {
@@ -140,31 +146,49 @@ export interface SelectedPythonLayout {
 /** Resolve the one packaged managed-runtime launcher layout without treating
  * arbitrary shell launchers or relocated virtualenvs as trusted prefixes. */
 export function resolveSelectedPythonLayout(pythonPath: string): SelectedPythonLayout {
-  const declaredRoot = resolve(dirname(dirname(pythonPath)));
+  const requestedPython = resolve(pythonPath);
+  const windowsManagedRoot = process.platform === "win32"
+    ? resolve(dirname(dirname(dirname(requestedPython))))
+    : null;
+  const isWindowsManaged = windowsManagedRoot !== null && requestedPython === join(
+    windowsManagedRoot,
+    "venv",
+    "Scripts",
+    "python.exe",
+  );
+  const declaredRoot = isWindowsManaged
+    ? windowsManagedRoot!
+    : process.platform === "win32" && basename(dirname(requestedPython)).toLowerCase() !== "scripts"
+      ? dirname(requestedPython)
+      : resolve(dirname(dirname(requestedPython)));
   const declaredRootRealPath = realpathSync(declaredRoot);
-  const launcherPath = join(declaredRootRealPath, "bin", "python");
   const venvPath = join(declaredRootRealPath, "venv");
   const basePath = join(declaredRootRealPath, "python");
-  const isDeclaredLauncher = resolve(pythonPath) === join(declaredRoot, "bin", "python");
+  const managedPythonPath = process.platform === "win32"
+    ? join(venvPath, "Scripts", "python.exe")
+    : join(venvPath, "bin", "python");
+  const launcherPath = join(declaredRootRealPath, "bin", "python");
+  const isPosixManaged = process.platform !== "win32" && requestedPython === join(declaredRoot, "bin", "python") &&
+    existsSync(launcherPath) && lstatSync(launcherPath).isFile() && !lstatSync(launcherPath).isSymbolicLink() &&
+    readFileSync(launcherPath, "utf8") === MANAGED_RUNTIME_PYTHON_LAUNCHER;
   if (
-    isDeclaredLauncher && existsSync(launcherPath) && lstatSync(launcherPath).isFile() &&
-    !lstatSync(launcherPath).isSymbolicLink() && readFileSync(launcherPath, "utf8") === MANAGED_RUNTIME_PYTHON_LAUNCHER &&
+    (isWindowsManaged || isPosixManaged) &&
     existsSync(venvPath) && lstatSync(venvPath).isDirectory() && !lstatSync(venvPath).isSymbolicLink() &&
     existsSync(basePath) && lstatSync(basePath).isDirectory() && !lstatSync(basePath).isSymbolicLink() &&
-    existsSync(join(venvPath, "pyvenv.cfg")) && existsSync(join(venvPath, "bin", "python"))
+    existsSync(join(venvPath, "pyvenv.cfg")) && existsSync(managedPythonPath)
   ) {
     const prefixRealPath = realpathSync(venvPath);
     const managedBasePrefixRealPath = realpathSync(basePath);
-    const executableRealPath = realpathSync(join(prefixRealPath, "bin", "python"));
+    const executableRealPath = realpathSync(managedPythonPath);
     if (
       !pathIsWithin(prefixRealPath, declaredRootRealPath) ||
       !pathIsWithin(managedBasePrefixRealPath, declaredRootRealPath) ||
-      !pathIsWithin(executableRealPath, managedBasePrefixRealPath)
+      !pathIsWithin(executableRealPath, process.platform === "win32" ? prefixRealPath : managedBasePrefixRealPath)
     ) throw new Error("Managed runtime Python layout escapes its verified release.");
     return {
       declaredRootRealPath,
       prefixRealPath,
-      invocationPath: join(prefixRealPath, "bin", "python"),
+      invocationPath: managedPythonPath,
       executableRealPath,
       managedBasePrefixRealPath,
       managedRelocatable: true,
@@ -322,7 +346,7 @@ export class DesktopRuntimeEnvironmentService {
     options: { timeout: number; maxBuffer: number },
   ): string {
     const temporaryHome = mkdtempSync(join(tmpdir(), "qdevbot-runtime-probe-"));
-    chmodSync(temporaryHome, 0o700);
+    applyPrivateMode(temporaryHome, 0o700);
     try {
       return execFileSync(pythonPath, args, {
         encoding: "utf8",
@@ -331,8 +355,9 @@ export class DesktopRuntimeEnvironmentService {
         stdio: ["ignore", "pipe", "pipe"],
         cwd: temporaryHome,
         env: {
+          ...platformSystemEnvironment(temporaryHome),
           HOME: temporaryHome,
-          PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          PATH: isolatedExecutablePath(pythonPath),
           PYTHONNOUSERSITE: "1",
         },
       });
@@ -359,7 +384,7 @@ export class DesktopRuntimeEnvironmentService {
   probe(kind: DesktopEnvironmentKind, environmentPath: string, selected = false): DesktopRuntimeEnvironment {
     if (!isAbsolute(environmentPath)) throw new Error("Runtime environment path must be absolute.");
     const path = resolve(environmentPath);
-    const pythonPath = pythonForEnvironment(path);
+    const pythonPath = pythonForEnvironment(path, kind);
     if (!existsSync(pythonPath) || !statSync(pythonPath).isFile()) {
       return { kind, path, pythonPath, selected, status: "missing", versions: {}, issues: ["Python executable is missing."] };
     }

@@ -39,6 +39,7 @@ import {
   resolveSelectedPythonLayout,
 } from "./runtime-environment-service.js";
 import { buildStationImportTemplate } from "./station-yaml-builder-service.js";
+import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const AUDITED_QCODES_VERSION = "0.56.0";
@@ -511,8 +512,9 @@ export class DesktopStationDraftService {
         maxBuffer: 1024 * 1024,
         cwd: root,
         env: {
+          ...platformSystemEnvironment(isolatedHome),
           HOME: isolatedHome,
-          PATH: `${dirname(layout.invocationPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          PATH: isolatedExecutablePath(layout.invocationPath),
           PYTHONNOUSERSITE: "1",
         },
       });
@@ -564,7 +566,7 @@ export class DesktopStationDraftService {
         timeout: 5_000,
         maxBuffer: 1024 * 1024,
         cwd: root,
-        env: { HOME: isolatedHome, PATH: `${dirname(layout.invocationPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, PYTHONNOUSERSITE: "1" },
+        env: { ...platformSystemEnvironment(isolatedHome), HOME: isolatedHome, PATH: isolatedExecutablePath(layout.invocationPath), PYTHONNOUSERSITE: "1" },
       });
       return stdout;
     } finally {
@@ -646,8 +648,9 @@ export class DesktopStationDraftService {
           maxBuffer: 64 * 1024,
           cwd: root,
           env: {
+            ...platformSystemEnvironment(isolatedHome),
             HOME: isolatedHome,
-            PATH: `${dirname(layout.invocationPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+            PATH: isolatedExecutablePath(layout.invocationPath),
             PYTHONNOUSERSITE: "1",
           },
         });

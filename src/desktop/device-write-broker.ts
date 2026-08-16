@@ -91,6 +91,7 @@ function delay(milliseconds: number): Promise<void> {
 }
 
 function fsyncDirectory(path: string): void {
+  if (process.platform === "win32") return;
   const descriptor = openSync(path, constants.O_RDONLY);
   try {
     fsyncSync(descriptor);

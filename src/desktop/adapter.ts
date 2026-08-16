@@ -10,7 +10,7 @@ import {
   renameSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-agent";
 import { parse as parseYaml } from "yaml";
@@ -3558,7 +3558,11 @@ export class DesktopAdapter {
       || typeof manifest.controlDescriptorHash !== "string"
     ) throw new Error("Frozen Station safety authority is invalid.");
     const descriptorPath = resolve(manifest.controlDescriptorPath);
-    if (!descriptorPath.startsWith(`${snapshotRoot}/`)) {
+    const descriptorRelation = relative(snapshotRoot, descriptorPath);
+    if (
+      descriptorRelation === "" || descriptorRelation === ".." ||
+      descriptorRelation.startsWith(`..${sep}`) || isAbsolute(descriptorRelation)
+    ) {
       throw new Error("Frozen Station safety descriptor escaped its snapshot authority.");
     }
     const descriptorBytes = readFileSync(descriptorPath);

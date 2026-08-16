@@ -225,6 +225,7 @@ function hashFile(path: string): string {
 }
 
 function fsyncDirectory(path: string): void {
+  if (process.platform === "win32") return;
   const descriptor = openSync(path, "r");
   try {
     fsyncSync(descriptor);
@@ -1326,7 +1327,7 @@ export class DesktopStationRegistry {
       const path = join(this.registryPath, name);
       const status = lstatSync(path);
       if (
-        !status.isDirectory() || status.isSymbolicLink() || (status.mode & 0o077) !== 0 ||
+        !status.isDirectory() || status.isSymbolicLink() || (process.platform !== "win32" && (status.mode & 0o077) !== 0) ||
         (typeof process.getuid === "function" && status.uid !== process.getuid())
       ) throw new Error("Station registry contains an unsafe abandoned transaction.");
       rmSync(path, { recursive: true, force: false });
@@ -1389,7 +1390,7 @@ export class DesktopStationRegistry {
     const status = lstatSync(path);
     if (
       !status.isFile() || status.isSymbolicLink() || status.nlink !== 1 || status.size > 4096 ||
-      (status.mode & 0o077) !== 0 ||
+      (process.platform !== "win32" && (status.mode & 0o077) !== 0) ||
       (typeof process.getuid === "function" && status.uid !== process.getuid())
     ) {
       throw new Error("Station registry contains an unsafe promotion transaction.");
@@ -1408,7 +1409,7 @@ export class DesktopStationRegistry {
   private assertPrivatePublicationDirectory(path: string): void {
     const status = lstatSync(path);
     if (
-      !status.isDirectory() || status.isSymbolicLink() || (status.mode & 0o077) !== 0 ||
+      !status.isDirectory() || status.isSymbolicLink() || (process.platform !== "win32" && (status.mode & 0o077) !== 0) ||
       (typeof process.getuid === "function" && status.uid !== process.getuid())
     ) throw new Error("Station registry contains an unsafe incomplete promotion.");
   }

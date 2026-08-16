@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -26,6 +25,7 @@ import {
 import { arch, homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
+import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
 
 export interface DesktopManagedRuntimeManifest {
   schemaVersion: 1;
@@ -121,6 +121,11 @@ function pathExists(path: string): boolean {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
+}
+
+function removeActivationLink(path: string): void {
+  if (process.platform === "win32") rmSync(path, { force: true });
+  else unlinkSync(path);
 }
 
 function readManifest(path: string): DesktopManagedRuntimeManifest {
@@ -368,23 +373,30 @@ export class DesktopManagedRuntimeService {
 
   private activateRelease(releasePath: string, confirmedRepair: boolean): void {
     mkdirSync(this.runtimeRoot, { recursive: true, mode: 0o700 });
-    chmodSync(this.runtimeRoot, 0o700);
+    applyPrivateMode(this.runtimeRoot, 0o700);
     const temporaryLink = join(this.runtimeRoot, `.managed-${randomUUID()}`);
-    symlinkSync(releasePath, temporaryLink, "dir");
+    symlinkSync(releasePath, temporaryLink, process.platform === "win32" ? "junction" : "dir");
+    let previousLink: string | null = null;
     try {
       if (pathExists(this.managedPath) && !lstatSync(this.managedPath).isSymbolicLink()) {
         if (!confirmedRepair) throw new Error("Managed runtime path is not an activation link; confirmed repair is required.");
         renameSync(this.managedPath, `${this.managedPath}.backup-${Date.now()}`);
+      } else if (process.platform === "win32" && pathExists(this.managedPath)) {
+        previousLink = `${this.managedPath}.previous-${randomUUID()}`;
+        renameSync(this.managedPath, previousLink);
       }
-      renameSync(temporaryLink, this.managedPath);
-      const directoryDescriptor = openSync(this.runtimeRoot, "r");
       try {
-        fsyncSync(directoryDescriptor);
-      } finally {
-        closeSync(directoryDescriptor);
+        renameSync(temporaryLink, this.managedPath);
+      } catch (error) {
+        if (previousLink && pathExists(previousLink) && !pathExists(this.managedPath)) {
+          renameSync(previousLink, this.managedPath);
+        }
+        throw error;
       }
+      if (previousLink && pathExists(previousLink)) removeActivationLink(previousLink);
+      fsyncDirectory(this.runtimeRoot);
     } finally {
-      if (pathExists(temporaryLink)) unlinkSync(temporaryLink);
+      if (pathExists(temporaryLink)) removeActivationLink(temporaryLink);
     }
   }
 
@@ -476,8 +488,9 @@ export class DesktopManagedRuntimeService {
       encoding: "utf8",
       timeout: 15_000,
       env: {
+        ...platformSystemEnvironment(this.runtimeRoot),
         HOME: this.runtimeRoot,
-        PATH: `${dirname(pythonPath)}:/usr/bin:/bin`,
+        PATH: isolatedExecutablePath(pythonPath),
         PYTHONNOUSERSITE: "1",
         PYTHONDONTWRITEBYTECODE: "1",
       },
@@ -492,7 +505,7 @@ export class DesktopManagedRuntimeService {
 
   private withLock<T>(operation: () => T): T {
     mkdirSync(this.releasesPath, { recursive: true, mode: 0o700 });
-    chmodSync(this.runtimeRoot, 0o700);
+    applyPrivateMode(this.runtimeRoot, 0o700);
     const acquire = (): number => {
       try {
         return openSync(this.lockPath, "wx", 0o600);

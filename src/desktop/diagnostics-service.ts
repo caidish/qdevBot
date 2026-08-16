@@ -26,22 +26,17 @@ import {
   type DesktopRuntimeEnvironmentSummary,
 } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
+import { hasCurrentUserOwnership } from "./platform-filesystem.js";
 
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const MAX_BUNDLE_SOURCE_BYTES = 50 * 1024 * 1024;
-
-function currentUid(): number {
-  const getuid = process.getuid;
-  if (typeof getuid !== "function") throw new Error("Diagnostics export requires an operating system user identity.");
-  return getuid();
-}
 
 function isPrivateLogFile(info: Stats): boolean {
   return info.isFile()
     && !info.isSymbolicLink()
     && info.nlink === 1
-    && info.uid === currentUid()
-    && (info.mode & 0o777) === 0o600;
+    && hasCurrentUserOwnership(info)
+    && (process.platform === "win32" || (info.mode & 0o777) === 0o600);
 }
 
 export interface DesktopDiagnosticsServiceOptions {
@@ -169,11 +164,13 @@ export class DesktopDiagnosticsService {
         unlinkSync(temporary);
       }
       chmodSync(destination, 0o600);
-      const parentDescriptor = openSync(realpathSync(parent), "r");
-      try {
-        fsyncSync(parentDescriptor);
-      } finally {
-        closeSync(parentDescriptor);
+      if (process.platform !== "win32") {
+        const parentDescriptor = openSync(realpathSync(parent), "r");
+        try {
+          fsyncSync(parentDescriptor);
+        } finally {
+          closeSync(parentDescriptor);
+        }
       }
       return {
         path: destination,

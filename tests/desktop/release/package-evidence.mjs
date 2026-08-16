@@ -104,7 +104,12 @@ function git(repoRoot, ...args) {
   }
 }
 
-function packagedExecutable(appPath) {
+function packagedExecutable(appPath, packagePlatform) {
+  if (packagePlatform === "win32") {
+    const executable = regularFile(join(appPath, "QDevBot Desktop.exe"), "application executable");
+    if (!inside(appPath, executable)) fail("application executable escapes the bundle");
+    return executable;
+  }
   const macos = realDirectory(join(appPath, "Contents", "MacOS"), "Contents/MacOS");
   const candidates = readdirSync(macos).map((name) => join(macos, name)).filter((path) => {
     const info = lstatSync(path);
@@ -118,16 +123,21 @@ function packagedExecutable(appPath) {
 
 export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtimeVerifier = verifyManagedRuntimeBundle }) {
   const requestedApp = resolve(appPath);
-  const app = realDirectory(requestedApp, "packaged .app");
-  if (app !== requestedApp || !app.endsWith(".app")) fail("QDEVBOT_DESKTOP_APP_PATH must be a canonical .app path, not an alias");
   const manifestFile = regularFile(resolve(manifestPath), "package manifest");
   const manifest = json(manifestFile, "package manifest");
-  if (manifest.schemaVersion !== 1 || manifest.kind !== "qdevbot-code-oss-macos-phase-one") fail("manifest identity is invalid");
+  const packagePlatform = manifest.kind === "qdevbot-code-oss-macos-phase-one" ? "darwin"
+    : manifest.kind === "qdevbot-code-oss-windows-phase-one" ? "win32"
+      : null;
+  if (manifest.schemaVersion !== 1 || packagePlatform === null) fail("manifest identity is invalid");
+  const app = realDirectory(requestedApp, packagePlatform === "darwin" ? "packaged .app" : "packaged Windows application");
+  if (app !== requestedApp || (packagePlatform === "darwin" && !app.endsWith(".app"))) {
+    fail("QDEVBOT_DESKTOP_APP_PATH must be a canonical packaged application path, not an alias");
+  }
   if (manifest.arch !== process.arch || manifest.universal !== false) fail("manifest architecture is not the running host architecture");
   if (
     typeof manifest.appDirectory !== "string"
     || basename(manifest.appDirectory) !== basename(app)
-    || !manifest.appDirectory.endsWith(".app")
+    || (packagePlatform === "darwin" && !manifest.appDirectory.endsWith(".app"))
   ) fail("manifest appDirectory does not name the supplied app");
   let manifestApp;
   try {
@@ -155,7 +165,12 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
   if (JSON.stringify(manifest.patches) !== JSON.stringify(expectedPatches(repoRoot))) fail("manifest does not attest the exact ordered patch queue");
   if (!SHA256.test(manifest.preparedSourceSha256 ?? "")) fail("preparedSourceSha256 is not a SHA-256");
   exactSha(manifest, "policySha256", sha256File(regularFile(join(repoRoot, "desktop", "shell", "extensions.allowlist.json"), "extension policy")));
-  const runtimeLockPath = regularFile(join(repoRoot, "desktop", "runtime", "managed-runtime.lock.json"), "managed runtime build lock");
+  const runtimeLockPath = regularFile(join(
+    repoRoot,
+    "desktop",
+    "runtime",
+    packagePlatform === "win32" ? "managed-runtime.win32-x64.lock.json" : "managed-runtime.lock.json",
+  ), "managed runtime build lock");
   const runtimeConstraintsPath = regularFile(join(repoRoot, "desktop", "runtime", "managed-runtime.constraints.txt"), "managed runtime constraints");
   const runtimeLock = json(runtimeLockPath, "managed runtime build lock");
   exactSha(manifest, "managedRuntimeBuildLockSha256", sha256File(runtimeLockPath));
@@ -164,14 +179,15 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
   const sourceRevisions = { instrmcp: runtimeLock.sources?.instrmcp?.revision, qmeasure: runtimeLock.sources?.qmeasure?.revision };
   if (JSON.stringify(manifest.managedRuntimeSourceRevisions) !== JSON.stringify(sourceRevisions)) fail("managed runtime source revisions do not match the build lock");
 
-  const appRoot = realDirectory(join(app, "Contents", "Resources", "app"), "packaged Code OSS app root");
+  const resourcesRoot = packagePlatform === "darwin" ? join(app, "Contents", "Resources") : join(app, "resources");
+  const appRoot = realDirectory(join(resourcesRoot, "app"), "packaged Code OSS app root");
   const product = json(join(appRoot, "product.json"), "packaged product.json");
   if (
     product.applicationName !== "qdevbot-desktop"
     || product.nameLong !== "QDevBot Desktop"
     || product.commit !== upstream.commit
     || product.extensionsGallery !== null
-    || product.darwinBundleIdentifier !== "com.qdevbot.desktop"
+    || (packagePlatform === "darwin" && product.darwinBundleIdentifier !== "com.qdevbot.desktop")
   ) fail("packaged product identity does not match QDevBot Desktop");
 
   const extensionsRoot = realDirectory(join(appRoot, "extensions"), "built-in extensions");
@@ -215,15 +231,15 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
   const installManifest = json(installManifestPath, "installed extension manifest");
   exactSha(manifest, "extensionManifestSha256", sha256Text(JSON.stringify(installManifest)));
 
-  const runtimePath = realDirectory(join(app, "Contents", "Resources", "qdevbot-runtime"), "managed runtime bundle");
-  const runtime = runtimeVerifier(runtimePath, { platform: process.platform, arch: process.arch });
+  const runtimePath = realDirectory(join(resourcesRoot, "qdevbot-runtime"), "managed runtime bundle");
+  const runtime = runtimeVerifier(runtimePath, { platform: packagePlatform, arch: process.arch });
   exactSha(manifest, "managedRuntimeManifestSha256", sha256File(runtime.manifestPath));
   if (manifest.managedRuntimeManifestHash !== runtime.manifestHash) fail("managedRuntimeManifestHash does not match the runtime manifest");
   if (manifest.managedRuntimeArchiveSha256 !== runtime.archiveSha256) fail("managedRuntimeArchiveSha256 does not match the runtime archive");
   if (manifest.managedRuntimeId !== runtime.manifest.runtimeId || manifest.managedRuntimeBundled !== true) fail("managed runtime identity is invalid");
 
   exactSha(manifest, "appSha256", sha256Tree(app));
-  const executable = packagedExecutable(app);
+  const executable = packagedExecutable(app, packagePlatform);
   return {
     appPath: app,
     manifestPath: manifestFile,

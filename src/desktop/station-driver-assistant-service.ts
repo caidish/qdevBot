@@ -52,6 +52,7 @@ import {
   type DesktopStructuredStationV1,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
+import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
@@ -2958,7 +2959,7 @@ export class DesktopStationDriverAssistantService {
         timeout: 10_000,
         maxBuffer: 1024 * 1024,
         cwd: root,
-        env: { HOME: root, PATH: `${dirname(pythonPath)}:/usr/bin:/bin`, PYTHONNOUSERSITE: "1" },
+        env: { ...platformSystemEnvironment(root), HOME: root, PATH: isolatedExecutablePath(pythonPath), PYTHONNOUSERSITE: "1" },
       });
       const result = parseStaticScanResult(stdout);
       if (result.error) throw new Error(`Driver source scan failed: ${result.error}`);

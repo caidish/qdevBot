@@ -123,11 +123,13 @@ function writeJsonAtomic(path: string, value: unknown): void {
     closeSync(descriptor);
     descriptor = null;
     renameSync(temporary, path);
-    const directoryDescriptor = openSync(dirname(path), "r");
-    try {
-      fsyncSync(directoryDescriptor);
-    } finally {
-      closeSync(directoryDescriptor);
+    if (process.platform !== "win32") {
+      const directoryDescriptor = openSync(dirname(path), "r");
+      try {
+        fsyncSync(directoryDescriptor);
+      } finally {
+        closeSync(directoryDescriptor);
+      }
     }
   } catch (error) {
     if (descriptor !== null) closeSync(descriptor);

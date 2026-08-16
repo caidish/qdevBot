@@ -1,5 +1,4 @@
 import {
-  chmodSync,
   closeSync,
   existsSync,
   fsyncSync,
@@ -24,6 +23,7 @@ import {
   runDesktopProtocolConnection,
   type DesktopRequestHandler,
 } from "./server.js";
+import { applyPrivateMode, fsyncDirectory } from "./platform-filesystem.js";
 
 export interface DesktopSupervisorServerOptions extends Omit<DesktopAdapterOptions, "emitEvent"> {
   runtimeDirectory?: string;
@@ -52,11 +52,15 @@ function assertPrivateOwner(path: string, kind: string): void {
   }
 }
 
-function supervisorSocketPath(runtimeDirectory: string): string {
+export function desktopSupervisorEndpoint(
+  runtimeDirectory: string,
+  targetPlatform: NodeJS.Platform = process.platform,
+): string {
+  const digest = createHash("sha256").update(runtimeDirectory).digest("hex").slice(0, 24);
+  if (targetPlatform === "win32") return `\\\\.\\pipe\\qdevbot-desktop-${digest}`;
   const candidate = join(runtimeDirectory, "qdevbot-desktop.sock");
   if (Buffer.byteLength(candidate, "utf8") <= 103) return candidate;
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  const digest = createHash("sha256").update(runtimeDirectory).digest("hex").slice(0, 24);
   return join("/tmp", `qdevbot-${uid}-${digest}.sock`);
 }
 
@@ -76,13 +80,8 @@ function writePidFile(runtimeDirectory: string, pidPath: string): void {
     closeSync(descriptor);
   }
   renameSync(temporary, pidPath);
-  chmodSync(pidPath, 0o600);
-  const directoryDescriptor = openSync(runtimeDirectory, "r");
-  try {
-    fsyncSync(directoryDescriptor);
-  } finally {
-    closeSync(directoryDescriptor);
-  }
+  applyPrivateMode(pidPath, 0o600);
+  fsyncDirectory(runtimeDirectory);
 }
 
 function writeBuildFile(runtimeDirectory: string, buildPath: string, buildId: string): void {
@@ -105,7 +104,7 @@ function writeBuildFile(runtimeDirectory: string, buildPath: string, buildId: st
     closeSync(descriptor);
   }
   renameSync(temporary, buildPath);
-  chmodSync(buildPath, 0o600);
+  applyPrivateMode(buildPath, 0o600);
 }
 
 function isLiveSocket(path: string): Promise<boolean> {
@@ -133,7 +132,7 @@ function listen(server: Server, path: string): Promise<void> {
   return new Promise((resolvePromise, rejectPromise) => {
     const onError = (error: Error) => rejectPromise(error);
     server.once("error", onError);
-    server.listen(path, () => {
+    server.listen({ path, readableAll: false, writableAll: false }, () => {
       server.off("error", onError);
       resolvePromise();
     });
@@ -161,12 +160,14 @@ export async function startDesktopSupervisorServer(
     throw new Error("Desktop supervisor runtime directory must be a non-symbolic-link directory.");
   }
   const runtimeDirectory = realpathSync(resolve(requestedDirectory));
-  chmodSync(runtimeDirectory, 0o700);
+  applyPrivateMode(runtimeDirectory, 0o700);
   assertPrivateOwner(runtimeDirectory, "runtime directory");
-  const socketPath = supervisorSocketPath(runtimeDirectory);
+  const socketPath = desktopSupervisorEndpoint(runtimeDirectory);
   const pidPath = join(runtimeDirectory, "qdevbot-desktop.pid");
   const buildPath = join(runtimeDirectory, DESKTOP_SUPERVISOR_BUILD_FILE);
-  if (existsSync(socketPath)) {
+  if (process.platform === "win32") {
+    if (await isLiveSocket(socketPath)) throw new Error("A QDevBot Desktop supervisor is already running.");
+  } else if (existsSync(socketPath)) {
     const info = lstatSync(socketPath);
     if (!info.isSocket()) throw new Error("Desktop supervisor path exists and is not a Unix socket.");
     if (await isLiveSocket(socketPath)) throw new Error("A QDevBot Desktop supervisor is already running.");
@@ -227,14 +228,16 @@ export async function startDesktopSupervisorServer(
       });
   });
   await listen(server, socketPath);
-  chmodSync(socketPath, 0o600);
-  assertPrivateOwner(socketPath, "socket");
+  if (process.platform !== "win32") {
+    applyPrivateMode(socketPath, 0o600);
+    assertPrivateOwner(socketPath, "socket");
+  }
   try {
     writePidFile(runtimeDirectory, pidPath);
     if (options.buildId) writeBuildFile(runtimeDirectory, buildPath, options.buildId);
   } catch (error) {
     await closeServer(server);
-    if (existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
+    if (process.platform !== "win32" && existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
     if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) unlinkSync(pidPath);
     if (existsSync(buildPath) && !lstatSync(buildPath).isSymbolicLink() && lstatSync(buildPath).isFile()) unlinkSync(buildPath);
     throw error;
@@ -251,7 +254,7 @@ export async function startDesktopSupervisorServer(
       for (const client of clients) client.destroy();
       await closeServer(server);
       await adapter.dispose?.();
-      if (existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
+      if (process.platform !== "win32" && existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
       if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) {
         const recordedPid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
         if (recordedPid === process.pid) unlinkSync(pidPath);

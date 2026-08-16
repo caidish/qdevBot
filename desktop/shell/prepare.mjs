@@ -188,12 +188,17 @@ function applyPatches(extractDir, entries) {
       }
       return [path, { kind, preimageSha256: sha256FileSync(absolute) }];
     }));
-    // Use patch(1), not git apply: the cache lives inside the qdevbot git
-    // worktree, and git apply would resolve paths against the enclosing repo.
-    const result = spawnSync("patch", ["-p1", "-d", extractDir, "-i", patchPath, "--fuzz=0", "--no-backup-if-mismatch"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const result = process.platform === "win32"
+      ? spawnSync("git", ["apply", "--unsafe-paths", "--whitespace=nowarn", patchPath], {
+          cwd: extractDir,
+          env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(extractDir) },
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        })
+      : spawnSync("patch", ["-p1", "-d", extractDir, "-i", patchPath, "--fuzz=0", "--no-backup-if-mismatch"], {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
     const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
     if (result.status !== 0) throw new Error(`Patch ${entry} failed:\n${output.trim()}`);
     if (/offset\s+[+-]?\d+\s+lines?/i.test(output)) throw new Error(`Patch ${entry} applied with an offset; refusing prepared tree.`);

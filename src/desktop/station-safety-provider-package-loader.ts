@@ -56,7 +56,7 @@ function readStablePrivateFile(path: string, label: string): Buffer {
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
     throw new Error(`${label} must be a private regular non-linked file.`);
   }
-  if ((before.mode & 0o777) !== 0o600) throw new Error(`${label} must have exact 0600 permissions.`);
+  if (process.platform !== "win32" && (before.mode & 0o777) !== 0o600) throw new Error(`${label} must have exact 0600 permissions.`);
   const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const opened = fstatSync(descriptor);
@@ -69,7 +69,7 @@ function readStablePrivateFile(path: string, label: string): Buffer {
       || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs
       || selectedAfter.dev !== opened.dev || selectedAfter.ino !== opened.ino
       || selectedAfter.nlink !== 1 || selectedAfter.isSymbolicLink()
-      || (selectedAfter.mode & 0o777) !== 0o600
+      || (process.platform !== "win32" && (selectedAfter.mode & 0o777) !== 0o600)
     ) throw new Error(`${label} changed while read.`);
     return bytes;
   } finally {
@@ -115,7 +115,7 @@ function readReviewedStationSafetyProviderPackageAtPath(packagePath: string): Re
   if (
     !packageBefore.isDirectory()
     || packageBefore.isSymbolicLink()
-    || (packageBefore.mode & 0o777) !== 0o700
+    || (process.platform !== "win32" && (packageBefore.mode & 0o777) !== 0o700)
   ) {
     throw new Error("Reviewed Station safety provider package must be a non-symbolic private directory with exact 0700 permissions.");
   }
@@ -140,7 +140,7 @@ function readReviewedStationSafetyProviderPackageAtPath(packagePath: string): Re
   const packageAfter = lstatSync(selectedPath);
   if (
     !packageAfter.isDirectory() || packageAfter.isSymbolicLink()
-    || (packageAfter.mode & 0o777) !== 0o700
+    || (process.platform !== "win32" && (packageAfter.mode & 0o777) !== 0o700)
     || packageAfter.dev !== packageBefore.dev
     || packageAfter.ino !== packageBefore.ino
     || packageAfter.mtimeMs !== packageBefore.mtimeMs
@@ -186,7 +186,7 @@ function readReviewedStationSafetyProviderPackage(input: {
   ];
   for (const parentPath of packageParents) {
     const parentInfo = lstatSync(parentPath);
-    if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || (parentInfo.mode & 0o777) !== 0o700) {
+    if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || (process.platform !== "win32" && (parentInfo.mode & 0o777) !== 0o700)) {
       throw new Error("Reviewed Station safety provider package hierarchy must use private non-symbolic directories with exact 0700 permissions.");
     }
   }
@@ -216,7 +216,7 @@ function readReviewedStationSafetyProviderPackage(input: {
   const selectedPackageAfter = lstatSync(packagePath);
   if (
     !selectedPackageAfter.isDirectory() || selectedPackageAfter.isSymbolicLink()
-    || (selectedPackageAfter.mode & 0o777) !== 0o700
+    || (process.platform !== "win32" && (selectedPackageAfter.mode & 0o777) !== 0o700)
     || selectedPackageAfter.dev !== selectedPackageInfo.dev
     || selectedPackageAfter.ino !== selectedPackageInfo.ino
     || selectedPackageAfter.mtimeMs !== selectedPackageInfo.mtimeMs
