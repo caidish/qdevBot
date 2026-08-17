@@ -6,8 +6,9 @@
  * discovery with per-resource identity confirmation, and the native picker.
  */
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DesktopResponse } from "../../src/desktop/contract";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
@@ -70,13 +71,14 @@ describe("EXP: Experiment lifecycle", () => {
     expect(select.value).toBe(selectedExperiment?.stationId);
   });
 
-  it("EXP-1a prefers the newest ready Station and separates older same-name revisions", async () => {
+  it("EXP-1a keeps the newest Station revision current even when an older revision is ready", async () => {
     const base = fixtureStations()[0]!;
     const stations = [
       {
         ...base,
         stationId: "alphabetically-first-unready",
         name: "AAA unready rack",
+        profileHash: "sha256:aaa-unready",
         origin: "import" as const,
         controlReadiness: "driver-unverified" as const,
         stationRevisionId: undefined,
@@ -86,6 +88,7 @@ describe("EXP: Experiment lifecycle", () => {
         ...base,
         stationId: "alphabetically-first-ready",
         name: "AAA simulated rack",
+        profileHash: "sha256:aaa-simulated",
         origin: "simulated" as const,
         controlReadiness: "ready" as const,
         stationRevisionId: undefined,
@@ -95,6 +98,7 @@ describe("EXP: Experiment lifecycle", () => {
         ...base,
         stationId: "source-station",
         name: "Shared lab rack",
+        profileHash: "sha256:shared-lab-rack",
         origin: "import" as const,
         controlReadiness: "missing-safety" as const,
         stationRevisionId: undefined,
@@ -104,6 +108,7 @@ describe("EXP: Experiment lifecycle", () => {
         ...base,
         stationId: "qdst_older",
         name: "Shared lab rack",
+        profileHash: "sha256:shared-lab-rack",
         origin: "promotion" as const,
         stationRevisionId: "a".repeat(64),
         promotion: {
@@ -126,10 +131,12 @@ describe("EXP: Experiment lifecycle", () => {
         ...base,
         stationId: "qdst_newer",
         name: "Shared lab rack",
+        profileHash: "sha256:shared-lab-rack",
         origin: "promotion" as const,
+        controlReadiness: "driver-unverified" as const,
         stationRevisionId: "f".repeat(64),
         promotion: {
-          schemaVersion: "qdevbot.station-promotion/2" as const,
+          schemaVersion: "qdevbot.station-promotion/1" as const,
           stationId: "qdst_newer",
           stationRevisionId: "f".repeat(64),
           manifestSha256: "1".repeat(64),
@@ -138,10 +145,7 @@ describe("EXP: Experiment lifecycle", () => {
           providerResolved: true,
           promotedAt: "2026-08-11T00:00:00.000Z",
           userDriverCodeExecuted: false as const,
-          controlReadiness: "ready" as const,
-          executionTrustStatus: "authorized" as const,
-          executionAuthorizationId: "newer-authorization",
-          executionAuthoritySha256: "4".repeat(64),
+          controlReadiness: "driver-unverified" as const,
         },
       },
     ];
@@ -149,18 +153,24 @@ describe("EXP: Experiment lifecycle", () => {
     fireEvent.click(screen.getByTestId("exp-new"));
     const dialog = await screen.findByTestId("experiment-create");
     const select = within(dialog).getByTestId("exp-create-station") as HTMLSelectElement;
-    expect(select.value).toBe("qdst_newer");
-    expect(select.selectedOptions[0]?.textContent).toContain("revision ffffffff");
+    expect(select.value).toBe("alphabetically-first-ready");
     expect([...select.querySelectorAll("optgroup")].map((group) => group.label)).toEqual([
       "Current Stations",
       "Older revisions",
     ]);
     const olderLabels = [...select.querySelectorAll('optgroup[label="Older revisions"] option')]
       .map((option) => option.textContent);
+    const currentOptions = [...select.querySelectorAll('optgroup[label="Current Stations"] option')]
+      .map((option) => ({ value: (option as HTMLOptionElement).value, label: option.textContent }));
+    expect(currentOptions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ value: "qdst_newer", label: expect.stringContaining("driver-unverified") }),
+    ]));
+    expect(currentOptions.some((option) => option.value === "qdst_older")).toBe(false);
+    expect(currentOptions.some((option) => option.value === "source-station")).toBe(false);
     expect(olderLabels).toEqual(expect.arrayContaining([
       expect.stringContaining("revision aaaaaaaa"),
-      expect.stringContaining("missing-safety"),
     ]));
+    expect(olderLabels.some((label) => label?.includes("missing-safety"))).toBe(false);
   });
 
   it("EXP-1b blocks control honestly when an unfrozen Station is not control-ready", async () => {
@@ -177,6 +187,14 @@ describe("EXP: Experiment lifecycle", () => {
     expect(blocked.textContent).toContain("Remote rack is missing-safety");
     expect((screen.getByTestId("exp-start-control") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId("exp-start-analysis") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("explains that data analysis is optional and has no instrument access", async () => {
+    await renderWorkspace();
+
+    expect(screen.getByTestId("exp-start-analysis").textContent).toBe("Analyze saved data");
+    expect(screen.getByText(/opens a separate notebook Session with no instrument access/i).textContent)
+      .toContain("not a required step after an experiment");
   });
 
   it("STA-HEALTH-1 the create dialog runs a real station.health check and shows the honest gate", async () => {
@@ -235,6 +253,18 @@ describe("EXP: Experiment lifecycle", () => {
         confirmIdentityQueries: true,
       });
     });
+  });
+
+  it("returns focus to Start control after the active control Experiment stops", async () => {
+    const { store } = await renderWorkspace();
+    const experimentId = store.getState().runtime!.controlExperimentId!;
+    document.body.tabIndex = -1;
+    document.body.focus();
+
+    expect(await store.stopExperiment(experimentId)).toBe(true);
+
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("exp-start-control")));
+    expect((screen.getByTestId("exp-start-control") as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("requires a safety acceptance record before a non-bundled Station control start", async () => {
@@ -309,7 +339,9 @@ describe("EXP: Experiment lifecycle", () => {
     fireEvent.click(screen.getByTestId("exp-start-analysis"));
 
     const dialog = await screen.findByTestId("analysis-confirm");
+    expect(dialog.textContent).toContain("Analyze saved data without instruments?");
     expect(dialog.textContent).toContain("no Station, no QCoDeS instruments, and no InstrMCP");
+    expect(within(dialog).getByTestId("analysis-confirm-yes").textContent).toContain("Open without instruments");
     fireEvent.click(within(dialog).getByTestId("analysis-suppress"));
     fireEvent.click(within(dialog).getByTestId("analysis-confirm-yes"));
     await waitFor(() => {
@@ -344,37 +376,108 @@ describe("EXP: Experiment lifecycle", () => {
 
 describe("SAFE/REC: safety reconcile and runtime recovery", () => {
   it("SAFE-1 reconcile requires an explicit verified-recovery confirmation", async () => {
-    const { store } = await renderWorkspace();
+    const { store, transport } = await renderWorkspace();
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
     fireEvent.click(screen.getByTestId("send-button"));
     await screen.findByTestId("recovery-banner");
+    const failedSessionId = store.getState().runtime!.controlSessionId!;
 
     fireEvent.click(screen.getByTestId("exp-estop"));
     fireEvent.click(await screen.findByTestId("estop-confirm-yes"));
     await screen.findByTestId("safety-lock-banner");
+    const experiment = store.getState().project!.experiments[0]!;
+    act(() => store.selectExperiment(experiment));
+    expect(store.getState().selection.sessionId).toBeNull();
+    expect(screen.getByTestId("recovery-blocked-by-safety").textContent).toContain(
+      "Verify Station safe state",
+    );
+    expect(screen.queryByTestId("recovery-retry")).toBeNull();
 
+    const requestSpy = vi.spyOn(transport, "request");
     fireEvent.click(screen.getByTestId("safety-reconcile"));
+    expect(screen.getByTestId("safety-reconcile-explanation").textContent).toContain(
+      "starts a fresh control kernel with the same conversation and Notebook",
+    );
     fireEvent.click(await screen.findByTestId("safety-reconcile-confirm"));
-    await screen.findByTestId("toast-success");
+    await screen.findByText("Station safe; Session recovered");
     expect(store.getState().safety?.safetyLock).toBe(false);
     expect(screen.queryByTestId("safety-lock-banner")).toBeNull();
-    expect(store.getState().runtime?.controlExperimentId).toBeUndefined();
+    expect(store.getState().recoveryNotice).toBeNull();
+    expect(screen.queryByTestId("recovery-banner")).toBeNull();
+    expect(store.getState().selection.sessionId).toBe(failedSessionId);
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).toContain("session.resume");
+
+    const stoppedSession = experiment.sessions[0]!;
+    act(() => {
+      transport.emitForSession("runtime.failed", {
+        component: "InstrMCP",
+        summary: "late failure from the ended control runtime",
+        recoverable: true,
+        affectedSessionId: stoppedSession.sessionId,
+      }, { experimentId: experiment.experimentId, sessionId: stoppedSession.sessionId });
+    });
     expect(store.getState().recoveryNotice).toBeNull();
     expect(screen.queryByTestId("recovery-banner")).toBeNull();
   });
 
   it("REC-1 runtime failure shows a component banner and recover clears it", async () => {
-    const { store } = await renderWorkspace();
+    const { store, transport } = await renderWorkspace();
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
     fireEvent.click(screen.getByTestId("send-button"));
 
     const banner = await screen.findByTestId("recovery-banner");
     expect(banner.textContent).toContain("instrMCP");
+    const originalRequest = transport.request.bind(transport);
+    let finishRecovery!: () => void;
+    const recoveryGate = new Promise<void>((resolve) => { finishRecovery = resolve; });
+    vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      if (request.method === "runtime.recover") await recoveryGate;
+      return originalRequest(request);
+    });
     fireEvent.click(screen.getByTestId("recovery-retry"));
+    expect((await screen.findByTestId("recovery-progress")).textContent).toContain(
+      "no measurement or hardware action is replayed",
+    );
+    finishRecovery();
     await waitFor(() => {
       expect(store.getState().recoveryNotice).toBeNull();
     });
     await screen.findByText("Runtime recovered");
+  });
+
+  it("REC-1B reports a successful button request even when no recovery event arrives", async () => {
+    const { store, transport } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("recovery-banner");
+
+    const originalRequest = transport.request.bind(transport);
+    vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      if (request.method === "runtime.recover") {
+        const runtime = {
+          ...store.getState().runtime!,
+          projectServer: "ready",
+          kernel: "ready",
+          instrMcp: "connected",
+          agent: "ready",
+        } as const;
+        transport.setAuthoritativeState({ runtime });
+        return {
+          schemaVersion: "1.0.0",
+          requestId: request.requestId,
+          sessionId: runtime.controlSessionId ?? null,
+          ok: true,
+          payload: { runtime, stationHealth: null },
+        } as unknown as DesktopResponse;
+      }
+      return originalRequest(request);
+    });
+
+    fireEvent.click(screen.getByTestId("recovery-retry"));
+
+    await screen.findByText("Runtime recovered");
+    expect(store.getState().recoveryNotice).toBeNull();
+    expect(store.getState().runtime?.instrMcp).toBe("connected");
   });
 
   it("REC-2 refreshes runtime authority before recovery and clears a stale recovery action", async () => {
@@ -382,6 +485,10 @@ describe("SAFE/REC: safety reconcile and runtime recovery", () => {
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
     fireEvent.click(screen.getByTestId("send-button"));
     await screen.findByTestId("recovery-banner");
+    const experiment = store.getState().project!.experiments[0]!;
+    const failedSessionId = store.getState().runtime!.controlSessionId!;
+    act(() => store.selectExperiment(experiment));
+    expect(store.getState().selection.sessionId).toBeNull();
 
     const requestSpy = vi.spyOn(transport, "request");
     transport.setAuthoritativeState({ runtime: {
@@ -393,10 +500,226 @@ describe("SAFE/REC: safety reconcile and runtime recovery", () => {
     } });
     fireEvent.click(screen.getByTestId("recovery-retry"));
 
-    await screen.findByText("The previous run has ended");
+    await screen.findByText("Runtime recovered");
     expect(store.getState().recoveryNotice).toBeNull();
     expect(requestSpy.mock.calls.map(([request]) => request.method)).toContain("runtime.status");
     expect(requestSpy.mock.calls.map(([request]) => request.method)).not.toContain("runtime.recover");
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).toContain("session.resume");
+    expect(store.getState().selection.sessionId).toBe(failedSessionId);
+  });
+
+  it("REC-2B resumes the preserved Session when control ends between status and recovery", async () => {
+    const { store, transport } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("recovery-banner");
+    const failedSessionId = store.getState().runtime!.controlSessionId!;
+    const originalRequest = transport.request.bind(transport);
+    const requestSpy = vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      if (request.method === "runtime.recover") {
+        transport.setAuthoritativeState({ runtime: {
+          ...store.getState().runtime!,
+          agent: "stopped",
+          instrMcp: "disconnected",
+          controlExperimentId: undefined,
+          controlSessionId: undefined,
+        } });
+        throw new Error(`Experiment ${store.getState().project!.experiments[0]!.experimentId} is not the active control Experiment.`);
+      }
+      return originalRequest(request);
+    });
+
+    fireEvent.click(screen.getByTestId("recovery-retry"));
+
+    await screen.findByText("Runtime recovered");
+    expect(store.getState().recoveryNotice).toBeNull();
+    expect(requestSpy.mock.calls.map(([request]) => request.method).filter((method) => method === "runtime.status"))
+      .toHaveLength(2);
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).toContain("session.resume");
+    expect(store.getState().selection.sessionId).toBe(failedSessionId);
+  });
+
+  it("REC-2C reconciles every failed recovery request against authoritative ownership", async () => {
+    const { store, transport } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("recovery-banner");
+    const failedSessionId = store.getState().runtime!.controlSessionId!;
+    const originalRequest = transport.request.bind(transport);
+    const requestSpy = vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      if (request.method === "runtime.recover") {
+        transport.setAuthoritativeState({ runtime: {
+          ...store.getState().runtime!,
+          agent: "stopped",
+          instrMcp: "disconnected",
+          controlExperimentId: undefined,
+          controlSessionId: undefined,
+        } });
+        throw new Error("The control runtime ended while recovery was starting.");
+      }
+      return originalRequest(request);
+    });
+
+    fireEvent.click(screen.getByTestId("recovery-retry"));
+
+    await screen.findByText("Runtime recovered");
+    expect(store.getState().recoveryNotice).toBeNull();
+    expect(requestSpy.mock.calls.map(([request]) => request.method).filter((method) => method === "runtime.status"))
+      .toHaveLength(2);
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).toContain("session.resume");
+    expect(store.getState().selection.sessionId).toBe(failedSessionId);
+  });
+
+  it("REC-2D does not report failure when authoritative status confirms recovery won the race", async () => {
+    const { store, transport } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("recovery-banner");
+    const originalRequest = transport.request.bind(transport);
+    const requestSpy = vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      if (request.method === "runtime.recover") {
+        const runtime = {
+          ...store.getState().runtime!,
+          projectServer: "ready",
+          kernel: "ready",
+          instrMcp: "connected",
+          agent: "ready",
+        } as const;
+        transport.setAuthoritativeState({ runtime });
+        act(() => {
+          transport.emitForSession("runtime.recovered", {
+            component: "live-observability",
+            stationHealth: null,
+          }, {
+            experimentId: runtime.controlExperimentId!,
+            sessionId: runtime.controlSessionId!,
+          });
+        });
+        throw new Error("The recovery request connection closed after completion.");
+      }
+      return originalRequest(request);
+    });
+
+    fireEvent.click(screen.getByTestId("recovery-retry"));
+
+    await waitFor(() => expect(store.getState().recoveryNotice).toBeNull());
+    expect(requestSpy.mock.calls.map(([request]) => request.method).filter((method) => method === "runtime.status"))
+      .toHaveLength(2);
+    expect(screen.queryByText("Recovery failed")).toBeNull();
+    expect(screen.queryByTestId("recovery-error")).toBeNull();
+    expect(store.getState().runtime?.instrMcp).toBe("connected");
+  });
+
+  it("REC-2E exposes a real recovery action when the Desktop supervisor disconnects", async () => {
+    const { store, transport } = await renderWorkspace();
+    const runtimeBeforeDrop = store.getState().runtime!;
+    const experiment = store.getState().project!.experiments.find(
+      (candidate) => candidate.experimentId === runtimeBeforeDrop.controlExperimentId,
+    )!;
+    const session = experiment.sessions.find(
+      (candidate) => candidate.sessionId === runtimeBeforeDrop.controlSessionId,
+    )!;
+    session.qdevbotSessionRef = "/missing-history/agent-session.jsonl";
+    transport.setAuthoritativeState({ project: structuredClone(store.getState().project!) });
+
+    act(() => {
+      transport.emitConnectionIssue({
+        code: "SUPERVISOR_DISCONNECTED",
+        detail: "Desktop supervisor connection closed; in-flight requests were not replayed.",
+      });
+    });
+
+    expect((await screen.findByTestId("recovery-banner")).textContent).toContain("Desktop backend");
+    expect(screen.getByTestId("recovery-retry").textContent).toContain("Recover (fresh Station check)");
+    expect(store.getState().runtime).toMatchObject({
+      projectServer: "failed",
+      agent: "failed",
+      kernel: "failed",
+      instrMcp: "failed",
+    });
+
+    transport.setAuthoritativeState({
+      runtime: {
+        ...runtimeBeforeDrop,
+        agent: "stopped",
+        kernel: "stopped",
+        instrMcp: "disconnected",
+        controlExperimentId: undefined,
+        controlSessionId: undefined,
+      },
+    });
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.click(screen.getByTestId("recovery-retry"));
+
+    await waitFor(() => {
+      expect(requestSpy.mock.calls.map(([request]) => request.method)).toContain("experiment.start");
+      expect(store.getState().recoveryNotice).toBeNull();
+    });
+    expect(screen.queryByText("Recovery failed")).toBeNull();
+  });
+
+  it("REC-3 keeps the preserved Session selected when its fresh runtime cannot start", async () => {
+    const { store, transport } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("recovery-banner");
+    const failedSessionId = store.getState().runtime!.controlSessionId!;
+
+    transport.setAuthoritativeState({ runtime: {
+      ...store.getState().runtime!,
+      agent: "stopped",
+      instrMcp: "disconnected",
+      controlExperimentId: undefined,
+      controlSessionId: undefined,
+    } });
+    const originalRequest = transport.request.bind(transport);
+    vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      if (request.method === "session.resume") throw new Error("Fresh control kernel did not become ready");
+      return originalRequest(request);
+    });
+    fireEvent.click(screen.getByTestId("recovery-retry"));
+
+    expect((await screen.findByTestId("recovery-error")).textContent).toContain(
+      "The failed run ended, but its Session could not be restarted",
+    );
+    expect(store.getState().selection.sessionId).toBe(failedSessionId);
+    expect(screen.getByTestId("session-continue-cta").textContent).toContain("Continue Session");
+  });
+
+  it("REC-4 ignores a late runtime failure from an Experiment that no longer owns control", async () => {
+    const { store, transport } = await renderWorkspace();
+    const runtime = store.getState().runtime!;
+
+    act(() => {
+      transport.emitForSession("runtime.failed", {
+        component: "InstrMCP",
+        summary: "late failure from the previous run",
+        recoverable: true,
+      }, { experimentId: "previous-experiment", sessionId: "previous-session" });
+    });
+
+    expect(runtime.controlExperimentId).toBeTruthy();
+    expect(store.getState().recoveryNotice).toBeNull();
+    expect(screen.queryByTestId("recovery-banner")).toBeNull();
+  });
+
+  it("REC-5 keeps a recovery failure visible and makes retry state explicit", async () => {
+    const { transport } = await renderWorkspace();
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "fail-runtime" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await screen.findByTestId("recovery-banner");
+
+    const originalRequest = transport.request.bind(transport);
+    vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      if (request.method === "runtime.recover") throw new Error("Station did not answer the fresh health check");
+      return originalRequest(request);
+    });
+    fireEvent.click(screen.getByTestId("recovery-retry"));
+
+    expect((await screen.findByTestId("recovery-error")).textContent).toContain(
+      "Recovery did not finish: Station did not answer the fresh health check",
+    );
+    expect(screen.getByTestId("recovery-retry").textContent).toContain("Try recovery again");
   });
 });
 

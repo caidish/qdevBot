@@ -10,7 +10,11 @@ import type {
   DesktopRequest,
   DesktopResponse,
 } from "../../../../src/desktop/contract";
-import { DESKTOP_SCHEMA_VERSION, type DesktopTransport } from "./types";
+import {
+  DESKTOP_SCHEMA_VERSION,
+  type DesktopConnectionIssue,
+  type DesktopTransport,
+} from "./types";
 import { getVsCodeApi } from "./vscode-api";
 import type { DeepLinkTarget } from "../state/desktop-store";
 
@@ -25,6 +29,8 @@ export interface VsCodeTransport extends DesktopTransport {
   onNavigation(listener: (target: "home" | "stations" | "settings") => void): void;
   /** Focus the host-authoritative Stop control without activating it. */
   focusNativeStop(): void;
+  /** Host/supervisor connection state changes. */
+  onConnectionIssue(listener: (issue: DesktopConnectionIssue) => void): () => void;
 }
 
 export function createVsCodeTransport(): VsCodeTransport {
@@ -33,6 +39,7 @@ export function createVsCodeTransport(): VsCodeTransport {
   const listeners = new Set<(event: DesktopEvent) => void>();
   const deepLinkListeners = new Set<(target: DeepLinkTarget) => void>();
   const navigationListeners = new Set<(target: "home" | "stations" | "settings") => void>();
+  const connectionIssueListeners = new Set<(issue: DesktopConnectionIssue) => void>();
   const pending = new Map<string, (response: DesktopResponse) => void>();
   const pickPending = new Map<string, (path: string | null) => void>();
   let pickSeq = 0;
@@ -42,7 +49,7 @@ export function createVsCodeTransport(): VsCodeTransport {
     const message = messageEvent.data as
       | { channel: "desktop-response"; response: DesktopResponse }
       | { channel: "desktop-event"; event: DesktopEvent }
-      | { channel: "adapter-diagnostics"; diagnostics: { phase: string; detail?: string } }
+      | { channel: "adapter-diagnostics"; diagnostics: { phase: string; code?: string; detail?: string } }
       | { channel: "pick-result"; nonce: string; path: string | null }
       | { channel: "deep-link"; target: DeepLinkTarget }
       | { channel: "deep-link-safe-state" }
@@ -61,6 +68,15 @@ export function createVsCodeTransport(): VsCodeTransport {
       return;
     }
     if (message.channel === "adapter-diagnostics") {
+      if (
+        message.diagnostics.code === "SUPERVISOR_DISCONNECTED"
+        || message.diagnostics.code === "SUPERVISOR_RECONNECTED"
+      ) {
+        for (const listener of connectionIssueListeners) listener({
+          code: message.diagnostics.code,
+          ...(message.diagnostics.detail ? { detail: message.diagnostics.detail } : {}),
+        });
+      }
       eventSeq += 1;
       const synthetic: DesktopEvent<"notification"> = {
         schemaVersion: DESKTOP_SCHEMA_VERSION,
@@ -135,6 +151,10 @@ export function createVsCodeTransport(): VsCodeTransport {
     },
     onNavigation(listener) {
       navigationListeners.add(listener);
+    },
+    onConnectionIssue(listener) {
+      connectionIssueListeners.add(listener);
+      return () => connectionIssueListeners.delete(listener);
     },
     focusNativeStop() {
       api.postMessage({ channel: "native-stop-focus" });

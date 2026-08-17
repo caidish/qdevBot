@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
+import { parseDeclarativeSafeValue } from "../../desktop/webview/src/features/station/StationPreviewPanel";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore, type PrefsStore } from "../../desktop/webview/src/state/persistence";
 import { sha256HexUtf8 } from "../../desktop/webview/src/state/sha256";
@@ -20,6 +21,11 @@ import { MockTransport } from "../../desktop/webview/src/transport/mock";
 import type { DesktopRequest, DesktopResponse } from "../../src/desktop/contract";
 
 afterEach(() => cleanup());
+
+it("preserves numeric-looking QCoDeS Enum safety values as text", () => {
+  expect(parseDeclarativeSafeValue("0", "Enum")).toBe("0");
+  expect(parseDeclarativeSafeValue("0", "Numbers")).toBe(0);
+});
 
 async function renderStations(options?: { transport?: MockTransport; prefs?: PrefsStore }) {
   const transport = options?.transport ?? new MockTransport({ latency: 0 });
@@ -153,7 +159,7 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
 
     await waitFor(() => expect(store.getState().assistant.wizard.draft).toBeNull());
     expect(within(assistant).queryByTestId("assistant-draft-identity")).toBeNull();
-    expect(within(assistant).getByTestId("assistant-create-draft").textContent).toBe("Create draft");
+    expect(within(assistant).getByTestId("assistant-create-draft").textContent).toBe("Start setup");
     await within(assistant).findByTestId(`assistant-draft-${firstDraftId}`);
 
     await createDraft(assistant, "Second Station");
@@ -602,6 +608,41 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
     await Promise.resolve();
     expect(store.getState().assistant.wizard.preview).toBeNull();
     expect(within(previewPanel).queryByTestId("preview-token-note")).toBeNull();
+  });
+
+  it("AST-9C configures built-in safety from reviewed readable and writable parameters", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await driveToCapability(store, panel);
+    await reviewCapabilityViaUi(assistant);
+    await continueTo(assistant);
+    const preview = await within(assistant).findByTestId("preview-panel");
+    const safety = within(preview).getByTestId("preview-built-in-safety");
+    expect(within(safety).getByTestId("preview-safe-value-types").textContent).toContain(
+      'Enum values stay text (so 0 stays "0")',
+    );
+    const health = within(safety).getByTestId("preview-built-in-health") as HTMLSelectElement;
+    const enable = within(safety).getByTestId("preview-safety-enable-dmm-voltage") as HTMLInputElement;
+    expect(health.value).toBe("");
+    fireEvent.change(health, { target: { value: JSON.stringify(["dmm", "voltage"]) } });
+    fireEvent.click(enable);
+    fireEvent.change(within(safety).getByLabelText("Safe value for dmm.voltage"), { target: { value: "0" } });
+    fireEvent.click(within(safety).getByTestId("preview-built-in-use"));
+
+    const descriptor = JSON.parse(store.getState().assistant.wizard.controlDescriptorDraft);
+    expect(descriptor).toMatchObject({
+      schemaVersion: "qdevbot.station-control/1",
+      health: { readbacks: [{ instrument: "dmm", parameter: "voltage" }] },
+      safetyProvider: {
+        providerId: "qdevbot.declarative-qcodes",
+        preserveStateSupported: false,
+        finalReadbacks: [{ instrument: "dmm", parameter: "voltage" }],
+        safetyPlan: {
+          schemaVersion: "qdevbot.declarative-safety-plan/1",
+          actions: [{ instrument: "dmm", parameter: "voltage", safeValue: 0 }],
+        },
+      },
+    });
+    expect(descriptor.safetyProvider.providerRevision).toMatch(/^[a-f0-9]{64}$/);
   });
 
   it("AST-10 the receipt audit trail renders every event in order", async () => {

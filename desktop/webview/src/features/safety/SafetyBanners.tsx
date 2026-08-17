@@ -25,28 +25,38 @@ export function SafetyLockBanner() {
               <code>{JSON.stringify(failure.lastReadings)}</code>
             </span>
           )}
-          <span className="qdb-safety-note">Reads, logs, and manual recovery remain available.</span>
+          <span className="qdb-safety-note">
+            Reads and logs remain available. Verify the Station safe state below before continuing this Session.
+          </span>
         </div>
       )}
       {confirming ? (
-        <div className="qdb-panel-actions">
-          <button
-            className="qdb-button qdb-button--danger"
-            onClick={async () => {
-              setConfirming(false);
-              await store.resolveSafety();
-            }}
-            data-testid="safety-reconcile-confirm"
-          >
-            I verified the hardware state — reconcile
-          </button>
-          <button className="qdb-button" onClick={() => setConfirming(false)} data-testid="safety-reconcile-cancel">
-            Cancel
-          </button>
+        <div>
+          <p className="qdb-safety-note" data-testid="safety-reconcile-explanation">
+            QDevBot will ask this Station&apos;s reviewed safety provider for fresh readbacks. A successful check ends
+            the failed control run, then starts a fresh control kernel with the same conversation and Notebook.
+            The new Session may run the Station&apos;s declared read-only identity/status queries; it cannot change
+            settings, reset devices, or scan the network. Interrupted measurements and hardware actions are never replayed.
+          </p>
+          <div className="qdb-panel-actions">
+            <button
+              className="qdb-button qdb-button--danger"
+              onClick={async () => {
+                setConfirming(false);
+                await store.resolveSafety();
+              }}
+              data-testid="safety-reconcile-confirm"
+            >
+              Verify safe state and recover Session
+            </button>
+            <button className="qdb-button" onClick={() => setConfirming(false)} data-testid="safety-reconcile-cancel">
+              Cancel
+            </button>
+          </div>
         </div>
       ) : (
         <button className="qdb-button" onClick={() => setConfirming(true)} data-testid="safety-reconcile">
-          Reconcile…
+          Verify Station safe state…
         </button>
       )}
     </div>
@@ -56,17 +66,41 @@ export function SafetyLockBanner() {
 /** Component-specific runtime failure banner with a recover action. */
 export function RecoveryBanner() {
   const store = useDesktopStore();
-  const { recoveryNotice } = useDesktopState();
+  const { recoveryNotice, safety, runtime } = useDesktopState();
   if (!recoveryNotice) return null;
+  const safetyLocked = Boolean(safety?.safetyLock || runtime?.safetyLock);
   return (
     <div className="qdb-recovery-banner" role="alert" data-testid="recovery-banner">
       <span>
         <b>{recoveryNotice.component}</b> failed: {recoveryNotice.summary}
       </span>
-      {recoveryNotice.recoverable && (
-        <button className="qdb-button" onClick={() => store.recoverRuntime()} data-testid="recovery-retry">
-          Recover (fresh Station check)
-        </button>
+      {recoveryNotice.error && (
+        <span className="qdb-safety-note" data-testid="recovery-error">
+          Recovery did not finish: {recoveryNotice.error}
+        </span>
+      )}
+      {recoveryNotice.recoverable && safetyLocked && (
+        <span className="qdb-safety-note" data-testid="recovery-blocked-by-safety">
+          Runtime recovery is paused while hardware state is unknown. Use “Verify Station safe state…” above.
+        </span>
+      )}
+      {recoveryNotice.recoverable && !safetyLocked && (
+        <>
+          {recoveryNotice.recovering && (
+            <span className="qdb-safety-note" role="status" data-testid="recovery-progress">
+              Starting a fresh control kernel, reconnecting InstrMCP, checking the Station, and reattaching this Agent
+              Session. This can take about a minute; no measurement or hardware action is replayed.
+            </span>
+          )}
+          <button
+            className="qdb-button"
+            onClick={() => store.recoverRuntime()}
+            disabled={recoveryNotice.recovering}
+            data-testid="recovery-retry"
+          >
+            {recoveryNotice.recovering ? "Recovering…" : recoveryNotice.error ? "Try recovery again" : "Recover (fresh Station check)"}
+          </button>
+        </>
       )}
     </div>
   );

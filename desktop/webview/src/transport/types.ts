@@ -16,6 +16,11 @@ import type {
 
 export const DESKTOP_SCHEMA_VERSION = "1.0.0" as const;
 
+export interface DesktopConnectionIssue {
+  code: "SUPERVISOR_DISCONNECTED" | "SUPERVISOR_RECONNECTED";
+  detail?: string;
+}
+
 /**
  * A DesktopTransport carries typed envelopes in both directions. The webview
  * has exactly three implementations:
@@ -28,6 +33,8 @@ export interface DesktopTransport {
   request(request: DesktopRequest): Promise<DesktopResponse>;
   /** Subscribe to asynchronous events. Returns an unsubscribe function. */
   onEvent(listener: (event: DesktopEvent) => void): () => void;
+  /** Subscribe to trusted host/supervisor connection state changes. */
+  onConnectionIssue?(listener: (issue: DesktopConnectionIssue) => void): () => void;
   /** Ask the trusted Code OSS host to focus its native Stop control. */
   focusNativeStop?(): void;
   /** Tear the transport down. */

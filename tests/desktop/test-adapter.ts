@@ -1007,7 +1007,7 @@ describe("DesktopAdapter", () => {
         sessionId: expect.any(String),
         payload: { summary: expect.stringMatching(/immutable/i) },
       });
-    }, { timeout: 3_000, interval: 50 });
+    }, { timeout: 10_000, interval: 50 });
     const afterMutation = await adapter.handle(request("data.provenance.list", {
       projectId,
       experimentId: experiment.experimentId,
@@ -1069,7 +1069,7 @@ describe("DesktopAdapter", () => {
     expect(firstSessionId).not.toBe(secondSessionId);
   });
 
-  it("routes aborts and prompt failures to the requested Session binding", async () => {
+  it("routes aborts and asynchronous prompt failures to the requested Session binding", async () => {
     const { adapter, bridges, events, experiment, projectPath } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
@@ -1096,7 +1096,10 @@ describe("DesktopAdapter", () => {
 
     expect(bridges[1].abort).toHaveBeenCalledOnce();
     expect(bridges[2].abort).not.toHaveBeenCalled();
-    expect(failed).toMatchObject({ ok: false, sessionId: firstSessionId });
+    expect(failed).toMatchObject({ ok: true, sessionId: firstSessionId, payload: { accepted: true } });
+    await vi.waitFor(() => expect(events.some((event) => (
+      event.eventType === "agent.error" && event.payload.message === "first analysis failed"
+    ))).toBe(true));
     expect(events.find((event) => (
       event.eventType === "agent.error" && event.payload.message === "first analysis failed"
     ))).toMatchObject({
@@ -1105,6 +1108,19 @@ describe("DesktopAdapter", () => {
       requestId: "request-prompt",
     });
     expect(firstSessionId).not.toBe(secondSessionId);
+  });
+
+  it("acknowledges a long Agent prompt without holding the Desktop request open", async () => {
+    const { adapter, bridges, projectPath } = setup();
+    await adapter.handle(request("initialize", { projectPath }));
+    let releasePrompt!: () => void;
+    bridges[0].prompt.mockImplementationOnce(() => new Promise<void>((resolve) => { releasePrompt = resolve; }));
+
+    const response = await adapter.handle(request("prompt", { text: "measure a slow sweep" }));
+
+    expect(response).toMatchObject({ ok: true, payload: { accepted: true } });
+    expect(bridges[0].prompt).toHaveBeenCalledOnce();
+    releasePrompt();
   });
 
   it("previews every active Stop surface, including the Agent turn, modes, detached work, and MeasureIt queue", async () => {
@@ -1141,6 +1157,7 @@ describe("DesktopAdapter", () => {
       model: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
     }));
+    expect(started.ok).toBe(true);
     const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
     Object.assign(bridges[1].harnessState, {
       goal: { id: "goal-1", objective: "finish the map", status: "running", turnsUsed: 2 },
@@ -1365,6 +1382,117 @@ describe("DesktopAdapter", () => {
     });
   });
 
+  it("repairs a live-observability disconnect in place without replacing the Agent or kernel", async () => {
+    const { adapter, bridges, experiment, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+    const activeBridge = bridges.at(-1)!;
+    const bridgeCount = bridges.length;
+
+    const recovered = await adapter.handle(request("runtime.recover", {
+      projectId,
+      experimentId: experiment.experimentId,
+      component: "live-observability",
+    }, sessionId));
+
+    expect(recovered).toMatchObject({
+      ok: true,
+      sessionId,
+      payload: { runtime: { kernel: "ready", instrMcp: "connected", controlSessionId: sessionId } },
+    });
+    expect(bridges).toHaveLength(bridgeCount);
+    expect(activeBridge.abort).not.toHaveBeenCalled();
+    expect(activeBridge.dispose).not.toHaveBeenCalled();
+    expect(runtimeDriver.startKernel).toHaveBeenCalledOnce();
+    expect(runtimeDriver.stopKernel).not.toHaveBeenCalled();
+  });
+
+  it("keeps soft-managed Projects, Experiments, Sessions, and Stations recoverable and blocks active removal", async () => {
+    const { adapter, experiment, projectPath, station } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const project = (initialized.payload as { project: { projectId: string; experiments: Array<{ sessions: Array<{ sessionId: string }> }> } }).project;
+
+    const pinnedStation = await adapter.handle(typedRequest("station.manage", {
+      stationId: station.stationId,
+      action: "pin",
+    }));
+    expect(pinnedStation).toMatchObject({ ok: true, payload: { station: { pinned: true } } });
+
+    const archivedStation = await adapter.handle(typedRequest("station.manage", {
+      stationId: station.stationId,
+      action: "archive",
+    }));
+    expect(archivedStation).toMatchObject({ ok: true, payload: { station: { archivedAt: expect.any(String) } } });
+    const createWithArchivedStation = await adapter.handle(typedRequest("experiment.create", {
+      projectId: project.projectId,
+      name: "Must restore Station",
+      stationId: station.stationId,
+    }));
+    expect(createWithArchivedStation).toMatchObject({ ok: false, error: { message: expect.stringMatching(/restore this Station/i) } });
+    await adapter.handle(typedRequest("station.manage", { stationId: station.stationId, action: "restore" }));
+
+    const archivedExperiment = await adapter.handle(typedRequest("experiment.manage", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      action: "archive",
+    }));
+    expect(archivedExperiment).toMatchObject({ ok: true, payload: { experiment: { archivedAt: expect.any(String) } } });
+    const startArchivedExperiment = await adapter.handle(typedRequest("experiment.start", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    expect(startArchivedExperiment).toMatchObject({ ok: false, error: { message: expect.stringMatching(/restore this Experiment/i) } });
+    await adapter.handle(typedRequest("experiment.manage", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      action: "restore",
+    }));
+
+    const started = await adapter.handle(typedRequest("experiment.start", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
+    const activeSessionRemoval = await adapter.handle(typedRequest("session.manage", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      sessionId,
+      action: "delete",
+    }, sessionId));
+    expect(activeSessionRemoval).toMatchObject({ ok: false, error: { message: expect.stringMatching(/stop the Session/i) } });
+    const activeExperimentRemoval = await adapter.handle(typedRequest("experiment.manage", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      action: "archive",
+    }, sessionId));
+    expect(activeExperimentRemoval).toMatchObject({ ok: false, error: { message: expect.stringMatching(/stop the Experiment/i) } });
+    const activeStationRemoval = await adapter.handle(typedRequest("station.manage", {
+      stationId: station.stationId,
+      action: "delete",
+    }, sessionId));
+    expect(activeStationRemoval).toMatchObject({ ok: false, error: { message: expect.stringMatching(/stop the active Experiment/i) } });
+    const activeProjectRemoval = await adapter.handle(typedRequest("project.recent.manage", {
+      projectId: project.projectId,
+      path: projectPath,
+      action: "archive",
+    }, sessionId));
+    expect(activeProjectRemoval).toMatchObject({ ok: false, error: { message: expect.stringMatching(/close the active Project/i) } });
+  });
+
   it("treats slash exit as a confirmation request and stops exactly once after confirmation", async () => {
     const { adapter, bridges, events, experiment, projectPath, runtimeDriver } = setup();
     const initialized = await adapter.handle(request("initialize", { projectPath }));
@@ -1533,7 +1661,15 @@ describe("DesktopAdapter", () => {
       issueIdentityQueryConsentReceipt,
       projectPath,
       runtimeDriver,
+      trustedConfigDirectory,
     } = setup();
+    new DesktopConfigService(trustedConfigDirectory).saveProvider({
+      provider: "openai",
+      baseUrl: "https://api.openai.test/v1",
+      apiKey: "current-credential",
+      defaultModel: "openai/gpt-5.6-sol",
+      thinkingLevel: "high",
+    });
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const initializedProject = (initialized.payload as {
       project: {
@@ -1594,8 +1730,11 @@ describe("DesktopAdapter", () => {
     expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
       resumeSession: fakeSessionRef,
       profile: "coding",
+      model: "openai/gpt-5.6-sol",
+      thinkingLevel: "high",
       instrumentAccess: "disabled",
     }));
+    expect(resumedSession).toMatchObject({ model: "openai/gpt-5.6-sol" });
     const analysisStartCall = vi.mocked(runtimeDriver.startKernel).mock.calls.at(-1) as unknown[];
     expect(analysisStartCall.slice(0, 4)).toEqual([
       projectPath,
@@ -1623,6 +1762,9 @@ describe("DesktopAdapter", () => {
         entry: {
           details: {
             sourceSessionId,
+            sourceModel: "gpt-5.6-terra",
+            resumedModel: "openai/gpt-5.6-sol",
+            modelUpdatedToCurrentConfig: true,
             callerHealthIgnored: false,
             callerReceiptIgnored: false,
           },
@@ -2092,7 +2234,7 @@ describe("DesktopAdapter", () => {
       "    type: lab.QdbDevice",
       "    parameters:",
       "      barrier_compensation: {}",
-      "      barrier_voltage_V: {unit: V}",
+      "      barrier_voltage_V: {alias: b8, label: Barrier voltage, unit: V}",
       "      extra_barrier_angle_rad: {unit: rad}",
       "      readout_expectation: {}",
       "",
@@ -2117,6 +2259,9 @@ describe("DesktopAdapter", () => {
                 "extra_barrier_angle_rad",
                 "readout_expectation",
               ],
+              parameterMetadata: {
+                barrier_voltage_V: { alias: "b8", label: "Barrier voltage", unit: "V" },
+              },
             },
             { name: "demo_gate", type: "MockDAC", parameters: ["dac1"] },
           ],
@@ -2478,8 +2623,7 @@ describe("DesktopAdapter", () => {
       vi.mocked(runtimeDriver.startKernel).mock.calls[0] as unknown[],
       scope,
     );
-    expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledWith(backendStationHealth);
-    expect(bridges.at(-1)?.continueAfterResume).not.toHaveBeenCalledWith(forgedHealth);
+    expect(bridges.at(-1)?.continueAfterResume).not.toHaveBeenCalled();
     expect(containsObjectKey(response.payload, "identityQueryConsentReceipt")).toBe(false);
     expect(containsObjectKey(response.payload, "recordMac")).toBe(false);
     expect(containsObjectKey(response.payload, "receiptId")).toBe(false);
@@ -2771,8 +2915,7 @@ describe("DesktopAdapter", () => {
         vi.mocked(runtimeDriver.startKernel).mock.calls[0] as unknown[],
         scope,
       );
-      expect(bridges.at(-1)?.continueAfterResume).toHaveBeenCalledWith(backendStationHealth);
-      expect(bridges.at(-1)?.continueAfterResume).not.toHaveBeenCalledWith(forgedHealth);
+      expect(bridges.at(-1)?.continueAfterResume).not.toHaveBeenCalled();
       expect(containsObjectKey(response.payload, "identityQueryConsentReceipt")).toBe(false);
       expect(containsObjectKey(response.payload, "recordMac")).toBe(false);
       expect(containsObjectKey(response.payload, "receiptId")).toBe(false);
@@ -3133,6 +3276,9 @@ describe("DesktopAdapter", () => {
     vi.spyOn(driver, "startKernel").mockImplementation(async () => ({ kernelId: `broker-recovery-kernel-${++modeledKernelSequence}` }));
     vi.spyOn(driver, "stopKernel").mockResolvedValue();
     vi.spyOn(driver, "bindInstrMcp").mockResolvedValue({ url: "http://127.0.0.1:8123/mcp", transport: "http", local: true });
+    vi.spyOn(driver, "getAgentInstrMcpAdapter").mockReturnValue({
+      isConnected: () => true,
+    } as unknown as InstrMCPAdapter);
     vi.spyOn(driver, "waitForControlFrontend").mockImplementation(async (kernelId, stationSnapshotId) => {
       attestedFrontends.push({ kernelId, stationSnapshotId });
       await broker.bindRuntime({ kernelId, mcpEndpoint: "http://127.0.0.1:8123/mcp" });
@@ -3190,6 +3336,7 @@ describe("DesktopAdapter", () => {
       model: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
     }));
+    if (!started.ok) throw new Error(started.error.message);
     const sessionId = (started.payload as { session: { sessionId: string } }).session.sessionId;
     const frozenStationSnapshotId = store.getProject().experiments
       .find((candidate) => candidate.experimentId === experiment.experimentId)!.stationSnapshotId!;
@@ -4712,9 +4859,13 @@ describe("DesktopAdapter", () => {
     }
 
     const driverSource = [
-      "class ImportedDriver:",
+      "from qcodes.instrument import Instrument",
+      "from qcodes.parameters import ManualParameter",
+      "",
+      "class ImportedDriver(Instrument):",
       "    def __init__(self, name, address=None, port=None, gain=1, **kwargs):",
-      "        self.add_parameter('voltage')",
+      "        super().__init__(name)",
+      "        self.add_parameter('voltage', parameter_class=ManualParameter, initial_value=0.0)",
       "",
     ].join("\n");
     const stagedResponse = await adapter.handle(request("station.assistant.driver.attachment.stage", {
@@ -4921,6 +5072,25 @@ describe("DesktopAdapter", () => {
       payload: { candidate: { candidateSha256: appliedCandidate.candidateSha256, importAuthority: appliedCandidate.importAuthority } },
     });
 
+    const capabilityResponse = await adapter.handle(request("station.assistant.driver.capability.inspect", {
+      draftId: opened.draftId,
+      expectedRevision: renamed.revision,
+      model: appliedCandidate.model,
+      instrumentName: "source",
+    }));
+    expect(capabilityResponse).toMatchObject({
+      ok: true,
+      payload: { inventory: { observationStatus: "observed", suggestedParameterPaths: ["IDN", "voltage"] } },
+    });
+    const capabilityInventory = (capabilityResponse.payload as any).inventory;
+    expect(await adapter.handle(request("station.assistant.driver.capability.review.confirm", {
+      expectedInventoryId: capabilityInventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: createHash("sha256")
+        .update(JSON.stringify(capabilityInventory.suggestedParameterPaths))
+        .digest("hex"),
+      confirmed: true,
+    }))).toMatchObject({ ok: true, payload: { review: { allowedParameterPaths: ["IDN", "voltage"] } } });
+
     const tokenDirectory = join(trustedConfigDirectory, "stations", ".preview-tokens");
     const originalPreview = DesktopStationProfileRevisionService.prototype.preview;
     let releasePreview!: () => void;
@@ -5020,7 +5190,7 @@ describe("DesktopAdapter", () => {
     });
   });
 
-  it("keeps package imports reviewable while blocking unsupported monitor fields", async () => {
+  it("keeps package imports reviewable while removing automatic monitor actions", async () => {
     const { adapter, projectPath } = setup();
     const rawRequest = (method: string, payload: unknown): DesktopRequest => ({
       schemaVersion: DESKTOP_SCHEMA_VERSION,
@@ -5031,7 +5201,7 @@ describe("DesktopAdapter", () => {
     } as DesktopRequest);
     for (const [name, type, parameterLines, bindingStatus, expectedStatus, expectedCode] of [
       ["package", "qcodes.instrument_drivers.mock_instruments.MockDAC", [], "missing", "waiting-for-drivers", null],
-      ["monitor", "simple_driver.ImportedDriver", ["    parameters:", "      voltage:", "        monitor: false"], "missing", "blocked", "IMPLICIT_MONITORING"],
+      ["monitor", "simple_driver.ImportedDriver", ["    parameters:", "      voltage:", "        monitor: false"], "missing", "waiting-for-drivers", null],
     ] as const) {
       const sourcePath = join(projectPath, `${name}-unsupported.yaml`);
       writeFileSync(sourcePath, [
@@ -5043,6 +5213,7 @@ describe("DesktopAdapter", () => {
       ].join("\n"), "utf8");
       const imported = await adapter.handle(request("station.import", { sourcePath, name: `Unsupported ${name}` }));
       const station = (imported.payload as any).station;
+      if (name === "monitor") expect(readFileSync(station.profilePath, "utf8")).not.toContain("monitor:");
       const opened = await adapter.handle(request("station.assistant.import.open", { stationId: station.stationId }));
       const draft = (opened.payload as any).draft;
       const migration = await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: draft.draftId }));

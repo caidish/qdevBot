@@ -46,6 +46,96 @@ function makeBridge(runtimeDirectory: string, events: Record<string, unknown>[] 
 }
 
 describe("Desktop persistent supervisor bridge", () => {
+  it("reconnects after a supervisor loss and restores only the last opened Project", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-reconnect-"));
+    roots.push(runtimeDirectory);
+    const projectPath = join(runtimeDirectory, "project");
+    const project = {
+      projectId: "project-reconnect",
+      name: "Reconnect Project",
+      path: projectPath,
+      experiments: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    let firstProjectOpen = false;
+    const first = await startDesktopSupervisorServer({
+      runtimeDirectory,
+      createAdapter: () => ({
+        handle: async (request) => ({
+          schemaVersion: DESKTOP_SCHEMA_VERSION,
+          requestId: request.requestId,
+          sessionId: null,
+          ok: true,
+          payload: request.method === "project.open"
+            ? (firstProjectOpen = true, { project })
+            : request.method === "desktop.state.get"
+              ? { project: firstProjectOpen ? project : null, runtime: {} }
+              : { projects: [] },
+        }) as unknown as DesktopResponse,
+      }),
+    });
+    supervisors.push(first);
+    const bridge = makeBridge(runtimeDirectory);
+    await bridge.start();
+    await bridge.request({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: "open-before-loss",
+      sessionId: null,
+      method: "project.open",
+      payload: { path: projectPath },
+    });
+
+    await first.close();
+    supervisors.splice(supervisors.indexOf(first), 1);
+    await vi.waitFor(() => expect(bridge.isRunning).toBe(false));
+
+    let restoredProject = false;
+    const secondMethods: string[] = [];
+    const second = await startDesktopSupervisorServer({
+      runtimeDirectory,
+      createAdapter: () => ({
+        handle: async (request) => {
+          secondMethods.push(request.method);
+          if (request.method === "desktop.state.get") {
+            return {
+              schemaVersion: DESKTOP_SCHEMA_VERSION,
+              requestId: request.requestId,
+              sessionId: null,
+              ok: true,
+              payload: { project: restoredProject ? project : null, runtime: {} },
+            } as unknown as DesktopResponse;
+          }
+          if (request.method === "project.open") restoredProject = true;
+          return {
+            schemaVersion: DESKTOP_SCHEMA_VERSION,
+            requestId: request.requestId,
+            sessionId: null,
+            ok: true,
+            payload: request.method === "project.open"
+              ? { project }
+              : request.method === "runtime.status"
+                ? { runtime: { serverStatus: "ready" } }
+                : { projects: [] },
+          } as unknown as DesktopResponse;
+        },
+      }),
+    });
+    supervisors.push(second);
+
+    const response = await bridge.request({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: "request-after-loss",
+      sessionId: null,
+      method: "runtime.status",
+      payload: { projectId: project.projectId },
+    });
+    expect(response.ok).toBe(true);
+    expect(restoredProject).toBe(true);
+    expect(secondMethods.indexOf("project.open")).toBeLessThan(secondMethods.indexOf("runtime.status"));
+    await bridge.dispose();
+  });
+
   it("detaches one client and reattaches another without recreating supervisor state", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-client-"));
     roots.push(runtimeDirectory);

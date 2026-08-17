@@ -38,6 +38,7 @@ class InstalledPackageTransport extends MockTransport {
   private pendingReview: DesktopResponsePayloads["station.assistant.driver.package.review"]["review"] | null = null;
   private attachment: DesktopInstalledPackageDriverAttachment | null = null;
   private capabilityReview: DesktopResponsePayloads["station.assistant.driver.package.capability.review.confirm"]["review"] | null = null;
+  private importedCandidate: DesktopStationAssistantProfileCandidate | null = null;
   private readonly capabilityInventory: DesktopResponsePayloads["station.assistant.driver.package.capability.inspect"]["inventory"];
 
   constructor() {
@@ -234,7 +235,24 @@ class InstalledPackageTransport extends MockTransport {
     if (request.method === "station.assistant.import.migration.get") {
       const typed = request as DesktopRequest<"station.assistant.import.migration.get">;
       const draft = await this.baseDraft(typed);
-      return this.success(typed, { draft, migration: this.migration(draft) });
+      return this.success(typed, {
+        draft,
+        migration: this.migration(draft),
+        reviewedPackageCapabilities: this.capabilityReview
+          ? [{ inventory: structuredClone(this.capabilityInventory), review: structuredClone(this.capabilityReview) }]
+          : [],
+      });
+    }
+    if (request.method === "station.assistant.candidate.get" && this.importedCandidate) {
+      const typed = request as DesktopRequest<"station.assistant.candidate.get">;
+      const draft = await this.baseDraft(typed);
+      if (draft.draftId === this.importedCandidate.draftId) {
+        return this.success(typed, {
+          draft,
+          candidate: structuredClone(this.importedCandidate),
+          stale: this.importedCandidate.draftRevision !== draft.revision,
+        });
+      }
     }
     if (request.method === "station.assistant.driver.package.review") {
       const typed = request as DesktopRequest<"station.assistant.driver.package.review">;
@@ -398,6 +416,7 @@ class InstalledPackageTransport extends MockTransport {
         ...authority,
         candidateSha256: hash(JSON.stringify(authority)),
       };
+      this.importedCandidate = structuredClone(candidate);
       return this.success(typed, { draft, candidate, migration });
     }
     const response = await super.request(request);
@@ -450,6 +469,24 @@ async function renderImportedPackageAssistant(transport = new InstalledPackageTr
 }
 
 describe("PKG-UI: imported installed-package Station journey", () => {
+  it("batches matching Driver instance inspection and confirmation without duplicate work", async () => {
+    const store = new DesktopStore(
+      new DesktopClient(new MockTransport({ latency: 0 })),
+      { prefs: createMemoryPrefsStore() },
+    );
+    const inspectOne = vi.spyOn(store, "wizardInspectInstalledPackageCapability").mockResolvedValue(true);
+    const confirmOne = vi.spyOn(store, "wizardConfirmInstalledPackageCapability").mockResolvedValue(true);
+
+    expect(await store.wizardInspectInstalledPackageCapabilities(["mock_dac1", "mock_dac2", "mock_dac1"])).toBe(true);
+    expect(inspectOne.mock.calls.map(([name]) => name)).toEqual(["mock_dac1", "mock_dac2"]);
+    expect(await store.wizardConfirmInstalledPackageCapabilities(["mock_dac1", "mock_dac2", "mock_dac1"])).toBe(true);
+    expect(confirmOne.mock.calls.map(([name]) => name)).toEqual(["mock_dac1", "mock_dac2"]);
+
+    inspectOne.mockReset().mockResolvedValueOnce(false);
+    expect(await store.wizardInspectInstalledPackageCapabilities(["mock_dac1", "mock_dac2"])).toBe(false);
+    expect(inspectOne).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps parameter inspection unavailable until every required driver is attached", async () => {
     const { assistant } = await renderImportedPackageAssistant(new MixedDriverTransport());
 
@@ -527,5 +564,15 @@ describe("PKG-UI: imported installed-package Station journey", () => {
     expect(methods).toContain("station.assistant.driver.package.capability.review.confirm");
     expect(methods).not.toContain("station.assistant.driver.capability.inspect");
     expect(store.wizardCapabilityReviewProgress()).toEqual({ reviewed: 1, total: 1 });
+
+    const draftId = store.getState().assistant.wizard.draft!.draftId;
+    await act(async () => {
+      expect(await store.wizardLoadDraft(draftId)).toBe(true);
+      store.wizardGoToStep("preview");
+    });
+    const restoredPreview = await within(assistant).findByTestId("preview-panel");
+    expect(within(restoredPreview).getByTestId(
+      `preview-safety-enable-${INSTRUMENT}-ch01.voltage`,
+    )).toBeTruthy();
   });
 });

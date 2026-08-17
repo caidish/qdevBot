@@ -11,7 +11,9 @@ import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
+import { fixturePromotedStation, fixtureStations } from "../../desktop/webview/src/transport/fixtures";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
+import type { DesktopStationSummary } from "../../src/desktop/contract";
 
 afterEach(() => {
   cleanup();
@@ -19,8 +21,8 @@ afterEach(() => {
 });
 
 /** Boot the app. Launch restore reopens the last available Project → workspace. */
-async function renderBooted(latency = 0) {
-  const transport = new MockTransport({ latency });
+async function renderBooted(latency = 0, stations?: DesktopStationSummary[]) {
+  const transport = new MockTransport({ latency, ...(stations ? { stations } : {}) });
   const client = new DesktopClient(transport);
   const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(
@@ -33,8 +35,8 @@ async function renderBooted(latency = 0) {
 }
 
 /** Boot, then explicitly stop/close the active Project to test idle Home. */
-async function renderWelcome(latency = 0) {
-  const ctx = await renderBooted(latency);
+async function renderWelcome(latency = 0, stations?: DesktopStationSummary[]) {
+  const ctx = await renderBooted(latency, stations);
   fireEvent.click(screen.getByTestId("nav-close-project"));
   fireEvent.click(await screen.findByTestId("close-stop-close"));
   await screen.findByTestId("recent-projects");
@@ -60,6 +62,25 @@ describe("NAV: launch restore and navigation", () => {
     await screen.findByTestId("recent-projects");
     expect(store.getState().project).toBeNull();
     expect(store.getState().runtime).toBeNull();
+  });
+
+  it("NAV-2b closes a stopped Project in place with immediate progress", async () => {
+    const { store } = await renderBooted(25);
+    const experimentId = store.getState().runtime?.controlExperimentId;
+    expect(experimentId).toBeTruthy();
+    await act(async () => {
+      await store.stopExperiment(experimentId!, false);
+    });
+    act(() => store.goHome());
+    const closeButton = await screen.findByTestId("close-active-project") as HTMLButtonElement;
+
+    fireEvent.click(closeButton);
+
+    expect(closeButton.disabled).toBe(true);
+    expect(closeButton.textContent).toBe("Closing…");
+    expect(screen.queryByTestId("agent-pane")).toBeNull();
+    await waitFor(() => expect(store.getState().project).toBeNull());
+    expect(await screen.findByTestId("recent-projects")).toBeTruthy();
   });
 
   it("NAV-3 Back from Settings returns to the previous screen", async () => {
@@ -128,6 +149,26 @@ describe("WEL: Welcome information architecture", () => {
     fireEvent.keyDown(listbox, { key: "Enter" });
     await screen.findByTestId("agent-pane");
     expect(screen.getByTestId("project-name").textContent).toBe("Field calibration");
+  });
+
+  it("WEL-3B pins, soft-deletes, and restores a Project without deleting its files", async () => {
+    await renderWelcome();
+    let recent = screen.getByTestId("recent-proj-fixture-0001");
+    let row = recent.parentElement!;
+    fireEvent.click(within(row).getByLabelText("Manage Auto Tip Measurement"));
+    fireEvent.click(within(row).getByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(screen.getByTestId("recent-proj-fixture-0001").textContent).toContain("★"));
+
+    recent = screen.getByTestId("recent-proj-fixture-0001");
+    row = recent.parentElement!;
+    fireEvent.click(within(row).getByLabelText("Manage Auto Tip Measurement"));
+    fireEvent.click(within(row).getByRole("button", { name: "Move to Recently Deleted" }));
+    await waitFor(() => expect(screen.queryByTestId("recent-proj-fixture-0001")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: /show archived and deleted/i }));
+    const pastName = await screen.findByText("Auto Tip Measurement");
+    fireEvent.click(within(pastName.closest(".qdb-recent-row") as HTMLElement).getByRole("button", { name: "Restore" }));
+    await screen.findByTestId("recent-proj-fixture-0001");
   });
 
   it("WEL-4 Open Project validates and surfaces backend errors inline", async () => {
@@ -237,6 +278,78 @@ describe("WEL: Welcome information architecture", () => {
     await within(panel).findByText("Bluefors rack PC");
   });
 
+  it("WEL-8E shows the newest Station revision and its control-unblock actions without exposing an older ready revision", async () => {
+    const newest = {
+      ...fixturePromotedStation(),
+      stationId: "qdst_current_corrected",
+      name: "Current corrected QDB Station",
+      profileHash: "sha256:same-qdb-station-yaml",
+      origin: "promotion" as const,
+      promotion: {
+        ...fixturePromotedStation().promotion!,
+        stationId: "qdst_current_corrected",
+        stationRevisionId: "f".repeat(64),
+        promotedAt: "2026-08-14T09:00:00.000Z",
+      },
+    } satisfies DesktopStationSummary;
+    const older = {
+      ...newest,
+      stationId: "qdst_older_ready",
+      name: "Older QDB Station",
+      controlReadiness: "ready" as const,
+      executionTrustStatus: "authorized" as const,
+      driverProbe: undefined,
+      promotion: {
+        schemaVersion: "qdevbot.station-promotion/2" as const,
+        stationId: "qdst_older_ready",
+        stationRevisionId: "a".repeat(64),
+        manifestSha256: "b".repeat(64),
+        runtimeFingerprintHash: "c".repeat(64),
+        qcodesValidatedHash: "d".repeat(64),
+        providerResolved: true,
+        promotedAt: "2026-08-13T09:00:00.000Z",
+        userDriverCodeExecuted: false as const,
+        controlReadiness: "ready" as const,
+        executionTrustStatus: "authorized" as const,
+        executionAuthorizationId: "older-authorization",
+        executionAuthoritySha256: "e".repeat(64),
+      },
+    } satisfies DesktopStationSummary;
+    await renderWelcome(0, [fixtureStations()[0]!, older, newest]);
+    fireEvent.click(screen.getByTestId("action-stations"));
+    const panel = await screen.findByTestId("welcome-stations");
+    const currentRow = await within(panel).findByTestId("station-qdst_current_corrected");
+
+    expect(within(panel).queryByTestId("station-qdst_older_ready")).toBeNull();
+    const nextStep = within(currentRow).getByTestId("station-next-step-qdst_current_corrected");
+    expect(nextStep.textContent).toContain("cannot control instruments yet");
+    const trustAction = within(nextStep).getByTestId("station-trust-primary-qdst_current_corrected");
+    expect(trustAction.closest("details")).toBeNull();
+    expect(within(nextStep).getByTestId("station-probe-primary-qdst_current_corrected")).toBeTruthy();
+
+    fireEvent.click(within(panel).getByTestId("station-toggle-previous-revisions"));
+    const oldRow = await within(panel).findByTestId("station-qdst_older_ready");
+    expect(oldRow.textContent).toContain("previous revision");
+  });
+
+  it("WEL-8D locks Station import immediately so a double submit creates one Station", async () => {
+    const { transport } = await renderWelcome(20);
+    const requests = vi.spyOn(transport, "request");
+    fireEvent.click(screen.getByTestId("action-stations"));
+    const panel = await screen.findByTestId("welcome-stations");
+    fireEvent.click(within(panel).getByTestId("station-peer-import"));
+    fireEvent.change(within(panel).getByLabelText("Station file path"), {
+      target: { value: "/Users/scientist/stations/squid-lab/station.yaml" },
+    });
+    const submit = within(panel).getByTestId("import-station-submit");
+
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+
+    await within(panel).findByTestId("assistant-import-source");
+    expect(requests.mock.calls.filter(([request]) => request.method === "station.import")).toHaveLength(1);
+  });
+
   it("WEL-8A prepares an imported profile from exact reviewed bindings without exposing an editable model", async () => {
     const { store, transport } = await renderWelcome();
     const requests = vi.spyOn(transport, "request");
@@ -298,7 +411,7 @@ describe("WEL: Welcome information architecture", () => {
   });
 
   it("WEL-10 Station import is discoverable and fills its path from the native picker", async () => {
-    await renderWelcome();
+    await renderWelcome(25);
     fireEvent.click(screen.getByTestId("action-stations"));
     const panel = await screen.findByTestId("welcome-stations");
     fireEvent.click(within(panel).getByTestId("station-peer-import"));
@@ -313,9 +426,15 @@ describe("WEL: Welcome information architecture", () => {
     const draftId = within(panel).getByTestId("assistant-draft-identity").textContent;
     expect(source).toBeTruthy();
     fireEvent.click(within(panel).getByTestId("assistant-exit"));
-    fireEvent.click(within(panel).getAllByText("Continue setup…").at(-1)!);
+    const continueButton = within(panel).getAllByText("Continue setup…").at(-1)! as HTMLButtonElement;
+    fireEvent.click(continueButton);
+    expect(continueButton.disabled).toBe(true);
+    expect(continueButton.textContent).toBe("Opening setup…");
     await within(panel).findByTestId("assistant-import-source");
     expect(within(panel).getByTestId("assistant-draft-identity").textContent).toBe(draftId);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(within(panel).getByTestId("station-assistant-heading"));
+    });
   });
 
   it("WEL-12 Station detail uses the exact payload and never presents a registry summary as live health", async () => {

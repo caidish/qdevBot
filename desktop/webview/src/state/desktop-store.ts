@@ -13,6 +13,7 @@ import {
 import type {
   DesktopExperimentSummary,
   DesktopHarnessState,
+  DesktopLibraryAction,
   DesktopMcpEndpoint,
   DesktopObservabilitySnapshot,
   DesktopProjectSummary,
@@ -281,6 +282,18 @@ export interface StationInstalledPackageCapabilityState {
   error: string | null;
 }
 
+type ReviewedInstalledPackageCapability =
+  DesktopResponsePayloads["station.assistant.import.migration.get"]["reviewedPackageCapabilities"][number];
+
+function restoredInstalledPackageCapabilities(
+  capabilities: ReviewedInstalledPackageCapability[],
+): Record<string, StationInstalledPackageCapabilityState> {
+  return Object.fromEntries(capabilities.map(({ inventory, review }) => [
+    inventory.instrumentName,
+    { inventory, review, inspecting: false, confirming: false, error: null },
+  ]));
+}
+
 export interface StationAssistantWizardState {
   step: StationAssistantWizardStep;
   draft: DesktopStationAssistantDraft | null;
@@ -491,7 +504,15 @@ export interface DesktopState {
   exitRequested: { source: "slash-command"; experimentId: string | null; sessionId: string | null } | null;
   assistant: StationAssistantState;
   safety: DesktopSafetyState | null;
-  recoveryNotice: { component: string; summary: string; recoverable: boolean } | null;
+  recoveryNotice: {
+    component: string;
+    summary: string;
+    recoverable: boolean;
+    experimentId: string;
+    sessionId?: string;
+    recovering: boolean;
+    error?: string;
+  } | null;
   /**
    * Consent-frontend handshake state of an in-flight control start. Fed by
    * experiment.control.frontend.* events (authoritative while this window
@@ -646,7 +667,7 @@ const initialState: DesktopState = {
   measurementRetentionByExperiment: {},
   windows: {
     instrument: { open: false, minimized: false, x: 80, y: 90, width: 380, height: 420 },
-    dashboard: { open: false, minimized: false, x: 140, y: 120, width: 560, height: 440 },
+    dashboard: { open: false, minimized: false, x: 72, y: 80, width: 880, height: 640 },
   },
   dashboard: {
     experimentId: null,
@@ -726,8 +747,14 @@ function emptySessionView(): SessionViewState {
 
 function restoredRuntimeRecoveryNotice(runtime: DesktopRuntimeStatus): DesktopState["recoveryNotice"] {
   if (!runtime.controlExperimentId) return null;
+  const owner = {
+    experimentId: runtime.controlExperimentId,
+    ...(runtime.controlSessionId ? { sessionId: runtime.controlSessionId } : {}),
+    recovering: false,
+  };
   if (runtime.projectServer === "failed") {
     return {
+      ...owner,
       component: "JupyterLab",
       summary: "The restored control Session has a failed JupyterLab server.",
       recoverable: true,
@@ -735,6 +762,7 @@ function restoredRuntimeRecoveryNotice(runtime: DesktopRuntimeStatus): DesktopSt
   }
   if (runtime.kernel === "failed") {
     return {
+      ...owner,
       component: "control kernel",
       summary: "The restored control Session has a failed control kernel.",
       recoverable: true,
@@ -742,6 +770,7 @@ function restoredRuntimeRecoveryNotice(runtime: DesktopRuntimeStatus): DesktopSt
   }
   if (runtime.instrMcp === "failed") {
     return {
+      ...owner,
       component: "InstrMCP",
       summary: "The restored control Session has a failed InstrMCP connection.",
       recoverable: true,
@@ -749,6 +778,7 @@ function restoredRuntimeRecoveryNotice(runtime: DesktopRuntimeStatus): DesktopSt
   }
   if (runtime.agent === "failed") {
     return {
+      ...owner,
       component: "Agent",
       summary: "The restored control Session has a failed Agent runtime.",
       recoverable: true,
@@ -1076,11 +1106,52 @@ export class DesktopStore {
     client.on("notification", (payload) => {
       this.pushToast(payload.severity, payload.title, payload.body);
     });
-    client.on("runtime.failed", (payload) => {
+    client.onConnectionIssue((issue) => {
+      if (issue.code !== "SUPERVISOR_DISCONNECTED") return;
+      const project = this.state.project;
+      const runtime = this.state.runtime;
+      const experimentId = runtime?.controlExperimentId;
+      if (!project || !runtime || !experimentId) return;
+      this.set({
+        runtime: {
+          ...runtime,
+          projectServer: "failed",
+          agent: "failed",
+          kernel: "failed",
+          instrMcp: "failed",
+        },
+        recoveryNotice: {
+          component: "Desktop backend",
+          summary: "The experiment supervisor disconnected. Reconnect it and verify fresh Station state before continuing.",
+          recoverable: true,
+          experimentId,
+          ...(runtime.controlSessionId ? { sessionId: runtime.controlSessionId } : {}),
+          recovering: false,
+        },
+      });
+    });
+    client.on("runtime.failed", (payload, event) => {
+      const project = this.state.project;
+      if (!project || event.projectId !== project.projectId || !event.experimentId) return;
+      const ownerSessionId = payload.affectedSessionId
+        ?? this.state.runtime?.controlSessionId
+        ?? event.sessionId;
+      if (!ownerSessionId || !this.isControlOwnerEvent({
+        projectId: event.projectId,
+        experimentId: event.experimentId,
+        sessionId: ownerSessionId,
+      })) return;
       const isTutorialRecoveryDemonstration =
         payload.component === "tutorial-simulated-control-kernel" && payload.recoverable;
       this.set({
-        recoveryNotice: { component: payload.component, summary: payload.summary, recoverable: payload.recoverable },
+        recoveryNotice: {
+          component: payload.component,
+          summary: payload.summary,
+          recoverable: payload.recoverable,
+          experimentId: event.experimentId,
+          ...(ownerSessionId ? { sessionId: ownerSessionId } : {}),
+          recovering: false,
+        },
         ...(payload.component === "live-observability" && this.state.runtime
           ? { runtime: { ...this.state.runtime, instrMcp: "failed" as const } }
           : {}),
@@ -1091,14 +1162,20 @@ export class DesktopStore {
         payload.summary,
       );
     });
-    client.on("runtime.recovered", (payload) => {
+    client.on("runtime.recovered", (payload, event) => {
+      const project = this.state.project;
+      const notice = this.state.recoveryNotice;
+      if (!project || event.projectId !== project.projectId || !event.experimentId) return;
+      const ownsNotice = notice?.experimentId === event.experimentId;
+      const ownsControl = this.state.runtime?.controlExperimentId === event.experimentId;
+      if (!ownsNotice && !ownsControl) return;
       this.set({
-        recoveryNotice: null,
+        ...(ownsNotice ? { recoveryNotice: null } : {}),
         ...(payload.component === "live-observability" && this.state.runtime
           ? { runtime: { ...this.state.runtime, instrMcp: "connected" as const } }
           : {}),
       });
-      this.pushToast("success", "Runtime recovered", `${payload.component} is back.`);
+      if (ownsNotice) this.pushToast("success", "Runtime recovered", `${payload.component} is back.`);
     });
     client.on("safety.locked", (payload, event) => {
       this.set({
@@ -1121,6 +1198,7 @@ export class DesktopStore {
       this.set({
         safety: { safetyLock: false },
         recoveryNotice: null,
+        controlFrontend: null,
         ...(this.state.runtime
           ? {
               runtime: {
@@ -1380,16 +1458,18 @@ export class DesktopStore {
 
   /**
    * Session isolation guard. Event key = its sessionId or "__project__" for
-   * the standalone Project Agent; context key = the explicit routing context
-   * or "__project__". Only equal keys repaint the visible view — everything
-   * else merges into its own bucket.
+   * the standalone Project Agent; context key = the visible user selection.
+   * Only equal keys repaint the visible view — everything else merges into
+   * its own bucket. The request client is rebound from this selection before
+   * every Agent action, so a late lifecycle callback cannot leave display and
+   * request routing pointed at different Sessions.
    */
   private eventKey(sessionId: string | null): string {
     return sessionId ?? "__project__";
   }
 
   private contextKey(): string {
-    return this.eventKey(this.client.sessionId);
+    return this.eventKey(this.state.selection.sessionId);
   }
 
   private acceptObservabilityRevision(sessionId: string, revision?: number): boolean {
@@ -1864,8 +1944,8 @@ export class DesktopStore {
     }
     void this.loadStations();
     const requestedProjectId = this.pendingDeepLink?.projectId;
-    const last = recents.find((entry) => entry.available && entry.projectId === requestedProjectId)
-      ?? recents.find((entry) => entry.available);
+    const last = recents.find((entry) => entry.available && !entry.archivedAt && !entry.deletedAt && entry.projectId === requestedProjectId)
+      ?? recents.find((entry) => entry.available && !entry.archivedAt && !entry.deletedAt);
     if (!last) {
       this.bootstrapSettled = true;
       this.consumePendingDeepLink();
@@ -2119,6 +2199,28 @@ export class DesktopStore {
 
   // ---------- dashboard layout (Experiment-scoped) ----------
 
+  syncDashboardReadbacks = (experimentId: string, cards: DashboardCard[]): void => {
+    const project = this.state.project;
+    if (!project || this.state.runtime?.controlExperimentId !== experimentId) return;
+    const seen = new Set<string>();
+    const readbacks = cards.flatMap((card) => {
+      if (card.kind !== "reading" || !card.source.startsWith("instrument:")) return [];
+      const [instrument, parameter] = card.source.slice("instrument:".length).split("#");
+      if (!instrument || !parameter) return [];
+      const key = `${instrument}\0${parameter}`;
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{ instrument, parameter }];
+    });
+    void this.client.call("dashboard.readbacks.set", {
+      projectId: project.projectId,
+      experimentId,
+      readbacks,
+    }).catch((error) => {
+      this.pushToast("error", "Live Dashboard reading unavailable", describeError(error));
+    });
+  };
+
   loadDashboardLayout = async (experimentId: string): Promise<void> => {
     const project = this.state.project;
     if (!project) return;
@@ -2163,6 +2265,7 @@ export class DesktopStore {
           saving: false,
         },
       });
+      this.syncDashboardReadbacks(experimentId, layout?.cards ?? []);
     } catch (error) {
       if (
         sequence !== this.dashboardLoadSequence ||
@@ -2223,6 +2326,7 @@ export class DesktopStore {
           saving: false,
         },
       });
+      this.syncDashboardReadbacks(experimentId, layout.cards);
       this.pushToast("success", "Dashboard template applied", layout.templateName ?? layout.name);
       return true;
     } catch (error) {
@@ -2341,15 +2445,17 @@ export class DesktopStore {
       source,
       position: { x: 0, y: dashboard.cards.length, width: 1, height: 1 },
     };
-    this.set({ dashboard: { ...dashboard, cards: [...dashboard.cards, card], dirty: true } });
+    const cards = [...dashboard.cards, card];
+    this.set({ dashboard: { ...dashboard, cards, dirty: true } });
+    if (dashboard.experimentId) this.syncDashboardReadbacks(dashboard.experimentId, cards);
   };
 
   removeDashboardCard = (cardId: string): void => {
     this.dashboardEditGeneration += 1;
     const dashboard = this.state.dashboard;
-    this.set({
-      dashboard: { ...dashboard, cards: dashboard.cards.filter((card) => card.cardId !== cardId), dirty: true },
-    });
+    const cards = dashboard.cards.filter((card) => card.cardId !== cardId);
+    this.set({ dashboard: { ...dashboard, cards, dirty: true } });
+    if (dashboard.experimentId) this.syncDashboardReadbacks(dashboard.experimentId, cards);
   };
 
   // ---------- deep link (native notification click) ----------
@@ -2456,15 +2562,24 @@ export class DesktopStore {
     confirmIdentityQueries = false,
     confirmSafetyProvider = false,
     manualSafetyEvidence = "",
+    throwOnError = false,
   ): Promise<boolean> => {
     const project = this.state.project;
-    if (!project || this.state.experimentStart) return false;
+    if (!project) {
+      if (throwOnError) throw new Error("The Project is no longer open.");
+      return false;
+    }
+    if (this.state.experimentStart) {
+      if (throwOnError) throw new Error("Another Experiment start is already in progress.");
+      return false;
+    }
     if (kernelMode === "control" && this.state.runtime?.controlExperimentId) {
       this.pushToast(
         "warning",
         "Control already active",
         "Use Switch control to review affected tasks, stop safely, and then start the selected Experiment.",
       );
+      if (throwOnError) throw new Error("Another Experiment still owns instrument control.");
       return false;
     }
     if (!model) await this.loadSettings();
@@ -2472,6 +2587,7 @@ export class DesktopStore {
     if (!effectiveModel) {
       this.pushToast("warning", "Model configuration required", "Choose a default model in Settings before starting.");
       this.showSettings();
+      if (throwOnError) throw new Error("No default model is configured for the recovered Session.");
       return false;
     }
     if (!model) {
@@ -2491,6 +2607,7 @@ export class DesktopStore {
           "Set up and verify the selected model in Settings before starting instrument control.",
         );
         this.showSettings();
+        if (throwOnError) throw new Error("The selected model credential is not ready for the recovered Session.");
         return false;
       }
     }
@@ -2593,6 +2710,7 @@ export class DesktopStore {
       if (kernelMode === "control" && this.state.controlFrontend?.experimentId === experiment.experimentId) {
         this.set({ controlFrontend: null });
       }
+      if (throwOnError) throw error;
       return false;
     } finally {
       const experimentStart = this.getState().experimentStart;
@@ -2709,6 +2827,11 @@ export class DesktopStore {
       this.pushToast("warning", "Nothing to reconcile", "No active control Experiment owns the instruments.");
       return;
     }
+    const failedSessionId = this.state.recoveryNotice?.experimentId === experimentId
+      ? this.state.recoveryNotice.sessionId
+      : this.state.runtime?.controlExperimentId === experimentId
+        ? this.state.runtime.controlSessionId
+        : undefined;
     try {
       const { safety, runtime, verificationReadbacks } = await this.client.call("safety.resolve", {
         projectId: project.projectId,
@@ -2716,8 +2839,15 @@ export class DesktopStore {
         confirmVerifiedRecovery: true,
       });
       this.runtimeStatusSequence += 1;
-      this.set({ safety, runtime, recoveryNotice: restoredRuntimeRecoveryNotice(runtime) });
-      this.pushToast("success", "Safety lock reconciled", `Verified readbacks: ${JSON.stringify(verificationReadbacks)}`);
+      this.set({ safety, runtime, recoveryNotice: restoredRuntimeRecoveryNotice(runtime), controlFrontend: null });
+      const resumed = await this.resumeRecoverySession(experimentId, failedSessionId);
+      this.pushToast(
+        resumed ? "success" : "warning",
+        resumed ? "Station safe; Session recovered" : "Station safe; failed run ended",
+        resumed
+          ? `Fresh readbacks verified and a new control runtime is attached to the same Agent context and Notebook. ${JSON.stringify(verificationReadbacks)}`
+          : `Fresh readbacks verified. Select the failed Session and use Continue Session to keep its context. ${JSON.stringify(verificationReadbacks)}`,
+      );
     } catch (error) {
       this.pushToast("error", "Reconcile failed", describeError(error));
     }
@@ -2732,20 +2862,44 @@ export class DesktopStore {
   recoverRuntime = async (): Promise<void> => {
     const project = this.state.project;
     const notice = this.state.recoveryNotice;
-    if (!project || !notice) return;
+    if (!project) return;
+    if (!notice) {
+      this.pushToast(
+        "info",
+        "Recovery already resolved",
+        "The failed runtime is no longer active. Current Project state is shown below.",
+      );
+      return;
+    }
+    if (notice.recovering || !notice.recoverable) return;
+    if (this.state.safety?.safetyLock || this.state.runtime?.safetyLock) {
+      this.pushToast(
+        "warning",
+        "Verify Station safe state first",
+        "Recovery cannot start while hardware state is unknown. Use the safety check above; a successful check ends the failed run without replay.",
+      );
+      return;
+    }
+    this.set({ recoveryNotice: { ...notice, recovering: true, error: undefined } });
+    let runtimeBeforeRecovery: DesktopRuntimeStatus | null = null;
     try {
       const { runtime: currentRuntime } = await this.client.call("runtime.status", {
         projectId: project.projectId,
       });
+      runtimeBeforeRecovery = currentRuntime;
       this.runtimeStatusSequence += 1;
       this.set({ runtime: currentRuntime });
       const experimentId = currentRuntime.controlExperimentId;
-      if (!experimentId) {
+      if (!experimentId || experimentId !== notice.experimentId) {
+        if (!experimentId) {
+          await this.resumeEndedRecovery(notice);
+          return;
+        }
         this.set({ recoveryNotice: null });
         this.pushToast(
           "info",
           "The previous run has ended",
-          "Safety reconciliation closed the failed control run. Resume its Session to continue with the same Agent context.",
+          "Instrument control has moved to another Experiment. The old recovery action was removed.",
         );
         return;
       }
@@ -2754,11 +2908,117 @@ export class DesktopStore {
         experimentId,
         component: notice.component,
       });
+      const recoveryEventAlreadyReported = this.state.recoveryNotice?.experimentId !== notice.experimentId;
       this.set({ runtime, recoveryNotice: null });
+      if (!recoveryEventAlreadyReported) {
+        this.pushToast(
+          "success",
+          "Runtime recovered",
+          "The Station check passed and the control Session is ready. No measurement or hardware action was replayed.",
+        );
+      }
     } catch (error) {
-      this.pushToast("error", "Recovery failed", describeError(error));
+      let message = describeError(error);
+      try {
+        const { runtime } = await this.client.call("runtime.status", { projectId: project.projectId });
+        this.runtimeStatusSequence += 1;
+        this.set({ runtime });
+        if (!runtime.controlExperimentId) {
+          await this.resumeEndedRecovery(notice);
+          return;
+        }
+        if (runtime.controlExperimentId !== notice.experimentId) {
+          this.set({ recoveryNotice: null });
+          this.pushToast(
+            "info",
+            "The previous run has ended",
+            "Instrument control has moved to another Experiment. The old recovery action was removed.",
+          );
+          return;
+        }
+        if (!restoredRuntimeRecoveryNotice(runtime)) {
+          const recoveryEventAlreadyReported = this.state.recoveryNotice?.experimentId !== notice.experimentId;
+          const runtimeBecameReady = runtimeBeforeRecovery !== null
+            && restoredRuntimeRecoveryNotice(runtimeBeforeRecovery) !== null;
+          if (recoveryEventAlreadyReported || runtimeBecameReady) {
+            this.set({ recoveryNotice: null });
+            if (!recoveryEventAlreadyReported) {
+              this.pushToast(
+                "success",
+                "Runtime recovered",
+                "Current runtime status confirms the Station, control kernel, InstrMCP, and Agent are ready. No measurement or hardware action was replayed.",
+              );
+            }
+            return;
+          }
+        }
+      } catch (statusError) {
+        const statusMessage = describeError(statusError);
+        message = statusMessage === message
+          ? message
+          : `${message} Current runtime status could not be confirmed: ${statusMessage}`;
+      }
+      const current = this.state.recoveryNotice;
+      if (current && current.experimentId === notice.experimentId) {
+        this.set({ recoveryNotice: { ...current, recovering: false, error: message } });
+      }
+      this.pushToast("error", "Recovery failed", message);
+    } finally {
+      const current = this.state.recoveryNotice;
+      if (current?.recovering && current.experimentId === notice.experimentId) {
+        this.set({ recoveryNotice: { ...current, recovering: false } });
+      }
     }
   };
+
+  private async resumeEndedRecovery(notice: NonNullable<DesktopState["recoveryNotice"]>): Promise<void> {
+    const resumed = await this.resumeRecoverySession(notice.experimentId, notice.sessionId);
+    if (!resumed) {
+      throw new Error(
+        "The failed run ended, but its Session could not be restarted. The preserved Session is selected below; use Continue Session to retry.",
+      );
+    }
+    this.set({ recoveryNotice: null });
+    this.pushToast(
+      "success",
+      "Runtime recovered",
+      "A fresh control kernel, InstrMCP connection, and Agent are attached to the same conversation and Notebook.",
+    );
+  }
+
+  private findRecoverySession(
+    experimentId: string,
+    sessionId?: string,
+  ): { experiment: DesktopExperimentSummary; session: DesktopSessionSummary } | null {
+    const experiment = this.state.project?.experiments.find(
+      (candidate) => candidate.experimentId === experimentId,
+    );
+    if (!experiment) return null;
+    const session = (sessionId
+      ? experiment.sessions.find((candidate) => candidate.sessionId === sessionId)
+      : undefined)
+      ?? [...experiment.sessions].reverse().find(
+        (candidate) => candidate.kernelMode === "control" && Boolean(candidate.qdevbotSessionRef),
+      );
+    return session?.qdevbotSessionRef ? { experiment, session } : null;
+  }
+
+  private async resumeRecoverySession(experimentId: string, sessionId?: string): Promise<boolean> {
+    const target = this.findRecoverySession(experimentId, sessionId);
+    if (target) {
+      await this.hydrateSessionView(target.experiment, target.session);
+      const historyError = this.state.viewBySession[target.session.sessionId]?.hydrateError;
+      if (!historyError || !isMissingPersistentSessionHistoryMessage(historyError)) {
+        this.selectSession(target.experiment, target.session);
+        return await this.resumeSession(target.experiment, target.session, false, true, false);
+      }
+    }
+    const experiment = this.state.project?.experiments.find(
+      (candidate) => candidate.experimentId === experimentId,
+    );
+    if (!experiment) return false;
+    return await this.startExperiment(experiment, "control", undefined, false, true, false, "", true);
+  }
 
   // ---------- audit & data ----------
 
@@ -3337,6 +3597,44 @@ export class DesktopStore {
     this.set({ exitRequested: null });
   };
 
+  stopAnalysisSession = async (
+    experiment: DesktopExperimentSummary,
+    session: DesktopSessionSummary,
+  ): Promise<boolean> => {
+    const project = this.state.project;
+    const currentExperiment = project?.experiments.find(
+      (candidate) => candidate.experimentId === experiment.experimentId,
+    );
+    const currentSession = currentExperiment?.sessions.find(
+      (candidate) => candidate.sessionId === session.sessionId,
+    );
+    if (!project || !currentExperiment || currentSession?.kernelMode !== "analysis" || currentSession.status !== "running") {
+      this.pushToast(
+        "warning",
+        "Analysis already stopped",
+        "This analysis Session is no longer running; no stop request was sent.",
+      );
+      return false;
+    }
+
+    this.selectSession(currentExperiment, currentSession);
+    try {
+      const result = await this.client.call("session.stop", {
+        projectId: project.projectId,
+        experimentId: currentExperiment.experimentId,
+        sessionId: currentSession.sessionId,
+        source: "user",
+      });
+      this.applySessionStatus(currentExperiment.experimentId, result.session);
+      this.set({ runtime: result.runtime });
+      this.pushToast("info", "Analysis Session stopped", "The analysis kernel was shut down.");
+      return true;
+    } catch (error) {
+      this.pushToast("error", "Stop analysis failed", describeError(error));
+      return false;
+    }
+  };
+
   /** The Agent approved /exit. Exactly one stop request, routed by the
    * Session's kernelMode: control → experiment.stop (full control-combo
    * teardown); analysis → session.stop source=exit (precise kernel stop). */
@@ -3483,6 +3781,19 @@ export class DesktopStore {
     }
   };
 
+  manageRecentProject = async (entry: RecentProject, action: DesktopLibraryAction): Promise<void> => {
+    try {
+      await this.client.call("project.recent.manage", {
+        projectId: entry.projectId,
+        path: entry.path,
+        action,
+      });
+      await this.loadRecents();
+    } catch (error) {
+      this.pushToast("error", "Project management failed", describeError(error));
+    }
+  };
+
   loadStations = async (): Promise<void> => {
     this.set({ stationsLoading: true });
     try {
@@ -3491,6 +3802,15 @@ export class DesktopStore {
     } catch (error) {
       this.set({ stationsLoading: false });
       this.pushToast("error", "Station list unavailable", describeError(error));
+    }
+  };
+
+  manageStation = async (station: DesktopStationSummary, action: DesktopLibraryAction): Promise<void> => {
+    try {
+      await this.client.call("station.manage", { stationId: station.stationId, action });
+      await this.loadStations();
+    } catch (error) {
+      this.pushToast("error", "Station management failed", describeError(error));
     }
   };
 
@@ -4192,9 +4512,10 @@ export class DesktopStore {
     // would mismatch server-side, so review state fails closed to unknown.
     this.invalidateWizardCapabilityRecovery();
     this.clearWizardModelCandidate(draft.draftId);
-    const importMigration = freshDraft.importSource
-      ? (await this.client.call("station.assistant.import.migration.get", { draftId: freshDraft.draftId })).migration
+    const importMigrationState = freshDraft.importSource
+      ? await this.client.call("station.assistant.import.migration.get", { draftId: freshDraft.draftId })
       : null;
+    const importMigration = importMigrationState?.migration ?? null;
     this.setWizard({
       draft: freshDraft,
       attachments,
@@ -4211,7 +4532,9 @@ export class DesktopStore {
       installedPackageReviewingType: null,
       installedPackageAttaching: false,
       installedPackageError: null,
-      installedPackageCapabilities: {},
+      installedPackageCapabilities: restoredInstalledPackageCapabilities(
+        importMigrationState?.reviewedPackageCapabilities ?? [],
+      ),
       candidateStale: candidateState.stale,
       candidateSaving: false,
       modelCandidateRestored: Boolean(candidateState.candidate && !candidateState.stale),
@@ -4289,9 +4612,10 @@ export class DesktopStore {
       }
       const attachments = attachmentState.attachments;
       const modelCandidate = candidate && !stale ? candidate.model : null;
-      const importMigration = draft.importSource
-        ? (await this.client.call("station.assistant.import.migration.get", { draftId: draft.draftId })).migration
+      const importMigrationState = draft.importSource
+        ? await this.client.call("station.assistant.import.migration.get", { draftId: draft.draftId })
         : null;
+      const importMigration = importMigrationState?.migration ?? null;
       this.invalidateWizardCapabilityRecovery();
       this.clearWizardModelCandidate(draft.draftId);
       this.prefs.save({ assistantLastDraftId: draft.draftId });
@@ -4319,7 +4643,9 @@ export class DesktopStore {
         installedPackageReviewingType: null,
         installedPackageAttaching: false,
         installedPackageError: null,
-        installedPackageCapabilities: {},
+        installedPackageCapabilities: restoredInstalledPackageCapabilities(
+          importMigrationState?.reviewedPackageCapabilities ?? [],
+        ),
         candidateStale: stale,
         candidateSaving: false,
       });
@@ -4344,9 +4670,10 @@ export class DesktopStore {
         throw new Error("Station draft changed while it was being reloaded.");
       }
       const attachments = attachmentState.attachments;
-      const importMigration = freshDraft.importSource
-        ? (await this.client.call("station.assistant.import.migration.get", { draftId: freshDraft.draftId })).migration
+      const importMigrationState = freshDraft.importSource
+        ? await this.client.call("station.assistant.import.migration.get", { draftId: freshDraft.draftId })
         : null;
+      const importMigration = importMigrationState?.migration ?? null;
       const changed = freshDraft.revision !== draft.revision;
       const candidateChanged = candidate?.candidateSha256 !== this.state.assistant.wizard.profileCandidate?.candidateSha256;
       if (changed || candidateChanged) {
@@ -4383,7 +4710,9 @@ export class DesktopStore {
               installedPackageReviewingType: null,
               installedPackageAttaching: false,
               installedPackageError: null,
-              installedPackageCapabilities: {},
+              installedPackageCapabilities: restoredInstalledPackageCapabilities(
+                importMigrationState?.reviewedPackageCapabilities ?? [],
+              ),
             }
           : {}),
       });
@@ -4408,13 +4737,17 @@ export class DesktopStore {
     if (!draft?.importSource) return false;
     this.setWizard({ importMigrationLoading: true, error: null });
     try {
-      const { draft: freshDraft, migration } = await this.client.call("station.assistant.import.migration.get", {
+      const { draft: freshDraft, migration, reviewedPackageCapabilities } = await this.client.call("station.assistant.import.migration.get", {
         draftId: draft.draftId,
       });
       if (this.state.assistant.wizard.draft?.draftId !== draft.draftId) return false;
       this.setWizard({
         draft: freshDraft,
         importMigration: migration,
+        installedPackageCapabilities: {
+          ...this.state.assistant.wizard.installedPackageCapabilities,
+          ...restoredInstalledPackageCapabilities(reviewedPackageCapabilities),
+        },
         importMigrationLoading: false,
         error: null,
       });
@@ -4588,6 +4921,14 @@ export class DesktopStore {
     }
   };
 
+  wizardInspectInstalledPackageCapabilities = async (instrumentNames: string[]): Promise<boolean> => {
+    for (const instrumentName of [...new Set(instrumentNames)]) {
+      if (this.state.assistant.wizard.installedPackageCapabilities[instrumentName]?.inventory) continue;
+      if (!await this.wizardInspectInstalledPackageCapability(instrumentName)) return false;
+    }
+    return true;
+  };
+
   wizardConfirmInstalledPackageCapability = async (instrumentName: string): Promise<boolean> => {
     const wizard = this.state.assistant.wizard;
     const entry = wizard.installedPackageCapabilities[instrumentName];
@@ -4651,6 +4992,14 @@ export class DesktopStore {
       this.pushToast("error", "Installed driver parameter review was refused", message);
       return false;
     }
+  };
+
+  wizardConfirmInstalledPackageCapabilities = async (instrumentNames: string[]): Promise<boolean> => {
+    for (const instrumentName of [...new Set(instrumentNames)]) {
+      if (this.state.assistant.wizard.installedPackageCapabilities[instrumentName]?.review) continue;
+      if (!await this.wizardConfirmInstalledPackageCapability(instrumentName)) return false;
+    }
+    return true;
   };
 
   wizardApplyImportMigration = async (
@@ -4789,16 +5138,6 @@ export class DesktopStore {
       this.setWizard({ mutating: false });
       this.invalidateWizardPreview();
       void this.wizardLoadAudit();
-      const current = this.state.assistant.wizard;
-      if (
-        current.draft?.importSource &&
-        current.importMigration?.status === "ready" &&
-        current.attachments.every((candidate) => candidate.attachment.reviewStatus === "confirmed")
-      ) {
-        const applied = await this.wizardApplyImportMigration();
-        if (!applied) return false;
-        this.setWizard({ step: "capability" });
-      }
       return true;
     } catch (error) {
       if (await this.recoverWizardCasConflict(error)) return false;
@@ -5421,6 +5760,63 @@ export class DesktopStore {
 
   // ---------- Project → Experiment → Session selection ----------
 
+  manageExperiment = async (experiment: DesktopExperimentSummary, action: DesktopLibraryAction): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    try {
+      const { experiment: updated } = await this.client.call("experiment.manage", {
+        projectId: project.projectId,
+        experimentId: experiment.experimentId,
+        action,
+      });
+      const nextProject = {
+        ...project,
+        experiments: project.experiments.map((candidate) => candidate.experimentId === updated.experimentId ? updated : candidate),
+      };
+      const hidden = Boolean(updated.archivedAt || updated.deletedAt);
+      this.set({
+        project: nextProject,
+        ...(hidden && this.state.selection.experimentId === updated.experimentId
+          ? { selection: { experimentId: null, sessionId: null }, agentSessionId: null }
+          : {}),
+      });
+    } catch (error) {
+      this.pushToast("error", "Experiment management failed", describeError(error));
+    }
+  };
+
+  manageSession = async (
+    experiment: DesktopExperimentSummary,
+    session: DesktopSessionSummary,
+    action: DesktopLibraryAction,
+  ): Promise<void> => {
+    const project = this.state.project;
+    if (!project) return;
+    try {
+      const { session: updated } = await this.client.call("session.manage", {
+        projectId: project.projectId,
+        experimentId: experiment.experimentId,
+        sessionId: session.sessionId,
+        action,
+      });
+      const nextProject = {
+        ...project,
+        experiments: project.experiments.map((candidate) => candidate.experimentId === experiment.experimentId
+          ? { ...candidate, sessions: candidate.sessions.map((item) => item.sessionId === updated.sessionId ? updated : item) }
+          : candidate),
+      };
+      const hidden = Boolean(updated.archivedAt || updated.deletedAt);
+      this.set({
+        project: nextProject,
+        ...(hidden && this.state.selection.sessionId === updated.sessionId
+          ? { selection: { experimentId: experiment.experimentId, sessionId: null }, agentSessionId: null }
+          : {}),
+      });
+    } catch (error) {
+      this.pushToast("error", "Session management failed", describeError(error));
+    }
+  };
+
   toggleExperiment = (experimentId: string): void => {
     const expanded = this.state.expandedExperiments.includes(experimentId)
       ? this.state.expandedExperiments.filter((id) => id !== experimentId)
@@ -5488,9 +5884,13 @@ export class DesktopStore {
     session: DesktopSessionSummary,
     confirmConcurrentAnalysis = false,
     confirmIdentityQueries = false,
+    reportError = true,
   ): Promise<boolean> => {
     const project = this.state.project;
-    if (!project || !session.qdevbotSessionRef || session.status === "running") return false;
+    const sessionAttached = session.kernelMode === "control"
+      ? this.state.runtime?.controlSessionId === session.sessionId
+      : this.state.analysisKernel?.sessionId === session.sessionId;
+    if (!project || !session.qdevbotSessionRef || sessionAttached) return false;
     const resumesControl = session.kernelMode === "control";
     if (resumesControl) {
       this.pendingControlExperimentId = experiment.experimentId;
@@ -5514,11 +5914,14 @@ export class DesktopStore {
             ? candidate
             : {
                 ...candidate,
-                sessions: candidate.sessions.some((item) => item.sessionId === result.session.sessionId)
-                  ? candidate.sessions.map((item) =>
-                      item.sessionId === result.session.sessionId ? result.session : item,
-                    )
-                  : [...candidate.sessions, result.session],
+                sessions: candidate.sessions
+                  .map((item) => item.sessionId === session.sessionId && ["starting", "running"].includes(item.status)
+                    ? { ...item, status: "interrupted" as const, endedAt: result.session.startedAt }
+                    : item)
+                  .concat(candidate.sessions.some((item) => item.sessionId === result.session.sessionId)
+                    ? []
+                    : [result.session])
+                  .map((item) => item.sessionId === result.session.sessionId ? result.session : item),
               },
         ),
       };
@@ -5550,7 +5953,7 @@ export class DesktopStore {
       await this.hydrateSessionView(experiment, result.session);
       return true;
     } catch (error) {
-      this.pushToast("error", "Resume Session failed", describeError(error));
+      if (reportError) this.pushToast("error", "Resume Session failed", describeError(error));
       if (resumesControl && this.state.controlFrontend?.experimentId === experiment.experimentId) {
         this.set({ controlFrontend: null });
       }
@@ -5682,15 +6085,18 @@ export class DesktopStore {
     } catch (error) {
       if (this.latestHydrateBySession.get(key) !== requestId) return;
       const bucket = this.state.viewBySession[key] ?? emptySessionView();
+      const message = describeError(error);
       const failed: SessionViewState = {
         ...bucket,
         hydrating: false,
-        hydrateError: describeError(error),
+        hydrateError: message,
       };
       this.set({ viewBySession: { ...this.state.viewBySession, [key]: failed } });
       if (this.contextKey() === key) {
         this.set({ sessionViewUnavailable: true });
-        this.pushToast("warning", "Session view unavailable", describeError(error));
+        if (!isMissingPersistentSessionHistoryMessage(message)) {
+          this.pushToast("warning", "Session view unavailable", message);
+        }
       }
     }
   };
@@ -5715,6 +6121,7 @@ export class DesktopStore {
       return false;
     }
     const wasTurnActive = this.state.turnActive;
+    this.client.setSessionContext(this.state.selection.sessionId);
     this.set({
       stream: [...this.state.stream, { kind: "user", id: (streamSeq += 1), text: trimmed }],
       turnActive: true,
@@ -5737,6 +6144,7 @@ export class DesktopStore {
 
   abort = async (): Promise<void> => {
     try {
+      this.client.setSessionContext(this.state.selection.sessionId);
       await this.client.call("abort", {});
     } catch (error) {
       this.set({ agentError: describeError(error) });
@@ -6094,6 +6502,11 @@ function describeError(error: unknown): string {
     return error.recoverable ? error.message : `${error.message} (not recoverable)`;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+export function isMissingPersistentSessionHistoryMessage(message: string | null | undefined): boolean {
+  return message === "The persistent Agent history file is unavailable."
+    || message === "This Session has no persistent Agent history.";
 }
 
 // ---------- React bindings ----------

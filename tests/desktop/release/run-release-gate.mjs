@@ -149,11 +149,11 @@ const injectionNames = new Set([
 ]);
 
 function environmentFor(suite, reportPath) {
-  const environment = { ...process.env };
+  const environment = { ...process.env, ...(suite.environment ?? {}) };
   for (const name of Object.keys(environment)) {
     if (/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name) || injectionNames.has(name)) delete environment[name];
   }
-  Object.assign(environment, suite.environment ?? {}, {
+  Object.assign(environment, {
     QDEVBOT_RELEASE_SUITE: suite.id,
     QDEVBOT_NATIVE_TRACE_POLICY: suite.trace,
     QDEVBOT_RELEASE_ARTIFACT_DIRECTORY: artifactDirectory,

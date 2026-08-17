@@ -15,7 +15,7 @@ const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_PREVIEW_BYTES = 24 * 1024;
 const DEFAULT_REVIEW_TTL_MS = 15 * 60 * 1_000;
 
-interface InstalledPackageInspection {
+export interface InstalledPackageInspection {
   importedDriverType: string;
   distribution: string;
   version: string;

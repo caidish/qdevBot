@@ -411,6 +411,40 @@ describe("prompts", () => {
     expect(prompt).toContain("execute it directly instead of delegating a planning subtask");
   });
 
+  it("teaches only Desktop control Sessions to publish live Dashboard data", () => {
+    const desktopControlPrompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: ["notebook_add_cell", "notebook_execute_active_cell"],
+      desktopObservability: true,
+    });
+    const ordinaryPrompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: ["notebook_add_cell", "notebook_execute_active_cell"],
+    });
+
+    expect(desktopControlPrompt).toContain("### Live Measurement Dashboard");
+    expect(desktopControlPrompt).toContain("`qdevbot_publish_observability(payload)`");
+    expect(desktopControlPrompt).toContain("`qdevbot_publish_observability({\"measurements\": [measurement], \"outputs\": outputs})`");
+    expect(desktopControlPrompt).toContain("Never pass a measurement object directly");
+    expect(desktopControlPrompt).toContain("separate top-level array");
+    expect(desktopControlPrompt).toContain("let the user describe the physics only");
+    expect(desktopControlPrompt).toContain("never ask them for measurement IDs, source IDs, or channel strings");
+    expect(desktopControlPrompt).toContain("finite row-major values");
+    expect(desktopControlPrompt).toContain("The only valid statuses are `queued`, `running`, `completed`, `failed`, and `aborted`");
+    expect(desktopControlPrompt).toContain("never publish `error`");
+    expect(desktopControlPrompt).toContain("`experiment_data_dir = Path(qdevbot_database_path).resolve().parent`");
+    expect(desktopControlPrompt).toContain("`project_root = Path(qdevbot_database_path).resolve().parents[2]`");
+    expect(desktopControlPrompt).toContain("do not invent `qdevbot_project_root` or `qdevbot_experiment_id` globals");
+    expect(desktopControlPrompt).toContain("Valid `sourceKind` values are `measureit`, `qdevbot`, and `instrmcp`");
+    expect(desktopControlPrompt).toContain("use `qdevbot` for a CSV");
+    expect(ordinaryPrompt).not.toContain("### Live Measurement Dashboard");
+    expect(ordinaryPrompt).not.toContain("qdevbot_publish_observability");
+  });
+
   it("preloads station inventory and core MCP tool schemas", () => {
     const prompt = buildQdevBotSystemPrompt({
       mode: PromptMode.Full,

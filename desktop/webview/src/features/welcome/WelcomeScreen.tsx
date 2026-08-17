@@ -4,6 +4,11 @@ import { useDesktopState, useDesktopStore, type WelcomeSection } from "../../sta
 import { ExecutionTrustDialog } from "../station/ExecutionTrustDialog";
 import { ConnectivityDialog } from "../station/ConnectivityDialog";
 import { StationAssistant } from "../station/StationAssistant";
+import {
+  partitionStationRevisions,
+  stationRevisionTime,
+  supersededStationImportIds,
+} from "../station/station-revisions";
 import { StationBuilder } from "./StationBuilder";
 
 function formatLastOpened(iso: string): string {
@@ -40,8 +45,12 @@ export function WelcomeScreen() {
   const { busy, recents, recentsLoading, restoreNotice, bootError, project, runtime, tutorialSkipped, welcomeSection: section } = useDesktopState();
   const setSection = store.setWelcomeSection;
   const [activeRecent, setActiveRecent] = useState(0);
+  const [showPastProjects, setShowPastProjects] = useState(false);
+  const [closingActiveProject, setClosingActiveProject] = useState(false);
   const activeRecentRef = useRef(0);
   const recentRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const visibleRecents = recents.filter((entry) => !entry.archivedAt && !entry.deletedAt);
+  const pastRecents = recents.filter((entry) => entry.archivedAt || entry.deletedAt);
 
   useEffect(() => {
     if (section === null) recentRefs.current[activeRecent]?.focus();
@@ -53,16 +62,16 @@ export function WelcomeScreen() {
   };
 
   const onRecentsKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (recents.length === 0 || project || bootError) return;
+    if (visibleRecents.length === 0 || project || bootError) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      moveRecent(Math.min(activeRecentRef.current + 1, recents.length - 1));
+      moveRecent(Math.min(activeRecentRef.current + 1, visibleRecents.length - 1));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       moveRecent(Math.max(activeRecentRef.current - 1, 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const entry = recents[activeRecentRef.current];
+      const entry = visibleRecents[activeRecentRef.current];
       if (entry) void store.openRecentProject(entry);
     }
   };
@@ -116,10 +125,17 @@ export function WelcomeScreen() {
                 Return to Project
               </button>
               <button className="qdb-button" onClick={() => {
-                store.returnToWorkspace();
-                void store.requestCloseProject();
-              }} data-testid="close-active-project">
-                {runtime?.controlExperimentId ? "Review stop & close…" : "Close Project"}
+                if (runtime?.controlExperimentId) {
+                  store.returnToWorkspace();
+                  void store.requestCloseProject();
+                  return;
+                }
+                setClosingActiveProject(true);
+                void store.requestCloseProject().finally(() => setClosingActiveProject(false));
+              }} disabled={closingActiveProject} data-testid="close-active-project">
+                {runtime?.controlExperimentId
+                  ? "Review stop & close…"
+                  : closingActiveProject ? "Closing…" : "Close Project"}
               </button>
             </div>
           </section>
@@ -129,7 +145,7 @@ export function WelcomeScreen() {
           <h2 className="qdb-home-heading">Recent Projects</h2>
           {recentsLoading ? (
             <p className="qdb-home-hint">Loading recent Projects…</p>
-          ) : recents.length === 0 ? (
+          ) : visibleRecents.length === 0 && pastRecents.length === 0 ? (
             <p className="qdb-home-hint" data-testid="recents-empty">
               No recent Projects yet — open or create one below.
             </p>
@@ -138,38 +154,64 @@ export function WelcomeScreen() {
               className="qdb-recents"
               role="listbox"
               aria-label="Recent Projects"
-              aria-activedescendant={recents[activeRecent] ? `recent-${recents[activeRecent].projectId}` : undefined}
+              aria-activedescendant={visibleRecents[activeRecent] ? `recent-${visibleRecents[activeRecent].projectId}` : undefined}
               onKeyDown={onRecentsKeyDown}
               data-testid="recent-projects"
             >
-              {recents.map((entry, index) => (
-                <button
-                  key={entry.projectId}
-                  id={`recent-${entry.projectId}`}
-                  role="option"
-                  aria-selected={index === activeRecent}
-                  ref={(node) => {
-                    recentRefs.current[index] = node;
-                  }}
-                  tabIndex={index === activeRecent ? 0 : -1}
-                  className={`qdb-recent${index === activeRecent ? " qdb-recent--active" : ""}${entry.available ? "" : " qdb-recent--missing"}`}
-                  onClick={() => {
-                    moveRecent(index);
-                    void store.openRecentProject(entry);
-                  }}
-                  disabled={busy || Boolean(project)}
-                  data-testid={`recent-${entry.projectId}`}
-                >
-                  <span className="qdb-recent-main">
-                    <span className="qdb-recent-name">
-                      {entry.name}
-                      {!entry.available && <span className="qdb-tag qdb-tag--warn">missing</span>}
+              {visibleRecents.map((entry, index) => (
+                <div className="qdb-recent-row" key={entry.projectId}>
+                  <button
+                    id={`recent-${entry.projectId}`}
+                    role="option"
+                    aria-selected={index === activeRecent}
+                    ref={(node) => {
+                      recentRefs.current[index] = node;
+                    }}
+                    tabIndex={index === activeRecent ? 0 : -1}
+                    className={`qdb-recent${index === activeRecent ? " qdb-recent--active" : ""}${entry.available ? "" : " qdb-recent--missing"}`}
+                    onClick={() => {
+                      moveRecent(index);
+                      void store.openRecentProject(entry);
+                    }}
+                    disabled={busy || Boolean(project)}
+                    data-testid={`recent-${entry.projectId}`}
+                  >
+                    <span className="qdb-recent-main">
+                      <span className="qdb-recent-name">
+                        {entry.pinned ? "★ " : ""}{entry.name}
+                        {!entry.available && <span className="qdb-tag qdb-tag--warn">missing</span>}
+                      </span>
+                      <span className="qdb-recent-path">{entry.path}</span>
                     </span>
-                    <span className="qdb-recent-path">{entry.path}</span>
-                  </span>
-                  <span className="qdb-recent-time">{formatLastOpened(entry.lastOpenedAt)}</span>
-                </button>
+                    <span className="qdb-recent-time">{formatLastOpened(entry.lastOpenedAt)}</span>
+                  </button>
+                  <details className="qdb-item-menu qdb-recent-menu">
+                    <summary aria-label={`Manage ${entry.name}`}>•••</summary>
+                    <button onClick={() => void store.manageRecentProject(entry, entry.pinned ? "unpin" : "pin")}>{entry.pinned ? "Unpin" : "Pin"}</button>
+                    <button onClick={() => void store.manageRecentProject(entry, "archive")}>Archive</button>
+                    <button onClick={() => void store.manageRecentProject(entry, "delete")}>Move to Recently Deleted</button>
+                  </details>
+                </div>
               ))}
+              {pastRecents.length > 0 && (
+                <div className="qdb-past-projects">
+                  <button className="qdb-button qdb-button--compact" onClick={() => setShowPastProjects((value) => !value)}>
+                    {showPastProjects ? "Hide archived and deleted" : `Show archived and deleted (${pastRecents.length})`}
+                  </button>
+                  {showPastProjects && pastRecents.map((entry) => (
+                    <div className="qdb-recent-row qdb-recent-row--past" key={entry.projectId}>
+                      <span className="qdb-recent qdb-recent--missing">
+                        <span className="qdb-recent-main">
+                          <span className="qdb-recent-name">{entry.name}</span>
+                          <span className="qdb-recent-path">{entry.path}</span>
+                        </span>
+                        <span className="qdb-recent-time">{entry.deletedAt ? "recently deleted" : "archived"}</span>
+                      </span>
+                      <button className="qdb-button qdb-button--compact" onClick={() => void store.manageRecentProject(entry, "restore")}>Restore</button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>}
@@ -506,6 +548,8 @@ function StationsPanel() {
   const [peer, setPeer] = useState<"assistant" | "import" | "simulated" | null>(null);
   const [importPath, setImportPath] = useState("");
   const [importName, setImportName] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
+  const importBusyRef = useRef(false);
   const [endpointName, setEndpointName] = useState("");
   const [endpointUrl, setEndpointUrl] = useState("");
   const [endpointTransport, setEndpointTransport] = useState<"http" | "sse" | "stdio">("http");
@@ -514,20 +558,34 @@ function StationsPanel() {
   const [endpointSecret, setEndpointSecret] = useState("");
   const [stationQuery, setStationQuery] = useState("");
   const [showSupersededImports, setShowSupersededImports] = useState(false);
+  const [showPreviousRevisions, setShowPreviousRevisions] = useState(false);
+  const [showPastStations, setShowPastStations] = useState(false);
   const [advancedBuilderOpen, setAdvancedBuilderOpen] = useState(false);
-  const promotedNames = new Set(
-    stations.filter((station) => station.origin === "promotion").map((station) => station.name.trim().toLowerCase()),
-  );
-  const isSupersededImport = (station: (typeof stations)[number]) =>
-    station.origin === "import" && promotedNames.has(station.name.trim().toLowerCase());
-  const supersededImportCount = stations.filter(isSupersededImport).length;
-  const visibleStations = stations
-    .filter((station) => showSupersededImports || !isSupersededImport(station))
+  const [openingImportStationId, setOpeningImportStationId] = useState<string | null>(null);
+  const supersededImportIds = supersededStationImportIds(stations);
+  const supersededImportCount = supersededImportIds.size;
+  const activeStations = stations.filter((station) => !station.archivedAt && !station.deletedAt);
+  const revisionGroups = partitionStationRevisions(activeStations);
+  const pinnedPrevious = revisionGroups.previous.filter((station) => station.pinned);
+  const hiddenPrevious = revisionGroups.previous.filter((station) => !station.pinned);
+  const query = stationQuery.trim().toLowerCase();
+  const visibleStations = [
+    ...revisionGroups.current,
+    ...pinnedPrevious,
+    ...(showPreviousRevisions || query ? hiddenPrevious : []),
+  ]
+    .filter((station) => showSupersededImports || !supersededImportIds.has(station.stationId))
     .filter((station) =>
-      `${station.name} ${station.profilePath} ${station.stationType} ${station.controlReadiness}`
+      `${station.name} ${station.profilePath} ${station.profileHash} ${station.stationType} ${station.controlReadiness}`
         .toLowerCase()
-        .includes(stationQuery.trim().toLowerCase()),
-    );
+        .includes(query),
+    )
+    .sort((left, right) => (
+      Number(Boolean(right.pinned)) - Number(Boolean(left.pinned))
+      || left.name.localeCompare(right.name)
+      || stationRevisionTime(right) - stationRevisionTime(left)
+    ));
+  const pastStations = stations.filter((station) => station.archivedAt || station.deletedAt);
 
   useEffect(() => headingRef.current?.focus({ preventScroll: true }), []);
 
@@ -555,6 +613,18 @@ function StationsPanel() {
           {showSupersededImports
             ? "Hide completed setup sources"
             : `Show ${supersededImportCount} completed setup source${supersededImportCount === 1 ? "" : "s"}`}
+        </button>
+      )}
+      {hiddenPrevious.length > 0 && (
+        <button
+          className="qdb-button"
+          type="button"
+          onClick={() => setShowPreviousRevisions((value) => !value)}
+          data-testid="station-toggle-previous-revisions"
+        >
+          {showPreviousRevisions
+            ? "Hide previous Station revisions"
+            : `Show previous Station revisions (${hiddenPrevious.length})`}
         </button>
       )}
       {stationsLoading ? (
@@ -590,6 +660,16 @@ function StationsPanel() {
                 >
                   {station.controlReadiness}
                 </span>
+                {station.pinned && <span className="qdb-tag qdb-tag--ok">pinned</span>}
+                {revisionGroups.previous.some((candidate) => candidate.stationId === station.stationId) && (
+                  <span className="qdb-tag">previous revision</span>
+                )}
+                <details className="qdb-item-menu">
+                  <summary aria-label={`Manage ${station.name}`}>•••</summary>
+                  <button onClick={() => void store.manageStation(station, station.pinned ? "unpin" : "pin")}>{station.pinned ? "Unpin" : "Pin"}</button>
+                  <button onClick={() => void store.manageStation(station, "archive")}>Archive</button>
+                  <button onClick={() => void store.manageStation(station, "delete")}>Move to Recently Deleted</button>
+                </details>
               </span>
               {station.stationType === "local" && station.origin === "import" && !station.promotion && (
                 <span className="qdb-station-subrow" data-testid={`station-import-setup-${station.stationId}`}>
@@ -599,11 +679,67 @@ function StationsPanel() {
                   <button
                     className="qdb-button"
                     onClick={async () => {
-                      if (await store.continueImportedStationSetup(station.stationId)) setPeer("assistant");
+                      setOpeningImportStationId(station.stationId);
+                      try {
+                        if (await store.continueImportedStationSetup(station.stationId)) setPeer("assistant");
+                      } finally {
+                        setOpeningImportStationId(null);
+                      }
                     }}
+                    disabled={openingImportStationId !== null}
                     data-testid={`station-import-continue-${station.stationId}`}
                   >
-                    Continue setup…
+                    {openingImportStationId === station.stationId ? "Opening setup…" : "Continue setup…"}
+                  </button>
+                </span>
+              )}
+              {station.promotion && station.controlReadiness === "driver-unverified" && (
+                <span className="qdb-station-subrow" data-testid={`station-next-step-${station.stationId}`}>
+                  <span className="qdb-panel-note">
+                    This revision cannot control instruments yet. Complete the exact driver checks below; no instrument command is sent by either review.
+                  </span>
+                  {station.executionTrustStatus !== "authorized" && (
+                    <button
+                      className="qdb-button"
+                      onClick={() => setTrustStationId(station.stationId)}
+                      data-testid={`station-trust-primary-${station.stationId}`}
+                    >
+                      Review and authorize this driver revision…
+                    </button>
+                  )}
+                  {station.driverProbe?.status !== "observed" && (
+                    <button
+                      className="qdb-button"
+                      onClick={() => void store.probeStationDrivers(station.stationId)}
+                      disabled={driverProbe.busy}
+                      data-testid={`station-probe-primary-${station.stationId}`}
+                    >
+                      {driverProbe.busy && driverProbe.stationId === station.stationId
+                        ? "Checking driver…"
+                        : "Run isolated driver check"}
+                    </button>
+                  )}
+                  {driverProbe.stationId === station.stationId && driverProbe.error && (
+                    <span className="qdb-error-text" role="alert" data-testid={`station-probe-primary-error-${station.stationId}`}>
+                      Driver check failed: {driverProbe.error}
+                    </span>
+                  )}
+                </span>
+              )}
+              {station.promotion && ["missing-safety", "provider-unavailable"].includes(station.controlReadiness) && (
+                <span className="qdb-station-subrow" data-testid={`station-next-step-${station.stationId}`}>
+                  <span className="qdb-panel-note">
+                    This revision has no available safety provider. Return to its imported setup source to select or install one.
+                  </span>
+                  <button
+                    className="qdb-button"
+                    onClick={() => {
+                      setShowSupersededImports(true);
+                      setStationQuery(station.profileHash);
+                    }}
+                    data-testid={`station-provider-source-${station.stationId}`}
+                  >
+                    Open setup source…
                   </button>
                 </span>
               )}
@@ -743,6 +879,24 @@ function StationsPanel() {
             </li>
           ))}
         </ul>
+        {pastStations.length > 0 && (
+          <div className="qdb-panel-subform">
+            <button className="qdb-button qdb-button--compact" onClick={() => setShowPastStations((value) => !value)}>
+              {showPastStations ? "Hide archived and deleted Stations" : `Show archived and deleted Stations (${pastStations.length})`}
+            </button>
+            {showPastStations && (
+              <ul className="qdb-station-list">
+                {pastStations.map((station) => (
+                  <li className="qdb-station-row" key={station.stationId}>
+                    <span className="qdb-station-name">{station.name}</span>
+                    <span className="qdb-tag">{station.deletedAt ? "recently deleted" : "archived"}</span>
+                    <button className="qdb-button qdb-button--compact" onClick={() => void store.manageStation(station, "restore")}>Restore</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         <p className="qdb-panel-note" data-testid="station-snapshot-note">
           Selecting a Station for an Experiment freezes an immutable snapshot of its profile — later Station edits
           never change a running Experiment.
@@ -752,22 +906,22 @@ function StationsPanel() {
 
       <div className="qdb-peer-rows" role="group" aria-label="Create or add a Station">
         <button
-          className={`qdb-action-row${peer === "assistant" ? " qdb-action-row--open" : ""}`}
-          onClick={() => setPeer(peer === "assistant" ? null : "assistant")}
-          aria-expanded={peer === "assistant"}
-          data-testid="station-peer-assistant"
-        >
-          <span>Create with Assistant…</span>
-          <span className="qdb-action-caret">{peer === "assistant" ? "▾" : "▸"}</span>
-        </button>
-        <button
           className={`qdb-action-row${peer === "import" ? " qdb-action-row--open" : ""}`}
           onClick={() => setPeer(peer === "import" ? null : "import")}
           aria-expanded={peer === "import"}
           data-testid="station-peer-import"
         >
-          <span>Import Station…</span>
+          <span>1. Import an existing station.yaml…</span>
           <span className="qdb-action-caret">{peer === "import" ? "▾" : "▸"}</span>
+        </button>
+        <button
+          className={`qdb-action-row${peer === "assistant" ? " qdb-action-row--open" : ""}`}
+          onClick={() => setPeer(peer === "assistant" ? null : "assistant")}
+          aria-expanded={peer === "assistant"}
+          data-testid="station-peer-assistant"
+        >
+          <span>2. Set up from a Driver or connected device…</span>
+          <span className="qdb-action-caret">{peer === "assistant" ? "▾" : "▸"}</span>
         </button>
         <button
           className={`qdb-action-row${peer === "simulated" ? " qdb-action-row--open" : ""}`}
@@ -787,19 +941,30 @@ function StationsPanel() {
         className="qdb-panel-subform"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (!importPath.trim()) return;
-          const result = await store.importStation({
-            sourcePath: importPath.trim(),
-            name: importName.trim() || undefined,
-          });
-          if (result.imported) {
-            setImportPath("");
-            setImportName("");
+          if (importBusyRef.current || !importPath.trim()) return;
+          importBusyRef.current = true;
+          setImportBusy(true);
+          try {
+            const result = await store.importStation({
+              sourcePath: importPath.trim(),
+              name: importName.trim() || undefined,
+            });
+            if (result.imported) {
+              setImportPath("");
+              setImportName("");
+            }
+            if (result.assistantOpened) setPeer("assistant");
+          } finally {
+            importBusyRef.current = false;
+            setImportBusy(false);
           }
-          if (result.assistantOpened) setPeer("assistant");
         }}
         data-testid="import-station-form"
       >
+        <p className="qdb-panel-text">
+          Choose your existing QCoDeS <code>station.yaml</code>. QDevBot will keep the imported file read-only,
+          then walk you through Driver review, parameters, safety behavior, and a final connection check.
+        </p>
         <div className="qdb-form-row">
           <label className="qdb-field qdb-field--grow">
             <span>Import station.yaml</span>
@@ -807,6 +972,7 @@ function StationsPanel() {
               className="qdb-input"
               value={importPath}
               onChange={(event) => setImportPath(event.target.value)}
+              disabled={importBusy}
               placeholder="/Users/you/stations/squid-lab/station.yaml"
               aria-label="Station file path"
             />
@@ -814,6 +980,7 @@ function StationsPanel() {
           <button
             className="qdb-button"
             type="button"
+            disabled={importBusy}
             onClick={async () => {
               const picked = await store.pickFile("Choose a QCoDeS station.yaml", [
                 { name: "QCoDeS Station YAML", extensions: ["yaml", "yml"] },
@@ -830,12 +997,13 @@ function StationsPanel() {
               className="qdb-input"
               value={importName}
               onChange={(event) => setImportName(event.target.value)}
+              disabled={importBusy}
               placeholder="SQUID Lab Station"
               aria-label="Import station name"
             />
           </label>
-          <button className="qdb-button" type="submit">
-            Import
+          <button className="qdb-button" type="submit" disabled={importBusy} data-testid="import-station-submit">
+            {importBusy ? "Importing…" : "Import"}
           </button>
         </div>
       </form>

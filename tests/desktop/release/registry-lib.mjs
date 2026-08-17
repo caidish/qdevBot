@@ -7,6 +7,7 @@ export const RUNNERS = new Set(["node-test", "commands", "vitest", "playwright"]
 export const EVIDENCE_CLASSES = new Set(["unit", "codeoss-fixture", "packaged-native"]);
 const BEHAVIORAL_COMPONENTS = new Set(["instrmcp", "qcodes"]);
 const CREDENTIAL_NAME = /(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i;
+const RUNTIME_INJECTION_NAME = /^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE)$/;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const UI_IDS = Array.from({ length: 43 }, (_, index) => `UI-${String(index + 1).padStart(3, "0")}`);
 const GATE_IDS = [
@@ -223,6 +224,7 @@ export function validateReleaseRegistry(registry, repoRoot) {
         for (const [name, value] of Object.entries(suite.environment)) {
           if (!/^[A-Z][A-Z0-9_]*$/.test(name) || typeof value !== "string") errors.push(`${suite.id}: invalid environment entry ${name}`);
           if (CREDENTIAL_NAME.test(name)) errors.push(`${suite.id}: credential-like environment is forbidden outside requiredCredentials`);
+          if (RUNTIME_INJECTION_NAME.test(name)) errors.push(`${suite.id}: runtime-injection environment is forbidden`);
         }
       }
     }

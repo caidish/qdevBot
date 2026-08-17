@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  DesktopDeclarativeStationSafetyActionV1,
   DesktopStationControlDescriptorV1,
   DesktopStationProfilePreview,
   DesktopStationRevision,
 } from "../../../../../src/desktop/contract";
+import {
+  DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+  DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+} from "../../../../../src/desktop/declarative-station-safety";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 
 /** Honest labels for the contract's executionEvidence flags (all false). */
@@ -29,6 +34,21 @@ function ExecutionEvidenceBadges({ evidence }: { evidence: DesktopStationProfile
   );
 }
 
+export function parseDeclarativeSafeValue(
+  value: string,
+  validatorKind?: string,
+): DesktopDeclarativeStationSafetyActionV1["safeValue"] {
+  const trimmed = value.trim();
+  // QCoDeS Enum commonly contains text values that look numeric or boolean.
+  // Preserve their scalar type instead of guessing from spelling.
+  if (validatorKind === "Enum") return trimmed;
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  if (trimmed === "null") return null;
+  const numeric = Number(trimmed);
+  return trimmed !== "" && Number.isFinite(numeric) ? numeric : trimmed;
+}
+
 /**
  * Preview & commit step, then the receipt. Readiness and execution evidence
  * are rendered verbatim from the contract — a preview never claims runtime
@@ -42,6 +62,7 @@ export function StationPreviewPanel() {
   const [selectedProvider, setSelectedProvider] = useState("");
   const [healthReadback, setHealthReadback] = useState("");
   const [finalReadback, setFinalReadback] = useState("");
+  const [safetyTargets, setSafetyTargets] = useState<Record<string, string>>({});
   const [descriptorError, setDescriptorError] = useState<string | null>(null);
   const [confirmingCommit, setConfirmingCommit] = useState(false);
   const commitConfirmRef = useRef<HTMLButtonElement | null>(null);
@@ -76,7 +97,7 @@ export function StationPreviewPanel() {
   const usableProviders = safetyProviderPackages.packages.filter(
     (entry) => entry.valid && entry.activeResolvable,
   );
-  const readbackCandidates = wizard.model.instruments.flatMap((instrument) => {
+  const parameterCandidates = wizard.model.instruments.flatMap((instrument) => {
     const sourceCapability = wizard.capabilities[instrument.name];
     const packageCapability = wizard.installedPackageCapabilities[instrument.name];
     const restoredPackageBinding = wizard.importMigration?.schemaVersion === "qdevbot.station-import-migration/2"
@@ -94,6 +115,9 @@ export function StationPreviewPanel() {
       packageCapability?.review?.allowedParameterPaths ??
       restoredModelPaths,
     );
+    const inventoryParameters = sourceCapability?.inventory?.parameters
+      ?? packageCapability?.inventory?.parameters
+      ?? [];
     const readable = new Set(
       sourceCapability?.inventory?.parameters
         ?.filter((parameter) => parameter.gettable)
@@ -103,14 +127,60 @@ export function StationPreviewPanel() {
         .map((parameter) => parameter.path) ??
       restoredModelPaths,
     );
+    const writable = new Set(
+      inventoryParameters.filter((parameter) => parameter.settable).map((parameter) => parameter.path),
+    );
+    const inventoryByPath = new Map(inventoryParameters.map((parameter) => [parameter.path, parameter]));
     return instrument.parameters
-      .filter((parameter) => reviewed.has(parameter.path) && readable.has(parameter.path))
+      .filter((parameter) => reviewed.has(parameter.path))
       .map((parameter) => ({
         instrument: instrument.name,
         parameter: parameter.path,
+        readable: readable.has(parameter.path),
+        writable: writable.has(parameter.path),
+        validatorKind: inventoryByPath.get(parameter.path)?.validator?.kind,
+        unit: parameter.unit,
         value: JSON.stringify([instrument.name, parameter.path]),
       }));
   });
+  const readbackCandidates = parameterCandidates.filter((candidate) => candidate.readable);
+  const safetyCandidates = parameterCandidates.filter((candidate) => candidate.readable && candidate.writable);
+
+  const applyBuiltInSafety = () => {
+    const health = readbackCandidates.find((candidate) => candidate.value === healthReadback);
+    const actions: DesktopDeclarativeStationSafetyActionV1[] = safetyCandidates.flatMap((candidate) => {
+      const target = safetyTargets[candidate.value];
+      return target === undefined || !target.trim()
+        ? []
+        : [{
+            instrument: candidate.instrument,
+            parameter: candidate.parameter,
+            safeValue: parseDeclarativeSafeValue(target, candidate.validatorKind),
+          }];
+    });
+    if (!health || actions.length === 0) return;
+    const descriptor: DesktopStationControlDescriptorV1 = {
+      schemaVersion: "qdevbot.station-control/1",
+      health: {
+        readbacks: [{ instrument: health.instrument, parameter: health.parameter }],
+        identityQueries: [],
+      },
+      safetyProvider: {
+        providerId: DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+        providerRevision: DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+        abortSummary: `Move ${actions.length} reviewed parameter${actions.length === 1 ? "" : "s"} to configured safe values.`,
+        finalizationSummary: "Apply the configured safe values and read every affected parameter back.",
+        finalReadbacks: actions.map(({ instrument, parameter }) => ({ instrument, parameter })),
+        preserveStateSupported: false,
+        safetyPlan: {
+          schemaVersion: "qdevbot.declarative-safety-plan/1",
+          actions,
+        },
+      },
+    };
+    setDescriptorError(null);
+    store.wizardSetControlDescriptorDraft(JSON.stringify(descriptor, null, 2));
+  };
 
   const applySelectedProvider = () => {
     const provider = usableProviders.find(
@@ -169,8 +239,95 @@ export function StationPreviewPanel() {
         </p>
       )}
 
-      <div className="qdb-panel-subform" data-testid="preview-provider-picker">
-          <h5 className="qdb-panel-title">Start from an installed safety provider</h5>
+      <div className="qdb-panel-subform" data-testid="preview-built-in-safety">
+        <h5 className="qdb-panel-title">What should happen when the experiment stops?</h5>
+        <p className="qdb-panel-text">
+          Choose the safe value for each output that QDevBot must restore on normal Stop or Emergency Stop. The
+          built-in safety runner can only touch the reviewed parameters listed here; it does not generate device code.
+        </p>
+        <label className="qdb-field">
+          <span>Read this parameter to check that the Station is reachable</span>
+          <select
+            className="qdb-input"
+            value={healthReadback}
+            onChange={(event) => setHealthReadback(event.target.value)}
+            disabled={readbackCandidates.length === 0}
+            data-testid="preview-built-in-health"
+          >
+            <option value="">Choose a readable parameter…</option>
+            {readbackCandidates.map((candidate) => (
+              <option key={candidate.value} value={candidate.value}>
+                {candidate.instrument}.{candidate.parameter}{candidate.unit ? ` (${candidate.unit})` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {safetyCandidates.length === 0 ? (
+          <p className="qdb-error-text" data-testid="preview-built-in-no-actions">
+            No reviewed parameter is both readable and writable. Return to Parameters, or use an advanced custom
+            Provider for hardware whose safe shutdown is not a simple parameter setting.
+          </p>
+        ) : (
+          <ul className="qdb-station-list" data-testid="preview-safety-actions">
+            {safetyCandidates.map((candidate) => {
+              const selected = safetyTargets[candidate.value] !== undefined;
+              return (
+                <li key={candidate.value} className="qdb-station-row">
+                  <label className="qdb-dialog-check">
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      onChange={(event) => setSafetyTargets((current) => {
+                        const next = { ...current };
+                        if (event.target.checked) next[candidate.value] = "";
+                        else delete next[candidate.value];
+                        return next;
+                      })}
+                      data-testid={`preview-safety-enable-${candidate.instrument}-${candidate.parameter}`}
+                    />
+                    Restore <code>{candidate.instrument}.{candidate.parameter}</code>
+                  </label>
+                  <label className="qdb-field qdb-field--grow">
+                    <span>Safe value{candidate.unit ? ` (${candidate.unit})` : ""}</span>
+                    <input
+                      className="qdb-input"
+                      value={safetyTargets[candidate.value] ?? ""}
+                      disabled={!selected}
+                      onChange={(event) => setSafetyTargets((current) => ({
+                        ...current,
+                        [candidate.value]: event.target.value,
+                      }))}
+                      placeholder="for example 0"
+                      aria-label={`Safe value for ${candidate.instrument}.${candidate.parameter}`}
+                    />
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div className="qdb-panel-actions">
+          <button
+            className="qdb-button qdb-button--primary"
+            type="button"
+            disabled={!healthReadback || !Object.values(safetyTargets).some((value) => value.trim())}
+            onClick={applyBuiltInSafety}
+            data-testid="preview-built-in-use"
+          >
+            Use this safety setup
+          </button>
+        </div>
+        <p className="qdb-panel-note" data-testid="preview-safe-value-types">
+          QDevBot follows the parameter type reported by the Driver: Enum values stay text (so 0 stays &quot;0&quot;),
+          Numbers become numbers, and true/false become booleans for non-Enum parameters. QDevBot reads every affected
+          parameter back before it reports the Station safe.
+        </p>
+      </div>
+
+      <details className="qdb-advanced" data-testid="preview-provider-picker">
+        <summary>Advanced: use a custom Safety Provider package</summary>
+        <div className="qdb-panel-subform">
+          <h5 className="qdb-panel-title">Installed custom providers</h5>
           {safetyProviderPackages.loading ? (
             <p className="qdb-panel-note">Checking reviewed providers…</p>
           ) : usableProviders.length === 0 ? (
@@ -275,7 +432,8 @@ export function StationPreviewPanel() {
               {safetyProviderPackages.error}
             </p>
           )}
-      </div>
+        </div>
+      </details>
 
       <details className="qdb-advanced" data-testid="preview-descriptor-details">
         <summary>Advanced: edit station.control.json</summary>

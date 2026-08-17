@@ -473,6 +473,65 @@ describe("DesktopInstalledPackageDriverService", () => {
     expect(assistant.getDraft(draft.draftId).installedPackageDriverAttachments).toHaveLength(1);
   });
 
+  it("replaces the same installed driver type after the selected runtime changes", async () => {
+    let runtimeRevision = 0;
+    const { assistant, draft, service } = setup({
+      fingerprintRunner: (dependencies) => {
+        const baseline = fingerprint();
+        const current = {
+          ...baseline,
+          python: {
+            ...baseline.python,
+            executableSha256: `${runtimeRevision + 5}`.repeat(64),
+          },
+        };
+        if (dependencies.length === 0) {
+          return { ...current, fingerprintHash: `${runtimeRevision}`.repeat(64), dependencies: [] };
+        }
+        const packageArtifact = {
+          ...current.packageArtifacts.qcodes!,
+          metadataSha256: `${runtimeRevision + 1}`.repeat(64),
+        };
+        return {
+          ...current,
+          fingerprintHash: `${runtimeRevision + 4}`.repeat(64),
+          packageArtifacts: { qcodes: packageArtifact },
+          dependencies: [{
+            ...current.dependencies[0]!,
+            distributionRecordSha256: packageArtifact.recordSha256,
+          }],
+        };
+      },
+    });
+    const firstReview = await service.review({ draftId: draft.draftId, importedDriverType });
+    const first = await service.attach({
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      reviewToken: firstReview.reviewToken,
+      confirmed: true,
+    });
+
+    runtimeRevision = 1;
+    const secondReview = await service.review({ draftId: draft.draftId, importedDriverType });
+    const second = await service.attach({
+      draftId: draft.draftId,
+      expectedRevision: first.draft.revision,
+      reviewToken: secondReview.reviewToken,
+      confirmed: true,
+    });
+
+    expect(second.draft.revision).toBe(first.draft.revision + 1);
+    expect(second.draft.installedPackageDriverAttachments).toHaveLength(1);
+    expect(second.attachment.attachmentId).toBe(first.attachment.attachmentId);
+    expect(second.attachment.driverRevisionId).not.toBe(first.attachment.driverRevisionId);
+    expect(assistant.getDraft(draft.draftId).installedPackageDriverAttachments).toEqual([
+      expect.objectContaining({
+        attachmentId: first.attachment.attachmentId,
+        driverRevisionId: second.attachment.driverRevisionId,
+      }),
+    ]);
+  });
+
   it("rejects stale attach CAS without creating a package attachment", async () => {
     const { assistant, draft, service } = setup();
     const review = await service.review({ draftId: draft.draftId, importedDriverType });

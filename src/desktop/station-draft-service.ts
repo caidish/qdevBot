@@ -28,6 +28,10 @@ import {
   SIMULATED_STATION_PROVIDER_REVISION,
 } from "./simulated-station-provider.js";
 import {
+  DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+  DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+} from "./declarative-station-safety.js";
+import {
   BUNDLED_INSTRMCP_REF,
   BUNDLED_INSTRMCP_REVISION,
   BUNDLED_INSTRMCP_STATION_PATH,
@@ -101,8 +105,10 @@ function resolvePath(value: PathResolver): string {
 }
 
 function hasBundledProvider(providerId: string, providerRevision: string): boolean {
-  return providerId === SIMULATED_STATION_PROVIDER_ID
-    && providerRevision === SIMULATED_STATION_PROVIDER_REVISION;
+  return (providerId === SIMULATED_STATION_PROVIDER_ID
+    && providerRevision === SIMULATED_STATION_PROVIDER_REVISION)
+    || (providerId === DECLARATIVE_STATION_SAFETY_PROVIDER_ID
+      && providerRevision === DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -282,6 +288,7 @@ export function validateControlDescriptor(
       "finalizationSummary",
       "finalReadbacks",
       "preserveStateSupported",
+      "safetyPlan",
     ])) {
       void key;
       issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: "$.controlDescriptor.safetyProvider", message: "Unknown field is not allowed." });
@@ -297,6 +304,83 @@ export function validateControlDescriptor(
       issues.push({ severity: "error", code: "CONTROL_PRESERVE_STATE", path: "$.controlDescriptor.safetyProvider.preserveStateSupported", message: "preserveStateSupported must be boolean." });
     }
     validateReferences(provider.finalReadbacks, "$.controlDescriptor.safetyProvider.finalReadbacks", instrumentNames, issues, false);
+    const usesDeclarativeProvider = provider.providerId === DECLARATIVE_STATION_SAFETY_PROVIDER_ID
+      && provider.providerRevision === DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION;
+    if (provider.safetyPlan !== undefined || usesDeclarativeProvider) {
+      const planPath = "$.controlDescriptor.safetyProvider.safetyPlan";
+      if (!usesDeclarativeProvider) {
+        issues.push({
+          severity: "error",
+          code: "CONTROL_SAFETY_PLAN_PROVIDER",
+          path: planPath,
+          message: "safetyPlan is available only with QDevBot's built-in declarative safety provider.",
+        });
+      }
+      if (!isRecord(provider.safetyPlan)) {
+        issues.push({ severity: "error", code: "CONTROL_SAFETY_PLAN_TYPE", path: planPath, message: "safetyPlan must be an object." });
+      } else {
+        for (const key of unexpectedKeys(provider.safetyPlan, ["schemaVersion", "actions"])) {
+          void key;
+          issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: planPath, message: "Unknown field is not allowed." });
+        }
+        if (provider.safetyPlan.schemaVersion !== "qdevbot.declarative-safety-plan/1") {
+          issues.push({ severity: "error", code: "CONTROL_SAFETY_PLAN_VERSION", path: `${planPath}.schemaVersion`, message: "Unknown declarative safety plan version." });
+        }
+        const actions = provider.safetyPlan.actions;
+        if (!Array.isArray(actions) || actions.length === 0 || actions.length > CONTROL_REFERENCE_MAX_ITEMS) {
+          issues.push({ severity: "error", code: "CONTROL_SAFETY_ACTIONS_REQUIRED", path: `${planPath}.actions`, message: "Choose at least one bounded safety action." });
+        } else {
+          const seenActions = new Set<string>();
+          const finalReferences = new Set(Array.isArray(provider.finalReadbacks)
+            ? provider.finalReadbacks
+                .filter(isRecord)
+                .map((entry) => `${String(entry.instrument)}\0${String(entry.parameter)}`)
+            : []);
+          actions.forEach((rawAction, index) => {
+            const actionPath = `${planPath}.actions[${index}]`;
+            if (!isRecord(rawAction)) {
+              issues.push({ severity: "error", code: "CONTROL_SAFETY_ACTION_TYPE", path: actionPath, message: "Safety action must be an object." });
+              return;
+            }
+            for (const key of unexpectedKeys(rawAction, ["instrument", "parameter", "safeValue", "rampStep", "interDelaySeconds", "tolerance"])) {
+              void key;
+              issues.push({ severity: "error", code: "CONTROL_UNKNOWN_FIELD", path: actionPath, message: "Unknown field is not allowed." });
+            }
+            const instrumentOk = validateBoundedDescriptorText(rawAction.instrument, `${actionPath}.instrument`, "Instrument", 200, issues);
+            const parameterOk = validateBoundedDescriptorText(rawAction.parameter, `${actionPath}.parameter`, "Parameter", 500, issues);
+            if (instrumentOk && !instrumentNames.has(rawAction.instrument as string)) {
+              issues.push({ severity: "error", code: "CONTROL_UNKNOWN_INSTRUMENT", path: `${actionPath}.instrument`, message: "Referenced Station instrument is unknown." });
+            }
+            const value = rawAction.safeValue;
+            if (!(value === null || typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)))) {
+              issues.push({ severity: "error", code: "CONTROL_SAFE_VALUE", path: `${actionPath}.safeValue`, message: "Safe value must be finite number, text, boolean, or null." });
+            }
+            for (const numericField of ["rampStep", "interDelaySeconds", "tolerance"] as const) {
+              const numericValue = rawAction[numericField];
+              if (numericValue !== undefined && (typeof numericValue !== "number" || !Number.isFinite(numericValue) || numericValue < 0)) {
+                issues.push({ severity: "error", code: "CONTROL_SAFETY_NUMBER", path: `${actionPath}.${numericField}`, message: `${numericField} must be a non-negative finite number.` });
+              }
+            }
+            if (rawAction.rampStep !== undefined && (typeof value !== "number" || rawAction.rampStep === 0)) {
+              issues.push({ severity: "error", code: "CONTROL_SAFETY_RAMP", path: `${actionPath}.rampStep`, message: "Ramp step must be positive and is valid only for a numeric safe value." });
+            }
+            if (instrumentOk && parameterOk) {
+              const identity = `${rawAction.instrument}\0${rawAction.parameter}`;
+              if (seenActions.has(identity)) {
+                issues.push({ severity: "error", code: "CONTROL_DUPLICATE_SAFETY_ACTION", path: actionPath, message: "Duplicate safety action." });
+              }
+              if (!finalReferences.has(identity)) {
+                issues.push({ severity: "error", code: "CONTROL_SAFETY_READBACK_REQUIRED", path: actionPath, message: "Every safety action must have a matching final readback." });
+              }
+              seenActions.add(identity);
+            }
+          });
+        }
+      }
+      if (provider.preserveStateSupported !== false) {
+        issues.push({ severity: "error", code: "CONTROL_SAFETY_PRESERVE_UNSUPPORTED", path: "$.controlDescriptor.safetyProvider.preserveStateSupported", message: "The built-in declarative safety plan must run on Stop and cannot preserve active state." });
+      }
+    }
   }
   return issues.length === 0
     ? { descriptor: value as unknown as DesktopStationControlDescriptorV1, issues }

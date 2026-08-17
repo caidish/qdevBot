@@ -52,7 +52,7 @@ export function createCheckBackgroundTool(manager: BackgroundTaskManager): ToolD
     ),
     wait_timeout: Type.Optional(
       Type.Number({
-        description: "Maximum seconds to wait when wait=true. Default: 300 (5 minutes).",
+        description: "Seconds to wait when wait=true. Default: 15; capped at 30 so the Agent remains responsive.",
       })
     ),
   });
@@ -69,6 +69,7 @@ export function createCheckBackgroundTool(manager: BackgroundTaskManager): ToolD
     async execute(
       _toolCallId: string,
       p: Static<typeof params>,
+      signal?: AbortSignal,
     ): Promise<AgentToolResult<unknown>> {
       // List all tasks
       if (p.list) {
@@ -94,8 +95,8 @@ export function createCheckBackgroundTool(manager: BackgroundTaskManager): ToolD
 
         // Wait mode
         if (p.wait) {
-          const timeoutMs = (p.wait_timeout ?? 300) * 1000;
-          const completed = await manager.waitFor(p.task_id, timeoutMs);
+          const waitSeconds = Math.max(0, Math.min(p.wait_timeout ?? 15, 30));
+          const completed = await manager.waitFor(p.task_id, waitSeconds * 1000, signal);
           if (!completed) {
             return ok({ error: `Task '${p.task_id}' not found.` });
           }
@@ -103,7 +104,9 @@ export function createCheckBackgroundTool(manager: BackgroundTaskManager): ToolD
             return ok({
               task_id: p.task_id,
               status: "running",
-              message: `Task still running after ${p.wait_timeout ?? 300}s timeout. Try again later.`,
+              message: signal?.aborted
+                ? "Wait cancelled. The background task can be checked again later."
+                : `Task still running after ${waitSeconds}s. Continue useful work or check again later.`,
             });
           }
           return ok({

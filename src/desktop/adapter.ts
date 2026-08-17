@@ -57,6 +57,7 @@ import {
   type DesktopResponse,
   type DesktopSessionSummary,
   type DesktopSessionViewItem,
+  type DesktopStationAssistantImportPackageBindingV2,
   type DesktopStationControlDescriptorV1,
   type DesktopStationHealth,
   type DesktopStationSummary,
@@ -106,12 +107,22 @@ import {
   DesktopLifecycleSupervisor,
   type DesktopRuntimeDriver,
 } from "./lifecycle-supervisor.js";
-import { LocalDesktopRuntimeDriver } from "./local-runtime-driver.js";
+import {
+  captureFrozenStationExecutionPayload,
+  LocalDesktopRuntimeDriver,
+} from "./local-runtime-driver.js";
 import {
   SIMULATED_STATION_PROVIDER_ID,
   SIMULATED_STATION_PROVIDER_REVISION,
   simulatedStationControlDescriptor,
 } from "./simulated-station-provider.js";
+import {
+  DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+  DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+  DesktopDeclarativeStationSafetyProvider,
+  isDeclarativeStationSafetyDescriptor,
+} from "./declarative-station-safety.js";
+import { runDeclarativeStationSafety } from "./declarative-station-safety-runner.js";
 import { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
 import { DesktopManagedRuntimeService } from "./managed-runtime-service.js";
 import { DesktopStationResourceService } from "./station-resource-service.js";
@@ -241,19 +252,27 @@ function stationInstrumentInventory(stationYaml: string): DesktopInstrMcpConfigu
     }
     const instrument = rawInstrument as Record<string, unknown>;
     const rawParameters = instrument.parameters;
-    const parameters = rawParameters && typeof rawParameters === "object" && !Array.isArray(rawParameters)
-      ? Object.entries(rawParameters as Record<string, unknown>).map(([path, rawParameter]) => {
-        if (!rawParameter || typeof rawParameter !== "object" || Array.isArray(rawParameter)) return path;
-        const alias = (rawParameter as Record<string, unknown>).alias;
-        return typeof alias === "string" && alias.trim() ? alias.trim() : path;
-      })
+    const parameterEntries = rawParameters && typeof rawParameters === "object" && !Array.isArray(rawParameters)
+      ? Object.entries(rawParameters as Record<string, unknown>)
       : [];
+    const parameters = parameterEntries.map(([path]) => path);
+    const parameterMetadata = Object.fromEntries(parameterEntries.flatMap(([path, rawParameter]) => {
+      if (!rawParameter || typeof rawParameter !== "object" || Array.isArray(rawParameter)) return [];
+      const parameter = rawParameter as Record<string, unknown>;
+      const metadata = {
+        ...(typeof parameter.alias === "string" && parameter.alias.trim() ? { alias: parameter.alias.trim() } : {}),
+        ...(typeof parameter.label === "string" && parameter.label.trim() ? { label: parameter.label.trim() } : {}),
+        ...(typeof parameter.unit === "string" && parameter.unit.trim() ? { unit: parameter.unit.trim() } : {}),
+      };
+      return Object.keys(metadata).length > 0 ? [[path, metadata] as const] : [];
+    }));
     return {
       name,
       ...(typeof instrument.type === "string" && instrument.type.trim()
         ? { type: instrument.type.trim() }
         : {}),
       parameters: [...new Set(parameters)],
+      ...(Object.keys(parameterMetadata).length > 0 ? { parameterMetadata } : {}),
     };
   });
 }
@@ -266,10 +285,22 @@ function mergeInstrumentInventory(
   const merged = declared.map((instrument) => {
     const live = discoveredByName.get(instrument.name);
     discoveredByName.delete(instrument.name);
+    const aliases = new Set(Object.values(instrument.parameterMetadata ?? {})
+      .map((metadata) => metadata.alias)
+      .filter((alias): alias is string => Boolean(alias)));
     return {
       name: instrument.name,
       ...(live?.type || instrument.type ? { type: live?.type ?? instrument.type } : {}),
-      parameters: [...new Set([...(instrument.parameters ?? []), ...(live?.parameters ?? [])])],
+      parameters: [...new Set([
+        ...(instrument.parameters ?? []),
+        ...(live?.parameters ?? []).filter((parameter) => !aliases.has(parameter)),
+      ])],
+      ...(instrument.parameterMetadata || live?.parameterMetadata ? {
+        parameterMetadata: {
+          ...(live?.parameterMetadata ?? {}),
+          ...(instrument.parameterMetadata ?? {}),
+        },
+      } : {}),
     };
   });
   return [...merged, ...discoveredByName.values()].map((instrument) => structuredClone(instrument));
@@ -724,7 +755,20 @@ export class QdevBotDesktopAgentBridge implements DesktopAgentBridge {
   }
 
   async abort(): Promise<void> {
-    await this.commands.abort();
+    const result = await this.commands.reconcileForStop(5_000);
+    const remaining = [
+      ...(result.agentTurnRemaining ? ["Agent turn"] : []),
+      ...(result.modeRemaining ? ["Agent mode"] : []),
+      ...result.background.remainingIds.map((id) => `background task ${id}`),
+      ...result.subagents.remainingIds.map((id) => `subagent ${id}`),
+    ];
+    if (result.sessionAbortError || remaining.length > 0) {
+      throw new Error([
+        result.sessionAbortError,
+        remaining.length > 0 ? `Still running: ${remaining.join(", ")}.` : null,
+      ].filter(Boolean).join(" "));
+    }
+    this.publishHarnessState();
   }
 
   async reconcileForStop(timeoutMs: number): Promise<DesktopHarnessStopReconciliation> {
@@ -905,6 +949,7 @@ async function createDefaultAgentBridge(
     instrMcpConfig: options.instrMcpConfig,
     instrMcpAdapter: options.instrMcpAdapter,
     instrumentAccess: options.instrumentAccess,
+    desktopObservability: options.instrumentAccess === "required",
     ephemeral: false,
   });
   return new QdevBotDesktopAgentBridge(bot);
@@ -982,6 +1027,34 @@ export class DesktopAdapter {
     );
     this.stationHealthService = new DesktopStationHealthService({
       credentialStore: this.credentialStore,
+      declarativeProviderLoader: async ({ station, descriptor }) => {
+        if (
+          !isDeclarativeStationSafetyDescriptor(descriptor)
+          || !station.stationRevisionId
+          || station.executionTrustStatus !== "authorized"
+          || !station.driverExecutionAuthorization
+        ) {
+          throw new Error("The built-in Station safety authority is incomplete.");
+        }
+        const executionPayload = captureFrozenStationExecutionPayload({
+          profilePath: station.profilePath,
+          profileHash: station.profileHash,
+          driverSources: station.driverSources ?? [],
+          packageDrivers: station.packageDrivers,
+          executionTrustStatus: "authorized",
+          driverExecutionAuthorization: station.driverExecutionAuthorization,
+        });
+        return new DesktopDeclarativeStationSafetyProvider(
+          station.stationRevisionId,
+          (mode, operationId) => runDeclarativeStationSafety({
+            pythonPath: this.runtimeEnvironmentService.getSelectedPythonPath(),
+            executionPayload,
+            descriptor,
+            mode,
+            operationId,
+          }),
+        );
+      },
       localProviderLoader: async (input) => (
         await loadReviewedStationSafetyProviderPackage({
           configDirectory: this.configService.configDirectory,
@@ -996,6 +1069,9 @@ export class DesktopAdapter {
       (providerId, providerRevision) => (
         providerId === SIMULATED_STATION_PROVIDER_ID
         && providerRevision === SIMULATED_STATION_PROVIDER_REVISION
+      ) || (
+        providerId === DECLARATIVE_STATION_SAFETY_PROVIDER_ID
+        && providerRevision === DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION
       ) || this.hasReviewedStationSafetyProviderPackage(providerId, providerRevision),
     );
     this.stationDriverAssistantService = options.stationDriverAssistantService ?? new DesktopStationDriverAssistantService(
@@ -1180,8 +1256,14 @@ export class DesktopAdapter {
           }
           const binding = this.requireAgentBinding(request.sessionId);
           failureContext = { experimentId: binding.experimentId, sessionId: binding.sessionId };
-          await binding.agent.prompt((request.payload as { text: string }).text);
           const text = (request.payload as { text: string }).text;
+          const execution = binding.agent.prompt(text);
+          void execution.catch((error) => {
+            this.emitForBinding(binding, "agent.error", {
+              message: error instanceof Error ? error.message : String(error),
+              recoverable: true,
+            }, request.requestId);
+          });
           this.appendAudit("agent", "Agent input submitted", {
             kind: text.startsWith("/") ? "slash-command" : "natural-language",
             command: text.startsWith("/") ? text.split(/\s+/, 1)[0] : undefined,
@@ -1331,6 +1413,15 @@ export class DesktopAdapter {
         }
         case "project.recent.list":
           return this.success(request, { projects: this.recentProjects.list() }) as DesktopResponse<M>;
+        case "project.recent.manage": {
+          const payload = request.payload as DesktopRequest<"project.recent.manage">["payload"];
+          if (this.project?.getProject().projectId === payload.projectId && ["archive", "delete"].includes(payload.action)) {
+            throw new Error("Close the active Project before archiving or removing it from QDevBot.");
+          }
+          return this.success(request, {
+            project: this.recentProjects.manage(payload.projectId, payload.path, payload.action),
+          }) as DesktopResponse<M>;
+        }
         case "tutorial.create": {
           const payload = request.payload as { path?: string };
           const projectPath = payload.path ?? join(homedir(), "QDevBot Projects", "QDevBot Tutorial");
@@ -1526,6 +1617,12 @@ export class DesktopAdapter {
             mainNotebook?: string;
             stationId?: string;
           };
+          if (payload.stationId) {
+            const station = this.requireStationRegistry().get(payload.stationId);
+            if (station.archivedAt || station.deletedAt) {
+              throw new Error("Restore this Station before using it in a new Experiment.");
+            }
+          }
           const experiment = this.requireProject(payload.projectId).createExperiment(payload);
           this.appendAudit("lifecycle", "Experiment created", {
             experimentId: experiment.experimentId,
@@ -1533,12 +1630,41 @@ export class DesktopAdapter {
           }, experiment.experimentId);
           return this.success(request, { experiment }) as DesktopResponse<M>;
         }
+        case "experiment.manage": {
+          const payload = request.payload as DesktopRequest<"experiment.manage">["payload"];
+          const project = this.requireProject(payload.projectId);
+          const experiment = project.getProject().experiments.find((candidate) => candidate.experimentId === payload.experimentId);
+          if (!experiment) throw new Error(`Unknown Desktop Experiment: ${payload.experimentId}`);
+          if (["archive", "delete"].includes(payload.action)) {
+            const active = new Set(this.requireLifecycle().getActiveSessionIds());
+            if (experiment.sessions.some((session) => active.has(session.sessionId))) {
+              throw new Error("Stop the Experiment before archiving or removing it.");
+            }
+          }
+          return this.success(request, {
+            experiment: project.manageExperiment(payload.experimentId, payload.action),
+          }) as DesktopResponse<M>;
+        }
+        case "session.manage": {
+          const payload = request.payload as DesktopRequest<"session.manage">["payload"];
+          const project = this.requireProject(payload.projectId);
+          if (["archive", "delete"].includes(payload.action)
+            && this.requireLifecycle().getActiveSessionIds().includes(payload.sessionId)) {
+            throw new Error("Stop the Session before archiving or removing it.");
+          }
+          return this.success(request, {
+            session: project.manageSession(payload.experimentId, payload.sessionId, payload.action),
+          }) as DesktopResponse<M>;
+        }
         case "experiment.start": {
           const payload = request.payload as DesktopRequest<"experiment.start">["payload"];
           const project = this.requireProject(payload.projectId);
           const lifecycle = this.requireLifecycle();
           let experiment = project.getProject().experiments.find((item) => item.experimentId === payload.experimentId);
           if (!experiment) throw new Error(`Unknown Desktop Experiment: ${payload.experimentId}`);
+          if (experiment.archivedAt || experiment.deletedAt) {
+            throw new Error("Restore this Experiment before starting a Session.");
+          }
           const tutorial = this.tutorialJourney?.statusOrNull();
           if (
             payload.kernelMode === "control" &&
@@ -1885,6 +2011,21 @@ export class DesktopAdapter {
             throw new Error(`Experiment ${payload.experimentId} is not the active control Experiment.`);
           }
           failureContext = { experimentId: control.experimentId, sessionId: control.sessionId };
+          const reconnected = await this.requireLifecycle().reconnectActiveObservability(
+            payload.experimentId,
+            payload.component,
+          );
+          if (reconnected) {
+            this.mcpEndpoint = reconnected.mcpEndpoint ?? this.mcpEndpoint;
+            this.appendAudit("recovery", "Runtime connection restored in place", {
+              component: payload.component,
+              stationHealth: reconnected.stationHealth,
+            }, payload.experimentId, control.sessionId);
+            return this.success(request, {
+              runtime: reconnected.runtime,
+              stationHealth: reconnected.stationHealth,
+            }, control.sessionId) as DesktopResponse<M>;
+          }
           const session = experiment?.sessions.find((item) => item.sessionId === control.sessionId);
           if (!session?.qdevbotSessionRef) {
             throw new Error("Runtime recovery requires the persistent Agent Session reference.");
@@ -2061,6 +2202,21 @@ export class DesktopAdapter {
           return this.success(request, {
             stations: this.requireStationRegistry().list().map((station) => this.stationSummary(station)),
           }) as DesktopResponse<M>;
+        case "station.manage": {
+          const payload = request.payload as DesktopRequest<"station.manage">["payload"];
+          if (["archive", "delete"].includes(payload.action)) {
+            const control = this.lifecycle?.getControlSession();
+            const activeExperiment = control
+              ? this.project?.getProject().experiments.find((candidate) => candidate.experimentId === control.experimentId)
+              : undefined;
+            if (activeExperiment?.stationId === payload.stationId) {
+              throw new Error("Stop the active Experiment before archiving or removing its Station.");
+            }
+          }
+          return this.success(request, {
+            station: this.stationSummary(this.requireStationRegistry().manage(payload.stationId, payload.action)),
+          }) as DesktopResponse<M>;
+        }
         case "station.endpoint.add": {
           const payload = request.payload as { name: string; endpoint: Parameters<DesktopStationRegistry["addEndpoint"]>[1] };
           if (payload.endpoint.headers && payload.endpoint.credentialRef) {
@@ -2189,7 +2345,33 @@ export class DesktopAdapter {
             Object.keys(payload).length !== 1 || Object.keys(payload)[0] !== "draftId" ||
             typeof payload.draftId !== "string"
           ) throw new Error("Imported Station migration get request is invalid or contains unknown fields.");
-          return this.success(request, await this.stationImportMigrationService.inspect(payload.draftId)) as DesktopResponse<M>;
+          const result = await this.stationImportMigrationService.inspect(payload.draftId);
+          const packageBindings = result.migration.schemaVersion === "qdevbot.station-import-migration/2"
+            ? result.migration.bindings.filter((binding): binding is DesktopStationAssistantImportPackageBindingV2 => Boolean(
+                binding.artifactKind === "installed-package" &&
+                binding.capabilityInventoryId && binding.capabilityReviewId &&
+                binding.reviewedParameterPathsSha256 && binding.structuredModelSha256 &&
+                binding.capabilityContextSha256
+              ))
+            : [];
+          const reviewedPackageCapabilities = this.stationDriverCapabilityService
+            .listReviewedInstalledPackageParameterCapabilities()
+            .filter(({ inventory, review }) => {
+              const binding = packageBindings.find((candidate) => candidate.instrumentName === inventory.instrumentName);
+              return Boolean(binding &&
+                inventory.draftId === result.draft.draftId &&
+                inventory.draftRevision === result.draft.revision &&
+                inventory.inventoryId === binding.capabilityInventoryId &&
+                inventory.driverRevisionId === binding.driverRevisionId &&
+                inventory.authoritySha256 === binding.authoritySha256 &&
+                inventory.attachmentReviewId === binding.reviewId &&
+                inventory.structuredModelSha256 === binding.structuredModelSha256 &&
+                inventory.capabilityContextSha256 === binding.capabilityContextSha256 &&
+                review.reviewId === binding.capabilityReviewId &&
+                review.reviewedParameterPathsSha256 === binding.reviewedParameterPathsSha256);
+            })
+            .sort((left, right) => left.inventory.instrumentName.localeCompare(right.inventory.instrumentName));
+          return this.success(request, { ...result, reviewedPackageCapabilities }) as DesktopResponse<M>;
         }
         case "station.assistant.import.migration.apply": {
           const payload = request.payload as DesktopRequest<"station.assistant.import.migration.apply">["payload"];
@@ -2894,6 +3076,13 @@ export class DesktopAdapter {
           }, payload.experimentId);
           return this.success(request, { layout }) as DesktopResponse<M>;
         }
+        case "dashboard.readbacks.set": {
+          const payload = request.payload as DesktopRequest<"dashboard.readbacks.set">["payload"];
+          this.requireProject(payload.projectId);
+          if (!this.lifecycle) throw new Error("Desktop lifecycle is not initialized.");
+          const result = this.lifecycle.configureDashboardReadbacks(payload.experimentId, payload.readbacks);
+          return this.success(request, result) as DesktopResponse<M>;
+        }
         case "dashboard.template.list": {
           const payload = request.payload as DesktopRequest<"dashboard.template.list">["payload"];
           this.requireProject(payload.projectId);
@@ -3193,7 +3382,11 @@ export class DesktopAdapter {
       throw new Error("The source Desktop Session does not match the persistent Agent Session reference.");
     }
     const tutorial = this.tutorialJourney?.statusOrNull();
+    const tutorialActive = Boolean(
+      tutorial && tutorial.phase !== "completed" && tutorial.phase !== "failed",
+    );
     if (
+      tutorialActive &&
       tutorial?.experimentId === payload.experimentId &&
       tutorial.sessionId !== sourceSession.sessionId
     ) {
@@ -3238,11 +3431,17 @@ export class DesktopAdapter {
       });
     }
     const profile = payload.profile ?? sourceSession.profile ?? "measurement";
+    const currentConfig = this.configService.get();
+    const currentProvider = currentConfig.defaultModel.split("/", 1)[0] ?? "";
+    const currentModelIsUsable = currentConfig.configuredProviders.some(
+      (provider) => provider.provider === currentProvider && provider.hasCredential,
+    );
+    const resumeModel = currentModelIsUsable ? currentConfig.defaultModel : sourceSession.model;
     const result = await lifecycle.startExperiment({
       experimentId: payload.experimentId,
       kernelMode: sourceSession.kernelMode,
-      model: sourceSession.model,
-      thinkingLevel: this.configService.get().thinkingLevel,
+      model: resumeModel,
+      thinkingLevel: currentConfig.thinkingLevel,
       profile,
       confirmConcurrentAnalysis: payload.confirmConcurrentAnalysis,
       confirmIdentityQueries: payload.confirmIdentityQueries === true,
@@ -3255,8 +3454,8 @@ export class DesktopAdapter {
     try {
       binding = await this.createSessionAgent({
         cwd: payload.projectPath,
-        model: sourceSession.model,
-        thinkingLevel: this.configService.get().thinkingLevel,
+        model: resumeModel,
+        thinkingLevel: currentConfig.thinkingLevel,
         resumeSession: payload.sessionRef,
         profile,
         instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
@@ -3272,7 +3471,7 @@ export class DesktopAdapter {
       const committed = lifecycle.commitExperimentStart(result.session.sessionId);
       result.session = committed.session;
       result.runtime = committed.runtime;
-      if (tutorial?.experimentId === payload.experimentId) {
+      if (tutorialActive && tutorial?.experimentId === payload.experimentId) {
         const next = this.tutorialJourney!.resumeSession({
           projectId: project.getProject().projectId,
           experimentId: payload.experimentId,
@@ -3299,6 +3498,9 @@ export class DesktopAdapter {
       sourceSessionId: sourceSession.sessionId,
       resumedSessionId: result.session.sessionId,
       kernelMode: sourceSession.kernelMode,
+      sourceModel: sourceSession.model,
+      resumedModel: resumeModel,
+      modelUpdatedToCurrentConfig: resumeModel !== sourceSession.model,
       stationHealth: result.stationHealth,
       callerHealthIgnored: "stationHealth" in (payload as object),
       callerReceiptIgnored: Object.prototype.hasOwnProperty.call(payload, "identityQueryConsentReceipt"),
@@ -3681,7 +3883,10 @@ export class DesktopAdapter {
         runtimeEnvironmentService: this.runtimeEnvironmentService,
         stationRegistry: this.requireStationRegistry(),
         providerResolver: (providerId, providerRevision) =>
-          this.hasReviewedStationSafetyProviderPackage(providerId, providerRevision),
+          (
+            providerId === DECLARATIVE_STATION_SAFETY_PROVIDER_ID
+            && providerRevision === DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION
+          ) || this.hasReviewedStationSafetyProviderPackage(providerId, providerRevision),
       });
     }
     return this.stationPromotionService;
@@ -4228,6 +4433,9 @@ export class DesktopAdapter {
       executionTrustStatus: station.executionTrustStatus,
       driverExecutionAuthorization: station.driverExecutionAuthorization
         ? structuredClone(station.driverExecutionAuthorization) : undefined,
+      pinned: station.pinned,
+      archivedAt: station.archivedAt,
+      deletedAt: station.deletedAt,
     };
   }
 

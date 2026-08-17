@@ -196,10 +196,11 @@ export class BackgroundTaskManager {
   }
 
   /** Wait for a specific task to complete. Resolves immediately if already done. */
-  waitFor(id: string, timeoutMs = 300_000): Promise<BackgroundTask | undefined> {
+  waitFor(id: string, timeoutMs = 30_000, signal?: AbortSignal): Promise<BackgroundTask | undefined> {
     const task = this.tasks.get(id);
     if (!task) return Promise.resolve(undefined);
     if (task.status !== "running") return Promise.resolve(task);
+    if (signal?.aborted) return Promise.resolve(task);
 
     return new Promise<BackgroundTask | undefined>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -214,7 +215,14 @@ export class BackgroundTaskManager {
       function cleanup() {
         unsub();
         if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
       }
+
+      const onAbort = () => {
+        cleanup();
+        resolve(task);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
 
       timer = setTimeout(() => {
         cleanup();

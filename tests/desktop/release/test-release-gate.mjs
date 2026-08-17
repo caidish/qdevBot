@@ -168,6 +168,12 @@ test("registry validation keeps package and credentials at their real boundaries
   credentialLeak.suites.find((entry) => entry.id === "contracts").environment = { OPENAI_API_KEY: "unsafe" };
   assert.match(validateReleaseRegistry(credentialLeak, repoRoot).errors.join("\n"), /credential-like environment is forbidden/);
 
+  for (const name of ["NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "ELECTRON_RUN_AS_NODE"]) {
+    const injection = clone();
+    injection.suites.find((entry) => entry.id === "contracts").environment = { [name]: "unsafe" };
+    assert.match(validateReleaseRegistry(injection, repoRoot).errors.join("\n"), /runtime-injection environment is forbidden/);
+  }
+
   const paidTrace = clone();
   paidTrace.suites.find((entry) => entry.id === "native-paid").trace = "retain-on-failure";
   assert.match(validateReleaseRegistry(paidTrace, repoRoot).errors.join("\n"), /credential provisioning requires trace=off/);

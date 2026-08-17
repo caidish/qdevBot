@@ -64,6 +64,15 @@ describe("DesktopTutorialJourneyService", () => {
       .toBe("approval-pending");
     expect(service.observe(correlate(approvalResolved("approval-1", "allowed"))).phase).toBe("approval-resolved");
     expect(service.observe(correlate({
+      type: "plan-observed",
+      sessionId: "session-1",
+      planSha256: "e".repeat(64),
+    }))).toMatchObject({
+      phase: "approval-resolved",
+      planSha256: "e".repeat(64),
+      approvalId: "approval-1",
+    });
+    expect(service.observe(correlate({
       type: "measurement",
       sessionId: "session-1",
       measurementId: state.expectedMeasurementId,

@@ -20,7 +20,7 @@
     "desktop:prepare": "node desktop/shell/prepare.mjs",
     "desktop:prepare-native": "node desktop/shell/prepare-native.mjs",
     "desktop:attest-compiled": "node desktop/shell/attest-compiled.mjs",
-    "desktop:install-extension": "node desktop/shell/install-extension.mjs",
+    "desktop:install-extension": "npm run build && npm run desktop:ext:build && npm run desktop:build && node desktop/shell/install-extension.mjs",
     "desktop:runtime:build": "node desktop/runtime/build-managed-runtime.mjs",
     "desktop:package:macos": "npm run build && npm run desktop:ext:build && npm run desktop:build && npx --yes node@20.18.0 desktop/shell/package-macos.mjs",
     "desktop:dev-launch": "node desktop/shell/dev-launch.mjs",

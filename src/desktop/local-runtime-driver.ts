@@ -84,6 +84,14 @@ import {
   RUNTIME_CONSENT_SCHEMA,
 } from "./runtime-consent-bridge.js";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
+import {
+  DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+  DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+  DesktopDeclarativeStationSafetyProvider,
+  isDeclarativeStationSafetyDescriptor,
+  type DesktopDeclarativeSafetyExecutionResult,
+} from "./declarative-station-safety.js";
+import { runDeclarativeStationSafety } from "./declarative-station-safety-runner.js";
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 90_000;
@@ -100,6 +108,7 @@ const MEASUREIT_STOP_POLL_MS = 500;
 const MEASUREIT_STOP_STATUS_CALL_LIMIT = 10;
 const MEASUREIT_STOP_CALL_TIMEOUT_MS = 5_000;
 const SAFETY_PROVIDER_PHASE_TIMEOUT_MS = 5_000;
+const DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS = 30_000;
 const SAFE_SNAPSHOT_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const INSTRMCP_EXTENSION_MODULE = "instrmcp.servers.jupyter_qcodes.jupyter_mcp_extension";
 const REQUIRED_CONTROL_TOOLS = [
@@ -512,6 +521,16 @@ export interface FrozenStationExecutionPayload {
   }>;
 }
 
+export type FrozenStationExecutionAuthority = Pick<
+  DesktopStationSnapshot,
+  | "profilePath"
+  | "profileHash"
+  | "driverSources"
+  | "packageDrivers"
+  | "executionTrustStatus"
+  | "driverExecutionAuthorization"
+>;
+
 function readPinnedRegularFile(path: string, expectedSha256: string, label: string): string {
   const namedBeforeOpen = lstatSync(path, { bigint: true });
   if (!namedBeforeOpen.isFile() || namedBeforeOpen.isSymbolicLink()) {
@@ -592,7 +611,7 @@ function readStableRegularFile(path: string, label: string): string {
 
 /** Capture the exact Station bytes that the kernel is authorized to execute. */
 export function captureFrozenStationExecutionPayload(
-  snapshot: DesktopStationSnapshot,
+  snapshot: FrozenStationExecutionAuthority,
 ): FrozenStationExecutionPayload {
   const stationYaml = readPinnedRegularFile(
     snapshot.profilePath,
@@ -906,8 +925,11 @@ function hasExactKeys(
 
 class MalformedSafetyProviderEnvelopeError extends Error {}
 class SafetyProviderPhaseTimeoutError extends Error {
-  constructor(readonly phase: "abort" | "finalize" | "read-final" | "checkHealth") {
-    super(`Station safety provider ${phase} timed out after ${SAFETY_PROVIDER_PHASE_TIMEOUT_MS}ms.`);
+  constructor(
+    readonly phase: "abort" | "finalize" | "read-final" | "checkHealth",
+    readonly timeoutMs = SAFETY_PROVIDER_PHASE_TIMEOUT_MS,
+  ) {
+    super(`Station safety provider ${phase} timed out after ${timeoutMs}ms.`);
   }
 }
 
@@ -1213,12 +1235,22 @@ function isolatedPythonModuleLauncher(moduleName: string, importPaths: readonly 
 
 function isolatedJupyterModuleLauncher(importPaths: readonly string[]): string {
   return [
-    "import hashlib, json, os, re, runpy, sys",
+    "import hashlib, json, os, re, runpy, signal, sys, threading",
     `sys.path.extend(${JSON.stringify(importPaths)})`,
     "config_arg = next((arg for arg in sys.argv if arg.startswith('--config=')), None)",
     "challenge = os.environ.get('QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE')",
     "attestation_fd = os.environ.get('QDEVBOT_RUNTIME_ATTESTATION_FD')",
     "acceptance_fd = os.environ.get('QDEVBOT_RUNTIME_ACCEPTANCE_FD')",
+    "lifecycle_fd = os.environ.get('QDEVBOT_RUNTIME_LIFECYCLE_FD')",
+    "if lifecycle_fd:",
+    "    def watch_parent_lifecycle():",
+    "        try:",
+    "            while os.read(int(lifecycle_fd), 1): pass",
+    "        except OSError:",
+    "            pass",
+    "        if os.name == 'posix': os.killpg(os.getpgrp(), signal.SIGTERM)",
+    "        else: os.kill(os.getpid(), signal.SIGTERM)",
+    "    threading.Thread(target=watch_parent_lifecycle, name='qdevbot-parent-watchdog', daemon=True).start()",
     "if config_arg and challenge and attestation_fd and acceptance_fd:",
     "    config_path = os.path.realpath(config_arg.split('=', 1)[1])",
     "    config_bytes = open(config_path, 'rb').read()",
@@ -2103,6 +2135,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private baseUrl: string | null = null;
   private token: string | null = null;
   private readonly sessions = new Map<string, string>();
+  private readonly stoppedKernels = new Set<string>();
   private mcp: InstrMCPAdapter | null = null;
   private controlBinding: {
     kernelId: string;
@@ -2659,6 +2692,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE: challenge,
         QDEVBOT_RUNTIME_ATTESTATION_FD: "3",
         QDEVBOT_RUNTIME_ACCEPTANCE_FD: "4",
+        QDEVBOT_RUNTIME_LIFECYCLE_FD: "5",
       };
       if (!sameRuntimeExecutableEvidence(runtimeExecutableEvidence(this.pythonPath), expectedPythonEvidence)) {
         throw new Error("Managed Desktop Python identity changed after validation; JupyterLab was not launched.");
@@ -2675,7 +2709,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       ], {
         cwd: requestedProjectPath,
         env: childEnvironment,
-        stdio: ["ignore", logFd, logFd, "pipe", "pipe"],
+        detached: process.platform !== "win32",
+        stdio: ["ignore", logFd, logFd, "pipe", "pipe", "pipe"],
       });
       candidateChild = child;
       closeSync(logFd);
@@ -3146,6 +3181,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     kernelId: string,
     options: { preserveSessionAuthority?: boolean } = {},
   ): Promise<void> {
+    if (this.stoppedKernels.has(kernelId)) return;
     const isControl = this.controlBinding?.kernelId === kernelId;
     const stoppedControlScope = isControl
       ? structuredClone(this.controlBinding!.identityQueryConsentScope)
@@ -3186,6 +3222,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         }
       }
     }
+    this.stoppedKernels.add(kernelId);
   }
 
   async bindInstrMcp(kernelId: string, stationSnapshotId: string): Promise<DesktopMcpEndpoint> {
@@ -3420,8 +3457,14 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const inventoryFailures = error ? [error] : records.length === 0 ? ["Station exposes no instruments."] : [];
       const providerFailures: string[] = [];
       if (
-        descriptor.safetyProvider.providerId !== SIMULATED_STATION_PROVIDER_ID
-        || descriptor.safetyProvider.providerRevision !== SIMULATED_STATION_PROVIDER_REVISION
+        !(
+          descriptor.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
+          && descriptor.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION
+        )
+        && !(
+          descriptor.safetyProvider.providerId === DECLARATIVE_STATION_SAFETY_PROVIDER_ID
+          && descriptor.safetyProvider.providerRevision === DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION
+        )
       ) {
         const provider = await this.providerForSnapshotId(scope.stationSnapshotId);
         const providerHealth = await this.callSafetyProviderWithDeadline(
@@ -3536,7 +3579,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
   }
 
-  async readLiveObservability(stationSnapshotId: string): Promise<DesktopLiveObservabilitySnapshot> {
+  async readLiveObservability(
+    stationSnapshotId: string,
+    additionalReadbacks: Array<{ instrument: string; parameter: string }> = [],
+  ): Promise<DesktopLiveObservabilitySnapshot> {
     if (!this.mcp) throw new Error("InstrMCP is not bound to the control kernel.");
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
     const { snapshot, descriptor } = this.parseStationSnapshotAuthority(this.projectPath, stationSnapshotId);
@@ -3553,7 +3599,28 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     if (freshnessFailures.length > 0) {
       throw new Error(`Live Station readback freshness check failed: ${freshnessFailures.join(" ")}`);
     }
-    const readings = normalizeLiveReadbacks(readbackResult);
+    const additionalQueries = additionalReadbacks
+      .filter((query) => !declaredQueries.some((declared) => (
+        declared.instrument === query.instrument && declared.parameter === query.parameter
+      )))
+      .map((query) => ({ ...query, fresh: true as const }));
+    let additionalResult: unknown[] = [];
+    if (additionalQueries.length > 0) {
+      try {
+        const observed = await this.readFreshReadbacks(additionalQueries);
+        const entries = Array.isArray(observed.result) ? observed.result : [observed.result];
+        additionalResult = entries.filter((entry) => !(
+          entry && typeof entry === "object" && typeof (entry as { error?: unknown }).error === "string"
+        ));
+      } catch {
+        // Optional Dashboard readings are best-effort and must not tear down
+        // the required Station health/measurement observability stream.
+      }
+    }
+    const readings = normalizeLiveReadbacks([
+      ...(Array.isArray(readbackResult) ? readbackResult : [readbackResult]),
+      ...additionalResult,
+    ]);
     if (declaredQueries.length > 0 && readings.length === 0) {
       throw new Error("Live Station readback returned no usable declared values.");
     }
@@ -3684,6 +3751,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         () => provider.finalize(options.operationId, options.preserveDeclaredState),
         "station-safety-provider",
       ),
+      this.safetyProviderPhaseTimeoutMs(descriptor),
     ), "finalize");
     this.assertProviderOperationId(finalized.operationId, options.operationId, "finalize");
     this.throwForFailedSafetySteps(
@@ -3701,6 +3769,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const final = requireFinalReadbackEnvelope(await this.callSafetyProviderWithDeadline(
       "read-final",
       () => provider.readFinal(options.operationId),
+      this.safetyProviderPhaseTimeoutMs(descriptor),
     ), descriptor.safetyProvider.finalReadbacks, safetyOperationStartedAt,
     descriptor.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
       && descriptor.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION);
@@ -3811,6 +3880,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const result = requireSafetyStepEnvelope(await this.callSafetyProviderWithDeadline(
         "abort",
         () => provider.abort(options.operationId),
+        this.safetyProviderPhaseTimeoutMs(descriptor),
       ), "abort");
       this.assertProviderOperationId(result.operationId, options.operationId, "abort");
       recordSteps("abort", result.steps);
@@ -3825,6 +3895,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           () => provider.finalize(options.operationId, false),
           "station-safety-provider",
         ),
+        this.safetyProviderPhaseTimeoutMs(descriptor),
       ), "finalize");
       this.assertProviderOperationId(result.operationId, options.operationId, "finalize");
       recordSteps("finalize", result.steps);
@@ -3840,6 +3911,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const result = requireFinalReadbackEnvelope(await this.callSafetyProviderWithDeadline(
         "read-final",
         () => provider.readFinal(options.operationId),
+        this.safetyProviderPhaseTimeoutMs(descriptor),
       ), descriptor.safetyProvider.finalReadbacks, safetyOperationStartedAt,
       descriptor.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
         && descriptor.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION);
@@ -3884,7 +3956,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     };
   }> {
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
-    const snapshot = this.parseStationSnapshot(this.projectPath, stationSnapshotId);
+    const { snapshot, descriptor } = this.parseStationSnapshotAuthority(this.projectPath, stationSnapshotId);
     if (this.ownsStationSafetyProviderRegistry
       && snapshot.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID
       && snapshot.safetyProvider.providerRevision === SIMULATED_STATION_PROVIDER_REVISION) {
@@ -3894,6 +3966,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const health = await this.callSafetyProviderWithDeadline(
       "checkHealth",
       () => provider.checkHealth(stationSnapshotId, false),
+      this.safetyProviderPhaseTimeoutMs(descriptor),
     );
     if (!health || typeof health.healthy !== "boolean" || !Array.isArray(health.readbacks)) {
       throw new Error("Reviewed Station safety provider returned a malformed health result.");
@@ -3950,16 +4023,22 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       throw new Error("The bundled simulated Station does not require a manual safety authorization.");
     }
     const authority = this.stationSafetyAuthority(snapshot, descriptor);
-    const loaded = await loadReviewedStationSafetyProviderPackage({
-      configDirectory: this.configDirectory,
-      providerId: authority.providerId,
-      providerRevision: authority.providerRevision,
-      implementationSha256: authority.providerImplementationSha256,
-      host: this.requireStationOwnedVirtualStateHost().providerHost,
-    });
+    const provider = isDeclarativeStationSafetyDescriptor(descriptor)
+      ? new DesktopDeclarativeStationSafetyProvider(
+          snapshot.snapshotId,
+          (mode, operationId) => this.executeDeclarativeStationSafety(snapshot, descriptor, mode, operationId),
+        )
+      : (await loadReviewedStationSafetyProviderPackage({
+          configDirectory: this.configDirectory,
+          providerId: authority.providerId,
+          providerRevision: authority.providerRevision,
+          implementationSha256: authority.providerImplementationSha256,
+          host: this.requireStationOwnedVirtualStateHost().providerHost,
+        })).provider;
     const health = await this.callSafetyProviderWithDeadline(
       "checkHealth",
-      () => loaded.provider.checkHealth(stationSnapshotId, false),
+      () => provider.checkHealth(stationSnapshotId, false),
+      this.safetyProviderPhaseTimeoutMs(descriptor),
     );
     this.requireExactProviderHealth(health, authority.healthReadbacks);
     const service = new DesktopStationSafetyProviderAuthorizationService({
@@ -4020,11 +4099,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private callSafetyProviderWithDeadline<T>(
     phase: "abort" | "finalize" | "read-final" | "checkHealth",
     action: () => Promise<T>,
+    timeoutMs = SAFETY_PROVIDER_PHASE_TIMEOUT_MS,
   ): Promise<T> {
     return new Promise<T>((resolveCall, rejectCall) => {
       const timer = setTimeout(
-        () => rejectCall(new SafetyProviderPhaseTimeoutError(phase)),
-        SAFETY_PROVIDER_PHASE_TIMEOUT_MS,
+        () => rejectCall(new SafetyProviderPhaseTimeoutError(phase, timeoutMs)),
+        timeoutMs,
       );
       let operation: Promise<T>;
       try {
@@ -4047,6 +4127,35 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     });
   }
 
+  private safetyProviderPhaseTimeoutMs(descriptor: DesktopStationControlDescriptorV1): number {
+    return isDeclarativeStationSafetyDescriptor(descriptor)
+      ? DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS
+      : SAFETY_PROVIDER_PHASE_TIMEOUT_MS;
+  }
+
+  private async executeDeclarativeStationSafety(
+    snapshot: DesktopStationSnapshot,
+    descriptor: DesktopStationControlDescriptorV1,
+    mode: "health" | "safety",
+    operationId: string,
+  ): Promise<DesktopDeclarativeSafetyExecutionResult> {
+    if (!isDeclarativeStationSafetyDescriptor(descriptor)) {
+      throw new Error("The Station does not contain a valid built-in declarative safety plan.");
+    }
+    if (mode === "safety" && this.controlBinding?.snapshotId === snapshot.snapshotId) {
+      await this.stopKernel(this.controlBinding.kernelId, { preserveSessionAuthority: true });
+    } else if (mode === "health" && this.controlBinding?.snapshotId === snapshot.snapshotId) {
+      throw new Error("Independent declarative safety verification cannot open the Station while its control kernel is active.");
+    }
+    return runDeclarativeStationSafety({
+      pythonPath: this.pythonPath,
+      executionPayload: captureFrozenStationExecutionPayload(snapshot),
+      descriptor,
+      mode,
+      operationId,
+    });
+  }
+
   private async providerForSnapshotId(stationSnapshotId: string): Promise<DesktopStationSafetyProvider> {
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
     const { snapshot, descriptor } = this.parseStationSnapshotAuthority(this.projectPath, stationSnapshotId);
@@ -4055,6 +4164,27 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       || snapshot.safetyProvider.providerRevision !== descriptor.safetyProvider.providerRevision
     ) {
       throw new Error("The frozen Station safety provider tuple does not match its exact control descriptor authority.");
+    }
+    if (
+      snapshot.safetyProvider.providerId === DECLARATIVE_STATION_SAFETY_PROVIDER_ID
+      && snapshot.safetyProvider.providerRevision === DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION
+    ) {
+      if (!isDeclarativeStationSafetyDescriptor(descriptor)) {
+        throw new Error("The frozen Station declarative safety descriptor is malformed.");
+      }
+      const authority = this.stationSafetyAuthority(snapshot, descriptor);
+      const evidence = this.findStationSafetyAuthorization(authority);
+      if (!evidence || !this.verifyStationSafetyAuthorization(
+        authority,
+        evidence.authorization,
+        evidence.receipt,
+      )) {
+        throw new Error("No exact reviewed authorization exists for this Station's built-in safety plan.");
+      }
+      return new DesktopDeclarativeStationSafetyProvider(
+        snapshot.snapshotId,
+        (mode, operationId) => this.executeDeclarativeStationSafety(snapshot, descriptor, mode, operationId),
+      );
     }
     if (
       snapshot.safetyProvider.providerId === SIMULATED_STATION_PROVIDER_ID

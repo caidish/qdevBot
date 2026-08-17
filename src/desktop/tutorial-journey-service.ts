@@ -273,11 +273,16 @@ export class DesktopTutorialJourneyService {
         next.phase = "control-ready";
         break;
       case "plan-observed":
-        expectPhase("control-ready", "plan-observed");
+        if (
+          state.phase !== "control-ready"
+          && PHASE_ORDER.indexOf(state.phase) < PHASE_ORDER.indexOf("plan-observed")
+        ) {
+          throw new Error(`Tutorial phase ${state.phase} cannot accept ${event.type}; expected control-ready or later.`);
+        }
         if (!state.promptSha256) throw new Error("Tutorial plan evidence requires the guided Agent prompt first.");
         if (!SHA256.test(event.planSha256)) throw new Error("Tutorial plan requires a lowercase SHA-256 digest.");
         next.planSha256 = event.planSha256;
-        next.phase = "plan-observed";
+        if (state.phase === "control-ready") next.phase = "plan-observed";
         break;
       case "approval-pending":
         expectPhase("plan-observed");

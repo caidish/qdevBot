@@ -1069,13 +1069,12 @@ export class DesktopStationDriverAssistantService {
           attachment: structuredClone(presented.installedPackageDriverAttachments.find(({ attachmentId }) => attachmentId === duplicate.attachmentId)!),
         };
       }
-      if (draft.driverAttachments.length + (draft.installedPackageDriverAttachments?.length ?? 0) >= 64) {
-        throw new Error("A Station draft supports at most 64 driver attachments.");
-      }
-      const sameType = (draft.installedPackageDriverAttachments ?? []).some((candidate) => (
+      const sameType = (draft.installedPackageDriverAttachments ?? []).find((candidate) => (
         this.readInstalledPackageDriver(candidate.driverRevisionId).authority.importedDriverType === authority.importedDriverType
       ));
-      if (sameType) throw new Error("A different installed package revision already claims this exact imported driver type.");
+      if (!sameType && draft.driverAttachments.length + (draft.installedPackageDriverAttachments?.length ?? 0) >= 64) {
+        throw new Error("A Station draft supports at most 64 driver attachments.");
+      }
 
       let driver: DesktopInstalledPackageDriverRevision;
       let driverNeedsPublication = false;
@@ -1095,7 +1094,7 @@ export class DesktopStationDriverAssistantService {
         };
         driverNeedsPublication = true;
       }
-      const attachmentId = randomUUID();
+      const attachmentId = sameType?.attachmentId ?? randomUUID();
       const reviewId = randomUUID();
       const review: DesktopInstalledPackageDriverConfirmation = {
         schemaVersion: "qdevbot.installed-package-driver-confirmation/1",
@@ -1111,10 +1110,13 @@ export class DesktopStationDriverAssistantService {
       };
       const updated: StoredStationAssistantDraftV2 = {
         ...draft,
-        installedPackageDriverAttachments: [
-          ...(draft.installedPackageDriverAttachments ?? []),
-          { attachmentId, driverRevisionId, reviewId },
-        ],
+        installedPackageDriverAttachments: sameType
+          ? (draft.installedPackageDriverAttachments ?? []).map((candidate) => (
+              candidate.attachmentId === sameType.attachmentId
+                ? { attachmentId, driverRevisionId, reviewId }
+                : candidate
+            ))
+          : [...(draft.installedPackageDriverAttachments ?? []), { attachmentId, driverRevisionId, reviewId }],
         revision: draft.revision + 1,
         updatedAt: new Date().toISOString(),
       };

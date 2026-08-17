@@ -96,6 +96,8 @@ export interface CreateQdevBotSessionOptions {
    * until its Station health gate passes, then `required` with a frozen endpoint.
    */
   instrumentAccess?: "configured" | "disabled" | "required";
+  /** Enable the preloaded live Dashboard publisher in Desktop control kernels. */
+  desktopObservability?: boolean;
 }
 
 export interface ContextUsageInfo {
@@ -408,6 +410,7 @@ export async function createQdevBotSession(
     disabledTools: instrMCPAdapter ? new Set(instrMCPAdapter.getDisabledTools()) : undefined,
     hasDelegate: subagentRunner !== null,
     profile,
+    desktopObservability: opts.desktopObservability,
   });
 
   // --- Resource Loader (injects our prompt) ---

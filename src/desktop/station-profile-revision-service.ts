@@ -57,6 +57,7 @@ import {
   type DesktopStationYamlBuilderPreview,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
+import { inspectInstalledPackageDriverWithoutImport } from "./installed-package-driver-service.js";
 
 export const STATION_REVISION_POLICY = "qdevbot.station-revision/1" as const;
 export const PACKAGE_STATION_REVISION_POLICY = "qdevbot.station-revision/2" as const;
@@ -561,6 +562,7 @@ function parameterReferenceIssues(
   model: DesktopStructuredStationV1,
   bindings: ReadonlyMap<string, { binding: DesktopStationYamlResolvedDriver }>,
   readableParametersByInstrument: ReadonlyMap<string, ReadonlySet<string>>,
+  settableParametersByInstrument: ReadonlyMap<string, ReadonlySet<string>>,
 ): DesktopStationDraftIssue[] {
   if (!descriptor) return [];
   const allowed = new Map<string, Set<string>>();
@@ -590,10 +592,7 @@ function parameterReferenceIssues(
           path: `${path}[${index}].parameter`,
           message: "Control descriptor parameter is not present in the reviewed driver capability.",
         });
-      } else if (
-        path === "$.controlDescriptor.health.identityQueries" &&
-        !readableParametersByInstrument.get(reference.instrument)?.has(parameter.path)
-      ) {
+      } else if (!readableParametersByInstrument.get(reference.instrument)?.has(parameter.path)) {
         issues.push({
           severity: "error",
           code: "CONTROL_PARAMETER_NOT_READABLE",
@@ -602,6 +601,30 @@ function parameterReferenceIssues(
         });
       }
     });
+  }
+  for (const [index, action] of (descriptor.safetyProvider.safetyPlan?.actions ?? []).entries()) {
+    const instrument = model.instruments.find((candidate) => candidate.name === action.instrument);
+    const parameter = instrument?.parameters.find((candidate) => (
+      candidate.path === action.parameter || candidate.alias === action.parameter
+    ));
+    if (!parameter || !allowed.get(action.instrument)?.has(action.parameter)) {
+      issues.push({
+        severity: "error",
+        code: "CONTROL_UNKNOWN_PARAMETER",
+        path: `$.controlDescriptor.safetyProvider.safetyPlan.actions[${index}].parameter`,
+        message: "Safety action parameter is not present in the reviewed driver capability.",
+      });
+    } else if (
+      !readableParametersByInstrument.get(action.instrument)?.has(parameter.path)
+      || !settableParametersByInstrument.get(action.instrument)?.has(parameter.path)
+    ) {
+      issues.push({
+        severity: "error",
+        code: "CONTROL_SAFETY_PARAMETER_CAPABILITY",
+        path: `$.controlDescriptor.safetyProvider.safetyPlan.actions[${index}].parameter`,
+        message: "Built-in safety actions require a parameter reviewed as both readable and writable.",
+      });
+    }
   }
   return issues;
 }
@@ -1053,6 +1076,21 @@ export class DesktopStationProfileRevisionService {
     const bundle = this.getVerifiedCommittedRevisionBundle(input.stationRevisionId);
     const authority = this.executionTrustAuthority(bundle);
     this.assertExecutionTrustRuntimeCurrent(bundle);
+    const packageSources = new Map((bundle.packageDrivers ?? []).map((driver) => {
+      const expected = driver.driverManifest.authority;
+      const inspected = inspectInstalledPackageDriverWithoutImport(
+        bundle.runtimeFingerprint.python.executableRealPath,
+        bundle.runtimeFingerprint.python.sitePackagesRealPaths,
+        expected.importedDriverType,
+      );
+      if (
+        inspected.distribution !== expected.distribution || inspected.version !== expected.version ||
+        inspected.moduleName !== expected.moduleName || inspected.className !== expected.className ||
+        inspected.moduleRelativePath !== expected.moduleRelativePath ||
+        inspected.sourceSha256 !== expected.moduleSourceSha256 || inspected.sourceSize !== expected.moduleSourceSize
+      ) throw new Error("Installed package driver source changed after Station revision commit.");
+      return [driver.binding.driverRevisionId, inspected.source] as const;
+    }));
     const now = this.now();
     if (!Number.isFinite(now.valueOf())) throw new Error("Driver execution trust clock is invalid.");
     const expiresAt = new Date(now.valueOf() + EXECUTION_TRUST_TTL_MS);
@@ -1102,7 +1140,16 @@ export class DesktopStationProfileRevisionService {
           version: driver.driverManifest.authority.version,
           moduleName: driver.binding.moduleName,
           className: driver.binding.className,
+          moduleRelativePath: driver.driverManifest.authority.moduleRelativePath,
+          moduleSourceSha256: driver.driverManifest.authority.moduleSourceSha256,
+          moduleSourceSize: driver.driverManifest.authority.moduleSourceSize,
+          source: packageSources.get(driver.binding.driverRevisionId)!,
+          staticScan: structuredClone(driver.driverManifest.authority.staticScan),
           capabilities: structuredClone(driver.binding.capabilities),
+          reviewedCapabilities: driver.capabilities.map(({ inventory, review: capabilityReview }) => ({
+            instrumentName: inventory.instrumentName,
+            allowedParameterPaths: [...capabilityReview.allowedParameterPaths],
+          })),
         })),
       } : {}),
     };
@@ -1492,6 +1539,7 @@ export class DesktopStationProfileRevisionService {
     }
     const structuredModelSha256 = sha256(canonicalJson(candidate.model));
     const readableParametersByInstrument = new Map<string, Set<string>>();
+    const settableParametersByInstrument = new Map<string, Set<string>>();
     const capabilities = staticCapabilities.map((capability) => {
       const instrumentModels = candidate.model.instruments.filter((instrument) => (
         instrument.driverRevisionId === capability.driver.driverRevisionId
@@ -1512,6 +1560,11 @@ export class DesktopStationProfileRevisionService {
         readableParametersByInstrument.set(inventory.instrumentName, new Set(
           inventory.parameters
             .filter((parameter) => parameter.gettable && review.allowedParameterPaths.includes(parameter.path))
+            .map((parameter) => parameter.path),
+        ));
+        settableParametersByInstrument.set(inventory.instrumentName, new Set(
+          inventory.parameters
+            .filter((parameter) => parameter.settable && review.allowedParameterPaths.includes(parameter.path))
             .map((parameter) => parameter.path),
         ));
       }
@@ -1552,6 +1605,11 @@ export class DesktopStationProfileRevisionService {
       readableParametersByInstrument.set(capability.inventory.instrumentName, new Set(
         capability.inventory.parameters
           .filter((parameter) => parameter.gettable && capability.capabilityReview.allowedParameterPaths.includes(parameter.path))
+          .map((parameter) => parameter.path),
+      ));
+      settableParametersByInstrument.set(capability.inventory.instrumentName, new Set(
+        capability.inventory.parameters
+          .filter((parameter) => parameter.settable && capability.capabilityReview.allowedParameterPaths.includes(parameter.path))
           .map((parameter) => parameter.path),
       ));
     }
@@ -1603,6 +1661,7 @@ export class DesktopStationProfileRevisionService {
         builder.normalizedModel,
         capabilityMap,
         readableParametersByInstrument,
+        settableParametersByInstrument,
       ));
     }
     const controlReadiness: DesktopStationRevision["controlReadiness"] = validation.controlReadiness === "ready"

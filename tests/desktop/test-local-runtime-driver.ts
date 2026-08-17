@@ -987,6 +987,21 @@ async function driverWithAuthorizedPreserveProvider(
     driverAssistant,
     stationDraftService,
     runtimeEnvironmentService,
+    driverCapabilityService: {
+      findReviewedParameterCapability: (input: { instrumentName: string }) => ({
+        inventory: {
+          instrumentName: input.instrumentName,
+          inventoryId: sha256(`authorized-preserve-inventory:${input.instrumentName}`),
+          parameters: [{ path: "voltage", gettable: true, settable: true }],
+        },
+        review: {
+          reviewId: "00000000-0000-4000-8000-000000000001",
+          reviewedParameterPathsSha256: sha256(canonicalJson(["voltage"])),
+          allowedParameterPaths: ["voltage"],
+        },
+      }) as never,
+      findReviewedInstalledPackageParameterCapability: () => null,
+    },
     now: () => new Date(revisionAuthorityNow),
     randomTokenBytes: () => Buffer.alloc(32, 7),
   });
@@ -1806,6 +1821,13 @@ function writeConfigConsumingJupyterRuntime(root: string): { pythonPath: string;
     "fs.appendFileSync(spawnLedgerPath, JSON.stringify(record) + '\\n');",
     "fs.writeFileSync(`${configPath}.consumed`, JSON.stringify(record));",
     "const stop = () => process.exit(0);",
+    "const lifecycleFd = Number(process.env.QDEVBOT_RUNTIME_LIFECYCLE_FD);",
+    "if (Number.isInteger(lifecycleFd)) {",
+    "  const lifecycle = fs.createReadStream(null, { fd: lifecycleFd, autoClose: false });",
+    "  lifecycle.resume();",
+    "  lifecycle.on('end', stop);",
+    "  lifecycle.on('error', stop);",
+    "}",
     "process.on('SIGTERM', stop);",
     "process.on('SIGINT', stop);",
     "setInterval(() => {}, 1000);",
@@ -1923,6 +1945,42 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       success: false,
       notebookPath,
     }, requestId, notebookPath)).toThrow(/does not match/);
+  });
+
+  it("ends an owned Project server when its supervisor lifecycle channel closes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-project-server-lifecycle-"));
+    roots.push(root);
+    const projectPath = join(root, "project");
+    DesktopProjectStore.create(projectPath, "Project server lifecycle");
+    const runtimeRoot = join(root, "runtime");
+    const fakeRuntime = writeConfigConsumingJupyterRuntime(root);
+    const runtimePath = join(runtimeRoot, sha256(realpathSync(projectPath)).slice(0, 16));
+    const { driver, internals } = fakeProjectServerHarness(
+      projectPath,
+      runtimeRoot,
+      fakeRuntime.pythonPath,
+      join(runtimePath, "jupyter_server_config.py.consumed"),
+    );
+
+    try {
+      await driver.startProjectServer(projectPath);
+      const child = internals.child;
+      expect(child?.pid).toEqual(expect.any(Number));
+      expect(child?.spawnargs.join("\n")).toContain("watch_parent_lifecycle");
+      expect(child?.spawnargs.join("\n")).toContain("os.killpg(os.getpgrp(), signal.SIGTERM)");
+      const lifecycle = child?.stdio[5] as { destroy(): void } | null | undefined;
+      expect(lifecycle).toBeDefined();
+
+      const exited = new Promise<void>((resolveExit) => child!.once("exit", () => resolveExit()));
+      lifecycle!.destroy();
+      await expect(Promise.race([
+        exited.then(() => "exited" as const),
+        new Promise<"timeout">((resolveTimeout) => setTimeout(() => resolveTimeout("timeout"), 2_000)),
+      ])).resolves.toBe("exited");
+      expect(internals.child).toBeNull();
+    } finally {
+      await driver.stopProjectServer();
+    }
   });
 
   it("uses the exact canonical Project Jupyter workspace and rejects pre-existing symlink escapes", async () => {

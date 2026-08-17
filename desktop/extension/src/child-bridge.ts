@@ -15,6 +15,7 @@ import { createInterface } from "node:readline";
 
 export interface BridgeDiagnostics {
   phase: "spawn" | "handshake" | "running" | "shutdown";
+  code?: "SUPERVISOR_DISCONNECTED" | "SUPERVISOR_RECONNECTED";
   exitCode: number | null;
   exitSignal: NodeJS.Signals | null;
   stderrTail: string[];
