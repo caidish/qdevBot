@@ -65,3 +65,54 @@ jobs:
       # branch and the product-overlay $remove path.
       - name: Code OSS preparation contract
         run: npx vitest run tests/desktop-ui/test-shell-prepare.ts
+
+  # Informational sweep, not a gate. The strict job above only covers the three
+  # suites whose Windows behaviour is already understood; this one runs the whole
+  # desktop suite on both platforms so unknown Windows breakage shows up, and so
+  # a cross-platform change is checked against more than three files. Results are
+  # uploaded as JSON — read the artifact, never the step conclusion, because
+  # continue-on-error reports a failed step as "success".
+  survey:
+    name: survey ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+
+      - name: Run the desktop suites
+        continue-on-error: true
+        run: npx vitest run tests/desktop/ tests/desktop-ui/ --reporter=default --reporter=json --outputFile.json=vitest-survey.json
+
+      - name: Summarise
+        if: always()
+        shell: bash
+        run: |
+          node -e "
+            const r = require('./vitest-survey.json');
+            const byFile = new Map();
+            for (const t of r.testResults ?? []) byFile.set(t.name, t.status);
+            const failed = [...byFile].filter(([, s]) => s !== 'passed').map(([f]) => f.replace(/\\\\/g, '/').split('/').slice(-2).join('/'));
+            console.log('total files:', byFile.size, '| failed:', failed.length);
+            for (const f of failed.sort()) console.log('  FAIL', f);
+          " || echo "no JSON produced"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: survey-${{ matrix.os }}
+          path: vitest-survey.json
+          if-no-files-found: warn
