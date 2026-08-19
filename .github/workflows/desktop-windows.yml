@@ -1,0 +1,67 @@
+name: Desktop Windows source port
+
+# The Windows Desktop port has never executed on Windows. This runs the parts
+# that need no packaged application, no credentials and no live model calls, so
+# a Windows regression shows up here instead of at release time. Linux runs the
+# same steps as a control: a failure on both is not Windows-specific.
+#
+# Scoped to this branch and manual dispatch on purpose — the repository is
+# private, so Actions minutes are metered and Windows bills at a higher rate.
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/qdevbot-desktop-windows]
+  pull_request:
+    branches: [qdevbot-desktop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # First real compile of the Windows port on Windows.
+      - name: Build adapter (tsc)
+        run: npm run build
+
+      - name: Typecheck webview
+        run: npm run desktop:typecheck
+
+      - name: Build built-in extension
+        run: npm run desktop:ext:build
+
+      # Windows named pipe endpoint, Python/venv/Conda layout, isolated PATH and
+      # system-environment propagation, native artifact names, packaging guards.
+      - name: Windows platform contract
+        run: npx vitest run tests/desktop/test-windows-platform-support.ts
+
+      # Per-platform constraint pins and the mirrored macOS/Windows lock pair.
+      - name: Managed runtime build lock
+        run: npx vitest run tests/desktop/test-managed-runtime-build-lock.ts
+
+      # Exercises prepare.mjs end to end, including the Windows `git apply`
+      # branch and the product-overlay $remove path.
+      - name: Code OSS preparation contract
+        run: npx vitest run tests/desktop-ui/test-shell-prepare.ts
