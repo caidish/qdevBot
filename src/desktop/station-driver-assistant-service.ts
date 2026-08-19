@@ -50,7 +50,7 @@ import {
   type DesktopStructuredStationV1,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
-import { applyPrivateMode, isolatedExecutablePath, O_NOFOLLOW, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, isolatedExecutablePath, O_NOFOLLOW, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
@@ -2005,10 +2005,7 @@ export class DesktopStationDriverAssistantService {
     if (!UUID_PATTERN.test(draftId)) throw new Error("Station draft ID is invalid.");
     let directoryDescriptor: number | null = null;
     try {
-      directoryDescriptor = openSync(
-        this.candidatesPath,
-        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-      );
+      directoryDescriptor = openNoFollowSync(this.candidatesPath, constants.O_RDONLY | constants.O_DIRECTORY,);
       const status = fstatSync(directoryDescriptor);
       if (
         !status.isDirectory() || status.dev !== this.candidatesDirectoryIdentity.dev ||
@@ -2249,7 +2246,7 @@ export class DesktopStationDriverAssistantService {
   ): T {
     let directoryDescriptor: number | null = null;
     try {
-      directoryDescriptor = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      directoryDescriptor = openNoFollowSync(path, constants.O_RDONLY | constants.O_DIRECTORY);
     } catch {
       throw new Error(`${label} changed during installed package driver operation.`);
     }

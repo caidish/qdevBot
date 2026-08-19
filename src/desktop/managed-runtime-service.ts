@@ -24,7 +24,7 @@ import {
 import { arch, homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
-import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
 
 export interface DesktopManagedRuntimeManifest {
   schemaVersion: 1;
@@ -73,7 +73,7 @@ function within(root: string, candidate: string): boolean {
 const FILE_HASH_BUFFER = Buffer.allocUnsafe(1024 * 1024);
 
 function sha256File(path: string): string {
-  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const descriptor = openNoFollowSync(path, constants.O_RDONLY);
   try {
     if (!fstatSync(descriptor).isFile()) throw new Error("Managed runtime hash target is not a regular file.");
     const hash = createHash("sha256");

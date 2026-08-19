@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 describe("DesktopConfigService", () => {
   it("saves BYOK config in the portable qdevBot format with private permissions", () => {
@@ -22,8 +23,8 @@ describe("DesktopConfigService", () => {
       defaultModel: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
     });
-    if (process.platform !== "win32") expect(statSync(service.configDirectory).mode & 0o777).toBe(0o700);
-    if (process.platform !== "win32") expect(statSync(service.modelConfigPath).mode & 0o777).toBe(0o600);
+    expectPrivateMode(service.configDirectory, 0o700);
+    expectPrivateMode(service.modelConfigPath, 0o600);
     expect(JSON.parse(readFileSync(service.modelConfigPath, "utf8"))).toMatchObject({
       defaultModel: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",

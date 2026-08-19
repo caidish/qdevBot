@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { arch, homedir, platform, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
@@ -46,6 +46,7 @@ import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support
 import { GoalStore } from "../../src/goal/store.js";
 import { TodoStore } from "../../src/planning/store.js";
 import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 const roots: string[] = [];
 
@@ -2151,7 +2152,7 @@ describe("DesktopAdapter", () => {
     expect(credentialStore.resolveStationEndpoint(record!.endpoint!.credentialRef!)).toEqual({
       authorization: "Bearer station-secret",
     });
-    if (process.platform !== "win32") expect(statSync(credentialStore.path).mode & 0o777).toBe(0o600);
+    expectPrivateMode(credentialStore.path, 0o600);
     const publicArtifacts = [
       JSON.stringify(response),
       readFileSync(join(projectPath, "test-stations", record!.stationId, "station.json"), "utf8"),
@@ -2291,7 +2292,7 @@ describe("DesktopAdapter", () => {
       },
     });
     expect(exported).toMatchObject({ ok: true, payload: { path: destinationPath, uploaded: false } });
-    if (process.platform !== "win32") expect(statSync(destinationPath).mode & 0o777).toBe(0o600);
+    expectPrivateMode(destinationPath, 0o600);
   });
 
   it("freezes Station identity, binds runtime before health, and wires the Agent to the real endpoint", async () => {

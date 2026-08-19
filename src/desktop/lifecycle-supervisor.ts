@@ -34,7 +34,7 @@ import type { DesktopProjectStore } from "./project-store.js";
 import { DesktopOperationLedger, type DesktopOperationKind } from "./operation-ledger.js";
 import { RUNTIME_MAP_MAX_CELLS } from "./runtime-observability-bridge.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
-import { renameReplaceSync } from "./platform-filesystem.js";
+import { openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 const EMERGENCY_RUNTIME_CLEANUP_TIMEOUT_MS = 30_000;
 const SAFETY_VERIFICATION_TIMEOUT_MS = 5_000;
@@ -269,7 +269,7 @@ function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  const descriptor = openSync(temporary, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const descriptor = openNoFollowSync(temporary, constants.O_RDONLY);
   try {
     fsyncSync(descriptor);
   } finally {
@@ -1742,10 +1742,7 @@ export class DesktopLifecycleSupervisor {
     if (!before.isFile() || before.isSymbolicLink()) {
       throw new Error("The Project safety-operation claim is not a regular non-symbolic-link file.");
     }
-    const descriptor = openSync(
-      this.safetyOperationClaimPath,
-      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
-    );
+    const descriptor = openNoFollowSync(this.safetyOperationClaimPath, constants.O_RDONLY,);
     let text: string;
     try {
       const opened = fstatSync(descriptor);
@@ -1798,10 +1795,7 @@ export class DesktopLifecycleSupervisor {
     if (!before.isFile() || before.isSymbolicLink()) {
       throw new Error("The Project safety-recovery claim is not a regular non-symbolic-link file.");
     }
-    const descriptor = openSync(
-      this.safetyRecoveryClaimPath,
-      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
-    );
+    const descriptor = openNoFollowSync(this.safetyRecoveryClaimPath, constants.O_RDONLY,);
     let text: string;
     try {
       const opened = fstatSync(descriptor);

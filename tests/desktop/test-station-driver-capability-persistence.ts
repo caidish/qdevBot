@@ -8,7 +8,6 @@ import {
   readdirSync,
   renameSync,
   rmSync,
-  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -24,6 +23,7 @@ import {
   type DesktopStationDriverReviewedCapabilityQuery,
 } from "../../src/desktop/station-driver-capability-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 const roots: string[] = [];
 let runtime: Omit<DesktopRuntimeFingerprint, "createdAt">;
@@ -149,9 +149,9 @@ describe.sequential("persistent reviewed Station driver capability observations"
       confirmed: true,
       allowedParameterPaths: expect.arrayContaining(["voltage", "current"]),
     });
-    if (process.platform !== "win32") expect(statSync(join(storagePath, ".authority.key")).mode & 0o777).toBe(0o600);
-    if (process.platform !== "win32") expect(statSync(join(storagePath, "inventories")).mode & 0o777).toBe(0o700);
-    if (process.platform !== "win32") expect(statSync(join(storagePath, "reviews")).mode & 0o777).toBe(0o700);
+    expectPrivateMode(join(storagePath, ".authority.key"), 0o600);
+    expectPrivateMode(join(storagePath, "inventories"), 0o700);
+    expectPrivateMode(join(storagePath, "reviews"), 0o700);
 
     const restarted = new DesktopStationDriverCapabilityService({ storagePath });
     const restored = restarted.findReviewedParameterCapability(reviewQuery(input));

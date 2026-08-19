@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 const roots: string[] = [];
 const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
@@ -97,8 +98,8 @@ describe("DesktopStationDriverAssistantService", () => {
     const created = service.saveDraft({ name: "  Cryostat Station  " });
 
     expect(created).toMatchObject({ name: "Cryostat Station", revision: 1 });
-    if (process.platform !== "win32") expect(statSync(join(root, "stations")).mode & 0o777).toBe(0o700);
-    if (process.platform !== "win32") expect(statSync(join(root, "stations", ".drafts", created.draftId, "draft.json")).mode & 0o777).toBe(0o600);
+    expectPrivateMode(join(root, "stations"), 0o700);
+    expectPrivateMode(join(root, "stations", ".drafts", created.draftId, "draft.json"), 0o600);
     expect(service.saveDraft({ draftId: created.draftId, expectedRevision: 1, name: "Renamed" }).revision).toBe(2);
     expect(() => service.saveDraft({ draftId: created.draftId, expectedRevision: 1, name: "Stale" })).toThrow(/changed/i);
   });
@@ -249,7 +250,7 @@ describe("DesktopStationDriverAssistantService", () => {
     expect(saved.candidateSha256).toMatch(/^[a-f0-9]{64}$/);
 
     const candidatePath = join(root, "stations", ".candidates", `${created.draftId}.json`);
-    if (process.platform !== "win32") expect(statSync(candidatePath).mode & 0o777).toBe(0o600);
+    expectPrivateMode(candidatePath, 0o600);
     const restarted = new DesktopStationDriverAssistantService(join(root, "stations"), () => pythonPath) as unknown as {
       getProfileCandidate(draftId: string): { draft: unknown; candidate: unknown; stale: boolean };
     };
@@ -456,8 +457,8 @@ describe("DesktopStationDriverAssistantService", () => {
     });
     expect(service.getDriver(draft.draftId)?.source).toBe(sourceWithSideEffect);
     const objectPath = join(root, "stations", ".objects", "drivers", staged.driver.driverRevisionId);
-    if (process.platform !== "win32") expect(statSync(objectPath).mode & 0o777).toBe(0o700);
-    if (process.platform !== "win32") expect(statSync(join(objectPath, "reviewed_driver.py")).mode & 0o777).toBe(0o600);
+    expectPrivateMode(objectPath, 0o700);
+    expectPrivateMode(join(objectPath, "reviewed_driver.py"), 0o600);
 
     const repeated = await service.stageDriver({
       draftId: draft.draftId,
@@ -1532,6 +1533,6 @@ describe("DesktopStationDriverAssistantService", () => {
     expect(ledger).not.toContain(source);
     expect(ledger).not.toContain(evidence.manufacturer);
     expect(ledger).not.toMatch(/credential|password|secret/i);
-    if (process.platform !== "win32") expect(statSync(join(root, "stations", ".audit", `${draft.draftId}.jsonl`)).mode & 0o777).toBe(0o600);
+    expectPrivateMode(join(root, "stations", ".audit", `${draft.draftId}.jsonl`), 0o600);
   });
 });

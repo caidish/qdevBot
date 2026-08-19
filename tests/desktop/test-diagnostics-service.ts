@@ -6,7 +6,6 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DesktopDiagnosticsService } from "../../src/desktop/diagnostics-service.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopRawLogStore } from "../../src/desktop/raw-log-store.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 const roots: string[] = [];
 
@@ -88,7 +88,7 @@ describe("DesktopDiagnosticsService", () => {
       logCount: 2,
       uploaded: false,
     });
-    if (process.platform !== "win32") expect(statSync(destinationPath).mode & 0o777).toBe(0o600);
+    expectPrivateMode(destinationPath, 0o600);
     expect(bundle.logs[0]?.relativePath).toBe(`audit/${item.experiment.experimentId}.jsonl`);
     expect(bundle.logs[1]?.relativePath).toBe(`raw-logs/${item.experiment.experimentId}/agent.jsonl`);
     expect(raw).not.toContain("raw-secret");

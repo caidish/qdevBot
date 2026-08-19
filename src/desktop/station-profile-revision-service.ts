@@ -56,7 +56,7 @@ import {
   type DesktopStationYamlBuilderPreview,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
-import { renameReplaceSync } from "./platform-filesystem.js";
+import { openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 export const STATION_REVISION_POLICY = "qdevbot.station-revision/1" as const;
 export const PACKAGE_STATION_REVISION_POLICY = "qdevbot.station-revision/2" as const;
@@ -456,7 +456,7 @@ function recoverPublicationAliases(path: string): void {
 function readPrivateFile(path: string, maxBytes: number, label: string): string {
   let descriptor: number;
   try {
-    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    descriptor = openNoFollowSync(path, constants.O_RDONLY);
   } catch (error) {
     if (["ENOENT", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) {
       throw new Error(`${label} is unavailable or invalid.`);

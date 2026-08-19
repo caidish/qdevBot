@@ -39,7 +39,7 @@ import {
   resolveSelectedPythonLayout,
 } from "./runtime-environment-service.js";
 import { buildStationImportTemplate } from "./station-yaml-builder-service.js";
-import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
+import { isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const AUDITED_QCODES_VERSION = "0.56.0";
@@ -161,7 +161,7 @@ function copyPinnedExecutable(
 ): void {
   let descriptor: number;
   try {
-    descriptor = openSync(evidence.executableRealPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    descriptor = openNoFollowSync(evidence.executableRealPath, constants.O_RDONLY);
   } catch {
     throw new Error("Fingerprinted Python executable is unavailable or unsafe.");
   }

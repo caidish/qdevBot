@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 describe("DesktopRecentProjects", () => {
   it("tracks recency, availability, and owner-only persistence", () => {
@@ -14,7 +15,7 @@ describe("DesktopRecentProjects", () => {
     recent.record(project);
 
     expect(recent.list()).toMatchObject([{ projectId: project.projectId, available: true }]);
-    if (process.platform !== "win32") expect(statSync(recent.path).mode & 0o777).toBe(0o600);
+    expectPrivateMode(recent.path, 0o600);
     rmSync(projectPath, { recursive: true, force: true });
     expect(recent.list()[0].available).toBe(false);
   });

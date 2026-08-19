@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
   linkSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -16,6 +15,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DesktopStationSafetyProviderAuthorizationService } from "../../src/desktop/station-safety-provider-authorization-service.js";
 import type { DesktopStationSafetyProviderAuthority } from "../../src/desktop/station-safety-provider-registry.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 const fsInterposition = vi.hoisted(() => ({
   afterRead: undefined as undefined | (() => void),
@@ -99,9 +99,9 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
       `${issued.authorization.authoritySha256}.json`,
     );
 
-    if (process.platform !== "win32") expect(lstatSync(join(configDirectory, "station-safety")).mode & 0o777).toBe(0o700);
-    if (process.platform !== "win32") expect(lstatSync(expectedKeyPath).mode & 0o777).toBe(0o600);
-    if (process.platform !== "win32") expect(lstatSync(expectedRecordPath).mode & 0o777).toBe(0o600);
+    expectPrivateMode(join(configDirectory, "station-safety"), 0o700, false);
+    expectPrivateMode(expectedKeyPath, 0o600, false);
+    expectPrivateMode(expectedRecordPath, 0o600, false);
     expect(readFileSync(expectedRecordPath, "utf8")).not.toContain(readFileSync(expectedKeyPath, "utf8").trim());
     expect(() => new DesktopStationSafetyProviderAuthorizationService({
       configDirectory: join(projectPath, ".qdevbot", "attacker-config"),
@@ -124,7 +124,7 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     });
     expect(restarted.find(exact)).toEqual(issued);
     expect(restarted.verify(exact, issued.authorization, issued.receipt)).toBe(true);
-    if (process.platform !== "win32") expect(lstatSync(expectedKeyPath).mode & 0o777).toBe(0o600);
+    expectPrivateMode(expectedKeyPath, 0o600, false);
   });
 
   it("persists a private host-MAC receipt and verifies it after restart", () => {
@@ -141,8 +141,8 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     expect(first.verify(exact, issued.authorization, issued.receipt)).toBe(true);
     const restarted = new DesktopStationSafetyProviderAuthorizationService(storagePath);
     expect(restarted.find(exact)).toEqual(issued);
-    if (process.platform !== "win32") expect(lstatSync(join(storagePath, ".station-safety-host-key")).mode & 0o777).toBe(0o600);
-    if (process.platform !== "win32") expect(lstatSync(join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`)).mode & 0o777).toBe(0o600);
+    expectPrivateMode(join(storagePath, ".station-safety-host-key"), 0o600, false);
+    expectPrivateMode(join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`), 0o600, false);
     expect(readFileSync(join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`), "utf8"))
       .not.toContain("Bearer");
   });

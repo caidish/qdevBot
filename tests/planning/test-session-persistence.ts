@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,6 +12,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPlanningSystem, TodoManager, TodoStore } from "../../src/planning/index.js";
+import { expectPrivateMode } from "../desktop/private-mode-support.js";
 
 const tempDirs: string[] = [];
 
@@ -84,8 +84,8 @@ describe("session-scoped Plan/Todo persistence", () => {
       sessionId,
       todos: [{ content: "Safe", status: "pending" }],
     });
-    if (process.platform !== "win32") expect(lstatSync(join(root, "todos")).mode & 0o777).toBe(0o700);
-    if (process.platform !== "win32") expect(lstatSync(join(root, "todos", expected)).mode & 0o777).toBe(0o600);
+    expectPrivateMode(join(root, "todos"), 0o700, false);
+    expectPrivateMode(join(root, "todos", expected), 0o600, false);
   });
 
   it("rejects symbolic sidecar and todos directory paths", () => {

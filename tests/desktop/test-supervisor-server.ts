@@ -1,5 +1,5 @@
 import { createConnection, type Socket } from "node:net";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,6 +12,7 @@ import {
 } from "../../src/desktop/contract.js";
 import { startDesktopSupervisorServer } from "../../src/desktop/supervisor-server.js";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 const roots: string[] = [];
 
@@ -175,9 +176,9 @@ describe("Desktop supervisor socket server", () => {
       }) }),
     });
     try {
-      if (process.platform !== "win32") expect(statSync(runtimeDirectory).mode & 0o777).toBe(0o700);
-      if (process.platform !== "win32") expect(statSync(supervisor.socketPath).mode & 0o777).toBe(0o600);
-      if (process.platform !== "win32") expect(statSync(supervisor.pidPath).mode & 0o777).toBe(0o600);
+      expectPrivateMode(runtimeDirectory, 0o700);
+      expectPrivateMode(supervisor.socketPath, 0o600);
+      expectPrivateMode(supervisor.pidPath, 0o600);
       await expect(startDesktopSupervisorServer({
         runtimeDirectory,
         createAdapter: () => ({ handle: async () => { throw new Error("must not construct"); } }),

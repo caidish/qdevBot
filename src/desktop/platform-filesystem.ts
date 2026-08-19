@@ -56,6 +56,13 @@ export function fsyncFile(path: string): void {
  * window rather than closing it; creating a symlink on Windows additionally
  * requires an elevated privilege or Developer Mode. */
 export function openNoFollowSync(path: string, flags: number): number {
+  // Existing files only: the Windows branch lstats before opening, which would
+  // throw ENOENT for a create. Exclusive creates do not need this anyway —
+  // O_CREAT | O_EXCL maps to CREATE_NEW, which fails if any entry, symlink
+  // included, already occupies the path.
+  if ((flags & constants.O_CREAT) !== 0) {
+    throw new Error("openNoFollowSync opens existing paths; use O_CREAT | O_EXCL directly.");
+  }
   if (process.platform !== "win32") return openSync(path, flags | O_NOFOLLOW);
   const named = lstatSync(path);
   if (named.isSymbolicLink()) throw new Error(`Refusing to follow a symbolic link: ${path}`);

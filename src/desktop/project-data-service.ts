@@ -16,7 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { DesktopDashboardLayout, DesktopDashboardTemplate, DesktopNotebookSummary } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
-import { renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
+import { openNoFollowSync, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 function within(root: string, candidate: string): boolean {
   const path = relative(root, candidate);
@@ -130,7 +130,7 @@ export class DesktopProjectDataService {
     if (info.isSymbolicLink() || !info.isFile()) throw new Error("Project file must be a regular non-symbolic-link file.");
     const canonical = realpathSync(path);
     if (!within(root, canonical)) throw new Error("Project file resolves outside the Project directory.");
-    const descriptor = openSync(canonical, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const descriptor = openNoFollowSync(canonical, constants.O_RDONLY);
     try {
       const opened = fstatSync(descriptor);
       const current = lstatSync(path);

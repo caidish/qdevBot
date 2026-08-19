@@ -15,6 +15,7 @@ import {
   normalizeStationOwnedVirtualStateBridge,
   type DesktopStationSafetyProviderHost,
 } from "./station-owned-virtual-state.js";
+import { openNoFollowSync } from "./platform-filesystem.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/;
@@ -57,7 +58,7 @@ function readStablePrivateFile(path: string, label: string): Buffer {
     throw new Error(`${label} must be a private regular non-linked file.`);
   }
   if (process.platform !== "win32" && (before.mode & 0o777) !== 0o600) throw new Error(`${label} must have exact 0600 permissions.`);
-  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const descriptor = openNoFollowSync(path, constants.O_RDONLY);
   try {
     const opened = fstatSync(descriptor);
     if (opened.dev !== before.dev || opened.ino !== before.ino) throw new Error(`${label} changed while opened.`);

@@ -20,6 +20,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DesktopDataProvenanceEntry } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
+import { openNoFollowSync } from "./platform-filesystem.js";
 
 const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_PROVENANCE_LOG_BYTES = 10 * 1024 * 1024;
@@ -120,7 +121,7 @@ export class DesktopDataProvenanceService {
   } {
     this.requireOwnership(input.experimentId, input.sessionId);
     const source = this.resolveExternal(input.sourcePath, true);
-    const descriptor = openSync(source.canonical, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const descriptor = openNoFollowSync(source.canonical, constants.O_RDONLY);
     try {
       const opened = fstatSync(descriptor);
       if (!opened.isFile()) throw new Error("External data source must be a regular file.");
@@ -182,7 +183,7 @@ export class DesktopDataProvenanceService {
     let destinationDescriptor: number | null = null;
     let destinationCommitted = false;
     try {
-      sourceDescriptor = openSync(source.canonical, constants.O_RDONLY | constants.O_NOFOLLOW);
+      sourceDescriptor = openNoFollowSync(source.canonical, constants.O_RDONLY);
       const opened = fstatSync(sourceDescriptor);
       if (!opened.isFile()) throw new Error("External data source must be a regular file.");
       const current = lstatSync(source.canonical);
@@ -270,7 +271,7 @@ export class DesktopDataProvenanceService {
     if (!allowedRoots.some((root) => within(root, canonical))) {
       throw new Error("Project output resolves outside the Experiment data or artifact directory.");
     }
-    const descriptor = openSync(canonical, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const descriptor = openNoFollowSync(canonical, constants.O_RDONLY);
     try {
       const opened = fstatSync(descriptor);
       const current = lstatSync(requested);
@@ -339,7 +340,7 @@ export class DesktopDataProvenanceService {
       throw new Error("Data provenance log must be a regular non-symbolic-link file.");
     }
     if (info.size > MAX_PROVENANCE_LOG_BYTES) throw new Error("Data provenance log exceeds the 10 MiB read limit.");
-    const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const descriptor = openNoFollowSync(path, constants.O_RDONLY);
     let raw: string;
     try {
       const opened = fstatSync(descriptor);

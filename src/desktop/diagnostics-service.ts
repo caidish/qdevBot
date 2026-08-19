@@ -25,7 +25,7 @@ import {
   type DesktopRuntimeEnvironmentSummary,
 } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
-import { hasCurrentUserOwnership, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
+import { hasCurrentUserOwnership, openNoFollowSync, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const MAX_BUNDLE_SOURCE_BYTES = 50 * 1024 * 1024;
@@ -205,7 +205,7 @@ export class DesktopDiagnosticsService {
       if (info.size > MAX_LOG_BYTES) throw new Error(`Diagnostics log exceeds the 10 MiB limit: ${relative(metadataRoot, path)}`);
       total += info.size;
       if (total > MAX_BUNDLE_SOURCE_BYTES) throw new Error("Diagnostics logs exceed the 50 MiB export limit.");
-      const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const descriptor = openNoFollowSync(path, constants.O_RDONLY);
       try {
         const opened = fstatSync(descriptor);
         const current = lstatSync(path);

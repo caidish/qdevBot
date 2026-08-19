@@ -84,7 +84,7 @@ import {
   RUNTIME_CONSENT_SCHEMA,
 } from "./runtime-consent-bridge.js";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
-import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
+import { isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 90_000;
@@ -518,10 +518,7 @@ function readPinnedRegularFile(path: string, expectedSha256: string, label: stri
   if (!namedBeforeOpen.isFile() || namedBeforeOpen.isSymbolicLink()) {
     throw new Error(`${label} is not the expected regular non-symbolic-link file.`);
   }
-  const descriptor = openSync(
-    path,
-    constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0),
-  );
+  const descriptor = openNoFollowSync(path, constants.O_RDONLY | constants.O_NONBLOCK,);
   try {
     const opened = fstatSync(descriptor, { bigint: true });
     const namedBefore = lstatSync(path, { bigint: true });
@@ -568,7 +565,7 @@ function readStableRegularFile(path: string, label: string): string {
   if (!before.isFile() || before.isSymbolicLink()) {
     throw new Error(`${label} is not a regular non-symbolic-link file.`);
   }
-  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+  const descriptor = openNoFollowSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const opened = fstatSync(descriptor, { bigint: true });
     const bytes = readFileSync(descriptor);
@@ -1152,7 +1149,7 @@ export function readNotebookEvidence(projectPath: string, relativePath: string):
   if (relation === "" || relation === ".." || relation.startsWith(`..${sep}`) || isAbsolute(relation)) {
     throw new Error("Experiment notebook escaped the Project boundary.");
   }
-  const descriptor = openSync(absolutePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const descriptor = openNoFollowSync(absolutePath, constants.O_RDONLY);
   try {
     const before = fstatSync(descriptor);
     if (!before.isFile() || before.size < 2 || before.size > 16 * 1024 * 1024) {
@@ -3133,7 +3130,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (!entry || entry.isSymbolicLink() || !entry.isFile() || entry.size <= 0 || entry.size > NOTEBOOK_SAVE_STATUS_MAX_BYTES) {
         throw new Error("JupyterLab notebook-save evidence is missing or unsafe.");
       }
-      const descriptor = openSync(statusPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      const descriptor = openNoFollowSync(statusPath, constants.O_RDONLY);
       let status: unknown;
       try {
         const opened = fstatSync(descriptor);
@@ -4404,7 +4401,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (existsSync(binding.startupStatusPath)) {
         let descriptor: number | null = null;
         try {
-          descriptor = openSync(binding.startupStatusPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+          descriptor = openNoFollowSync(binding.startupStatusPath, constants.O_RDONLY);
           const stat = fstatSync(descriptor);
           if (!stat.isFile() || stat.size <= 0 || stat.size > CONTROL_STARTUP_STATUS_MAX_BYTES) {
             throw new Error("Control runtime startup status is not a bounded regular file.");

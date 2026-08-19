@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 const roots: string[] = [];
 
@@ -26,8 +27,8 @@ describe("DesktopCredentialStore", () => {
       authorization: "Bearer private",
       "x-lab-key": "abc",
     });
-    if (process.platform !== "win32") expect(statSync(root).mode & 0o777).toBe(0o700);
-    if (process.platform !== "win32") expect(statSync(store.path).mode & 0o777).toBe(0o600);
+    expectPrivateMode(root, 0o700);
+    expectPrivateMode(store.path, 0o600);
   });
 
   it("reloads under the write lock so two store instances do not lose credentials", () => {
@@ -66,7 +67,7 @@ describe("DesktopCredentialStore", () => {
     writeFileSync(store.path, '{"schemaVersion":1,"stationEndpoints":{"bad":{"headers":{"authorization":"secret"},"createdAt":"never"}}}\n', "utf8");
     chmodSync(store.path, 0o666);
     expect(() => store.hasStationEndpoint("bad")).toThrow(/invalid reference/i);
-    if (process.platform !== "win32") expect(statSync(store.path).mode & 0o777).toBe(0o600);
+    expectPrivateMode(store.path, 0o600);
 
     rmSync(store.path);
     const target = join(root, "elsewhere.json");

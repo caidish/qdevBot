@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopSupervisorBridge } from "../../desktop/extension/src/supervisor-bridge";
 import { DESKTOP_SCHEMA_VERSION, type DesktopResponse } from "../../src/desktop/contract";
 import { startDesktopSupervisorServer, type DesktopSupervisorServer } from "../../src/desktop/supervisor-server";
+import { expectPrivateMode } from "../desktop/private-mode-support.js";
 
 const roots: string[] = [];
 const supervisors: DesktopSupervisorServer[] = [];
@@ -68,7 +69,7 @@ describe("Desktop persistent supervisor bridge", () => {
     await first.start();
     const daemonPid = first.pid;
     expect(daemonPid).toBe(process.pid);
-    if (process.platform !== "win32") expect(statSync(supervisor.pidPath).mode & 0o777).toBe(0o600);
+    expectPrivateMode(supervisor.pidPath, 0o600);
     expect((await first.request({
       schemaVersion: DESKTOP_SCHEMA_VERSION,
       requestId: "first-client",

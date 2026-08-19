@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { DesktopRuntimeEnvironmentService, resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 function makeEnvironment(root: string, name: string): string {
   const path = join(root, name);
@@ -204,7 +205,7 @@ describe.runIf(process.platform !== "win32")("DesktopRuntimeEnvironmentService",
     });
 
     expect(service.select("conda", conda)).toMatchObject({ selected: true, status: "ready", path: conda });
-    if (process.platform !== "win32") expect(statSync(service.selectionPath).mode & 0o777).toBe(0o600);
+    expectPrivateMode(service.selectionPath, 0o600);
     expect(JSON.parse(readFileSync(service.selectionPath, "utf8"))).toEqual({
       schemaVersion: 1,
       selected: { kind: "conda", path: conda },

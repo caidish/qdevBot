@@ -16,7 +16,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse, stringify } from "yaml";
 import type { DesktopStationDriverEvidence } from "./contract.js";
-import { fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncFile, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 const MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const CLASS_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -59,7 +59,7 @@ function readStableFile(path: string, root: string, limit: number, label: string
   if (!named.isFile() || named.isSymbolicLink() || named.size < 1 || named.size > limit) {
     throw new Error(`${label} is not a bounded regular file.`);
   }
-  const descriptor = openSync(resolved, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const descriptor = openNoFollowSync(resolved, constants.O_RDONLY);
   try {
     const opened = fstatSync(descriptor);
     const bytes = readFileSync(descriptor);

@@ -24,7 +24,7 @@ import {
   type DesktopStationSafetyAuthorizationReceipt,
   type DesktopStationSafetyProviderAuthority,
 } from "./station-safety-provider-registry.js";
-import { hasCurrentUserOwnership } from "./platform-filesystem.js";
+import { hasCurrentUserOwnership, openNoFollowSync } from "./platform-filesystem.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const KEY_FILE = ".station-safety-host-key";
@@ -88,7 +88,7 @@ function requirePrivateFile(path: string, label: string): void {
 
 function readPrivateFile(path: string, label: string): string {
   requirePrivateFile(path, label);
-  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const descriptor = openNoFollowSync(path, constants.O_RDONLY);
   try {
     const opened = fstatSync(descriptor);
     const current = lstatSync(path);

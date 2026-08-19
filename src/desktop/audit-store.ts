@@ -15,6 +15,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { DesktopAuditEntry } from "./contract.js";
+import { openNoFollowSync } from "./platform-filesystem.js";
 
 const SECRET_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const MAX_DETAILS_BYTES = 64 * 1024;
@@ -137,7 +138,7 @@ export class DesktopAuditStore {
     if (options.sessionId !== undefined && (!options.sessionId.trim() || options.sessionId.length > 200)) {
       throw new Error("Audit Session filter must contain 1 to 200 characters.");
     }
-    const descriptor = openSync(this.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const descriptor = openNoFollowSync(this.path, constants.O_RDONLY);
     let raw: string;
     try {
       const opened = fstatSync(descriptor);

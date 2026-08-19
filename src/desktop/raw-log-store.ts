@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
-import { hasCurrentUserOwnership } from "./platform-filesystem.js";
+import { hasCurrentUserOwnership, openNoFollowSync } from "./platform-filesystem.js";
 
 export const DESKTOP_RAW_LOG_SOURCES = [
   "agent",
@@ -278,7 +278,7 @@ export class DesktopRawLogStore {
   } {
     const path = this.pathFor(source);
     this.requireSafeStream(path);
-    const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const descriptor = openNoFollowSync(path, constants.O_RDONLY);
     try {
       const opened = fstatSync(descriptor);
       const current = lstatSync(path);

@@ -25,6 +25,7 @@ import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import { DesktopStationSafetyProviderPackageService } from "../../src/desktop/station-safety-provider-package-service.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStationVerifiedRevisionBundle } from "../../src/desktop/station-profile-revision-service.js";
+import { expectPrivateMode } from "./private-mode-support.js";
 
 const roots: string[] = [];
 
@@ -608,9 +609,9 @@ describe("public reviewed Station safety provider package management", () => {
     });
     const targetPath = join(configDirectory, "station-safety", "providers", providerId, providerRevision);
     expect(lstatSync(targetPath).isSymbolicLink()).toBe(false);
-    if (process.platform !== "win32") expect(statSync(targetPath).mode & 0o777).toBe(0o700);
-    if (process.platform !== "win32") expect(statSync(join(targetPath, "manifest.json")).mode & 0o777).toBe(0o600);
-    if (process.platform !== "win32") expect(statSync(join(targetPath, "provider.mjs")).mode & 0o777).toBe(0o600);
+    expectPrivateMode(targetPath, 0o700);
+    expectPrivateMode(join(targetPath, "manifest.json"), 0o600);
+    expectPrivateMode(join(targetPath, "provider.mjs"), 0o600);
     expect(readFileSync(join(targetPath, "manifest.json"))).toEqual(readFileSync(join(sourcePath, "manifest.json")));
     expect(readFileSync(join(targetPath, "provider.mjs"))).toEqual(readFileSync(join(sourcePath, "provider.mjs")));
     expect(readdirSync(join(configDirectory, "station-safety", "providers", providerId)))

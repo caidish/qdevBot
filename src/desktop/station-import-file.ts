@@ -10,6 +10,7 @@ import {
 import { basename, dirname, isAbsolute } from "node:path";
 import { TextDecoder } from "node:util";
 import koffi from "koffi";
+import { openNoFollowSync } from "./platform-filesystem.js";
 
 interface PosixOpenAtApi {
   openAt: (directoryDescriptor: number, name: string, flags: number, mode: number) => number;
@@ -61,7 +62,7 @@ export function pinStationImportFile(
   try {
     const parentBefore = lstatSync(canonicalParent);
     if (!parentBefore.isDirectory() || parentBefore.isSymbolicLink()) throw new Error(`${label} parent is unsafe.`);
-    directoryDescriptor = openSync(canonicalParent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    directoryDescriptor = openNoFollowSync(canonicalParent, constants.O_RDONLY | constants.O_DIRECTORY);
     const pinnedParent = fstatSync(directoryDescriptor);
     if (
       !pinnedParent.isDirectory() || pinnedParent.dev !== parentBefore.dev || pinnedParent.ino !== parentBefore.ino ||
