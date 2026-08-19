@@ -150,6 +150,9 @@ python-json-logger==4.1.0
 python-multipart==0.0.32
 pyvisa==1.16.2
 pywin32==311; sys_platform == "win32"
+# keyring 25.7.0 uses pywin32-ctypes for its Windows backend, so like
+# multipyvu it is absent from a macOS resolution. No dependencies of its own.
+pywin32-ctypes==0.2.3; sys_platform == "win32"
 pywinpty==3.0.2; sys_platform == "win32"
 pyyaml==6.0.3
 pyzmq==27.1.0
