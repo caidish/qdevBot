@@ -16,7 +16,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse, stringify } from "yaml";
 import type { DesktopStationDriverEvidence } from "./contract.js";
-import { renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
 
 const MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const CLASS_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -90,8 +90,7 @@ function persistAsset(assetRoot: string, sourcePath: string, bytes: Buffer): { p
   const temporary = join(directory, `.${basename(sourcePath)}.${process.pid}.tmp`);
   try {
     writeFileSync(temporary, bytes, { flag: "wx", mode: 0o600 });
-    const descriptor = openSync(temporary, "r");
-    try { fsyncSync(descriptor); } finally { closeSync(descriptor); }
+    fsyncFile(temporary);
     renameReplaceSync(temporary, target);
     chmodSync(target, 0o600);
   } catch (error) {

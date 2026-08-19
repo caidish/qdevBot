@@ -1,10 +1,7 @@
 import {
-  closeSync,
   existsSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -22,7 +19,7 @@ import {
   runDesktopProtocolConnection,
   type DesktopRequestHandler,
 } from "./server.js";
-import { applyPrivateMode, fsyncDirectory, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
 
 export interface DesktopSupervisorServerOptions extends Omit<DesktopAdapterOptions, "emitEvent"> {
   runtimeDirectory?: string;
@@ -72,12 +69,7 @@ function writePidFile(runtimeDirectory: string, pidPath: string): void {
   }
   const temporary = join(runtimeDirectory, `.qdevbot-desktop.${process.pid}.${randomUUID()}.pid.tmp`);
   writeFileSync(temporary, `${process.pid}\n`, { encoding: "utf8", mode: 0o600 });
-  const descriptor = openSync(temporary, "r");
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
+  fsyncFile(temporary);
   renameReplaceSync(temporary, pidPath);
   applyPrivateMode(pidPath, 0o600);
   fsyncDirectory(runtimeDirectory);
@@ -96,12 +88,7 @@ function writeBuildFile(runtimeDirectory: string, buildPath: string, buildId: st
     encoding: "utf8",
     mode: 0o600,
   });
-  const descriptor = openSync(temporary, "r");
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
+  fsyncFile(temporary);
   renameReplaceSync(temporary, buildPath);
   applyPrivateMode(buildPath, 0o600);
 }

@@ -30,6 +30,19 @@ export function fsyncDirectory(path: string): void {
   }
 }
 
+/** Durably flush a file we just wrote. Windows `FlushFileBuffers` requires the
+ * handle to carry write access, so a descriptor opened "r" — which is all POSIX
+ * needs — fails with EPERM. Open read-write there instead. Callers own the file
+ * (mode 0600), so requesting write access grants nothing new. */
+export function fsyncFile(path: string): void {
+  const descriptor = openSync(path, process.platform === "win32" ? "r+" : "r");
+  try {
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 /** Windows environment variable names are case-insensitive. `process.env` honours
  * that natively, but an explicitly supplied record does not, so fold the keys. */
 function caseFoldedEnvironment(environment: NodeJS.ProcessEnv): Map<string, string> {

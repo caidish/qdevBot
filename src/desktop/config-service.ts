@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ModelConfig, ProviderConfig } from "../config.js";
-import { renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
 
 const DEFAULT_MODEL_CONFIG: ModelConfig = {
   defaultModel: "anthropic/claude-sonnet-4-5",
@@ -336,12 +336,7 @@ export class DesktopConfigService {
   private saveUnlocked(config: ModelConfig): void {
     const temporary = `${this.modelConfigPath}.${process.pid}.${randomUUID()}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    const descriptor = openSync(temporary, "r");
-    try {
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
-    }
+    fsyncFile(temporary);
     renameReplaceSync(temporary, this.modelConfigPath);
     chmodSync(this.modelConfigPath, 0o600);
     if (process.platform !== "win32") {

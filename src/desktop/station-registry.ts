@@ -35,7 +35,7 @@ import {
   simulatedStationControlDescriptor,
 } from "./simulated-station-provider.js";
 import type { DesktopImportedDriverCandidate } from "./station-import-preparation-service.js";
-import { renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
 
 export interface DesktopFrozenDriverSource {
   relativePath: string;
@@ -234,14 +234,6 @@ function fsyncDirectory(path: string): void {
   }
 }
 
-function fsyncFile(path: string): void {
-  const descriptor = openSync(path, "r");
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-}
 
 function descriptorIdentity(descriptor: DesktopStationControlDescriptorV1) {
   return {
