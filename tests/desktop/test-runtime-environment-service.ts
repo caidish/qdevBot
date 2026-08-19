@@ -132,7 +132,14 @@ function makeFingerprintService(root: string, conda: string, overrides: Construc
   return service;
 }
 
-describe("DesktopRuntimeEnvironmentService", () => {
+// POSIX-only fixtures. makeEnvironment builds <env>/bin/python and the managed
+// release test builds the bin/python shell shim plus a venv/bin/python symlink.
+// Windows uses a different layout entirely — venv\\Scripts\\python.exe with no shim,
+// and Conda puts python.exe at the environment root rather than under Scripts — so
+// these fixtures describe a layout the Windows code path correctly refuses.
+// Windows coverage for resolveSelectedPythonLayout and Conda/venv discovery still
+// has to be written against real Windows-shaped fixtures; see TODO.md.
+describe.runIf(process.platform !== "win32")("DesktopRuntimeEnvironmentService", () => {
   it("recognizes only the exact packaged managed-runtime launcher layout", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-layout-"));
     const release = join(root, "release");
