@@ -24,7 +24,7 @@ import {
 import { arch, homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
-import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 export interface DesktopManagedRuntimeManifest {
   schemaVersion: 1;
@@ -440,7 +440,7 @@ export class DesktopManagedRuntimeService {
     const visit = (directory: string) => {
       for (const name of readdirSync(directory)) {
         const path = join(directory, name);
-        const itemPath = relative(root, path).split(sep).join("/");
+        const itemPath = toPosixRelativePath(relative(root, path));
         const info = lstatSync(path);
         if (info.isDirectory()) {
           visit(path);

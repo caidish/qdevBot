@@ -27,7 +27,7 @@ import type {
   DesktopSessionStatus,
   DesktopSessionSummary,
 } from "./contract.js";
-import { renameReplaceSync } from "./platform-filesystem.js";
+import { renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 interface ProjectMetadata extends DesktopProjectSummary {
   metadataVersion: 1;
@@ -314,7 +314,7 @@ export class DesktopProjectStore {
       const experiment: DesktopExperimentSummary = {
         experimentId,
         name,
-        mainNotebook: relative(this.projectPath, notebookPath),
+        mainNotebook: toPosixRelativePath(relative(this.projectPath, notebookPath)),
         stationSnapshotId: input.stationSnapshotId,
         stationId: input.stationId,
         sessions: [],

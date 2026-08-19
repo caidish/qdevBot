@@ -20,7 +20,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DesktopDataProvenanceEntry } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
-import { openNoFollowSync } from "./platform-filesystem.js";
+import { openNoFollowSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_PROVENANCE_LOG_BYTES = 10 * 1024 * 1024;
@@ -234,7 +234,7 @@ export class DesktopDataProvenanceService {
         sourcePath: source.canonical,
         sourceModifiedAt: opened.mtime.toISOString(),
         sourceSize: opened.size,
-        destinationPath: relative(this.store.projectPath, destination),
+        destinationPath: toPosixRelativePath(relative(this.store.projectPath, destination)),
         copiedAt,
         sha256: digest.digest("hex"),
       });
@@ -301,7 +301,7 @@ export class DesktopDataProvenanceService {
         sessionId: input.sessionId,
         operation: "output",
         sourceKind: input.sourceKind,
-        sourcePath: relative(projectRoot, canonical),
+        sourcePath: toPosixRelativePath(relative(projectRoot, canonical)),
         sourceModifiedAt: opened.mtime.toISOString(),
         sourceSize: opened.size,
         sha256,
