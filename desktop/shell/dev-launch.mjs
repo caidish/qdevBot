@@ -61,7 +61,7 @@ async function main() {
 
   const { target: extensionPath } = install();
   const host = resolveHost();
-  const hostVersion = execFileSync(host, ["--version"], { encoding: "utf8" }).split("\n")[0];
+  const hostVersion = execFileSync(host, ["--version"], { encoding: "utf8" }).split(/\r?\n/)[0].trim();
 
   const sandbox = mkdtempSync(join(tmpdir(), "qdevbot-devlaunch-"));
   const userData = join(sandbox, "user-data");

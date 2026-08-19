@@ -1726,7 +1726,7 @@ export class DesktopStationDriverCapabilityService {
       if (outcome.kind === "unavailable") return this.failedWorkerResult(normalized, "sandbox-unavailable");
       if (outcome.kind !== "completed") return this.failedWorkerResult(normalized, "protocol-failed");
       if (outcome.code !== 0 || outcome.signal || outcome.stderr.length > 0) return this.failedWorkerResult(normalized, "protocol-failed");
-      const lines = outcome.stdout.trim().split("\n").filter(Boolean);
+      const lines = outcome.stdout.trim().split(/\r?\n/).filter(Boolean);
       if (lines.length !== 1) return this.failedWorkerResult(normalized, "protocol-failed");
       try {
         return normalizeWorkerResult(JSON.parse(lines[0]!), normalized.input.runtimeFingerprint.packages.qcodes);
@@ -1771,7 +1771,7 @@ export class DesktopStationDriverCapabilityService {
       if (outcome.code !== 0 || outcome.signal || outcome.stderr.length > 0) {
         return this.failedWorkerResult(normalized, "protocol-failed");
       }
-      const lines = outcome.stdout.trim().split("\n").filter(Boolean);
+      const lines = outcome.stdout.trim().split(/\r?\n/).filter(Boolean);
       if (lines.length !== 1) return this.failedWorkerResult(normalized, "protocol-failed");
       try {
         return normalizeWorkerResult(JSON.parse(lines[0]!), normalized.input.runtimeFingerprint.packages.qcodes);
