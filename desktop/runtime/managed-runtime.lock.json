@@ -4,7 +4,7 @@
   "arch": "arm64",
   "python": "3.12.12",
   "constraints": "managed-runtime.constraints.txt",
-  "constraintsSha256": "210dbf29f90e25f71478fb6a1bed5695c09e3c2af7ab64216d9827ec0e762f14",
+  "constraintsSha256": "91ddda5e7cbae17caca48a298748fff6833e064f01ff14300d4552b770f88575",
   "sources": {
     "instrmcp": {
       "version": "2.4.3",
