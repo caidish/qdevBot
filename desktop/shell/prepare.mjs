@@ -164,7 +164,16 @@ function verifyPatchHunkLocations(patchPath, extractDir) {
     index -= 1;
     const observed = sourceLines.slice(start, start + expected.length);
     if (JSON.stringify(observed) !== JSON.stringify(expected)) {
-      throw new Error(`Patch hunk requires an offset or has a stale preimage: ${oldPath}:${start + 1}`);
+      // Name the first differing line and show both sides quoted. Without this
+      // the message cannot distinguish a genuinely stale preimage from a
+      // whitespace or line-ending difference, which is the same failure text
+      // for very different causes.
+      const at = expected.findIndex((line, offset) => observed[offset] !== line);
+      const preview = (value) => value === undefined ? "<end of file>" : JSON.stringify(value.slice(0, 120));
+      throw new Error(
+        `Patch hunk requires an offset or has a stale preimage: ${oldPath}:${start + 1}`
+        + ` (line ${start + at + 1}: expected ${preview(expected[at])}, observed ${preview(observed[at])})`,
+      );
     }
   }
 }
