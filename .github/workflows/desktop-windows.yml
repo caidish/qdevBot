@@ -57,6 +57,43 @@ jobs:
       - name: Windows platform contract
         run: npx vitest run tests/desktop/test-windows-platform-support.ts
 
+      # A lock can name a revision that no longer exists: origin/qdevbot-desktop
+      # has twice pointed instrmcp at a SHA GitHub reports as "No commit found",
+      # which makes desktop:runtime:build impossible on every platform. The
+      # mirroring test keeps both locks equal but cannot see that. Both source
+      # repositories are public, so the default token resolves them.
+      #
+      # Deduplicate before querying and retry each lookup: the locks are mirrored,
+      # so the same pair appears twice, and a single dropped request would
+      # otherwise fail the gate for a revision that is perfectly fine.
+      - name: Managed runtime source revisions exist
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail=0
+          pairs=$(for lock in desktop/runtime/managed-runtime*.lock.json; do
+            for entry in instrmcp:caidish/instrMCP qmeasure:nanophys/MeasureIt; do
+              name=${entry%%:*}
+              echo "${entry#*:} $(node -p "require('./$lock').sources['$name'].revision") $name"
+            done
+          done | sort -u)
+          while read -r repo sha name; do
+            [ -n "$repo" ] || continue
+            ok=0
+            for attempt in 1 2 3; do
+              if gh api "repos/$repo/commits/$sha" --jq .sha >/dev/null 2>&1; then ok=1; break; fi
+              sleep 3
+            done
+            if [ "$ok" = "1" ]; then
+              echo "ok    $name  ${sha:0:12}  $repo"
+            else
+              echo "FAIL  $name  ${sha:0:12}  does not exist in $repo (3 attempts)"
+              fail=1
+            fi
+          done <<< "$pairs"
+          exit $fail
+
       # Per-platform constraint pins and the mirrored macOS/Windows lock pair.
       - name: Managed runtime build lock
         run: npx vitest run tests/desktop/test-managed-runtime-build-lock.ts
