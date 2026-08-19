@@ -34,7 +34,7 @@ import type { DesktopProjectStore } from "./project-store.js";
 import { DesktopOperationLedger, type DesktopOperationKind } from "./operation-ledger.js";
 import { RUNTIME_MAP_MAX_CELLS } from "./runtime-observability-bridge.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
-import { fsyncDirectory, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncDirectory, fsyncFile, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 const EMERGENCY_RUNTIME_CLEANUP_TIMEOUT_MS = 30_000;
 const SAFETY_VERIFICATION_TIMEOUT_MS = 5_000;
@@ -269,12 +269,7 @@ function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  const descriptor = openNoFollowSync(temporary, constants.O_RDONLY);
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
+  fsyncFile(temporary);
   renameReplaceSync(temporary, path);
   fsyncDirectory(dirname(path));
 }

@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DesktopStationSafetyReadback, DesktopStationSafetyStep } from "./station-safety-provider-registry.js";
-import { openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncFile, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 export type DesktopVirtualStateValue = string | number | boolean | null;
 
@@ -151,12 +151,7 @@ function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  const descriptor = openNoFollowSync(temporary, constants.O_RDONLY);
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
+  fsyncFile(temporary);
   renameReplaceSync(temporary, path);
 }
 

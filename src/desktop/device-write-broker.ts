@@ -16,7 +16,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname } from "node:path";
-import { fsyncDirectory, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncDirectory, fsyncFile, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 export type DesktopDeviceWriteChannel = "normal" | "privileged-safety";
 
@@ -403,12 +403,7 @@ export class DesktopDeviceWriteBroker {
   private writeState(state: PersistedDeviceWriteState): void {
     const temporary = `${this.statePath}.${process.pid}.${randomUUID()}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(state)}\n`, { encoding: "utf8", mode: 0o600 });
-    const descriptor = openNoFollowSync(temporary, constants.O_RDONLY);
-    try {
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
-    }
+    fsyncFile(temporary);
     renameReplaceSync(temporary, this.statePath);
     fsyncDirectory(dirname(this.statePath));
   }

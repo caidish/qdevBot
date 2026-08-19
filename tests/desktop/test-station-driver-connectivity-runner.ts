@@ -63,7 +63,7 @@ describe("DesktopStationDriverConnectivityRunner", () => {
       "    gettable = True",
       "    def __init__(self, record_path): self.record_path = record_path",
       "    def get(self):",
-      "        with Path(self.record_path).open('a', encoding='utf-8') as stream: stream.write('get\\n')",
+      "        with Path(self.record_path).open('a', encoding='utf-8', newline='') as stream: stream.write('get\\n')",
       "        return 'QDEV,TCP-METER,SN-7,1.0'",
       "class ReviewedTcpMeter(Instrument):",
       "    def __init__(self, name, record_path, **kwargs):",
@@ -71,7 +71,7 @@ describe("DesktopStationDriverConnectivityRunner", () => {
       "        self.record_path = record_path",
       "        self.identity = Identity(record_path)",
       "    def close(self):",
-      "        with Path(self.record_path).open('a', encoding='utf-8') as stream: stream.write('close\\n')",
+      "        with Path(self.record_path).open('a', encoding='utf-8', newline='') as stream: stream.write('close\\n')",
       "        super().close()",
       "",
     ].join("\n");

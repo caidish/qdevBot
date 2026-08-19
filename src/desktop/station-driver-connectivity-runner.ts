@@ -385,7 +385,7 @@ export class DesktopStationDriverConnectivityRunner {
           if (code !== 0 || signal || stderr.length > 0) {
             return rejectPromise(new Error("Reviewed driver parameter read failed in the selected runtime."));
           }
-          const lines = stdout.toString("utf8").trim().split("\n").filter(Boolean);
+          const lines = stdout.toString("utf8").trim().split(/\r?\n/).filter(Boolean);
           if (lines.length !== 1) return rejectPromise(new Error("Reviewed driver parameter read returned an invalid protocol response."));
           try {
             const parsed = JSON.parse(lines[0]!) as { value?: unknown };

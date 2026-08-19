@@ -226,13 +226,18 @@ function verifyReusableBuiltHost({ appPath, cacheDir, manifestPath, prepared }) 
   if (
     previous.codeOssCommit !== prepared.pin.commit
     || previous.preparedSourceSha256 !== prepared.preparedSourceSha256
-    || previous.appDirectory !== relative(cacheDir, appPath)
+    || previous.appDirectory !== manifestRelativePath(cacheDir, appPath)
   ) {
     throw new Error("Reusable packaged host does not match the current prepared Code - OSS source.");
   }
   if (previous.appSha256 !== sha256Tree(appPath)) {
     throw new Error("Reusable packaged host bytes do not match the previous package manifest.");
   }
+}
+
+/** Manifest paths are evidence: they must not depend on the host separator. */
+function manifestRelativePath(from, to) {
+  return relative(from, to).split(sep).join("/");
 }
 
 function packageDesktop(options, targetPlatform) {
@@ -387,7 +392,7 @@ function packageDesktop(options, targetPlatform) {
     qdevbotTree: sourceEvidence.tree,
     releaseRegistrySha256: sourceEvidence.releaseRegistrySha256,
     releaseOraclePlanSha256: sourceEvidence.releaseOraclePlanSha256,
-    appDirectory: relative(prepared.cacheDir, appPath),
+    appDirectory: manifestRelativePath(prepared.cacheDir, appPath),
     appSha256: sha256Tree(appPath),
     patches: prepared.stamp.patches,
     preparedSourceSha256: prepared.preparedSourceSha256,

@@ -35,7 +35,10 @@ export function fsyncDirectory(path: string): void {
  * needs — fails with EPERM. Open read-write there instead. Callers own the file
  * (mode 0600), so requesting write access grants nothing new. */
 export function fsyncFile(path: string): void {
-  const descriptor = openSync(path, process.platform === "win32" ? "r+" : "r");
+  // Route through openNoFollowSync so flushing a file does not quietly become
+  // the one place that still follows a symlink, and ask for read-write on
+  // Windows because FlushFileBuffers rejects a read-only handle.
+  const descriptor = openNoFollowSync(path, process.platform === "win32" ? constants.O_RDWR : constants.O_RDONLY);
   try {
     fsyncSync(descriptor);
   } finally {
