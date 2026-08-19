@@ -16,6 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type {
   DesktopMcpEndpoint,
+  DesktopLibraryAction,
   DesktopStationControlDescriptorV1,
   DesktopStationDriverProbeEvidence,
   DesktopStationDriverProbeReceipt,
@@ -431,6 +432,21 @@ export class DesktopStationRegistry {
 
   /** Persist content that the Station draft service has already validated. */
   persistValidatedProfile(input: PersistValidatedStationInput): DesktopStationRecord {
+    if (input.origin === "import") {
+      const profileHash = hashText(input.stationYaml);
+      const controlDescriptorHash = input.controlDescriptor
+        ? hashText(`${JSON.stringify(input.controlDescriptor, null, 2)}\n`)
+        : undefined;
+      const existing = this.list().find((record) =>
+        record.origin === "import" &&
+        record.name === input.name &&
+        record.profileHash === profileHash &&
+        record.controlDescriptorHash === controlDescriptorHash &&
+        !record.archivedAt &&
+        !record.deletedAt
+      );
+      if (existing) return existing;
+    }
     return this.persistProfileAtId(input, randomUUID());
   }
 
@@ -936,6 +952,29 @@ export class DesktopStationRegistry {
     return record;
   }
 
+  manage(stationId: string, action: DesktopLibraryAction): DesktopStationRecord {
+    if (!["pin", "unpin", "archive", "delete", "restore"].includes(action)) {
+      throw new Error("Unsupported Station management action.");
+    }
+    const record = this.get(stationId);
+    const timestamp = new Date().toISOString();
+    if (action === "pin") record.pinned = true;
+    else if (action === "unpin") delete record.pinned;
+    else if (action === "archive") {
+      record.archivedAt = timestamp;
+      delete record.deletedAt;
+    } else if (action === "delete") {
+      record.deletedAt = timestamp;
+      delete record.archivedAt;
+      delete record.pinned;
+    } else {
+      delete record.archivedAt;
+      delete record.deletedAt;
+    }
+    this.writeRecord(join(this.registryPath, stationId), record);
+    return record;
+  }
+
   get(stationId: string): DesktopStationRecord {
     if (!STATION_ID_PATTERN.test(stationId)) throw new Error("Station ID is invalid.");
     const stationPath = join(this.registryPath, stationId);
@@ -950,7 +989,10 @@ export class DesktopStationRegistry {
     const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<DesktopStationRecord>;
     if (
       !raw.stationId || raw.stationId !== stationId || !raw.name || !raw.profilePath || !raw.profileHash ||
-      (raw.origin !== undefined && !STATION_ORIGINS.has(raw.origin))
+      (raw.origin !== undefined && !STATION_ORIGINS.has(raw.origin)) ||
+      (raw.pinned !== undefined && typeof raw.pinned !== "boolean") ||
+      (raw.archivedAt !== undefined && typeof raw.archivedAt !== "string") ||
+      (raw.deletedAt !== undefined && typeof raw.deletedAt !== "string")
     ) {
       throw new Error(`Station registry record is invalid: ${stationId}`);
     }

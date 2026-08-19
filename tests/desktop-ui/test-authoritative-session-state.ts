@@ -76,6 +76,29 @@ function setup() {
 }
 
 describe("authoritative per-Session view projection", () => {
+  it("keeps live events and Agent actions bound to the visibly selected Session after routing drift", async () => {
+    const { experiment, first, second, transport, client, store } = setup();
+    await store.bootstrap();
+    await vi.waitFor(() => expect(store.getState().viewBySession[first.sessionId]?.hydrated).toBe(true));
+    client.setSessionContext(second.sessionId);
+
+    transport.emitForSession("agent.tool.started", {
+      toolCallId: "visible-tool",
+      name: "instrmcp",
+      input: { tool: "qcodes_instrument_info" },
+    }, { experimentId: experiment.experimentId, sessionId: first.sessionId });
+
+    expect(store.getState().stream.find((item) => item.kind === "tool")).toMatchObject({
+      toolCallId: "visible-tool",
+      status: "running",
+    });
+    await store.sendPrompt("continue the visible experiment");
+    const prompt = vi.mocked(transport.request).mock.calls
+      .map(([request]) => request)
+      .findLast((request) => request.method === "prompt");
+    expect(prompt?.sessionId).toBe(first.sessionId);
+  });
+
   it("rehydrates an active failed InstrMCP runtime into an explicit recovery action", async () => {
     const project = fixtureProject();
     const experiment = project.experiments[0]!;
@@ -102,6 +125,9 @@ describe("authoritative per-Session view projection", () => {
       component: "InstrMCP",
       summary: "The restored control Session has a failed InstrMCP connection.",
       recoverable: true,
+      experimentId: experiment.experimentId,
+      sessionId: session.sessionId,
+      recovering: false,
     });
     await store.recoverRuntime();
     expect(requestSpy.mock.calls.find(([request]) => request.method === "runtime.recover")?.[0].payload)

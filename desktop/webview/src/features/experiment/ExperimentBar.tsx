@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   DesktopResponsePayloads,
   DesktopStationHealth,
@@ -6,6 +6,11 @@ import type {
 } from "../../../../../src/desktop/contract";
 import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
 import { useModalFocusTrap } from "../../accessibility/useModalFocusTrap";
+import {
+  partitionStationRevisions,
+  stationRevisionTime,
+  supersededStationImportIds,
+} from "../station/station-revisions";
 
 /**
  * Experiment lifecycle controls: create, and start control or analysis
@@ -32,6 +37,24 @@ export function ExperimentBar() {
   } | null>(null);
   const [switchLoading, setSwitchLoading] = useState(false);
   const [preserveState, setPreserveState] = useState(false);
+  const startControlRef = useRef<HTMLButtonElement>(null);
+  const previousControlOwnerRef = useRef(runtime?.controlExperimentId);
+
+  useEffect(() => {
+    const previousOwner = previousControlOwnerRef.current;
+    const currentOwner = runtime?.controlExperimentId;
+    previousControlOwnerRef.current = currentOwner;
+    if (!previousOwner || currentOwner) return;
+
+    const timer = window.setTimeout(() => {
+      const active = document.activeElement;
+      const focusIsUnclaimed = !active || active === document.body || active === document.documentElement;
+      if (focusIsUnclaimed && !startControlRef.current?.disabled) {
+        startControlRef.current?.focus({ preventScroll: true });
+      }
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [runtime?.controlExperimentId]);
 
   const experiment = project?.experiments.find((candidate) => candidate.experimentId === selection.experimentId) ?? null;
   if (!project) return null;
@@ -44,6 +67,8 @@ export function ExperimentBar() {
       ? "This Experiment has no Station."
       : !selectedStation
         ? "The selected Station is no longer available in the Station Library."
+        : selectedStation.archivedAt || selectedStation.deletedAt
+          ? "Restore the selected Station in the Station Library before starting control."
         : selectedStation.controlReadiness !== "ready"
           ? `${selectedStation.name} is ${selectedStation.controlReadiness}; complete its safety and execution-trust review before starting control.`
           : null
@@ -118,6 +143,7 @@ export function ExperimentBar() {
         {experiment && (
           <>
             <button
+              ref={startControlRef}
               className="qdb-button"
               onClick={() => void startControl()}
               disabled={switchLoading || Boolean(controlBlockedReason) || Boolean(experimentStart)}
@@ -135,9 +161,18 @@ export function ExperimentBar() {
                 {controlBlockedReason}
               </span>
             )}
-            <button className="qdb-button" onClick={startAnalysis} disabled={Boolean(experimentStart)} data-testid="exp-start-analysis">
-              {experimentStart?.kernelMode === "analysis" ? "Starting analysis…" : "Start analysis"}
+            <button
+              className="qdb-button"
+              onClick={startAnalysis}
+              disabled={Boolean(experimentStart)}
+              aria-describedby="experiment-analysis-help"
+              data-testid="exp-start-analysis"
+            >
+              {experimentStart?.kernelMode === "analysis" ? "Opening data analysis…" : "Analyze saved data"}
             </button>
+            <span id="experiment-analysis-help" className="qdb-expbar-meta qdb-expbar-analysis-help">
+              Optional: opens a separate notebook Session with no instrument access. It is not a required step after an experiment.
+            </span>
           </>
         )}
       </div>
@@ -230,11 +265,11 @@ export function ExperimentBar() {
 
       {confirmAnalysis && experiment && (
         <div className="qdb-dialog-backdrop" role="presentation">
-          <div className="qdb-dialog" role="alertdialog" aria-label="Start analysis kernel" data-testid="analysis-confirm">
-            <h3>Start an analysis kernel?</h3>
+          <div className="qdb-dialog" role="alertdialog" aria-label="Open data analysis Session" data-testid="analysis-confirm">
+            <h3>Analyze saved data without instruments?</h3>
             <p>
-              Experiment <code>{runtime?.controlExperimentId}</code> currently controls the instruments. An analysis
-              kernel loads <b>no Station, no QCoDeS instruments, and no InstrMCP</b> — it cannot touch hardware.
+              Experiment <code>{runtime?.controlExperimentId}</code> currently controls the instruments. This optional
+              Session opens notebooks and saved data with <b>no Station, no QCoDeS instruments, and no InstrMCP</b> — it cannot touch hardware.
             </p>
             <label className="qdb-dialog-check">
               <input
@@ -267,7 +302,7 @@ export function ExperimentBar() {
                 }}
                 data-testid="analysis-confirm-yes"
               >
-                Start analysis kernel
+                Open without instruments
               </button>
               <button className="qdb-button" onClick={() => setConfirmAnalysis(false)} data-testid="analysis-confirm-no">
                 Cancel
@@ -332,11 +367,6 @@ export function ExperimentBar() {
   );
 }
 
-function stationRevisionTime(station: DesktopStationSummary): number {
-  const value = station.promotion?.promotedAt;
-  return value ? Date.parse(value) || 0 : 0;
-}
-
 function stationReadinessRank(station: DesktopStationSummary): number {
   return ["ready", "driver-unverified", "provider-unavailable", "missing-safety", "invalid"]
     .indexOf(station.controlReadiness);
@@ -346,23 +376,10 @@ function preferredExperimentStations(stations: DesktopStationSummary[]): {
   current: DesktopStationSummary[];
   older: DesktopStationSummary[];
 } {
-  const byName = new Map<string, DesktopStationSummary[]>();
-  for (const station of stations) {
-    const group = byName.get(station.name) ?? [];
-    group.push(station);
-    byName.set(station.name, group);
-  }
-  const current: DesktopStationSummary[] = [];
-  const older: DesktopStationSummary[] = [];
-  for (const group of byName.values()) {
-    group.sort((left, right) => (
-      stationReadinessRank(left) - stationReadinessRank(right)
-      || stationRevisionTime(right) - stationRevisionTime(left)
-      || left.stationId.localeCompare(right.stationId)
-    ));
-    current.push(group[0]!);
-    older.push(...group.slice(1));
-  }
+  const supersededImports = supersededStationImportIds(stations);
+  const { current, previous: older } = partitionStationRevisions(
+    stations.filter((station) => !supersededImports.has(station.stationId)),
+  );
   const byNameThenReadiness = (left: DesktopStationSummary, right: DesktopStationSummary) => (
     left.name.localeCompare(right.name)
     || stationReadinessRank(left) - stationReadinessRank(right)

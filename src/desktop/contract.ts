@@ -12,6 +12,7 @@ import type {
 import type {
   DesktopInstalledPackageDriverCapabilityInventoryV1,
   DesktopInstalledPackageDriverObservedParameterReviewV1,
+  DesktopInstalledPackageDriverReviewedCapability,
   DesktopStationDriverCapabilityInventoryV1,
   DesktopStationDriverObservedParameterReviewV1,
   DesktopStationDriverReviewedCapability,
@@ -47,7 +48,13 @@ export interface DesktopInstrMcpConfiguration {
   available: boolean;
   connected: boolean;
   tools: Array<{ name: string; description: string; enabled: boolean; policyLocked: boolean }>;
-  instruments: Array<{ name: string; type?: string; parameters?: string[] }>;
+  instruments: Array<{
+    name: string;
+    type?: string;
+    /** Executable QCoDeS parameter paths, never display aliases. */
+    parameters?: string[];
+    parameterMetadata?: Record<string, { alias?: string; label?: string; unit?: string }>;
+  }>;
   paramFilter: DesktopInstrMcpParamFilter;
 }
 export type DesktopSessionStatus =
@@ -88,6 +95,9 @@ export interface DesktopStationSummary {
   driverProbe?: DesktopStationDriverProbeEvidence;
   executionTrustStatus?: "missing" | "authorized" | "stale" | "bundled-pinned";
   driverExecutionAuthorization?: DesktopStationDriverExecutionAuthorization;
+  pinned?: boolean;
+  archivedAt?: string;
+  deletedAt?: string;
 }
 
 export interface DesktopStationDetail {
@@ -234,7 +244,16 @@ export interface DesktopStationDriverExecutionTrustReview {
     version: string;
     moduleName: string;
     className: string;
+    moduleRelativePath: string;
+    moduleSourceSha256: string;
+    moduleSourceSize: number;
+    source: string;
+    staticScan: DesktopStationDriverStaticScanV2;
     capabilities: DesktopStationProfilePackageDriverBinding["capabilities"];
+    reviewedCapabilities: Array<{
+      instrumentName: string;
+      allowedParameterPaths: string[];
+    }>;
   }>;
 }
 
@@ -493,7 +512,31 @@ export interface DesktopStationControlDescriptorV1 {
     finalizationSummary: string;
     finalReadbacks: Array<{ instrument: string; parameter: string }>;
     preserveStateSupported: boolean;
+    /**
+     * Optional plan executed by QDevBot's bundled constrained QCoDeS safety
+     * provider. External provider packages must not use this field.
+     */
+    safetyPlan?: DesktopDeclarativeStationSafetyPlanV1;
   };
+}
+
+export type DesktopDeclarativeSafetyValue = string | number | boolean | null;
+
+export interface DesktopDeclarativeStationSafetyActionV1 {
+  instrument: string;
+  parameter: string;
+  safeValue: DesktopDeclarativeSafetyValue;
+  /** QCoDeS step size used while moving a numeric parameter to safeValue. */
+  rampStep?: number;
+  /** Delay between QCoDeS ramp steps. */
+  interDelaySeconds?: number;
+  /** Allowed absolute readback error for numeric safe values. */
+  tolerance?: number;
+}
+
+export interface DesktopDeclarativeStationSafetyPlanV1 {
+  schemaVersion: "qdevbot.declarative-safety-plan/1";
+  actions: DesktopDeclarativeStationSafetyActionV1[];
 }
 
 /** Backend-owned scope for one control Session's optional identity-query consent. */
@@ -1050,6 +1093,9 @@ export interface DesktopSessionSummary {
   qdevbotSessionRef?: string;
   startedAt: string;
   endedAt?: string;
+  pinned?: boolean;
+  archivedAt?: string;
+  deletedAt?: string;
 }
 
 export type DesktopSessionViewItem =
@@ -1076,7 +1122,12 @@ export interface DesktopExperimentSummary {
   stationId?: string;
   sessions: DesktopSessionSummary[];
   createdAt: string;
+  pinned?: boolean;
+  archivedAt?: string;
+  deletedAt?: string;
 }
+
+export type DesktopLibraryAction = "pin" | "unpin" | "archive" | "delete" | "restore";
 
 export interface DesktopProjectSummary {
   projectId: string;
@@ -1496,6 +1547,7 @@ export interface DesktopRequestPayloads {
   "project.open": { path: string; initializeIfNeeded?: boolean };
   "project.close": { projectId: string; confirmStop?: boolean };
   "project.recent.list": Record<string, never>;
+  "project.recent.manage": { projectId: string; path: string; action: DesktopLibraryAction };
   "tutorial.create": { path?: string };
   "tutorial.status": { projectId: string };
   "tutorial.prompt": { projectId: string; tutorialId: string };
@@ -1513,6 +1565,8 @@ export interface DesktopRequestPayloads {
     mainNotebook?: string;
     stationId?: string;
   };
+  "experiment.manage": { projectId: string; experimentId: string; action: DesktopLibraryAction };
+  "session.manage": { projectId: string; experimentId: string; sessionId: string; action: DesktopLibraryAction };
   "experiment.start": {
     projectId: string;
     experimentId: string;
@@ -1539,6 +1593,7 @@ export interface DesktopRequestPayloads {
   "runtime.managed.status": Record<string, never>;
   "runtime.managed.install": { repair?: boolean; confirmRepair?: boolean };
   "station.import": { projectId?: string; sourcePath: string; name?: string };
+  "station.manage": { stationId: string; action: DesktopLibraryAction };
   "station.list": { projectId?: string };
   "station.endpoint.add": { name: string; endpoint: DesktopMcpEndpoint };
   "station.assistant.catalog": Record<string, never>;
@@ -1695,6 +1750,11 @@ export interface DesktopRequestPayloads {
   "project.files.read": { projectId: string; relativePath: string };
   "dashboard.layout.get": { projectId: string; experimentId: string };
   "dashboard.layout.save": { projectId: string; experimentId: string; layout: DesktopDashboardLayout };
+  "dashboard.readbacks.set": {
+    projectId: string;
+    experimentId: string;
+    readbacks: Array<{ instrument: string; parameter: string }>;
+  };
   "dashboard.template.list": { projectId: string };
   "dashboard.template.save": {
     projectId: string;
@@ -1797,8 +1857,18 @@ export interface DesktopResponsePayloads {
   "project.open": { project: DesktopProjectSummary };
   "project.close": { closed: true };
   "project.recent.list": {
-    projects: Array<{ projectId: string; name: string; path: string; lastOpenedAt: string; available: boolean }>;
+    projects: Array<{
+      projectId: string;
+      name: string;
+      path: string;
+      lastOpenedAt: string;
+      available: boolean;
+      pinned?: boolean;
+      archivedAt?: string;
+      deletedAt?: string;
+    }>;
   };
+  "project.recent.manage": { project: DesktopResponsePayloads["project.recent.list"]["projects"][number] };
   "tutorial.create": {
     project: DesktopProjectSummary;
     experiment: DesktopExperimentSummary;
@@ -1810,6 +1880,8 @@ export interface DesktopResponsePayloads {
   "tutorial.recovery.demonstrate": { runtime: DesktopRuntimeStatus };
   "tutorial.delete": { deleted: true; recoverable: true; recoveryPath: string };
   "experiment.create": { experiment: DesktopExperimentSummary };
+  "experiment.manage": { experiment: DesktopExperimentSummary };
+  "session.manage": { session: DesktopSessionSummary };
   "experiment.start": {
     session: DesktopSessionSummary;
     runtime: DesktopRuntimeStatus;
@@ -1867,6 +1939,7 @@ export interface DesktopResponsePayloads {
     environment: DesktopRuntimeEnvironmentSummary;
   };
   "station.import": { station: DesktopStationSummary };
+  "station.manage": { station: DesktopStationSummary };
   "station.list": { stations: DesktopStationSummary[] };
   "station.endpoint.add": { station: DesktopStationSummary };
   "station.assistant.catalog": { catalog: DesktopStationAssistantCatalog };
@@ -1875,6 +1948,7 @@ export interface DesktopResponsePayloads {
   "station.assistant.import.migration.get": {
     draft: DesktopStationAssistantDraft;
     migration: DesktopStationAssistantImportMigration;
+    reviewedPackageCapabilities: DesktopInstalledPackageDriverReviewedCapability[];
   };
   "station.assistant.import.migration.apply": {
     draft: DesktopStationAssistantDraft;
@@ -1955,6 +2029,7 @@ export interface DesktopResponsePayloads {
   };
   "dashboard.layout.get": { layout: DesktopDashboardLayout | null };
   "dashboard.layout.save": { layout: DesktopDashboardLayout };
+  "dashboard.readbacks.set": { accepted: number; active: boolean };
   "dashboard.template.list": { templates: DesktopDashboardTemplate[] };
   "dashboard.template.save": { template: DesktopDashboardTemplate | null; overwriteRequired: boolean };
   "dashboard.template.apply": { layout: DesktopDashboardLayout };
@@ -2271,12 +2346,15 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "project.open": true,
   "project.close": true,
   "project.recent.list": true,
+  "project.recent.manage": true,
   "tutorial.create": true,
   "tutorial.status": true,
   "tutorial.prompt": true,
   "tutorial.recovery.demonstrate": true,
   "tutorial.delete": true,
   "experiment.create": true,
+  "experiment.manage": true,
+  "session.manage": true,
   "experiment.start": true,
   "experiment.stop": true,
   "experiment.stop.preview": true,
@@ -2293,6 +2371,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "runtime.managed.install": true,
   "station.import": true,
   "station.list": true,
+  "station.manage": true,
   "station.endpoint.add": true,
   "station.assistant.catalog": true,
   "station.assistant.draft.save": true,
@@ -2343,6 +2422,7 @@ export const DESKTOP_REQUEST_METHODS: Readonly<Record<DesktopRequestMethod, true
   "project.files.read": true,
   "dashboard.layout.get": true,
   "dashboard.layout.save": true,
+  "dashboard.readbacks.set": true,
   "dashboard.template.list": true,
   "dashboard.template.save": true,
   "dashboard.template.apply": true,

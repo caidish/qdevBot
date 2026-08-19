@@ -33,6 +33,7 @@ export function DriverAttachmentPanel() {
   const { assistant, discovery } = useDesktopState();
   const wizard = assistant.wizard;
   const [stageOpen, setStageOpen] = useState(false);
+  const [stageIntent, setStageIntent] = useState<"driver" | "device">("driver");
   const [reviewOpenId, setReviewOpenId] = useState<string | null>(null);
   const [detachConfirmId, setDetachConfirmId] = useState<string | null>(null);
   const reviewConfirmRef = useRef<HTMLButtonElement | null>(null);
@@ -98,6 +99,7 @@ export function DriverAttachmentPanel() {
     setSourceFromFile(null);
     setSourceGenerated(false);
     setFileReadState(null);
+    setStageIntent("driver");
   };
 
   /**
@@ -122,6 +124,10 @@ export function DriverAttachmentPanel() {
       setSourceGenerated(false);
       setFileReadState(null);
       if (!moduleName.trim()) setModuleName(file.name.replace(/\.py$/i, ""));
+      if (!className.trim()) {
+        const classes = [...text.matchAll(/^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/gm)].map((match) => match[1]!);
+        if (classes.length === 1) setClassName(classes[0]!);
+      }
     } catch (error) {
       setFileReadState({ status: "error", message: error instanceof Error ? error.message : String(error) });
     }
@@ -238,7 +244,7 @@ export function DriverAttachmentPanel() {
 
   return (
     <div data-testid="driver-panel">
-      <h4 className="qdb-panel-title">Driver attachments</h4>
+      <h4 className="qdb-panel-title">Connect the Station to its Driver and device</h4>
       {wizard.loading ? (
         <p className="qdb-home-hint">Loading attachments…</p>
       ) : wizard.attachments.length === 0 ? (
@@ -397,10 +403,35 @@ export function DriverAttachmentPanel() {
       )}
 
       {!stageOpen ? (
-        <div className="qdb-panel-actions">
-          <button className="qdb-button qdb-button--primary" onClick={() => setStageOpen(true)} data-testid="stage-open">
-            Stage a driver…
-          </button>
+        <div className="qdb-panel-subform" data-testid="driver-start-choices">
+          <p className="qdb-panel-text">Choose the starting point you actually have:</p>
+          <div className="qdb-panel-actions">
+            <button
+              className="qdb-button qdb-button--primary"
+              onClick={() => {
+                setStageIntent("driver");
+                setStageOpen(true);
+              }}
+              data-testid="stage-open"
+            >
+              Import a Driver file…
+            </button>
+            <button
+              className="qdb-button"
+              onClick={() => {
+                setStageIntent("device");
+                setStageOpen(true);
+                beginDiscovery();
+              }}
+              data-testid="stage-open-device"
+            >
+              Find connected devices…
+            </button>
+          </div>
+          <p className="qdb-panel-note">
+            Device discovery reads only local VISA, serial, and USB listings. It does not open serial ports, scan the
+            network, or send commands. A discovered device still needs a reviewed Driver.
+          </p>
         </div>
       ) : (
         <form
@@ -411,7 +442,32 @@ export function DriverAttachmentPanel() {
           }}
           data-testid="driver-stage-form"
         >
-          <h4 className="qdb-panel-title">Stage a driver</h4>
+          <h4 className="qdb-panel-title">
+            {stageIntent === "device" ? "Choose a device, then add its Driver" : "Import and review a Driver"}
+          </h4>
+          {stageIntent === "device" && discovery.loading && (
+            <p className="qdb-home-hint" role="status">Reading local VISA, serial, and USB resource lists…</p>
+          )}
+          {stageIntent === "device" && discovery.result?.resources.length === 0 && (
+            <p className="qdb-panel-note" data-testid="stage-no-devices">
+              No local device resource was found. You can rescan, enter an address manually, or continue by importing
+              the Driver first.
+            </p>
+          )}
+          <label className="qdb-field">
+            <span>Driver file (.py)</span>
+            <input
+              className="qdb-input"
+              type="file"
+              accept=".py,text/x-python"
+              onChange={(event) => {
+                void readSourceFile(event.target.files?.[0]);
+                event.target.value = "";
+              }}
+              aria-label="Driver source file"
+              data-testid="stage-source-file"
+            />
+          </label>
           {wizard.attachments.length > 0 && (
             <label className="qdb-field">
               <span>Target</span>
@@ -427,24 +483,11 @@ export function DriverAttachmentPanel() {
           )}
           <div className="qdb-form-row">
             <label className="qdb-field">
-              <span>Source origin</span>
-              <select
-                className="qdb-input"
-                value={origin}
-                onChange={(event) => setOrigin(event.target.value as DesktopStationDriverSourceOrigin)}
-                data-testid="stage-origin"
-              >
-                {ORIGINS.map((candidate) => (
-                  <option key={candidate} value={candidate}>{candidate}</option>
-                ))}
-              </select>
-            </label>
-            <label className="qdb-field">
-              <span>Module name</span>
+              <span>Driver module</span>
               <input className="qdb-input" value={moduleName} onChange={(event) => setModuleName(event.target.value)} placeholder="my_dmm" aria-label="Driver module name" data-testid="stage-module" />
             </label>
             <label className="qdb-field">
-              <span>Class name</span>
+              <span>Driver class</span>
               <input className="qdb-input" value={className} onChange={(event) => setClassName(event.target.value)} placeholder="MyDmm" aria-label="Driver class name" data-testid="stage-class" />
             </label>
             <span className="qdb-field">
@@ -452,12 +495,7 @@ export function DriverAttachmentPanel() {
               <code data-testid="stage-file-name">{moduleName.trim() || "module"}.py</code>
             </span>
           </div>
-          <label className="qdb-field">
-            <span>Dependencies (comma-separated package requirements)</span>
-            <input className="qdb-input" value={dependencies} onChange={(event) => setDependencies(event.target.value)} placeholder="qcodes==0.56.0, pyvisa" aria-label="Driver dependencies" data-testid="stage-dependencies" />
-          </label>
-
-          <h5 className="qdb-panel-title">Device evidence</h5>
+          <h5 className="qdb-panel-title">Which instrument is this?</h5>
           <div className="qdb-form-row">
             <label className="qdb-field">
               <span>Manufacturer</span>
@@ -468,7 +506,7 @@ export function DriverAttachmentPanel() {
               <input className="qdb-input" value={model} onChange={(event) => setModel(event.target.value)} placeholder="DMM-1" aria-label="Device model" data-testid="stage-model" />
             </label>
             <label className="qdb-field">
-              <span>Transport</span>
+              <span>Connection type</span>
               <select className="qdb-input" value={transport} onChange={(event) => setTransport(event.target.value as DesktopStationDriverTransport)} data-testid="stage-transport">
                 {TRANSPORTS.map((candidate) => (
                   <option key={candidate} value={candidate}>{candidate}</option>
@@ -476,6 +514,27 @@ export function DriverAttachmentPanel() {
               </select>
             </label>
           </div>
+          <details className="qdb-advanced">
+            <summary>Optional Driver and device details</summary>
+            <div className="qdb-form-row">
+              <label className="qdb-field">
+                <span>Source origin</span>
+                <select
+                  className="qdb-input"
+                  value={origin}
+                  onChange={(event) => setOrigin(event.target.value as DesktopStationDriverSourceOrigin)}
+                  data-testid="stage-origin"
+                >
+                  {ORIGINS.map((candidate) => (
+                    <option key={candidate} value={candidate}>{candidate}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="qdb-field qdb-field--grow">
+                <span>Dependencies</span>
+                <input className="qdb-input" value={dependencies} onChange={(event) => setDependencies(event.target.value)} placeholder="qcodes==0.56.0, pyvisa" aria-label="Driver dependencies" data-testid="stage-dependencies" />
+              </label>
+            </div>
           <div className="qdb-form-row">
             <label className="qdb-field">
               <span>Firmware (optional)</span>
@@ -490,6 +549,7 @@ export function DriverAttachmentPanel() {
               <input className="qdb-input" value={manualReference} onChange={(event) => setManualReference(event.target.value)} placeholder="https://docs.example.invalid/dmm-1" aria-label="Device manual reference" data-testid="stage-manual" />
             </label>
           </div>
+          </details>
 
           <h5 className="qdb-panel-title">SDK evidence (optional)</h5>
           <div className="qdb-form-row">
@@ -615,20 +675,6 @@ export function DriverAttachmentPanel() {
             </>
           )}
 
-          <label className="qdb-field">
-            <span>Driver source (single Python file)</span>
-            <input
-              className="qdb-input"
-              type="file"
-              accept=".py,text/x-python"
-              onChange={(event) => {
-                void readSourceFile(event.target.files?.[0]);
-                event.target.value = "";
-              }}
-              aria-label="Driver source file"
-              data-testid="stage-source-file"
-            />
-          </label>
           <div className="qdb-panel-actions">
             <button
               type="button"
@@ -656,21 +702,24 @@ export function DriverAttachmentPanel() {
             </p>
           )}
 
-          <label className="qdb-field">
-            <span>Driver source (paste or edit)</span>
-            <textarea
-              className="qdb-input qdb-builder-yaml"
-              rows={10}
-              value={source}
-              onChange={(event) => {
-                setSource(event.target.value);
-                setSourceFromFile(null);
-                setSourceGenerated(false);
-              }}
-              aria-label="Driver source"
-              data-testid="stage-source"
-            />
-          </label>
+          <details className="qdb-advanced">
+            <summary>View or edit Driver source</summary>
+            <label className="qdb-field">
+              <span>Driver source</span>
+              <textarea
+                className="qdb-input qdb-builder-yaml"
+                rows={10}
+                value={source}
+                onChange={(event) => {
+                  setSource(event.target.value);
+                  setSourceFromFile(null);
+                  setSourceGenerated(false);
+                }}
+                aria-label="Driver source"
+                data-testid="stage-source"
+              />
+            </label>
+          </details>
           {source.trim() && (
             <p className="qdb-panel-note" data-testid="stage-source-attribution">
               {sourceFromFile

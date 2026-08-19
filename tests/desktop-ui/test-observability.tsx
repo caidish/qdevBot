@@ -213,7 +213,8 @@ describe("INST: Instrument List", () => {
 
 describe("DASH: Measurement Dashboard", () => {
   it("DASH-1 starts with an Experiment-scoped empty layout and offers all five card kinds", async () => {
-    await renderWorkspace();
+    const { store } = await renderWorkspace();
+    await store.loadInstrMcpConfig();
     const launcher = screen.getByTestId("toggle-dashboard-window");
     launcher.focus();
     fireEvent.click(launcher);
@@ -235,6 +236,9 @@ describe("DASH: Measurement Dashboard", () => {
     const parameterSelect = within(window).getByTestId("dashboard-source-parameter") as HTMLSelectElement;
     expect([...instrumentSelect.options].map((option) => option.value)).toContain("vi-mapper");
     expect([...parameterSelect.options].map((option) => option.value)).toContain("field_T");
+    await waitFor(() => expect(
+      [...parameterSelect.options].find((option) => option.value === "field_T")?.textContent,
+    ).toBe("Magnetic field · field · field_T · [T]"));
     expect(within(window).queryByRole("textbox", { name: "Card source" })).toBeNull();
 
     fireEvent.change(kindSelect, { target: { value: "map-2d" } });
@@ -242,12 +246,61 @@ describe("DASH: Measurement Dashboard", () => {
     const y = within(window).getByTestId("dashboard-map-y") as HTMLSelectElement;
     const value = within(window).getByTestId("dashboard-map-value") as HTMLSelectElement;
     expect([...x.options].map((option) => option.value)).toContain("vi-mapper#field_T");
+    await waitFor(() => expect(
+      [...x.options].find((option) => option.value === "vi-mapper#field_T")?.textContent,
+    ).toContain("Magnetic field · field · field_T · [T]"));
     expect(x.value).not.toBe(y.value);
     expect(value.value).not.toBe(x.value);
     expect(value.value).not.toBe(y.value);
+    expect([...y.options].map((option) => option.value)).not.toContain(x.value);
+    expect([...value.options].map((option) => option.value)).not.toContain(x.value);
+    expect([...value.options].map((option) => option.value)).not.toContain(y.value);
     expect(within(window).queryByTestId("dashboard-source-measurement")).toBeNull();
     fireEvent.click(within(window).getByTestId("dashboard-window-close"));
     expect(document.activeElement).toBe(launcher);
+  });
+
+  it("DASH-1b shows a published measurement automatically until the user creates a layout", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.kernelMode === "control" && session.status === "running",
+    )!;
+    store.selectSession(experiment, controlSession);
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+
+    act(() => {
+      transport.emitForSession("measurement.progress", {
+        measurementId: "automatic-sweep",
+        completed: 9,
+        total: 9,
+        unit: "points",
+        status: "completed",
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+      transport.emitForSession("measurement.series", {
+        measurementId: "automatic-sweep",
+        channel: "readback_V",
+        points: [{ x: -0.2, y: -0.2 }, { x: 0, y: 0 }, { x: 0.2, y: 0.2 }],
+        append: false,
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+      transport.emitForSession("measurement.map", {
+        measurementId: "automatic-sweep",
+        xChannel: "gate_x",
+        yChannel: "gate_y",
+        valueChannel: "readback_V",
+        width: 2,
+        height: 2,
+        values: [-0.2, 0, 0.1, 0.2],
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+    });
+
+    const grid = await screen.findByTestId("dashboard-grid");
+    expect(grid.textContent).toContain("Measurement progress");
+    expect(grid.textContent).toContain("readback_V");
+    expect(grid.textContent).toContain("gate_x × gate_y → readback_V");
+    expect(store.getState().dashboard.cards).toEqual([]);
+    expect(screen.queryByRole("button", { name: /Remove card/ })).toBeNull();
   });
 
   it("DASH-2 renders all five card kinds from real measurement/readings events", async () => {
@@ -325,6 +378,70 @@ describe("DASH: Measurement Dashboard", () => {
     expect(warning.textContent).toContain("earlier points truncated");
   });
 
+  it("DASH-2-reading requests and renders the exact selected live Station parameter", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const controlSession = experiment.sessions.find(
+      (session) => session.sessionId === store.getState().runtime?.controlSessionId,
+    )!;
+    const request = vi.spyOn(transport, "request");
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByTestId("dashboard-empty");
+
+    await addCard("reading", "Field", "instrument:vi-mapper#field_T");
+    await waitFor(() => expect(request.mock.calls.some(([value]) => (
+      value.method === "dashboard.readbacks.set"
+      && JSON.stringify(value.payload).includes('"instrument":"vi-mapper"')
+      && JSON.stringify(value.payload).includes('"parameter":"field_T"')
+    ))).toBe(true));
+
+    act(() => {
+      transport.emitForSession("instrument.readings", {
+        checkedAt: new Date().toISOString(),
+        readings: [{ instrumentId: "vi-mapper", values: { "snapshot.field_T": 0.125 } }],
+      }, { experimentId: experiment.experimentId, sessionId: controlSession.sessionId });
+    });
+    const card = screen.getByText("Field").closest("article")!;
+    await waitFor(() => expect(card.textContent).toContain("0.1250"));
+    expect(card.textContent).toContain("field_T");
+    expect(card.textContent).not.toContain("No live value");
+
+    const emptySubscriptionCalls = () => request.mock.calls.filter(([value]) => (
+      value.method === "dashboard.readbacks.set"
+      && (value.payload as { readbacks?: unknown[] }).readbacks?.length === 0
+    )).length;
+    const beforeRemoval = emptySubscriptionCalls();
+    fireEvent.click(screen.getByRole("button", { name: "Remove card Field" }));
+    await waitFor(() => expect(emptySubscriptionCalls()).toBeGreaterThan(beforeRemoval));
+  });
+
+  it("DASH-2-reading resubscribes existing Reading cards when the Dashboard opens", async () => {
+    const { store, transport, client } = await renderWorkspace();
+    const project = store.getState().project!;
+    const experiment = project.experiments[0]!;
+    await client.call("dashboard.layout.save", {
+      projectId: project.projectId,
+      experimentId: experiment.experimentId,
+      layout: {
+        experimentId: experiment.experimentId,
+        name: "Existing readings",
+        cards: [{ cardId: "existing-reading", kind: "reading", title: "Field", source: "instrument:vi-mapper#field_T" }],
+        updatedAt: null,
+      },
+    });
+    await store.loadDashboardLayout(experiment.experimentId);
+    const request = vi.spyOn(transport, "request");
+
+    fireEvent.click(screen.getByTestId("toggle-dashboard-window"));
+    await screen.findByText("Field");
+
+    await waitFor(() => expect(request.mock.calls.some(([value]) => (
+      value.method === "dashboard.readbacks.set"
+      && JSON.stringify(value.payload).includes('"instrument":"vi-mapper"')
+      && JSON.stringify(value.payload).includes('"parameter":"field_T"')
+    ))).toBe(true));
+  });
+
   it("DASH-2c safely samples a large valid 2D map instead of freezing the webview", async () => {
     const { store, transport } = await renderWorkspace();
     const experiment = store.getState().project!.experiments[0]!;
@@ -373,7 +490,7 @@ describe("DASH: Measurement Dashboard", () => {
     expect(store.getState().dashboard.cards.at(-1)?.source).toBe(
       "mapping:vi-mapper%23field_T|vi-mapper%23vti_K|lockin%23x_uV",
     );
-    expect(await screen.findByText(/Waiting for a map of/)).toBeTruthy();
+    expect(await screen.findByText("No 2D data has arrived yet")).toBeTruthy();
 
     act(() => {
       transport.emitForSession("measurement.map", {

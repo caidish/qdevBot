@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { DesktopStationAssistantImportMigration } from "../../../../../src/desktop/contract";
 import {
   useDesktopState,
   useDesktopStore,
@@ -11,16 +12,17 @@ import { StationModelEditor } from "./StationModelEditor";
 import { StationPreviewPanel } from "./StationPreviewPanel";
 
 const STEPS: Array<{ id: StationAssistantWizardStep; label: string }> = [
-  { id: "draft", label: "Draft" },
-  { id: "drivers", label: "Drivers" },
-  { id: "model", label: "Station model" },
-  { id: "capability", label: "Capability" },
-  { id: "preview", label: "Preview & commit" },
-  { id: "done", label: "Receipt" },
+  { id: "draft", label: "Name" },
+  { id: "drivers", label: "Driver or device" },
+  { id: "model", label: "Instruments" },
+  { id: "capability", label: "Parameters" },
+  { id: "preview", label: "Safety & create" },
+  { id: "done", label: "Ready" },
 ];
 
 const IMPORT_STEPS: Array<{ id: StationAssistantWizardStep; label: string }> = [
   { id: "drivers", label: "Driver source" },
+  { id: "model", label: "Instruments" },
   { id: "capability", label: "Parameters" },
   { id: "preview", label: "Safety & create" },
   { id: "done", label: "Ready" },
@@ -143,109 +145,179 @@ function isCleanPackageObservation(inventory: StationInstalledPackageCapabilityI
   );
 }
 
-function InstalledPackageCapabilityCard({ instrumentName }: { instrumentName: string }) {
+function packageCapabilityReviewGroup(
+  migration: DesktopStationAssistantImportMigration | null,
+  instrumentName: string,
+): string[] {
+  if (migration?.schemaVersion !== "qdevbot.station-import-migration/2") return [instrumentName];
+  const source = migration.bindings.find((binding) => binding.instrumentName === instrumentName);
+  if (!source || source.artifactKind !== "installed-package") return [instrumentName];
+  const pending = new Set(migration.instruments
+    .filter((instrument) => instrument.bindingStatus === "capability-review-required")
+    .map((instrument) => instrument.name));
+  return migration.bindings
+    .filter((binding) => (
+      binding.artifactKind === "installed-package" && pending.has(binding.instrumentName) &&
+      binding.driverRevisionId === source.driverRevisionId && binding.authoritySha256 === source.authoritySha256 &&
+      binding.reviewId === source.reviewId
+    ))
+    .map((binding) => binding.instrumentName)
+    .sort();
+}
+
+function packageParameterShape(inventory: StationInstalledPackageCapabilityInventory): string {
+  return JSON.stringify({
+    parameters: inventory.parameters,
+    submodules: inventory.submodules,
+    suggestedParameterPaths: inventory.suggestedParameterPaths,
+  });
+}
+
+function InstalledPackageParameterTable({
+  inventory,
+  testId,
+}: {
+  inventory: StationInstalledPackageCapabilityInventory;
+  testId: string;
+}) {
+  return (
+    <table className="qdb-cap-table" data-testid={testId}>
+      <thead>
+        <tr><th>path</th><th>kind</th><th>label</th><th>unit</th><th>get</th><th>set</th><th>validator</th></tr>
+      </thead>
+      <tbody>
+        {inventory.parameters.map((parameter) => (
+          <tr key={parameter.path}>
+            <td><code>{parameter.path}</code></td>
+            <td>{parameter.kind}</td>
+            <td>{parameter.label ?? "—"}</td>
+            <td>{parameter.unit ?? "—"}</td>
+            <td>{String(parameter.gettable)}</td>
+            <td>{String(parameter.settable)}</td>
+            <td>{parameter.validator ? `${parameter.validator.kind}${parameter.validator.min !== undefined ? ` ${parameter.validator.min}` : ""}${parameter.validator.max !== undefined ? `…${parameter.validator.max}` : ""}` : "—"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function InstalledPackageCapabilityCard({ instrumentNames }: { instrumentNames: string[] }) {
   const store = useDesktopStore();
   const { assistant } = useDesktopState();
-  const entry = assistant.wizard.installedPackageCapabilities[instrumentName];
+  const entries = instrumentNames.map((name) => assistant.wizard.installedPackageCapabilities[name]);
   const [confirmed, setConfirmed] = useState(false);
-  const inventory = entry?.inventory ?? null;
+  const inventories = entries.map((entry) => entry?.inventory ?? null);
+  const inventoryIds = inventories.map((inventory) => inventory?.inventoryId ?? "pending").join(":");
+  const allObserved = inventories.every((inventory): inventory is StationInstalledPackageCapabilityInventory => Boolean(inventory));
+  const inspecting = entries.some((entry) => entry?.inspecting);
+  const confirming = entries.some((entry) => entry?.confirming);
+  const errors = entries.flatMap((entry, index) => entry?.error ? [`${instrumentNames[index]}: ${entry.error}`] : []);
 
-  useEffect(() => setConfirmed(false), [inventory?.inventoryId]);
-  if (!inventory) {
+  useEffect(() => setConfirmed(false), [inventoryIds]);
+  if (!allObserved) {
     return (
       <div className="qdb-panel-actions">
         <button
           type="button"
           className="qdb-button"
-          disabled={entry?.inspecting}
-          onClick={() => void store.wizardInspectInstalledPackageCapability(instrumentName)}
-          data-testid={`installed-package-capability-inspect-${instrumentName}`}
+          disabled={inspecting}
+          onClick={() => void store.wizardInspectInstalledPackageCapabilities(instrumentNames)}
+          data-testid={`installed-package-capability-inspect-${instrumentNames[0]}`}
         >
-          {entry?.inspecting ? "Inspecting in restricted mode…" : entry?.error ? "Inspect parameters again" : "Inspect driver parameters"}
+          {inspecting
+            ? "Inspecting in restricted mode…"
+            : instrumentNames.length > 1
+              ? `Inspect ${instrumentNames.length} matching Driver instances`
+              : errors.length > 0 ? "Inspect parameters again" : "Inspect driver parameters"}
         </button>
-        {entry?.error && <span className="qdb-error-text" role="alert">{entry.error}</span>}
+        {errors.length > 0 && <span className="qdb-error-text" role="alert">{errors.join("; ")}</span>}
       </div>
     );
   }
 
-  const clean = isCleanPackageObservation(inventory);
+  const clean = inventories.every(isCleanPackageObservation);
+  const identicalParameters = new Set(inventories.map(packageParameterShape)).size === 1;
+  const names = instrumentNames.join(", ");
+  // Report what the backend observed, never a fixed claim: a failed observation
+  // returns instrumentInstantiated false, and asserting that candidate code ran
+  // would describe something that never happened. Across a group of instruments
+  // use `some`, because the warning must fire if any driver was instantiated.
+  const anyInstantiated = inventories.some((entry) => entry.instrumentInstantiated);
   return (
-    <div className="qdb-review" data-testid={`installed-package-capability-${instrumentName}`}>
-      <h4 className="qdb-panel-title">Review parameters for {instrumentName}</h4>
-      {/* Report what the backend observed, never a fixed claim. When the
-          restricted environment is unavailable the inventory comes back with
-          instrumentInstantiated false and a failureCode, and asserting that
-          candidate code ran would describe an observation that never happened.
-          That is guaranteed on any platform without the sandbox. */}
-      <ul className="qdb-badge-row" data-testid={`installed-package-capability-honesty-${instrumentName}`}>
-        <li className="qdb-tag qdb-tag--warn">{`candidatePackageCodeExecuted: ${inventory.instrumentInstantiated}`}</li>
-        <li className="qdb-tag qdb-tag--warn">{`externalIoAllowed: ${inventory.externalIoAllowed}`}</li>
-        <li className="qdb-tag qdb-tag--warn">{`runtimeVerified: ${inventory.runtimeVerified}`}</li>
-        <li className="qdb-tag qdb-tag--warn">{`trustedInventoryCompletion: ${inventory.trustedInventoryCompletion}`}</li>
+    <div className="qdb-review" data-testid={`installed-package-capability-${instrumentNames[0]}`}>
+      <h4 className="qdb-panel-title">Review parameters for {names}</h4>
+      <ul className="qdb-badge-row" data-testid={`installed-package-capability-honesty-${instrumentNames[0]}`}>
+        <li className="qdb-tag qdb-tag--warn">{`candidatePackageCodeExecuted: ${anyInstantiated}`}</li>
+        <li className="qdb-tag qdb-tag--warn">{`externalIoAllowed: ${inventories[0].externalIoAllowed}`}</li>
+        <li className="qdb-tag qdb-tag--warn">{`runtimeVerified: ${inventories[0].runtimeVerified}`}</li>
+        <li className="qdb-tag qdb-tag--warn">{`trustedInventoryCompletion: ${inventories[0].trustedInventoryCompletion}`}</li>
       </ul>
       <p className="qdb-panel-note">
-        {inventory.instrumentInstantiated ? OBSERVED_PACKAGE_NOTE : UNOBSERVED_PACKAGE_NOTE}
+        {anyInstantiated ? OBSERVED_PACKAGE_NOTE : UNOBSERVED_PACKAGE_NOTE}
       </p>
       <details className="qdb-advanced">
-        <summary>Exact observation bindings</summary>
-        <ImportHashRow label="inventoryId" value={inventory.inventoryId} />
-        <ImportHashRow label="driverRevisionId" value={inventory.driverRevisionId} />
-        <ImportHashRow label="authoritySha256" value={inventory.authoritySha256} />
-        <ImportHashRow label="capabilityContextSha256" value={inventory.capabilityContextSha256} />
-        <ImportHashRow label="structuredModelSha256" value={inventory.structuredModelSha256} />
+        <summary>Exact observations for each instrument</summary>
+        {inventories.map((inventory, index) => (
+          <div key={inventory.inventoryId} className="qdb-inst-reading">
+            <span className="qdb-inst-key">{instrumentNames[index]}</span>
+            <code className="qdb-hash">{inventory.inventoryId}</code>
+          </div>
+        ))}
+        <ImportHashRow label="driverRevisionId" value={inventories[0].driverRevisionId} />
+        <ImportHashRow label="authoritySha256" value={inventories[0].authoritySha256} />
+        <ImportHashRow label="capabilityContextSha256" value={inventories[0].capabilityContextSha256} />
+        <ImportHashRow label="structuredModelSha256" value={inventories[0].structuredModelSha256} />
       </details>
-      {inventory.failureCode && (
-        <p className="qdb-error-text" role="alert">Observation failed: {inventory.failureCode}</p>
-      )}
-      {inventory.attempts.length > 0 && (
+      {inventories.some((inventory) => inventory.failureCode) && (
         <p className="qdb-error-text" role="alert">
-          External I/O attempts were blocked: {inventory.attempts.map((attempt) => `${attempt.kind} (${attempt.operation})`).join("; ")}
+          Observation failed: {inventories.flatMap((inventory, index) => inventory.failureCode ? [`${instrumentNames[index]} (${inventory.failureCode})`] : []).join("; ")}
         </p>
       )}
-      {inventory.truncation && (
-        <p className="qdb-error-text" role="alert">Parameter output was truncated ({inventory.truncation}). Review is blocked.</p>
+      {inventories.some((inventory) => inventory.attempts.length > 0) && (
+        <p className="qdb-error-text" role="alert">
+          External I/O attempts were blocked: {inventories.flatMap((inventory, index) => inventory.attempts.map((attempt) => `${instrumentNames[index]} ${attempt.kind} (${attempt.operation})`)).join("; ")}
+        </p>
       )}
-      {inventory.issues.length > 0 && <p className="qdb-panel-note">Issues: {inventory.issues.join("; ")}</p>}
-      <table className="qdb-cap-table" data-testid={`installed-package-parameters-${instrumentName}`}>
-        <thead>
-          <tr><th>path</th><th>kind</th><th>label</th><th>unit</th><th>get</th><th>set</th><th>validator</th></tr>
-        </thead>
-        <tbody>
-          {inventory.parameters.map((parameter) => (
-            <tr key={parameter.path}>
-              <td><code>{parameter.path}</code></td>
-              <td>{parameter.kind}</td>
-              <td>{parameter.label ?? "—"}</td>
-              <td>{parameter.unit ?? "—"}</td>
-              <td>{String(parameter.gettable)}</td>
-              <td>{String(parameter.settable)}</td>
-              <td>{parameter.validator ? `${parameter.validator.kind}${parameter.validator.min !== undefined ? ` ${parameter.validator.min}` : ""}${parameter.validator.max !== undefined ? `…${parameter.validator.max}` : ""}` : "—"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {inventories.some((inventory) => inventory.truncation) && (
+        <p className="qdb-error-text" role="alert">Parameter output was truncated. Review is blocked.</p>
+      )}
+      {inventories.some((inventory) => inventory.issues.length > 0) && (
+        <p className="qdb-panel-note">Issues: {inventories.flatMap((inventory, index) => inventory.issues.map((issue) => `${instrumentNames[index]}: ${issue}`)).join("; ")}</p>
+      )}
+      {identicalParameters ? (
+        <>
+          {instrumentNames.length > 1 && <p className="qdb-panel-note">All {instrumentNames.length} restricted observations returned the same parameter list.</p>}
+          <InstalledPackageParameterTable inventory={inventories[0]} testId={`installed-package-parameters-${instrumentNames[0]}`} />
+        </>
+      ) : inventories.map((inventory, index) => (
+        <div key={inventory.inventoryId}>
+          <h5 className="qdb-panel-title">{instrumentNames[index]}</h5>
+          <InstalledPackageParameterTable inventory={inventory} testId={`installed-package-parameters-${instrumentNames[index]}`} />
+        </div>
+      ))}
       <div className="qdb-inst-reading">
         <span className="qdb-inst-key">Suggested parameter paths</span>
-        <span>{inventory.suggestedParameterPaths.join(", ") || "none"}</span>
+        <span>{identicalParameters ? inventories[0].suggestedParameterPaths.join(", ") || "none" : "See each instrument list above."}</span>
       </div>
       <label className="qdb-dialog-check">
         <input
           type="checkbox"
           checked={confirmed}
           onChange={(event) => setConfirmed(event.target.checked)}
-          data-testid={`installed-package-capability-check-${instrumentName}`}
+          data-testid={`installed-package-capability-check-${instrumentNames[0]}`}
         />
-        I reviewed the exact parameter list above.
+        I reviewed the exact parameter {instrumentNames.length > 1 ? "lists" : "list"} above for {names}.
       </label>
       <div className="qdb-panel-actions">
         <button
           type="button"
           className="qdb-button qdb-button--primary"
-          disabled={!confirmed || !clean || entry?.confirming}
-          onClick={() => void store.wizardConfirmInstalledPackageCapability(instrumentName)}
-          data-testid={`installed-package-capability-confirm-${instrumentName}`}
+          disabled={!confirmed || !clean || confirming}
+          onClick={() => void store.wizardConfirmInstalledPackageCapabilities(instrumentNames)}
+          data-testid={`installed-package-capability-confirm-${instrumentNames[0]}`}
         >
-          {entry?.confirming ? "Confirming…" : "Confirm parameter review"}
+          {confirming ? "Confirming…" : instrumentNames.length > 1 ? `Confirm ${instrumentNames.length} parameter reviews` : "Confirm parameter review"}
         </button>
         {!clean && <span className="qdb-panel-note">Fix the failed or incomplete observation, then inspect again.</span>}
       </div>
@@ -263,11 +335,16 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
   const store = useDesktopStore();
   const { assistant } = useDesktopState();
   const wizard = assistant.wizard;
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const [name, setName] = useState(wizard.draft?.name ?? "");
   const [resumeId, setResumeId] = useState("");
+  const [showAllDrafts, setShowAllDrafts] = useState(false);
 
   useEffect(() => {
     void Promise.all([store.wizardListDrafts(), store.wizardLoadRevisions()]);
+    const heading = headingRef.current;
+    heading?.scrollIntoView?.({ block: "start" });
+    heading?.focus({ preventScroll: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -280,6 +357,8 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
   const stepIndex = steps.findIndex((step) => step.id === wizard.step);
   const capabilityProgress = store.wizardCapabilityReviewProgress();
   const importedMigrationReady = wizard.importMigration?.status === "ready" && Boolean(wizard.importMigration.model);
+  const imported = Boolean(wizard.draft?.importSource);
+  const installedPackageRuntimeAuthorityChanged = /installed package runtime authority changed/i.test(wizard.error ?? "");
   const canContinue =
     (wizard.step === "draft" && Boolean(wizard.draft)) ||
     (wizard.step === "drivers" && (wizard.draft?.importSource ? importedMigrationReady : wizard.attachments.length > 0)) ||
@@ -287,9 +366,23 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
     (wizard.step === "capability" && capabilityProgress.reviewed === capabilityProgress.total && capabilityProgress.total > 0);
 
   return (
-    <section className="qdb-panel-subform qdb-assistant" data-testid="station-assistant" aria-label="Station Driver Assistant">
+    <section className="qdb-panel-subform qdb-assistant" data-testid="station-assistant" aria-label="Station setup assistant">
       <div className="qdb-assistant-head">
-        <h3 className="qdb-panel-title">Station Driver Assistant</h3>
+        <div>
+          <h3
+            className="qdb-panel-title"
+            ref={headingRef}
+            tabIndex={-1}
+            data-testid="station-assistant-heading"
+          >
+            {imported ? `Finish setting up ${wizard.draft?.name ?? "the imported Station"}` : "Set up a Station from lab hardware"}
+          </h3>
+          <p className="qdb-panel-note">
+            {imported
+              ? "The instruments are already listed. Match each one to its Driver, confirm the usable parameters, then choose what safe state QDevBot must restore when the experiment stops."
+              : "Import a Driver you already have, or first find a connected VISA, serial, or USB device and then choose its Driver. QDevBot does not scan Python environments or search the network."}
+          </p>
+        </div>
         {onExit && (
           <button className="qdb-button" onClick={onExit} data-testid="assistant-exit">
             Back to Stations
@@ -318,24 +411,48 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
       </nav>
 
       {wizard.draft && (
-        <p className="qdb-panel-note" data-testid="assistant-draft-identity">
-          Draft “{wizard.draft.name}” · id <code>{wizard.draft.draftId}</code> · revision {wizard.draft.revision}
-        </p>
+        <details className="qdb-advanced" data-testid="assistant-draft-identity">
+          <summary>Technical draft details</summary>
+          <p className="qdb-panel-note">
+            Draft “{wizard.draft.name}” · id <code>{wizard.draft.draftId}</code> · revision {wizard.draft.revision}
+          </p>
+        </details>
       )}
       {wizard.draft?.importSource && (
         <section className="qdb-import-source" data-testid="assistant-import-source" aria-label="Imported Station source">
-          <strong>Imported Station inventory</strong>
-          <p className="qdb-panel-note">
-            This draft is bound to Library Station <code>{wizard.draft.importSource.stationId}</code> at profile hash{" "}
-            <code>{wizard.draft.importSource.stationProfileSha256}</code>. The original Station remains read-only and
-            cannot control hardware while setup is incomplete.
-          </p>
+          <strong>Found {wizard.draft.importSource.instruments.length} instrument{wizard.draft.importSource.instruments.length === 1 ? "" : "s"}</strong>
+          <p className="qdb-panel-note">This Station cannot control hardware until you finish the Driver, parameter, and safety steps.</p>
+          <details className="qdb-advanced">
+            <summary>Imported file identity</summary>
+            <p className="qdb-panel-note">
+              Library Station <code>{wizard.draft.importSource.stationId}</code> · profile hash{" "}
+              <code>{wizard.draft.importSource.stationProfileSha256}</code>. The imported file stays read-only.
+            </p>
+          </details>
           <ul className="qdb-compact-list">
             {(wizard.importMigration?.instruments ?? wizard.draft.importSource.instruments).map((instrument) => {
               const status = wizard.importMigration?.instruments.find((candidate) => candidate.name === instrument.name)?.bindingStatus;
+              const packageReviewNames = packageCapabilityReviewGroup(wizard.importMigration, instrument.name);
               const allDriversAttached = wizard.importMigration?.instruments.every((candidate) =>
                 ["bound", "capability-review-required"].includes(candidate.bindingStatus),
               ) ?? false;
+              const packageBinding = wizard.importMigration?.schemaVersion === "qdevbot.station-import-migration/2"
+                ? wizard.importMigration.bindings.find((binding) => (
+                    binding.artifactKind === "installed-package" && binding.instrumentName === instrument.name
+                  ))
+                : undefined;
+              const firstInstrumentForPackageType = wizard.importMigration?.instruments.find((candidate) => (
+                candidate.driverType === instrument.driverType
+              ))?.name === instrument.name;
+              const installedPackageCapabilityRuntimeMismatch = /installed package authority does not match the selected runtime fingerprint/i.test(
+                wizard.installedPackageCapabilities[instrument.name]?.error ?? "",
+              );
+              const needsInstalledPackageRuntimeReview = Boolean(
+                packageBinding && firstInstrumentForPackageType && (
+                  (status === "bound" && installedPackageRuntimeAuthorityChanged) ||
+                  (status === "capability-review-required" && installedPackageCapabilityRuntimeMismatch)
+                ),
+              );
               return (
                 <li key={instrument.name} data-testid={`imported-instrument-${instrument.name}`}>
                   <code>{instrument.name}</code> · expected driver <code>{instrument.driverType}</code>
@@ -360,8 +477,24 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
                       <span className="qdb-panel-note">If this is your own driver file, import its source in the Drivers section below.</span>
                     </div>
                   )}
-                  {status === "capability-review-required" && allDriversAttached && (
-                    <InstalledPackageCapabilityCard instrumentName={instrument.name} />
+                  {needsInstalledPackageRuntimeReview && (
+                    <div className="qdb-panel-actions">
+                      <button
+                        type="button"
+                        className="qdb-button"
+                        onClick={() => void store.wizardReviewInstalledPackage(instrument.driverType)}
+                        disabled={Boolean(wizard.installedPackageReviewingType || wizard.installedPackageAttaching)}
+                        data-testid={`installed-package-runtime-update-${instrument.name}`}
+                      >
+                        {wizard.installedPackageReviewingType === instrument.driverType
+                          ? "Checking current package…"
+                          : "Review package for current runtime"}
+                      </button>
+                      <span className="qdb-panel-note">The previous package review belongs to another runtime and cannot be reused.</span>
+                    </div>
+                  )}
+                  {status === "capability-review-required" && allDriversAttached && packageReviewNames[0] === instrument.name && (
+                    <InstalledPackageCapabilityCard instrumentNames={packageReviewNames} />
                   )}
                   {status === "capability-review-required" && !allDriversAttached && (
                     <p className="qdb-panel-note">Attach the remaining Station drivers before reviewing parameters.</p>
@@ -381,7 +514,8 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
           ) : wizard.importMigration ? (
             <>
               <p className="qdb-panel-note" data-testid="assistant-import-migration-status">
-                Migration status: <strong>{wizard.importMigration.status}</strong> · authority <code>{wizard.importMigration.migrationSha256.slice(0, 12)}</code>
+                Driver matching: <strong>{wizard.importMigration.status === "ready" ? "ready to continue" : "needs attention"}</strong>{" "}
+                <span className="qdb-tag">{wizard.importMigration.status}</span>
               </p>
               {wizard.importMigration.issues.length > 0 && (
                 <ul className="qdb-compact-list" data-testid="assistant-import-migration-issues">
@@ -392,6 +526,10 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
                   ))}
                 </ul>
               )}
+              <details className="qdb-advanced">
+                <summary>Technical migration identity</summary>
+                <code>{wizard.importMigration.migrationSha256}</code>
+              </details>
             </>
           ) : null}
           <button
@@ -439,11 +577,42 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
               <span className="qdb-panel-note">The current draft stays in the list and can be resumed later.</span>
             </div>
           )}
+          <form
+            className="qdb-form-row"
+            data-testid="assistant-create-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void store.wizardStart(name);
+            }}
+          >
+            <label className="qdb-field qdb-field--grow">
+              <span>{wizard.draft ? "Station name" : "Name this Station"}</span>
+              <input
+                className="qdb-input"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="For example: Dilution fridge gate rack"
+                aria-label="Station draft name"
+                data-testid="assistant-name"
+              />
+            </label>
+            <button
+              className="qdb-button qdb-button--primary"
+              type="submit"
+              disabled={wizard.saving || !name.trim()}
+              data-testid="assistant-create-draft"
+            >
+              {wizard.saving ? "Saving…" : wizard.draft ? "Rename Station" : "Start setup"}
+            </button>
+          </form>
+          <p className="qdb-panel-note">
+            You can leave at any time. QDevBot saves this setup so you can continue later.
+          </p>
           <section className="qdb-assistant-drafts" aria-labelledby="assistant-drafts-heading">
             <div className="qdb-assistant-section-head">
               <div>
-                <h4 className="qdb-panel-title" id="assistant-drafts-heading">Durable drafts</h4>
-                <p className="qdb-panel-note">Discovered from this adapter — browser preferences are not the source of truth.</p>
+                <h4 className="qdb-panel-title" id="assistant-drafts-heading">Continue an unfinished setup</h4>
+                <p className="qdb-panel-note">Your most recently changed Station setups.</p>
               </div>
               <button
                 type="button"
@@ -466,7 +635,7 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
               <p className="qdb-home-hint" data-testid="assistant-drafts-empty">No durable drafts on this adapter. Create one below.</p>
             ) : (
               <ul className="qdb-draft-list" data-testid="assistant-drafts-list">
-                {wizard.drafts.map((draft) => {
+                {(showAllDrafts ? wizard.drafts : wizard.drafts.slice(0, 3)).map((draft) => {
                   const active = wizard.draft?.draftId === draft.draftId;
                   return (
                     <li key={draft.draftId}>
@@ -492,45 +661,22 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
                 })}
               </ul>
             )}
+            {wizard.drafts.length > 3 && (
+              <button
+                type="button"
+                className="qdb-button"
+                onClick={() => setShowAllDrafts((shown) => !shown)}
+                data-testid="assistant-drafts-toggle"
+              >
+                {showAllDrafts ? "Show only recent setups" : `Show all ${wizard.drafts.length} setups`}
+              </button>
+            )}
             {wizard.lastDraftId && !wizard.drafts.some((draft) => draft.draftId === wizard.lastDraftId) && (
               <p className="qdb-panel-note" data-testid="assistant-local-draft-hint">
                 Local fallback hint: <code>{wizard.lastDraftId}</code>. It was not returned by durable discovery; load it only if you expect this adapter to know it.
               </p>
             )}
           </section>
-
-          <form
-            className="qdb-form-row"
-            data-testid="assistant-create-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void store.wizardStart(name);
-            }}
-          >
-            <label className="qdb-field qdb-field--grow">
-              <span>Station name</span>
-              <input
-                className="qdb-input"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="My lab Station"
-                aria-label="Station draft name"
-                data-testid="assistant-name"
-              />
-            </label>
-            <button
-              className="qdb-button qdb-button--primary"
-              type="submit"
-              disabled={wizard.saving || !name.trim()}
-              data-testid="assistant-create-draft"
-            >
-              {wizard.saving ? "Saving…" : wizard.draft ? "Rename draft" : "Create draft"}
-            </button>
-          </form>
-          <p className="qdb-panel-note">
-            Drafts persist on the adapter. Every mutation carries the draft revision; if the draft changed elsewhere,
-            the Assistant reloads the latest instead of overwriting it.
-          </p>
 
           <details className="qdb-advanced">
             <summary>Advanced: resume by exact draft ID</summary>

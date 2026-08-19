@@ -21,7 +21,7 @@ function DetailRow({ label, value, testId }: { label: string; value?: string; te
  */
 export function TutorialGuide() {
   const store = useDesktopStore();
-  const { tutorial, project, selection, runtime, tutorialAction, measurements, windows } = useDesktopState();
+  const { tutorial, project, selection, runtime, tutorialAction, measurements, windows, viewBySession } = useDesktopState();
   if (
     !tutorial ||
     !project ||
@@ -47,6 +47,9 @@ export function TutorialGuide() {
       tutorial.phase !== "failed",
   );
   const progress = tutorial.measurementId ? measurements[tutorial.measurementId]?.progress : undefined;
+  const tutorialTurnActive = tutorial.sessionId
+    ? viewBySession[tutorial.sessionId]?.turnActive === true
+    : false;
 
   return (
     <section className="qdb-panel qdb-tutorial" aria-label="Tutorial guide" data-testid="tutorial-guide">
@@ -85,6 +88,16 @@ export function TutorialGuide() {
             data-testid="tutorial-send-prompt"
           >
             {tutorialAction.busy ? "Sending…" : "Send the guided prompt"}
+          </button>
+        )}
+        {tutorial.phase === "plan-observed" && controlReady && !tutorialTurnActive && (
+          <button
+            className="qdb-button qdb-button--primary"
+            onClick={() => void store.tutorialSendPrompt()}
+            disabled={tutorialAction.busy}
+            data-testid="tutorial-continue-prompt"
+          >
+            {tutorialAction.busy ? "Continuing…" : "Continue guided run"}
           </button>
         )}
         {sessionStopped && experiment && journeySession && (

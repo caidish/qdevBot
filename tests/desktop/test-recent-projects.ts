@@ -19,4 +19,23 @@ describe("DesktopRecentProjects", () => {
     rmSync(projectPath, { recursive: true, force: true });
     expect(recent.list()[0].available).toBe(false);
   });
+
+  it("pins, archives, soft-deletes, and restores without deleting Project files", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-recent-manage-"));
+    const project = DesktopProjectStore.create(join(root, "project"), "Managed Project").getProject();
+    const recent = new DesktopRecentProjects(join(root, "state", "recent.json"));
+    recent.record(project);
+
+    expect(recent.manage(project.projectId, project.path, "pin").pinned).toBe(true);
+    expect(recent.manage(project.projectId, project.path, "archive").archivedAt).toEqual(expect.any(String));
+    expect(recent.manage(project.projectId, project.path, "delete")).toMatchObject({
+      deletedAt: expect.any(String),
+      available: true,
+    });
+    expect(recent.manage(project.projectId, project.path, "restore")).toMatchObject({
+      available: true,
+      archivedAt: undefined,
+      deletedAt: undefined,
+    });
+  });
 });

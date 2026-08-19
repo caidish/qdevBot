@@ -1,5 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { LIVE_MEASUREMENT_LIMIT, useDesktopState, useDesktopStore, type DashboardCard } from "../../state/desktop-store";
+import {
+  LIVE_MEASUREMENT_LIMIT,
+  useDesktopState,
+  useDesktopStore,
+  type DashboardCard,
+  type MeasurementState,
+} from "../../state/desktop-store";
 import { DashboardCardView } from "./DashboardCard";
 import { FloatingWindow } from "./FloatingWindow";
 
@@ -10,6 +16,51 @@ const CARD_KINDS: Array<{ value: DashboardCard["kind"]; label: string }> = [
   { value: "status", label: "Status" },
   { value: "reading", label: "Instrument reading" },
 ];
+
+function formatParameterOption(
+  path: string,
+  metadata?: { alias?: string; label?: string; unit?: string },
+): string {
+  const names = [...new Set([metadata?.label, metadata?.alias].filter((value): value is string => Boolean(value)))];
+  return [names.join(" · "), path, metadata?.unit ? `[${metadata.unit}]` : ""].filter(Boolean).join(" · ");
+}
+
+function automaticLiveCards(measurements: MeasurementState): DashboardCard[] {
+  const latest = Object.entries(measurements)
+    .filter(([, measurement]) => measurement.progress || measurement.map || Object.keys(measurement.series).length > 0)
+    .at(-1);
+  if (!latest) return [];
+  const [measurementId, measurement] = latest;
+  const cards: DashboardCard[] = [];
+  if (measurement.progress) {
+    cards.push({
+      cardId: "automatic-progress",
+      kind: "progress",
+      title: "Measurement progress",
+      source: `measurement:${measurementId}`,
+      position: { x: 0, y: cards.length, width: 1, height: 1 },
+    });
+  }
+  for (const [index, channel] of Object.keys(measurement.series).slice(0, 2).entries()) {
+    cards.push({
+      cardId: `automatic-series-${index}`,
+      kind: "time-series",
+      title: channel,
+      source: `measurement:${measurementId}#${channel}`,
+      position: { x: 0, y: cards.length, width: 1, height: 1 },
+    });
+  }
+  if (measurement.map) {
+    cards.push({
+      cardId: "automatic-map",
+      kind: "map-2d",
+      title: `${measurement.map.xChannel} × ${measurement.map.yChannel} → ${measurement.map.valueChannel}`,
+      source: `measurement:${measurementId}`,
+      position: { x: 0, y: cards.length, width: 1, height: 1 },
+    });
+  }
+  return cards;
+}
 
 /**
  * Real-time Measurement Dashboard floating window. Cards render live from
@@ -53,6 +104,15 @@ export function DashboardWindow() {
       void store.loadInstrMcpConfig();
     }
   }, [runtime?.agent, selection.sessionId, store, windows.dashboard.open]);
+  useEffect(() => {
+    if (
+      windows.dashboard.open
+      && dashboard.experimentId
+      && runtime?.controlExperimentId === dashboard.experimentId
+    ) {
+      store.syncDashboardReadbacks(dashboard.experimentId, dashboard.cards);
+    }
+  }, [dashboard.cards, dashboard.experimentId, runtime?.controlExperimentId, store, windows.dashboard.open]);
 
   const configuredInstruments = instrMcpConfig.config?.instruments ?? [];
   const instrumentOptions = [...new Set([
@@ -68,6 +128,7 @@ export function DashboardWindow() {
         ...(configured?.parameters ?? []),
         ...Object.keys(live?.values ?? {}),
       ])],
+      parameterMetadata: configured?.parameterMetadata ?? {},
     };
   });
   const selectedInstrument = instrumentOptions.find((instrument) => instrument.id === instrumentId)
@@ -94,7 +155,7 @@ export function DashboardWindow() {
     .filter((candidate) => candidate !== "IDN")
     .map((candidate) => ({
       value: `${instrument.id}#${candidate}`,
-      label: `${instrument.label} · ${candidate}`,
+      label: `${instrument.label} · ${formatParameterOption(candidate, instrument.parameterMetadata[candidate])}`,
     })));
   const selectedMapX = stationParameters.some((candidate) => candidate.value === mapX)
     ? mapX
@@ -107,12 +168,21 @@ export function DashboardWindow() {
   ))
     ? mapValue
     : stationParameters.find((candidate) => candidate.value !== selectedMapX && candidate.value !== selectedMapY)?.value ?? "";
+  const mapYParameters = stationParameters.filter((candidate) => candidate.value !== selectedMapX);
+  const mapValueParameters = stationParameters.filter((candidate) => (
+    candidate.value !== selectedMapX && candidate.value !== selectedMapY
+  ));
+  const automaticCards = dashboard.cards.length === 0 ? automaticLiveCards(measurements) : [];
+  const visibleCards = dashboard.cards.length > 0 ? dashboard.cards : automaticCards;
 
   let source = "";
   let defaultTitle = "";
   if (kind === "reading" && selectedInstrument && selectedParameter) {
     source = `instrument:${selectedInstrument.id}#${selectedParameter}`;
-    defaultTitle = `${selectedInstrument.label} · ${selectedParameter}`;
+    defaultTitle = `${selectedInstrument.label} · ${formatParameterOption(
+      selectedParameter,
+      selectedInstrument.parameterMetadata[selectedParameter],
+    )}`;
   } else if (kind === "progress" && selectedMeasurementId) {
     source = `measurement:${selectedMeasurementId}`;
     defaultTitle = `${selectedMeasurementId} progress`;
@@ -198,6 +268,8 @@ export function DashboardWindow() {
             </button>
           </div>
 
+          <details className="qdb-dash-layout-settings">
+            <summary>Layout and templates</summary>
           <form className="qdb-dash-template" data-testid="dashboard-template-form" onSubmit={async (event) => {
             event.preventDefault();
             if (!templateName.trim()) return;
@@ -240,6 +312,7 @@ export function DashboardWindow() {
               Apply to this Experiment
             </button>
           </div>
+          </details>
 
           {adding && (
             <form className="qdb-dash-add" onSubmit={submitCard} data-testid="dashboard-add-form">
@@ -300,9 +373,15 @@ export function DashboardWindow() {
                         {!selectedInstrument || selectedInstrument.parameters.length === 0
                           ? <option value="">No parameters available</option>
                           : selectedInstrument.parameters.map((candidate) => (
-                            <option key={candidate} value={candidate}>{candidate}</option>
+                            <option key={candidate} value={candidate}>
+                              {formatParameterOption(candidate, selectedInstrument.parameterMetadata[candidate])}
+                            </option>
                           ))}
                       </select>
+                      <span className="qdb-panel-note">
+                        While this card is present in the active control Experiment, QDevBot requests a fresh read of
+                        this parameter on each Dashboard refresh. It never writes the parameter.
+                      </span>
                     </label>
                   </>
                 )}
@@ -354,10 +433,10 @@ export function DashboardWindow() {
                 {kind === "map-2d" && mapSourceMode === "station" && (
                   <>
                     {([
-                      ["X sweep", selectedMapX, setMapX, "dashboard-map-x"],
-                      ["Y sweep", selectedMapY, setMapY, "dashboard-map-y"],
-                      ["Measured value", selectedMapValue, setMapValue, "dashboard-map-value"],
-                    ] as const).map(([label, value, setter, testId]) => (
+                      ["X sweep", selectedMapX, setMapX, "dashboard-map-x", stationParameters],
+                      ["Y sweep", selectedMapY, setMapY, "dashboard-map-y", mapYParameters],
+                      ["Measured value", selectedMapValue, setMapValue, "dashboard-map-value", mapValueParameters],
+                    ] as const).map(([label, value, setter, testId, options]) => (
                       <label key={testId}>
                         {label}
                         <select
@@ -369,13 +448,24 @@ export function DashboardWindow() {
                           }}
                           data-testid={testId}
                         >
-                          {stationParameters.length === 0 && <option value="">No Station parameters available</option>}
-                          {stationParameters.map((candidate) => (
+                          {!value && (
+                            <option value="">
+                              {stationParameters.length === 0 ? "No Station parameters available" : "Choose a different parameter"}
+                            </option>
+                          )}
+                          {options.map((candidate) => (
                             <option key={candidate.value} value={candidate.value}>{candidate.label}</option>
                           ))}
                         </select>
                       </label>
                     ))}
+                    {stationParameters.length > 0 && stationParameters.length < 3 && (
+                      <p className="qdb-panel-note qdb-text-warning" role="status" data-testid="dashboard-map-insufficient-parameters">
+                        This Station exposes only {stationParameters.length} parameter{stationParameters.length === 1 ? "" : "s"}.
+                        A Station-parameter map needs two different sweep parameters and one different measured value.
+                        After a measurement creates 2D data, you can also choose Existing 2D measurement above.
+                      </p>
+                    )}
                   </>
                 )}
                 {kind === "time-series" && (
@@ -436,22 +526,24 @@ export function DashboardWindow() {
 
           {dashboard.loading ? (
             <p className="qdb-empty-hint" data-testid="dashboard-loading">Loading layout…</p>
-          ) : dashboard.cards.length === 0 ? (
+          ) : visibleCards.length === 0 ? (
             <p className="qdb-empty-hint" data-testid="dashboard-empty">
               No cards yet. Add a progress, time-series, 2D map, status, or reading card bound to a live source.
             </p>
           ) : (
             <div className="qdb-dash-grid" data-testid="dashboard-grid">
-              {dashboard.cards.map((card) => (
-                <div key={card.cardId} className="qdb-dash-cell">
-                  <button
-                    className="qdb-card-remove"
-                    onClick={() => store.removeDashboardCard(card.cardId)}
-                    aria-label={`Remove card ${card.title}`}
-                    data-testid={`card-remove-${card.cardId}`}
-                  >
-                    ×
-                  </button>
+              {visibleCards.map((card) => (
+                <div key={card.cardId} className={`qdb-dash-cell qdb-dash-cell--${card.kind}`}>
+                  {dashboard.cards.length > 0 && (
+                    <button
+                      className="qdb-card-remove"
+                      onClick={() => store.removeDashboardCard(card.cardId)}
+                      aria-label={`Remove card ${card.title}`}
+                      data-testid={`card-remove-${card.cardId}`}
+                    >
+                      ×
+                    </button>
+                  )}
                   <DashboardCardView card={card} />
                 </div>
               ))}

@@ -519,6 +519,13 @@ button:disabled {
   white-space: normal;
 }
 
+.qdb-expbar-analysis-help {
+  flex-basis: 100%;
+  max-width: 520px;
+  text-align: right;
+  white-space: normal;
+}
+
 .qdb-button--estop {
   border-color: var(--qdb-danger);
   background: var(--qdb-danger);
@@ -1026,6 +1033,73 @@ button:disabled {
   text-align: left;
 }
 
+.qdb-tree-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.qdb-tree-row > .qdb-tree-item {
+  min-width: 0;
+}
+
+.qdb-tree-row--muted {
+  opacity: 0.75;
+}
+
+.qdb-item-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.qdb-item-menu > summary {
+  padding: 2px 6px;
+  border-radius: var(--qdb-radius);
+  color: var(--qdb-text-tertiary);
+  cursor: pointer;
+  list-style: none;
+}
+
+.qdb-item-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.qdb-item-menu[open] {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 20;
+  display: grid;
+  gap: 2px;
+  min-width: 190px;
+  padding: 3px;
+  border: 1px solid var(--qdb-border);
+  border-radius: var(--qdb-radius);
+  background: var(--qdb-bg);
+  box-shadow: var(--qdb-shadow-pop);
+}
+
+.qdb-item-menu[open] > summary {
+  justify-self: end;
+}
+
+.qdb-item-menu[open] > button {
+  border: 0;
+  padding: 4px 8px;
+  background: var(--qdb-bg-muted);
+  color: var(--qdb-text-secondary);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.qdb-tree-hidden-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
 .qdb-tree-item:hover {
   background: var(--qdb-bg-muted);
   color: var(--qdb-text);
@@ -1205,11 +1279,18 @@ button:disabled {
 
 .qdb-thinking {
   margin-bottom: var(--qdb-space-4);
-  padding-left: var(--qdb-space-3);
+  padding: var(--qdb-space-2) var(--qdb-space-3);
   border-left: 2px solid var(--qdb-border-strong);
+  background: var(--qdb-bg-subtle);
   color: var(--qdb-text-tertiary);
   font-size: var(--qdb-font-size-sm);
-  white-space: pre-wrap;
+}
+
+.qdb-thinking-label {
+  margin-bottom: 2px;
+  color: var(--qdb-text-secondary);
+  font-size: var(--qdb-font-size-xs);
+  font-weight: 600;
 }
 
 .qdb-tool {
@@ -1279,6 +1360,16 @@ button:disabled {
   border-radius: var(--qdb-radius);
   background: var(--qdb-danger-subtle);
   color: var(--qdb-danger);
+  font-size: var(--qdb-font-size-sm);
+}
+
+.qdb-agent-notice {
+  margin: 0 var(--qdb-space-6) var(--qdb-space-2);
+  padding: 6px 10px;
+  border: 1px solid var(--qdb-border);
+  border-radius: var(--qdb-radius);
+  background: var(--qdb-bg-subtle);
+  color: var(--qdb-text-secondary);
   font-size: var(--qdb-font-size-sm);
 }
 
@@ -1534,6 +1625,33 @@ button:disabled {
   text-align: left;
 }
 
+.qdb-recent-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.qdb-recent-row > .qdb-recent {
+  min-width: 0;
+  flex: 1;
+}
+
+.qdb-recent-row--past {
+  opacity: 0.78;
+}
+
+.qdb-recent-menu {
+  margin-right: var(--qdb-space-2);
+}
+
+.qdb-past-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--qdb-space-2);
+}
+
 .qdb-recent:hover {
   background: var(--qdb-bg-muted);
 }
@@ -1662,6 +1780,7 @@ button:disabled {
 }
 
 .qdb-station-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--qdb-space-2);
@@ -2156,6 +2275,24 @@ button:disabled {
   margin-bottom: var(--qdb-space-3);
 }
 
+.qdb-dash-layout-settings {
+  margin-bottom: var(--qdb-space-3);
+  padding: var(--qdb-space-2) var(--qdb-space-3);
+  border: 1px solid var(--qdb-border);
+  border-radius: var(--qdb-radius);
+  background: var(--qdb-bg-subtle);
+}
+
+.qdb-dash-layout-settings > summary {
+  cursor: pointer;
+  color: var(--qdb-text-secondary);
+  font-size: var(--qdb-font-size-sm);
+}
+
+.qdb-dash-layout-settings[open] > summary {
+  margin-bottom: var(--qdb-space-3);
+}
+
 .qdb-dash-template .qdb-input {
   flex: 1;
   min-width: 0;
@@ -2194,12 +2331,25 @@ button:disabled {
 
 .qdb-dash-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: var(--qdb-space-3);
 }
 
 .qdb-dash-cell {
   position: relative;
+  grid-column: span 4;
+  min-height: 150px;
+}
+
+.qdb-dash-cell--time-series,
+.qdb-dash-cell--map-2d {
+  grid-column: span 8;
+  min-height: 280px;
+}
+
+.qdb-dash-cell--progress,
+.qdb-dash-cell--status {
+  grid-column: span 6;
 }
 
 .qdb-card {
@@ -2207,7 +2357,9 @@ button:disabled {
   border: 1px solid var(--qdb-border);
   border-radius: var(--qdb-radius);
   background: var(--qdb-bg-inset);
-  padding: var(--qdb-space-2) var(--qdb-space-3);
+  padding: var(--qdb-space-3) var(--qdb-space-4);
+  display: flex;
+  flex-direction: column;
 }
 
 .qdb-card-head {
@@ -2229,7 +2381,7 @@ button:disabled {
 }
 
 .qdb-card-value {
-  font-size: 16px;
+  font-size: clamp(24px, 3.5vw, 42px);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -2252,9 +2404,45 @@ button:disabled {
 .qdb-status--queued { color: var(--qdb-warn); }
 
 .qdb-card-meta {
-  margin-top: var(--qdb-space-1);
+  margin-top: auto;
+  padding-top: var(--qdb-space-1);
   color: var(--qdb-text-tertiary);
   font-size: 10px;
+}
+
+.qdb-card-body {
+  flex: 1;
+  display: grid;
+  align-content: center;
+}
+
+.qdb-reading-hero {
+  display: grid;
+  gap: var(--qdb-space-2);
+  align-content: center;
+  min-height: 76px;
+}
+
+.qdb-reading-parameter {
+  color: var(--qdb-text-secondary);
+  font-size: var(--qdb-font-size-sm);
+}
+
+.qdb-card-empty-state {
+  display: grid;
+  gap: var(--qdb-space-2);
+  color: var(--qdb-text-secondary);
+  line-height: 1.45;
+}
+
+.qdb-card-empty-state b {
+  color: var(--qdb-text-primary);
+}
+
+.qdb-sparkline {
+  display: block;
+  width: 100%;
+  min-height: 150px;
 }
 
 .qdb-card-remove {
@@ -2299,6 +2487,7 @@ button:disabled {
   display: grid;
   gap: 1px;
   margin: var(--qdb-space-2) 0;
+  width: min(100%, 520px);
 }
 
 .qdb-heatmap-cell {
@@ -2321,6 +2510,16 @@ button:disabled {
   font-size: 11px;
   line-height: 1.45;
   padding: 7px 9px;
+}
+
+@media (max-width: 760px) {
+  .qdb-dash-cell,
+  .qdb-dash-cell--progress,
+  .qdb-dash-cell--status,
+  .qdb-dash-cell--time-series,
+  .qdb-dash-cell--map-2d {
+    grid-column: 1 / -1;
+  }
 }
 
 /* ---------- notifications ---------- */

@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useDesktopState, useDesktopStore, type StreamItem } from "../../state/desktop-store";
+import {
+  isMissingPersistentSessionHistoryMessage,
+  useDesktopState,
+  useDesktopStore,
+  type StreamItem,
+} from "../../state/desktop-store";
 import { MarkdownText } from "./MarkdownText";
 
 function ToolItem({ item }: { item: Extract<StreamItem, { kind: "tool" }> }) {
@@ -89,7 +94,10 @@ function HarnessPanel() {
 
 function StreamView({ stream }: { stream: StreamItem[] }) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const { sessionViewUnavailable } = useDesktopState();
+  const { sessionViewUnavailable, selection, viewBySession } = useDesktopState();
+  const historicalConversationMissing = isMissingPersistentSessionHistoryMessage(
+    selection.sessionId ? viewBySession[selection.sessionId]?.hydrateError : null,
+  );
   useEffect(() => {
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
@@ -98,7 +106,7 @@ function StreamView({ stream }: { stream: StreamItem[] }) {
   return (
     <div className="qdb-agent-stream" ref={scrollRef} data-testid="agent-stream">
       <div className="qdb-agent-stream-inner">
-        {sessionViewUnavailable && (
+        {sessionViewUnavailable && !historicalConversationMissing && (
           <p className="qdb-stream-empty" data-testid="session-view-unavailable">
             This Session has no live view in this window — resume it to continue where it left off.
           </p>
@@ -127,7 +135,8 @@ function StreamView({ stream }: { stream: StreamItem[] }) {
             case "thinking":
               return (
                 <div key={item.id} className="qdb-thinking" data-testid="msg-thinking">
-                  {item.text}
+                  <div className="qdb-thinking-label">Thinking</div>
+                  <MarkdownText text={item.text} />
                 </div>
               );
             case "tool":
@@ -325,7 +334,12 @@ export function AgentPane() {
   const experiment = project?.experiments.find((item) => item.experimentId === selection.experimentId);
   const session = experiment?.sessions.find((item) => item.sessionId === selection.sessionId);
   const view = selection.sessionId ? viewBySession[selection.sessionId] : undefined;
-  const canResume = Boolean(session && session.status !== "running" && session.qdevbotSessionRef);
+  const sessionAttached = Boolean(session && (session.kernelMode === "control"
+    ? runtime?.controlSessionId === session.sessionId
+    : analysisKernel?.sessionId === session.sessionId));
+  const stalePersistedRunning = Boolean(session?.status === "running" && !sessionAttached);
+  const historicalConversationMissing = isMissingPersistentSessionHistoryMessage(view?.hydrateError);
+  const canResume = Boolean(session?.qdevbotSessionRef && !sessionAttached && !sessionViewUnavailable);
   const resume = async () => {
     if (!experiment || !session) return;
     if (session.kernelMode === "analysis" && runtime?.controlExperimentId) {
@@ -343,7 +357,13 @@ export function AgentPane() {
     <section className="qdb-agent" data-testid="agent-pane">
       <div className="qdb-session-strip" data-testid="session-strip">
         <span className="qdb-session-strip-item" data-testid="session-model">
-          {harness ? `${harness.model.provider}/${harness.model.modelId} · ${harness.model.thinkingLevel}` : "Agent not initialized"}
+          {harness && (sessionAttached || !session)
+            ? `${harness.model.provider}/${harness.model.modelId} · ${harness.model.thinkingLevel}`
+            : sessionAttached
+              ? "Agent starting…"
+              : session
+                ? "Historical Session"
+                : "Agent not started"}
         </span>
         {selection.sessionId && (
           <span className="qdb-session-strip-item qdb-session-strip-id" data-testid="session-id">
@@ -363,7 +383,13 @@ export function AgentPane() {
       </div>
       <HarnessPanel />
       {view?.hydrating && <div className="qdb-agent-error" role="status" data-testid="session-view-loading">Loading Session history…</div>}
-      {sessionViewUnavailable && session && (
+      {historicalConversationMissing && session && (
+        <div className="qdb-agent-notice" role="status" data-testid="session-history-unavailable">
+          An Agent conversation is not available for this Session. This is expected when no prompt was sent; older
+          local history may also be unavailable. Its Notebook, files, data, and audit remain available.
+        </div>
+      )}
+      {sessionViewUnavailable && !historicalConversationMissing && session && (
         <div className="qdb-agent-error" role="status" data-testid="session-resume-cta">
           <span>{view?.hydrateError ?? "This Session is not attached to a live Agent."}</span>
           {canResume && <button className="qdb-button" onClick={() => void resume()} data-testid="session-resume">Continue Session</button>}
@@ -371,7 +397,9 @@ export function AgentPane() {
       )}
       {canResume && !sessionViewUnavailable && (
         <div className="qdb-agent-error" role="status" data-testid="session-continue-cta">
-          <span>This Session is stopped. Its conversation and Notebook are preserved.</span>
+          <span>{stalePersistedRunning
+            ? "The app restarted or lost this Session's process. Its conversation and Notebook are preserved; continue it with a fresh runtime."
+            : "This Session is stopped. Its conversation and Notebook are preserved."}</span>
           <button className="qdb-button" onClick={() => void resume()} data-testid="session-resume">Continue Session</button>
         </div>
       )}

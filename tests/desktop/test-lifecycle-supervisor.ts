@@ -327,7 +327,7 @@ describe("DesktopLifecycleSupervisor", () => {
   });
 
   it("reuses the exact same internal receipt for same-Session recovery without reissuing it", async () => {
-    const { store, first, driver, issueIdentityQueryConsentReceipt, supervisor } = setup();
+    const { store, first, driver, eventEnvelopes, issueIdentityQueryConsentReceipt, supervisor } = setup();
     const started = await supervisor.startExperiment({
       experimentId: first.experimentId,
       kernelMode: "control",
@@ -358,6 +358,38 @@ describe("DesktopLifecycleSupervisor", () => {
     expect(startCalls).toHaveLength(2);
     expectKernelStartBoundToScope(startCalls[0]!, scope);
     expectKernelStartBoundToScope(startCalls[1]!, scope);
+    expect(eventEnvelopes.filter((event) => event.eventType === "experiment.control.ready").at(-1))
+      .toMatchObject({
+        experimentId: first.experimentId,
+        sessionId: started.session.sessionId,
+        payload: { controlKernelId: expect.any(String), stationSnapshotId: "snapshot-a" },
+      });
+  });
+
+  it("reconnects a healthy live-observability stream without replacing the control kernel", async () => {
+    const { first, driver, eventEnvelopes, supervisor } = setup();
+    const started = await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+    vi.mocked(driver.checkStation).mockClear();
+
+    const reconnected = await supervisor.reconnectActiveObservability(
+      first.experimentId,
+      "live-observability",
+    );
+
+    expect(reconnected).toMatchObject({
+      runtime: { kernel: "ready", instrMcp: "connected", controlSessionId: started.session.sessionId },
+      stationHealth: { endpointStatus: "reachable", failures: [] },
+    });
+    expect(driver.startKernel).toHaveBeenCalledOnce();
+    expect(driver.stopKernel).not.toHaveBeenCalled();
+    expect(driver.checkStation).toHaveBeenCalledOnce();
+    expect(eventEnvelopes.filter((event) => event.eventType === "runtime.recovered")).toHaveLength(1);
+    await supervisor.stopExperiment(first.experimentId);
   });
 
   it("persists a failed kernel-start Session and leaves no stale consent authority before a clean retry", async () => {
@@ -950,7 +982,7 @@ describe("DesktopLifecycleSupervisor", () => {
       expect.soft(sessionUpdates.filter(({ sessionId }) => sessionId === startingSession.sessionId))
         .toEqual(updatesForStartingSession);
     } finally {
-      await vi.runAllTimersAsync();
+      vi.clearAllTimers();
       vi.useRealTimers();
     }
   });
@@ -1135,7 +1167,7 @@ describe("DesktopLifecycleSupervisor", () => {
       expect.soft(vi.mocked(driver.stopKernel).mock.calls.filter(([kernelId]) => kernelId === "late-quarantined-control-kernel"))
         .toHaveLength(1);
     } finally {
-      await vi.runAllTimersAsync();
+      vi.clearAllTimers();
       vi.useRealTimers();
     }
   });
@@ -1723,7 +1755,7 @@ describe("DesktopLifecycleSupervisor", () => {
       expect(authority).toEqual({ writesRevoked: true, normalWritesAuthorized: false });
     } finally {
       releaseKernelCleanup();
-      await vi.runAllTimersAsync();
+      vi.clearAllTimers();
       vi.useRealTimers();
     }
   });
@@ -2729,6 +2761,57 @@ describe("DesktopLifecycleSupervisor", () => {
     }
   });
 
+  it("does not append unchanged Station health or measurement snapshots on every observability poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const { first, driver, eventEnvelopes, supervisor } = setup();
+      driver.readLiveObservability = vi.fn(async () => ({
+        checkedAt: "2026-07-29T01:02:03.000Z",
+        stationHealth: {
+          checkedAt: "2026-07-29T01:02:03.000Z",
+          endpointStatus: "reachable" as const,
+          instruments: [{ id: "source", name: "GS210", status: "healthy" as const }],
+          failures: [],
+          safetyLock: false,
+        },
+        readings: [],
+        measurements: [{
+          measurementId: "finished-sweep",
+          completed: 9,
+          total: 9,
+          unit: "points",
+          status: "completed" as const,
+          series: { readback: [{ x: 0, y: 0 }] },
+          map: {
+            xChannel: "gate_x",
+            yChannel: "gate_y",
+            valueChannel: "readback",
+            width: 1,
+            height: 1,
+            values: [0],
+          },
+        }],
+      }));
+      await supervisor.startExperiment({
+        experimentId: first.experimentId,
+        kernelMode: "control",
+        model: "gpt-5.6-terra",
+        thinkingLevel: "xhigh",
+      });
+
+      await vi.advanceTimersByTimeAsync(40);
+
+      expect(driver.readLiveObservability).toHaveBeenCalledTimes(5);
+      expect(eventEnvelopes.filter((event) => event.eventType === "station.health")).toHaveLength(1);
+      expect(eventEnvelopes.filter((event) => event.eventType === "measurement.progress")).toHaveLength(1);
+      expect(eventEnvelopes.filter((event) => event.eventType === "measurement.series")).toHaveLength(1);
+      expect(eventEnvelopes.filter((event) => event.eventType === "measurement.map")).toHaveLength(1);
+      await supervisor.stopExperiment(first.experimentId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("streams correlated live readings and MeasureIt progress without overlapping or emitting after stop", async () => {
     vi.useFakeTimers();
     try {
@@ -2836,15 +2919,72 @@ describe("DesktopLifecycleSupervisor", () => {
     }
   });
 
-  it("projects a live readback disconnect as failed and stops polling until recovery", async () => {
+  it("serializes a manual Station health check with the live readback poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const { first, driver, supervisor } = setup();
+      let markPollStarted!: () => void;
+      const pollStarted = new Promise<void>((resolve) => { markPollStarted = resolve; });
+      let releasePoll!: () => void;
+      const pollMayFinish = new Promise<void>((resolve) => { releasePoll = resolve; });
+      driver.readLiveObservability = vi.fn(async () => {
+        markPollStarted();
+        await pollMayFinish;
+        return {
+          checkedAt: "2026-07-29T01:02:03.000Z",
+          stationHealth: {
+            checkedAt: "2026-07-29T01:02:03.000Z",
+            endpointStatus: "reachable",
+            instruments: [{ id: "source", name: "Source", status: "healthy", readings: { voltage: 1.25 } }],
+            failures: [],
+            safetyLock: false,
+          },
+          readings: [{ instrumentId: "source", values: { voltage: 1.25 } }],
+          measurements: [],
+        };
+      });
+      const started = await supervisor.startExperiment({
+        experimentId: first.experimentId,
+        kernelMode: "control",
+        model: "gpt-5.6-terra",
+        thinkingLevel: "xhigh",
+      });
+      vi.mocked(driver.checkStation).mockClear();
+      await vi.advanceTimersByTimeAsync(0);
+      await pollStarted;
+
+      const manualCheck = supervisor.checkActiveControlStation(first.experimentId, false);
+      await Promise.resolve();
+      expect(driver.checkStation).not.toHaveBeenCalled();
+
+      releasePoll();
+      await manualCheck;
+      expect(driver.checkStation).toHaveBeenCalledOnce();
+      expect(started.session.status).toBe("running");
+      await supervisor.stopExperiment(first.experimentId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps control connected through one transient observability failure", async () => {
     vi.useFakeTimers();
     try {
       const { first, driver, eventEnvelopes, supervisor } = setup();
-      driver.readLiveObservability = vi.fn(async () => ({
-        checkedAt: "not-a-timestamp",
-        readings: [{ instrumentId: "source", values: { voltage: Number.NaN } }],
-        measurements: [],
-      }));
+      driver.readLiveObservability = vi.fn()
+        .mockRejectedValueOnce(new Error("fetch failed"))
+        .mockResolvedValue({
+          checkedAt: "2026-07-29T01:02:03.000Z",
+          stationHealth: {
+            checkedAt: "2026-07-29T01:02:03.000Z",
+            endpointStatus: "reachable",
+            instruments: [{ id: "source", name: "Source", status: "healthy", readings: { voltage: 1.25 } }],
+            failures: [],
+            safetyLock: false,
+          },
+          readings: [{ instrumentId: "source", values: { voltage: 1.25 } }],
+          measurements: [],
+        });
       await supervisor.startExperiment({
         experimentId: first.experimentId,
         kernelMode: "control",
@@ -2852,26 +2992,107 @@ describe("DesktopLifecycleSupervisor", () => {
         thinkingLevel: "xhigh",
       });
 
-      await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(15);
 
-      expect(eventEnvelopes.filter((event) => event.eventType === "runtime.failed")).toHaveLength(1);
-      expect(eventEnvelopes.find((event) => event.eventType === "runtime.failed")).toMatchObject({
-        experimentId: first.experimentId,
-        sessionId: expect.any(String),
-        payload: { component: "live-observability", recoverable: true },
-      });
-      expect(eventEnvelopes.filter((event) => event.eventType === "station.health").at(-1)).toMatchObject({
-        experimentId: first.experimentId,
-        sessionId: expect.any(String),
-        payload: {
-          endpointStatus: "unreachable",
-          instruments: [expect.objectContaining({ id: "source", status: "failed" })],
-          failures: [expect.stringContaining("Live observability disconnected")],
+      expect(driver.readLiveObservability).toHaveBeenCalledTimes(2);
+      expect(eventEnvelopes.filter((event) => event.eventType === "runtime.failed")).toHaveLength(0);
+      expect(supervisor.getStatus()).toMatchObject({ agent: "ready", kernel: "ready", instrMcp: "connected" });
+      await supervisor.stopExperiment(first.experimentId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports a sustained observability outage once and recovers automatically", async () => {
+    vi.useFakeTimers();
+    try {
+      const { first, driver, eventEnvelopes, supervisor } = setup();
+      const healthy = {
+        checkedAt: "2026-07-29T01:02:03.000Z",
+        stationHealth: {
+          checkedAt: "2026-07-29T01:02:03.000Z",
+          endpointStatus: "reachable" as const,
+          instruments: [{ id: "source", name: "Source", status: "healthy" as const, readings: { voltage: 1.25 } }],
+          failures: [],
+          safetyLock: false,
         },
+        readings: [{ instrumentId: "source", values: { voltage: 1.25 } }],
+        measurements: [],
+      };
+      driver.readLiveObservability = vi.fn().mockRejectedValue(new Error("fetch failed"));
+      await supervisor.startExperiment({
+        experimentId: first.experimentId,
+        kernelMode: "control",
+        model: "gpt-5.6-terra",
+        thinkingLevel: "xhigh",
       });
+
+      await vi.advanceTimersByTimeAsync(25);
+
+      expect(driver.readLiveObservability).toHaveBeenCalledTimes(3);
+      expect(eventEnvelopes.filter((event) => event.eventType === "runtime.failed")).toHaveLength(1);
       expect(supervisor.getStatus()).toMatchObject({ agent: "ready", kernel: "ready", instrMcp: "failed" });
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(driver.readLiveObservability).toHaveBeenCalledOnce();
+
+      vi.mocked(driver.readLiveObservability).mockResolvedValue(healthy);
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(eventEnvelopes.filter((event) => event.eventType === "runtime.recovered")).toHaveLength(1);
+      expect(supervisor.getStatus()).toMatchObject({ agent: "ready", kernel: "ready", instrMcp: "connected" });
+      await supervisor.stopExperiment(first.experimentId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps retrying a prolonged observability outage without ending control", async () => {
+    vi.useFakeTimers();
+    try {
+      const { first, driver, eventEnvelopes, supervisor } = setup();
+      const healthy = {
+        checkedAt: "2026-07-29T01:02:03.000Z",
+        stationHealth: {
+          checkedAt: "2026-07-29T01:02:03.000Z",
+          endpointStatus: "reachable" as const,
+          instruments: [{ id: "source", name: "Source", status: "healthy" as const, readings: { voltage: 1.25 } }],
+          failures: [],
+          safetyLock: false,
+        },
+        readings: [{ instrumentId: "source", values: { voltage: 1.25 } }],
+        measurements: [],
+      };
+      driver.readLiveObservability = vi.fn().mockRejectedValue(new Error("fetch failed"));
+      const started = await supervisor.startExperiment({
+        experimentId: first.experimentId,
+        kernelMode: "control",
+        model: "gpt-5.6-terra",
+        thinkingLevel: "xhigh",
+      });
+
+      await vi.advanceTimersByTimeAsync(600);
+
+      expect(driver.readLiveObservability).toHaveBeenCalledTimes(10);
+      expect(eventEnvelopes.filter((event) => event.eventType === "runtime.failed")).toHaveLength(1);
+      expect(driver.startKernel).toHaveBeenCalledOnce();
+      expect(driver.stopKernel).not.toHaveBeenCalled();
+      expect(supervisor.getStatus()).toMatchObject({
+        agent: "ready",
+        kernel: "ready",
+        instrMcp: "failed",
+        controlSessionId: started.session.sessionId,
+      });
+
+      vi.mocked(driver.readLiveObservability).mockResolvedValue(healthy);
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(eventEnvelopes.filter((event) => event.eventType === "runtime.recovered")).toHaveLength(1);
+      expect(driver.startKernel).toHaveBeenCalledOnce();
+      expect(driver.stopKernel).not.toHaveBeenCalled();
+      expect(supervisor.getStatus()).toMatchObject({
+        agent: "ready",
+        kernel: "ready",
+        instrMcp: "connected",
+        controlSessionId: started.session.sessionId,
+      });
       await supervisor.stopExperiment(first.experimentId);
     } finally {
       vi.useRealTimers();

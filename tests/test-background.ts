@@ -574,6 +574,18 @@ describe("check_background tool", () => {
     expect(data.status).toBe("running");
   });
 
+  it("stops waiting promptly when the Agent turn is aborted", async () => {
+    mgr.create({ toolCallId: "tc-1", toolName: "delegate", args: {}, triggerReason: "timeout" });
+    const controller = new AbortController();
+    const pending = tool.execute("tc-check", { task_id: "bg-001", wait: true, wait_timeout: 300 }, controller.signal);
+
+    controller.abort();
+
+    const data = getResult(await pending);
+    expect(data).toMatchObject({ task_id: "bg-001", status: "running" });
+    expect(data.message).toContain("cancelled");
+  });
+
   it("returns error when no task_id or list", async () => {
     const result = await tool.execute("tc-check", {});
     const data = getResult(result);

@@ -5,7 +5,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
-import { DesktopStationDraftService, type DesktopStationReferencePolicy } from "../../src/desktop/station-draft-service.js";
+import { DesktopStationDraftService, validateControlDescriptor, type DesktopStationReferencePolicy } from "../../src/desktop/station-draft-service.js";
+import {
+  DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+  DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+} from "../../src/desktop/declarative-station-safety.js";
 import {
   BUNDLED_INSTRMCP_REF,
   BUNDLED_INSTRMCP_REVISION,
@@ -73,6 +77,30 @@ const descriptor: DesktopStationControlDescriptorV1 = {
 };
 
 describe("DesktopStationDraftService", () => {
+  it("validates a bounded built-in safety plan and rejects plan/provider mismatch", () => {
+    const builtIn: DesktopStationControlDescriptorV1 = {
+      schemaVersion: "qdevbot.station-control/1",
+      health: { readbacks: [{ instrument: "source", parameter: "voltage" }], identityQueries: [] },
+      safetyProvider: {
+        providerId: DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+        providerRevision: DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+        abortSummary: "Return voltage to zero.",
+        finalizationSummary: "Set and verify voltage zero.",
+        finalReadbacks: [{ instrument: "source", parameter: "voltage" }],
+        preserveStateSupported: false,
+        safetyPlan: {
+          schemaVersion: "qdevbot.declarative-safety-plan/1",
+          actions: [{ instrument: "source", parameter: "voltage", safeValue: 0, tolerance: 1e-9 }],
+        },
+      },
+    };
+    expect(validateControlDescriptor(builtIn, new Set(["source"]))).toEqual({ descriptor: builtIn, issues: [] });
+    const external = structuredClone(builtIn);
+    external.safetyProvider.providerId = "lab.external";
+    external.safetyProvider.providerRevision = "c".repeat(64);
+    expect(validateControlDescriptor(external, new Set(["source"])).issues.map((issue) => issue.code))
+      .toContain("CONTROL_SAFETY_PLAN_PROVIDER");
+  });
   it("runs every QCoDeS/ruamel worker with isolated flags, cwd, HOME, and environment", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-python-worker-test-"));
     roots.push(root);

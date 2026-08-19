@@ -23,6 +23,7 @@ import type {
   DesktopAgentProfile,
   DesktopExperimentSummary,
   DesktopKernelMode,
+  DesktopLibraryAction,
   DesktopProjectSummary,
   DesktopSessionStatus,
   DesktopSessionSummary,
@@ -188,7 +189,17 @@ function parseMetadata(path: string): ProjectMetadata {
       ) {
         throw new Error("Unsupported or invalid QDevBot Desktop Session metadata.");
       }
+      if (
+        (session.pinned !== undefined && typeof session.pinned !== "boolean")
+        || (session.archivedAt !== undefined && typeof session.archivedAt !== "string")
+        || (session.deletedAt !== undefined && typeof session.deletedAt !== "string")
+      ) throw new Error("Unsupported or invalid QDevBot Desktop Session management metadata.");
     }
+    if (
+      (experiment.pinned !== undefined && typeof experiment.pinned !== "boolean")
+      || (experiment.archivedAt !== undefined && typeof experiment.archivedAt !== "string")
+      || (experiment.deletedAt !== undefined && typeof experiment.deletedAt !== "string")
+    ) throw new Error("Unsupported or invalid QDevBot Desktop Experiment management metadata.");
     if (experiment.stationSnapshotId !== undefined) {
       if (typeof experiment.stationSnapshotId !== "string") {
         throw new Error("Unsafe or invalid stationSnapshotId in QDevBot Desktop Project metadata.");
@@ -376,6 +387,47 @@ export class DesktopProjectStore {
       }
       throw new Error(`Unknown Desktop Session: ${sessionId}`);
     });
+  }
+
+  manageExperiment(experimentId: string, action: DesktopLibraryAction): DesktopExperimentSummary {
+    return this.mutate(() => {
+      const experiment = this.requireExperiment(experimentId);
+      this.applyLibraryAction(experiment, action);
+      return structuredClone(experiment);
+    });
+  }
+
+  manageSession(experimentId: string, sessionId: string, action: DesktopLibraryAction): DesktopSessionSummary {
+    return this.mutate(() => {
+      const experiment = this.requireExperiment(experimentId);
+      const session = experiment.sessions.find((candidate) => candidate.sessionId === sessionId);
+      if (!session) throw new Error(`Unknown Desktop Session: ${sessionId}`);
+      this.applyLibraryAction(session, action);
+      return structuredClone(session);
+    });
+  }
+
+  private applyLibraryAction(
+    item: { pinned?: boolean; archivedAt?: string; deletedAt?: string },
+    action: DesktopLibraryAction,
+  ): void {
+    if (!["pin", "unpin", "archive", "delete", "restore"].includes(action)) {
+      throw new Error("Unsupported Project Library management action.");
+    }
+    const timestamp = now();
+    if (action === "pin") item.pinned = true;
+    else if (action === "unpin") delete item.pinned;
+    else if (action === "archive") {
+      item.archivedAt = timestamp;
+      delete item.deletedAt;
+    } else if (action === "delete") {
+      item.deletedAt = timestamp;
+      delete item.archivedAt;
+      delete item.pinned;
+    } else {
+      delete item.archivedAt;
+      delete item.deletedAt;
+    }
   }
 
   private requireExperiment(experimentId: string): DesktopExperimentSummary {

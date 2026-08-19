@@ -37,6 +37,7 @@ import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import { DesktopTutorialJourneyService } from "../../src/desktop/tutorial-journey-service.js";
+import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
 
 const cleanupRoots: string[] = [];
 const adapters = new Set<DesktopAdapter>();
@@ -185,6 +186,7 @@ function resilienceFixture(): ResilienceFixture {
     makeAdapter(options = {}) {
       const bridges: ResilienceBridge[] = [];
       const events: DesktopEvent[] = [];
+      const sharedInstrMcpAdapter = { isConnected: () => true } as unknown as InstrMCPAdapter;
       const createAgentBridge = vi.fn(async (agentOptions?: { resumeSession?: string; cwd?: string }) => {
         const sessionRef = agentOptions?.resumeSession ? undefined : join(root, `agent-${bridges.length}.jsonl`);
         if (sessionRef) {
@@ -224,6 +226,7 @@ function resilienceFixture(): ResilienceFixture {
             transport: "http" as const,
             local: true,
           })),
+          getAgentInstrMcpAdapter: vi.fn(() => sharedInstrMcpAdapter),
           waitForControlFrontend: vi.fn(async () => {}),
           checkStation: vi.fn(async () => ({
             checkedAt: new Date().toISOString(),
@@ -654,5 +657,43 @@ describe("DesktopAdapter Tutorial fail-closed resilience", () => {
       sessionId: resumedAgain.session.sessionId,
       sessionLineage: [oldSessionId, newSessionId, resumedAgain.session.sessionId],
     });
+  });
+
+  it("lets a completed Tutorial Project continue any preserved Session as an ordinary new segment", async () => {
+    const fixture = resilienceFixture();
+    const { adapter, bridges } = fixture.makeAdapter();
+    const created = await createTutorial(adapter, fixture.tutorialPath);
+    const started = await startTutorialControl(adapter, created);
+    const sourceSessionId = started.session.sessionId;
+    const sourceSessionRef = bridges[0]!.sessionRef!;
+    advanceToRecordedResult(fixture.tutorialPath, created, sourceSessionId);
+
+    responsePayload(await adapter.handle(request("tutorial.recovery.demonstrate", {
+      projectId: created.project.projectId,
+      tutorialId: created.journey.tutorialId,
+    }, sourceSessionId)));
+    responsePayload(await adapter.handle(request("runtime.recover", {
+      projectId: created.project.projectId,
+      experimentId: created.experiment.experimentId,
+      component: "tutorial-simulator",
+    }, sourceSessionId)));
+    responsePayload(await adapter.handle(request("experiment.stop", {
+      projectId: created.project.projectId,
+      experimentId: created.experiment.experimentId,
+    }, sourceSessionId)));
+    expect((await tutorialStatus(adapter, created.project.projectId)).phase).toBe("completed");
+
+    const resumed = responsePayload<{ session: { sessionId: string; status: string } }>(
+      await adapter.handle(request("session.resume", {
+        sessionRef: sourceSessionRef,
+        sourceSessionId,
+        projectPath: fixture.tutorialPath,
+        experimentId: created.experiment.experimentId,
+      })),
+    );
+
+    expect(resumed.session).toMatchObject({ status: "running" });
+    expect(resumed.session.sessionId).not.toBe(sourceSessionId);
+    expect((await tutorialStatus(adapter, created.project.projectId)).phase).toBe("completed");
   });
 });

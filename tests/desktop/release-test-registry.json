@@ -5,6 +5,9 @@
   "oraclePlan": "docs/superpowers/plans/2026-07-30-qdevbot-code-oss-primary-workbench-test-plan.md",
   "manualPlan": "manual_test.md",
   "manualCases": [
+    { "id": "MANUAL-STATION-SETUP-UX-01", "test": "Test: Two clear Station setup paths" },
+    { "id": "MANUAL-DASHBOARD-LIVE-01", "test": "Test: Measurement Dashboard is a live scientific view" },
+    { "id": "MANUAL-ANALYSIS-UX-01", "test": "Test: Optional data analysis is not confused with running an experiment" },
     { "id": "MANUAL-CLEAN-MAC-01", "test": "Test: Clean-Mac first launch and managed runtime" },
     { "id": "MANUAL-STATION-IMPORT-01", "test": "Test: Real Station import and read-only health" },
     { "id": "MANUAL-DISCOVERY-01", "test": "Test: Assistant discovery and identity-query consent" },
@@ -16,7 +19,13 @@
     { "id": "MANUAL-SAFETY-LOCK-01", "test": "Test: Safety-state-unknown lock and manual reconciliation" },
     { "id": "MANUAL-LABVIEW-01", "test": "Test: QCoDeS-compatible LabVIEW wrapper, when the release laboratory uses one" },
     { "id": "MANUAL-VISUAL-A11Y-01", "test": "Test: Packaged visual and accessibility acceptance" },
-    { "id": "WB-A11Y-VO-01", "test": "WB-A11Y-VO-01 — packaged VoiceOver journey" }
+    { "id": "WB-A11Y-VO-01", "test": "WB-A11Y-VO-01 — packaged VoiceOver journey" },
+    { "id": "MANUAL-SIMULATION-E2E-01", "test": "Test: Restored Tutorial simulation through packaged Agent" },
+    { "id": "MANUAL-SIMULATION-RECOVER-01", "test": "Test: Recover a simulated live connection without replay" },
+    { "id": "MANUAL-RELAUNCH-CONTINUE-01", "test": "Test: Relaunch offers an honest continuation path for a persisted running Session" },
+    { "id": "MANUAL-MANAGEMENT-01", "test": "Test: Reversible Project, Experiment, Session, and Station management" },
+    { "id": "MANUAL-MOCKDAC-E2E-01", "test": "Test: Home-to-Project journey with local MockDAC Station YAML" },
+    { "id": "MANUAL-QDB-E2E-01", "test": "Test: New benchmark Project with QDB_XNEDOFZGI Station YAML" }
   ],
   "artifactRoot": "artifacts/desktop-release",
   "levels": [

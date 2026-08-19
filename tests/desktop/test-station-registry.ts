@@ -63,6 +63,23 @@ describe("DesktopStationRegistry", () => {
     })).toThrow(/not control-ready: missing-safety/i);
   });
 
+  it("reuses the same active imported source when a delayed UI retries the request", () => {
+    const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
+    const input = {
+      name: "Imported lab",
+      stationYaml,
+      stationType: "local" as const,
+      origin: "import" as const,
+      controlReadiness: "missing-safety" as const,
+    };
+
+    const first = registry.persistValidatedProfile(input);
+    const retry = registry.persistValidatedProfile(input);
+
+    expect(retry.stationId).toBe(first.stationId);
+    expect(registry.list()).toHaveLength(1);
+  });
+
   it("rejects an unregistered provider at the control-ready persistence boundary", () => {
     const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-"));
     expect(() => registry.persistValidatedProfile({
@@ -181,5 +198,18 @@ describe("DesktopStationRegistry", () => {
     expect(readFileSync(projectA.profilePath, "utf8")).toBe(frozenProfile);
     expect(readFileSync(projectB.profilePath, "utf8")).toBe(frozenProfile);
     expect(() => registry.snapshot(tempRoot("qdevbot-project-c-"), station.stationId, runtime)).toThrow(/changed after validation/i);
+  });
+
+  it("keeps archived and recently deleted Stations recoverable in the registry", () => {
+    const registry = new DesktopStationRegistry(tempRoot("qdevbot-stations-manage-"));
+    const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready", "Managed Station");
+
+    expect(registry.manage(station.stationId, "pin").pinned).toBe(true);
+    expect(registry.manage(station.stationId, "archive").archivedAt).toEqual(expect.any(String));
+    expect(registry.manage(station.stationId, "delete").deletedAt).toEqual(expect.any(String));
+    const restored = registry.manage(station.stationId, "restore");
+    expect(restored.archivedAt).toBeUndefined();
+    expect(restored.deletedAt).toBeUndefined();
+    expect(registry.get(station.stationId).name).toBe("Managed Station");
   });
 });

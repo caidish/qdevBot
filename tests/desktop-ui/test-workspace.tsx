@@ -10,6 +10,7 @@ import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
+import { fixtureProject } from "../../desktop/webview/src/transport/fixtures";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
 
 afterEach(() => cleanup());
@@ -45,6 +46,96 @@ describe("Workspace", () => {
     expect(screen.getByTestId("project-manager").className).toContain("qdb-pm--collapsed");
   });
 
+  it("pins, archives, and restores a completed Session from the Project tree", async () => {
+    await renderWorkspace();
+    let session = screen.getByTestId("session-desk-session-07");
+    let row = session.parentElement!;
+    fireEvent.click(within(row).getByLabelText("Manage Session desk-session-07"));
+    fireEvent.click(within(row).getByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(screen.getByTestId("session-desk-session-07").textContent).toContain("★"));
+
+    session = screen.getByTestId("session-desk-session-07");
+    row = session.parentElement!;
+    fireEvent.click(within(row).getByLabelText("Manage Session desk-session-07"));
+    fireEvent.click(within(row).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(screen.queryByTestId("session-desk-session-07")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: /show archived and deleted \(1\)/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await screen.findByTestId("session-desk-session-07");
+  });
+
+  it("stops a running analysis Session from its menu without stopping control", async () => {
+    const project = fixtureProject();
+    const experiment = project.experiments[1]!;
+    experiment.sessions[0] = {
+      ...experiment.sessions[0]!,
+      status: "running",
+      endedAt: undefined,
+    };
+    const transport = new MockTransport({ latency: 0 });
+    transport.setAuthoritativeState({
+      project,
+      selection: { experimentId: experiment.experimentId, sessionId: experiment.sessions[0]!.sessionId },
+    });
+    const requestSpy = vi.spyOn(transport, "request");
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+    render(<StoreProvider value={store}><App /></StoreProvider>);
+    await screen.findByTestId("agent-pane");
+
+    const session = screen.getByTestId("session-desk-session-02");
+    const row = session.parentElement!;
+    fireEvent.click(within(row).getByLabelText("Manage Session desk-session-02"));
+    fireEvent.click(within(row).getByRole("button", { name: "Stop analysis" }));
+
+    await waitFor(() => expect(screen.getByTestId("session-desk-session-02").textContent).toContain("stopped"));
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).toContain("session.stop");
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).not.toContain("experiment.stop");
+    expect(store.getState().selection.sessionId).toBe("desk-session-02");
+    expect(screen.queryByTestId("stop-analysis-desk-session-02")).toBeNull();
+  });
+
+  it("shows recent, pinned, and selected Sessions first without flooding the Project tree", async () => {
+    const project = fixtureProject();
+    const experiment = project.experiments[0]!;
+    experiment.sessions = Array.from({ length: 9 }, (_, index) => ({
+      ...experiment.sessions[1]!,
+      sessionId: `history-${index}`,
+      status: "stopped" as const,
+      startedAt: `2026-07-${String(index + 1).padStart(2, "0")}T09:00:00.000Z`,
+      ...(index === 0 ? { pinned: true } : {}),
+    }));
+    const transport = new MockTransport({ latency: 0 });
+    transport.setAuthoritativeState({
+      project,
+      runtime: {
+        projectServer: "ready",
+        agent: "ready",
+        kernel: "stopped",
+        instrMcp: "disconnected",
+        safetyLock: false,
+      },
+      selection: { experimentId: experiment.experimentId, sessionId: "history-1" },
+      harness: null,
+      safety: { safetyLock: false },
+    });
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+    render(<StoreProvider value={store}><App /></StoreProvider>);
+    await screen.findByTestId("agent-pane");
+
+    expect(screen.getByTestId("session-history-0").textContent).toContain("★");
+    expect(screen.getByTestId("session-history-1")).toBeTruthy();
+    for (const index of [4, 5, 6, 7, 8]) expect(screen.getByTestId(`session-history-${index}`)).toBeTruthy();
+    expect(screen.queryByTestId("session-history-2")).toBeNull();
+    expect(screen.queryByTestId("session-history-3")).toBeNull();
+
+    const older = screen.getByTestId(`older-sessions-${experiment.experimentId}`);
+    expect(older.textContent).toContain("Show 2 older Sessions");
+    fireEvent.click(older);
+    expect(screen.getByTestId("session-history-2")).toBeTruthy();
+    expect(screen.getByTestId("session-history-3")).toBeTruthy();
+  });
+
   it("shows runtime components in the topbar strip and surfaces notifications", async () => {
     await renderWorkspace();
     expect(screen.getByTestId("runtime-server").textContent).toContain("ready");
@@ -60,7 +151,7 @@ describe("Workspace", () => {
     fireEvent.click(screen.getByTestId("send-button"));
 
     expect(screen.getByTestId("msg-user").textContent).toContain("V-I sweep");
-    await screen.findByTestId("msg-thinking");
+    expect((await screen.findByTestId("msg-thinking")).textContent).toContain("Thinking");
 
     // Assistant text streams in chunks and accumulates (a turn can produce
     // multiple assistant blocks around tool calls — assert on the first).

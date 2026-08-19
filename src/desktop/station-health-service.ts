@@ -6,6 +6,7 @@ import type { DesktopStationControlDescriptorV1, DesktopStationHealth } from "./
 import type { DesktopCredentialStore } from "./credential-store.js";
 import type { DesktopStationSafetyProvider } from "./station-safety-provider-registry.js";
 import type { DesktopStationRecord } from "./station-registry.js";
+import { isDeclarativeStationSafetyDescriptor } from "./declarative-station-safety.js";
 import {
   SIMULATED_STATION_PROVIDER_ID,
   SIMULATED_STATION_PROVIDER_REVISION,
@@ -26,6 +27,10 @@ export interface DesktopStationHealthServiceOptions {
     providerId: string;
     providerRevision: string;
     implementationSha256: string;
+  }) => Promise<DesktopStationSafetyProvider>;
+  declarativeProviderLoader?: (input: {
+    station: DesktopStationRecord;
+    descriptor: DesktopStationControlDescriptorV1;
   }) => Promise<DesktopStationSafetyProvider>;
 }
 
@@ -74,9 +79,6 @@ export class DesktopStationHealthService {
   ): Promise<DesktopStationHealth> {
     const checkedAt = new Date().toISOString();
     try {
-      if (!this.options.localProviderLoader) {
-        throw new Error("Trusted QDevBot config is required to load the reviewed Station safety provider.");
-      }
       if (
         !station.controlDescriptorPath
         || !station.controlDescriptorHash
@@ -94,11 +96,22 @@ export class DesktopStationHealthService {
         || descriptor.safetyProvider.providerRevision !== station.safetyProvider.providerRevision
       ) throw new Error("Station safety provider identity does not match its reviewed control descriptor.");
 
-      const provider = await this.options.localProviderLoader({
-        providerId: station.safetyProvider.providerId,
-        providerRevision: station.safetyProvider.providerRevision,
-        implementationSha256: station.safetyProvider.providerRevision,
-      });
+      let provider: DesktopStationSafetyProvider;
+      if (isDeclarativeStationSafetyDescriptor(descriptor)) {
+        if (!this.options.declarativeProviderLoader) {
+          throw new Error("The built-in Station safety runner is unavailable.");
+        }
+        provider = await this.options.declarativeProviderLoader({ station, descriptor });
+      } else {
+        if (!this.options.localProviderLoader) {
+          throw new Error("Trusted QDevBot config is required to load the reviewed Station safety provider.");
+        }
+        provider = await this.options.localProviderLoader({
+          providerId: station.safetyProvider.providerId,
+          providerRevision: station.safetyProvider.providerRevision,
+          implementationSha256: station.safetyProvider.providerRevision,
+        });
+      }
       if (
         provider.providerId !== station.safetyProvider.providerId
         || provider.providerRevision !== station.safetyProvider.providerRevision

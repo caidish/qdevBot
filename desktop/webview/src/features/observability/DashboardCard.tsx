@@ -30,6 +30,12 @@ function channelMatches(channel: string, parameterPath: string | undefined): boo
   return channel === parameterPath || channel === parameter || channel.endsWith(`.${parameter}`);
 }
 
+function displayParameter(value: string | undefined): string {
+  if (!value) return "parameter";
+  const normalized = value.split("#").at(-1) ?? value;
+  return normalized.split(".").at(-1) ?? normalized;
+}
+
 function Sparkline({ points, testId }: { points: Array<{ x: number; y: number }>; testId: string }) {
   if (points.length < 2) return <span className="qdb-empty-hint">Waiting for data…</span>;
   const width = 220;
@@ -50,7 +56,7 @@ function Sparkline({ points, testId }: { points: Array<{ x: number; y: number }>
   const latest = points[points.length - 1]!;
   return (
     <div data-testid={testId}>
-      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="time series">
+      <svg className="qdb-sparkline" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="time series">
         <path d={path} fill="none" stroke="var(--qdb-accent)" strokeWidth="1.5" />
       </svg>
       <div className="qdb-card-value">
@@ -176,25 +182,33 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
       meta = `${map.width} × ${map.height}`;
     } else {
       body = (
-        <span className="qdb-empty-hint">
-          Waiting for a map of {source.x} × {source.y} → {source.value}…
-        </span>
+        <div className="qdb-card-empty-state">
+          <b>No 2D data has arrived yet</b>
+          <span>
+            Start a measurement that sweeps {displayParameter(source.x)} and {displayParameter(source.y)}, and records {displayParameter(source.value)}.
+          </span>
+        </div>
       );
     }
   } else if (card.kind === "reading" && source.kind === "instrument" && source.id) {
     const instrument = ownsControl ? instruments.byId[source.id] : undefined;
     if (instrument) {
       const values = source.channel
-        ? Object.entries(instrument.values).filter(([key]) => key === source.channel)
+        ? Object.entries(instrument.values).filter(([key]) => channelMatches(key, source.channel))
         : Object.entries(instrument.values);
-      body = (
+      body = values.length > 0 ? (
         <div data-testid={`card-body-${card.cardId}`}>
           {values.map(([key, value]) => (
-            <div key={key} className="qdb-inst-reading">
-              <span className="qdb-inst-key">{key}</span>
+            <div key={key} className="qdb-reading-hero">
+              <span className="qdb-reading-parameter">{displayParameter(key)}</span>
               <span className="qdb-card-value">{typeof value === "number" ? value.toPrecision(4) : String(value ?? "—")}</span>
             </div>
           ))}
+        </div>
+      ) : (
+        <div className="qdb-card-empty-state" data-testid={`card-reading-unavailable-${card.cardId}`}>
+          <b>Waiting for {displayParameter(source.channel)}</b>
+          <span>QDevBot requests this read automatically while the Dashboard is open. If it stays empty, check the Station connection.</span>
         </div>
       );
       meta = `${instrument.health ?? "unknown"} · ${instruments.checkedAt ? new Date(instruments.checkedAt).toLocaleTimeString() : "no timestamp"}`;
@@ -241,7 +255,7 @@ export function DashboardCardView({ card }: { card: DashboardCard }) {
   }
 
   return (
-    <article className="qdb-card" data-testid={`card-${card.cardId}`}>
+    <article className={`qdb-card qdb-card--${card.kind}`} data-testid={`card-${card.cardId}`}>
       <header className="qdb-card-head">
         <span className="qdb-card-kind">{card.kind}</span>
         <b>{card.title}</b>

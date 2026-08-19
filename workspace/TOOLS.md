@@ -17,6 +17,14 @@ measured = dac.ch01.voltage()
 
 Notebook execution remains subject to the visible Jupyter consent prompt and Desktop safety policy.
 
+## Desktop Measurement Dashboard
+
+Desktop control kernels preload `qdevbot_publish_observability(payload)`. Its exact outer shape is `qdevbot_publish_observability({"measurements": [measurement], "outputs": outputs})`; never pass the measurement object directly or nest outputs inside it. Publish the current accumulated measurement snapshot from the visible notebook cell after the first point, periodically during acquisition, and at completion. Use a stable measurement ID and finite values; include a complete row-major `map` for a finished rectangular 2D scan.
+
+This is Agent-owned plumbing. Never ask the user to provide measurement IDs, source IDs, or channel strings. Measurement status must be one of `queued`, `running`, `completed`, `failed`, or `aborted`; never use `error`.
+
+Only publish an output after it exists under the current Experiment's managed data directory. In a control Notebook, use `experiment_data_dir = Path(qdevbot_database_path).resolve().parent`, derive `project_root = Path(qdevbot_database_path).resolve().parents[2]`, and pass `output_path.relative_to(project_root).as_posix()` as `relativePath`. The preloaded variable is `qdevbot_database_path`; do not invent project/Experiment globals. Valid `sourceKind` values are `measureit`, `qdevbot`, and `instrmcp`; use `qdevbot` for files written directly by the Notebook. A publication error does not erase valid Notebook or saved data, but it must be reported honestly.
+
 ## Visible notebook work
 
 - Add complete measurement or analysis code with `notebook_add_cell` at the end.

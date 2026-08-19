@@ -85,6 +85,8 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   private lines: ReadlineInterface | null = null;
   private supervisorPid: number | undefined;
   private readonly pending = new Map<string, PendingRequest>();
+  private reconnectPromise: Promise<void> | null = null;
+  private projectAttachment: { path: string } | null = null;
   private disposed = false;
 
   constructor(private readonly options: DesktopSupervisorBridgeOptions) {
@@ -133,6 +135,31 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   }
 
   request(request: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
+    return this.requestConnected(request, timeoutMs);
+  }
+
+  private async requestConnected(
+    request: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<Record<string, unknown>> {
+    const requestId = typeof request.requestId === "string" ? request.requestId : "";
+    if (!requestId) throw new Error("Desktop request requires a non-empty requestId.");
+    if (this.pending.has(requestId)) {
+      throw new Error(`Duplicate in-flight requestId: ${requestId}`);
+    }
+    if (this.disposed) throw new Error("Desktop supervisor bridge is already disposed.");
+    if (!this.socket || this.socket.destroyed) {
+      await this.reconnect();
+    }
+    const response = await this.sendRequest(request, timeoutMs);
+    this.rememberProjectAttachment(request, response);
+    return response;
+  }
+
+  private sendRequest(
+    request: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<Record<string, unknown>> {
     const requestId = typeof request.requestId === "string" ? request.requestId : "";
     if (!requestId) return Promise.reject(new Error("Desktop request requires a non-empty requestId."));
     if (this.pending.has(requestId)) {
@@ -153,6 +180,68 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
         if (error) this.failPending(requestId, error);
       });
     });
+  }
+
+  private reconnect(): Promise<void> {
+    this.reconnectPromise ??= this.reconnectAfterDrop().finally(() => {
+      this.reconnectPromise = null;
+    });
+    return this.reconnectPromise;
+  }
+
+  private async reconnectAfterDrop(): Promise<void> {
+    if (this.disposed) throw new Error("Desktop supervisor bridge is already disposed.");
+    if (this.socket && !this.socket.destroyed) return;
+    this.prepareRuntimeDirectory();
+
+    let connected = await this.tryConnect();
+    if (!connected) {
+      await this.spawnSupervisor();
+      connected = await this.waitForSupervisor();
+    }
+    if (!connected) throw new Error("Desktop supervisor did not create a reachable private socket.");
+
+    this.supervisorPid = await this.waitForPidAttestation();
+    this.attachProtocolHandlers();
+    await this.handshake();
+    await this.ensureExpectedBuild();
+    await this.restoreProjectAttachment();
+    this.report("running", "reconnected to the Desktop supervisor", "SUPERVISOR_RECONNECTED");
+  }
+
+  private async restoreProjectAttachment(): Promise<void> {
+    if (!this.projectAttachment) return;
+    const state = await this.sendRequest({
+      schemaVersion: this.options.expectedSchemaVersion,
+      requestId: "__reattach_state__",
+      sessionId: null,
+      method: "desktop.state.get",
+      payload: {},
+    }, this.options.handshakeTimeoutMs ?? 5_000);
+    const activeProject = (state.payload as { project?: { projectId?: unknown } | null } | undefined)?.project;
+    if (typeof activeProject?.projectId === "string") return;
+    await this.sendRequest({
+      schemaVersion: this.options.expectedSchemaVersion,
+      requestId: "__reattach_project__",
+      sessionId: null,
+      method: "project.open",
+      payload: { path: this.projectAttachment.path },
+    }, 30_000);
+  }
+
+  private rememberProjectAttachment(
+    request: Record<string, unknown>,
+    response: Record<string, unknown>,
+  ): void {
+    if (response.ok !== true) return;
+    if (request.method === "project.close") {
+      this.projectAttachment = null;
+      return;
+    }
+    const project = (response.payload as { project?: { path?: unknown } | null } | undefined)?.project;
+    if (typeof project?.path === "string" && isAbsolute(project.path)) {
+      this.projectAttachment = { path: project.path };
+    }
   }
 
   async dispose(): Promise<void> {
@@ -265,7 +354,13 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   private async waitForSupervisor(): Promise<boolean> {
     const deadline = Date.now() + (this.options.startupTimeoutMs ?? 15_000);
     while (Date.now() < deadline) {
-      if (await this.tryConnect()) return true;
+      try {
+        if (await this.tryConnect()) return true;
+      } catch (error) {
+        const stillInitializing = error instanceof Error
+          && error.message === "Desktop supervisor socket must be private and owned by the current user.";
+        if (!stillInitializing) throw error;
+      }
       await delay(50);
     }
     return false;
@@ -457,6 +552,8 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     if (this.socket !== socket) return;
     const wasDisposed = this.disposed;
     this.socket = null;
+    this.lines?.close();
+    this.lines = null;
     if (!wasDisposed) {
       const ambiguous = new Error("Desktop supervisor connection closed; in-flight requests were not replayed.");
       for (const pending of this.pending.values()) {
@@ -464,13 +561,18 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
         pending.reject(ambiguous);
       }
       this.pending.clear();
-      this.report("running", ambiguous.message);
+      this.report("running", ambiguous.message, "SUPERVISOR_DISCONNECTED");
     }
   }
 
-  private report(phase: BridgeDiagnostics["phase"], detail?: string): void {
+  private report(
+    phase: BridgeDiagnostics["phase"],
+    detail?: string,
+    code?: BridgeDiagnostics["code"],
+  ): void {
     this.options.onDiagnostics({
       phase,
+      ...(code ? { code } : {}),
       exitCode: null,
       exitSignal: null,
       stderrTail: [],

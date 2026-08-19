@@ -24,6 +24,7 @@ export function buildMCPSection(
   disabledTools?: Set<string>,
   mcpToolSchemas: MCPToolInfo[] = [],
   instrumentInventory: InstrumentInventoryEntry[] = [],
+  desktopObservability = false,
 ): string {
   const lines: string[] = [
     "## instrMCP",
@@ -66,13 +67,29 @@ export function buildMCPSection(
     "If changing a selector makes a readout non-finite at a condition-specific boundary, do not reinterpret or discard the NaN. Choose a conservative shared interior setpoint, preflight both selector states there, and compare matched traces only after both reads are finite.",
     "A Station explicitly registered as simulated or virtual, with its resolved virtual safety provider, already has the applicable virtual acceptance basis. Do not demand a separate physical-lab compliance record for that Session. For a simple bounded experiment, execute it directly instead of delegating a planning subtask.",
     "Keep ordinary diagnostics visible too: use notebook cells rather than `notebook_execute_code` unless the notebook bridge has actually failed as described below.",
+  ];
+
+  if (desktopObservability) {
+    lines.push(
+      "",
+      "### Live Measurement Dashboard",
+      "This Desktop control kernel preloads `qdevbot_publish_observability(payload)`. Every measurement must publish its current bounded snapshot so progress and data appear automatically in the Measurement Dashboard. This is internal plumbing: let the user describe the physics only; never ask them for measurement IDs, source IDs, or channel strings.",
+      "The required top-level envelope is exact: `qdevbot_publish_observability({\"measurements\": [measurement], \"outputs\": outputs})`. Never pass a measurement object directly. `measurement` contains `measurementId`, progress, `series`, and optional `map`; `outputs` is a separate top-level array and may be empty.",
+      "Use one stable descriptive `measurementId`. Include `completed`, `total`, `unit`, `status`, and `series`, where each channel is an array of finite `{x, y}` points. The only valid statuses are `queued`, `running`, `completed`, `failed`, and `aborted`; never publish `error`. Publish after the first point, periodically during acquisition, and once more with `status: \"completed\"`; each call replaces the snapshot, so send the accumulated points rather than a delta.",
+      "For a completed rectangular 2D scan, also include `map: {xChannel, yChannel, valueChannel, width, height, values}` with finite row-major values and exactly `width * height` entries. Keep a progress series while the grid is incomplete.",
+      "Only include an output after its file exists under this Experiment's managed data directory. For Notebook-created files, use `experiment_data_dir = Path(qdevbot_database_path).resolve().parent`, derive `project_root = Path(qdevbot_database_path).resolve().parents[2]`, and publish `output_path.relative_to(project_root).as_posix()` as `relativePath`. `qdevbot_database_path` is preloaded; do not invent `qdevbot_project_root` or `qdevbot_experiment_id` globals.",
+      "Every output is exactly `{outputId, measurementId, relativePath, sourceKind}`. Valid `sourceKind` values are `measureit`, `qdevbot`, and `instrmcp`; use `qdevbot` for a CSV or other file written directly by the Notebook. If Dashboard publication fails, keep the Notebook and saved data authoritative and report the publication failure separately instead of hiding it.",
+    );
+  }
+
+  lines.push(
     "",
     "### If the notebook bridge stops responding",
     "`notebook_*` cell control (add_cell, execute_active_cell, apply_patch, move_cursor, positioned reads) runs through a live JupyterLab frontend bridge that can degrade mid-session: those calls start timing out or returning stale/`is_stale` data while the kernel and instruments stay reachable (`qcodes_*` still works).",
     "Only after two consecutive notebook frontend calls for the same operation time out or return stale data, treat the bridge as down and STOP retrying it — more add/execute/cursor calls will keep timing out, and re-executing the active cell only re-runs a stale one.",
     "Then recover bridge-free with `notebook_execute_code`: it executes a code string directly on the kernel. Tell the user that this emergency result is not yet saved in the notebook; when the frontend is healthy again, add a cell containing the exact executed code so the Experiment record is complete.",
     "Only if `notebook_execute_code` is also unavailable or fails, deliver the best supported, explicitly-caveated answer from what you CAN read — current `qcodes_get_parameter_values`/`qcodes_get_parameter_info`, prior sweep results, and `database_*`/`measureit_*` status — and state plainly that a fresh measurement could not be completed because the notebook execution channel was unavailable. A hedged partial conclusion beats a bare refusal.",
-  ];
+  );
 
   if (instrumentInventory.length > 0) {
     lines.push("");

@@ -25,6 +25,7 @@ export function FloatingWindow({
   const invokerRef = useRef<HTMLElement | null>(null);
   const dragRef = useRef<{ offsetX: number; offsetY: number } | null>(null);
   const resizeRef = useRef<{ startX: number; startY: number; width: number; height: number } | null>(null);
+  const restoredGeometryRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
 
   useEffect(() => {
     if (window.open && document.activeElement instanceof HTMLElement) invokerRef.current = document.activeElement;
@@ -97,6 +98,25 @@ export function FloatingWindow({
           <b>{title}</b>
           {subtitle && <span className="qdb-float-sub">{subtitle}</span>}
         </div>
+        <button
+          className="qdb-icon-button"
+          onClick={() => {
+            if (restoredGeometryRef.current) {
+              const restored = restoredGeometryRef.current;
+              restoredGeometryRef.current = null;
+              store.moveWindow(id, restored.x, restored.y);
+              store.resizeWindow(id, restored.width, restored.height);
+              return;
+            }
+            restoredGeometryRef.current = { x: window.x, y: window.y, width: window.width, height: window.height };
+            store.moveWindow(id, 8, 48);
+            store.resizeWindow(id, Math.max(520, globalThis.innerWidth - 16), Math.max(360, globalThis.innerHeight - 56));
+          }}
+          aria-label={restoredGeometryRef.current ? `Restore ${title} size` : `Maximize ${title}`}
+          data-testid={`${testId}-maximize`}
+        >
+          {restoredGeometryRef.current ? "❐" : "□"}
+        </button>
         <button
           className="qdb-icon-button"
           onClick={() => store.minimizeWindow(id)}

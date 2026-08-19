@@ -37,6 +37,7 @@ export function buildQdevBotSystemPrompt(ctx: PromptBuildContext): string {
     ctx.disabledTools,
     ctx.mcpToolSchemas,
     ctx.mcpInstrumentInventory,
+    ctx.desktopObservability,
   ));
 
   // 3.5. Coding profile (only when profile === "coding")

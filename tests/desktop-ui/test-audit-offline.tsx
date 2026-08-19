@@ -6,7 +6,8 @@
  */
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DesktopResponse } from "../../src/desktop/contract";
 import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
@@ -252,5 +253,64 @@ describe("OFF: offline / degraded UX", () => {
     expect((await screen.findByTestId("resume-control-confirm")).textContent).toContain(
       "Continue this Session with instrument control",
     );
+  });
+
+  it("OFF-5b explains unavailable conversation history without falsely reporting current data loss", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experiment = store.getState().project!.experiments[0]!;
+    const stopped = experiment.sessions.find((session) => session.status === "completed")!;
+    const original = transport.request.bind(transport);
+    vi.spyOn(transport, "request").mockImplementation((request) => {
+      if (request.method !== "session.view.get" || request.payload.sessionId !== stopped.sessionId) {
+        return original(request);
+      }
+      return Promise.resolve({
+        schemaVersion: "1.0.0",
+        requestId: request.requestId,
+        sessionId: stopped.sessionId,
+        ok: false,
+        error: {
+          code: "DESKTOP_OPERATION_FAILED",
+          message: "The persistent Agent history file is unavailable.",
+          recoverable: true,
+        },
+      } as DesktopResponse);
+    });
+
+    store.selectSession(experiment, stopped);
+
+    const notice = await screen.findByTestId("session-history-unavailable");
+    expect(notice.textContent).toContain("expected when no prompt was sent");
+    expect(notice.textContent).toContain("Notebook, files, data, and audit remain available");
+    expect(screen.getByTestId("session-model").textContent).toBe("Historical Session");
+    expect(screen.queryByTestId("session-resume")).toBeNull();
+    expect(screen.queryByTestId("session-resume-cta")).toBeNull();
+    expect(screen.queryByTestId("session-view-unavailable")).toBeNull();
+    expect(store.getState().toasts.some((toast) => toast.title === "Session view unavailable")).toBe(false);
+  });
+
+  it("OFF-6 a persisted running Session with no live runtime can be continued after app restart", async () => {
+    const { store, transport } = await renderWorkspace();
+    const currentRuntime = store.getState().runtime!;
+    transport.setAuthoritativeState({
+      runtime: {
+        ...currentRuntime,
+        agent: "stopped",
+        kernel: "stopped",
+        instrMcp: "disconnected",
+        controlExperimentId: undefined,
+        controlSessionId: undefined,
+        controlFrontend: undefined,
+      },
+    });
+    await store.refreshRuntime();
+    const experiment = store.getState().project!.experiments[0]!;
+    const staleRunning = experiment.sessions.find((session) => session.status === "running")!;
+    store.selectSession(experiment, staleRunning);
+
+    const continueCta = await screen.findByTestId("session-continue-cta");
+    expect(continueCta.textContent).toContain("app restarted or lost this Session's process");
+    fireEvent.click(screen.getByTestId("session-resume"));
+    expect(await screen.findByTestId("resume-control-confirm")).toBeTruthy();
   });
 });

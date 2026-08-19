@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type {
   DesktopExperimentSummary,
   DesktopSessionStatus,
@@ -12,6 +13,8 @@ const SESSION_STATUS_DOT: Record<DesktopSessionStatus, string> = {
   failed: "danger",
   stopped: "muted",
 };
+
+const RECENT_SESSION_LIMIT = 5;
 
 function ExperimentNode({
   experiment,
@@ -30,40 +33,114 @@ function ExperimentNode({
   onSelectExperiment: () => void;
   onSelectSession: (sessionId: string) => void;
 }) {
+  const store = useDesktopStore();
+  const visibleSessions = experiment.sessions
+    .filter((session) => !session.archivedAt && !session.deletedAt)
+    .sort((left, right) => (
+      Number(Boolean(right.pinned)) - Number(Boolean(left.pinned))
+      || Date.parse(right.startedAt) - Date.parse(left.startedAt)
+    ));
+  const hiddenSessions = experiment.sessions.filter((session) => session.archivedAt || session.deletedAt);
+  const defaultSessionIds = new Set([
+    ...visibleSessions.filter((session) => session.pinned).map((session) => session.sessionId),
+    ...visibleSessions.filter((session) => !session.pinned).slice(0, RECENT_SESSION_LIMIT).map((session) => session.sessionId),
+    ...(selectedSessionId ? [selectedSessionId] : []),
+  ]);
+  const olderSessions = visibleSessions.filter((session) => !defaultSessionIds.has(session.sessionId));
+  const [showHidden, setShowHidden] = useState(false);
+  const [showOlderSessions, setShowOlderSessions] = useState(false);
+  const [stoppingSessionId, setStoppingSessionId] = useState<string | null>(null);
+  const displayedSessions = showOlderSessions
+    ? visibleSessions
+    : visibleSessions.filter((session) => defaultSessionIds.has(session.sessionId));
   return (
     <div>
-      <button
-        className={`qdb-tree-item${selectedExperimentId === experiment.experimentId && !selectedSessionId ? " qdb-tree-item--selected" : ""}`}
-        onClick={() => {
-          onSelectExperiment();
-          onToggle();
-        }}
-        data-testid={`experiment-${experiment.experimentId}`}
-      >
-        <span className="qdb-tree-caret">{expanded ? "▾" : "▸"}</span>
-        <span className="qdb-tree-name">{experiment.name}</span>
-      </button>
+      <div className="qdb-tree-row">
+        <button
+          className={`qdb-tree-item${selectedExperimentId === experiment.experimentId && !selectedSessionId ? " qdb-tree-item--selected" : ""}`}
+          onClick={() => {
+            onSelectExperiment();
+            onToggle();
+          }}
+          data-testid={`experiment-${experiment.experimentId}`}
+        >
+          <span className="qdb-tree-caret">{expanded ? "▾" : "▸"}</span>
+          <span className="qdb-tree-name">{experiment.pinned ? "★ " : ""}{experiment.name}</span>
+        </button>
+        <details className="qdb-item-menu">
+          <summary aria-label={`Manage ${experiment.name}`}>•••</summary>
+          <button onClick={() => void store.manageExperiment(experiment, experiment.pinned ? "unpin" : "pin")}>{experiment.pinned ? "Unpin" : "Pin"}</button>
+          <button onClick={() => void store.manageExperiment(experiment, "archive")}>Archive</button>
+          <button onClick={() => void store.manageExperiment(experiment, "delete")}>Move to Recently Deleted</button>
+        </details>
+      </div>
       {expanded && (
         <div className="qdb-tree-children">
           <div className="qdb-tree-item qdb-tree-item--static" data-testid={`notebook-${experiment.experimentId}`}>
             <span className="qdb-tree-caret">▣</span>
             <span className="qdb-tree-name">Main notebook</span>
           </div>
-          {experiment.sessions.length === 0 && <div className="qdb-tree-empty">No Sessions yet</div>}
-          {experiment.sessions.map((session) => (
-            <button
-              key={session.sessionId}
-              className={`qdb-tree-item${selectedSessionId === session.sessionId ? " qdb-tree-item--selected" : ""}`}
-              onClick={() => onSelectSession(session.sessionId)}
-              data-testid={`session-${session.sessionId}`}
-            >
-              <span className={`qdb-dot qdb-dot--${SESSION_STATUS_DOT[session.status]}`} />
-              <span className="qdb-tree-name">
-                Session · {session.kernelMode}
-              </span>
-              <span className="qdb-tree-meta">{session.status}</span>
-            </button>
+          {visibleSessions.length === 0 && <div className="qdb-tree-empty">No Sessions yet</div>}
+          {displayedSessions.map((session) => (
+            <div className="qdb-tree-row" key={session.sessionId}>
+              <button
+                className={`qdb-tree-item${selectedSessionId === session.sessionId ? " qdb-tree-item--selected" : ""}`}
+                onClick={() => onSelectSession(session.sessionId)}
+                data-testid={`session-${session.sessionId}`}
+              >
+                <span className={`qdb-dot qdb-dot--${SESSION_STATUS_DOT[session.status]}`} />
+                <span className="qdb-tree-name">{session.pinned ? "★ " : ""}Session · {session.kernelMode}</span>
+                <span className="qdb-tree-meta">{session.status}</span>
+              </button>
+              <details className="qdb-item-menu">
+                <summary aria-label={`Manage Session ${session.sessionId}`}>•••</summary>
+                {session.kernelMode === "analysis" && session.status === "running" && (
+                  <button
+                    disabled={stoppingSessionId === session.sessionId}
+                    onClick={async () => {
+                      setStoppingSessionId(session.sessionId);
+                      try {
+                        await store.stopAnalysisSession(experiment, session);
+                      } finally {
+                        setStoppingSessionId(null);
+                      }
+                    }}
+                    data-testid={`stop-analysis-${session.sessionId}`}
+                  >
+                    {stoppingSessionId === session.sessionId ? "Stopping…" : "Stop analysis"}
+                  </button>
+                )}
+                <button onClick={() => void store.manageSession(experiment, session, session.pinned ? "unpin" : "pin")}>{session.pinned ? "Unpin" : "Pin"}</button>
+                <button onClick={() => void store.manageSession(experiment, session, "archive")}>Archive</button>
+                <button onClick={() => void store.manageSession(experiment, session, "delete")}>Move to Recently Deleted</button>
+              </details>
+            </div>
           ))}
+          {olderSessions.length > 0 && (
+            <button
+              className="qdb-tree-empty qdb-tree-hidden-toggle"
+              onClick={() => setShowOlderSessions((value) => !value)}
+              data-testid={`older-sessions-${experiment.experimentId}`}
+            >
+              {showOlderSessions ? "Show only recent Sessions" : `Show ${olderSessions.length} older Sessions`}
+            </button>
+          )}
+          {hiddenSessions.length > 0 && (
+            <>
+              <button className="qdb-tree-empty qdb-tree-hidden-toggle" onClick={() => setShowHidden((value) => !value)}>
+                {showHidden ? "Hide archived and deleted" : `Show archived and deleted (${hiddenSessions.length})`}
+              </button>
+              {showHidden && hiddenSessions.map((session) => (
+                <div className="qdb-tree-row qdb-tree-row--muted" key={session.sessionId}>
+                  <span className="qdb-tree-item qdb-tree-item--static">
+                    <span className="qdb-tree-name">Session · {session.kernelMode}</span>
+                    <span className="qdb-tree-meta">{session.deletedAt ? "recently deleted" : "archived"}</span>
+                  </span>
+                  <button className="qdb-button qdb-button--compact" onClick={() => void store.manageSession(experiment, session, "restore")}>Restore</button>
+                </div>
+              ))}
+            </>
+          )}
         </div>
       )}
     </div>
@@ -106,6 +183,10 @@ function InstrumentEntry() {
         <span className="qdb-tree-caret">⌁</span>
         <span className="qdb-tree-name">Open Instrument List</span>
       </button>
+      <button className="qdb-tree-item" onClick={store.showStations} data-testid="pm-manage-station-instruments">
+        <span className="qdb-tree-caret">⚙</span>
+        <span className="qdb-tree-name">Manage Station instruments</span>
+      </button>
     </div>
   );
 }
@@ -114,6 +195,7 @@ function InstrumentEntry() {
 export function ProjectManager() {
   const store = useDesktopStore();
   const { project, selection, expandedExperiments, sidebarCollapsed } = useDesktopState();
+  const [showHidden, setShowHidden] = useState(false);
 
   if (!project) return null;
 
@@ -137,8 +219,11 @@ export function ProjectManager() {
         <div className="qdb-pm-section">
           <span className="qdb-pm-label">Experiments</span>
         </div>
-        {project.experiments.length === 0 && <div className="qdb-tree-empty">No Experiments yet</div>}
-        {project.experiments.map((experiment) => (
+        {project.experiments.filter((experiment) => !experiment.archivedAt && !experiment.deletedAt).length === 0 && <div className="qdb-tree-empty">No Experiments yet</div>}
+        {project.experiments
+          .filter((experiment) => !experiment.archivedAt && !experiment.deletedAt)
+          .sort((left, right) => Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)))
+          .map((experiment) => (
           <ExperimentNode
             key={experiment.experimentId}
             experiment={experiment}
@@ -153,6 +238,22 @@ export function ProjectManager() {
             }}
           />
         ))}
+        {project.experiments.some((experiment) => experiment.archivedAt || experiment.deletedAt) && (
+          <>
+            <button className="qdb-tree-empty qdb-tree-hidden-toggle" onClick={() => setShowHidden((value) => !value)}>
+              {showHidden ? "Hide archived and deleted" : "Show archived and deleted"}
+            </button>
+            {showHidden && project.experiments.filter((experiment) => experiment.archivedAt || experiment.deletedAt).map((experiment) => (
+              <div className="qdb-tree-row qdb-tree-row--muted" key={experiment.experimentId}>
+                <span className="qdb-tree-item qdb-tree-item--static">
+                  <span className="qdb-tree-name">{experiment.name}</span>
+                  <span className="qdb-tree-meta">{experiment.deletedAt ? "recently deleted" : "archived"}</span>
+                </span>
+                <button className="qdb-button qdb-button--compact" onClick={() => void store.manageExperiment(experiment, "restore")}>Restore</button>
+              </div>
+            ))}
+          </>
+        )}
         <InstrumentEntry />
       </div>
     </aside>

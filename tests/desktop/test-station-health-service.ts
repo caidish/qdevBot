@@ -7,6 +7,10 @@ import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
 import { DesktopStationHealthService } from "../../src/desktop/station-health-service.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import {
+  DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+  DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+} from "../../src/desktop/declarative-station-safety.js";
+import {
   SimulatedStationProviderService,
   simulatedStationControlDescriptor,
 } from "../../src/desktop/simulated-station-provider.js";
@@ -59,6 +63,51 @@ function readyLocalStation(registry: DesktopStationRegistry, root: string) {
     controlDescriptorPath: descriptorPath,
     controlDescriptorHash: createHash("sha256").update(bytes).digest("hex"),
     safetyProvider: { providerId: descriptor.safetyProvider.providerId, providerRevision },
+  };
+}
+
+function readyDeclarativeStation(registry: DesktopStationRegistry, root: string) {
+  const station = registry.persistValidatedProfile({
+    name: "Ready Declarative Local",
+    stationType: "local",
+    stationYaml: "instruments:\n  mock_dac1:\n    type: qcodes.instrument_drivers.mock_instruments.MockDAC\n",
+    controlReadiness: "driver-unverified",
+  });
+  const descriptorPath = join(root, "station.declarative.control.json");
+  const descriptor = {
+    schemaVersion: "qdevbot.station-control/1" as const,
+    health: {
+      readbacks: [{ instrument: "mock_dac1", parameter: "ch01.voltage" }],
+      identityQueries: [],
+    },
+    safetyProvider: {
+      providerId: DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+      providerRevision: DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+      abortSummary: "Return voltage to zero.",
+      finalizationSummary: "Return voltage to zero.",
+      finalReadbacks: [{ instrument: "mock_dac1", parameter: "ch01.voltage" }],
+      preserveStateSupported: false,
+      safetyPlan: {
+        schemaVersion: "qdevbot.declarative-safety-plan/1" as const,
+        actions: [{ instrument: "mock_dac1", parameter: "ch01.voltage", safeValue: 0 }],
+      },
+    },
+  };
+  const bytes = `${JSON.stringify(descriptor)}\n`;
+  writeFileSync(descriptorPath, bytes);
+  return {
+    station: {
+      ...station,
+      stationRevisionId: "c".repeat(64),
+      controlReadiness: "ready" as const,
+      controlDescriptorPath: descriptorPath,
+      controlDescriptorHash: createHash("sha256").update(bytes).digest("hex"),
+      safetyProvider: {
+        providerId: DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+        providerRevision: DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+      },
+    },
+    descriptor,
   };
 }
 
@@ -198,6 +247,38 @@ describe("DesktopStationHealthService", () => {
       implementationSha256: station.safetyProvider.providerRevision,
     });
     expect(checkHealth).toHaveBeenCalledWith(station.stationRevisionId, true);
+  });
+
+  it("uses the bundled declarative runner instead of looking for an external provider package", async () => {
+    const { root, credentialStore, registry, projectPath } = setup();
+    const { station, descriptor } = readyDeclarativeStation(registry, root);
+    const externalLoader = vi.fn(async () => {
+      throw new Error("external provider package must not be loaded");
+    });
+    const declarativeLoader = vi.fn(async () => ({
+      providerId: DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+      providerRevision: DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+      checkHealth: vi.fn(async () => ({
+        healthy: true,
+        readbacks: [{ instrument: "mock_dac1", parameter: "ch01.voltage", value: 0 }],
+      })),
+      abort: vi.fn(),
+      finalize: vi.fn(),
+      readFinal: vi.fn(),
+    }));
+    const service = new DesktopStationHealthService({
+      credentialStore,
+      localProviderLoader: externalLoader,
+      declarativeProviderLoader: declarativeLoader,
+    });
+
+    await expect(service.check(station, projectPath, false)).resolves.toMatchObject({
+      endpointStatus: "reachable",
+      failures: [],
+      instruments: [{ id: "mock_dac1", status: "healthy", readings: { "ch01.voltage": 0 } }],
+    });
+    expect(declarativeLoader).toHaveBeenCalledWith({ station, descriptor });
+    expect(externalLoader).not.toHaveBeenCalled();
   });
 
   it("rejects local provider readbacks outside the reviewed control descriptor", async () => {

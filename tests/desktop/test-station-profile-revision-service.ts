@@ -103,6 +103,7 @@ interface FixtureHooks {
   ) => void;
   validatorReadiness?: DesktopStationDraftValidation["controlReadiness"];
   validationExecutableSuffix?: () => string;
+  reviewedParameterCapability?: boolean;
 }
 
 async function setup(hooks: FixtureHooks = {}) {
@@ -209,6 +210,23 @@ async function setup(hooks: FixtureHooks = {}) {
     driverAssistant: assistant,
     stationDraftService: validator,
     runtimeEnvironmentService: runtime,
+    ...(hooks.reviewedParameterCapability ? {
+      driverCapabilityService: {
+        findReviewedParameterCapability: (input: { instrumentName: string }) => ({
+          inventory: {
+            instrumentName: input.instrumentName,
+            inventoryId: hash(`inventory:${input.instrumentName}`),
+            parameters: [{ path: "voltage", gettable: true, settable: true }],
+          },
+          review: {
+            reviewId: "00000000-0000-4000-8000-000000000001",
+            reviewedParameterPathsSha256: hash(canonicalJson(["voltage"])),
+            allowedParameterPaths: ["voltage"],
+          },
+        }) as never,
+        findReviewedInstalledPackageParameterCapability: () => null,
+      },
+    } : {}),
     now: () => new Date(now),
     randomTokenBytes: () => Buffer.alloc(32, ++tokenCounter),
     faultInjector: hooks.fault,
@@ -842,7 +860,7 @@ describe("DesktopStationProfileRevisionService", () => {
   });
 
   it("keeps functional revision identity independent of draft provenance and JSON property order", async () => {
-    const fixture = await setup();
+    const fixture = await setup({ reviewedParameterCapability: true });
     const first = await fixture.service.preview({
       draftId: fixture.draft.draftId,
       expectedRevision: fixture.draft.revision,
@@ -923,6 +941,8 @@ describe("DesktopStationProfileRevisionService", () => {
       draftId: nextDraft.draftId,
       expectedRevision: nextDraft.revision,
     });
+    expect(orderedA.validationToken).toMatch(/^qdstp1_/);
+    expect(orderedB.validationToken).toMatch(/^qdstp1_/);
     expect(orderedB.proposedStationRevisionId).toBe(orderedA.proposedStationRevisionId);
     await expect(fixture.service.commit({
       draftId: nextDraft.draftId,

@@ -13,6 +13,7 @@ import type {
   DesktopEventType,
   DesktopHarnessState,
   DesktopInstrMcpConfiguration,
+  DesktopLibraryAction,
   DesktopManagedRuntimeSummary,
   DesktopObservabilitySnapshot,
   DesktopDashboardTemplate,
@@ -72,7 +73,11 @@ import {
   fixtureStations,
   fixtureTutorialProject,
 } from "./fixtures";
-import { DESKTOP_SCHEMA_VERSION, type DesktopTransport } from "./types";
+import {
+  DESKTOP_SCHEMA_VERSION,
+  type DesktopConnectionIssue,
+  type DesktopTransport,
+} from "./types";
 import { sha256HexUtf8 } from "../state/sha256";
 
 type CapabilityInventory = DesktopResponsePayloads["station.assistant.driver.capability.inspect"]["inventory"];
@@ -298,6 +303,7 @@ let eventSeq = 0;
 export class MockTransport implements DesktopTransport {
   private readonly latency: number;
   private readonly listeners = new Set<(event: DesktopEvent) => void>();
+  private readonly connectionIssueListeners = new Set<(issue: DesktopConnectionIssue) => void>();
   private timers: ReturnType<typeof setTimeout>[] = [];
   private project: DesktopProjectSummary = fixtureProject();
   private config = fixtureConfig();
@@ -309,7 +315,14 @@ export class MockTransport implements DesktopTransport {
       { name: "set_parameter", description: "Set an approved instrument parameter", enabled: true, policyLocked: true },
     ],
     instruments: [
-      { name: "vi-mapper", type: "qcodes.instrument_drivers.mock.MockParabola", parameters: ["field_T", "vti_K"] },
+      {
+        name: "vi-mapper",
+        type: "qcodes.instrument_drivers.mock.MockParabola",
+        parameters: ["field_T", "vti_K"],
+        parameterMetadata: {
+          field_T: { alias: "field", label: "Magnetic field", unit: "T" },
+        },
+      },
       { name: "lockin", type: "qcodes.instrument_drivers.mock.MockLockin", parameters: ["x_uV"] },
     ],
     paramFilter: { enabled: true, drivers: {} },
@@ -414,6 +427,16 @@ export class MockTransport implements DesktopTransport {
     return () => this.listeners.delete(listener);
   }
 
+  onConnectionIssue(listener: (issue: DesktopConnectionIssue) => void): () => void {
+    this.connectionIssueListeners.add(listener);
+    return () => this.connectionIssueListeners.delete(listener);
+  }
+
+  /** Deterministic test/dev hook for the trusted extension-host connection state. */
+  emitConnectionIssue(issue: DesktopConnectionIssue): void {
+    for (const listener of this.connectionIssueListeners) listener(issue);
+  }
+
   /** Test hook: stage the managed-runtime state (bundle-missing, …). */
   setManagedState(state: DesktopManagedRuntimeSummary["state"]): void {
     this.managed = fixtureManagedRuntime(state);
@@ -461,9 +484,33 @@ export class MockTransport implements DesktopTransport {
     };
   }
 
+  private applyLibraryAction(
+    item: { pinned?: boolean; archivedAt?: string; deletedAt?: string },
+    action: DesktopLibraryAction,
+  ): void {
+    if (!["pin", "unpin", "archive", "delete", "restore"].includes(action)) {
+      throw new Error("Unsupported Library management action.");
+    }
+    const timestamp = new Date().toISOString();
+    if (action === "pin") item.pinned = true;
+    else if (action === "unpin") delete item.pinned;
+    else if (action === "archive") {
+      item.archivedAt = timestamp;
+      delete item.deletedAt;
+    } else if (action === "delete") {
+      item.deletedAt = timestamp;
+      delete item.archivedAt;
+      delete item.pinned;
+    } else {
+      delete item.archivedAt;
+      delete item.deletedAt;
+    }
+  }
+
   close(): void {
     this.cancelTimers();
     this.listeners.clear();
+    this.connectionIssueListeners.clear();
   }
 
   /** Dev/test stand-in for the host's native picker; returns a staged path. */
@@ -685,6 +732,14 @@ export class MockTransport implements DesktopTransport {
           .find((experiment) => experiment.experimentId === payload.experimentId)
           ?.sessions.find((candidate) => candidate.sessionId === payload.sessionId);
         if (!session) return this.failure(request, "UNKNOWN_SESSION", "Unknown Session for session.view.get.", true);
+        if (session.qdevbotSessionRef?.includes("missing-history")) {
+          return this.failure(
+            request,
+            "DESKTOP_OPERATION_FAILED",
+            "The persistent Agent history file is unavailable.",
+            true,
+          );
+        }
         return this.success(request, {
           sessionId: session.sessionId,
           items: [],
@@ -694,6 +749,13 @@ export class MockTransport implements DesktopTransport {
       }
       case "project.recent.list":
         return this.success(request, { projects: this.recents });
+      case "project.recent.manage": {
+        const payload = request.payload as DesktopRequestPayloads["project.recent.manage"];
+        const entry = this.recents.find((candidate) => candidate.projectId === payload.projectId && candidate.path === payload.path);
+        if (!entry) return this.failure(request, "UNKNOWN_PROJECT", "Recent Project is no longer in the Library.", true);
+        this.applyLibraryAction(entry, payload.action);
+        return this.success(request, { project: structuredClone(entry) });
+      }
       case "project.close": {
         const payload = request.payload as { projectId: string; confirmStop?: boolean };
         if (this.runtime.controlExperimentId && payload.confirmStop !== true) {
@@ -747,6 +809,14 @@ export class MockTransport implements DesktopTransport {
         session.status = "stopped";
         session.endedAt = new Date().toISOString();
         return this.success(request, { session: { ...session }, runtime: this.runtime });
+      }
+      case "session.manage": {
+        const payload = request.payload as DesktopRequestPayloads["session.manage"];
+        const session = this.project.experiments.find((candidate) => candidate.experimentId === payload.experimentId)
+          ?.sessions.find((candidate) => candidate.sessionId === payload.sessionId);
+        if (!session) return this.failure(request, "UNKNOWN_SESSION", "Unknown Session.", true);
+        this.applyLibraryAction(session, payload.action);
+        return this.success(request, { session: structuredClone(session) });
       }
       case "desktop.state.get":
         return this.success(request, structuredClone(this.authoritative));
@@ -1468,6 +1538,13 @@ export class MockTransport implements DesktopTransport {
         // Return copies: a transport boundary behaves like serialization, so
         // later mock-side mutations must never leak into client-held state.
         return this.success(request, { stations: this.stations.map((station) => ({ ...station })) });
+      case "station.manage": {
+        const payload = request.payload as DesktopRequestPayloads["station.manage"];
+        const station = this.stations.find((candidate) => candidate.stationId === payload.stationId);
+        if (!station) return this.failure(request, "UNKNOWN_STATION", "Unknown Station.", true);
+        this.applyLibraryAction(station, payload.action);
+        return this.success(request, { station: structuredClone(station) });
+      }
       case "station.detail.get":
         return this.assistantResponse(request, () => {
           const payload = request.payload as DesktopRequestPayloads["station.detail.get"];
@@ -2024,7 +2101,7 @@ export class MockTransport implements DesktopTransport {
         });
       }
       case "runtime.recover": {
-        const payload = request.payload as { component: string };
+        const payload = request.payload as DesktopRequestPayloads["runtime.recover"];
         this.runtime = { ...this.runtime, instrMcp: "connected" };
         this.authoritative = { ...this.authoritative, runtime: this.runtime };
         if (this.tutorialJourney?.phase === "recovery-required") {
@@ -2036,6 +2113,9 @@ export class MockTransport implements DesktopTransport {
         this.schedule("runtime.recovered", {
           component: payload.component,
           stationHealth: fixtureStationHealth(),
+        }, undefined, {
+          experimentId: payload.experimentId,
+          sessionId: this.runtime.controlSessionId ?? null,
         });
         return this.success(request, { runtime: this.runtime, stationHealth: fixtureStationHealth() });
       }
@@ -2146,6 +2226,13 @@ export class MockTransport implements DesktopTransport {
         this.schedule("project.updated", { project: this.project });
         return this.success(request, { experiment });
       }
+      case "experiment.manage": {
+        const payload = request.payload as DesktopRequestPayloads["experiment.manage"];
+        const experiment = this.project.experiments.find((candidate) => candidate.experimentId === payload.experimentId);
+        if (!experiment) return this.failure(request, "UNKNOWN_EXPERIMENT", "Unknown Experiment.", true);
+        this.applyLibraryAction(experiment, payload.action);
+        return this.success(request, { experiment: structuredClone(experiment) });
+      }
       case "dashboard.layout.get": {
         const payload = request.payload as { experimentId: string };
         const layout = this.layouts.get(payload.experimentId) ?? null;
@@ -2159,6 +2246,13 @@ export class MockTransport implements DesktopTransport {
         const layout = { ...payload.layout, updatedAt: new Date().toISOString() };
         this.layouts.set(payload.experimentId, structuredClone(layout));
         return this.success(request, { layout });
+      }
+      case "dashboard.readbacks.set": {
+        const payload = request.payload as { experimentId: string; readbacks: unknown[] };
+        return this.success(request, {
+          accepted: payload.readbacks.length,
+          active: payload.experimentId === this.runtime.controlExperimentId,
+        });
       }
       case "dashboard.template.list":
         return this.success(request, { templates: [...this.templates.values()].map((template) => structuredClone(template)) });
@@ -2455,6 +2549,7 @@ export class MockTransport implements DesktopTransport {
     };
     return {
       draft,
+      reviewedPackageCapabilities: [],
       migration: {
         schemaVersion: "qdevbot.station-import-migration/1",
         ...projection,
@@ -4063,7 +4158,10 @@ export class MockTransport implements DesktopTransport {
         component: "instrMCP",
         summary: "connection to the InstrMCP endpoint was lost",
         recoverable: true,
-        affectedSessionId: this.activeSessionId ?? undefined,
+        affectedSessionId: this.runtime.controlSessionId,
+      }, undefined, {
+        experimentId: this.runtime.controlExperimentId ?? null,
+        sessionId: this.runtime.controlSessionId ?? null,
       });
       this.schedule("agent.turn.completed", {});
       return;

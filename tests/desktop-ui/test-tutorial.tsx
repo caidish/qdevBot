@@ -214,6 +214,31 @@ describe("TUT: Tutorial journey", () => {
     expect(methods.indexOf("tutorial.status")).toBeGreaterThan(methods.indexOf("experiment.start"));
   });
 
+  it("TUT-3b lets an idle resumed plan continue instead of leaving the user stuck", async () => {
+    const { store, transport } = await renderWelcome();
+    await createTutorial();
+    await startTutorialControl();
+    const journey = store.getState().tutorial!;
+    act(() => {
+      transport.emitForSession("tutorial.updated", {
+        journey: {
+          ...journey,
+          phase: "plan-observed",
+          promptSha256: "a".repeat(64),
+          promptIssuedAt: new Date().toISOString(),
+          planSha256: "b".repeat(64),
+          updatedAt: new Date(Date.parse(journey.updatedAt) + 1_000).toISOString(),
+        },
+      }, { experimentId: journey.experimentId, sessionId: journey.sessionId ?? null });
+    });
+
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.click(await screen.findByTestId("tutorial-continue-prompt"));
+    await waitFor(() => {
+      expect(requestSpy.mock.calls.some(([request]) => request.method === "tutorial.prompt")).toBe(true);
+    });
+  });
+
   it("TUT-4 every phase projects its copy and evidence, with hashes only inside details", async () => {
     await renderWelcome(new MockTransport({ latency: 80 }));
     await createTutorial();

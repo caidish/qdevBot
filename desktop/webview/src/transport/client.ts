@@ -16,7 +16,11 @@ import type {
   DesktopResponse,
   DesktopResponsePayloads,
 } from "../../../../src/desktop/contract";
-import { DESKTOP_SCHEMA_VERSION, type DesktopTransport } from "./types";
+import {
+  DESKTOP_SCHEMA_VERSION,
+  type DesktopConnectionIssue,
+  type DesktopTransport,
+} from "./types";
 
 export class DesktopRequestError extends Error {
   constructor(
@@ -141,5 +145,10 @@ export class DesktopClient {
   onAny(listener: EventListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Subscribe to host/supervisor transport changes when the real Desktop transport exposes them. */
+  onConnectionIssue(listener: (issue: DesktopConnectionIssue) => void): () => void {
+    return this.transport.onConnectionIssue?.(listener) ?? (() => {});
   }
 }

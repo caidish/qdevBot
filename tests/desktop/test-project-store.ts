@@ -17,6 +17,22 @@ afterEach(() => {
 });
 
 describe("DesktopProjectStore", () => {
+  it("keeps archived and recently deleted Experiments and Sessions recoverable", () => {
+    const root = tempProject();
+    const store = DesktopProjectStore.create(root, "Managed");
+    const experiment = store.createExperiment({ name: "Sweep" });
+    const session = store.createSession({ experimentId: experiment.experimentId, kernelMode: "analysis", model: "gpt-test" });
+
+    expect(store.manageExperiment(experiment.experimentId, "pin").pinned).toBe(true);
+    expect(store.manageSession(experiment.experimentId, session.sessionId, "archive").archivedAt).toEqual(expect.any(String));
+    expect(store.manageExperiment(experiment.experimentId, "delete").deletedAt).toEqual(expect.any(String));
+    const restoredExperiment = store.manageExperiment(experiment.experimentId, "restore");
+    expect(restoredExperiment.archivedAt).toBeUndefined();
+    expect(restoredExperiment.deletedAt).toBeUndefined();
+    const restoredSession = store.manageSession(experiment.experimentId, session.sessionId, "restore");
+    expect(restoredSession.archivedAt).toBeUndefined();
+    expect(restoredSession.deletedAt).toBeUndefined();
+  });
   it("rejects root, HOME, private state, and user-selected symlinks before Project mutation", () => {
     expect(() => validateDesktopProjectPath("/")).toThrow(/root or HOME/i);
     expect(() => validateDesktopProjectPath(homedir())).toThrow(/root or HOME/i);

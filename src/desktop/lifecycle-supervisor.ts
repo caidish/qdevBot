@@ -144,7 +144,10 @@ export interface DesktopRuntimeDriver {
     providerId: string;
     providerRevision: string;
   }>;
-  readLiveObservability?(stationSnapshotId: string): Promise<DesktopLiveObservabilitySnapshot>;
+  readLiveObservability?(
+    stationSnapshotId: string,
+    additionalReadbacks?: Array<{ instrument: string; parameter: string }>,
+  ): Promise<DesktopLiveObservabilitySnapshot>;
 }
 
 export interface DesktopKernelSessionScope {
@@ -275,6 +278,22 @@ function writeJsonAtomic(path: string, value: unknown): void {
 }
 
 
+function stationHealthOperationalSignature(health: DesktopStationHealth | null): string | null {
+  if (!health) return null;
+  return JSON.stringify({
+    endpointStatus: health.endpointStatus,
+    safetyLock: health.safetyLock,
+    failures: health.failures,
+    instruments: health.instruments.map((instrument) => ({
+      id: instrument.id,
+      name: instrument.name,
+      status: instrument.status,
+      error: instrument.error,
+      limits: instrument.limits,
+    })),
+  });
+}
+
 export class DesktopLifecycleSupervisor {
   private runtime: DesktopRuntimeStatus;
   private readonly kernels = new Map<string, ActiveKernel>();
@@ -290,9 +309,13 @@ export class DesktopLifecycleSupervisor {
   private observabilityTimer: ReturnType<typeof setTimeout> | null = null;
   private observabilityGeneration = 0;
   private observabilityFailureReported = false;
+  private observabilityConsecutiveFailures = 0;
+  private stationReadQueue: Promise<void> = Promise.resolve();
   private lastControlHealth: DesktopStationHealth | null = null;
   private observabilityOutputSessionId: string | null = null;
+  private dashboardReadbacks: Array<{ instrument: string; parameter: string }> = [];
   private readonly observedOutputs = new Map<string, string>();
+  private readonly observedMeasurementSnapshots = new Map<string, string>();
   private readonly observedConsentEvents = new Set<string>();
   private observedNotebookSha256: string | null = null;
   private lastRecoveryEvidence: Record<string, unknown> | null = null;
@@ -365,6 +388,12 @@ export class DesktopLifecycleSupervisor {
     };
   }
 
+  getActiveSessionIds(): string[] {
+    const ids = new Set([...this.kernels.keys()]);
+    if (this.pendingControl?.sessionId) ids.add(this.pendingControl.sessionId);
+    return [...ids];
+  }
+
   /** Refresh read-only Station connectivity through the exact active control authority. */
   async checkActiveControlStation(
     experimentId: string,
@@ -380,10 +409,10 @@ export class DesktopLifecycleSupervisor {
     if (this.runtime.instrMcp !== "connected" || this.runtime.kernel !== "ready") {
       throw new Error("The active control runtime is not ready for a Station health check.");
     }
-    const health = await this.driver.checkStation(
-      active.identityQueryConsentScope,
+    const health = await this.withStationRead(() => this.driver.checkStation(
+      active.identityQueryConsentScope!,
       allowIdentityQueries ? active.identityQueryConsentReceipt : undefined,
-    );
+    ));
     this.lastControlHealth = structuredClone(health);
     return health;
   }
@@ -711,6 +740,10 @@ export class DesktopLifecycleSupervisor {
         this.runtime.instrMcp = "connected";
         this.runtime.controlExperimentId = input.experimentId;
         this.runtime.controlSessionId = session.sessionId;
+        // Reading cards are Experiment-scoped. Do not let a newly-started
+        // Station inherit even one poll of the previous Experiment's reads;
+        // the webview re-registers this Experiment's saved cards after start.
+        this.dashboardReadbacks = [];
         this.control = active;
         this.pendingControl = null;
         active.mcpEndpoint = endpoint ?? undefined;
@@ -1336,12 +1369,33 @@ export class DesktopLifecycleSupervisor {
       this.runtime.instrMcp = "failed";
       throw error;
     }
-    const recovered: ActiveKernel = { ...active, kernelId: kernel.kernelId };
+    const recovered: ActiveKernel = {
+      ...active,
+      kernelId: kernel.kernelId,
+      mcpEndpoint: endpoint ?? active.mcpEndpoint,
+    };
     this.control = recovered;
     this.kernels.set(active.sessionId, recovered);
     this.runtime.kernel = "ready";
     this.runtime.instrMcp = "connected";
     this.runtime.agent = this.runtime.controlFrontend?.phase === "safety-only" ? "stopped" : "ready";
+    const readyPayload = {
+      experimentId: recovered.experimentId,
+      sessionId: recovered.sessionId,
+      controlKernelId: recovered.kernelId,
+      instrMcpEndpoint: recovered.mcpEndpoint
+        ?? { url: "managed://instrmcp", transport: "stdio" as const, local: true },
+      stationSnapshotId: recovered.stationSnapshotId!,
+    };
+    if (this.runtime.controlFrontend?.phase === "safety-only") {
+      this.emit("experiment.control.safety-only.ready", {
+        ...readyPayload,
+        normalWritesAllowed: false,
+        agentAvailable: false,
+      }, recovered.experimentId, recovered.sessionId);
+    } else {
+      this.emit("experiment.control.ready", readyPayload, recovered.experimentId, recovered.sessionId);
+    }
     this.emit("runtime.recovered", {
       component,
       stationHealth,
@@ -1350,6 +1404,46 @@ export class DesktopLifecycleSupervisor {
     this.emitHealthReadings(stationHealth, recovered);
     this.startObservability(recovered);
     return { runtime: this.getStatus(), stationHealth, mcpEndpoint: endpoint || undefined };
+  }
+
+  async reconnectActiveObservability(experimentId: string, component: string): Promise<{
+    runtime: DesktopRuntimeStatus;
+    stationHealth: DesktopStationHealth;
+    mcpEndpoint?: DesktopMcpEndpoint;
+  } | null> {
+    if (component !== "live-observability" || this.runtime.safetyLock) return null;
+    const active = this.control;
+    if (!active || active.experimentId !== experimentId || !active.identityQueryConsentScope) return null;
+    this.stopObservability();
+    try {
+      const stationHealth = await this.withStationRead(() => this.driver.checkStation(
+        active.identityQueryConsentScope!,
+        active.identityQueryConsentReceipt,
+      ));
+      if (
+        stationHealth.endpointStatus !== "reachable"
+        || stationHealth.safetyLock
+        || stationHealth.failures.length > 0
+        || stationHealth.instruments.some((instrument) => instrument.status !== "healthy")
+      ) return null;
+      this.lastControlHealth = structuredClone(stationHealth);
+      this.runtime.instrMcp = "connected";
+      this.emit("station.health", stationHealth, active.experimentId, active.sessionId);
+      this.emit("runtime.recovered", {
+        component,
+        stationHealth,
+        sessionId: active.sessionId,
+      }, active.experimentId, active.sessionId);
+      this.emitHealthReadings(stationHealth, active);
+      this.startObservability(active);
+      return {
+        runtime: this.getStatus(),
+        stationHealth,
+        ...(active.mcpEndpoint ? { mcpEndpoint: active.mcpEndpoint } : {}),
+      };
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -1414,6 +1508,7 @@ export class DesktopLifecycleSupervisor {
     if (this.observabilityOutputSessionId !== active.sessionId) {
       this.observabilityOutputSessionId = active.sessionId;
       this.observedOutputs.clear();
+      this.observedMeasurementSnapshots.clear();
       this.observedConsentEvents.clear();
       this.observedNotebookSha256 = null;
     }
@@ -1421,41 +1516,76 @@ export class DesktopLifecycleSupervisor {
     const generation = this.observabilityGeneration;
     const poll = async () => {
       if (generation !== this.observabilityGeneration || this.control?.sessionId !== active.sessionId) return;
+      let nextPollDelayMs = this.observabilityPollIntervalMs;
       try {
-        const snapshot = await this.driver.readLiveObservability!(active.stationSnapshotId!);
+        const snapshot = await this.withStationRead(() => this.driver.readLiveObservability!(
+          active.stationSnapshotId!,
+          this.dashboardReadbacks,
+        ));
         if (generation !== this.observabilityGeneration || this.control?.sessionId !== active.sessionId) return;
         this.validateObservabilitySnapshot(snapshot);
-        this.observabilityFailureReported = false;
+        const recoveredFromFailure = this.observabilityFailureReported;
         if (snapshot.stationHealth) {
+          const previousSignature = stationHealthOperationalSignature(this.lastControlHealth);
           this.lastControlHealth = structuredClone(snapshot.stationHealth);
-          this.emit("station.health", snapshot.stationHealth, active.experimentId, active.sessionId);
+          if (
+            recoveredFromFailure
+            || previousSignature !== stationHealthOperationalSignature(snapshot.stationHealth)
+          ) {
+            this.emit("station.health", snapshot.stationHealth, active.experimentId, active.sessionId);
+          }
         }
         this.emit("instrument.readings", {
           checkedAt: snapshot.checkedAt,
           readings: snapshot.readings,
         }, active.experimentId, active.sessionId);
+        const currentMeasurementSnapshotKeys = new Set<string>();
         for (const measurement of snapshot.measurements) {
-          this.emit("measurement.progress", {
+          const progressPayload = {
             measurementId: measurement.measurementId,
             completed: measurement.completed,
             total: measurement.total,
             ...(measurement.unit === undefined ? {} : { unit: measurement.unit }),
             status: measurement.status,
-          }, active.experimentId, active.sessionId);
+          };
+          const progressKey = `progress\0${measurement.measurementId}`;
+          const progressSignature = JSON.stringify(progressPayload);
+          currentMeasurementSnapshotKeys.add(progressKey);
+          if (this.observedMeasurementSnapshots.get(progressKey) !== progressSignature) {
+            this.observedMeasurementSnapshots.set(progressKey, progressSignature);
+            this.emit("measurement.progress", progressPayload, active.experimentId, active.sessionId);
+          }
           for (const [channel, points] of Object.entries(measurement.series ?? {})) {
-            this.emit("measurement.series", {
+            const seriesPayload = {
               measurementId: measurement.measurementId,
               channel,
               points,
               append: false,
-            }, active.experimentId, active.sessionId);
+            };
+            const seriesKey = `series\0${measurement.measurementId}\0${channel}`;
+            const seriesSignature = JSON.stringify(seriesPayload);
+            currentMeasurementSnapshotKeys.add(seriesKey);
+            if (this.observedMeasurementSnapshots.get(seriesKey) !== seriesSignature) {
+              this.observedMeasurementSnapshots.set(seriesKey, seriesSignature);
+              this.emit("measurement.series", seriesPayload, active.experimentId, active.sessionId);
+            }
           }
           if (measurement.map) {
-            this.emit("measurement.map", {
+            const mapPayload = {
               measurementId: measurement.measurementId,
               ...measurement.map,
-            }, active.experimentId, active.sessionId);
+            };
+            const mapKey = `map\0${measurement.measurementId}`;
+            const mapSignature = JSON.stringify(mapPayload);
+            currentMeasurementSnapshotKeys.add(mapKey);
+            if (this.observedMeasurementSnapshots.get(mapKey) !== mapSignature) {
+              this.observedMeasurementSnapshots.set(mapKey, mapSignature);
+              this.emit("measurement.map", mapPayload, active.experimentId, active.sessionId);
+            }
           }
+        }
+        for (const key of this.observedMeasurementSnapshots.keys()) {
+          if (!currentMeasurementSnapshotKeys.has(key)) this.observedMeasurementSnapshots.delete(key);
         }
         for (const output of snapshot.outputs ?? []) {
           const signature = JSON.stringify([output.measurementId, output.relativePath, output.sourceKind, output.contentSha256]);
@@ -1515,13 +1645,27 @@ export class DesktopLifecycleSupervisor {
             }, active.experimentId, active.sessionId);
           }
         }
+        if (recoveredFromFailure && snapshot.stationHealth) {
+          this.runtime.instrMcp = "connected";
+          this.emit("runtime.recovered", {
+            component: "live-observability",
+            stationHealth: snapshot.stationHealth,
+            sessionId: active.sessionId,
+          }, active.experimentId, active.sessionId);
+        }
+        this.observabilityConsecutiveFailures = 0;
+        this.observabilityFailureReported = false;
       } catch (error) {
-        if (!this.observabilityFailureReported && generation === this.observabilityGeneration) {
+        this.observabilityConsecutiveFailures += 1;
+        if (
+          this.observabilityConsecutiveFailures >= 3
+          && !this.observabilityFailureReported
+          && generation === this.observabilityGeneration
+        ) {
           this.observabilityFailureReported = true;
           const checkedAt = new Date().toISOString();
           const summary = error instanceof Error ? error.message : String(error);
           this.runtime.instrMcp = "failed";
-          this.stopObservability();
           try {
             this.emit("station.health", {
               checkedAt,
@@ -1544,9 +1688,15 @@ export class DesktopLifecycleSupervisor {
             // poll was settling. The generation fence above still terminates it.
           }
         }
+        if (this.observabilityConsecutiveFailures >= 6) {
+          nextPollDelayMs = Math.min(
+            30_000,
+            this.observabilityPollIntervalMs * (2 ** Math.min(this.observabilityConsecutiveFailures - 5, 5)),
+          );
+        }
       }
       if (generation === this.observabilityGeneration && this.control?.sessionId === active.sessionId) {
-        this.observabilityTimer = setTimeout(() => void poll(), this.observabilityPollIntervalMs);
+        this.observabilityTimer = setTimeout(() => void poll(), nextPollDelayMs);
         this.observabilityTimer.unref?.();
       }
     };
@@ -1554,11 +1704,50 @@ export class DesktopLifecycleSupervisor {
     this.observabilityTimer.unref?.();
   }
 
+  configureDashboardReadbacks(
+    experimentId: string,
+    readbacks: Array<{ instrument: string; parameter: string }>,
+  ): { accepted: number; active: boolean } {
+    if (!Array.isArray(readbacks) || readbacks.length > 64) {
+      throw new Error("Dashboard live readbacks must contain at most 64 parameters.");
+    }
+    const seen = new Set<string>();
+    const normalized = readbacks.map((readback) => {
+      if (
+        !readback || typeof readback !== "object"
+        || typeof readback.instrument !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(readback.instrument)
+        || typeof readback.parameter !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,499}$/.test(readback.parameter)
+      ) throw new Error("Dashboard live readback contains an invalid Station parameter reference.");
+      const key = `${readback.instrument}\0${readback.parameter}`;
+      if (seen.has(key)) throw new Error("Dashboard live readback contains a duplicate parameter.");
+      seen.add(key);
+      return { instrument: readback.instrument, parameter: readback.parameter };
+    });
+    if (!this.control || this.control.experimentId !== experimentId) {
+      return { accepted: 0, active: false };
+    }
+    this.dashboardReadbacks = normalized;
+    return { accepted: normalized.length, active: true };
+  }
+
   private stopObservability(): void {
     this.observabilityGeneration += 1;
     this.observabilityFailureReported = false;
+    this.observabilityConsecutiveFailures = 0;
     if (this.observabilityTimer) clearTimeout(this.observabilityTimer);
     this.observabilityTimer = null;
+  }
+
+  private async withStationRead<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = this.stationReadQueue;
+    let release!: () => void;
+    this.stationReadQueue = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
   }
 
   private validateObservabilitySnapshot(snapshot: DesktopLiveObservabilitySnapshot): void {
