@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /** Bind the executable QDevBot Code OSS outputs to the prepared source stamp. */
 
 import { randomUUID } from "node:crypto";

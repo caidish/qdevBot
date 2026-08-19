@@ -52,29 +52,16 @@ jobs:
       - name: Build built-in extension
         run: npm run desktop:ext:build
 
-      # TEMPORARY diagnostic: split "Node cannot load these modules" from
-      # "the Vite transform cannot". Remove once the cause is fixed.
-      - name: Probe shell module loading under plain Node
-        continue-on-error: true
-        run: |
-          node -e "import('./desktop/shell/prepare-native.mjs').then(m=>console.log('prepare-native OK',typeof m.__nativeRuntime),e=>{console.log('prepare-native FAIL',e.name,e.message);process.exitCode=1})"
-          node -e "import('./desktop/shell/package-macos.mjs').then(()=>console.log('package-macos OK'),e=>console.log('package-macos FAIL',e.name,e.message))"
-          node -e "import('./desktop/runtime/build-managed-runtime.mjs').then(()=>console.log('build-managed-runtime OK'),e=>console.log('build-managed-runtime FAIL',e.name,e.message))"
-          node -e "const b=require('node:fs').readFileSync('desktop/shell/prepare-native.mjs');console.log('first bytes:',JSON.stringify(b.subarray(0,24).toString()))"
-
       # Windows named pipe endpoint, Python/venv/Conda layout, isolated PATH and
       # system-environment propagation, native artifact names, packaging guards.
       - name: Windows platform contract
-        continue-on-error: true
         run: npx vitest run tests/desktop/test-windows-platform-support.ts
 
       # Per-platform constraint pins and the mirrored macOS/Windows lock pair.
       - name: Managed runtime build lock
-        continue-on-error: true
         run: npx vitest run tests/desktop/test-managed-runtime-build-lock.ts
 
       # Exercises prepare.mjs end to end, including the Windows `git apply`
       # branch and the product-overlay $remove path.
       - name: Code OSS preparation contract
-        continue-on-error: true
         run: npx vitest run tests/desktop-ui/test-shell-prepare.ts

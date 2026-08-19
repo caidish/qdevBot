@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Atomically stages the QDevBot built-in extension into a prepared Code - OSS
  * tree. INSTALL-MANIFEST.json binds the installed bytes to deterministic

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /** Build and smoke-load the native modules used by the pinned Code OSS host. */
 
 import { execFileSync } from "node:child_process";

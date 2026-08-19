@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Stages the adapter child's PRODUCTION dependencies into a cache dir so the
  * packaged extension is self-contained outside this repo. Re-runs only when

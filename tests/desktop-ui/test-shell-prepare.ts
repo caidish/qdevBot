@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, test } from "vitest";
@@ -90,6 +90,23 @@ describe("WB-PIN/PATCH: immutable Code OSS preparation contract", () => {
     expect(patch).toContain('\t\t\t\t"src/vscode-dts/vscode.d.ts"');
     expect(patch).toContain('\t\t"typeRoots": [');
     expect(patch).toContain('\t\t\t"../node_modules/@types"');
+  });
+
+  it("WB-PIN-03 keeps desktop scripts free of shebangs so tests can import them", () => {
+    // Plain Node strips a shebang, but Vitest inlines these .mjs files on
+    // Windows and the shebang no longer sits at byte 0, which Node then
+    // rejects with "SyntaxError: Invalid or unexpected token" before a single
+    // test runs. Every script is invoked as `node <path>` from package.json,
+    // so the shebang bought nothing and cost the whole Windows suite.
+    const roots = ["desktop/shell", "desktop/runtime", "desktop/release"]
+      .map((directory) => fileURLToPath(new URL(`../../${directory}`, import.meta.url)))
+      .filter((directory) => existsSync(directory));
+    const offenders = roots.flatMap((directory) => readdirSync(directory)
+      .filter((name) => name.endsWith(".mjs"))
+      .filter((name) => readFileSync(join(directory, name), "utf8").startsWith("#!"))
+      .map((name) => join(directory, name)));
+
+    expect(offenders).toEqual([]);
   });
 
 });

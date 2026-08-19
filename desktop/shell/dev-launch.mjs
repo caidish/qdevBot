@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * VS Code-compatible extension-host dev smoke (NOT the pinned Code OSS build).
  *

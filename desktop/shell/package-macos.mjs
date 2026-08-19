@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /** Controlled first-phase packager for the pinned Code - OSS host. */
 
 import { execFileSync } from "node:child_process";

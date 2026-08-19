@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /** Build the relocatable Python runtime consumed by QDevBot Desktop. */
 
 import { execFileSync } from "node:child_process";

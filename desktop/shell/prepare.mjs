@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * QDevBot Desktop shell prepare — reproducible Code - OSS base.
  *
