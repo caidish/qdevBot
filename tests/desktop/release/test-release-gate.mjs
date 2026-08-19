@@ -28,19 +28,28 @@ function write(path, value, mode) {
   writeFileSync(path, value, { encoding: "utf8", ...(mode ? { mode } : {}) });
 }
 
-function packageFixture(t) {
+function packageFixture(t, packagePlatform = "darwin") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-package-evidence-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const appPath = join(root, "QDevBot Desktop.app");
-  const appRoot = join(appPath, "Contents", "Resources", "app");
+  const isWindows = packagePlatform === "win32";
+  const appDirectory = isWindows ? `VSCode-win32-${process.arch}` : "QDevBot Desktop.app";
+  const appPath = join(root, appDirectory);
+  const resourcesRoot = isWindows ? join(appPath, "resources") : join(appPath, "Contents", "Resources");
+  const appRoot = join(resourcesRoot, "app");
   const extension = join(appRoot, "extensions", "qdevbot-desktop");
-  const executable = join(appPath, "Contents", "MacOS", "QDevBot Desktop");
+  const executable = isWindows
+    ? join(appPath, "QDevBot Desktop.exe")
+    : join(appPath, "Contents", "MacOS", "QDevBot Desktop");
   write(executable, "fixture executable\n", 0o700);
   chmodSync(executable, 0o700);
   write(join(appRoot, "product.json"), JSON.stringify({
     applicationName: "qdevbot-desktop",
     nameLong: "QDevBot Desktop",
-    darwinBundleIdentifier: "com.qdevbot.desktop",
+    ...(isWindows ? {
+      win32AppUserModelId: "QDevBot.Desktop",
+      win32x64AppId: "{{6EDFA875-A2C6-4CA2-9C31-0BA864A4033D}",
+      win32x64UserAppId: "{{458E58BF-E63C-411E-91D6-33D4EA76A4EA}",
+    } : { darwinBundleIdentifier: "com.qdevbot.desktop" }),
     commit: "fabdb6a30b49f79a7aba0f2ad9df9b399473380f",
     extensionsGallery: null,
   }));
@@ -73,7 +82,7 @@ function packageFixture(t) {
   write(join(extension, "adapter", "cli.js"), "export {};\n");
   const installManifest = { schemaVersion: 1, payloadSha256: "a".repeat(64), files: [], sourceInputs: {} };
   write(join(extension, "INSTALL-MANIFEST.json"), JSON.stringify(installManifest));
-  const runtimePath = join(appPath, "Contents", "Resources", "qdevbot-runtime");
+  const runtimePath = join(resourcesRoot, "qdevbot-runtime");
   const runtimeManifestPath = join(runtimePath, "manifest.json");
   const runtimeArchivePath = join(runtimePath, "runtime.tar.gz");
   const runtimeManifest = { schemaVersion: 1, runtimeId: "fixture-runtime", archive: "runtime.tar.gz" };
@@ -86,17 +95,22 @@ function packageFixture(t) {
     manifestHash: sha256Text(JSON.stringify(runtimeManifest)),
     archiveSha256: sha256File(runtimeArchivePath),
   };
-  const runtimeLockPath = join(repoRoot, "desktop", "runtime", "managed-runtime.lock.json");
+  const runtimeLockPath = join(
+    repoRoot,
+    "desktop",
+    "runtime",
+    isWindows ? "managed-runtime.win32-x64.lock.json" : "managed-runtime.lock.json",
+  );
   const runtimeConstraintsPath = join(repoRoot, "desktop", "runtime", "managed-runtime.constraints.txt");
   const runtimeLock = JSON.parse(readFileSync(runtimeLockPath, "utf8"));
   const releaseRegistryPath = join(repoRoot, "tests", "desktop", "release-test-registry.json");
   const releaseRegistry = JSON.parse(readFileSync(releaseRegistryPath, "utf8"));
   const manifest = {
     schemaVersion: 1,
-    kind: "qdevbot-code-oss-macos-phase-one",
+    kind: isWindows ? "qdevbot-code-oss-windows-phase-one" : "qdevbot-code-oss-macos-phase-one",
     arch: process.arch,
     universal: false,
-    appDirectory: "QDevBot Desktop.app",
+    appDirectory,
     codeOssCommit: "fabdb6a30b49f79a7aba0f2ad9df9b399473380f",
     qdevbotCommit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim(),
     qdevbotTree: execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: repoRoot, encoding: "utf8" }).trim(),
@@ -128,7 +142,7 @@ function packageFixture(t) {
     },
     appSha256: sha256Tree(appPath),
   };
-  const manifestPath = join(root, `PACKAGE-macos-${process.arch}.json`);
+  const manifestPath = join(root, `PACKAGE-${isWindows ? "windows" : "macos"}-${process.arch}.json`);
   write(manifestPath, JSON.stringify(manifest));
   return { root, appPath, appRoot, executable, manifestPath, manifest, runtime };
 }
@@ -337,6 +351,19 @@ test("package evidence verifies identity and every declared hash cryptographical
   assert.equal(evidence.appSha256, fixture.manifest.appSha256);
 });
 
+test("Windows package evidence verifies the native layout and product identity", (t) => {
+  const fixture = packageFixture(t, "win32");
+  const evidence = verifyPackageEvidence({
+    appPath: fixture.appPath,
+    manifestPath: fixture.manifestPath,
+    repoRoot,
+    runtimeVerifier: () => fixture.runtime,
+  });
+  assert.equal(evidence.platform, "win32");
+  assert.equal(evidence.executable, fixture.executable);
+  assert.equal(evidence.appSha256, fixture.manifest.appSha256);
+});
+
 test("cold LaunchServices readiness proves a clean disposable GUI user before open", (t) => {
   const fixture = packageFixture(t);
   const username = "qdevbot-release-fixture01";
@@ -445,4 +472,26 @@ test("process evidence requires the actual executable and named real components"
     observedPackageOwnedPids: [],
     samples: [{ processes: [] }],
   }, { executable: fixture.executable }, []), /application executable/);
+});
+
+test("Windows process evidence accepts Electron children and a quoted managed Python executable", (t) => {
+  const fixture = packageFixture(t, "win32");
+  const evidence = {
+    schemaVersion: 1,
+    expectedPackageExecutable: fixture.executable,
+    observedPackageRootPids: [51],
+    observedPackageOwnedPids: [51, 52, 53, 54],
+    samples: [{ processes: [
+      { pid: 51, command: fixture.executable, packageOwned: true, packageExecutableRoot: true },
+      { pid: 52, command: `"${fixture.executable}" --type=renderer`, packageOwned: true, packageExecutableRoot: false },
+      { pid: 53, command: `"${fixture.executable}" --mode desktop-supervisor`, packageOwned: true, packageExecutableRoot: false },
+      { pid: 54, command: `"C:\\QDevBot\\runtime\\python.exe" -I -S -c import runpy; runpy.run_module("jupyter", run_name="__main__") lab --no-browser`, packageOwned: true, packageExecutableRoot: false },
+    ] }],
+  };
+  const verified = verifyObservedProcessTree(
+    evidence,
+    { executable: fixture.executable, platform: "win32" },
+    ["codeoss-process-model", "adapter", "jupyterlab"],
+  );
+  assert.deepEqual(verified.processComponents, ["codeoss-process-model", "adapter", "jupyterlab"]);
 });

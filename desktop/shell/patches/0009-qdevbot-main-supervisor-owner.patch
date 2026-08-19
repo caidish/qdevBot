@@ -22,7 +22,7 @@
 +import { spawn } from 'node:child_process';
  import { createHash } from 'node:crypto';
 -import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
-+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
++import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
  import { homedir } from 'node:os';
 -import { dirname, isAbsolute, join, resolve } from 'node:path';
 +import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -43,7 +43,8 @@
 +	}
 +	return join(realpathSync(existing), ...missing);
  }
-@@ -51,10 +50,25 @@
+@@ -51,10 +60,43 @@
++	readonly pidPath = join(this.runtimeDirectory, 'qdevbot-desktop.pid');
  	private buffer = '';
  	private sequence = 0;
  	private disposed = false;
@@ -62,6 +63,23 @@
 +		this.supervisorEntrypoint = entrypoint;
 +	}
 +
++	private validateSupervisorProcess(): void {
++		if (!existsSync(this.pidPath)) throw new Error('QDevBot supervisor PID attestation is unavailable.');
++		const info = lstatSync(this.pidPath);
++		if (
++			info.isSymbolicLink() || !info.isFile() || info.size > 32
++			|| (typeof process.getuid === 'function' && info.uid !== process.getuid())
++			|| (process.platform !== 'win32' && (info.mode & 0o077) !== 0)
++		) {
++			throw new Error('QDevBot supervisor PID attestation is not a private current-user file.');
++		}
++		const value = readFileSync(this.pidPath, 'utf8').trim();
++		if (!/^[1-9][0-9]*$/.test(value)) throw new Error('QDevBot supervisor PID attestation is invalid.');
++		const pid = Number(value);
++		if (!Number.isSafeInteger(pid)) throw new Error('QDevBot supervisor PID attestation is invalid.');
++		try { process.kill(pid, 0); } catch { throw new Error('QDevBot supervisor PID attestation is not live.'); }
++	}
++
 +	start(): Promise<void> {
 +		return this.connectWithDeadline(15_000);
 +	}
@@ -69,7 +87,7 @@
  	onEvent(listener: (event: Record<string, unknown>) => void): { dispose(): void } {
  		this.eventListeners.add(listener);
  		this.scheduleReconnect(0);
-@@ -104,6 +117,7 @@
+@@ -104,6 +146,7 @@
  				return;
  			} catch (candidate) {
  				error = candidate;
@@ -77,7 +95,27 @@
  				await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
  			}
  		} while (Date.now() < deadline);
-@@ -132,6 +147,41 @@
+@@ -117,15 +160,19 @@
+ 		this.connecting = new Promise<void>((resolvePromise, rejectPromise) => {
+ 			if (process.platform !== 'win32') { try { validateSocket(this.socketPath); } catch (error) { rejectPromise(error); return; } }
+ 			const socket = createConnection(this.socketPath);
+ 			const fail = (error: Error) => { socket.destroy(); rejectPromise(error); };
+ 			socket.once('error', fail);
+ 			socket.once('connect', () => {
++				try { this.validateSupervisorProcess(); } catch (error) {
++					fail(error instanceof Error ? error : new Error('QDevBot supervisor PID attestation failed.'));
++					return;
++				}
+ 				socket.removeListener('error', fail);
+ 				this.socket = socket;
+ 				this.buffer = '';
+ 				socket.on('data', data => this.consume(data.toString('utf8')));
+ 				socket.on('error', () => socket.destroy());
+ 				socket.on('close', () => this.onClose(socket));
+ 				resolvePromise();
+ 			});
+ 		}).finally(() => this.connecting = undefined);
+@@ -132,6 +179,41 @@
  		return this.connecting;
  	}
  
@@ -119,7 +157,7 @@
  	private consume(chunk: string): void {
  		this.buffer += chunk;
  		for (;;) {
-@@ -171,7 +221,7 @@
+@@ -171,7 +253,7 @@
  		if (this.disposed || this.reconnectTimer || this.eventListeners.size === 0) return;
  		this.reconnectTimer = setTimeout(() => {
  			this.reconnectTimer = undefined;

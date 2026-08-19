@@ -188,6 +188,10 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
     || product.commit !== upstream.commit
     || product.extensionsGallery !== null
     || (packagePlatform === "darwin" && product.darwinBundleIdentifier !== "com.qdevbot.desktop")
+    || (packagePlatform === "win32" && product.win32AppUserModelId !== "QDevBot.Desktop")
+    || (packagePlatform === "win32" && product.win32x64AppId !== "{{6EDFA875-A2C6-4CA2-9C31-0BA864A4033D}")
+    || (packagePlatform === "win32" && product.win32x64UserAppId !== "{{458E58BF-E63C-411E-91D6-33D4EA76A4EA}")
+    || (packagePlatform === "win32" && ("win32arm64AppId" in product || "win32arm64UserAppId" in product))
   ) fail("packaged product identity does not match QDevBot Desktop");
 
   const extensionsRoot = realDirectory(join(appRoot, "extensions"), "built-in extensions");
@@ -241,6 +245,7 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
   exactSha(manifest, "appSha256", sha256Tree(app));
   const executable = packagedExecutable(app, packagePlatform);
   return {
+    platform: packagePlatform,
     appPath: app,
     manifestPath: manifestFile,
     executable,
@@ -268,9 +273,11 @@ export function verifyObservedProcessTree(evidence, packageEvidence, requiredCom
   }
   if (!Array.isArray(evidence.observedPackageRootPids) || evidence.observedPackageRootPids.length === 0) fail("package root PID lineage is missing");
   const probes = {
-    "codeoss-process-model": /QDevBot Desktop Helper(?: \((?:Renderer|GPU|Plugin)\))?/,
+    "codeoss-process-model": packageEvidence.platform === "win32"
+      ? /QDevBot Desktop\.exe[^\n]*--type=(?:renderer|gpu-process|utility|plugin)/i
+      : /QDevBot Desktop Helper(?: \((?:Renderer|GPU|Plugin)\))?/,
     adapter: /--mode desktop-supervisor|qdevbot-desktop-supervisor/,
-    jupyterlab: /(?:^|\/)python(?:3(?:\.\d+)?)?\s+-I\s+-S\s+-c\s+[^\n]*(?:run_module\(["']jupyter["']|jupyter(?:-lab|\s+lab))[^\n]*\s+lab(?:\s|$)/i,
+    jupyterlab: /(?:^|[\\/])python(?:3(?:\.\d+)?)?(?:\.exe)?["']?\s+-I\s+-S\s+-c\s+[^\n]*(?:run_module\(["']jupyter["']|jupyter(?:-lab|\s+lab))[^\n]*\s+lab(?:\s|$)/i,
   };
   const embedded = new Set([
     "packaged-app", "primary-workbench", "macos-native-dialog", "native-safety",

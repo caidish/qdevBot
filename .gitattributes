@@ -1,6 +1,8 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+desktop/runtime/managed-runtime.constraints.txt text eol=lf
+desktop/runtime/*.lock.json text eol=lf
 
 # Unified-diff payloads necessarily contain context prefixes that look like
 # whitespace errors to an outer git diff; validate them by applying the patch.
-desktop/shell/patches/*.patch -whitespace
+desktop/shell/patches/*.patch text eol=lf -whitespace

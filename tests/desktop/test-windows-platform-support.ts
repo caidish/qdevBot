@@ -34,6 +34,15 @@ describe("Windows Desktop platform boundaries", () => {
     expect(systemRoot).toBeTruthy();
     expect(entries).toContain(win32.join(systemRoot!, "System32"));
     expect(platformSystemEnvironment()).toMatchObject({ SystemRoot: systemRoot, WINDIR: systemRoot });
+    expect(platformSystemEnvironment(undefined, {
+      SYSTEMROOT: "C:\\Windows",
+      COMSPEC: "C:\\Windows\\System32\\cmd.exe",
+      UserProfile: "C:\\Users\\tester",
+    })).toMatchObject({
+      SystemRoot: "C:\\Windows",
+      ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      USERPROFILE: "C:\\Users\\tester",
+    });
   });
 
   it("expects Windows native executable names instead of macOS helper names", () => {

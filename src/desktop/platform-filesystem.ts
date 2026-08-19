@@ -28,15 +28,23 @@ export function isolatedExecutablePath(executable: string, scriptsDirectory = di
     .join(delimiter);
 }
 
-export function platformSystemEnvironment(home = process.env.USERPROFILE): NodeJS.ProcessEnv {
+export function platformSystemEnvironment(
+  home?: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
   if (process.platform !== "win32") return {};
-  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  const values = new Map<string, string>();
+  for (const [name, value] of Object.entries(environment)) {
+    if (value !== undefined) values.set(name.toUpperCase(), value);
+  }
+  const systemRoot = values.get("SYSTEMROOT") ?? values.get("WINDIR");
+  const userProfile = home ?? values.get("USERPROFILE");
   return {
     ...(systemRoot ? { SystemRoot: systemRoot, WINDIR: systemRoot } : {}),
-    ...(process.env.ComSpec ? { ComSpec: process.env.ComSpec } : {}),
-    ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
-    ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
-    ...(process.env.TMP ? { TMP: process.env.TMP } : {}),
-    ...(home ? { USERPROFILE: home } : {}),
+    ...(values.get("COMSPEC") ? { ComSpec: values.get("COMSPEC") } : {}),
+    ...(values.get("PATHEXT") ? { PATHEXT: values.get("PATHEXT") } : {}),
+    ...(values.get("TEMP") ? { TEMP: values.get("TEMP") } : {}),
+    ...(values.get("TMP") ? { TMP: values.get("TMP") } : {}),
+    ...(userProfile ? { USERPROFILE: userProfile } : {}),
   };
 }

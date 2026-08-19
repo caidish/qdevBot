@@ -84,8 +84,15 @@ function validatePreparedInputs(options) {
   if (!existsSync(tree)) throw new Error(`Prepared Code - OSS tree is missing: ${tree}`);
   const product = json(join(tree, "product.json"), "Prepared product.json");
   const overlay = json(overlayPath, "Product overlay");
+  const removals = overlay.$remove ?? [];
+  if (!Array.isArray(removals) || removals.some((key) => typeof key !== "string")) {
+    throw new Error("Prepared product overlay removal list is invalid.");
+  }
   for (const [key, value] of Object.entries(overlay)) {
-    if (key !== "$comment" && !equal(product[key], value)) throw new Error(`Prepared product overlay value is stale: ${key}.`);
+    if (key !== "$comment" && key !== "$remove" && !equal(product[key], value)) throw new Error(`Prepared product overlay value is stale: ${key}.`);
+  }
+  for (const key of removals) if (Object.prototype.hasOwnProperty.call(product, key)) {
+    throw new Error(`Prepared product overlay removal is stale: ${key}.`);
   }
   const policy = loadExtensionPolicy(policyPath);
   verifyPreparedHostPolicy(tree, policy);

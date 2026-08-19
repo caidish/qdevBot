@@ -69,8 +69,10 @@ Windows 目标复用现有 Desktop 产品、内置扩展、adapter、managed run
 
 - 仅声明原生 Windows x64 源码/package 入口；不声明 Windows ARM64、Linux 或 WSL package 支持。
 - `sandbox-exec`、POSIX `openat`/`linkat`/`flock` 没有不安全的 Windows 替代实现。依赖这些边界的 Station driver 操作在 Windows 上保持 fail closed。
-- 当前 Windows 改动只完成源码接入和静态审查，尚未安装依赖、构建 managed runtime、打包、启动或在 Windows 实机运行。
+- 当前 Windows 改动完成源码接入和静态审查；19 个补丁已在全新解压的固定 Code OSS 1.96.2 上按 Windows `git apply` 参数逐个校验并应用。尚未安装依赖、构建 managed runtime、打包、启动或在 Windows 实机运行。
 - `desktop:package:windows` 产出的是与现有 macOS package 对应的 Windows 应用目录和完整性 manifest，不新增安装器或代码签名流程。
+- Windows supervisor named pipe 使用当前用户访问设置；扩展和 Code OSS 主进程还会校验私有 PID 记录与存活进程。PID 存活校验并不把该进程与 named-pipe 服务端强绑定；原生 Windows 上的实际 ACL、服务端身份与重启/抢占行为仍必须作为发布证据验证。
+- 现有 L4–L7 packaged release suites 依赖 LaunchServices、NSWindow、macOS 原生对话框、Notification Center 或 AX/VoiceOver，因此 release gate 在 Windows 上明确 fail closed；不会把跳过 macOS suite 当成 Windows 通过。
 - 真正发布前必须在原生 Windows x64 干净环境验证依赖解析、ConPTY/native artifacts、managed runtime relocation、named-pipe ACL、最终 exe 名称和完整用户流程；不能以 macOS release gate 代替这些证据。
 
 ## 反 mock 约定

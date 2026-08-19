@@ -101,7 +101,13 @@ export function prepareNativeRuntime(options = {}) {
     }
   }
   const existingCxxFlags = process.env.CXXFLAGS?.trim();
-  execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["rebuild", ...NATIVE_PACKAGES, "@vscode/ripgrep", "--build-from-source"], {
+  const npmCli = process.env.npm_execpath;
+  if (process.platform === "win32" && (!npmCli || !existsSync(npmCli))) {
+    throw new Error("Windows native-runtime preparation requires the invoking npm CLI path.");
+  }
+  const npm = process.platform === "win32" ? process.execPath : "npm";
+  const npmPrefix = process.platform === "win32" ? [npmCli] : [];
+  execFileSync(npm, [...npmPrefix, "rebuild", ...NATIVE_PACKAGES, "@vscode/ripgrep", "--build-from-source"], {
     cwd: tree,
     env: {
       ...process.env,

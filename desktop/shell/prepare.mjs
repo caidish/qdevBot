@@ -255,9 +255,25 @@ function overlayProduct(extractDir) {
   const productPath = join(extractDir, "product.json");
   const base = JSON.parse(readFileSync(productPath, "utf8"));
   const overlay = JSON.parse(readFileSync(PRODUCT_OVERLAY_PATH, "utf8"));
-  const merged = { ...base, ...overlay };
+  const removals = productOverlayRemovals(overlay);
+  const values = Object.fromEntries(Object.entries(overlay).filter(([key]) => key !== "$remove"));
+  const merged = { ...base, ...values };
+  for (const key of removals) delete merged[key];
   writeFileSync(productPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
   return Object.keys(overlay);
+}
+
+function productOverlayRemovals(overlay) {
+  const removals = overlay.$remove ?? [];
+  if (
+    !Array.isArray(removals)
+    || removals.some((key) => typeof key !== "string" || !/^[A-Za-z][A-Za-z0-9]*$/.test(key))
+    || new Set(removals).size !== removals.length
+    || removals.some((key) => Object.prototype.hasOwnProperty.call(overlay, key))
+  ) {
+    throw new Error("Product overlay $remove must contain unique inherited product keys that are not overridden.");
+  }
+  return removals;
 }
 
 export async function prepare() {

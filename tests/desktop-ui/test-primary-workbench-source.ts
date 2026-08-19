@@ -577,6 +577,8 @@ describe("primary Workbench executable source architecture", () => {
     ));
     expect(quitItems).toHaveLength(1);
     expect(quitItems[0].getText(menubar)).toContain("qdevbot-quit-requested");
+    expect(quitItems[0].getText(menubar)).toContain("CommandOrControl+Q");
+    expect(menubar.getText()).toContain("fileMenu.append(quitItem)");
   });
 
   it("WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work", () => {
@@ -660,6 +662,8 @@ describe("primary Workbench executable source architecture", () => {
     expect(literalStrings(client)).toContain("1.0.0");
     expect(calls(client, "spawn"), "Electron main must own exactly one supervisor launch path").toHaveLength(1);
     expect(calls(client, "createConnection")).toHaveLength(1);
+    expect(calls(client, "readFileSync"), "Electron main must attest the supervisor PID file before trusting the endpoint").toHaveLength(1);
+    expect(calls(client, "kill"), "Electron main must require the attested supervisor PID to be live").toHaveLength(1);
     expect(calls(client, "write")).toHaveLength(1);
     const safetyClient = sourceFile(safetyClientPath).getFullText();
     expect(safetyClient).toContain("if (!current.projectId || !current.experimentId) await refresh();");

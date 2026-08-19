@@ -368,7 +368,7 @@ function runtimeExecutableEvidence(path: string): RuntimeExecutableEvidence {
   const namedBefore = lstatSync(path, { bigint: true });
   const canonicalPath = realpathSync(path);
   const targetBefore = lstatSync(canonicalPath, { bigint: true });
-  if (!targetBefore.isFile() || (targetBefore.mode & 0o111n) === 0n) {
+  if (!targetBefore.isFile() || (process.platform !== "win32" && (targetBefore.mode & 0o111n) === 0n)) {
     throw new Error("Managed Desktop Python must resolve to an executable regular file.");
   }
   const bytes = readFileSync(canonicalPath);

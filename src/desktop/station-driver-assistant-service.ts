@@ -579,6 +579,7 @@ function writeImmutableNoReplaceAt(directoryDescriptor: number, name: string, co
 }
 
 function fsyncDirectory(path: string): void {
+  if (process.platform === "win32") return;
   let descriptor: number | null = null;
   try {
     descriptor = openSync(path, constants.O_RDONLY);

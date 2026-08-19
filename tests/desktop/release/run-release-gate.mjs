@@ -27,6 +27,7 @@ if (loaded.errors.length > 0) {
   process.exit(1);
 }
 const registry = loaded.registry;
+const hostPlatform = process.platform;
 const levelArgument = process.argv.indexOf("--level");
 const requested = (levelArgument >= 0 ? process.argv[levelArgument + 1] : "release")?.toUpperCase();
 const preflight = process.argv.includes("--preflight");
@@ -35,17 +36,21 @@ if (requested !== "RELEASE" && !LEVELS.includes(requested)) {
   process.exit(1);
 }
 const requestedIndex = requested === "RELEASE" ? LEVELS.length - 1 : LEVELS.indexOf(requested);
-const suites = registry.suites.filter((suite) => LEVELS.indexOf(suite.level) <= requestedIndex);
+const requestedSuites = registry.suites.filter((suite) => LEVELS.indexOf(suite.level) <= requestedIndex);
+const platformBlockedSuites = requestedSuites.filter((suite) => hostPlatform === "win32" && suite.packageRequired);
+const suites = requestedSuites.filter((suite) => !platformBlockedSuites.includes(suite));
 const appPath = process.env.QDEVBOT_DESKTOP_APP_PATH ? resolve(process.env.QDEVBOT_DESKTOP_APP_PATH) : null;
 const packageManifestPath = process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST
   ? resolve(process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST)
   : appPath
-    ? resolve(appPath, "../..", `PACKAGE-macos-${process.arch}.json`)
+    ? hostPlatform === "win32"
+      ? resolve(appPath, "..", `PACKAGE-windows-${process.arch}.json`)
+      : resolve(appPath, "../..", `PACKAGE-macos-${process.arch}.json`)
     : null;
 const runId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
 const artifactDirectory = resolve(repoRoot, registry.artifactRoot, runId);
 mkdirSync(artifactDirectory, { recursive: true });
-const manualEvidence = requestedIndex >= LEVELS.indexOf("L6")
+const manualEvidence = hostPlatform === "darwin" && requestedIndex >= LEVELS.indexOf("L6")
   ? evaluateManualOraclePlan(
     readFileSync(resolve(repoRoot, registry.manualPlan), "utf8"),
     registry.manualCases,
@@ -103,7 +108,9 @@ function suiteReadiness(suite) {
   const errors = [];
   if (suite.packageRequired) {
     if (!appPath) errors.push("QDEVBOT_DESKTOP_APP_PATH is required");
-    else if (!appPath.endsWith(".app") || !existsSync(appPath)) errors.push(`packaged .app does not exist: ${appPath}`);
+    else if (!existsSync(appPath)) errors.push(`packaged application does not exist: ${appPath}`);
+    else if (hostPlatform === "darwin" && !appPath.endsWith(".app")) errors.push(`packaged .app path is invalid: ${appPath}`);
+    else if (!new Set(["darwin", "win32"]).has(hostPlatform)) errors.push(`packaged release suites do not support host platform ${hostPlatform}`);
     if (!packageManifestPath || !existsSync(packageManifestPath)) errors.push("the package integrity manifest is required");
     if (errors.length === 0 && !packageEvidence()) errors.push(packageVerificationError ?? "package cryptographic evidence is unavailable");
   }
@@ -121,12 +128,24 @@ function suiteReadiness(suite) {
   return errors;
 }
 
-const readiness = suites.flatMap((suite) => suiteReadiness(suite).map((error) => `${suite.id}: ${error}`));
+const platformReadiness = platformBlockedSuites.length > 0
+  ? [[
+    "Windows packaged release acceptance is not implemented; the registered L4-L7 suites require macOS",
+    "LaunchServices, NSWindow, native dialogs, Notification Center, or AX/VoiceOver.",
+    `Blocked suites: ${platformBlockedSuites.map((suite) => suite.id).join(", ")}`,
+  ].join(" ")]
+  : [];
+const readiness = [
+  ...platformReadiness,
+  ...suites.flatMap((suite) => suiteReadiness(suite).map((error) => `${suite.id}: ${error}`)),
+];
 if (preflight) {
   const result = {
     schemaVersion: 1,
     mode: "preflight",
+    platform: hostPlatform,
     requested,
+    platformBlockedSuites: platformBlockedSuites.map((suite) => suite.id),
     suites: suites.map((suite) => ({ id: suite.id, level: suite.level, ready: suiteReadiness(suite).length === 0 })),
     manualEvidence,
     errors: [...readiness, ...(manualEvidence?.errors ?? [])],
@@ -179,12 +198,25 @@ function redact(value, suite) {
   return output;
 }
 
+function portablePackageCommand(command, args) {
+  if (hostPlatform !== "win32" || (command !== "npm" && command !== "npx")) return { command, args };
+  const npmCli = process.env.npm_execpath;
+  if (!npmCli || !existsSync(npmCli)) {
+    throw new Error(`Windows release suites require the invoking npm CLI to run ${command}.`);
+  }
+  return {
+    command: process.execPath,
+    args: command === "npm" ? [npmCli, ...args] : [npmCli, "exec", "--", ...args],
+  };
+}
+
 function spawnSuite(suite, command, args, reportPath, processEvidencePath) {
   const observed = suite.packageRequired && suite.runner === "playwright";
-  const launchedCommand = observed ? process.execPath : command;
+  const portable = portablePackageCommand(command, args);
+  const launchedCommand = observed ? process.execPath : portable.command;
   const launchedArgs = observed
-    ? [resolve(here, "run-and-observe.mjs"), processEvidencePath, "--", command, ...args]
-    : args;
+    ? [resolve(here, "run-and-observe.mjs"), processEvidencePath, "--", portable.command, ...portable.args]
+    : portable.args;
   const result = spawnSync(launchedCommand, launchedArgs, {
     cwd: repoRoot,
     env: environmentFor(suite, reportPath),
@@ -300,7 +332,9 @@ for (const suite of suites) {
 const summary = {
   schemaVersion: 1,
   runId,
+  platform: hostPlatform,
   requested,
+  platformBlockedSuites: platformBlockedSuites.map((suite) => suite.id),
   registry: { requirements: loaded.counts.requirements, suites: loaded.counts.suites, files: loaded.counts.files, oracles: loaded.counts.oracles },
   packageEvidence: verifiedPackage,
   disposableSessionEvidence: verifiedDisposableSession,

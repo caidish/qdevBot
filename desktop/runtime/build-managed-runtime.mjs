@@ -117,6 +117,7 @@ export function readManagedRuntimeBuildLock(lockPath = BUILD_LOCK_PATH, expected
     throw new Error("Managed runtime constraints do not match the build lock.");
   }
   const constraints = new Map();
+  const seen = new Set();
   let previous = "";
   for (const rawLine of readFileSync(constraintsPath, "utf8").split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -126,13 +127,14 @@ export function readManagedRuntimeBuildLock(lockPath = BUILD_LOCK_PATH, expected
       throw new Error(`Managed runtime constraint must be an exact distribution pin: ${line}`);
     }
     const name = normalizeDistribution(match[1]);
-    if (previous && name.localeCompare(previous, "en-US") <= 0) {
+    if (seen.has(name)) throw new Error(`Managed runtime constraint is duplicated: ${name}.`);
+    seen.add(name);
+    if (previous && name.localeCompare(previous, "en-US") < 0) {
       throw new Error("Managed runtime constraints must be sorted by normalized distribution name.");
     }
     previous = name;
     const applies = !match[3] || (match[3] === "==") === (lock.platform === match[4]);
     if (!applies) continue;
-    if (constraints.has(name)) throw new Error(`Managed runtime constraint is duplicated: ${name}.`);
     constraints.set(name, match[2]);
   }
   for (const [name, version] of [

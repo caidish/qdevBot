@@ -1,5 +1,9 @@
 {
-  "$comment": "QDevBot brand overlay for Code - OSS product.json. Applied deterministically by prepare.mjs (shallow merge over the pinned upstream product.json). Keep keys minimal and reviewed.",
+  "$comment": "QDevBot brand overlay for Code - OSS product.json. Applied deterministically by prepare.mjs over the pinned upstream product.json. Keep keys and inherited-key removals minimal and reviewed.",
+  "$remove": [
+    "win32arm64AppId",
+    "win32arm64UserAppId"
+  ],
   "nameShort": "QDevBot Desktop",
   "nameLong": "QDevBot Desktop",
   "applicationName": "qdevbot-desktop",
@@ -10,10 +14,9 @@
   "win32RegValueName": "QDevBot Desktop",
   "win32ShellNameShort": "QDevBot Desktop",
   "win32DirName": "QDevBot Desktop",
-  "win32x64AppId": "{{6EDFA875-A2C6-4CA2-9C31-0BA864A4033D}}",
-  "win32arm64AppId": "{{D6BF1B69-2B0C-4E73-A518-E3A84A454F3C}}",
-  "win32UserAppId": "{{458E58BF-E63C-411E-91D6-33D4EA76A4EA}}",
-  "win32AppId": "{{C92EB80C-D8D8-4F54-9DE8-1332EEAE5A19}}",
+  "win32NameVersion": "QDevBot Desktop",
+  "win32x64AppId": "{{6EDFA875-A2C6-4CA2-9C31-0BA864A4033D}",
+  "win32x64UserAppId": "{{458E58BF-E63C-411E-91D6-33D4EA76A4EA}",
   "licenseUrl": "https://github.com/caidish/qdevBot/blob/main/LICENSE",
   "reportIssueUrl": "https://github.com/caidish/qdevBot/issues",
   "urlProtocol": "qdevbot-desktop",

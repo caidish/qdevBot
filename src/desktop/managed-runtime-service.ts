@@ -402,7 +402,7 @@ export class DesktopManagedRuntimeService {
 
   private validateArchiveEntries(archivePath: string): void {
     const output = execFileSync("tar", ["-tzf", archivePath], { encoding: "utf8", timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
-    const entries = output.split("\n").filter(Boolean);
+    const entries = output.split(/\r?\n/).filter(Boolean);
     if (entries.length < 1 || entries.length > 250_000) throw new Error("Managed runtime archive has an invalid entry count.");
     for (const entry of entries) {
       if (/\p{C}/u.test(entry)) throw new Error("Managed runtime archive contains a control character in a path.");

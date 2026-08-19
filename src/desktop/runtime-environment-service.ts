@@ -889,7 +889,7 @@ export class DesktopRuntimeEnvironmentService {
     if (result.qcodesSchema.path !== schemaRealPath) {
       throw new Error("Runtime fingerprint QCoDeS schema path is not canonical.");
     }
-    if (!result.qcodesSchema.path.endsWith("/qcodes/dist/schemas/station-template.schema.json")) {
+    if (!result.qcodesSchema.path.replace(/\\/g, "/").endsWith("/qcodes/dist/schemas/station-template.schema.json")) {
       throw new Error("Runtime fingerprint QCoDeS schema layout is invalid.");
     }
     if (!pathIsWithin(result.qcodesSchema.path, environmentRealPath) &&
@@ -995,10 +995,18 @@ export class DesktopRuntimeEnvironmentService {
 
   private discoverCondaEnvironments(condaExecutable: string): string[] {
     try {
+      const systemEnvironment = platformSystemEnvironment(undefined, this.processEnvironment);
+      const environmentHome = this.processEnvironment.HOME ?? systemEnvironment.USERPROFILE;
+      const environmentPath = Object.entries(this.processEnvironment)
+        .find(([name, value]) => name.toUpperCase() === "PATH" && value !== undefined)?.[1];
       const output = execFileSync(condaExecutable, ["env", "list", "--json"], {
         encoding: "utf8",
         timeout: 5_000,
-        env: { HOME: this.processEnvironment.HOME, PATH: this.processEnvironment.PATH },
+        env: {
+          ...systemEnvironment,
+          ...(environmentHome ? { HOME: environmentHome } : {}),
+          ...(environmentPath ? { PATH: environmentPath } : {}),
+        },
       });
       const parsed = JSON.parse(output) as { envs?: unknown };
       return Array.isArray(parsed.envs) ? parsed.envs.flatMap((path) => typeof path === "string" ? [path] : []) : [];

@@ -73,7 +73,13 @@ export function stageAdapterDeps({
   const hash = lockHash();
   const runtime = electronRuntime(electronExecutable);
   const markerPath = stageDir === STAGE_DIR ? MARKER_PATH : join(stageDir, ".stage-marker");
-  const marker = `${JSON.stringify({ schemaVersion: 2, packageLockSha256: hash, runtime })}\n`;
+  const marker = `${JSON.stringify({
+    schemaVersion: 3,
+    platform: process.platform,
+    arch: process.arch,
+    packageLockSha256: hash,
+    runtime,
+  })}\n`;
   if (!force && existsSync(markerPath) && readFileSync(markerPath, "utf8") === marker && existsSync(join(stageDir, "node_modules"))) {
     verifyAdapterNativeRuntime(stageDir, electronExecutable);
     console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
@@ -96,12 +102,17 @@ export function stageAdapterDeps({
       2,
     ),
   );
-  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  execFileSync(npm, ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
+  const npmCli = process.env.npm_execpath;
+  if (process.platform === "win32" && (!npmCli || !existsSync(npmCli))) {
+    throw new Error("Windows adapter staging requires the invoking npm CLI path.");
+  }
+  const npm = process.platform === "win32" ? process.execPath : "npm";
+  const npmPrefix = process.platform === "win32" ? [npmCli] : [];
+  execFileSync(npm, [...npmPrefix, "install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
     cwd: stageDir,
     stdio: "inherit",
   });
-  execFileSync(npm, ["rebuild", "better-sqlite3", "--loglevel=error"], {
+  execFileSync(npm, [...npmPrefix, "rebuild", "better-sqlite3", "--loglevel=error"], {
     cwd: stageDir,
     env: {
       ...process.env,

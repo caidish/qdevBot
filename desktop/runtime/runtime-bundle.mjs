@@ -157,7 +157,7 @@ function validateArchiveEntries(archivePath, tarExecutable) {
     timeout: 60_000,
     maxBuffer: 32 * 1024 * 1024,
   });
-  const entries = output.split("\n").filter(Boolean);
+  const entries = output.split(/\r?\n/).filter(Boolean);
   if (entries.length < 1 || entries.length > MAX_FILES) {
     throw new Error("Managed runtime archive has an invalid entry count.");
   }

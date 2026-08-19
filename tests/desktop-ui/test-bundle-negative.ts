@@ -21,7 +21,15 @@ const MOCK_SENTINELS = [
 
 describe("BUNDLE: production artifact contains no mock and no source maps", () => {
   it("fresh build: executable JS has no mock/fixture sentinels, and no .map files exist", () => {
-    execFileSync("npm", ["run", "desktop:build"], {
+    const npmCli = process.env.npm_execpath;
+    if (process.platform === "win32" && (!npmCli || !existsSync(npmCli))) {
+      throw new Error("Windows bundle verification requires the invoking npm CLI path.");
+    }
+    execFileSync(process.platform === "win32" ? process.execPath : "npm", [
+      ...(process.platform === "win32" ? [npmCli!] : []),
+      "run",
+      "desktop:build",
+    ], {
       stdio: "inherit",
       env: { ...process.env, NODE_ENV: "production" },
     });

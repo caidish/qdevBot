@@ -921,7 +921,10 @@ Per user "proceed to evolve with next round of benchmarking." Documented the can
 - [x] Mirror the existing native Desktop target for Windows x64 without adding product features: Code OSS package entrypoint, product identity, native artifact names, managed-runtime layout, Windows Python/venv/Conda paths, supervisor named pipe, path policy, environment propagation and shell-free file opening.
 - [x] Preserve the existing safety boundary: macOS Seatbelt and POSIX descriptor-relative Station driver operations remain unavailable and fail closed on Windows instead of being bypassed.
 - [x] Add Windows-focused test source and package/runtime evidence handling without recording an executed pass.
-- [ ] Obtain collaborator/user review of the source diff before any commit, push or pull request.
-- [ ] On a native Windows x64 clean environment, resolve the exact runtime constraints and verify Code OSS output layout, Electron/native modules, ConPTY artifacts, junction activation/recovery, named-pipe access, packaged runtime relocation and application launch.
+- [x] Preserve the original Windows source-port draft as local baseline commit `63ba957` before applying review fixes; it has not been pushed.
+- [x] Verify all 19 Code OSS patches with hunk-count checks and sequential Windows-style `git apply --check`/`git apply` against a clean pinned 1.96.2 source tree.
+- [x] Fail the existing macOS-native L4–L7 release gate closed on Windows and require a live private PID attestation before the Code OSS main process trusts the supervisor endpoint.
+- [ ] Obtain collaborator/user review of the baseline and current fixes before any push or pull request.
+- [ ] On a native Windows x64 clean environment, resolve the exact runtime constraints and verify Code OSS output layout, Electron/native modules, ConPTY artifacts, junction activation/recovery, named-pipe ACL/server identity, packaged runtime relocation and application launch.
 - [ ] Add Windows-native release acceptance evidence before calling the Windows package releasable; the current macOS LaunchServices, Gatekeeper, VoiceOver and Notification Center suites are not Windows evidence.
 - [ ] Decide and perform Windows signing/installer work only as a separate explicitly approved scope; neither is claimed by this source port.

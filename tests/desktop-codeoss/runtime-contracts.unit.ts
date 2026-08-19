@@ -396,7 +396,8 @@ describe("prepared Code OSS native safety authority", () => {
       client = new QdevbotMainSupervisorClient(supervisorEntrypoint);
       server.listen(client.socketPath);
       await once(server, "listening");
-      chmodSync(client.socketPath, 0o600);
+      writeFileSync(join(runtimeDirectory, "qdevbot-desktop.pid"), `${process.pid}\n`, { mode: 0o600 });
+      if (process.platform !== "win32") chmodSync(client.socketPath, 0o600);
       await expect(client.request("desktop.state.get", {})).resolves.toMatchObject({ ok: true, payload: { method: "desktop.state.get" } });
       await expect(client.request("disconnect.once", { operationId: "op-1" }, 2_000)).rejects.toThrow(/not replayed/i);
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -522,6 +523,7 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
     expect(createTerminal).toHaveBeenCalledTimes(1);
     expect(createTerminal).toHaveBeenCalledWith({
       config: {
+        name: "p1 Project Terminal",
         cwd: "/Users/tester/work/p1",
         env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", LANG: "en_US.UTF-8" },
         executable: "/bin/zsh",
@@ -533,6 +535,38 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
     });
     expect(setActiveInstance).toHaveBeenCalledWith(instance);
     expect(focus).toHaveBeenCalledTimes(1);
+
+    createTerminal.mockClear();
+    setActiveInstance.mockClear();
+    focus.mockClear();
+    await launchQdevbotAdvancedTerminal({
+      activeProjectPath: windowsInput.activeProjectPath,
+      canonicalProjectPath: windowsInput.canonicalProjectPath,
+      home: windowsInput.home,
+      productState: windowsInput.productState,
+      environment: windowsEnvironment,
+    }, { createTerminal, setActiveInstance }, focus);
+    expect(createTerminal).toHaveBeenCalledWith({
+      config: {
+        name: "p1 Project Terminal",
+        cwd: windowsInput.projectPath,
+        env: {
+          PATH: windowsEnvironment.Path,
+          SystemRoot: windowsEnvironment.SYSTEMROOT,
+          ComSpec: windowsEnvironment.COMSPEC,
+          USERPROFILE: windowsEnvironment.UserProfile,
+        },
+        executable: windowsEnvironment.COMSPEC,
+        strictEnv: true,
+        useShellEnvironment: false,
+        ignoreConfigurationCwd: true,
+        isExtensionOwnedTerminal: true,
+      },
+    });
+    expect(setActiveInstance).toHaveBeenCalledWith(instance);
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    createTerminal.mockClear();
     await expect(launchQdevbotAdvancedTerminal({
       activeProjectPath: "/Users/tester/work/p2",
       canonicalProjectPath: validInput.canonicalProjectPath,
@@ -540,7 +574,7 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
       productState: validInput.productState,
       environment,
     }, { createTerminal, setActiveInstance }, focus)).rejects.toThrow("INVALID_TERMINAL_CWD");
-    expect(createTerminal).toHaveBeenCalledTimes(1);
+    expect(createTerminal).toHaveBeenCalledTimes(0);
 
     const sourcePath = (modulePath: string) => preparedCompiledPath(modulePath)
       .replace(`${sep}out-build${sep}`, `${sep}src${sep}`)
@@ -560,6 +594,8 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
     expect(mainSource).toContain("validatedIpcMain.handle('vscode:qdevbotCanonicalProjectPath'");
     expect(mainSource).toContain("qdevbotSupervisorClient!.request('desktop.state.get', {})");
     expect(mainSource).toContain("activeProjectPath !== projectPath");
+    expect(mainSource).toContain("isAbsolute(projectPath)");
+    expect(mainSource).not.toContain("projectPath.startsWith('/')");
     expect(mainSource).toContain("const canonical = realpathSync(projectPath)");
     expect(mainSource).toContain("canonical !== projectPath");
   });

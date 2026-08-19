@@ -1710,9 +1710,15 @@
  		width: windowState.width,
 --- a/src/vs/platform/windows/electron-main/windowImpl.ts
 +++ b/src/vs/platform/windows/electron-main/windowImpl.ts
-@@ -221 +221 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
+@@ -218,7 +218,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
+ 		super();
+ 	}
+ 
 -	protected applyState(state: IWindowState, hasMultipleDisplays = electron.screen.getAllDisplays().length > 0): void {
 +	protected applyState(state: IWindowState, hasMultipleDisplays = electron.screen.getAllDisplays().length > 0, showWindow = true): void {
+ 
+ 		// TODO@electron (Electron 4 regression): when running on multiple displays where the target display
+ 		// to open the window has a larger resolution than the primary display, the window will not size
 @@ -258,6 +258,6 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
  			// to reduce flicker from the default window size
  			// to maximize or fullscreen, we only show after
@@ -1730,7 +1736,7 @@
  
  			this._lastFocusTime = Date.now(); // since we show directly, we need to set the last focus time too
  		}
-@@ -640,6 +642,10 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
+@@ -640,6 +640,10 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
  	setReady(): void {
  		this.logService.trace(`window#load: window reported ready (id: ${this._id})`);
  

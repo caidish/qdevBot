@@ -24,7 +24,7 @@
  
  		this._hasLocalProcess = options.hasLocalProcess;
  		this._allowRemoteExtensionsInLocalWebWorker = options.allowRemoteExtensionsInLocalWebWorker;
-@@ -841,7 +841,11 @@
+@@ -841,7 +851,11 @@
  	protected _onExtensionHostCrashed(extensionHost: IExtensionHostManager, code: number, signal: string | null): void {
  		console.error(`Extension host (${extensionHost.friendyName}) terminated unexpectedly. Code: ${code}, Signal: ${signal}`);
  		if (extensionHost.kind === ExtensionHostKind.LocalProcess) {
