@@ -197,7 +197,18 @@ function applyPatches(extractDir, entries) {
       return [path, { kind, preimageSha256: sha256FileSync(absolute) }];
     }));
     const result = process.platform === "win32"
-      ? spawnSync("git", ["apply", "--unsafe-paths", "--whitespace=nowarn", patchPath], {
+      // Git for Windows ships core.autocrlf=true in its system config, and
+      // `git apply` honours it even outside a repository: every patched file is
+      // rewritten with CRLF. That breaks the next patch in the queue, whose
+      // preimage is LF, and it would silently change preparedSourceSha256 so the
+      // Windows prepared tree could never match the macOS one. Pin the
+      // conversion off so the applied bytes are identical on both platforms.
+      ? spawnSync("git", [
+          "-c", "core.autocrlf=false",
+          "-c", "core.eol=lf",
+          "-c", "core.safecrlf=false",
+          "apply", "--unsafe-paths", "--whitespace=nowarn", patchPath,
+        ], {
           cwd: extractDir,
           env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(extractDir) },
           encoding: "utf8",
