@@ -165,7 +165,10 @@ describe("DesktopRawLogStore", () => {
     expect(() => store.append({ source: "agent", event: "missing-payload", payload: undefined })).toThrow(/payload/i);
   });
 
-  it("requires current-user 0700 directories and 0600 regular single-link streams", () => {
+  // POSIX-only: raw-log-store's 0600/0700 enforcement is guarded by
+  // process.platform !== "win32", because Windows chmod cannot express these
+  // modes. See desktop/README.md on the weakened Windows guarantees.
+  it.runIf(process.platform !== "win32")("requires current-user 0700 directories and 0600 regular single-link streams", () => {
     const root = projectRoot();
     const store = new DesktopRawLogStore(root, "experiment-1");
     const stream = join(root, ".qdevbot", "raw-logs", "experiment-1", "runtime.jsonl");
@@ -181,7 +184,10 @@ describe("DesktopRawLogStore", () => {
     expect(() => store.append({ source: "runtime", event: "continued", payload: {} })).toThrow(/0700|private/i);
   });
 
-  it("detects stream permission and identity changes after an append write", () => {
+  // POSIX-only: raw-log-store's 0600/0700 enforcement is guarded by
+  // process.platform !== "win32", because Windows chmod cannot express these
+  // modes. See desktop/README.md on the weakened Windows guarantees.
+  it.runIf(process.platform !== "win32")("detects stream permission and identity changes after an append write", () => {
     const root = projectRoot();
     const store = new DesktopRawLogStore(root, "experiment-1");
     const runtimeStream = join(root, ".qdevbot", "raw-logs", "experiment-1", "runtime.jsonl");

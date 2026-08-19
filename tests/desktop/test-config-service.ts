@@ -22,8 +22,8 @@ describe("DesktopConfigService", () => {
       defaultModel: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
     });
-    expect(statSync(service.configDirectory).mode & 0o777).toBe(0o700);
-    expect(statSync(service.modelConfigPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(service.configDirectory).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect(statSync(service.modelConfigPath).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(service.modelConfigPath, "utf8"))).toMatchObject({
       defaultModel: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",

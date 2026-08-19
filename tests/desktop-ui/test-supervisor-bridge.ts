@@ -68,7 +68,7 @@ describe("Desktop persistent supervisor bridge", () => {
     await first.start();
     const daemonPid = first.pid;
     expect(daemonPid).toBe(process.pid);
-    expect(statSync(supervisor.pidPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(supervisor.pidPath).mode & 0o777).toBe(0o600);
     expect((await first.request({
       schemaVersion: DESKTOP_SCHEMA_VERSION,
       requestId: "first-client",

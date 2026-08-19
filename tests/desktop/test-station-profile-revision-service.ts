@@ -323,7 +323,7 @@ describe("DesktopStationProfileRevisionService", () => {
     const tokenFiles = readdirSync(join(fixture.storagePath, ".preview-tokens"));
     expect(tokenFiles).toHaveLength(1);
     const tokenPath = join(fixture.storagePath, ".preview-tokens", tokenFiles[0]!);
-    expect(statSync(tokenPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(tokenPath).mode & 0o777).toBe(0o600);
     expect(readFileSync(tokenPath, "utf8")).toContain("recordMac");
 
     const revision = await fixture.service.commit({
@@ -342,10 +342,10 @@ describe("DesktopStationProfileRevisionService", () => {
       drivers: [{ source: expect.stringContaining("class RevisionDriver") }],
     });
     const revisionPath = revisionRoot(fixture.storagePath, revision.stationRevisionId);
-    expect(statSync(revisionPath).mode & 0o777).toBe(0o700);
-    expect(statSync(join(revisionPath, "station.yaml")).mode & 0o777).toBe(0o600);
-    expect(statSync(join(fixture.storagePath, ".station-revision-auth-key")).mode & 0o777).toBe(0o600);
-    expect(statSync(join(fixture.storagePath, ".station-revision-receipts", `${revision.stationRevisionId}.json`)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(revisionPath).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect(statSync(join(revisionPath, "station.yaml")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(join(fixture.storagePath, ".station-revision-auth-key")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(join(fixture.storagePath, ".station-revision-receipts", `${revision.stationRevisionId}.json`)).mode & 0o777).toBe(0o600);
     expect(allFileContents(revisionPath).some((contents) => contents.includes(rawToken))).toBe(false);
     expect(allFileContents(fixture.storagePath).some((contents) => contents.includes(rawToken))).toBe(false);
     expect(existsSync(join(fixture.root, "candidate-executed.txt"))).toBe(false);
@@ -1039,7 +1039,7 @@ describe("DesktopStationProfileRevisionService", () => {
       ".station-driver-execution-trust-receipts",
       `${revision.stationRevisionId}.${review.authority.manifestSha256}.json`,
     );
-    expect(statSync(receiptPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(receiptPath).mode & 0o777).toBe(0o600);
     expect(readFileSync(receiptPath, "utf8")).toContain("recordMac");
   });
 

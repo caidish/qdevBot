@@ -88,7 +88,7 @@ describe("DesktopDiagnosticsService", () => {
       logCount: 2,
       uploaded: false,
     });
-    expect(statSync(destinationPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(destinationPath).mode & 0o777).toBe(0o600);
     expect(bundle.logs[0]?.relativePath).toBe(`audit/${item.experiment.experimentId}.jsonl`);
     expect(bundle.logs[1]?.relativePath).toBe(`raw-logs/${item.experiment.experimentId}/agent.jsonl`);
     expect(raw).not.toContain("raw-secret");

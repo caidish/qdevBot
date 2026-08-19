@@ -14,7 +14,7 @@ describe("DesktopRecentProjects", () => {
     recent.record(project);
 
     expect(recent.list()).toMatchObject([{ projectId: project.projectId, available: true }]);
-    expect(statSync(recent.path).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(recent.path).mode & 0o777).toBe(0o600);
     rmSync(projectPath, { recursive: true, force: true });
     expect(recent.list()[0].available).toBe(false);
   });

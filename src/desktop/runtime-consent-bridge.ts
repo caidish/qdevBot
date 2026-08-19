@@ -1,4 +1,5 @@
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
+import { openNoFollowSync } from "./platform-filesystem.js";
 
 export const RUNTIME_CONSENT_SCHEMA = "qdevbot.consent-events/1" as const;
 export const RUNTIME_CONSENT_MAX_BYTES = 256 * 1024;
@@ -105,7 +106,7 @@ export function normalizeRuntimeConsentEvents(value: unknown, expectedBinding: s
 
 export function readRuntimeConsentEvents(path: string, expectedBinding: string): RuntimeConsentEvent[] {
   if (!existsSync(path)) return [];
-  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const descriptor = openNoFollowSync(path, constants.O_RDONLY);
   try {
     const before = fstatSync(descriptor);
     if (!before.isFile() || before.size < 2 || before.size > RUNTIME_CONSENT_MAX_BYTES) {

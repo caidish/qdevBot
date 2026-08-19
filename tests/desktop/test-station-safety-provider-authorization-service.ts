@@ -99,9 +99,9 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
       `${issued.authorization.authoritySha256}.json`,
     );
 
-    expect(lstatSync(join(configDirectory, "station-safety")).mode & 0o777).toBe(0o700);
-    expect(lstatSync(expectedKeyPath).mode & 0o777).toBe(0o600);
-    expect(lstatSync(expectedRecordPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(lstatSync(join(configDirectory, "station-safety")).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect(lstatSync(expectedKeyPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(lstatSync(expectedRecordPath).mode & 0o777).toBe(0o600);
     expect(readFileSync(expectedRecordPath, "utf8")).not.toContain(readFileSync(expectedKeyPath, "utf8").trim());
     expect(() => new DesktopStationSafetyProviderAuthorizationService({
       configDirectory: join(projectPath, ".qdevbot", "attacker-config"),
@@ -124,7 +124,7 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     });
     expect(restarted.find(exact)).toEqual(issued);
     expect(restarted.verify(exact, issued.authorization, issued.receipt)).toBe(true);
-    expect(lstatSync(expectedKeyPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(lstatSync(expectedKeyPath).mode & 0o777).toBe(0o600);
   });
 
   it("persists a private host-MAC receipt and verifies it after restart", () => {
@@ -141,8 +141,8 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     expect(first.verify(exact, issued.authorization, issued.receipt)).toBe(true);
     const restarted = new DesktopStationSafetyProviderAuthorizationService(storagePath);
     expect(restarted.find(exact)).toEqual(issued);
-    expect(lstatSync(join(storagePath, ".station-safety-host-key")).mode & 0o777).toBe(0o600);
-    expect(lstatSync(join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(lstatSync(join(storagePath, ".station-safety-host-key")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(lstatSync(join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`)).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`), "utf8"))
       .not.toContain("Bearer");
   });

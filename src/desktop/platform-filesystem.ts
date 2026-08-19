@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants, fsyncSync, openSync, renameSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, renameSync, type Stats } from "node:fs";
 import { posix, win32 } from "node:path";
 
 /** Node only defines `O_NOFOLLOW` where the host has it. On Windows the
@@ -41,6 +41,44 @@ export function fsyncFile(path: string): void {
   } finally {
     closeSync(descriptor);
   }
+}
+
+/** Open a path without following a symbolic link.
+ *
+ * POSIX gets the real guarantee from O_NOFOLLOW. Windows has no equivalent —
+ * Node does not even define the constant there, so `flags | constants.O_NOFOLLOW`
+ * silently degrades to `flags` and the link is followed. That is not theoretical:
+ * it let a symlinked runtime-consent file be read through on Windows.
+ *
+ * Windows therefore gets the closest approximation available: reject a link by
+ * lstat before opening, then confirm the opened handle is the same file the
+ * lstat saw. A swap between the two calls is still possible, so this narrows the
+ * window rather than closing it; creating a symlink on Windows additionally
+ * requires an elevated privilege or Developer Mode. */
+export function openNoFollowSync(path: string, flags: number): number {
+  if (process.platform !== "win32") return openSync(path, flags | O_NOFOLLOW);
+  const named = lstatSync(path);
+  if (named.isSymbolicLink()) throw new Error(`Refusing to follow a symbolic link: ${path}`);
+  const descriptor = openSync(path, flags);
+  try {
+    const opened = fstatSync(descriptor);
+    if (opened.dev !== named.dev || opened.ino !== named.ino) {
+      throw new Error(`Path was replaced while it was opened: ${path}`);
+    }
+  } catch (error) {
+    closeSync(descriptor);
+    throw error;
+  }
+  return descriptor;
+}
+
+/** Render a relative path for the wire and for stored records. `path.relative`
+ * returns native separators, so the same Project file is reported as
+ * "data/sample.txt" on macOS and "data\\sample.txt" on Windows. Contract values
+ * and persisted evidence must not depend on the host that produced them.
+ * Containment checks keep using native separators — this is only for output. */
+export function toPosixRelativePath(relativePath: string): string {
+  return relativePath.split(win32.sep).join(posix.sep);
 }
 
 /** Windows environment variable names are case-insensitive. `process.env` honours

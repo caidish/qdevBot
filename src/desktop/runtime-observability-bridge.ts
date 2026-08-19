@@ -1,4 +1,5 @@
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
+import { openNoFollowSync } from "./platform-filesystem.js";
 
 export const RUNTIME_OBSERVABILITY_SCHEMA = "qdevbot.observability/1" as const;
 export const RUNTIME_OBSERVABILITY_MAX_BYTES = 8 * 1024 * 1024;
@@ -167,7 +168,7 @@ export function normalizePublishedObservability(value: unknown, expectedBinding:
 
 export function readPublishedObservability(path: string, expectedBinding: string): PublishedObservability | null {
   if (!existsSync(path)) return null;
-  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const descriptor = openNoFollowSync(path, constants.O_RDONLY);
   try {
     const before = fstatSync(descriptor);
     if (!before.isFile() || before.size < 2 || before.size > RUNTIME_OBSERVABILITY_MAX_BYTES) {

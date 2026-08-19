@@ -25,7 +25,7 @@ import {
   type DesktopRuntimeEnvironmentSummary,
 } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
-import { hasCurrentUserOwnership, renameReplaceSync } from "./platform-filesystem.js";
+import { hasCurrentUserOwnership, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const MAX_BUNDLE_SOURCE_BYTES = 50 * 1024 * 1024;
@@ -231,7 +231,7 @@ export class DesktopDiagnosticsService {
         ) {
           throw new Error(`Diagnostics log changed during export: ${relative(metadataRoot, path)}`);
         }
-        return [{ relativePath: relative(metadataRoot, path), content: redactSecrets(content) }];
+        return [{ relativePath: toPosixRelativePath(relative(metadataRoot, path)), content: redactSecrets(content) }];
       } finally {
         closeSync(descriptor);
       }

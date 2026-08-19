@@ -2151,7 +2151,7 @@ describe("DesktopAdapter", () => {
     expect(credentialStore.resolveStationEndpoint(record!.endpoint!.credentialRef!)).toEqual({
       authorization: "Bearer station-secret",
     });
-    expect(statSync(credentialStore.path).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(credentialStore.path).mode & 0o777).toBe(0o600);
     const publicArtifacts = [
       JSON.stringify(response),
       readFileSync(join(projectPath, "test-stations", record!.stationId, "station.json"), "utf8"),
@@ -2291,7 +2291,7 @@ describe("DesktopAdapter", () => {
       },
     });
     expect(exported).toMatchObject({ ok: true, payload: { path: destinationPath, uploaded: false } });
-    expect(statSync(destinationPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(destinationPath).mode & 0o777).toBe(0o600);
   });
 
   it("freezes Station identity, binds runtime before health, and wires the Agent to the real endpoint", async () => {

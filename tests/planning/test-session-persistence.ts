@@ -84,8 +84,8 @@ describe("session-scoped Plan/Todo persistence", () => {
       sessionId,
       todos: [{ content: "Safe", status: "pending" }],
     });
-    expect(lstatSync(join(root, "todos")).mode & 0o777).toBe(0o700);
-    expect(lstatSync(join(root, "todos", expected)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(lstatSync(join(root, "todos")).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect(lstatSync(join(root, "todos", expected)).mode & 0o777).toBe(0o600);
   });
 
   it("rejects symbolic sidecar and todos directory paths", () => {

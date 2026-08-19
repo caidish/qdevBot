@@ -48,7 +48,9 @@ describe("packaged release supervisor teardown boundary", () => {
     const runtime = supervisorRuntime(home);
     const app = join(home, "QDevBot Desktop.app");
     mkdirSync(app);
-    const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+    const child = process.platform === "win32"
+      ? spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" })
+      : spawn("/bin/sleep", ["30"], { stdio: "ignore" });
     await new Promise<void>((resolvePromise, rejectPromise) => {
       child.once("spawn", resolvePromise);
       child.once("error", rejectPromise);

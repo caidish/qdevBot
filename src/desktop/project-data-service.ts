@@ -16,7 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { DesktopDashboardLayout, DesktopDashboardTemplate, DesktopNotebookSummary } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
-import { renameReplaceSync } from "./platform-filesystem.js";
+import { renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 function within(root: string, candidate: string): boolean {
   const path = relative(root, candidate);
@@ -107,7 +107,7 @@ export class DesktopProjectDataService {
         if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory())) return [];
         return [{
           name,
-          path: relative(root, absolute),
+          path: toPosixRelativePath(relative(root, absolute)),
           type: info.isDirectory() ? "directory" as const : "file" as const,
           modifiedAt: info.mtime.toISOString(),
         }];
@@ -154,7 +154,7 @@ export class DesktopProjectDataService {
         throw new Error("Project file is not valid UTF-8 text; open it with an appropriate local viewer.");
       }
       return {
-        path: relative(root, canonical),
+        path: toPosixRelativePath(relative(root, canonical)),
         content,
         encoding: "utf8" as const,
         size: bytes.byteLength,

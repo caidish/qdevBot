@@ -45,7 +45,8 @@ function fakeQcodes(root: string): string {
 }
 
 function pythonExecutable(): string {
-  return realpathSync(execFileSync("/usr/bin/which", ["python3"], { encoding: "utf8" }).trim());
+  const [lookup, name] = process.platform === "win32" ? ["where.exe", "python"] : ["/usr/bin/which", "python3"];
+  return realpathSync(execFileSync(lookup, [name], { encoding: "utf8" }).split(/\r?\n/)[0]!.trim());
 }
 
 describe("DesktopStationDriverConnectivityRunner", () => {

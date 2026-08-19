@@ -26,8 +26,8 @@ describe("DesktopCredentialStore", () => {
       authorization: "Bearer private",
       "x-lab-key": "abc",
     });
-    expect(statSync(root).mode & 0o777).toBe(0o700);
-    expect(statSync(store.path).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(root).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect(statSync(store.path).mode & 0o777).toBe(0o600);
   });
 
   it("reloads under the write lock so two store instances do not lose credentials", () => {
@@ -66,7 +66,7 @@ describe("DesktopCredentialStore", () => {
     writeFileSync(store.path, '{"schemaVersion":1,"stationEndpoints":{"bad":{"headers":{"authorization":"secret"},"createdAt":"never"}}}\n', "utf8");
     chmodSync(store.path, 0o666);
     expect(() => store.hasStationEndpoint("bad")).toThrow(/invalid reference/i);
-    expect(statSync(store.path).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(store.path).mode & 0o777).toBe(0o600);
 
     rmSync(store.path);
     const target = join(root, "elsewhere.json");

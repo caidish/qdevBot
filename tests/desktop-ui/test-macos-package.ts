@@ -41,7 +41,7 @@ function runtimeFixture(root: string) {
   write(markerPath, "managed runtime\n");
   mkdirSync(bundle, { recursive: true });
   const archivePath = join(bundle, "runtime.tar.gz");
-  execFileSync("/usr/bin/tar", ["-czf", archivePath, "-C", source, "."]);
+  execFileSync(process.platform === "win32" ? "tar" : "/usr/bin/tar", ["-czf", archivePath, "-C", source, "."]);
   const packages = {
     ipykernel: "6.31.0",
     instrmcp: "2.4.3",

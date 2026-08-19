@@ -149,9 +149,9 @@ describe.sequential("persistent reviewed Station driver capability observations"
       confirmed: true,
       allowedParameterPaths: expect.arrayContaining(["voltage", "current"]),
     });
-    expect(statSync(join(storagePath, ".authority.key")).mode & 0o777).toBe(0o600);
-    expect(statSync(join(storagePath, "inventories")).mode & 0o777).toBe(0o700);
-    expect(statSync(join(storagePath, "reviews")).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect(statSync(join(storagePath, ".authority.key")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(join(storagePath, "inventories")).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect(statSync(join(storagePath, "reviews")).mode & 0o777).toBe(0o700);
 
     const restarted = new DesktopStationDriverCapabilityService({ storagePath });
     const restored = restarted.findReviewedParameterCapability(reviewQuery(input));
