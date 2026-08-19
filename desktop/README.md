@@ -76,7 +76,7 @@ Windows 目标复用现有 Desktop 产品、内置扩展、adapter、managed run
 - `desktop:package:windows` 产出的是与现有 macOS package 对应的 Windows 应用目录和完整性 manifest，不新增安装器或代码签名流程。
 - Windows supervisor named pipe 使用当前用户访问设置；扩展和 Code OSS 主进程还会校验私有 PID 记录与存活进程。PID 存活校验并不把该进程与 named-pipe 服务端强绑定；原生 Windows 上的实际 ACL、服务端身份与重启/抢占行为仍必须作为发布证据验证。
 - **`O_NOFOLLOW` 在 Windows 上不成立。** Node 只在宿主定义该常量时导出它，Windows 没有，于是 `flags | constants.O_NOFOLLOW` 把 `undefined` 折成 0，符号链接保护在调用点无声消失。Node 也没有任何 API 能在 Windows 上以 "不跟随重解析点" 打开文件。`src/desktop/platform-filesystem.ts` 导出显式的 `O_NOFOLLOW` 常量把这个差异变成可 grep 的事实；`src/desktop/` 下约 45 处调用仍直接写 `constants.O_NOFOLLOW`，需要一次统一替换并逐个复核该路径在 Windows 上还剩哪些保证（`O_CREAT | O_EXCL` 仍拒绝已存在的名字；Windows 建符号链接需要特权或开发者模式）。
-- **原子替换在 Windows 上可能瞬时失败。** `src/desktop/` 有 33 处 `renameSync(temporary, target)`。Windows 的 `MoveFileEx` 在目标被杀软或索引服务持有时会返回 EPERM/EACCES/EBUSY，macOS 上不会出现。这些站点目前都没有重试，需要一个统一的有界重试封装。
+- **原子替换在 Windows 上可能瞬时失败。** Windows 的 `MoveFileEx` 在目标被杀软或索引服务持有时会返回 EPERM/EACCES/EBUSY，macOS 上不会出现。`src/desktop/` 的 32 处原子替换统一走 `renameReplaceSync`：Windows 上只对这三个错误码做有界同步重试，其余错误仍在首次尝试就抛出，POSIX 行为逐字节不变。新增原子写请一律使用该封装，不要直接 `renameSync`。
 - `fsyncDirectory` 在 Windows 上必须是 no-op（Windows 不能以只读方式打开目录）。当前七份实现（`platform-filesystem.ts` 与六个模块内私有副本）都已带 win32 早返回；新增副本时必须同样处理，最好合并为一份。
 - 现有 L4–L7 packaged release suites 依赖 LaunchServices、NSWindow、macOS 原生对话框、Notification Center 或 AX/VoiceOver，因此 release gate 在 Windows 上明确 fail closed；不会把跳过 macOS suite 当成 Windows 通过。
 - 真正发布前必须在原生 Windows x64 干净环境验证依赖解析、ConPTY/native artifacts、managed runtime relocation、named-pipe ACL、最终 exe 名称和完整用户流程；不能以 macOS release gate 代替这些证据。
