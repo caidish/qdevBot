@@ -128,6 +128,14 @@ function InstalledPackageReviewCard() {
   );
 }
 
+// Single-line so textContent matches what is rendered; a template literal with
+// newlines would keep them in textContent even though HTML collapses them.
+const OBSERVED_PACKAGE_NOTE = "QDevBot instantiated this package driver in the restricted observation environment"
+  + " with external I/O blocked. Review the observed parameter paths yourself. A clean exit does not prove hardware"
+  + " safety or grant permission to run the driver during an experiment.";
+const UNOBSERVED_PACKAGE_NOTE = "The restricted observation environment did not run this driver, so nothing below was"
+  + " observed from it. Treat the absence of findings as absence of evidence, not as a safe result.";
+
 function isCleanPackageObservation(inventory: StationInstalledPackageCapabilityInventory): boolean {
   return (
     inventory.observationStatus === "observed" && inventory.truncation === null && inventory.attempts.length === 0 &&
@@ -164,16 +172,19 @@ function InstalledPackageCapabilityCard({ instrumentName }: { instrumentName: st
   return (
     <div className="qdb-review" data-testid={`installed-package-capability-${instrumentName}`}>
       <h4 className="qdb-panel-title">Review parameters for {instrumentName}</h4>
+      {/* Report what the backend observed, never a fixed claim. When the
+          restricted environment is unavailable the inventory comes back with
+          instrumentInstantiated false and a failureCode, and asserting that
+          candidate code ran would describe an observation that never happened.
+          That is guaranteed on any platform without the sandbox. */}
       <ul className="qdb-badge-row" data-testid={`installed-package-capability-honesty-${instrumentName}`}>
-        <li className="qdb-tag qdb-tag--warn">candidatePackageCodeExecuted: true</li>
-        <li className="qdb-tag qdb-tag--warn">externalIoAllowed: false</li>
-        <li className="qdb-tag qdb-tag--warn">runtimeVerified: false</li>
-        <li className="qdb-tag qdb-tag--warn">trustedInventoryCompletion: false</li>
+        <li className="qdb-tag qdb-tag--warn">{`candidatePackageCodeExecuted: ${inventory.instrumentInstantiated}`}</li>
+        <li className="qdb-tag qdb-tag--warn">{`externalIoAllowed: ${inventory.externalIoAllowed}`}</li>
+        <li className="qdb-tag qdb-tag--warn">{`runtimeVerified: ${inventory.runtimeVerified}`}</li>
+        <li className="qdb-tag qdb-tag--warn">{`trustedInventoryCompletion: ${inventory.trustedInventoryCompletion}`}</li>
       </ul>
       <p className="qdb-panel-note">
-        QDevBot instantiated this package driver in the restricted macOS observation environment with external I/O
-        blocked. Review the observed parameter paths yourself. A clean exit does not prove hardware safety or grant
-        permission to run the driver during an experiment.
+        {inventory.instrumentInstantiated ? OBSERVED_PACKAGE_NOTE : UNOBSERVED_PACKAGE_NOTE}
       </p>
       <details className="qdb-advanced">
         <summary>Exact observation bindings</summary>
