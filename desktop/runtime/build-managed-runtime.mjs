@@ -1,7 +1,7 @@
 /** Build the relocatable Python runtime consumed by QDevBot Desktop. */
 
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   cpSync,
@@ -332,7 +332,12 @@ export function buildManagedRuntime(options = {}) {
   );
   if (existsSync(outputPath)) throw new Error(`Managed runtime output already exists; remove or archive it explicitly: ${outputPath}`);
   mkdirSync(dirname(outputPath), { recursive: true });
-  const buildRoot = mkdtempSync(join(dirname(outputPath), `.build-${randomUUID()}-`));
+  // Keep this prefix short. Windows MAX_PATH is 260 and the deepest file in
+  // the instrmcp wheel — a JupyterLab labextension asset — already lands at
+  // 265 characters with a UUID here, which fails as "No such file or
+  // directory". mkdtempSync already guarantees a unique directory by creating
+  // it atomically, so the UUID bought nothing and cost 37 characters.
+  const buildRoot = mkdtempSync(join(dirname(outputPath), ".build-"));
   const runtimeRoot = join(buildRoot, "runtime");
   const bundleRoot = join(buildRoot, "bundle");
 
