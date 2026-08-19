@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "./contract.js";
 import {
   isDeclarativeStationSafetyDescriptor,
   type DesktopDeclarativeSafetyExecutionResult,
 } from "./declarative-station-safety.js";
 import type { FrozenStationExecutionPayload } from "./local-runtime-driver.js";
+import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const DECLARATIVE_SAFETY_RUNNER_TIMEOUT_MS = 25_000;
 
@@ -126,9 +127,13 @@ export async function runDeclarativeStationSafety(input: {
     return await new Promise<DesktopDeclarativeSafetyExecutionResult>((resolveResult, rejectResult) => {
       const child = spawn(input.pythonPath, ["-I", "-B", "-c", runner], {
         cwd: root,
+        // Same isolation every other Python spawn in src/desktop uses. A literal
+        // POSIX PATH is meaningless on Windows, and Python there will not start
+        // without SystemRoot, which platformSystemEnvironment supplies.
         env: {
+          ...platformSystemEnvironment(root),
           HOME: root,
-          PATH: `${dirname(input.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+          PATH: isolatedExecutablePath(input.pythonPath),
           PYTHONNOUSERSITE: "1",
         },
         stdio: ["pipe", "pipe", "pipe"],
