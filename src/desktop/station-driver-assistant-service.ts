@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -52,7 +51,7 @@ import {
   type DesktopStructuredStationV1,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
-import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
+import { applyPrivateMode, isolatedExecutablePath, O_NOFOLLOW, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
@@ -387,10 +386,10 @@ function writeAtomic(path: string, contents: string): void {
   const temporary = `${path}.${randomUUID()}.tmp`;
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, 0o600);
     writeFileSync(descriptor, contents, "utf8");
     fsyncSync(descriptor);
-    chmodSync(temporary, 0o600);
+    applyPrivateMode(temporary, 0o600);
     closeSync(descriptor);
     descriptor = null;
     renameSync(temporary, path);
@@ -593,7 +592,7 @@ function ensureSafeDirectory(path: string): void {
   if (!existsSync(path)) mkdirSync(path, { recursive: false, mode: 0o700 });
   const status = lstatSync(path);
   if (!status.isDirectory() || status.isSymbolicLink()) throw new Error(`Station Assistant storage directory is unsafe: ${path}`);
-  chmodSync(path, 0o700);
+  applyPrivateMode(path, 0o700);
 }
 
 function validateStoredDraftBase(value: Record<string, unknown>, expectedDraftId: string): void {
@@ -2443,7 +2442,7 @@ export class DesktopStationDriverAssistantService {
     try {
       descriptor = openSync(
         lockPath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW,
         0o600,
       );
       writeFileSync(descriptor, contents, "utf8");
@@ -2588,7 +2587,7 @@ export class DesktopStationDriverAssistantService {
     } finally {
       closeSync(descriptor);
     }
-    chmodSync(path, 0o600);
+    applyPrivateMode(path, 0o600);
     fsyncDirectory(this.auditPath);
   }
 

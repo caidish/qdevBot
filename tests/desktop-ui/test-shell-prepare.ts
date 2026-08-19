@@ -207,6 +207,37 @@ describe("tiny fixture covers preparation mechanics without impersonating real C
     expect(existsSync(join(cacheDir, "vscode-fixturecommit0001"))).toBe(false);
   });
 
+  it("drops inherited product keys listed in $remove while still applying overrides", () => {
+    writePin(sha256(tarballPath));
+    const overlay = join(root, "product-overlay.json");
+    writeFileSync(overlay, JSON.stringify({ nameShort: "QDevBot Desktop", $remove: ["version"] }));
+
+    const result = runPrepare({ QDEVBOT_SHELL_PRODUCT_OVERLAY: overlay });
+
+    expect(result.code, result.output).toBe(0);
+    const product = JSON.parse(readFileSync(join(cacheDir, "vscode-fixturecommit0001", "product.json"), "utf8"));
+    expect(product.nameShort).toBe("QDevBot Desktop");
+    expect("version" in product).toBe(false);
+    expect("$remove" in product).toBe(false);
+  });
+
+  it.each([
+    ["a key the overlay also overrides", { nameShort: "QDevBot Desktop", $remove: ["nameShort"] }],
+    ["a duplicated removal", { $remove: ["version", "version"] }],
+    ["a non-string removal", { $remove: [7] }],
+    ["a malformed key name", { $remove: ["win32.AppId"] }],
+    ["a non-array removal list", { $remove: "version" }],
+  ])("rejects $remove containing %s", (_label, overlayValue) => {
+    writePin(sha256(tarballPath));
+    const overlay = join(root, "product-overlay.json");
+    writeFileSync(overlay, JSON.stringify(overlayValue));
+
+    const result = runPrepare({ QDEVBOT_SHELL_PRODUCT_OVERLAY: overlay });
+
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain("$remove");
+  });
+
   it("invalidates a stamp when a prepared byte changes", () => {
     writePin(sha256(tarballPath));
     expect(runPrepare().code).toBe(0);

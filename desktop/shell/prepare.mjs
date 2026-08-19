@@ -201,6 +201,10 @@ function applyPatches(extractDir, entries) {
         });
     const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
     if (result.status !== 0) throw new Error(`Patch ${entry} failed:\n${output.trim()}`);
+    // GNU patch reports a shifted hunk; `git apply` applies one silently. This
+    // guard therefore only fires on the POSIX branch, and verifyPatchHunkLocations
+    // above is what actually enforces exact placement on both. Do not remove that
+    // pre-check on the assumption that this line covers Windows.
     if (/offset\s+[+-]?\d+\s+lines?/i.test(output)) throw new Error(`Patch ${entry} applied with an offset; refusing prepared tree.`);
     evidence[entry] = Object.fromEntries(files.map(({ path, kind }) => {
       const absolute = join(extractDir, path);

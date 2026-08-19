@@ -70,6 +70,9 @@ describe("managed runtime build lock", () => {
     expect(result.constraints.get("qcodes")).toBe("0.56.0");
     expect(result.constraints.get("instrmcp")).toBe("2.4.3");
     expect(result.constraints.get("qmeasure")).toBe("1.2.7");
+    // Riverbank ships macOS wheels past 5.15.2; Windows does not. Both hosts
+    // must keep resolving their own pin from the one shared constraint file.
+    expect(result.constraints.get("pyqt5-qt5")).toBe("5.15.19");
     expect(result.lock.constraintsSha256).toBe(sha256(readFileSync(result.constraintsPath, "utf8")));
   });
 
@@ -86,6 +89,46 @@ describe("managed runtime build lock", () => {
     expect(result.constraints.has("appnope")).toBe(false);
     expect(result.constraints.has("pexpect")).toBe(false);
     expect(result.constraints.has("ptyprocess")).toBe(false);
+    // PyQt5-Qt5 has no Windows wheel and no sdist past 5.15.2, so an unpinned
+    // or macOS-shaped pin makes the Windows managed runtime unbuildable.
+    expect(result.constraints.get("pyqt5-qt5")).toBe("5.15.2");
+  });
+
+  it("resolves one version per platform when a distribution is pinned per platform", () => {
+    const constraints = [
+      "instrmcp==2.4.3",
+      "ipykernel==6.31.0",
+      "jupyterlab==4.6.2",
+      "qcodes==0.56.0",
+      "qmeasure==1.2.7",
+      "split==2.0; sys_platform != \"win32\"",
+      "split==1.0; sys_platform == \"win32\"",
+      "",
+    ].join("\n");
+
+    for (const [platform, arch, expected] of [["darwin", "arm64", "2.0"], ["win32", "x64", "1.0"]] as const) {
+      const result = readManagedRuntimeBuildLock(fixture(constraints, { platform, arch }), { platform, arch });
+      expect(result.constraints.get("split")).toBe(expected);
+    }
+  });
+
+  it.each([
+    ["an unmarked pin alongside a platform pin", "split==2.0\nsplit==1.0; sys_platform == \"win32\""],
+    ["the same platform marker twice", "split==2.0; sys_platform == \"win32\"\nsplit==1.0; sys_platform == \"win32\""],
+    ["two markers that both cover one platform", "split==2.0; sys_platform == \"darwin\"\nsplit==1.0; sys_platform != \"win32\""],
+  ])("rejects %s", (_label, splitPins) => {
+    const constraints = [
+      "instrmcp==2.4.3",
+      "ipykernel==6.31.0",
+      "jupyterlab==4.6.2",
+      "qcodes==0.56.0",
+      "qmeasure==1.2.7",
+      splitPins,
+      "",
+    ].join("\n");
+
+    const lockPath = fixture(constraints, { platform: "win32", arch: "x64" });
+    expect(() => readManagedRuntimeBuildLock(lockPath, { platform: "win32", arch: "x64" })).toThrow(/duplicated/i);
   });
 
   it("fails closed on a modified constraint set", () => {

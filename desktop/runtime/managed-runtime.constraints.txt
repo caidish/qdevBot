@@ -133,7 +133,11 @@ pyjwt==2.13.0
 pyparsing==3.3.2
 pyperclip==1.11.0
 pyqt5==5.15.11
-pyqt5-qt5==5.15.19
+pyqt5-qt5==5.15.19; sys_platform != "win32"
+# Riverbank stopped shipping Windows wheels for PyQt5-Qt5 after 5.15.2 and the
+# distribution has no sdist, so Windows pins the last version that has one.
+# PyQt5 5.15.11 requires PyQt5-Qt5<5.16.0,>=5.15.2, which 5.15.2 satisfies.
+pyqt5-qt5==5.15.2; sys_platform == "win32"
 pyqt5-sip==12.18.0
 pyqtgraph==0.14.0
 python-dateutil==2.9.0.post0

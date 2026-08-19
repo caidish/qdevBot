@@ -38,6 +38,9 @@ const WINDOWS_BUILD_LOCK_PATH = join(HERE, "managed-runtime.win32-x64.lock.json"
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const REVISION_PATTERN = /^[a-f0-9]{40}$/;
 const DISTRIBUTION_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+/** The only hosts that may build a managed runtime; also the exhaustive set of
+ * platforms a `sys_platform` constraint marker is validated against. */
+const SUPPORTED_RUNTIME_PLATFORMS = ["darwin", "win32"];
 
 function within(root, candidate) {
   const path = relative(resolve(root), resolve(candidate));
@@ -117,7 +120,12 @@ export function readManagedRuntimeBuildLock(lockPath = BUILD_LOCK_PATH, expected
     throw new Error("Managed runtime constraints do not match the build lock.");
   }
   const constraints = new Map();
-  const seen = new Set();
+  // A distribution may appear once per supported platform so that a pin can
+  // differ where the upstream wheel coverage differs (PyQt5-Qt5 only ships a
+  // Windows wheel at 5.15.2). Claim the platforms each line resolves to so a
+  // name can never resolve to two versions on any one platform, whichever host
+  // reads this lock.
+  const claimed = new Map();
   let previous = "";
   for (const rawLine of readFileSync(constraintsPath, "utf8").split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -127,14 +135,22 @@ export function readManagedRuntimeBuildLock(lockPath = BUILD_LOCK_PATH, expected
       throw new Error(`Managed runtime constraint must be an exact distribution pin: ${line}`);
     }
     const name = normalizeDistribution(match[1]);
-    if (seen.has(name)) throw new Error(`Managed runtime constraint is duplicated: ${name}.`);
-    seen.add(name);
     if (previous && name.localeCompare(previous, "en-US") < 0) {
       throw new Error("Managed runtime constraints must be sorted by normalized distribution name.");
     }
     previous = name;
-    const applies = !match[3] || (match[3] === "==") === (lock.platform === match[4]);
-    if (!applies) continue;
+    const appliesTo = (platform) => !match[3] || (match[3] === "==") === (platform === match[4]);
+    let owned = claimed.get(name);
+    if (!owned) {
+      owned = new Set();
+      claimed.set(name, owned);
+    }
+    for (const platform of SUPPORTED_RUNTIME_PLATFORMS) {
+      if (!appliesTo(platform)) continue;
+      if (owned.has(platform)) throw new Error(`Managed runtime constraint is duplicated: ${name}.`);
+      owned.add(platform);
+    }
+    if (!appliesTo(lock.platform)) continue;
     constraints.set(name, match[2]);
   }
   for (const [name, version] of [
@@ -290,7 +306,7 @@ function enumerateRuntime(root) {
 }
 
 export function buildManagedRuntime(options = {}) {
-  if (!new Set(["darwin", "win32"]).has(process.platform)) {
+  if (!SUPPORTED_RUNTIME_PLATFORMS.includes(process.platform)) {
     throw new Error("Managed Desktop runtime builds require macOS or Windows.");
   }
   const defaultLockPath = process.platform === "win32" ? WINDOWS_BUILD_LOCK_PATH : BUILD_LOCK_PATH;

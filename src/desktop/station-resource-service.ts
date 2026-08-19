@@ -8,7 +8,7 @@ import type {
   DesktopStationResourceDiscovery,
 } from "./contract.js";
 import { DesktopOperationLedger } from "./operation-ledger.js";
-import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
+import { isolatedExecutablePath, platformSystemEnvironment, windowsSystemExecutable } from "./platform-filesystem.js";
 
 export interface DesktopResourceDiscoveryPart {
   resources: Array<Omit<DesktopStationResource, "resourceId">>;
@@ -298,13 +298,22 @@ export class DesktopStationResourceService {
     kind: "serial" | "usb",
   ): DesktopResourceDiscoveryPart {
     try {
-      const output = execFileSync("powershell.exe", [
+      // Absolute %SystemRoot% path and a fixed PATH, mirroring how the macOS
+      // branch pins /usr/sbin/system_profiler: discovery must not be hijackable.
+      const powershell = windowsSystemExecutable("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+      const output = execFileSync(powershell, [
         "-NoLogo",
         "-NoProfile",
         "-NonInteractive",
         "-Command",
         command,
-      ], { encoding: "utf8", timeout: 20_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+      ], {
+        encoding: "utf8",
+        timeout: 20_000,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+        env: { ...platformSystemEnvironment(), PATH: isolatedExecutablePath(powershell) },
+      });
       const parsed = output.trim() ? JSON.parse(output) as unknown : [];
       const entries = Array.isArray(parsed) ? parsed : [parsed];
       const resources = entries.flatMap((value) => {

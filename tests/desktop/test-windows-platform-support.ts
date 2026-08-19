@@ -25,24 +25,48 @@ describe("Windows Desktop platform boundaries", () => {
     expect(pythonForEnvironment(root, "conda", "win32")).toBe(win32.join(root, "python.exe"));
   });
 
-  it.runIf(process.platform === "win32")("keeps the Windows system environment in isolated Python subprocesses", () => {
+  // These take an explicit target platform and environment so the Windows
+  // contract is enforced on every CI host, not only when the suite happens to
+  // run on Windows.
+  it("keeps the Windows system environment in isolated Python subprocesses", () => {
     const pythonPath = "C:\\QDevBot\\runtime\\venv\\Scripts\\python.exe";
-    const entries = isolatedExecutablePath(pythonPath).split(delimiter);
-    const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+    const environment = { SystemRoot: "C:\\Windows", PATHEXT: ".COM;.EXE;.BAT" };
+    const entries = isolatedExecutablePath(pythonPath, undefined, "win32", environment).split(win32.delimiter);
 
     expect(entries[0]).toBe(win32.dirname(pythonPath));
-    expect(systemRoot).toBeTruthy();
-    expect(entries).toContain(win32.join(systemRoot!, "System32"));
-    expect(platformSystemEnvironment()).toMatchObject({ SystemRoot: systemRoot, WINDIR: systemRoot });
+    expect(entries).toContain("C:\\Windows\\System32");
+    expect(platformSystemEnvironment(undefined, environment, "win32")).toMatchObject({
+      SystemRoot: "C:\\Windows",
+      WINDIR: "C:\\Windows",
+      PATHEXT: ".COM;.EXE;.BAT",
+    });
+  });
+
+  it("reads Windows environment variables case-insensitively", () => {
     expect(platformSystemEnvironment(undefined, {
       SYSTEMROOT: "C:\\Windows",
       COMSPEC: "C:\\Windows\\System32\\cmd.exe",
       UserProfile: "C:\\Users\\tester",
-    })).toMatchObject({
+    }, "win32")).toMatchObject({
       SystemRoot: "C:\\Windows",
       ComSpec: "C:\\Windows\\System32\\cmd.exe",
       USERPROFILE: "C:\\Users\\tester",
     });
+  });
+
+  it("leaves the POSIX isolated PATH untouched", () => {
+    expect(isolatedExecutablePath("/opt/qdevbot/venv/bin/python", undefined, "darwin"))
+      .toBe("/opt/qdevbot/venv/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    expect(platformSystemEnvironment(undefined, { SystemRoot: "C:\\Windows" }, "darwin")).toEqual({});
+  });
+
+  it.runIf(process.platform === "win32")("resolves the real Windows host system root", () => {
+    const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+
+    expect(systemRoot).toBeTruthy();
+    expect(isolatedExecutablePath("C:\\QDevBot\\runtime\\venv\\Scripts\\python.exe").split(delimiter))
+      .toContain(win32.join(systemRoot!, "System32"));
+    expect(platformSystemEnvironment()).toMatchObject({ SystemRoot: systemRoot, WINDIR: systemRoot });
   });
 
   it("expects Windows native executable names instead of macOS helper names", () => {
