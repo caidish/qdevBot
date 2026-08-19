@@ -94,6 +94,22 @@ describe("managed runtime build lock", () => {
     expect(result.constraints.get("pyqt5-qt5")).toBe("5.15.2");
   });
 
+  it("keeps the macOS and Windows locks identical apart from platform and architecture", () => {
+    const read = (name: string) => JSON.parse(readFileSync(
+      fileURLToPath(new URL(`../../desktop/runtime/${name}`, import.meta.url)),
+      "utf8",
+    )) as Record<string, unknown>;
+    const { platform: _macosPlatform, arch: _macosArch, ...macos } = read("managed-runtime.lock.json");
+    const { platform: _windowsPlatform, arch: _windowsArch, ...windows } = read("managed-runtime.win32-x64.lock.json");
+
+    // Only the constraint file expresses per-platform differences. Everything
+    // else — Python version, pinned source revisions, constraints digest — must
+    // be mirrored, or a bump applied to one lock silently leaves the other
+    // platform building from a different source. Nothing else enforces this,
+    // and the two locks touch disjoint lines so a merge will not conflict.
+    expect(windows).toEqual(macos);
+  });
+
   it("resolves one version per platform when a distribution is pinned per platform", () => {
     const constraints = [
       "instrmcp==2.4.3",
