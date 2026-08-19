@@ -18,6 +18,7 @@ import {
 import { normalizePaidUpstreamUrl, startReleaseModelFixture } from "../../desktop-release/support/model-fixture.js";
 import { terminalSafetyOperationsSince, type OperationLedgerEntry } from "../../desktop-release/support/native-faults.js";
 import { scanBoundedCorpus } from "../../desktop-release/support/bounded-corpus-scan.js";
+import { itPosixOnly } from "../posix-support.js";
 
 type FakeFrame = {
   url: () => string;
@@ -480,7 +481,7 @@ describe("native Code OSS release support", () => {
     }
   });
 
-  it("records live Unix sockets as non-persistent IPC nodes without treating them as corpus bytes", async () => {
+  itPosixOnly("records live Unix sockets as non-persistent IPC nodes without treating them as corpus bytes", async () => {
     const home = mkdtempSync(join(tmpdir(), "qdevbot-corpus-socket-test-"));
     const socketPath = join(home, "runtime.sock");
     const server = createServer();

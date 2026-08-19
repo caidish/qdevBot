@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopSupervisorBridge } from "../../desktop/extension/src/supervisor-bridge";
 import { DESKTOP_SCHEMA_VERSION, type DesktopResponse } from "../../src/desktop/contract";
 import { startDesktopSupervisorServer, type DesktopSupervisorServer } from "../../src/desktop/supervisor-server";
-import { expectPrivateMode } from "../desktop/private-mode-support.js";
+import { expectPrivateMode, itPosixOnly } from "../desktop/posix-support.js";
 
 const roots: string[] = [];
 const supervisors: DesktopSupervisorServer[] = [];
@@ -138,7 +138,7 @@ describe("Desktop persistent supervisor bridge", () => {
     await reattached.dispose();
   });
 
-  it("rejects a non-socket endpoint instead of connecting to an attacker-controlled file", async () => {
+  itPosixOnly("rejects a non-socket endpoint instead of connecting to an attacker-controlled file", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-client-"));
     roots.push(runtimeDirectory);
     writeFileSync(join(runtimeDirectory, "qdevbot-desktop.sock"), "not a socket", { mode: 0o600 });

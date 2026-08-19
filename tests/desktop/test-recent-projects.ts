@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
-import { expectPrivateMode } from "./private-mode-support.js";
+import { expectPrivateMode } from "./posix-support.js";
 
 describe("DesktopRecentProjects", () => {
   it("tracks recency, availability, and owner-only persistence", () => {

@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DesktopDiagnosticsService } from "../../src/desktop/diagnostics-service.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopRawLogStore } from "../../src/desktop/raw-log-store.js";
-import { expectPrivateMode } from "./private-mode-support.js";
+import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
 

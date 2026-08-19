@@ -23,7 +23,7 @@ import {
   type DesktopStationDriverReviewedCapabilityQuery,
 } from "../../src/desktop/station-driver-capability-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
-import { expectPrivateMode } from "./private-mode-support.js";
+import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
 let runtime: Omit<DesktopRuntimeFingerprint, "createdAt">;

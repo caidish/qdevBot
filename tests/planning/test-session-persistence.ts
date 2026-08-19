@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPlanningSystem, TodoManager, TodoStore } from "../../src/planning/index.js";
-import { expectPrivateMode } from "../desktop/private-mode-support.js";
+import { expectPrivateMode } from "../desktop/posix-support.js";
 
 const tempDirs: string[] = [];
 

@@ -13,7 +13,7 @@ export default defineConfig({
       "tests/desktop-release/**",
       "tests/desktop/release/.qdevbot-release-*/**",
       "tests/desktop/fake-jupyter-runtime-support.ts",
-      "tests/desktop/private-mode-support.ts",
+      "tests/desktop/posix-support.ts",
     ],
     // Desktop runtime suites share the production-pinned InstrMCP loopback
     // port and launch real Jupyter children, so test files must run serially.

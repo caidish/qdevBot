@@ -46,7 +46,7 @@ import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support
 import { GoalStore } from "../../src/goal/store.js";
 import { TodoStore } from "../../src/planning/store.js";
 import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
-import { expectPrivateMode } from "./private-mode-support.js";
+import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
 

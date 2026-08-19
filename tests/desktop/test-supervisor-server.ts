@@ -12,7 +12,7 @@ import {
 } from "../../src/desktop/contract.js";
 import { startDesktopSupervisorServer } from "../../src/desktop/supervisor-server.js";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
-import { expectPrivateMode } from "./private-mode-support.js";
+import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
 

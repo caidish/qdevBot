@@ -25,7 +25,7 @@ import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import { DesktopStationSafetyProviderPackageService } from "../../src/desktop/station-safety-provider-package-service.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStationVerifiedRevisionBundle } from "../../src/desktop/station-profile-revision-service.js";
-import { expectPrivateMode } from "./private-mode-support.js";
+import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
 

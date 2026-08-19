@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
-import { expectPrivateMode } from "./private-mode-support.js";
+import { expectPrivateMode } from "./posix-support.js";
 
 describe("DesktopConfigService", () => {
   it("saves BYOK config in the portable qdevBot format with private permissions", () => {

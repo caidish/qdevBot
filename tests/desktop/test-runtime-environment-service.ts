@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { DesktopRuntimeEnvironmentService, resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
-import { expectPrivateMode } from "./private-mode-support.js";
+import { expectPrivateMode } from "./posix-support.js";
+import { describePosixOnly } from "./posix-support.js";
 
 function makeEnvironment(root: string, name: string): string {
   const path = join(root, name);
@@ -140,7 +141,7 @@ function makeFingerprintService(root: string, conda: string, overrides: Construc
 // these fixtures describe a layout the Windows code path correctly refuses.
 // Windows coverage for resolveSelectedPythonLayout and Conda/venv discovery still
 // has to be written against real Windows-shaped fixtures; see TODO.md.
-describe.runIf(process.platform !== "win32")("DesktopRuntimeEnvironmentService", () => {
+describePosixOnly("DesktopRuntimeEnvironmentService", () => {
   it("recognizes only the exact packaged managed-runtime launcher layout", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-layout-"));
     const release = join(root, "release");

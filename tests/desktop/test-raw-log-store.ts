@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopRawLogStore } from "../../src/desktop/raw-log-store.js";
+import { itPosixOnly } from "./posix-support.js";
 
 const fsInterposition = vi.hoisted(() => ({
   afterWrite: undefined as undefined | (() => void),
@@ -168,7 +169,7 @@ describe("DesktopRawLogStore", () => {
   // POSIX-only: raw-log-store's 0600/0700 enforcement is guarded by
   // process.platform !== "win32", because Windows chmod cannot express these
   // modes. See desktop/README.md on the weakened Windows guarantees.
-  it.runIf(process.platform !== "win32")("requires current-user 0700 directories and 0600 regular single-link streams", () => {
+  itPosixOnly("requires current-user 0700 directories and 0600 regular single-link streams", () => {
     const root = projectRoot();
     const store = new DesktopRawLogStore(root, "experiment-1");
     const stream = join(root, ".qdevbot", "raw-logs", "experiment-1", "runtime.jsonl");
@@ -187,7 +188,7 @@ describe("DesktopRawLogStore", () => {
   // POSIX-only: raw-log-store's 0600/0700 enforcement is guarded by
   // process.platform !== "win32", because Windows chmod cannot express these
   // modes. See desktop/README.md on the weakened Windows guarantees.
-  it.runIf(process.platform !== "win32")("detects stream permission and identity changes after an append write", () => {
+  itPosixOnly("detects stream permission and identity changes after an append write", () => {
     const root = projectRoot();
     const store = new DesktopRawLogStore(root, "experiment-1");
     const runtimeStream = join(root, ".qdevbot", "raw-logs", "experiment-1", "runtime.jsonl");

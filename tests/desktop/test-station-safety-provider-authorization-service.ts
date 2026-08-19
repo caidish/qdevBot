@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DesktopStationSafetyProviderAuthorizationService } from "../../src/desktop/station-safety-provider-authorization-service.js";
 import type { DesktopStationSafetyProviderAuthority } from "../../src/desktop/station-safety-provider-registry.js";
-import { expectPrivateMode } from "./private-mode-support.js";
+import { expectPrivateMode, itPosixOnly } from "./posix-support.js";
 
 const fsInterposition = vi.hoisted(() => ({
   afterRead: undefined as undefined | (() => void),
@@ -189,7 +189,7 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     )).toBe(false);
   });
 
-  it("fails closed on symlink, hardlink, weak-permission, and corrupt authorization records", () => {
+  itPosixOnly("fails closed on symlink, hardlink, weak-permission, and corrupt authorization records", () => {
     const storagePath = root();
     const service = new DesktopStationSafetyProviderAuthorizationService(storagePath);
     const exact = authority();
@@ -216,7 +216,7 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     expect(() => service.find(exact)).toThrow(/invalid/i);
   });
 
-  it("requires current-user 0700 storage directories and exact 0600 records on every operation", () => {
+  itPosixOnly("requires current-user 0700 storage directories and exact 0600 records on every operation", () => {
     const storagePath = root();
     const service = new DesktopStationSafetyProviderAuthorizationService(storagePath);
     const exact = authority();
