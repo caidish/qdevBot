@@ -56,7 +56,7 @@ import {
   type DesktopStationYamlBuilderPreview,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
-import { openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncDirectory, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 export const STATION_REVISION_POLICY = "qdevbot.station-revision/1" as const;
 export const PACKAGE_STATION_REVISION_POLICY = "qdevbot.station-revision/2" as const;
@@ -385,15 +385,6 @@ function safeUnlink(path: string): boolean {
   }
 }
 
-function fsyncDirectory(path: string): void {
-  if (process.platform === "win32") return;
-  const descriptor = openSync(path, constants.O_RDONLY);
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-}
 
 function writePrivateFile(path: string, contents: string | Buffer): void {
   const descriptor = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);

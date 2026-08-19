@@ -34,7 +34,7 @@ import type { DesktopProjectStore } from "./project-store.js";
 import { DesktopOperationLedger, type DesktopOperationKind } from "./operation-ledger.js";
 import { RUNTIME_MAP_MAX_CELLS } from "./runtime-observability-bridge.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
-import { openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncDirectory, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 const EMERGENCY_RUNTIME_CLEANUP_TIMEOUT_MS = 30_000;
 const SAFETY_VERIFICATION_TIMEOUT_MS = 5_000;
@@ -279,15 +279,6 @@ function writeJsonAtomic(path: string, value: unknown): void {
   fsyncDirectory(dirname(path));
 }
 
-function fsyncDirectory(path: string): void {
-  if (process.platform === "win32") return;
-  const descriptor = openSync(path, constants.O_RDONLY);
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-}
 
 export class DesktopLifecycleSupervisor {
   private runtime: DesktopRuntimeStatus;

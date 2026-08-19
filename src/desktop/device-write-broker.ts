@@ -16,7 +16,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname } from "node:path";
-import { openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncDirectory, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 export type DesktopDeviceWriteChannel = "normal" | "privileged-safety";
 
@@ -90,15 +90,6 @@ function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-function fsyncDirectory(path: string): void {
-  if (process.platform === "win32") return;
-  const descriptor = openSync(path, constants.O_RDONLY);
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-}
 
 function normalWriteAuthorityFailure(
   leaseEpoch: number,

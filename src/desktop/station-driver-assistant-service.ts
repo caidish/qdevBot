@@ -50,7 +50,7 @@ import {
   type DesktopStructuredStationV1,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
-import { applyPrivateMode, isolatedExecutablePath, O_NOFOLLOW, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, O_NOFOLLOW, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
@@ -576,16 +576,6 @@ function writeImmutableNoReplaceAt(directoryDescriptor: number, name: string, co
   }
 }
 
-function fsyncDirectory(path: string): void {
-  if (process.platform === "win32") return;
-  let descriptor: number | null = null;
-  try {
-    descriptor = openSync(path, constants.O_RDONLY);
-    fsyncSync(descriptor);
-  } finally {
-    if (descriptor !== null) closeSync(descriptor);
-  }
-}
 
 function ensureSafeDirectory(path: string): void {
   if (!existsSync(path)) mkdirSync(path, { recursive: false, mode: 0o700 });

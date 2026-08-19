@@ -747,7 +747,7 @@ if len(encoded.encode('utf-8')) > request['maxOutputBytes']:
 protocol.write(encoded + '\n')
 protocol.flush()
 `;
-import { renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncDirectory, renameReplaceSync } from "./platform-filesystem.js";
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
@@ -833,11 +833,6 @@ function ensurePrivateDirectory(path: string): void {
   chmodSync(path, 0o700);
 }
 
-function fsyncDirectory(path: string): void {
-  if (process.platform === "win32") return;
-  const descriptor = openSync(path, constants.O_RDONLY);
-  try { fsyncSync(descriptor); } finally { closeSync(descriptor); }
-}
 
 function readOrCreateCapabilityKey(storagePath: string): Buffer {
   const path = join(storagePath, ".authority.key");

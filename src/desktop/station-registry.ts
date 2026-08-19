@@ -35,7 +35,7 @@ import {
   simulatedStationControlDescriptor,
 } from "./simulated-station-provider.js";
 import type { DesktopImportedDriverCandidate } from "./station-import-preparation-service.js";
-import { fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncDirectory, fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
 
 export interface DesktopFrozenDriverSource {
   relativePath: string;
@@ -224,15 +224,6 @@ function hashFile(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-function fsyncDirectory(path: string): void {
-  if (process.platform === "win32") return;
-  const descriptor = openSync(path, "r");
-  try {
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-}
 
 
 function descriptorIdentity(descriptor: DesktopStationControlDescriptorV1) {
