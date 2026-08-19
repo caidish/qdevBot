@@ -8,13 +8,13 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 interface CredentialFile {
   schemaVersion: 1;
@@ -127,7 +127,7 @@ export class DesktopCredentialStore {
       fsyncSync(descriptor);
       closeSync(descriptor);
       descriptor = undefined;
-      renameSync(temporary, this.path);
+      renameReplaceSync(temporary, this.path);
       chmodSync(this.path, 0o600);
       if (process.platform !== "win32") {
         const directoryDescriptor = openSync(dirname(this.path), "r");

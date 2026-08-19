@@ -14,7 +14,6 @@ import {
   readFileSync,
   readSync,
   readdirSync,
-  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -51,7 +50,7 @@ import {
   type DesktopStructuredStationV1,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
-import { applyPrivateMode, isolatedExecutablePath, O_NOFOLLOW, platformSystemEnvironment } from "./platform-filesystem.js";
+import { applyPrivateMode, isolatedExecutablePath, O_NOFOLLOW, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
@@ -392,7 +391,7 @@ function writeAtomic(path: string, contents: string): void {
     applyPrivateMode(temporary, 0o600);
     closeSync(descriptor);
     descriptor = null;
-    renameSync(temporary, path);
+    renameReplaceSync(temporary, path);
     fsyncDirectory(dirname(path));
   } catch (error) {
     if (existsSync(temporary)) rmSync(temporary, { force: true });
@@ -2721,7 +2720,7 @@ export class DesktopStationDriverAssistantService {
         throw new Error("Station driver manifest exceeds the bounded persistence size.");
       }
       writeAtomic(join(temporaryPath, "manifest.json"), manifestText);
-      renameSync(temporaryPath, finalPath);
+      renameReplaceSync(temporaryPath, finalPath);
       fsyncDirectory(this.objectsPath);
       return driver;
     } catch (error) {

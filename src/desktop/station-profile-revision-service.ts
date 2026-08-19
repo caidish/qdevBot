@@ -12,7 +12,6 @@ import {
   openSync,
   readSync,
   readdirSync,
-  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -57,6 +56,7 @@ import {
   type DesktopStationYamlBuilderPreview,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 export const STATION_REVISION_POLICY = "qdevbot.station-revision/1" as const;
 export const PACKAGE_STATION_REVISION_POLICY = "qdevbot.station-revision/2" as const;
@@ -410,7 +410,7 @@ function writePrivateAtomic(path: string, contents: string): void {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writePrivateFile(temporary, contents);
   try {
-    renameSync(temporary, path);
+    renameReplaceSync(temporary, path);
     chmodSync(path, 0o600);
     fsyncDirectory(dirname(path));
   } catch (error) {

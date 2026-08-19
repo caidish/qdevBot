@@ -7,12 +7,12 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DesktopHarnessState, DesktopSessionViewItem } from "./contract.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 const ARCHIVE_SCHEMA = "qdevbot.desktop-session-archive/1" as const;
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024;
@@ -157,7 +157,7 @@ export class DesktopSessionArchiveStore {
       fsyncSync(descriptor);
       closeSync(descriptor);
       descriptor = null;
-      renameSync(temporary, path);
+      renameReplaceSync(temporary, path);
       if (process.platform !== "win32") {
         const directory = openSync(dirname(path), "r");
         try { fsyncSync(directory); } finally { closeSync(directory); }

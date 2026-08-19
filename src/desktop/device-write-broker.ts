@@ -11,12 +11,12 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { dirname } from "node:path";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 export type DesktopDeviceWriteChannel = "normal" | "privileged-safety";
 
@@ -418,7 +418,7 @@ export class DesktopDeviceWriteBroker {
     } finally {
       closeSync(descriptor);
     }
-    renameSync(temporary, this.statePath);
+    renameReplaceSync(temporary, this.statePath);
     fsyncDirectory(dirname(this.statePath));
   }
 

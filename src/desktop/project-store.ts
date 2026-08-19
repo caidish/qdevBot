@@ -12,7 +12,6 @@ import {
   readFileSync,
   realpathSync,
   readdirSync,
-  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -28,6 +27,7 @@ import type {
   DesktopSessionStatus,
   DesktopSessionSummary,
 } from "./contract.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 interface ProjectMetadata extends DesktopProjectSummary {
   metadataVersion: 1;
@@ -122,7 +122,7 @@ function writeJsonAtomic(path: string, value: unknown): void {
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = null;
-    renameSync(temporary, path);
+    renameReplaceSync(temporary, path);
     if (process.platform !== "win32") {
       const directoryDescriptor = openSync(dirname(path), "r");
       try {

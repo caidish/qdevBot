@@ -10,13 +10,13 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse, stringify } from "yaml";
 import type { DesktopStationDriverEvidence } from "./contract.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 const MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const CLASS_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -92,7 +92,7 @@ function persistAsset(assetRoot: string, sourcePath: string, bytes: Buffer): { p
     writeFileSync(temporary, bytes, { flag: "wx", mode: 0o600 });
     const descriptor = openSync(temporary, "r");
     try { fsyncSync(descriptor); } finally { closeSync(descriptor); }
-    renameSync(temporary, target);
+    renameReplaceSync(temporary, target);
     chmodSync(target, 0o600);
   } catch (error) {
     rmSync(temporary, { force: true });

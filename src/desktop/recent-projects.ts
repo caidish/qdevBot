@@ -1,8 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import type { DesktopProjectSummary } from "./contract.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 export interface DesktopRecentProject {
   projectId: string;
@@ -47,7 +48,7 @@ export class DesktopRecentProjects {
     chmodSync(directory, 0o700);
     const temporary = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(records, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    renameSync(temporary, this.path);
+    renameReplaceSync(temporary, this.path);
     chmodSync(this.path, 0o600);
   }
 }

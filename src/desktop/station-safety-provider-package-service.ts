@@ -6,7 +6,6 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
-  renameSync,
   rmdirSync,
   unlinkSync,
   writeFileSync,
@@ -21,6 +20,7 @@ import {
   inspectReviewedStationSafetyProviderPackageSource,
   type ReviewedStationSafetyProviderPackageSourceSnapshot,
 } from "./station-safety-provider-package-loader.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -272,12 +272,12 @@ export class DesktopStationSafetyProviderPackageService {
         throw error;
       }
       assertProviderRoot();
-      renameSync(join(temporaryPath, "provider.mjs"), join(targetPath, "provider.mjs"));
+      renameReplaceSync(join(temporaryPath, "provider.mjs"), join(targetPath, "provider.mjs"));
       providerPublished = true;
       assertProviderRoot();
       this.faultInjector?.("after-provider-publish");
       assertProviderRoot();
-      renameSync(join(temporaryPath, "manifest.json"), join(targetPath, "manifest.json"));
+      renameReplaceSync(join(temporaryPath, "manifest.json"), join(targetPath, "manifest.json"));
       manifestPublished = true;
       assertProviderRoot();
       inspectReviewedStationSafetyProviderPackage({

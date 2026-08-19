@@ -8,11 +8,11 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DesktopStationSafetyReadback, DesktopStationSafetyStep } from "./station-safety-provider-registry.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 export type DesktopVirtualStateValue = string | number | boolean | null;
 
@@ -157,7 +157,7 @@ function writeJsonAtomic(path: string, value: unknown): void {
   } finally {
     closeSync(descriptor);
   }
-  renameSync(temporary, path);
+  renameReplaceSync(temporary, path);
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {

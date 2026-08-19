@@ -9,7 +9,6 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -36,6 +35,7 @@ import {
   simulatedStationControlDescriptor,
 } from "./simulated-station-provider.js";
 import type { DesktopImportedDriverCandidate } from "./station-import-preparation-service.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 export interface DesktopFrozenDriverSource {
   relativePath: string;
@@ -765,10 +765,10 @@ export class DesktopStationRegistry {
 
       for (const entry of readdirSync(temporaryPath)) {
         if (entry === "station.json") continue;
-        renameSync(join(temporaryPath, entry), join(stationPath, entry));
+        renameReplaceSync(join(temporaryPath, entry), join(stationPath, entry));
       }
       fsyncDirectory(stationPath);
-      renameSync(join(temporaryPath, "station.json"), join(stationPath, "station.json"));
+      renameReplaceSync(join(temporaryPath, "station.json"), join(stationPath, "station.json"));
       recordPublished = true;
       rmSync(temporaryPath, { recursive: true, force: false });
       fsyncDirectory(stationPath);
@@ -1150,7 +1150,7 @@ export class DesktopStationRegistry {
     try {
       writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
       fsyncFile(temporary);
-      renameSync(temporary, target);
+      renameReplaceSync(temporary, target);
       fsyncDirectory(stationPath);
     } catch (error) {
       rmSync(temporary, { force: true });

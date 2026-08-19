@@ -14,7 +14,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -748,6 +747,7 @@ if len(encoded.encode('utf-8')) > request['maxOutputBytes']:
 protocol.write(encoded + '\n')
 protocol.flush()
 `;
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
@@ -888,7 +888,7 @@ function writeSignedCapabilityRecord(path: string, key: Buffer, payload: unknown
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = null;
-    renameSync(temporary, path);
+    renameReplaceSync(temporary, path);
     chmodSync(path, 0o600);
     fsyncDirectory(directory);
   } finally {

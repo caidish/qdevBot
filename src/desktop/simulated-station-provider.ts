@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "./contract.js";
 import type { DesktopStationSafetyProvider } from "./station-safety-provider-registry.js";
@@ -63,6 +63,7 @@ class QDevBotSimulatedInstrument(Instrument):
             ),
         )
 `;
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 const PROVIDER_PROTOCOL_SOURCE = JSON.stringify({
   schemaVersion: "qdevbot.simulated-station-provider/1",
@@ -137,7 +138,7 @@ function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  renameSync(temporary, path);
+  renameReplaceSync(temporary, path);
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {

@@ -8,7 +8,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -17,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ModelConfig, ProviderConfig } from "../config.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 const DEFAULT_MODEL_CONFIG: ModelConfig = {
   defaultModel: "anthropic/claude-sonnet-4-5",
@@ -342,7 +342,7 @@ export class DesktopConfigService {
     } finally {
       closeSync(descriptor);
     }
-    renameSync(temporary, this.modelConfigPath);
+    renameReplaceSync(temporary, this.modelConfigPath);
     chmodSync(this.modelConfigPath, 0o600);
     if (process.platform !== "win32") {
       const directoryDescriptor = openSync(this.configDirectory, "r");

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import type { DesktopTutorialJourneyState, DesktopTutorialPhase } from "./contract.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 interface CorrelatedTutorialEvent {
   projectId: string;
@@ -68,7 +69,7 @@ function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  renameSync(temporary, path);
+  renameReplaceSync(temporary, path);
 }
 
 function parseState(value: unknown): DesktopTutorialJourneyState {

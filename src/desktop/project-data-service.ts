@@ -9,7 +9,6 @@ import {
   readFileSync,
   realpathSync,
   readdirSync,
-  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { DesktopDashboardLayout, DesktopDashboardTemplate, DesktopNotebookSummary } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 function within(root: string, candidate: string): boolean {
   const path = relative(root, candidate);
@@ -83,7 +83,7 @@ function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  renameSync(temporary, path);
+  renameReplaceSync(temporary, path);
 }
 
 export class DesktopProjectDataService {

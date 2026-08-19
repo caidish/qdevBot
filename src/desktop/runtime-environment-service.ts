@@ -8,7 +8,6 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -17,7 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import type { DesktopRuntimeFingerprint } from "./contract.js";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
-import { applyPrivateMode, isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
+import { applyPrivateMode, isolatedExecutablePath, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
 
 export type DesktopEnvironmentKind = "managed" | "conda" | "venv";
 
@@ -74,7 +73,7 @@ function writeJsonAtomic(path: string, value: unknown): void {
   applyPrivateMode(dirname(path), 0o700);
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  renameSync(temporary, path);
+  renameReplaceSync(temporary, path);
   applyPrivateMode(path, 0o600);
 }
 

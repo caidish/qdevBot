@@ -12,7 +12,6 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
-  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -26,7 +25,7 @@ import {
   type DesktopRuntimeEnvironmentSummary,
 } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
-import { hasCurrentUserOwnership } from "./platform-filesystem.js";
+import { hasCurrentUserOwnership, renameReplaceSync } from "./platform-filesystem.js";
 
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const MAX_BUNDLE_SOURCE_BYTES = 50 * 1024 * 1024;
@@ -158,7 +157,7 @@ export class DesktopDiagnosticsService {
       descriptor = null;
       if (existsSync(destination)) {
         if (!input.confirmOverwrite) throw new Error("Diagnostics export destination appeared before commit; retry with explicit overwrite confirmation.");
-        renameSync(temporary, destination);
+        renameReplaceSync(temporary, destination);
       } else {
         linkSync(temporary, destination);
         unlinkSync(temporary);

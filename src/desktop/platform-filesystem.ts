@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants, fsyncSync, openSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, constants, fsyncSync, openSync, renameSync, type Stats } from "node:fs";
 import { posix, win32 } from "node:path";
 
 /** Node only defines `O_NOFOLLOW` where the host has it. On Windows the
@@ -55,6 +55,32 @@ export function isolatedExecutablePath(
   return [directory, systemRoot, systemRoot && win32.join(systemRoot, "System32")]
     .filter((entry): entry is string => Boolean(entry))
     .join(win32.delimiter);
+}
+
+/** Windows cannot always replace a file that another process has open. Antivirus
+ * real-time scanning and the search indexer briefly hold freshly written files,
+ * so `MoveFileEx` returns EPERM/EACCES/EBUSY where POSIX rename would simply
+ * succeed. Retry those three codes on a short bounded schedule and let every
+ * other error through untouched, so a genuine failure still fails immediately.
+ * POSIX keeps the plain single-shot rename. */
+export function renameReplaceSync(source: string, target: string): void {
+  if (process.platform !== "win32") {
+    renameSync(source, target);
+    return;
+  }
+  const transient = new Set(["EPERM", "EACCES", "EBUSY"]);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(source, target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 9 || !code || !transient.has(code)) throw error;
+      // Synchronous backoff: these call sites are inside synchronous atomic
+      // write helpers, so there is no event loop to yield to.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(10 * 2 ** attempt, 200));
+    }
+  }
 }
 
 /** Resolve a Windows system binary under %SystemRoot% rather than through PATH.

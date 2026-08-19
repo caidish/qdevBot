@@ -7,7 +7,6 @@ import {
   openSync,
   readFileSync,
   realpathSync,
-  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -23,7 +22,7 @@ import {
   runDesktopProtocolConnection,
   type DesktopRequestHandler,
 } from "./server.js";
-import { applyPrivateMode, fsyncDirectory } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, renameReplaceSync } from "./platform-filesystem.js";
 
 export interface DesktopSupervisorServerOptions extends Omit<DesktopAdapterOptions, "emitEvent"> {
   runtimeDirectory?: string;
@@ -79,7 +78,7 @@ function writePidFile(runtimeDirectory: string, pidPath: string): void {
   } finally {
     closeSync(descriptor);
   }
-  renameSync(temporary, pidPath);
+  renameReplaceSync(temporary, pidPath);
   applyPrivateMode(pidPath, 0o600);
   fsyncDirectory(runtimeDirectory);
 }
@@ -103,7 +102,7 @@ function writeBuildFile(runtimeDirectory: string, buildPath: string, buildId: st
   } finally {
     closeSync(descriptor);
   }
-  renameSync(temporary, buildPath);
+  renameReplaceSync(temporary, buildPath);
   applyPrivateMode(buildPath, 0o600);
 }
 

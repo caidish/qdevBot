@@ -7,7 +7,6 @@ import {
   readFileSync,
   realpathSync,
   readdirSync,
-  renameSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -126,6 +125,7 @@ import {
 } from "./tutorial-journey-service.js";
 import { DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS } from "../mcp/instrmcp-adapter.js";
 import { isToolError } from "../hooks/reflection.js";
+import { renameReplaceSync } from "./platform-filesystem.js";
 
 function validateInstrMcpToolName(value: string): string {
   const name = value.trim();
@@ -1515,7 +1515,7 @@ export class DesktopAdapter {
           );
           if (existsSync(recoveryPath)) throw new Error("The recoverable Tutorial trash destination already exists.");
           await this.closeCurrentProject(false);
-          renameSync(projectPath, recoveryPath);
+          renameReplaceSync(projectPath, recoveryPath);
           this.recentProjects.remove(projectSummary.projectId, projectSummary.path);
           return this.success(request, { deleted: true, recoverable: true, recoveryPath }) as DesktopResponse<M>;
         }

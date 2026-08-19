@@ -15,7 +15,6 @@ import {
   readlinkSync,
   readdirSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -25,7 +24,7 @@ import {
 import { arch, homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
-import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
 
 export interface DesktopManagedRuntimeManifest {
   schemaVersion: 1;
@@ -310,9 +309,9 @@ export class DesktopManagedRuntimeService {
           this.verifyRelease(temporary, manifest);
           if (pathExists(releasePath)) {
             const quarantined = `${releasePath}.replaced-${Date.now()}-${randomUUID()}`;
-            renameSync(releasePath, quarantined);
+            renameReplaceSync(releasePath, quarantined);
           }
-          renameSync(temporary, releasePath);
+          renameReplaceSync(temporary, releasePath);
         } catch (error) {
           rmSync(temporary, { recursive: true, force: true });
           throw error;
@@ -380,16 +379,16 @@ export class DesktopManagedRuntimeService {
     try {
       if (pathExists(this.managedPath) && !lstatSync(this.managedPath).isSymbolicLink()) {
         if (!confirmedRepair) throw new Error("Managed runtime path is not an activation link; confirmed repair is required.");
-        renameSync(this.managedPath, `${this.managedPath}.backup-${Date.now()}`);
+        renameReplaceSync(this.managedPath, `${this.managedPath}.backup-${Date.now()}`);
       } else if (process.platform === "win32" && pathExists(this.managedPath)) {
         previousLink = `${this.managedPath}.previous-${randomUUID()}`;
-        renameSync(this.managedPath, previousLink);
+        renameReplaceSync(this.managedPath, previousLink);
       }
       try {
-        renameSync(temporaryLink, this.managedPath);
+        renameReplaceSync(temporaryLink, this.managedPath);
       } catch (error) {
         if (previousLink && pathExists(previousLink) && !pathExists(this.managedPath)) {
-          renameSync(previousLink, this.managedPath);
+          renameReplaceSync(previousLink, this.managedPath);
         }
         throw error;
       }
