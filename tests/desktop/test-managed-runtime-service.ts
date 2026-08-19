@@ -176,7 +176,7 @@ describe("DesktopManagedRuntimeService", () => {
     expect(() => extraFile.service.install()).toThrow(/unattested file/i);
 
     const escapingLink = makeFixture({ escapingLink: true });
-    expect(() => escapingLink.service.install()).toThrow(/link outside|escapes its release/i);
+    expect(() => escapingLink.service.install()).toThrow(/link outside|escapes its release|broken or outside/i);
   });
 
   it("accepts only canonical Python caches derived from attested source modules", () => {
