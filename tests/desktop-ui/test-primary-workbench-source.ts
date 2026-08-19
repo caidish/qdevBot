@@ -2,8 +2,9 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
 
-const repositoryRoot = resolve(new URL("../..", import.meta.url).pathname);
+const repositoryRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const pin = JSON.parse(readFileSync(join(repositoryRoot, "desktop/shell/UPSTREAM.json"), "utf8")) as { commit: string };
 const preparedRoot = realpathSync(resolve(
   process.env.QDEVBOT_SHELL_CACHE ?? join(repositoryRoot, ".cache/qdevbot-desktop-shell"),

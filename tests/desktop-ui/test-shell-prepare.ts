@@ -9,13 +9,14 @@ import {
   type PreparedStamp,
   verifyPreparedCompiledOutputs,
 } from "../desktop-codeoss/support/prepared-integrity.js";
+import { fileURLToPath } from "node:url";
 
 const steppedTest = test as typeof test & {
   step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
 };
 steppedTest.step = async (_title, body) => await body();
 
-const PREPARE = new URL("../../desktop/shell/prepare.mjs", import.meta.url).pathname;
+const PREPARE = fileURLToPath(new URL("../../desktop/shell/prepare.mjs", import.meta.url));
 const PIN = new URL("../../desktop/shell/UPSTREAM.json", import.meta.url);
 const SERIES = new URL("../../desktop/shell/patches/series", import.meta.url);
 

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { packageMacOS } from "../../desktop/shell/package-macos.mjs";
 import { preparedSourceSha256 } from "../../desktop/shell/integrity.mjs";
 import { readManagedRuntimeBuildLock } from "../../desktop/runtime/build-managed-runtime.mjs";
+import { fileURLToPath } from "node:url";
 
 let temporaryRoots: string[] = [];
 afterEach(() => {
@@ -88,7 +89,7 @@ function fixture() {
   const commit = "a".repeat(40);
   const tree = join(cacheDir, `vscode-${commit}`);
   const pinPath = join(repoRoot, "desktop", "shell", "UPSTREAM.json");
-  const policyPath = new URL("../../desktop/shell/extensions.allowlist.json", import.meta.url).pathname;
+  const policyPath = fileURLToPath(new URL("../../desktop/shell/extensions.allowlist.json", import.meta.url));
   const overlayPath = join(repoRoot, "desktop", "shell", "product.qdevbot.json");
   const seriesPath = join(repoRoot, "desktop", "shell", "patches", "series");
   const overlay = JSON.stringify({ applicationName: "qdevbot-desktop" });

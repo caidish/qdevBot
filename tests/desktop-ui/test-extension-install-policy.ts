@@ -22,8 +22,9 @@ import {
   findForbiddenExtensionArgument,
   loadExtensionPolicy,
 } from "../../desktop/shell/extension-policy.mjs";
+import { fileURLToPath } from "node:url";
 
-const POLICY = new URL("../../desktop/shell/extensions.allowlist.json", import.meta.url).pathname;
+const POLICY = fileURLToPath(new URL("../../desktop/shell/extensions.allowlist.json", import.meta.url));
 let temporaryRoots: string[] = [];
 
 afterEach(() => {

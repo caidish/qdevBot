@@ -2,8 +2,9 @@ import { readdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
 
-const sourceRoot = resolve(new URL("../../desktop/webview/src", import.meta.url).pathname);
+const sourceRoot = resolve(fileURLToPath(new URL("../../desktop/webview/src", import.meta.url)));
 
 type InventoryEntry = {
   file: string;

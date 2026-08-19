@@ -7,6 +7,7 @@ import { _electron as electron, expect, test as base, type ElectronApplication, 
 // @ts-expect-error verified production ESM helper
 import { preparedSourceSha256, sha256File, sha256Text } from "../../../desktop/shell/integrity.mjs";
 import { type PreparedStamp, verifyPreparedCompiledOutputs } from "./prepared-integrity.js";
+import { fileURLToPath } from "node:url";
 
 const EXPECTED_PATCHES = [
   "0001-qdevbot-build-info.patch",
@@ -57,7 +58,7 @@ type Fixtures = {
 };
 
 function repositoryRoot(): string {
-  return resolve(new URL("../../..", import.meta.url).pathname);
+  return resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 }
 
 function sameRecord(left: Record<string, string> | undefined, right: Record<string, string>): boolean {

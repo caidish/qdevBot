@@ -1,9 +1,9 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 function repositoryRoot(): string {
-  return resolve(new URL("../../..", import.meta.url).pathname);
+  return resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 }
 
 export function preparedCompiledPath(relativePath: string): string {
