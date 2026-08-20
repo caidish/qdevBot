@@ -5,17 +5,26 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { DesktopRuntimeEnvironmentService, resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
+import { DesktopRuntimeEnvironmentService, pythonForEnvironment, resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
+import type { DesktopEnvironmentKind } from "../../src/desktop/runtime-environment-service.js";
 import { expectPrivateMode } from "./posix-support.js";
 import { describePosixOnly } from "./posix-support.js";
 
-function makeEnvironment(root: string, name: string): string {
+/**
+ * Builds the layout the host platform actually uses. POSIX puts the interpreter
+ * at <env>/bin/python whatever the kind; Windows splits them, keeping python.exe
+ * at the Conda environment root and under Scripts for a venv. The kind is
+ * therefore a parameter rather than something inferred from the directory name,
+ * which is what previously made one shared helper look impossible.
+ */
+function makeEnvironment(root: string, name: string, kind: DesktopEnvironmentKind = "conda"): string {
   const path = join(root, name);
-  mkdirSync(join(path, "bin"), { recursive: true });
+  const python = pythonForEnvironment(path, kind);
+  mkdirSync(dirname(python), { recursive: true });
   mkdirSync(join(path, "qcodes", "dist", "schemas"), { recursive: true });
-  writeFileSync(join(path, "bin", "python"), "#!/bin/sh\n", "utf8");
+  writeFileSync(python, "#!/bin/sh\n", "utf8");
   writeFileSync(join(path, "qcodes", "dist", "schemas", "station-template.schema.json"), "{}\n", "utf8");
-  chmodSync(join(path, "bin", "python"), 0o700);
+  if (process.platform !== "win32") chmodSync(python, 0o700);
   return path;
 }
 
@@ -134,14 +143,13 @@ function makeFingerprintService(root: string, conda: string, overrides: Construc
   return service;
 }
 
-// POSIX-only fixtures. makeEnvironment builds <env>/bin/python and the managed
-// release test builds the bin/python shell shim plus a venv/bin/python symlink.
-// Windows uses a different layout entirely — venv\\Scripts\\python.exe with no shim,
-// and Conda puts python.exe at the environment root rather than under Scripts — so
-// these fixtures describe a layout the Windows code path correctly refuses.
-// Windows coverage for resolveSelectedPythonLayout and Conda/venv discovery still
-// has to be written against real Windows-shaped fixtures; see TODO.md.
-describePosixOnly("DesktopRuntimeEnvironmentService", () => {
+// The packaged managed runtime is the one layout with no shared shape: POSIX
+// activates it through a bin/python shell shim that execs a venv/bin/python
+// symlink into the base prefix, while Windows has no shim at all and keeps a
+// real python.exe inside venv\\Scripts. resolveSelectedPythonLayout accepts each
+// on its own terms, so each gets its own fixture rather than one bent to cover
+// both. Everything below this pair is shape-independent and runs on both.
+describePosixOnly("DesktopRuntimeEnvironmentService managed layout", () => {
   it("recognizes only the exact packaged managed-runtime launcher layout", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-layout-"));
     const release = join(root, "release");
@@ -175,10 +183,49 @@ describePosixOnly("DesktopRuntimeEnvironmentService", () => {
     });
   });
 
+});
+
+describe.runIf(process.platform === "win32")("DesktopRuntimeEnvironmentService managed layout on Windows", () => {
+  it("recognizes only the exact packaged managed-runtime layout", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-layout-"));
+    const release = join(root, "release");
+    mkdirSync(join(release, "venv", "Scripts"), { recursive: true });
+    mkdirSync(join(release, "python"), { recursive: true });
+    writeFileSync(join(release, "venv", "pyvenv.cfg"), "relocatable = true\nversion_info = 3.12.12\n", "utf8");
+    // Windows keeps a real interpreter inside the venv instead of a symlink to
+    // the base prefix, which is why the containment check below is against the
+    // venv rather than against python/.
+    writeFileSync(join(release, "venv", "Scripts", "python.exe"), "python\n", "utf8");
+    // A junction, not a symlink: Windows grants junction creation to an
+    // unprivileged process, and the packaged runtime is activated through one.
+    symlinkSync(release, join(root, "managed"), "junction");
+
+    const requested = join(root, "managed", "venv", "Scripts", "python.exe");
+    expect(resolveSelectedPythonLayout(requested)).toEqual({
+      declaredRootRealPath: realpathSync(release),
+      prefixRealPath: realpathSync(join(release, "venv")),
+      invocationPath: join(realpathSync(join(release, "venv")), "Scripts", "python.exe"),
+      executableRealPath: realpathSync(join(release, "venv", "Scripts", "python.exe")),
+      managedBasePrefixRealPath: realpathSync(join(release, "python")),
+      managedRelocatable: true,
+    });
+
+    // There is no shim to break here, so the layout itself is what decides:
+    // remove the base prefix and the release stops qualifying as managed.
+    rmSync(join(release, "python"), { recursive: true });
+    expect(resolveSelectedPythonLayout(requested)).toMatchObject({
+      declaredRootRealPath: realpathSync(release),
+      prefixRealPath: realpathSync(release),
+      managedRelocatable: false,
+    });
+  });
+});
+
+describe("DesktopRuntimeEnvironmentService", () => {
   it("discovers managed, Conda, and venv candidates and reports exact compatibility", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
     const conda = makeEnvironment(root, "conda-env");
-    const venv = makeEnvironment(root, "venv");
+    const venv = makeEnvironment(root, "venv", "venv");
     const service = new DesktopRuntimeEnvironmentService({
       configDirectory: join(root, "config"),
       managedEnvironmentPath: join(root, "managed-missing"),
@@ -211,7 +258,7 @@ describePosixOnly("DesktopRuntimeEnvironmentService", () => {
       schemaVersion: 1,
       selected: { kind: "conda", path: conda },
     });
-    expect(service.getSelectedPythonPath()).toBe(join(conda, "bin", "python"));
+    expect(service.getSelectedPythonPath()).toBe(pythonForEnvironment(conda, "conda"));
   });
 
   it("defaults to the managed runtime instead of silently selecting a discovered environment", () => {
@@ -233,7 +280,7 @@ describePosixOnly("DesktopRuntimeEnvironmentService", () => {
 
   it("blocks incompatible selection and surfaces all missing runtime packages", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
-    const venv = makeEnvironment(root, "venv");
+    const venv = makeEnvironment(root, "venv", "venv");
     const service = new DesktopRuntimeEnvironmentService({
       configDirectory: join(root, "config"),
       managedEnvironmentPath: join(root, "managed"),
@@ -294,8 +341,8 @@ describePosixOnly("DesktopRuntimeEnvironmentService", () => {
     expect(first).toMatchObject({
       schemaVersion: "qdevbot.runtime-fingerprint/1",
       fingerprintHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-      environment: { kind: "conda", path: conda, pythonPath: join(conda, "bin", "python") },
-      python: { executableSha256: fileHash(join(conda, "bin", "python")), version: "3.13.5" },
+      environment: { kind: "conda", path: conda, pythonPath: pythonForEnvironment(conda, "conda") },
+      python: { executableSha256: fileHash(pythonForEnvironment(conda, "conda")), version: "3.13.5" },
       qcodesSchema: { sha256: fileHash(join(conda, "qcodes", "dist", "schemas", "station-template.schema.json")) },
       dependencies: [
         expect.objectContaining({ requirement: "pyvisa>=1.14", satisfied: true }),
@@ -304,7 +351,7 @@ describePosixOnly("DesktopRuntimeEnvironmentService", () => {
     });
     expect(reordered.fingerprintHash).toBe(first.fingerprintHash);
     expect(reordered.createdAt).not.toBe("");
-    expect(runner).toHaveBeenLastCalledWith(join(conda, "bin", "python"), ["pyvisa>=1.14", "qcodes==0.56.0"]);
+    expect(runner).toHaveBeenLastCalledWith(pythonForEnvironment(conda, "conda"), ["pyvisa>=1.14", "qcodes==0.56.0"]);
     expect(() => service.fingerprint(["https://example.invalid/package.whl"])).toThrow(/package requirement/i);
   });
 
