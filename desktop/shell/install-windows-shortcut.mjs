@@ -185,10 +185,27 @@ namespace QDevBotShortcut {
 `;
 }
 
-function startMenuProgramsDirectory() {
-  const appData = process.env.APPDATA;
-  if (!appData) throw new Error("APPDATA is not set; cannot locate the Start Menu.");
-  return join(appData, "Microsoft", "Windows", "Start Menu", "Programs");
+/**
+ * Asks Windows where these folders are instead of assembling them from APPDATA
+ * or USERPROFILE. Both are routinely redirected — by OneDrive, by roaming
+ * profiles, by group policy — and a shortcut written to the assembled path on
+ * such a machine lands somewhere the user never looks while the tool reports
+ * success.
+ */
+function shellFolders() {
+  const stdout = execFileSync(powershellExecutable(), [
+    "-NoProfile", "-NonInteractive", "-Command",
+    "[pscustomobject]@{"
+    + " programs = [Environment]::GetFolderPath('Programs');"
+    + " desktop = [Environment]::GetFolderPath('Desktop') } | ConvertTo-Json -Compress",
+  ], { encoding: "utf8" });
+  const folders = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
+  for (const name of ["programs", "desktop"]) {
+    if (typeof folders[name] !== "string" || folders[name].length === 0) {
+      throw new Error(`Windows did not report a ${name} folder.`);
+    }
+  }
+  return folders;
 }
 
 export function installWindowsShortcut(options = {}) {
@@ -208,50 +225,70 @@ export function installWindowsShortcut(options = {}) {
   const executable = join(appPath, `${product.nameLong}.exe`);
   if (!existsSync(executable)) throw new Error(`Packaged executable is missing: ${executable}`);
 
-  const linkPath = join(startMenuProgramsDirectory(), `${product.win32ShellNameShort}.lnk`);
+  const folders = shellFolders();
+  const fileName = `${product.win32ShellNameShort}.lnk`;
+  const everyLocation = [
+    { location: "start-menu", linkPath: join(folders.programs, fileName) },
+    { location: "desktop", linkPath: join(folders.desktop, fileName) },
+  ];
 
   if (options.remove) {
-    const existed = existsSync(linkPath);
-    if (existed) rmSync(linkPath);
-    return { removed: true, existed, linkPath };
+    // Clears every location this tool can write rather than only the ones the
+    // current flags name, so --remove cannot leave a stale copy behind that
+    // still points at a package the user believes they uninstalled.
+    return {
+      removed: true,
+      entries: everyLocation.map(({ location, linkPath }) => {
+        const existed = existsSync(linkPath);
+        if (existed) rmSync(linkPath);
+        return { location, linkPath, existed };
+      }),
+    };
   }
+
+  // The Start Menu entry is the one Windows maps toasts through, so it is
+  // always written; the Desktop copy is convenience and stays opt-in.
+  const wanted = everyLocation.filter(({ location }) => location === "start-menu" || options.desktop);
 
   const scriptDir = mkdtempSync(join(tmpdir(), "qdevbot-shortcut-"));
   const scriptPath = join(scriptDir, "install-shortcut.ps1");
-  let reported;
+  const entries = [];
   try {
     writeFileSync(scriptPath, shortcutScript(), "utf8");
-    const stdout = execFileSync(powershellExecutable(), [
-      "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-      "-File", scriptPath,
-      "-LinkPath", linkPath,
-      "-Target", executable,
-      "-WorkingDirectory", appPath,
-      "-Description", product.nameLong,
-      "-Aumid", product.win32AppUserModelId,
-    ], { encoding: "utf8" });
-    reported = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
+    for (const { location, linkPath } of wanted) {
+      const stdout = execFileSync(powershellExecutable(), [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", scriptPath,
+        "-LinkPath", linkPath,
+        "-Target", executable,
+        "-WorkingDirectory", appPath,
+        "-Description", product.nameLong,
+        "-Aumid", product.win32AppUserModelId,
+      ], { encoding: "utf8" });
+      const reported = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
+
+      // A shortcut that exists but carries the wrong id is the failure this
+      // whole step exists to prevent, and it is invisible from the desktop.
+      if (reported.aumid !== product.win32AppUserModelId) {
+        throw new Error(
+          `The ${location} shortcut was written without the expected AppUserModelID:`
+          + ` expected ${JSON.stringify(product.win32AppUserModelId)}, read back ${JSON.stringify(reported.aumid)}.`,
+        );
+      }
+      if (resolve(reported.target) !== resolve(executable)) {
+        throw new Error(
+          `The ${location} shortcut points somewhere else: expected ${executable}, read back ${reported.target}.`,
+        );
+      }
+      entries.push({ location, linkPath });
+    }
   } finally {
     rmSync(scriptDir, { recursive: true, force: true });
   }
 
-  // A shortcut that exists but carries the wrong id is the failure this whole
-  // step exists to prevent, and it is invisible from the desktop.
-  if (reported.aumid !== product.win32AppUserModelId) {
-    throw new Error(
-      `Start Menu shortcut was written without the expected AppUserModelID:`
-      + ` expected ${JSON.stringify(product.win32AppUserModelId)}, read back ${JSON.stringify(reported.aumid)}.`,
-    );
-  }
-  if (resolve(reported.target) !== resolve(executable)) {
-    throw new Error(
-      `Start Menu shortcut points somewhere else: expected ${executable}, read back ${reported.target}.`,
-    );
-  }
-
   return {
     removed: false,
-    linkPath,
+    entries,
     target: executable,
     appUserModelId: product.win32AppUserModelId,
   };
@@ -260,17 +297,24 @@ export function installWindowsShortcut(options = {}) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
     const args = process.argv.slice(2);
-    const known = new Set(["--remove"]);
+    const known = new Set(["--remove", "--desktop"]);
     const unknown = args.find((argument) => !known.has(argument));
     if (unknown) throw new Error(`Unknown argument: ${unknown}`);
 
-    const result = installWindowsShortcut({ remove: args.includes("--remove") });
+    const result = installWindowsShortcut({
+      remove: args.includes("--remove"),
+      desktop: args.includes("--desktop"),
+    });
     if (result.removed) {
-      console.log(`[install-windows-shortcut] ${result.existed ? "removed" : "already absent"}: ${result.linkPath}`);
+      for (const entry of result.entries) {
+        console.log(`[install-windows-shortcut] ${entry.existed ? "removed" : "already absent"} (${entry.location}): ${entry.linkPath}`);
+      }
     } else {
-      console.log(`[install-windows-shortcut] shortcut: ${result.linkPath}`);
-      console.log(`[install-windows-shortcut] target:   ${result.target}`);
-      console.log(`[install-windows-shortcut] aumid:    ${result.appUserModelId} (read back from the saved file)`);
+      for (const entry of result.entries) {
+        console.log(`[install-windows-shortcut] ${entry.location}: ${entry.linkPath}`);
+      }
+      console.log(`[install-windows-shortcut] target: ${result.target}`);
+      console.log(`[install-windows-shortcut] aumid:  ${result.appUserModelId} (read back from every saved file)`);
     }
   } catch (error) {
     console.error(`[install-windows-shortcut] FAILED: ${error instanceof Error ? error.message : String(error)}`);
