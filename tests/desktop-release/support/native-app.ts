@@ -168,10 +168,18 @@ export type IsolatedSupervisorProcess = {
 function attestedProcess(pid: number): { ownedByCurrentUser: boolean; command: string } | null {
   if (process.platform === "win32") {
     const script = [
+      // PowerShell writes stdout in the console code page, and this host's
+      // machine name is not ASCII, so the default encoding turned the owner
+      // into mojibake that could never match.
+      "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
       `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue`,
       "if (-not $p) { exit 3 }",
-      "$o = Invoke-CimMethod -InputObject $p -MethodName GetOwner",
-      "[pscustomobject]@{ user = ($o.Domain + '\\' + $o.User); command = $p.CommandLine } | ConvertTo-Json -Compress",
+      // Compare SIDs, not names. A SID is ASCII and locale-independent, and it
+      // is the identity Windows actually authorises against; domain\\user is a
+      // display form that varies with language and can be ambiguous.
+      "$sid = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid",
+      "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+      "[pscustomobject]@{ owned = ($sid -eq $me); command = $p.CommandLine } | ConvertTo-Json -Compress",
     ].join("; ");
     let stdout: string;
     try {
@@ -184,10 +192,8 @@ function attestedProcess(pid: number): { ownedByCurrentUser: boolean; command: s
       return null;
     }
     const reported = JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!);
-    const expectedUser = `${process.env.USERDOMAIN ?? ""}\\${process.env.USERNAME ?? ""}`;
     return {
-      ownedByCurrentUser: typeof reported.user === "string"
-        && reported.user.toLowerCase() === expectedUser.toLowerCase(),
+      ownedByCurrentUser: reported.owned === true,
       command: typeof reported.command === "string" ? reported.command : "",
     };
   }
