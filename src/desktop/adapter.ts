@@ -2116,11 +2116,11 @@ export class DesktopAdapter {
           }) as DesktopResponse<M>;
         }
         case "runtime.managed.status":
-          return this.success(request, { runtime: this.managedRuntimeService.status() }) as DesktopResponse<M>;
+          return this.success(request, { runtime: await this.managedRuntimeService.status() }) as DesktopResponse<M>;
         case "runtime.managed.install": {
           this.assertRuntimeInactive("installing or repairing the managed runtime");
           const payload = request.payload as DesktopRequest<"runtime.managed.install">["payload"];
-          const runtime = this.managedRuntimeService.install(payload);
+          const runtime = await this.managedRuntimeService.install(payload);
           const environment = this.runtimeEnvironmentService.select("managed", runtime.managedPath);
           this.revalidateStationProbeRuntime();
           return this.success(request, { runtime, environment }) as DesktopResponse<M>;
