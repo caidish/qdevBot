@@ -18,6 +18,7 @@ import { _electron as electron, expect, test as base, type ElectronApplication, 
 import { discoverNestedJupyterLabFrame, discoverPrimaryWorkbenchFrame } from "./frame-discovery.js";
 import { startReleaseModelFixture, type ReleaseModelFixture } from "./model-fixture.js";
 import { terminateManagedJupyterServer } from "./native-faults.js";
+import { isolatedExecutablePath, platformSystemEnvironment, windowsSystemExecutable } from "../../../src/desktop/platform-filesystem.js";
 
 type NativeFixtures = {
   appWindow: Page;
@@ -38,6 +39,7 @@ function requireEnv(name: string): string {
 
 export function packagedExecutable(): string {
   const appPath = packagedApplicationPath();
+  if (process.platform === "win32") return packagedWindowsExecutable(appPath);
   const macOSDirectory = realpathSync(resolve(appPath, "Contents/MacOS"));
   if (!isInside(appPath, macOSDirectory)) throw new Error(`Packaged MacOS directory escapes its .app: ${macOSDirectory}`);
   const candidates = readdirSync(macOSDirectory)
@@ -53,12 +55,46 @@ export function packagedExecutable(): string {
   return executable;
 }
 
+/**
+ * The packaged Windows executable. There is no Contents/MacOS to scan and the
+ * package directory holds several executables, so the name comes from the
+ * product manifest the package itself ships rather than from elimination. X_OK
+ * is not asserted: Windows decides executability by extension, and accessSync
+ * reports every readable file as executable there.
+ */
+function packagedWindowsExecutable(appPath: string): string {
+  const product = JSON.parse(readFileSync(packagedProductManifestPath(appPath), "utf8"));
+  if (typeof product.nameLong !== "string" || product.nameLong.length === 0) {
+    throw new Error("Packaged product.json has no usable nameLong");
+  }
+  const executable = realpathSync(resolve(appPath, `${product.nameLong}.exe`));
+  if (!isInside(appPath, executable)) {
+    throw new Error(`Packaged executable escapes its application directory: ${executable}`);
+  }
+  const info = lstatSync(executable);
+  if (!info.isFile() || info.isSymbolicLink()) {
+    throw new Error(`Packaged executable is not a regular file: ${executable}`);
+  }
+  return executable;
+}
+
 export function packagedApplicationPath(): string {
   const path = realpathSync(resolve(requireEnv("QDEVBOT_DESKTOP_APP_PATH")));
-  if (!path.endsWith(".app") || !statSync(path).isDirectory()) {
-    throw new Error(`QDEVBOT_DESKTOP_APP_PATH must name the real packaged .app: ${path}`);
+  if (!statSync(path).isDirectory()) {
+    throw new Error(`QDEVBOT_DESKTOP_APP_PATH must name the packaged application directory: ${path}`);
   }
+  // A macOS package announces itself with the .app suffix. A Windows package is
+  // an ordinary directory, so the marker is the product manifest it ships —
+  // which is also the only place the executable's name is recorded.
+  const marker = process.platform === "win32"
+    ? existsSync(packagedProductManifestPath(path))
+    : path.endsWith(".app");
+  if (!marker) throw new Error(`QDEVBOT_DESKTOP_APP_PATH must name the real packaged application: ${path}`);
   return path;
+}
+
+function packagedProductManifestPath(appPath: string): string {
+  return resolve(appPath, "resources", "app", "product.json");
 }
 
 export function rejectDevelopmentWindow(page: Page) {
@@ -111,6 +147,53 @@ export type IsolatedSupervisorProcess = {
 };
 
 /** Reads the daemon attestation without using a product RPC and fails closed on any ownership ambiguity. */
+/**
+ * Owner and command line for a live process, or null when it is already gone.
+ *
+ * POSIX gets both from one ps call. Windows keeps them apart — the command line
+ * on Win32_Process, the owner behind that class's GetOwner method — so both are
+ * fetched through CIM and returned in the same shape the caller already used.
+ */
+function attestedProcess(pid: number): { ownedByCurrentUser: boolean; command: string } | null {
+  if (process.platform === "win32") {
+    const script = [
+      `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue`,
+      "if (-not $p) { exit 3 }",
+      "$o = Invoke-CimMethod -InputObject $p -MethodName GetOwner",
+      "[pscustomobject]@{ user = ($o.Domain + '\\' + $o.User); command = $p.CommandLine } | ConvertTo-Json -Compress",
+    ].join("; ");
+    let stdout: string;
+    try {
+      stdout = execFileSync(
+        windowsSystemExecutable("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+        ["-NoProfile", "-NonInteractive", "-Command", script],
+        { encoding: "utf8" },
+      );
+    } catch {
+      return null;
+    }
+    const reported = JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!);
+    const expectedUser = `${process.env.USERDOMAIN ?? ""}\\${process.env.USERNAME ?? ""}`;
+    return {
+      ownedByCurrentUser: typeof reported.user === "string"
+        && reported.user.toLowerCase() === expectedUser.toLowerCase(),
+      command: typeof reported.command === "string" ? reported.command : "",
+    };
+  }
+  let processLine: string;
+  try {
+    processLine = execFileSync("/bin/ps", ["-p", String(pid), "-o", "uid=", "-o", "command="], { encoding: "utf8" }).trim();
+  } catch {
+    return null;
+  }
+  const match = processLine.match(/^(\d+)\s+([\s\S]+)$/);
+  if (!match) throw new Error(`Could not attest Desktop supervisor process ${pid}`);
+  return {
+    ownedByCurrentUser: typeof process.getuid !== "function" || Number(match[1]) === process.getuid(),
+    command: match[2],
+  };
+}
+
 export function readIsolatedSupervisorProcess(
   releaseHome: string,
   expectedApplicationPath = packagedApplicationPath(),
@@ -125,7 +208,10 @@ export function readIsolatedSupervisorProcess(
   const pidPath = join(parent, "qdevbot-desktop.pid");
   if (!existsSync(pidPath)) return null;
   const info = lstatSync(pidPath);
-  if (info.isSymbolicLink() || !info.isFile() || info.size > 32 || (info.mode & 0o077) !== 0) {
+  // Windows reports 0666 for every file it did not mark read-only, so the
+  // group/other check would reject a correctly written attestation there.
+  const groupOrOtherReadable = process.platform !== "win32" && (info.mode & 0o077) !== 0;
+  if (info.isSymbolicLink() || !info.isFile() || info.size > 32 || groupOrOtherReadable) {
     throw new Error(`Desktop supervisor PID attestation must be a private regular file: ${pidPath}`);
   }
   assertCurrentUser(pidPath, "Desktop supervisor PID attestation");
@@ -136,20 +222,19 @@ export function readIsolatedSupervisorProcess(
   const pid = Number(rawPid.trim());
   if (!Number.isSafeInteger(pid) || pid === process.pid) throw new Error(`Refusing unsafe Desktop supervisor PID: ${pid}`);
 
-  let processLine: string;
-  try {
-    processLine = execFileSync("/bin/ps", ["-p", String(pid), "-o", "uid=", "-o", "command="], { encoding: "utf8" }).trim();
-  } catch {
-    return null;
-  }
-  const match = processLine.match(/^(\d+)\s+([\s\S]+)$/);
-  if (!match) throw new Error(`Could not attest Desktop supervisor process ${pid}`);
-  if (typeof process.getuid === "function" && Number(match[1]) !== process.getuid()) {
+  const attested = attestedProcess(pid);
+  if (!attested) return null;
+  if (!attested.ownedByCurrentUser) {
     throw new Error(`Desktop supervisor process ${pid} is not owned by the current user`);
   }
-  const command = match[2];
+  const command = attested.command;
   const appRoot = realpathSync(resolve(expectedApplicationPath));
-  if (!appRoot.endsWith(".app") || !command.startsWith(`${appRoot}/`) || !command.includes("--mode desktop-supervisor")) {
+  // macOS reports the executable inside the .app unquoted; Windows reports the
+  // package's exe quoted, because its path contains spaces.
+  const insidePackage = process.platform === "win32"
+    ? command.startsWith(`"${appRoot}\\`) || command.startsWith(`${appRoot}\\`)
+    : appRoot.endsWith(".app") && command.startsWith(`${appRoot}/`);
+  if (!insidePackage || !command.includes("--mode desktop-supervisor")) {
     throw new Error(`PID ${pid} is not the packaged QDevBot Desktop supervisor`);
   }
   return { pid, command };
@@ -232,7 +317,20 @@ export async function launchPackagedApplication(releaseHome: string, extraArgume
     HOME: releaseHome,
     QDEVBOT_HOME: join(releaseHome, ".qdevbot"),
     TMPDIR: join(releaseHome, "tmp"),
-    PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+    // The literal POSIX list this replaced left Windows without System32, so
+    // the app could not resolve a single system binary. isolatedExecutablePath
+    // already owns the correct minimal list for each platform.
+    PATH: isolatedExecutablePath(executablePath),
+    // Windows finds the profile and the system directories under its own names;
+    // HOME alone would let the app write outside the release HOME. TEMP and TMP
+    // are re-pinned afterwards because the helper copies them from this process.
+    ...(process.platform === "win32"
+      ? {
+        ...platformSystemEnvironment(releaseHome),
+        TEMP: join(releaseHome, "tmp"),
+        TMP: join(releaseHome, "tmp"),
+      }
+      : {}),
   });
   return electron.launch({
     executablePath,
@@ -274,6 +372,12 @@ export async function reopenWindowThroughLaunchServices(
     : null;
   if (total === 1 && !existing) throw new Error("LaunchServices reopen could not resolve the hidden native window");
   const created = existing ? null : nativeApp.waitForEvent("window", { timeout: 30_000 });
+  // LaunchServices reopen has no Windows counterpart: reactivating a running
+  // app from the shell is a macOS lifecycle event with no equivalent contract
+  // here. Fail by name rather than through a missing /usr/bin/open.
+  if (process.platform !== "darwin") {
+    throw new Error("LaunchServices reopen is a macOS lifecycle contract and has no Windows equivalent.");
+  }
   execFileSync("/usr/bin/open", [
     ...(options.newApplicationInstance === false ? [] : ["-n"]),
     packagedApplicationPath(),
