@@ -4,6 +4,7 @@ import { constants, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
+import Database from "better-sqlite3";
 import { launchPackagedApplication, packagedAppRoot, packagedExecutable, packagedResourcesPath, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
 import { captureEarliestNativeFrames } from "../support/native-first-frame.js";
 import {
@@ -47,20 +48,27 @@ const STOCK_SHORTCUTS = [
   ["Meta+K", "Meta+S"], ["Meta+K", "Meta+T"],
 ] as const;
 
+// Seeds the Code - OSS state database this oracle expects to find on a cold
+// launch. It used to shell out to /usr/bin/sqlite3, which does not exist on
+// Windows and is not something the product depends on anywhere; better-sqlite3
+// is already a dependency of this repository, so the fixture now writes the
+// same rows through it and needs no external tool on either platform.
 function seedColdRestore(home: string): void {
   const storage = join(home, "u", "User", "globalStorage");
   mkdirSync(storage, { recursive: true, mode: 0o700 });
-  execFileSync("/usr/bin/sqlite3", [join(storage, "state.vscdb")], {
-    input: [
-      "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);",
-      "INSERT INTO ItemTable(key,value) VALUES('memento/workbench.parts.editor','{\"editors\":[{\"typeId\":\"qdevbot.workspace\",\"resource\":\"qdevbot://workspace\"},{\"typeId\":\"workbench.editors.textResourceEditorInput\",\"resource\":\"file:///tmp/stock.txt\"}]}');",
-      "INSERT INTO ItemTable(key,value) VALUES('workbench.panel.pinnedPanels','[{\"id\":\"workbench.panel.terminal\"}]');",
-      "INSERT INTO ItemTable(key,value) VALUES('workbench.activity.pinnedViewlets2','[{\"id\":\"workbench.view.explorer\"},{\"id\":\"workbench.view.extensions\"}]');",
-      "INSERT INTO ItemTable(key,value) VALUES('qdevbot.primaryWorkbench.restore','{\"projectId\":\"missing-cold-project\",\"experimentId\":\"legacy\",\"sessionId\":\"legacy\"}');",
-    ].join("\n"),
-    encoding: "utf8",
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const database = new Database(join(storage, "state.vscdb"));
+  try {
+    database.exec("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);");
+    const insert = database.prepare("INSERT INTO ItemTable(key,value) VALUES(?,?)");
+    for (const [key, value] of [
+      ["memento/workbench.parts.editor", '{"editors":[{"typeId":"qdevbot.workspace","resource":"qdevbot://workspace"},{"typeId":"workbench.editors.textResourceEditorInput","resource":"file:///tmp/stock.txt"}]}'],
+      ["workbench.panel.pinnedPanels", '[{"id":"workbench.panel.terminal"}]'],
+      ["workbench.activity.pinnedViewlets2", '[{"id":"workbench.view.explorer"},{"id":"workbench.view.extensions"}]'],
+      ["qdevbot.primaryWorkbench.restore", '{"projectId":"missing-cold-project","experimentId":"legacy","sessionId":"legacy"}'],
+    ]) insert.run(key, value);
+  } finally {
+    database.close();
+  }
 }
 
 function seedMaliciousExtension(extensionRoot: string, sentinel: string, id: string): void {
