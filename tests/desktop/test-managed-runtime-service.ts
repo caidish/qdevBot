@@ -124,11 +124,11 @@ function makeFixture(options: {
 }
 
 describe("DesktopManagedRuntimeService", () => {
-  it("installs an exact release and activates it through an atomic managed link", () => {
+  it("installs an exact release and activates it through an atomic managed link", async () => {
     const fixture = makeFixture();
 
-    expect(fixture.service.status()).toMatchObject({ state: "not-installed", versions: {} });
-    const installed = fixture.service.install();
+    expect(await fixture.service.status()).toMatchObject({ state: "not-installed", versions: {} });
+    const installed = await fixture.service.install();
 
     expect(installed).toMatchObject({
       state: "ready",
@@ -142,28 +142,28 @@ describe("DesktopManagedRuntimeService", () => {
     expect(fixture.service.install()).toMatchObject({ state: "ready", releasePath: installed.releasePath });
   });
 
-  it("fails closed when the packaged archive does not match its manifest", () => {
+  it("fails closed when the packaged archive does not match its manifest", async () => {
     const fixture = makeFixture();
     writeFileSync(fixture.archivePath, "tampered", "utf8");
 
-    expect(() => fixture.service.install()).toThrow(/archive hash/i);
-    expect(fixture.service.status().state).toBe("not-installed");
+    await expect(fixture.service.install()).rejects.toThrow(/archive hash/i);
+    expect(await fixture.service.status().state).toBe("not-installed");
   });
 
-  it("requires explicit confirmation to replace a damaged release and quarantines it", () => {
+  it("requires explicit confirmation to replace a damaged release and quarantines it", async () => {
     const fixture = makeFixture();
-    const installed = fixture.service.install();
+    const installed = await fixture.service.install();
     writeFileSync(join(installed.releasePath!, "share", "marker.txt"), "tampered\n", "utf8");
 
-    expect(fixture.service.status()).toMatchObject({ state: "invalid", issues: [expect.stringMatching(/does not match/i)] });
-    expect(() => fixture.service.install({ repair: true })).toThrow(/explicit confirmation/i);
-    expect(fixture.service.install({ repair: true, confirmRepair: true }).state).toBe("ready");
+    expect(await fixture.service.status()).toMatchObject({ state: "invalid", issues: [expect.stringMatching(/does not match/i)] });
+    await expect(fixture.service.install({ repair: true })).rejects.toThrow(/explicit confirmation/i);
+    expect(await fixture.service.install({ repair: true, confirmRepair: true }).state).toBe("ready");
     expect(readdirSync(dirname(installed.releasePath!)).some((name) => name.includes(".replaced-"))).toBe(true);
   });
 
-  it("reports an active older release as update-available and switches atomically without repair", () => {
+  it("reports an active older release as update-available and switches atomically without repair", async () => {
     const fixture = makeFixture();
-    const installed = fixture.service.install();
+    const installed = await fixture.service.install();
     const oldRelease = installed.releasePath!;
     const markerPath = join(fixture.source, "share", "marker.txt");
     writeFileSync(markerPath, "qdevbot-managed-runtime-v2\n", "utf8");
@@ -173,38 +173,38 @@ describe("DesktopManagedRuntimeService", () => {
     fixture.manifest.archiveSha256 = sha256(fixture.archivePath);
     writeFileSync(fixture.manifestPath, `${JSON.stringify(fixture.manifest, null, 2)}\n`, "utf8");
 
-    const available = fixture.service.status();
+    const available = await fixture.service.status();
     expect(available).toMatchObject({ state: "update-available" });
     expect(available.releasePath).not.toBe(oldRelease);
 
-    const updated = fixture.service.install();
+    const updated = await fixture.service.install();
     expect(updated).toMatchObject({ state: "ready" });
     expect(realpathSync(available.releasePath!)).toBe(updated.releasePath);
     expect(realpathSync(fixture.managedPath)).toBe(updated.releasePath);
     expect(lstatSync(oldRelease).isDirectory()).toBe(true);
   });
 
-  itPosixOnly("reports a broken activation link as invalid and repairs it only when confirmed", () => {
+  itPosixOnly("reports a broken activation link as invalid and repairs it only when confirmed", async () => {
     const fixture = makeFixture();
     mkdirSync(dirname(fixture.managedPath), { recursive: true });
     symlinkSync(join(fixture.root, "missing-release"), fixture.managedPath, "dir");
 
-    expect(fixture.service.status()).toMatchObject({ state: "invalid" });
-    expect(() => fixture.service.install({ repair: true })).toThrow(/explicit confirmation/i);
-    expect(fixture.service.install({ repair: true, confirmRepair: true }).state).toBe("ready");
+    expect(await fixture.service.status()).toMatchObject({ state: "invalid" });
+    await expect(fixture.service.install({ repair: true })).rejects.toThrow(/explicit confirmation/i);
+    expect(await fixture.service.install({ repair: true, confirmRepair: true }).state).toBe("ready");
   });
 
-  itPosixOnly("rejects unattested files and links that escape the isolated release", () => {
+  itPosixOnly("rejects unattested files and links that escape the isolated release", async () => {
     const extraFile = makeFixture({ omitMarkerAttestation: true });
-    expect(() => extraFile.service.install()).toThrow(/unattested file/i);
+    await expect(extraFile.service.install()).rejects.toThrow(/unattested file/i);
 
     const escapingLink = makeFixture({ escapingLink: true });
-    expect(() => escapingLink.service.install()).toThrow(/link outside|escapes its release|broken or outside/i);
+    await expect(escapingLink.service.install()).rejects.toThrow(/link outside|escapes its release|broken or outside/i);
   });
 
-  it("relocates the venv config into the installed release and attests it by content", () => {
+  it("relocates the venv config into the installed release and attests it by content", async () => {
     const fixture = makeFixture({ venvConfig: true });
-    const installed = fixture.service.install();
+    const installed = await fixture.service.install();
 
     // The bundle was built elsewhere; the installed tree must point at itself.
     const configPath = join(installed.releasePath!, "venv", "pyvenv.cfg");
@@ -212,16 +212,16 @@ describe("DesktopManagedRuntimeService", () => {
       [`home = ${join(realpathSync(installed.releasePath!), "python")}`,
         "implementation = CPython", "version_info = 3.13.5"].join("\n") + "\n",
     );
-    expect(fixture.service.status()).toMatchObject({ state: "ready" });
+    expect(await fixture.service.status()).toMatchObject({ state: "ready" });
 
     // Everything except home is still pinned exactly.
     writeFileSync(configPath, readFileSync(configPath, "utf8").replace("CPython", "Jython"), "utf8");
-    expect(fixture.service.status()).toMatchObject({ state: "invalid" });
+    expect(await fixture.service.status()).toMatchObject({ state: "invalid" });
   });
 
-  it("rejects a home that does not belong to the tree being verified", () => {
+  it("rejects a home that does not belong to the tree being verified", async () => {
     const fixture = makeFixture({ venvConfig: true });
-    const installed = fixture.service.install();
+    const installed = await fixture.service.install();
     const configPath = join(installed.releasePath!, "venv", "pyvenv.cfg");
 
     writeFileSync(
@@ -230,22 +230,22 @@ describe("DesktopManagedRuntimeService", () => {
       "utf8",
     );
 
-    expect(fixture.service.status()).toMatchObject({ state: "invalid" });
+    expect(await fixture.service.status()).toMatchObject({ state: "invalid" });
   });
 
-  it("confines content-rule attestation to the venv config alone", () => {
+  it("confines content-rule attestation to the venv config alone", async () => {
     // Allowing it on any other path would let a manifest opt that file out of
     // hashing entirely, which is the property the rule must not weaken.
     const fixture = makeFixture({ venvConfigOnOtherPath: true });
-    expect(() => fixture.service.install()).toThrow(/invalid file attestation/i);
+    await expect(fixture.service.install()).rejects.toThrow(/invalid file attestation/i);
   });
 
-  it("normalises the venv config to exactly the fields the manifest records", () => {
+  it("normalises the venv config to exactly the fields the manifest records", async () => {
     // Relocation rewrites the file from the manifest, so the manifest is the
     // authority and nothing the build host left behind can survive into a
     // release — including a field the manifest never listed.
     const fixture = makeFixture({ venvConfigStaleField: true });
-    const installed = fixture.service.install();
+    const installed = await fixture.service.install();
 
     const config = readFileSync(join(installed.releasePath!, "venv", "pyvenv.cfg"), "utf8");
     expect(config).not.toContain("stale = from-the-build-host");
@@ -255,37 +255,37 @@ describe("DesktopManagedRuntimeService", () => {
     );
   });
 
-  it("accepts only canonical Python caches derived from attested source modules", () => {
+  it("accepts only canonical Python caches derived from attested source modules", async () => {
     const fixture = makeFixture();
-    const installed = fixture.service.install();
+    const installed = await fixture.service.install();
     const cacheDirectory = join(installed.releasePath!, "lib", "python3.13", "site-packages", "__pycache__");
     mkdirSync(cacheDirectory);
     writeFileSync(join(cacheDirectory, "demo_runtime.cpython-313.pyc"), "generated bytecode", "utf8");
 
-    expect(fixture.service.status()).toMatchObject({ state: "ready" });
+    expect(await fixture.service.status()).toMatchObject({ state: "ready" });
 
     writeFileSync(join(cacheDirectory, "unattested_module.cpython-313.pyc"), "not derived", "utf8");
-    expect(fixture.service.status()).toMatchObject({ state: "invalid" });
+    expect(await fixture.service.status()).toMatchObject({ state: "invalid" });
   });
 
-  it("refuses installation while another live Desktop process owns the setup lock", () => {
+  it("refuses installation while another live Desktop process owns the setup lock", async () => {
     const fixture = makeFixture();
     const lockPath = join(dirname(fixture.managedPath), "managed-runtime.lock");
     mkdirSync(dirname(lockPath), { recursive: true });
     writeFileSync(lockPath, `${JSON.stringify({ pid: process.pid })}\n`, "utf8");
 
-    expect(() => fixture.service.install()).toThrow(/already running/i);
+    await expect(fixture.service.install()).rejects.toThrow(/already running/i);
   });
 
-  it("surfaces missing and malformed packaged manifests without guessing a fallback", () => {
+  it("surfaces missing and malformed packaged manifests without guessing a fallback", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-managed-runtime-missing-"));
     roots.push(root);
     const missing = new DesktopManagedRuntimeService({ managedPath: join(root, "managed"), manifestPath: join(root, "missing.json") });
-    expect(missing.status()).toMatchObject({ state: "bundle-missing" });
-    expect(() => missing.install()).toThrow(/bundle is missing/i);
+    expect(await missing.status()).toMatchObject({ state: "bundle-missing" });
+    await expect(missing.install()).rejects.toThrow(/bundle is missing/i);
 
     const fixture = makeFixture();
     writeFileSync(fixture.manifestPath, "{}\n", "utf8");
-    expect(fixture.service.status()).toMatchObject({ state: "invalid" });
+    expect(await fixture.service.status()).toMatchObject({ state: "invalid" });
   });
 });
