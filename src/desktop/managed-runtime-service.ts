@@ -225,8 +225,9 @@ function processIsAlive(pid: number): boolean {
 const RELOCATABLE_VENV_CONFIG = "venv/pyvenv.cfg";
 
 /** Reads in flight while verifying a release. The work is per-file latency, not
- * bandwidth, so this is chosen to hide that latency without asking the disk for
- * more parallelism than it rewards. */
+ * bandwidth. Measured on native Windows x64 over the packaged runtime's 30,961
+ * files: 209.9s one at a time, 50.8s at 16, 50.0s at 32. The plateau is at or
+ * below 16, so raising it buys nothing and only asks more of the disk. */
 const VERIFY_READ_CONCURRENCY = 16;
 
 function venvConfigText(root: string, fields: string[]): string {
