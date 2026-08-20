@@ -83,7 +83,34 @@ export function openCreateNoFollowSync(path: string, flags: number, mode: number
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
-  return openNoFollowSync(path, flags & ~constants.O_CREAT);
+  // The name is taken, so this is an ordinary open of an existing file. The
+  // flags carry O_CREAT through unchanged: it is a no-op now that the file
+  // exists, and Node on Windows rejects O_WRONLY | O_TRUNC with EINVAL because
+  // it only recognises the combinations that map to its own mode strings.
+  return openExistingConfirmedSync(path, flags, mode);
+}
+
+/**
+ * The Windows stand-in for `O_NOFOLLOW` on a file that already exists: refuse a
+ * link by name, then prove after the fact that the handle refers to the entry
+ * that was inspected. The dev/ino comparison narrows the window between the two
+ * calls rather than removing it — Windows offers no atomic equivalent — and
+ * planting a symlink there needs a privilege or Developer Mode.
+ */
+function openExistingConfirmedSync(path: string, flags: number, mode?: number): number {
+  const named = lstatSync(path);
+  if (named.isSymbolicLink()) throw new Error(`Refusing to follow a symbolic link: ${path}`);
+  const descriptor = mode === undefined ? openSync(path, flags) : openSync(path, flags, mode);
+  try {
+    const opened = fstatSync(descriptor);
+    if (opened.dev !== named.dev || opened.ino !== named.ino) {
+      throw new Error(`Path was replaced while it was opened: ${path}`);
+    }
+  } catch (error) {
+    closeSync(descriptor);
+    throw error;
+  }
+  return descriptor;
 }
 
 export function openNoFollowSync(path: string, flags: number): number {
@@ -95,19 +122,7 @@ export function openNoFollowSync(path: string, flags: number): number {
     throw new Error("openNoFollowSync opens existing paths; use O_CREAT | O_EXCL directly.");
   }
   if (process.platform !== "win32") return openSync(path, flags | O_NOFOLLOW);
-  const named = lstatSync(path);
-  if (named.isSymbolicLink()) throw new Error(`Refusing to follow a symbolic link: ${path}`);
-  const descriptor = openSync(path, flags);
-  try {
-    const opened = fstatSync(descriptor);
-    if (opened.dev !== named.dev || opened.ino !== named.ino) {
-      throw new Error(`Path was replaced while it was opened: ${path}`);
-    }
-  } catch (error) {
-    closeSync(descriptor);
-    throw error;
-  }
-  return descriptor;
+  return openExistingConfirmedSync(path, flags);
 }
 
 /** Render a relative path for the wire and for stored records. `path.relative`
