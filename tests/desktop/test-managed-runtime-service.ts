@@ -139,7 +139,7 @@ describe("DesktopManagedRuntimeService", () => {
     expect(lstatSync(fixture.managedPath).isSymbolicLink()).toBe(true);
     expect(realpathSync(fixture.managedPath)).toBe(installed.releasePath);
     expect(fixture.progress.map((event) => event.phase)).toEqual(["verify", "extract", "probe", "activate", "complete"]);
-    expect(fixture.service.install()).toMatchObject({ state: "ready", releasePath: installed.releasePath });
+    expect(await fixture.service.install()).toMatchObject({ state: "ready", releasePath: installed.releasePath });
   });
 
   it("fails closed when the packaged archive does not match its manifest", async () => {
