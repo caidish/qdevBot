@@ -319,8 +319,6 @@ function packageDesktop(options, targetPlatform) {
 
   const installOptions = { repoRoot: prepared.repoRoot, cacheDir: prepared.cacheDir, ...(options.installOptions ?? {}) };
   const sourceInputs = computeInstallSourceInputs(installOptions);
-  const staged = install(installOptions);
-  verifyInstalledExtension(staged.target, sourceInputs);
 
   const outputDirectory = join(prepared.cacheDir, `VSCode-${targetPlatform}-${requestedArch}`);
   if (!within(prepared.cacheDir, outputDirectory)) throw new Error("Refusing to clean an uncontrolled package output path.");
@@ -344,6 +342,15 @@ function packageDesktop(options, targetPlatform) {
     ];
     (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, tasks, gulpPath });
   }
+
+  // Stage the QDevBot extension only after Code - OSS has been built. It lands
+  // in <tree>/extensions, where bundle-extensions-build-pr walks every built-in
+  // extension — and ours carries 21,360 files under adapter/node_modules, which
+  // exhausts the Windows descriptor budget and fails the build with EMFILE.
+  // Nothing in the build consumes it: the packaged copy below is written fresh
+  // from the staged tree, so whatever the build produced for it was discarded.
+  const staged = install(installOptions);
+  verifyInstalledExtension(staged.target, sourceInputs);
 
   if (!existsSync(appPath)) throw new Error(`Code - OSS build did not produce the expected app: ${appPath}`);
   if (options.runBuild === undefined) attestCompiled({ cacheDir: prepared.cacheDir });
