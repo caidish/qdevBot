@@ -72,7 +72,10 @@ Windows 目标复用现有 Desktop 产品、内置扩展、adapter、managed run
 
 - 仅声明原生 Windows x64 源码/package 入口；不声明 Windows ARM64、Linux 或 WSL package 支持。
 - `sandbox-exec`、POSIX `openat`/`linkat`/`flock` 没有不安全的 Windows 替代实现。依赖这些边界的 Station driver 操作在 Windows 上保持 fail closed。
-- 当前 Windows 改动完成源码接入和静态审查；19 个补丁已在全新解压的固定 Code OSS 1.96.2 上按 Windows `git apply` 参数逐个校验并应用。尚未安装依赖、构建 managed runtime、打包、启动或在 Windows 实机运行。
+- **实机进度（原生 Windows x64）。** `desktop:prepare` 已跑通全部 19 个补丁，36 个被补丁命中的文件全为 LF；`desktop:runtime:build` 已产出 `qdevbot-runtime-win32-x64-py3.12.12-2a7ed21deb508905`（`runtime.tar.gz` 271MB + 逐文件 hash manifest），其中版本号由执行 runtime 自身的 Python 探测得出，即 `resolveSelectedPythonLayout` 的 Windows 分支已被实机验证。打包与首次启动仍未完成，因此**仍不可称可用**。
+- **实机专属缺陷（静态审查与 CI 都碰不到）。** (1) 构建临时目录名曾含 36 字符 UUID，使 instrmcp 的 JupyterLab labextension 资产路径达到 265 字符、超过 Windows MAX_PATH 260 而以 "No such file or directory" 失败；`mkdtempSync` 本身即保证唯一，UUID 已移除。(2) constraints 由 macOS 解析生成，缺两个 Windows 专属传递依赖——`multipyvu`（qmeasure 在 win32 上要求）与 `pywin32-ctypes`（keyring 的 Windows 后端）；已按平台 pin 补齐，并通过「装满一次性 venv 再与锁全量比对」确认没有第三个。
+- **构建环境前置。** `uv` 不读 Windows 系统代理，只认 `HTTP_PROXY`/`HTTPS_PROXY`；不设时 PyPI 直连会超时。首次构建的下载量会超过脚本对 `uv pip install` 设的 60 分钟上限，可先在脚本之外用同一份依赖清单预热 uv 缓存（同 index、同 pin，不影响可验证性），之后从缓存安装约 10 秒。
+- **本仓库若以 WSL 创建 git worktree，Windows 侧 git 不可用**（`.git` 指针写的是 `/mnt/...` 路径），而打包需要 `git status`/`rev-parse` 记录源码证据。在 Windows 上打包请使用 Windows 原生 clone。
 - `desktop:package:windows` 产出的是与现有 macOS package 对应的 Windows 应用目录和完整性 manifest，不新增安装器或代码签名流程。
 - Windows supervisor named pipe 使用当前用户访问设置；扩展和 Code OSS 主进程还会校验私有 PID 记录与存活进程。PID 存活校验并不把该进程与 named-pipe 服务端强绑定；原生 Windows 上的实际 ACL、服务端身份与重启/抢占行为仍必须作为发布证据验证。
 - **`git apply` 必须关掉 autocrlf，否则 prepared tree 与 macOS 不可能一致。** Git for Windows 的系统配置默认 `core.autocrlf=true`，而 `git apply` 即使在仓库之外也遵守它：每个被 patch 命中的文件都会以 CRLF 重写。后果有三层——(1) 队列里下一个补丁的 LF preimage 立刻对不上，19 个补丁只能应用第一个；(2) `preparedSourceSha256` 随之改变，Windows 的 prepared tree 永远无法与 macOS 对齐，整套 attestation 失去意义；(3) 失败信息原本只说 "stale preimage"，看不出是行尾问题。`prepare.mjs` 的 win32 分支现在固定传 `-c core.autocrlf=false -c core.eol=lf -c core.safecrlf=false`。注意 `verifyPatchHunkLocations` 故意用严格的 `split("\n")` 读源文件（补丁侧用 `/\r?\n/`）——正是这个不对称暴露了本问题，不要为了"兼容"把它放宽成 `/\r?\n/`，那只会把行尾污染藏起来。
