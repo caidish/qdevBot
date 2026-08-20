@@ -175,7 +175,22 @@ function readRuntimeManifest(manifestPath, expectedPlatform, expectedArch) {
       && !isAbsolute(attestation.symlink)
       && !/\p{C}/u.test(attestation.symlink)
       && attestation.sha256 === undefined;
-    if (!hashIsValid && !linkIsValid) {
+    // Content-rule attestation is confined to the one relocatable file. Allowing
+    // it anywhere else would let a manifest opt any file out of hashing.
+    const configIsValid = attestation
+      && typeof attestation === "object"
+      && !Array.isArray(attestation)
+      && normalized === RELOCATABLE_VENV_CONFIG
+      && Array.isArray(attestation.venvConfig)
+      && attestation.venvConfig.length > 0
+      && attestation.venvConfig.length <= 64
+      && attestation.venvConfig.every((line) => (
+        typeof line === "string" && line.length > 0 && line.length <= 1_000
+        && !/\p{C}/u.test(line) && !/^home\s*=/.test(line)
+      ))
+      && attestation.sha256 === undefined
+      && attestation.symlink === undefined;
+    if (!hashIsValid && !linkIsValid && !configIsValid) {
       throw new Error(`Managed runtime manifest contains invalid file attestation: ${path}.`);
     }
     if (linkIsValid) {

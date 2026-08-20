@@ -172,7 +172,7 @@ function readManifest(path: string): DesktopManagedRuntimeManifest {
     if (!attestation || typeof attestation !== "object" || Array.isArray(attestation)) {
       throw new Error("Managed runtime manifest contains invalid file attestation.");
     }
-    const item = attestation as { sha256?: unknown; symlink?: unknown };
+    const item = attestation as { sha256?: unknown; symlink?: unknown; venvConfig?: unknown };
     if (
       (typeof item.sha256 === "string" && /^[a-f0-9]{64}$/.test(item.sha256) && item.symlink === undefined)
       || (
@@ -182,6 +182,20 @@ function readManifest(path: string): DesktopManagedRuntimeManifest {
         && !isAbsolute(item.symlink)
         && !/\p{C}/u.test(item.symlink)
         && item.sha256 === undefined
+      )
+      // Content-rule attestation is confined to the one relocatable file;
+      // permitting it elsewhere would opt arbitrary files out of hashing.
+      || (
+        path === RELOCATABLE_VENV_CONFIG
+        && Array.isArray(item.venvConfig)
+        && item.venvConfig.length > 0
+        && item.venvConfig.length <= 64
+        && item.venvConfig.every((line) => (
+          typeof line === "string" && line.length > 0 && line.length <= 1_000
+          && !/\p{C}/u.test(line) && !/^home\s*=/.test(line)
+        ))
+        && item.sha256 === undefined
+        && item.symlink === undefined
       )
     ) continue;
     throw new Error("Managed runtime manifest contains invalid file attestation.");
@@ -207,6 +221,8 @@ function processIsAlive(pid: number): boolean {
  * one file rewritten. The content is fully determined by the tree plus the
  * fields the manifest records, which is what lets it be attested without a
  * fixed hash. Keep this in step with runtime-bundle.mjs. */
+const RELOCATABLE_VENV_CONFIG = "venv/pyvenv.cfg";
+
 function venvConfigText(root: string, fields: string[]): string {
   return [`home = ${join(resolve(root), "python")}`, ...fields].join("\n") + "\n";
 }
@@ -216,7 +232,7 @@ function relocateVenvConfig(root: string, fields: string[]): void {
 }
 
 function venvConfigRule(manifest: DesktopManagedRuntimeManifest): string[] | null {
-  const entry = manifest.files["venv/pyvenv.cfg"];
+  const entry = manifest.files[RELOCATABLE_VENV_CONFIG];
   return entry && "venvConfig" in entry ? entry.venvConfig : null;
 }
 
