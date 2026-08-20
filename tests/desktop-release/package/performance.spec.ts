@@ -7,7 +7,7 @@ import type { ElectronApplication, Frame, Page } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame, PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import { startHeldProviderEndpoint } from "../support/held-provider-endpoint.js";
 import { findPackagedExtensionHost, killPackagedExtensionHost } from "../support/native-faults.js";
-import { launchPackagedApplication, rejectDevelopmentWindow, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
+import { launchPackagedApplication, packagedAppRoot, rejectDevelopmentWindow, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
 
 function percentile95(samples: number[]): number {
   if (samples.length === 0) throw new Error("p95 requires at least one sample");
@@ -366,7 +366,7 @@ test("WB-PKG-PERF-01 independently meets every cold-start/layout/asset/DOM/CPU/p
     const applicationPid = app.process().pid;
     if (!applicationPid) throw new Error("Packaged QDevBot application PID is unavailable");
     const appPath = realpathSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!));
-    const webAppAssets = join(appPath, "Contents", "Resources", "app", "extensions", "qdevbot-desktop", "webview-ui");
+    const webAppAssets = join(packagedAppRoot(appPath), "extensions", "qdevbot-desktop", "webview-ui");
     expect(directoryBytes(webAppAssets)).toBeLessThanOrEqual(2 * 1024 * 1024);
     expect(await frame.locator("*").count()).toBeLessThanOrEqual(15_000);
 

@@ -13,6 +13,8 @@ import {
   readNativeWorkbenchRecoveryState,
 } from "../support/native-faults.js";
 import {
+  packagedAppRoot,
+  packagedResourcesPath,
   reopenWindowThroughLaunchServices,
   test,
   expect,
@@ -275,7 +277,7 @@ test("WB-PKG-SEC-01 cryptographically attests the package, process, frame, and p
 }) => {
   const appPath = realpathSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!));
   const manifestPath = realpathSync(resolve(process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST!));
-  const appRoot = join(appPath, "Contents", "Resources", "app");
+  const appRoot = packagedAppRoot(appPath);
   const extensionRoot = join(appRoot, "extensions", "qdevbot-desktop");
   const packageEvidence = verifyPackageEvidence({ appPath, manifestPath, repoRoot: process.cwd() });
   expect(packageEvidence.executable).toBe(realpathSync(process.env.QDEVBOT_EXPECTED_PACKAGE_EXECUTABLE!));
@@ -329,8 +331,8 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   releaseHome,
 }) => {
   const appPath = realpathSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!));
-  const appRoot = join(appPath, "Contents", "Resources", "app");
-  const runtimeRoot = join(appPath, "Contents", "Resources", "qdevbot-runtime");
+  const appRoot = packagedAppRoot(appPath);
+  const runtimeRoot = join(packagedResourcesPath(appPath), "qdevbot-runtime");
   const artifactRoot = realpathSync(resolve(process.env.QDEVBOT_RELEASE_ARTIFACT_DIRECTORY!));
 
   const bridgeEvidence = await installPackagedCapabilityRecorder(appWindow);

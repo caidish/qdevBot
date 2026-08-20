@@ -4,7 +4,7 @@ import { constants, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
-import { launchPackagedApplication, packagedExecutable, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
+import { launchPackagedApplication, packagedAppRoot, packagedExecutable, packagedResourcesPath, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
 import { captureEarliestNativeFrames } from "../support/native-first-frame.js";
 import {
   assertNativeSafetyChrome,
@@ -123,7 +123,7 @@ test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and
     const cloneRoot = mkdtempSync(join(tmpdir(), "qdevbot-fatal-app-"));
     const clone = join(cloneRoot, "QDevBot Fatal.app");
     cpSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!), clone, { recursive: true, mode: constants.COPYFILE_FICLONE });
-    const script = join(clone, "Contents", "Resources", "app", "extensions", "qdevbot-desktop", "webview-ui", "assets", "index.js");
+    const script = join(packagedAppRoot(clone), "extensions", "qdevbot-desktop", "webview-ui", "assets", "index.js");
     renameSync(script, `${script}.fault-withheld`);
     const fatalHome = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
     mkdirSync(join(fatalHome, "tmp"), { mode: 0o700 });
@@ -313,7 +313,7 @@ test("WB-PKG-STOCK-01 blocks drag/drop and open-file delivery in the live exact-
 
 test("WB-PKG-IDENT-01 attests the nineteen-patch host, safety, notification, WebApp, extension, adapter, and runtime", async () => {
   const appPath = resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!);
-  const appRoot = join(appPath, "Contents", "Resources", "app");
+  const appRoot = packagedAppRoot(appPath);
   const product = JSON.parse(readFileSync(join(appRoot, "product.json"), "utf8"));
   const upstream = JSON.parse(readFileSync(resolve("desktop/shell/UPSTREAM.json"), "utf8"));
   const lockBytes = readFileSync(resolve("desktop/runtime/managed-runtime.lock.json"));
@@ -357,7 +357,7 @@ test("WB-PKG-IDENT-01 attests the nineteen-patch host, safety, notification, Web
     "managedRuntimeManifestHash",
   ]) expect(packageManifest[field], `${field} must be an attested SHA-256`).toMatch(/^[a-f0-9]{64}$/);
 
-  const runtime = JSON.parse(readFileSync(join(appPath, "Contents", "Resources", "qdevbot-runtime", "manifest.json"), "utf8"));
+  const runtime = JSON.parse(readFileSync(join(packagedResourcesPath(appPath), "qdevbot-runtime", "manifest.json"), "utf8"));
   expect(runtime).toMatchObject({
     schemaVersion: 1,
     platform: lock.platform,
@@ -378,7 +378,7 @@ test("WB-PKG-IDENT-01 attests the nineteen-patch host, safety, notification, Web
       },
     },
   });
-  const archivePath = join(appPath, "Contents", "Resources", "qdevbot-runtime", runtime.archive);
+  const archivePath = join(packagedResourcesPath(appPath), "qdevbot-runtime", runtime.archive);
   expect(await sha256File(archivePath)).toBe(runtime.archiveSha256);
 });
 

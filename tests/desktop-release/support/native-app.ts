@@ -108,6 +108,26 @@ function packagedProductManifestPath(appPath: string): string {
   return resolve(appPath, "resources", "app", "product.json");
 }
 
+/**
+ * Where a package keeps its resources. macOS nests them inside the bundle at
+ * Contents/Resources; a Windows package puts them at resources/ beside the
+ * executable. Eight release oracles spelled the macOS path out directly, which
+ * is why none of them could run on Windows even once the launcher worked.
+ *
+ * Takes the package path so the oracles that copy a package into a scratch
+ * directory and inspect the copy can use it too.
+ */
+export function packagedResourcesPath(appPath: string): string {
+  return process.platform === "darwin"
+    ? resolve(appPath, "Contents", "Resources")
+    : resolve(appPath, "resources");
+}
+
+/** The Code - OSS application root inside a package. */
+export function packagedAppRoot(appPath: string): string {
+  return resolve(packagedResourcesPath(appPath), "app");
+}
+
 export function rejectDevelopmentWindow(page: Page) {
   const url = page.url();
   if (/localhost|127\.0\.0\.1|vite|\/desktop\/webview\/(?:src|dist)/i.test(url)) {
