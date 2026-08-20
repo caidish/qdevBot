@@ -231,6 +231,21 @@ function relocateVenvConfig(root: string, fields: string[]): void {
   writeFileSync(join(root, "venv", "pyvenv.cfg"), venvConfigText(root, fields), "utf8");
 }
 
+/** The one manifest entry attested by content rule instead of by hash. Its
+ * expected text is a function of where the tree currently sits, so it has to be
+ * re-checked wherever the tree ends up — which is why both the full tree walk
+ * and the post-activation check call this rather than each spelling it out. */
+function assertVenvConfigMatchesRule(root: string, rule: string[], itemPath: string): void {
+  const path = join(root, ...itemPath.split("/"));
+  const info = lstatSync(path);
+  if (!info.isFile() || info.isSymbolicLink()) {
+    throw new Error(`Managed runtime venv config is not a regular file: ${itemPath}.`);
+  }
+  if (readFileSync(path, "utf8").replace(/\r\n/g, "\n") !== venvConfigText(root, rule)) {
+    throw new Error(`Managed runtime venv config does not match its manifest rule: ${itemPath}.`);
+  }
+}
+
 function venvConfigRule(manifest: DesktopManagedRuntimeManifest): string[] | null {
   const entry = manifest.files[RELOCATABLE_VENV_CONFIG];
   return entry && "venvConfig" in entry ? entry.venvConfig : null;
@@ -284,10 +299,7 @@ export class DesktopManagedRuntimeService {
       };
     }
     try {
-      if (!lstatSync(this.managedPath).isSymbolicLink()) throw new Error("Managed runtime activation path is not an atomic release link.");
-      const releasePath = realpathSync(this.managedPath);
-      const canonicalReleasesPath = realpathSync(this.releasesPath);
-      if (!within(canonicalReleasesPath, releasePath)) throw new Error("Managed runtime activation resolves outside its release directory.");
+      const releasePath = this.resolveActivationLink();
       if (!pathExists(expectedRelease)) {
         const versions = this.probeRelease(releasePath, manifest);
         return {
@@ -307,6 +319,23 @@ export class DesktopManagedRuntimeService {
         releasePath: expectedRelease, manifestHash: hash, versions: {}, issues: [error instanceof Error ? error.message : String(error)],
       };
     }
+  }
+
+  /** Re-check only the rule-attested file. Constant cost, and the one thing the
+   * discarded full pass established that the activation check does not. */
+  private verifyVenvConfigRule(root: string, manifest: DesktopManagedRuntimeManifest): void {
+    const rule = venvConfigRule(manifest);
+    if (rule) assertVenvConfigMatchesRule(root, rule, RELOCATABLE_VENV_CONFIG);
+  }
+
+  /** Where the activation link points, with the containment checks that make
+   * following it safe. Constant cost, unlike the tree hash beside it. */
+  private resolveActivationLink(): string {
+    if (!lstatSync(this.managedPath).isSymbolicLink()) throw new Error("Managed runtime activation path is not an atomic release link.");
+    const releasePath = realpathSync(this.managedPath);
+    const canonicalReleasesPath = realpathSync(this.releasesPath);
+    if (!within(canonicalReleasesPath, releasePath)) throw new Error("Managed runtime activation resolves outside its release directory.");
+    return releasePath;
   }
 
   install(options: { repair?: boolean; confirmRepair?: boolean } = {}): DesktopManagedRuntimeStatus {
@@ -329,8 +358,9 @@ export class DesktopManagedRuntimeService {
       this.validateArchiveEntries(archivePath);
 
       const releasePath = this.releasePath(manifest, hash);
+      let versions: Record<string, string>;
       if (pathExists(releasePath) && !options.repair) {
-        this.verifyRelease(releasePath, manifest);
+        versions = this.verifyRelease(releasePath, manifest);
       } else {
         if (options.repair && !options.confirmRepair) throw new Error("Explicit confirmation is required to repair the managed runtime.");
         const temporary = join(this.releasesPath, `.install-${manifest.runtimeId}-${randomUUID()}`);
@@ -345,7 +375,7 @@ export class DesktopManagedRuntimeService {
           const venvRule = venvConfigRule(manifest);
           if (venvRule) relocateVenvConfig(temporary, venvRule);
           this.progress("probe", 3, 5, "Checking Python and exact runtime package versions");
-          this.verifyRelease(temporary, manifest);
+          versions = this.verifyRelease(temporary, manifest);
           if (pathExists(releasePath)) {
             const quarantined = `${releasePath}.replaced-${Date.now()}-${randomUUID()}`;
             renameReplaceSync(releasePath, quarantined);
@@ -363,9 +393,22 @@ export class DesktopManagedRuntimeService {
       this.progress("activate", 4, 5, "Activating the verified runtime atomically");
       this.activateRelease(releasePath, options.repair === true && options.confirmRepair === true);
       this.progress("complete", 5, 5, "Managed runtime is ready");
-      const status = this.status();
-      if (status.state !== "ready") throw new Error(`Managed runtime activation failed: ${status.issues.join(" ")}`);
-      return status;
+      // Confirm the activation, not the tree. These exact bytes were verified a
+      // moment ago and only a rename happened since, so calling status() here
+      // re-hashed every file for no added guarantee — about 210 seconds of it
+      // on Windows, where per-file cost dominates, doubling every install.
+      const activated = this.resolveActivationLink();
+      if (activated !== realpathSync(releasePath)) {
+        throw new Error("Managed runtime activation does not match the release that was just verified.");
+      }
+      // The relocation after the rename rewrote pyvenv.cfg, and the discarded
+      // full pass happened to re-check it at its final location. That check was
+      // worth keeping; it costs one file read.
+      this.verifyVenvConfigRule(activated, manifest);
+      return {
+        state: "ready", managedPath: this.managedPath, runtimeId: manifest.runtimeId,
+        releasePath: activated, manifestHash: hash, versions, issues: [],
+      };
     });
   }
 
@@ -509,10 +552,7 @@ export class DesktopManagedRuntimeService {
           // Attested by content rule rather than hash: Windows resolves a venv's
           // base interpreter through pyvenv.cfg `home`, and CPython there rejects
           // a relative value, so this one file has to follow the tree.
-          if (!info.isFile()) throw new Error(`Managed runtime venv config is not a regular file: ${itemPath}.`);
-          if (readFileSync(path, "utf8").replace(/\r\n/g, "\n") !== venvConfigText(root, attestation.venvConfig)) {
-            throw new Error(`Managed runtime venv config does not match its manifest rule: ${itemPath}.`);
-          }
+          assertVenvConfigMatchesRule(root, attestation.venvConfig, itemPath);
         } else if (!info.isFile() || !("sha256" in attestation) || sha256File(path) !== attestation.sha256) {
           throw new Error(`Managed runtime file does not match its manifest: ${itemPath}.`);
         }
