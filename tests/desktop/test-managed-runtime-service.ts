@@ -44,7 +44,13 @@ function compatibleProbe() {
   };
 }
 
-function makeFixture(options: { omitMarkerAttestation?: boolean; escapingLink?: boolean } = {}) {
+function makeFixture(options: {
+  omitMarkerAttestation?: boolean;
+  escapingLink?: boolean;
+  venvConfig?: boolean;
+  venvConfigOnOtherPath?: boolean;
+  venvConfigExtraField?: boolean;
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), "qdevbot-managed-runtime-"));
   roots.push(root);
   const source = join(root, "source");
@@ -67,6 +73,23 @@ function makeFixture(options: { omitMarkerAttestation?: boolean; escapingLink?: 
     "lib/python3.13/site-packages/demo_runtime.py": { sha256: sha256(modulePath) },
   };
   if (!options.omitMarkerAttestation) files["share/marker.txt"] = { sha256: sha256(markerPath) };
+  if (options.venvConfig || options.venvConfigExtraField) {
+    // A build writes an absolute home for wherever it happened to build; the
+    // installer must rewrite it for the release it materialises.
+    mkdirSync(join(source, "venv"), { recursive: true });
+    const fields = ["implementation = CPython", "version_info = 3.13.5"];
+    writeFileSync(
+      join(source, "venv", "pyvenv.cfg"),
+      [`home = ${join(root, "wherever-it-was-built", "python")}`, ...fields].join("\n") + "\n",
+      "utf8",
+    );
+    files["venv/pyvenv.cfg"] = {
+      venvConfig: options.venvConfigExtraField ? [...fields, "smuggled = payload"] : fields,
+    };
+  }
+  if (options.venvConfigOnOtherPath) {
+    files["share/marker.txt"] = { venvConfig: ["implementation = CPython"] } as never;
+  }
   if (options.escapingLink) {
     const outsideTarget = "../../../../../../../../../../../../../../../../../../../../etc/hosts";
     symlinkSync(outsideTarget, join(source, "share", "outside"));
@@ -177,6 +200,49 @@ describe("DesktopManagedRuntimeService", () => {
 
     const escapingLink = makeFixture({ escapingLink: true });
     expect(() => escapingLink.service.install()).toThrow(/link outside|escapes its release|broken or outside/i);
+  });
+
+  it("relocates the venv config into the installed release and attests it by content", () => {
+    const fixture = makeFixture({ venvConfig: true });
+    const installed = fixture.service.install();
+
+    // The bundle was built elsewhere; the installed tree must point at itself.
+    const configPath = join(installed.releasePath!, "venv", "pyvenv.cfg");
+    expect(readFileSync(configPath, "utf8")).toBe(
+      [`home = ${join(realpathSync(installed.releasePath!), "python")}`,
+        "implementation = CPython", "version_info = 3.13.5"].join("\n") + "\n",
+    );
+    expect(fixture.service.status()).toMatchObject({ state: "ready" });
+
+    // Everything except home is still pinned exactly.
+    writeFileSync(configPath, readFileSync(configPath, "utf8").replace("CPython", "Jython"), "utf8");
+    expect(fixture.service.status()).toMatchObject({ state: "invalid" });
+  });
+
+  it("rejects a home that does not belong to the tree being verified", () => {
+    const fixture = makeFixture({ venvConfig: true });
+    const installed = fixture.service.install();
+    const configPath = join(installed.releasePath!, "venv", "pyvenv.cfg");
+
+    writeFileSync(
+      configPath,
+      readFileSync(configPath, "utf8").replace(/^home = .*$/m, "home = C:\\elsewhere\\python"),
+      "utf8",
+    );
+
+    expect(fixture.service.status()).toMatchObject({ state: "invalid" });
+  });
+
+  it("confines content-rule attestation to the venv config alone", () => {
+    // Allowing it on any other path would let a manifest opt that file out of
+    // hashing entirely, which is the property the rule must not weaken.
+    const fixture = makeFixture({ venvConfigOnOtherPath: true });
+    expect(() => fixture.service.install()).toThrow(/invalid file attestation/i);
+  });
+
+  it("rejects a venv config field the manifest never recorded", () => {
+    const fixture = makeFixture({ venvConfigExtraField: true });
+    expect(() => fixture.service.install()).toThrow(/venv config does not match|does not match its manifest/i);
   });
 
   it("accepts only canonical Python caches derived from attested source modules", () => {
