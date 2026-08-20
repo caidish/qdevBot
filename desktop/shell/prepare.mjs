@@ -30,7 +30,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
-import { preparedSourceSha256 } from "./integrity.mjs";
+import { preparedSourceSha256, shellCacheDir } from "./integrity.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -38,7 +38,7 @@ const PIN_PATH = process.env.QDEVBOT_SHELL_PIN ?? join(HERE, "UPSTREAM.json");
 const SERIES_PATH = process.env.QDEVBOT_SHELL_SERIES ?? join(HERE, "patches", "series");
 const PATCHES_DIR = dirname(SERIES_PATH);
 const PRODUCT_OVERLAY_PATH = process.env.QDEVBOT_SHELL_PRODUCT_OVERLAY ?? join(HERE, "product.qdevbot.json");
-const CACHE_DIR = process.env.QDEVBOT_SHELL_CACHE ?? join(REPO_ROOT, ".cache", "qdevbot-desktop-shell");
+const CACHE_DIR = shellCacheDir(REPO_ROOT);
 const STAMP_PATH = join(CACHE_DIR, "PREPARED.json");
 
 const args = new Set(process.argv.slice(2));

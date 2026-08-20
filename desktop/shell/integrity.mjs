@@ -6,7 +6,16 @@ import {
   readlinkSync,
   realpathSync,
 } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+/**
+ * The one place the shell cache lives. Five call sites had spelled this out
+ * independently; a sixth would have made the override contract a matter of
+ * which file you happened to read.
+ */
+export function shellCacheDir(repoRoot, override) {
+  return override ?? process.env.QDEVBOT_SHELL_CACHE ?? join(repoRoot, ".cache", "qdevbot-desktop-shell");
+}
 
 export function sha256Text(value) {
   return createHash("sha256").update(value).digest("hex");

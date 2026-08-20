@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sha256File, sha256Text } from "./integrity.mjs";
+import { sha256File, sha256Text, shellCacheDir } from "./integrity.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -90,7 +90,7 @@ export function verifyNativeRuntime(options = {}) {
 }
 
 export function prepareNativeRuntime(options = {}) {
-  const cacheDir = options.cacheDir ?? process.env.QDEVBOT_SHELL_CACHE ?? join(REPO_ROOT, ".cache", "qdevbot-desktop-shell");
+  const cacheDir = shellCacheDir(REPO_ROOT, options.cacheDir);
   const tree = resolve(options.tree ?? preparedTree(cacheDir));
   if (!options.force) {
     try {

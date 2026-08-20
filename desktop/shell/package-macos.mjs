@@ -21,7 +21,7 @@ import {
   verifyPreparedHostPolicy,
 } from "./extension-policy.mjs";
 import { computeInstallSourceInputs, install, verifyInstalledExtension } from "./install-extension.mjs";
-import { preparedSourceSha256, sha256File, sha256Text, sha256Tree } from "./integrity.mjs";
+import { preparedSourceSha256, sha256File, sha256Text, sha256Tree, shellCacheDir } from "./integrity.mjs";
 import { attestCompiled } from "./attest-compiled.mjs";
 import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
 import { readManagedRuntimeBuildLock } from "../runtime/build-managed-runtime.mjs";
@@ -58,7 +58,7 @@ function within(root, candidate) {
 
 function validatePreparedInputs(options) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
-  const cacheDir = options.cacheDir ?? process.env.QDEVBOT_SHELL_CACHE ?? join(repoRoot, ".cache", "qdevbot-desktop-shell");
+  const cacheDir = shellCacheDir(repoRoot, options.cacheDir);
   const pinPath = options.pinPath ?? join(repoRoot, "desktop", "shell", "UPSTREAM.json");
   const overlayPath = options.overlayPath ?? join(repoRoot, "desktop", "shell", "product.qdevbot.json");
   const seriesPath = options.seriesPath ?? join(repoRoot, "desktop", "shell", "patches", "series");
@@ -443,7 +443,12 @@ function packageDesktop(options, targetPlatform) {
     cleanMachineAttested: false,
     limitations: [
       `Current-host architecture only; no cross-architecture ${targetName} attestation.`,
-      ...(targetPlatform === "win32" ? ["Windows package signing has not been attested by this build step."] : []),
+      ...(targetPlatform === "win32" ? [
+        "Windows package signing has not been attested by this build step.",
+        "Native notifications stay inert until a Start Menu shortcut carries win32AppUserModelId."
+          + " This package ships no installer, so nothing creates one: Windows then discards every toast"
+          + " while Notification.isSupported() still reports true. Run desktop:install:windows-shortcut.",
+      ] : []),
       "Clean-machine launch has not been attested by this build step.",
     ],
   };

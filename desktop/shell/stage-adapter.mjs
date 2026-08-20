@@ -9,10 +9,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shellCacheDir } from "./integrity.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
-const STAGE_DIR = join(REPO_ROOT, ".cache", "qdevbot-desktop-shell", "adapter-stage");
+const STAGE_DIR = join(shellCacheDir(REPO_ROOT), "adapter-stage");
 const MARKER_PATH = join(STAGE_DIR, ".stage-marker");
 
 function lockHash() {
@@ -65,7 +66,7 @@ export function verifyAdapterNativeRuntime(stageDir, executable) {
 
 export function stageAdapterDeps({
   force = false,
-  cacheDir = process.env.QDEVBOT_SHELL_CACHE ?? join(REPO_ROOT, ".cache", "qdevbot-desktop-shell"),
+  cacheDir = shellCacheDir(REPO_ROOT),
   stageDir = STAGE_DIR,
   electronExecutable = preparedElectron(cacheDir),
 } = {}) {

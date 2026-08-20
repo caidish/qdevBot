@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { preparedSourceSha256, sha256File, sha256Text } from "./integrity.mjs";
+import { preparedSourceSha256, sha256File, sha256Text, shellCacheDir } from "./integrity.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -38,7 +38,7 @@ function atomicJson(path, value) {
 }
 
 export function attestCompiled(options = {}) {
-  const cacheDir = options.cacheDir ?? process.env.QDEVBOT_SHELL_CACHE ?? join(REPO_ROOT, ".cache", "qdevbot-desktop-shell");
+  const cacheDir = shellCacheDir(REPO_ROOT, options.cacheDir);
   const stampPath = join(cacheDir, "PREPARED.json");
   if (!existsSync(stampPath)) throw new Error("No prepared Code OSS stamp. Run desktop:prepare first.");
   const stamp = JSON.parse(readFileSync(stampPath, "utf8"));

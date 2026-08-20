@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sha256Entries, sha256File, sha256Text, sha256Tree, treeEntries } from "./integrity.mjs";
+import { sha256Entries, sha256File, sha256Text, sha256Tree, shellCacheDir, treeEntries } from "./integrity.mjs";
 import { stageAdapterDeps } from "./stage-adapter.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -25,7 +25,7 @@ const ADAPTER_MODULE_PACKAGE = `${JSON.stringify({ private: true, type: "module"
 
 function paths(options = {}) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
-  const cacheDir = options.cacheDir ?? process.env.QDEVBOT_SHELL_CACHE ?? join(repoRoot, ".cache", "qdevbot-desktop-shell");
+  const cacheDir = shellCacheDir(repoRoot, options.cacheDir);
   const extensionSrc = options.extensionSrc ?? process.env.QDEVBOT_EXT_SRC ?? join(repoRoot, "desktop", "extension");
   const webviewDist = options.webviewDist ?? join(repoRoot, "desktop", "webview", "dist");
   const adapterDist = options.adapterDist ?? join(repoRoot, "dist");
