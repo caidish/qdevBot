@@ -35,7 +35,7 @@ export interface DesktopManagedRuntimeManifest {
   archiveSha256: string;
   pythonRelativePath: string;
   versions: Record<string, string>;
-  files: Record<string, { sha256: string } | { symlink: string }>;
+  files: Record<string, { sha256: string } | { symlink: string } | { venvConfig: string[] }>;
 }
 
 export interface DesktopManagedRuntimeStatus {
@@ -202,6 +202,24 @@ function processIsAlive(pid: number): boolean {
   }
 }
 
+/** Windows resolves a venv's base interpreter through pyvenv.cfg `home`, and
+ * CPython there rejects a relative value, so a relocated runtime must have this
+ * one file rewritten. The content is fully determined by the tree plus the
+ * fields the manifest records, which is what lets it be attested without a
+ * fixed hash. Keep this in step with runtime-bundle.mjs. */
+function venvConfigText(root: string, fields: string[]): string {
+  return [`home = ${join(resolve(root), "python")}`, ...fields].join("\n") + "\n";
+}
+
+function relocateVenvConfig(root: string, fields: string[]): void {
+  writeFileSync(join(root, "venv", "pyvenv.cfg"), venvConfigText(root, fields), "utf8");
+}
+
+function venvConfigRule(manifest: DesktopManagedRuntimeManifest): string[] | null {
+  const entry = manifest.files["venv/pyvenv.cfg"];
+  return entry && "venvConfig" in entry ? entry.venvConfig : null;
+}
+
 export class DesktopManagedRuntimeService {
   readonly managedPath: string;
   readonly manifestPath: string;
@@ -305,6 +323,11 @@ export class DesktopManagedRuntimeService {
           this.progress("extract", 2, 5, "Extracting the managed runtime into an isolated release");
           execFileSync("tar", ["-xzf", archivePath, "-C", temporary], { stdio: "pipe", timeout: 10 * 60_000 });
           this.validateExtractedTree(temporary);
+          // Point the venv at this location before anything executes it. The
+          // manifest rule requires `home` to match whichever tree is verified,
+          // so relocation has to precede both the probe and verifyTree.
+          const venvRule = venvConfigRule(manifest);
+          if (venvRule) relocateVenvConfig(temporary, venvRule);
           this.progress("probe", 3, 5, "Checking Python and exact runtime package versions");
           this.verifyRelease(temporary, manifest);
           if (pathExists(releasePath)) {
@@ -312,6 +335,9 @@ export class DesktopManagedRuntimeService {
             renameReplaceSync(releasePath, quarantined);
           }
           renameReplaceSync(temporary, releasePath);
+          // The rename changed the tree's location, so `home` points at the
+          // staging directory again. Re-apply before the release is activated.
+          if (venvRule) relocateVenvConfig(releasePath, venvRule);
         } catch (error) {
           rmSync(temporary, { recursive: true, force: true });
           throw error;
@@ -463,6 +489,14 @@ export class DesktopManagedRuntimeService {
           }
           const resolvedTarget = resolve(dirname(path), attestation.symlink);
           if (!within(root, resolvedTarget)) throw new Error(`Managed runtime symbolic link escapes its release: ${itemPath}.`);
+        } else if ("venvConfig" in attestation) {
+          // Attested by content rule rather than hash: Windows resolves a venv's
+          // base interpreter through pyvenv.cfg `home`, and CPython there rejects
+          // a relative value, so this one file has to follow the tree.
+          if (!info.isFile()) throw new Error(`Managed runtime venv config is not a regular file: ${itemPath}.`);
+          if (readFileSync(path, "utf8").replace(/\r\n/g, "\n") !== venvConfigText(root, attestation.venvConfig)) {
+            throw new Error(`Managed runtime venv config does not match its manifest rule: ${itemPath}.`);
+          }
         } else if (!info.isFile() || !("sha256" in attestation) || sha256File(path) !== attestation.sha256) {
           throw new Error(`Managed runtime file does not match its manifest: ${itemPath}.`);
         }

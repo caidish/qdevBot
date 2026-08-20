@@ -26,7 +26,10 @@ import { fileURLToPath } from "node:url";
 import { sha256File } from "../shell/integrity.mjs";
 import {
   probeRuntimePython,
+  RELOCATABLE_VENV_CONFIG,
+  relocateVenvConfig,
   validateRuntimeRelativePath,
+  venvConfigFields,
   verifyManagedRuntimeBundle,
 } from "./runtime-bundle.mjs";
 
@@ -293,6 +296,9 @@ function enumerateRuntime(root) {
           throw new Error(`Managed runtime symbolic link escapes the bundle: ${relativePath} -> ${target}`);
         }
         files[relativePath] = { symlink: target };
+      } else if (relativePath === RELOCATABLE_VENV_CONFIG) {
+        // Attested by content rule, not hash: its `home` must follow the tree.
+        files[relativePath] = { venvConfig: venvConfigFields(path) };
       } else if (info.isFile()) {
         files[relativePath] = { sha256: sha256File(path) };
       } else {
@@ -367,6 +373,10 @@ export function buildManagedRuntime(options = {}) {
       venvRoot,
     ], { stdio: "inherit" });
     if (process.platform !== "win32") replaceVenvPythonLinks(venvRoot, packagedPythonPath);
+    // Windows has no relative-symlink equivalent, so the venv's base interpreter
+    // is recorded in pyvenv.cfg. Rewrite it for this tree; every consumer does the
+    // same after extracting, which is what makes the bundle relocatable.
+    relocateVenvConfig(runtimeRoot, venvConfigFields(join(venvRoot, "pyvenv.cfg")));
     const dependencyLockPath = join(buildRoot, "managed-runtime.dependencies.txt");
     writeFileSync(
       dependencyLockPath,

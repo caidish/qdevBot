@@ -12,6 +12,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -61,6 +62,45 @@ function within(root, candidate, allowRoot = true) {
   const path = relative(resolve(root), resolve(candidate));
   return (allowRoot && path === "")
     || (path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !path.startsWith(sep));
+}
+
+/** The one file in a managed runtime whose content must change when the tree
+ * moves. Windows resolves a venv's base interpreter through pyvenv.cfg `home`,
+ * and CPython there rejects a relative value — verified directly: an absolute
+ * home works, `..\python` fails with "No Python at". POSIX gets relocation
+ * from relative symlinks instead, which Windows has no equivalent for.
+ *
+ * So this file cannot carry a fixed hash. It is attested by content rule
+ * instead: every field except `home` is recorded verbatim in the manifest, and
+ * `home` must equal the python directory of the tree being verified. The
+ * content stays fully determined — nothing else can be substituted — while the
+ * bundle stays relocatable. */
+export const RELOCATABLE_VENV_CONFIG = "venv/pyvenv.cfg";
+
+function venvConfigText(root, fields) {
+  const home = join(resolve(root), "python");
+  return [`home = ${home}`, ...fields].join("\n") + "\n";
+}
+
+/** Split a built pyvenv.cfg into the fields the manifest records verbatim. */
+export function venvConfigFields(path) {
+  const lines = readFileSync(path, "utf8").split(/\r?\n/).filter((line) => line.length > 0);
+  const fields = lines.filter((line) => !/^home\s*=/.test(line));
+  if (fields.length === lines.length) throw new Error("Managed runtime venv config has no home entry.");
+  return fields;
+}
+
+/** Point a materialised runtime's venv at its own interpreter. Idempotent. */
+export function relocateVenvConfig(root, fields) {
+  writeFileSync(join(root, "venv", "pyvenv.cfg"), venvConfigText(root, fields), "utf8");
+}
+
+/** Exact-content check replacing the hash for the relocated config. */
+export function verifyVenvConfig(root, path, fields) {
+  const expected = venvConfigText(root, fields);
+  if (readFileSync(path, "utf8").replace(/\r\n/g, "\n") !== expected) {
+    throw new Error(`Managed runtime venv config does not match its manifest rule: ${RELOCATABLE_VENV_CONFIG}.`);
+  }
 }
 
 export function validateRuntimeRelativePath(value, label) {
@@ -197,6 +237,9 @@ function verifyExtractedTree(root, expected) {
           throw new Error(`Managed runtime contains a broken symbolic link: ${itemPath}.`);
         }
         if (!within(canonicalRoot, target)) throw new Error(`Managed runtime symbolic link resolves outside its release: ${itemPath}.`);
+      } else if (itemPath === RELOCATABLE_VENV_CONFIG && "venvConfig" in attestation) {
+        if (!info.isFile()) throw new Error(`Managed runtime venv config is not a regular file: ${itemPath}.`);
+        verifyVenvConfig(root, path, attestation.venvConfig);
       } else if (!info.isFile() || !("sha256" in attestation) || sha256File(path) !== attestation.sha256) {
         throw new Error(`Managed runtime file does not match its manifest: ${itemPath}.`);
       }
@@ -277,6 +320,10 @@ export function verifyManagedRuntimeBundle(bundlePath, options = {}) {
       stdio: "pipe",
       timeout: 10 * 60_000,
     });
+    // Point the venv at this extraction before anything runs it, then verify —
+    // the manifest rule requires `home` to match the tree it is checking.
+    const venvRule = manifest.files[RELOCATABLE_VENV_CONFIG];
+    if (venvRule && "venvConfig" in venvRule) relocateVenvConfig(extractionRoot, venvRule.venvConfig);
     verifyExtractedTree(extractionRoot, manifest.files);
     const pythonPath = resolve(extractionRoot, manifest.pythonRelativePath);
     if (!within(extractionRoot, pythonPath) || !existsSync(pythonPath) || !statSync(pythonPath).isFile()) {
