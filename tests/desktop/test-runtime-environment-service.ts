@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { DesktopRuntimeEnvironmentService, pythonForEnvironment, resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
@@ -69,6 +69,20 @@ function normalizedDependencies(dependencies: string[]) {
   return normalized;
 }
 
+/**
+ * The environment root that owns a fixture interpreter. POSIX always nests it
+ * one level below bin/, so two dirnames reach it. Windows only nests a venv
+ * interpreter, under Scripts\\; a Conda interpreter sits directly at the root,
+ * where two dirnames overshoot into its parent — which is what made every
+ * fingerprint case fail once the fixtures started using the real Windows shape.
+ */
+function environmentRootOf(pythonPath: string): string {
+  if (process.platform !== "win32") return dirname(dirname(pythonPath));
+  return basename(dirname(pythonPath)).toLowerCase() === "scripts"
+    ? dirname(dirname(pythonPath))
+    : dirname(pythonPath);
+}
+
 function compatibleFingerprint(pythonPath: string, dependencies: string[] = []) {
   const versions: Record<string, string> = {
     ipykernel: "6.30.0",
@@ -90,7 +104,7 @@ function compatibleFingerprint(pythonPath: string, dependencies: string[] = []) 
     editable: false,
   }] as const);
   const artifactByName = Object.fromEntries(artifactEntries);
-  const environmentPath = dirname(dirname(pythonPath));
+  const environmentPath = environmentRootOf(pythonPath);
   return {
     python: {
       executableRealPath: realpathSync(pythonPath),
