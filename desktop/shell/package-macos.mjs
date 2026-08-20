@@ -110,9 +110,10 @@ function validatePreparedInputs(options) {
 const BUILD_HEAP_MB = 8192;
 
 function defaultBuild({ gulpPath, tasks, tree, environment }) {
+  const shim = fileURLToPath(new URL("./build-emfile-shim.cjs", import.meta.url));
   const env = environment.NODE_OPTIONS
     ? environment
-    : { ...environment, NODE_OPTIONS: `--max-old-space-size=${BUILD_HEAP_MB}` };
+    : { ...environment, NODE_OPTIONS: `--max-old-space-size=${BUILD_HEAP_MB} --require "${shim}"` };
   for (const task of tasks) {
     execFileSync(process.execPath, [`--max-old-space-size=${BUILD_HEAP_MB}`, gulpPath, task], {
       cwd: tree,
