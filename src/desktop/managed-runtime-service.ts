@@ -596,25 +596,24 @@ export class DesktopManagedRuntimeService {
    */
   private async verifyHashes(work: Array<{ path: string; itemPath: string; sha256: string }>): Promise<void> {
     let next = 0;
-    let firstMismatch: { index: number; itemPath: string } | null = null;
+    const mismatches: Array<{ index: number; itemPath: string }> = [];
     const worker = async (): Promise<void> => {
-      while (firstMismatch === null) {
+      while (mismatches.length === 0) {
         const index = next;
         next += 1;
         if (index >= work.length) return;
         const item = work[index];
         const digest = createHash("sha256").update(await readFile(item.path)).digest("hex");
-        if (digest !== item.sha256 && (firstMismatch === null || index < firstMismatch.index)) {
-          firstMismatch = { index, itemPath: item.itemPath };
-        }
+        if (digest !== item.sha256) mismatches.push({ index, itemPath: item.itemPath });
       }
     };
     await Promise.all(Array.from(
       { length: Math.min(VERIFY_READ_CONCURRENCY, work.length) },
       () => worker(),
     ));
-    if (firstMismatch) {
-      throw new Error(`Managed runtime file does not match its manifest: ${firstMismatch.itemPath}.`);
+    if (mismatches.length > 0) {
+      const earliest = mismatches.reduce((left, right) => (right.index < left.index ? right : left));
+      throw new Error(`Managed runtime file does not match its manifest: ${earliest.itemPath}.`);
     }
   }
 
