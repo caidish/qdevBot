@@ -356,6 +356,29 @@ interface RuntimeExecutableEvidence extends RuntimeFilesystemIdentity {
   mtimeNs: string;
 }
 
+/** The first field where the child's attestation and the parent's expectation
+ * disagree, quoted on both sides. Walks one level into the identity records so
+ * the report names `runtimeIdentity.dev` rather than dumping the whole object. */
+function describeAttestationMismatch(actual: unknown, expected: Record<string, unknown>): string {
+  const reported = (actual ?? {}) as Record<string, unknown>;
+  const show = (value: unknown): string => (value === undefined ? "<absent>" : JSON.stringify(value));
+  for (const [key, expectedValue] of Object.entries(expected)) {
+    const actualValue = reported[key];
+    if (canonicalJson(actualValue) === canonicalJson(expectedValue)) continue;
+    if (expectedValue && typeof expectedValue === "object" && actualValue && typeof actualValue === "object") {
+      for (const [field, expectedField] of Object.entries(expectedValue as Record<string, unknown>)) {
+        const actualField = (actualValue as Record<string, unknown>)[field];
+        if (canonicalJson(actualField) !== canonicalJson(expectedField)) {
+          return `${key}.${field} expected ${show(expectedField)}, child reported ${show(actualField)}`;
+        }
+      }
+    }
+    return `${key} expected ${show(expectedValue)}, child reported ${show(actualValue)}`;
+  }
+  const extra = Object.keys(reported).find((key) => !(key in expected));
+  return extra ? `child reported an unexpected field ${JSON.stringify(extra)}` : "fields agree but their encoding does not";
+}
+
 function runtimeFilesystemIdentity(path: string, label: string): RuntimeFilesystemIdentity {
   const entry = lstatSync(path, { bigint: true });
   if (entry.isSymbolicLink()) throw new Error(`${label} must not be a symbolic link.`);
@@ -2753,7 +2776,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         analysisKernelJsonSha256,
       };
       if (canonicalJson(attestation) !== canonicalJson(expectedAttestation)) {
-        throw new Error("Jupyter child runtime attestation did not match the exact challenge and consumed runtime identities.");
+        // Name the first field that differs and quote both sides. These
+        // identities are computed twice over — by Node here and by Python in
+        // the child — and the two runtimes need not agree on how Windows
+        // reports a device number, an inode, or the canonical case of a path.
+        // Without this the message says only that something disagreed, which is
+        // equally true of every possible cause and useful for none of them.
+        throw new Error(
+          "Jupyter child runtime attestation did not match the exact challenge and consumed runtime identities: "
+          + describeAttestationMismatch(attestation, expectedAttestation),
+        );
       }
       const validateAttestedCandidate = (): void => {
         for (const [path, expectedIdentity, label] of [
