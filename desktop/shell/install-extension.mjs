@@ -126,6 +126,13 @@ function copyPayload(staging, resolved, nodeModules) {
 }
 
 /** Build into a sibling directory, verify it, then swap it into place. */
+/** Where the built-in QDevBot extension lands inside a prepared tree. Exported
+ * so the packager can clear it before a build rather than spelling the path a
+ * second time. */
+export function installedExtensionPath(tree) {
+  return join(tree, "extensions", "qdevbot-desktop");
+}
+
 export function install(options = {}) {
   const resolved = paths(options);
   const stampPath = join(resolved.cacheDir, "PREPARED.json");
@@ -139,7 +146,7 @@ export function install(options = {}) {
   const nodeModules = adapterNodeModules(options);
   const extensionsRoot = join(tree, "extensions");
   mkdirSync(extensionsRoot, { recursive: true });
-  const target = join(extensionsRoot, "qdevbot-desktop");
+  const target = installedExtensionPath(tree);
   const staging = join(extensionsRoot, `.qdevbot-desktop.staging-${randomUUID()}`);
   const backup = join(extensionsRoot, `.qdevbot-desktop.backup-${randomUUID()}`);
   let movedOldTarget = false;

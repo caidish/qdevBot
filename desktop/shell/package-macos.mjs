@@ -20,7 +20,7 @@ import {
   verifyPackagedQdevbotBundles,
   verifyPreparedHostPolicy,
 } from "./extension-policy.mjs";
-import { computeInstallSourceInputs, install, verifyInstalledExtension } from "./install-extension.mjs";
+import { computeInstallSourceInputs, install, installedExtensionPath, verifyInstalledExtension } from "./install-extension.mjs";
 import { preparedSourceSha256, sha256File, sha256Text, sha256Tree, shellCacheDir } from "./integrity.mjs";
 import { attestCompiled } from "./attest-compiled.mjs";
 import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
@@ -331,6 +331,12 @@ function packageDesktop(options, targetPlatform) {
     verifyReusableBuiltHost({ appPath, cacheDir: prepared.cacheDir, manifestPath, prepared });
   } else {
     rmSync(outputDirectory, { recursive: true, force: true });
+    // A previous package leaves the staged extension behind in the prepared
+    // tree, and `prepare` will not clear it while the patch queue is unchanged.
+    // The staging below therefore only orders things correctly the first time:
+    // on any later run the build walks last run's copy and dies on EMFILE. The
+    // packager owns this directory's lifetime, so it removes it here.
+    rmSync(installedExtensionPath(prepared.tree), { recursive: true, force: true });
     const environment = { ...process.env, BUILD_SOURCEVERSION: prepared.pin.commit };
     const tasks = [
       "compile-build-pr",
