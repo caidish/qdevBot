@@ -102,11 +102,21 @@ function validatePreparedInputs(options) {
   return { repoRoot, cacheDir, pin, stamp, tree, product, policy, policyPath, preparedSourceSha256: preparedHash };
 }
 
+// Code - OSS's compile tasks exceed Node's default old-space and abort with
+// "Ineffective mark-compacts near heap limit". Raise the ceiling for the gulp
+// process and, through NODE_OPTIONS, for the workers it forks to compile
+// TypeScript. An operator-supplied NODE_OPTIONS wins, so this only supplies a
+// default where none was chosen.
+const BUILD_HEAP_MB = 8192;
+
 function defaultBuild({ gulpPath, tasks, tree, environment }) {
+  const env = environment.NODE_OPTIONS
+    ? environment
+    : { ...environment, NODE_OPTIONS: `--max-old-space-size=${BUILD_HEAP_MB}` };
   for (const task of tasks) {
-    execFileSync(process.execPath, [gulpPath, task], {
+    execFileSync(process.execPath, [`--max-old-space-size=${BUILD_HEAP_MB}`, gulpPath, task], {
       cwd: tree,
-      env: environment,
+      env,
       stdio: "inherit",
       timeout: 60 * 60 * 1000,
     });
