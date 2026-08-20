@@ -110,7 +110,9 @@ function validatePreparedInputs(options) {
 const BUILD_HEAP_MB = 8192;
 
 function defaultBuild({ gulpPath, tasks, tree, environment }) {
-  const shim = fileURLToPath(new URL("./build-emfile-shim.cjs", import.meta.url));
+  // Forward slashes: Node treats a backslash inside a quoted NODE_OPTIONS
+  // value as an escape, so a Windows path silently loses its separators.
+  const shim = fileURLToPath(new URL("./build-emfile-shim.cjs", import.meta.url)).replace(/\\/g, "/");
   const env = environment.NODE_OPTIONS
     ? environment
     : { ...environment, NODE_OPTIONS: `--max-old-space-size=${BUILD_HEAP_MB} --require "${shim}"` };
