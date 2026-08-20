@@ -20,6 +20,7 @@ import {
   type DesktopManagedRuntimeManifest,
   type DesktopManagedRuntimeProgress,
 } from "../../src/desktop/managed-runtime-service.js";
+import { itPosixOnly } from "./posix-support.js";
 
 const roots: string[] = [];
 
@@ -49,7 +50,7 @@ function makeFixture(options: {
   escapingLink?: boolean;
   venvConfig?: boolean;
   venvConfigOnOtherPath?: boolean;
-  venvConfigExtraField?: boolean;
+  venvConfigStaleField?: boolean;
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "qdevbot-managed-runtime-"));
   roots.push(root);
@@ -73,19 +74,18 @@ function makeFixture(options: {
     "lib/python3.13/site-packages/demo_runtime.py": { sha256: sha256(modulePath) },
   };
   if (!options.omitMarkerAttestation) files["share/marker.txt"] = { sha256: sha256(markerPath) };
-  if (options.venvConfig || options.venvConfigExtraField) {
+  if (options.venvConfig || options.venvConfigStaleField) {
     // A build writes an absolute home for wherever it happened to build; the
     // installer must rewrite it for the release it materialises.
     mkdirSync(join(source, "venv"), { recursive: true });
     const fields = ["implementation = CPython", "version_info = 3.13.5"];
+    const built = options.venvConfigStaleField ? [...fields, "stale = from-the-build-host"] : fields;
     writeFileSync(
       join(source, "venv", "pyvenv.cfg"),
-      [`home = ${join(root, "wherever-it-was-built", "python")}`, ...fields].join("\n") + "\n",
+      [`home = ${join(root, "wherever-it-was-built", "python")}`, ...built].join("\n") + "\n",
       "utf8",
     );
-    files["venv/pyvenv.cfg"] = {
-      venvConfig: options.venvConfigExtraField ? [...fields, "smuggled = payload"] : fields,
-    };
+    files["venv/pyvenv.cfg"] = { venvConfig: fields };
   }
   if (options.venvConfigOnOtherPath) {
     files["share/marker.txt"] = { venvConfig: ["implementation = CPython"] } as never;
@@ -184,7 +184,7 @@ describe("DesktopManagedRuntimeService", () => {
     expect(lstatSync(oldRelease).isDirectory()).toBe(true);
   });
 
-  it("reports a broken activation link as invalid and repairs it only when confirmed", () => {
+  itPosixOnly("reports a broken activation link as invalid and repairs it only when confirmed", () => {
     const fixture = makeFixture();
     mkdirSync(dirname(fixture.managedPath), { recursive: true });
     symlinkSync(join(fixture.root, "missing-release"), fixture.managedPath, "dir");
@@ -194,7 +194,7 @@ describe("DesktopManagedRuntimeService", () => {
     expect(fixture.service.install({ repair: true, confirmRepair: true }).state).toBe("ready");
   });
 
-  it("rejects unattested files and links that escape the isolated release", () => {
+  itPosixOnly("rejects unattested files and links that escape the isolated release", () => {
     const extraFile = makeFixture({ omitMarkerAttestation: true });
     expect(() => extraFile.service.install()).toThrow(/unattested file/i);
 
@@ -240,9 +240,19 @@ describe("DesktopManagedRuntimeService", () => {
     expect(() => fixture.service.install()).toThrow(/invalid file attestation/i);
   });
 
-  it("rejects a venv config field the manifest never recorded", () => {
-    const fixture = makeFixture({ venvConfigExtraField: true });
-    expect(() => fixture.service.install()).toThrow(/venv config does not match|does not match its manifest/i);
+  it("normalises the venv config to exactly the fields the manifest records", () => {
+    // Relocation rewrites the file from the manifest, so the manifest is the
+    // authority and nothing the build host left behind can survive into a
+    // release — including a field the manifest never listed.
+    const fixture = makeFixture({ venvConfigStaleField: true });
+    const installed = fixture.service.install();
+
+    const config = readFileSync(join(installed.releasePath!, "venv", "pyvenv.cfg"), "utf8");
+    expect(config).not.toContain("stale = from-the-build-host");
+    expect(config).toBe(
+      [`home = ${join(realpathSync(installed.releasePath!), "python")}`,
+        "implementation = CPython", "version_info = 3.13.5"].join("\n") + "\n",
+    );
   });
 
   it("accepts only canonical Python caches derived from attested source modules", () => {
