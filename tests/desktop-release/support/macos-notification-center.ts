@@ -9,18 +9,37 @@ export type QdevbotNotificationCard = {
   label: string;
 };
 
-const helperDirectory = mkdtempSync(join(tmpdir(), "qdevbot-notification-center-"));
-const helperBinary = join(helperDirectory, "qdevbot-notification-center");
 const helperSource = fileURLToPath(new URL("./macos-notification-center.swift", import.meta.url));
+let compiledHelper: string | null = null;
 
-execFileSync("/usr/bin/xcrun", ["swiftc", "-O", helperSource, "-o", helperBinary], {
-  encoding: "utf8",
-  timeout: 30_000,
-});
-process.once("exit", () => rmSync(helperDirectory, { recursive: true, force: true }));
+/**
+ * Builds the Swift helper on first use rather than on import.
+ *
+ * Compiling at module scope made importing this file require the macOS
+ * toolchain, so every packaged suite that merely mentions it died while
+ * Playwright was still collecting tests — on Windows the whole release run
+ * failed with `spawnSync /usr/bin/xcrun ENOENT` before a single oracle could
+ * say what it needed. Deferring the build keeps the import harmless and moves
+ * the platform requirement to the moment the helper is actually used.
+ */
+function helperBinary(): string {
+  if (process.platform !== "darwin") {
+    throw new Error("Notification Center inspection is a macOS facility and has no Windows equivalent.");
+  }
+  if (compiledHelper) return compiledHelper;
+  const directory = mkdtempSync(join(tmpdir(), "qdevbot-notification-center-"));
+  const binary = join(directory, "qdevbot-notification-center");
+  execFileSync("/usr/bin/xcrun", ["swiftc", "-O", helperSource, "-o", binary], {
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+  compiledHelper = binary;
+  return binary;
+}
 
 function runHelper(command: "state" | "list" | "dismiss" | "activate", args: string[] = []): string {
-  return execFileSync(helperBinary, [command, ...args], { encoding: "utf8", timeout: 20_000 }).trim();
+  return execFileSync(helperBinary(), [command, ...args], { encoding: "utf8", timeout: 20_000 }).trim();
 }
 
 function notificationCardAlreadyGone(error: unknown): boolean {

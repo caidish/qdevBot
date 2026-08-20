@@ -5,13 +5,33 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const axHelperSource = fileURLToPath(new URL("./macos-ax-snapshot.swift", import.meta.url));
-const axHelperDirectory = mkdtempSync(join(tmpdir(), "qdevbot-macos-ax-"));
-const axHelperBinary = join(axHelperDirectory, "qdevbot-macos-ax-snapshot");
-execFileSync("/usr/bin/xcrun", ["swiftc", "-O", axHelperSource, "-o", axHelperBinary], {
-  timeout: 120_000,
-  stdio: "pipe",
-});
-process.once("exit", () => rmSync(axHelperDirectory, { recursive: true, force: true }));
+let compiledAxHelper: string | null = null;
+
+/**
+ * Builds the Swift helper on first use rather than on import.
+ *
+ * Compiling at module scope made importing this file require the macOS
+ * toolchain, so every packaged suite that merely mentions it died while
+ * Playwright was still collecting tests — on Windows the whole release run
+ * failed with `spawnSync /usr/bin/xcrun ENOENT` before a single oracle could
+ * say what it needed. Deferring the build keeps the import harmless and moves
+ * the platform requirement to the moment the helper is actually used.
+ */
+function axHelperBinary(): string {
+  if (process.platform !== "darwin") {
+    throw new Error("The accessibility snapshot helper drives the macOS AX API and has no Windows equivalent.");
+  }
+  if (compiledAxHelper) return compiledAxHelper;
+  const directory = mkdtempSync(join(tmpdir(), "qdevbot-macos-ax-"));
+  const binary = join(directory, "qdevbot-macos-ax-snapshot");
+  execFileSync("/usr/bin/xcrun", ["swiftc", "-O", axHelperSource, "-o", binary], {
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+  compiledAxHelper = binary;
+  return binary;
+}
 
 function requirePid(pid: number | undefined): string {
   if (!Number.isSafeInteger(pid) || (pid ?? 0) <= 1) throw new Error(`Exact packaged application PID is unavailable: ${String(pid)}`);
@@ -191,7 +211,7 @@ end run
 }
 
 function pressEnabledDialogButtonByIdentifier(pid: number | undefined, identifier: string): void {
-  execFileSync(axHelperBinary, ["wait-press-enabled-dialog-button-id", requirePid(pid), identifier, "15000"], {
+  execFileSync(axHelperBinary(), ["wait-press-enabled-dialog-button-id", requirePid(pid), identifier, "15000"], {
     stdio: "pipe",
     timeout: 20_000,
   });
@@ -200,7 +220,7 @@ function pressEnabledDialogButtonByIdentifier(pid: number | undefined, identifie
 export function qdevbotNativeAlertButtons(pid: number | undefined): string[] {
   const deadline = Date.now() + 15_000;
   do {
-    const output = execFileSync(axHelperBinary, ["dialog-buttons", requirePid(pid)], {
+    const output = execFileSync(axHelperBinary(), ["dialog-buttons", requirePid(pid)], {
       encoding: "utf8",
       timeout: 20_000,
     }).trim();
@@ -214,13 +234,13 @@ export function qdevbotNativeAlertButtons(pid: number | undefined): string[] {
 }
 
 export function clickQdevbotNativeAlertButton(pid: number | undefined, label: string): void {
-  execFileSync(axHelperBinary, ["press-dialog-button", requirePid(pid), label], { stdio: "pipe", timeout: 20_000 });
+  execFileSync(axHelperBinary(), ["press-dialog-button", requirePid(pid), label], { stdio: "pipe", timeout: 20_000 });
 }
 
 export type MacOsAxNode = { role: string; subrole: string; identifier: string; name: string; description: string; enabled: boolean };
 
 export function qdevbotMacOsAxSnapshot(pid: number | undefined): MacOsAxNode[] {
-  const output = execFileSync(axHelperBinary, ["snapshot", requirePid(pid)], { encoding: "utf8", timeout: 30_000 }).trim();
+  const output = execFileSync(axHelperBinary(), ["snapshot", requirePid(pid)], { encoding: "utf8", timeout: 30_000 }).trim();
   const parsed: unknown = output ? JSON.parse(output) : [];
   if (!Array.isArray(parsed)) throw new Error("macOS AX helper returned an invalid snapshot.");
   return parsed as MacOsAxNode[];
