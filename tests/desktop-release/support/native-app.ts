@@ -11,6 +11,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  type Stats,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
@@ -30,6 +31,16 @@ type NativeFixtures = {
 };
 
 const RUNTIME_INJECTION_ENVIRONMENT = /^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|INSTRMCP_PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUBYOPT|ELECTRON_RUN_AS_NODE)$/i;
+
+/**
+ * Whether anyone but the owner can reach this path. Always false on Windows,
+ * which reports 0666 for files and 0777 for directories whatever their real
+ * ACL says, so a POSIX bit test there rejects correctly written private state
+ * — which is exactly how the release fixtures failed in teardown.
+ */
+function readableByOthers(info: Stats): boolean {
+  return process.platform !== "win32" && (info.mode & 0o077) !== 0;
+}
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -132,7 +143,7 @@ function validatedReleaseHome(releaseHome: string): string {
 
 function validatedOwnedDirectory(path: string, home: string, label: string): string {
   const info = lstatSync(path);
-  if (info.isSymbolicLink() || !info.isDirectory() || (info.mode & 0o077) !== 0) {
+  if (info.isSymbolicLink() || !info.isDirectory() || readableByOthers(info)) {
     throw new Error(`${label} must be a private real directory, never a symlink: ${path}`);
   }
   assertCurrentUser(path, label);
@@ -208,10 +219,7 @@ export function readIsolatedSupervisorProcess(
   const pidPath = join(parent, "qdevbot-desktop.pid");
   if (!existsSync(pidPath)) return null;
   const info = lstatSync(pidPath);
-  // Windows reports 0666 for every file it did not mark read-only, so the
-  // group/other check would reject a correctly written attestation there.
-  const groupOrOtherReadable = process.platform !== "win32" && (info.mode & 0o077) !== 0;
-  if (info.isSymbolicLink() || !info.isFile() || info.size > 32 || groupOrOtherReadable) {
+  if (info.isSymbolicLink() || !info.isFile() || info.size > 32 || readableByOthers(info)) {
     throw new Error(`Desktop supervisor PID attestation must be a private regular file: ${pidPath}`);
   }
   assertCurrentUser(pidPath, "Desktop supervisor PID attestation");
