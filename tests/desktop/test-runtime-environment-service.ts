@@ -72,7 +72,7 @@ function normalizedDependencies(dependencies: string[]) {
 /**
  * The environment root that owns a fixture interpreter. POSIX always nests it
  * one level below bin/, so two dirnames reach it. Windows only nests a venv
- * interpreter, under Scripts\\; a Conda interpreter sits directly at the root,
+ * interpreter, under Scripts; a Conda interpreter sits directly at the root,
  * where two dirnames overshoot into its parent — which is what made every
  * fingerprint case fail once the fixtures started using the real Windows shape.
  */
