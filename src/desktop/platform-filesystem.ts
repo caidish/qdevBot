@@ -46,18 +46,6 @@ export function fsyncFile(path: string): void {
   }
 }
 
-/** Open a path without following a symbolic link.
- *
- * POSIX gets the real guarantee from O_NOFOLLOW. Windows has no equivalent —
- * Node does not even define the constant there, so `flags | constants.O_NOFOLLOW`
- * silently degrades to `flags` and the link is followed. That is not theoretical:
- * it let a symlinked runtime-consent file be read through on Windows.
- *
- * Windows therefore gets the closest approximation available: reject a link by
- * lstat before opening, then confirm the opened handle is the same file the
- * lstat saw. A swap between the two calls is still possible, so this narrows the
- * window rather than closing it; creating a symlink on Windows additionally
- * requires an elevated privilege or Developer Mode. */
 /**
  * Opens a path that may not exist yet without writing through a symbolic link
  * already sitting there.
@@ -113,6 +101,14 @@ function openExistingConfirmedSync(path: string, flags: number, mode?: number): 
   return descriptor;
 }
 
+/** Open an existing path without following a symbolic link.
+ *
+ * POSIX gets the real guarantee from O_NOFOLLOW. Windows has no equivalent —
+ * Node does not even define the constant there, so `flags | constants.O_NOFOLLOW`
+ * silently degrades to `flags` and the link is followed. That is not theoretical:
+ * it let a symlinked runtime-consent file be read through on Windows. See
+ * `openExistingConfirmedSync` for what Windows gets instead, and
+ * `openCreateNoFollowSync` for paths that may not exist yet. */
 export function openNoFollowSync(path: string, flags: number): number {
   // Existing files only: the Windows branch lstats before opening, which would
   // throw ENOENT for a create. Exclusive creates do not need this anyway —
