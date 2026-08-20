@@ -64,7 +64,8 @@ param(
   [Parameter(Mandatory=$true)][string]$Target,
   [Parameter(Mandatory=$true)][string]$WorkingDirectory,
   [Parameter(Mandatory=$true)][string]$Description,
-  [Parameter(Mandatory=$true)][string]$Aumid
+  [Parameter(Mandatory=$true)][string]$Aumid,
+  [Parameter(Mandatory=$false)][AllowEmptyString()][string]$Arguments = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -137,9 +138,10 @@ namespace QDevBotShortcut {
     const ushort VT_LPWSTR = 31;
 
     public static void Create(string linkPath, string target, string workDir,
-                              string description, string aumid) {
+                              string description, string aumid, string arguments) {
       var link = (IShellLinkW)new ShellLink();
       link.SetPath(target);
+      link.SetArguments(arguments);
       link.SetWorkingDirectory(workDir);
       link.SetDescription(description);
       link.SetIconLocation(target, 0);
@@ -169,18 +171,27 @@ namespace QDevBotShortcut {
       link.GetPath(buffer, buffer.Capacity, IntPtr.Zero, 0);
       return buffer.ToString();
     }
+
+    public static string ReadArguments(string linkPath) {
+      var link = (IShellLinkW)new ShellLink();
+      ((IPersistFile)link).Load(linkPath, 0);
+      var buffer = new StringBuilder(1024);
+      link.GetArguments(buffer, buffer.Capacity);
+      return buffer.ToString();
+    }
   }
 }
 '@
 
-[QDevBotShortcut.Api]::Create($LinkPath, $Target, $WorkingDirectory, $Description, $Aumid)
+[QDevBotShortcut.Api]::Create($LinkPath, $Target, $WorkingDirectory, $Description, $Aumid, $Arguments)
 
 # Report what the saved file actually contains, so the caller verifies the
 # shortcut rather than the intent to write one.
 [pscustomobject]@{
-  linkPath = $LinkPath
-  aumid    = [QDevBotShortcut.Api]::ReadAumid($LinkPath)
-  target   = [QDevBotShortcut.Api]::ReadTarget($LinkPath)
+  linkPath  = $LinkPath
+  aumid     = [QDevBotShortcut.Api]::ReadAumid($LinkPath)
+  target    = [QDevBotShortcut.Api]::ReadTarget($LinkPath)
+  arguments = [QDevBotShortcut.Api]::ReadArguments($LinkPath)
 } | ConvertTo-Json -Compress
 `;
 }
@@ -228,8 +239,14 @@ export function installWindowsShortcut(options = {}) {
   const folders = shellFolders();
   const fileName = `${product.win32ShellNameShort}.lnk`;
   const everyLocation = [
-    { location: "start-menu", linkPath: join(folders.programs, fileName) },
-    { location: "desktop", linkPath: join(folders.desktop, fileName) },
+    // The Start Menu entry keeps the plain launch an application icon is
+    // expected to perform.
+    { location: "start-menu", linkPath: join(folders.programs, fileName), arguments: "" },
+    // The Desktop entry exists to glance at the project, and a bare launch adds
+    // a second workbench window to the running instance every time it is
+    // clicked. --reuse-window raises the existing window instead, and still
+    // opens normally when nothing is running.
+    { location: "desktop", linkPath: join(folders.desktop, fileName), arguments: "--reuse-window" },
   ];
 
   if (options.remove) {
@@ -255,7 +272,7 @@ export function installWindowsShortcut(options = {}) {
   const entries = [];
   try {
     writeFileSync(scriptPath, shortcutScript(), "utf8");
-    for (const { location, linkPath } of wanted) {
+    for (const { location, linkPath, arguments: shortcutArguments } of wanted) {
       const stdout = execFileSync(powershellExecutable(), [
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
         "-File", scriptPath,
@@ -264,6 +281,7 @@ export function installWindowsShortcut(options = {}) {
         "-WorkingDirectory", appPath,
         "-Description", product.nameLong,
         "-Aumid", product.win32AppUserModelId,
+        "-Arguments", shortcutArguments,
       ], { encoding: "utf8" });
       const reported = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
 
@@ -280,7 +298,15 @@ export function installWindowsShortcut(options = {}) {
           `The ${location} shortcut points somewhere else: expected ${executable}, read back ${reported.target}.`,
         );
       }
-      entries.push({ location, linkPath });
+      // A dropped argument changes what clicking the icon does while the
+      // shortcut still looks correct, so it is verified like the rest.
+      if ((reported.arguments ?? "") !== shortcutArguments) {
+        throw new Error(
+          `The ${location} shortcut did not keep its arguments:`
+          + ` expected ${JSON.stringify(shortcutArguments)}, read back ${JSON.stringify(reported.arguments ?? "")}.`,
+        );
+      }
+      entries.push({ location, linkPath, arguments: shortcutArguments });
     }
   } finally {
     rmSync(scriptDir, { recursive: true, force: true });
@@ -311,7 +337,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       }
     } else {
       for (const entry of result.entries) {
-        console.log(`[install-windows-shortcut] ${entry.location}: ${entry.linkPath}`);
+        const suffix = entry.arguments ? `  (${entry.arguments})` : "";
+        console.log(`[install-windows-shortcut] ${entry.location}: ${entry.linkPath}${suffix}`);
       }
       console.log(`[install-windows-shortcut] target: ${result.target}`);
       console.log(`[install-windows-shortcut] aumid:  ${result.appUserModelId} (read back from every saved file)`);
