@@ -147,7 +147,7 @@ describe("DesktopManagedRuntimeService", () => {
     writeFileSync(fixture.archivePath, "tampered", "utf8");
 
     await expect(fixture.service.install()).rejects.toThrow(/archive hash/i);
-    expect(await fixture.service.status().state).toBe("not-installed");
+    expect((await fixture.service.status()).state).toBe("not-installed");
   });
 
   it("requires explicit confirmation to replace a damaged release and quarantines it", async () => {
@@ -157,7 +157,7 @@ describe("DesktopManagedRuntimeService", () => {
 
     expect(await fixture.service.status()).toMatchObject({ state: "invalid", issues: [expect.stringMatching(/does not match/i)] });
     await expect(fixture.service.install({ repair: true })).rejects.toThrow(/explicit confirmation/i);
-    expect(await fixture.service.install({ repair: true, confirmRepair: true }).state).toBe("ready");
+    expect((await fixture.service.install({ repair: true, confirmRepair: true })).state).toBe("ready");
     expect(readdirSync(dirname(installed.releasePath!)).some((name) => name.includes(".replaced-"))).toBe(true);
   });
 
@@ -191,7 +191,7 @@ describe("DesktopManagedRuntimeService", () => {
 
     expect(await fixture.service.status()).toMatchObject({ state: "invalid" });
     await expect(fixture.service.install({ repair: true })).rejects.toThrow(/explicit confirmation/i);
-    expect(await fixture.service.install({ repair: true, confirmRepair: true }).state).toBe("ready");
+    expect((await fixture.service.install({ repair: true, confirmRepair: true })).state).toBe("ready");
   });
 
   itPosixOnly("rejects unattested files and links that escape the isolated release", async () => {
