@@ -50,7 +50,7 @@ import {
   type DesktopStructuredStationV1,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
-import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, O_NOFOLLOW, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, O_NOFOLLOW, openCreateNoFollowSync, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
@@ -2564,9 +2564,9 @@ export class DesktopStationDriverAssistantService {
     const line = `${JSON.stringify(entry)}\n`;
     const currentSize = existsSync(path) ? lstatSync(path).size : 0;
     if (currentSize + Buffer.byteLength(line) > MAX_AUDIT_BYTES) throw new Error("Station Assistant audit ledger is too large.");
-    const descriptor = openSync(
+    const descriptor = openCreateNoFollowSync(
       path,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND,
       0o600,
     );
     try {

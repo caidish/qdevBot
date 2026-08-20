@@ -34,7 +34,7 @@ import type { DesktopProjectStore } from "./project-store.js";
 import { DesktopOperationLedger, type DesktopOperationKind } from "./operation-ledger.js";
 import { RUNTIME_MAP_MAX_CELLS } from "./runtime-observability-bridge.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
-import { fsyncDirectory, fsyncFile, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
+import { fsyncDirectory, fsyncFile, O_NOFOLLOW, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 const EMERGENCY_RUNTIME_CLEANUP_TIMEOUT_MS = 30_000;
 const SAFETY_VERIFICATION_TIMEOUT_MS = 5_000;
@@ -2089,7 +2089,7 @@ export class DesktopLifecycleSupervisor {
     try {
       descriptor = openSync(
         candidate,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW,
         0o600,
       );
       const encoded = Buffer.from(`${JSON.stringify(claim)}\n`, "utf8");

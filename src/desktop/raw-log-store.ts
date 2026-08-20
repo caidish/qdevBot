@@ -7,14 +7,13 @@ import {
   fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
-import { hasCurrentUserOwnership, openNoFollowSync } from "./platform-filesystem.js";
+import { hasCurrentUserOwnership, openCreateNoFollowSync, openNoFollowSync } from "./platform-filesystem.js";
 
 export const DESKTOP_RAW_LOG_SOURCES = [
   "agent",
@@ -151,9 +150,9 @@ export class DesktopRawLogStore {
 
     const path = this.pathFor(input.source);
     if (existsSync(path)) this.requireSafeStream(path);
-    const descriptor = openSync(
+    const descriptor = openCreateNoFollowSync(
       path,
-      constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW,
+      constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY,
       0o600,
     );
     try {

@@ -7,7 +7,6 @@ import {
   fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
   writeFileSync,
@@ -15,7 +14,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { DesktopAuditEntry } from "./contract.js";
-import { openNoFollowSync } from "./platform-filesystem.js";
+import { openCreateNoFollowSync, openNoFollowSync } from "./platform-filesystem.js";
 
 const SECRET_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const MAX_DETAILS_BYTES = 64 * 1024;
@@ -96,12 +95,9 @@ export class DesktopAuditStore {
       operationId: input.operationId,
       details,
     };
-    if (existsSync(this.path) && lstatSync(this.path).isSymbolicLink()) {
-      throw new Error("Audit log cannot be a symbolic link.");
-    }
-    const descriptor = openSync(
+    const descriptor = openCreateNoFollowSync(
       this.path,
-      constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW,
+      constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY,
       0o600,
     );
     try {

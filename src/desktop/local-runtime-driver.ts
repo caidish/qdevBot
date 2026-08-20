@@ -92,7 +92,7 @@ import {
   type DesktopDeclarativeSafetyExecutionResult,
 } from "./declarative-station-safety.js";
 import { runDeclarativeStationSafety } from "./declarative-station-safety-runner.js";
-import { isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
+import { isolatedExecutablePath, openCreateNoFollowSync, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 90_000;
@@ -2618,9 +2618,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       rememberCreatedFile(requestedKernelJsonPath, kernelJsonExisted);
 
       const docManagerSettingsExisted = rememberFile(requestedDocManagerSettingsFile);
-      const docManagerSettingsFd = openSync(
+      const docManagerSettingsFd = openCreateNoFollowSync(
         requestedDocManagerSettingsFile,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
+        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC,
         0o600,
       );
       try {
@@ -2654,9 +2654,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const frameAncestors = ["'self'", ...CODE_OSS_WEBVIEW_FRAME_ANCESTORS, this.parentOrigin].filter(Boolean).join(" ");
       lines.push(`c.ServerApp.tornado_settings = {'headers': {'Content-Security-Policy': ${JSON.stringify(`frame-ancestors ${frameAncestors}`)}}}`);
       const configExisted = rememberFile(requestedConfigPath);
-      const configFd = openSync(
+      // This file carries the Jupyter identity token, so a symlink planted
+      // here would hand the token to whatever it points at.
+      const configFd = openCreateNoFollowSync(
         requestedConfigPath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
+        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC,
         0o600,
       );
       try {
@@ -2678,9 +2680,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const expectedDocManagerSettingsSha256 = createHash("sha256").update(readFileSync(requestedDocManagerSettingsFile)).digest("hex");
 
       const logExisted = rememberFile(requestedLogPath);
-      const logFd = openSync(
+      const logFd = openCreateNoFollowSync(
         requestedLogPath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0),
+        constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND,
         0o600,
       );
       fchmodSync(logFd, 0o600);

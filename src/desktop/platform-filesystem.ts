@@ -58,6 +58,34 @@ export function fsyncFile(path: string): void {
  * lstat saw. A swap between the two calls is still possible, so this narrows the
  * window rather than closing it; creating a symlink on Windows additionally
  * requires an elevated privilege or Developer Mode. */
+/**
+ * Opens a path that may not exist yet without writing through a symbolic link
+ * already sitting there.
+ *
+ * `openNoFollowSync` cannot cover this: it lstats first, which is ENOENT when
+ * the file has still to be created. POSIX needs no help — the kernel honours
+ * `O_NOFOLLOW` alongside `O_CREAT`. Windows has no such flag, so the same
+ * guarantee is reached in two steps with no window between them. An exclusive
+ * create claims the name atomically, because `O_CREAT | O_EXCL` maps to
+ * `CREATE_NEW`, which refuses any existing entry including a symlink. If the
+ * name is already taken the file goes through `openNoFollowSync`, which rejects
+ * a link and then confirms by dev/ino that it opened the entry it inspected.
+ * `O_TRUNC` and `O_APPEND` ride along on whichever branch runs, so truncate and
+ * append semantics are unchanged.
+ */
+export function openCreateNoFollowSync(path: string, flags: number, mode: number): number {
+  if ((flags & constants.O_CREAT) === 0) {
+    throw new Error("openCreateNoFollowSync creates paths; use openNoFollowSync for existing ones.");
+  }
+  if (process.platform !== "win32") return openSync(path, flags | O_NOFOLLOW, mode);
+  try {
+    return openSync(path, flags | constants.O_EXCL, mode);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  return openNoFollowSync(path, flags & ~constants.O_CREAT);
+}
+
 export function openNoFollowSync(path: string, flags: number): number {
   // Existing files only: the Windows branch lstats before opening, which would
   // throw ENOENT for a create. Exclusive creates do not need this anyway —

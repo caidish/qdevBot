@@ -20,7 +20,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DesktopDataProvenanceEntry } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
-import { openNoFollowSync, toPosixRelativePath } from "./platform-filesystem.js";
+import { openCreateNoFollowSync, openNoFollowSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_PROVENANCE_LOG_BYTES = 10 * 1024 * 1024;
@@ -58,12 +58,9 @@ function appendJsonLine(path: string, value: unknown): void {
   if (lstatSync(directory).isSymbolicLink() || !lstatSync(directory).isDirectory()) {
     throw new Error("Data provenance directory must be a non-symbolic-link directory.");
   }
-  if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
-    throw new Error("Data provenance log cannot be a symbolic link.");
-  }
-  const descriptor = openSync(
+  const descriptor = openCreateNoFollowSync(
     path,
-    constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW,
+    constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY,
     0o600,
   );
   try {
