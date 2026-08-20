@@ -139,14 +139,14 @@ describe("DesktopManagedRuntimeService", () => {
     expect(lstatSync(fixture.managedPath).isSymbolicLink()).toBe(true);
     expect(realpathSync(fixture.managedPath)).toBe(installed.releasePath);
     expect(fixture.progress.map((event) => event.phase)).toEqual(["verify", "extract", "probe", "activate", "complete"]);
-    expect(await fixture.service.install()).toMatchObject({ state: "ready", releasePath: installed.releasePath });
+    expect(fixture.service.install()).toMatchObject({ state: "ready", releasePath: installed.releasePath });
   });
 
   it("fails closed when the packaged archive does not match its manifest", async () => {
     const fixture = makeFixture();
     writeFileSync(fixture.archivePath, "tampered", "utf8");
 
-    await expect(await fixture.service.install()).rejects.toThrow(/archive hash/i);
+    await expect(fixture.service.install()).rejects.toThrow(/archive hash/i);
     expect((await fixture.service.status()).state).toBe("not-installed");
   });
 
@@ -196,10 +196,10 @@ describe("DesktopManagedRuntimeService", () => {
 
   itPosixOnly("rejects unattested files and links that escape the isolated release", async () => {
     const extraFile = makeFixture({ omitMarkerAttestation: true });
-    await expect(await extraFile.service.install()).rejects.toThrow(/unattested file/i);
+    await expect(extraFile.service.install()).rejects.toThrow(/unattested file/i);
 
     const escapingLink = makeFixture({ escapingLink: true });
-    await expect(await escapingLink.service.install()).rejects.toThrow(/link outside|escapes its release|broken or outside/i);
+    await expect(escapingLink.service.install()).rejects.toThrow(/link outside|escapes its release|broken or outside/i);
   });
 
   it("relocates the venv config into the installed release and attests it by content", async () => {
@@ -237,7 +237,7 @@ describe("DesktopManagedRuntimeService", () => {
     // Allowing it on any other path would let a manifest opt that file out of
     // hashing entirely, which is the property the rule must not weaken.
     const fixture = makeFixture({ venvConfigOnOtherPath: true });
-    await expect(await fixture.service.install()).rejects.toThrow(/invalid file attestation/i);
+    await expect(fixture.service.install()).rejects.toThrow(/invalid file attestation/i);
   });
 
   it("normalises the venv config to exactly the fields the manifest records", async () => {
@@ -274,7 +274,7 @@ describe("DesktopManagedRuntimeService", () => {
     mkdirSync(dirname(lockPath), { recursive: true });
     writeFileSync(lockPath, `${JSON.stringify({ pid: process.pid })}\n`, "utf8");
 
-    await expect(await fixture.service.install()).rejects.toThrow(/already running/i);
+    await expect(fixture.service.install()).rejects.toThrow(/already running/i);
   });
 
   it("surfaces missing and malformed packaged manifests without guessing a fallback", async () => {
@@ -282,7 +282,7 @@ describe("DesktopManagedRuntimeService", () => {
     roots.push(root);
     const missing = new DesktopManagedRuntimeService({ managedPath: join(root, "managed"), manifestPath: join(root, "missing.json") });
     expect(await missing.status()).toMatchObject({ state: "bundle-missing" });
-    await expect(await missing.install()).rejects.toThrow(/bundle is missing/i);
+    await expect(missing.install()).rejects.toThrow(/bundle is missing/i);
 
     const fixture = makeFixture();
     writeFileSync(fixture.manifestPath, "{}\n", "utf8");
