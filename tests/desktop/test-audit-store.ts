@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopAuditStore } from "../../src/desktop/audit-store.js";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 
@@ -100,6 +101,12 @@ describe("DesktopAuditStore", () => {
     const outside = join(root, "outside.log");
     writeFileSync(outside, "preserve\n", "utf8");
     const store = new DesktopAuditStore(root, "experiment-1");
+    if (!symlinksAllowed(root)) {
+      // Nothing to follow where nothing can be planted — but say so, rather
+      // than leaving the Windows branch of this test asserting nothing.
+      expectSymlinkPlantingRefused(outside, store.path);
+      return;
+    }
     symlinkSync(outside, store.path);
 
     expect(() => store.append({ category: "agent", summary: "Must not escape" })).toThrow(/symbolic link/i);

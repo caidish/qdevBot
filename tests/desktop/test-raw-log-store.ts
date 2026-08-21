@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopRawLogStore } from "../../src/desktop/raw-log-store.js";
-import { itPosixOnly } from "./posix-support.js";
+import { expectSymlinkPlantingRefused, itPosixOnly, symlinksAllowed } from "./posix-support.js";
 
 const fsInterposition = vi.hoisted(() => ({
   afterWrite: undefined as undefined | (() => void),
@@ -228,6 +228,12 @@ describe("DesktopRawLogStore", () => {
     const outside = join(root, "outside.jsonl");
     writeFileSync(outside, "preserve\n", "utf8");
     const stream = join(root, ".qdevbot", "raw-logs", "experiment-1", "agent.jsonl");
+    if (!symlinksAllowed(root)) {
+      // A link that cannot be planted cannot be followed — assert the refusal
+      // so the Windows branch still checks something.
+      expectSymlinkPlantingRefused(outside, stream);
+      return;
+    }
     symlinkSync(outside, stream);
 
     expect(() => store.append({ source: "agent", event: "must-not-escape", payload: {} })).toThrow(/symbolic link/i);

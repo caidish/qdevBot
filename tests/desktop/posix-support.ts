@@ -40,6 +40,17 @@ export function symlinksAllowed(directory: string): boolean {
   }
 }
 
+/** The other half of `symlinksAllowed`: on a host that cannot plant a link,
+ * assert that it genuinely cannot, instead of asserting nothing.
+ *
+ * The guarantee under test is that a planted link is never followed. Where the
+ * host refuses to create one, that guarantee holds because the attack cannot be
+ * staged — but only if the refusal is real. Checking it keeps the Windows branch
+ * of these tests meaningful rather than vacuous. */
+export function expectSymlinkPlantingRefused(target: string, path: string): void {
+  expect(() => symlinkSync(target, path), `${path} must not be plantable on a host without symlink privilege`).toThrow();
+}
+
 /** Assert a path carries exactly these POSIX permission bits; a no-op on
  * Windows, where a file written with mode 0600 still reports 0666.
  * Pass follow=false to check the link itself rather than its target. */
