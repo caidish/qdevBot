@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
-import { expectPrivateMode } from "./posix-support.js";
+import {expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed} from "./posix-support.js";
 
 describe("DesktopConfigService", () => {
   it("saves BYOK config in the portable qdevBot format with private permissions", () => {
@@ -130,7 +130,12 @@ describe("DesktopConfigService", () => {
     mkdirSync(linkedDirectory);
     const outside = join(root, "outside-model.json");
     writeFileSync(outside, "{}\n", "utf8");
-    symlinkSync(outside, join(linkedDirectory, "model.json"));
+    const linkPath = join(linkedDirectory, "model.json");
+    if (!symlinksAllowed(root)) {
+      expectSymlinkPlantingRefused(outside, linkPath);
+      return;
+    }
+    symlinkSync(outside, linkPath);
     const linked = new DesktopConfigService(linkedDirectory);
     expect(() => linked.get()).toThrow(/non-symbolic-link/i);
   });

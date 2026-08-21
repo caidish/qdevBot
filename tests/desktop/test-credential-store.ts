@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopCredentialStore } from "../../src/desktop/credential-store.js";
-import { expectPrivateMode } from "./posix-support.js";
+import {expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed} from "./posix-support.js";
 
 const roots: string[] = [];
 
@@ -72,6 +72,10 @@ describe("DesktopCredentialStore", () => {
     rmSync(store.path);
     const target = join(root, "elsewhere.json");
     writeFileSync(target, '{"schemaVersion":1,"stationEndpoints":{}}\n', "utf8");
+    if (!symlinksAllowed(root)) {
+      expectSymlinkPlantingRefused(target, store.path);
+      return;
+    }
     symlinkSync(target, store.path);
     expect(() => store.hasStationEndpoint("anything")).toThrow(/symbolic link/i);
     expect(readFileSync(target, "utf8")).toContain("stationEndpoints");

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopProjectStore, validateDesktopProjectPath } from "../../src/desktop/project-store.js";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 
@@ -40,6 +41,10 @@ describe("DesktopProjectStore", () => {
 
     const root = tempProject();
     const escaped = join(root, "escaped");
+    if (!symlinksAllowed(root)) {
+      expectSymlinkPlantingRefused("/private/etc", escaped);
+      return;
+    }
     symlinkSync("/private/etc", escaped);
     expect(() => validateDesktopProjectPath(escaped)).toThrow(/symbolic link/i);
     expect(existsSync(join(escaped, ".qdevbot", "project.json"))).toBe(false);
