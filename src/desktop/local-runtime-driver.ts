@@ -357,6 +357,48 @@ interface RuntimeExecutableEvidence extends RuntimeFilesystemIdentity {
   mtimeNs: string;
 }
 
+const ATTESTED_IDENTITY_FIELDS = [
+  "runtimeIdentity",
+  "configIdentity",
+  "workspaceIdentity",
+  "kernelsIdentity",
+  "jupyterRuntimeIdentity",
+] as const;
+
+/**
+ * Puts one filesystem identity into the form both runtimes can agree on.
+ *
+ * The parent measures these with Node and the child with Python, and Windows
+ * hands each a different projection of the same facts. `dev` is the volume
+ * serial number, which Node reads as the 32 bits of
+ * `BY_HANDLE_FILE_INFORMATION` while Python reads the 64 bits of
+ * `FILE_ID_INFO` — measured here as `0xacd81806` against `0x74acd859acd81806`,
+ * the same volume sitting in the low half. And NTFS is case-insensitive, so one
+ * path has many spellings and neither runtime promises a particular one.
+ * Comparing the raw values therefore rejects agreement that is actually there.
+ *
+ * POSIX keeps exact equality: one `st_dev`, one spelling, nothing to reconcile.
+ */
+function comparableIdentity(value: unknown): unknown {
+  if (process.platform !== "win32" || !value || typeof value !== "object") return value;
+  const record = value as Record<string, unknown>;
+  if (!("dev" in record) || !("ino" in record) || !("canonicalPath" in record)) return value;
+  return {
+    ...record,
+    dev: (BigInt(String(record.dev)) & 0xffffffffn).toString(),
+    canonicalPath: String(record.canonicalPath).toLowerCase(),
+  };
+}
+
+function comparableAttestation(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  const record = { ...(value as Record<string, unknown>) };
+  for (const field of ATTESTED_IDENTITY_FIELDS) {
+    if (field in record) record[field] = comparableIdentity(record[field]);
+  }
+  return record;
+}
+
 /** The first field where the child's attestation and the parent's expectation
  * disagree, quoted on both sides. Walks one level into the identity records so
  * the report names `runtimeIdentity.dev` rather than dumping the whole object. */
@@ -2782,7 +2824,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         jupyterRuntimeIdentity: expectedJupyterRuntimeIdentity,
         analysisKernelJsonSha256,
       };
-      if (canonicalJson(attestation) !== canonicalJson(expectedAttestation)) {
+      // Compare the reconciled forms, and report them too: a diagnostic that
+      // quoted the raw values would name a difference the check deliberately
+      // ignores.
+      const comparableActual = comparableAttestation(attestation);
+      const comparableExpected = comparableAttestation(expectedAttestation) as Record<string, unknown>;
+      if (canonicalJson(comparableActual) !== canonicalJson(comparableExpected)) {
         // Name the first field that differs and quote both sides. These
         // identities are computed twice over — by Node here and by Python in
         // the child — and the two runtimes need not agree on how Windows
@@ -2791,7 +2838,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         // equally true of every possible cause and useful for none of them.
         throw new Error(
           "Jupyter child runtime attestation did not match the exact challenge and consumed runtime identities: "
-          + describeAttestationMismatch(attestation, expectedAttestation),
+          + describeAttestationMismatch(comparableActual, comparableExpected),
         );
       }
       const validateAttestedCandidate = (): void => {
