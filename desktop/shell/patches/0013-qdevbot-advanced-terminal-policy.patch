@@ -1,9 +1,8 @@
 --- a/src/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.ts
 +++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.ts
-@@ -19,12 +19,19 @@
+@@ -19,12 +19,15 @@
  
--export function createQdevbotTerminalLaunch(input: Record<string, unknown>): Result<{ cwd: string; env: Record<string, string> }> {
-+export function createQdevbotTerminalLaunch(input: Record<string, unknown>): Result<{ cwd: string; env: Record<string, string>; executable: string }> {
+ export function createQdevbotTerminalLaunch(input: Record<string, unknown>): Result<{ cwd: string; env: Record<string, string> }> {
  	const project = input.projectPath;
 +	const active = input.activeProjectPath;
  	const canonical = input.canonicalProjectPath;
@@ -16,12 +15,7 @@
  	const env = Object.fromEntries(Object.entries(source).filter(([key, value]) => SAFE_ENVIRONMENT.has(key.toLowerCase()) && typeof value === 'string').map(([key, value]) => [SAFE_ENVIRONMENT.get(key.toLowerCase())!, value])) as Record<string, string>;
 +	const windows = /^[A-Za-z]:[\\/]/.test(String(canonical)) || /^\\\\/.test(String(canonical));
 +	if (windows ? typeof env.ComSpec !== 'string' || !/^(?:[A-Za-z]:[\\/]|\\\\)/.test(env.ComSpec) : typeof env.SHELL !== 'string' || !env.SHELL.startsWith('/')) return { ok: false, code: 'INVALID_TERMINAL_ENVIRONMENT' };
--	return { ok: true, value: { cwd: String(canonical), env } };
-+	// The same place that decided which variable had to be present names the
-+	// executable. Splitting those apart let the caller read env.SHELL on every
-+	// platform while this validated ComSpec on Windows, so a Windows terminal
-+	// passed validation and then launched `undefined`.
-+	return { ok: true, value: { cwd: String(canonical), env, executable: windows ? env.ComSpec : env.SHELL } };
+ 	return { ok: true, value: { cwd: String(canonical), env } };
  }
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
@@ -312,7 +306,7 @@
 +		config: {
 +			cwd: launch.value.cwd,
 +			env: launch.value.env,
-+			executable: launch.value.executable,
++			executable: launch.value.env.SHELL,
 +			strictEnv: true,
 +			useShellEnvironment: false,
 +			ignoreConfigurationCwd: true,
