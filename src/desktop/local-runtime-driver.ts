@@ -93,6 +93,7 @@ import {
 } from "./declarative-station-safety.js";
 import { runDeclarativeStationSafety } from "./declarative-station-safety-runner.js";
 import { isolatedExecutablePath, openCreateNoFollowSync, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
+import { windowsVenvBaseInterpreter } from "./runtime-environment-service.js";
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 90_000;
@@ -2732,7 +2733,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (!sameRuntimeExecutableEvidence(runtimeExecutableEvidence(this.pythonPath), expectedPythonEvidence)) {
         throw new Error("Managed Desktop Python identity changed after validation; JupyterLab was not launched.");
       }
-      const child = spawn(this.pythonPath, [
+      // Spawn the interpreter itself, not the venv's redirector. On Windows the
+      // redirector CreateProcesses the base interpreter, so the pid we hold
+      // would never be the pid the child attests with. The launcher runs with
+      // -I -S and takes its search path from kernelImportPaths, so the base
+      // interpreter resolves the same modules with the same sys.prefix — the
+      // redirector contributes only the extra process.
+      const child = spawn(windowsVenvBaseInterpreter(this.pythonPath) ?? this.pythonPath, [
         "-I",
         "-S",
         "-B",

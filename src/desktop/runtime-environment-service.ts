@@ -77,6 +77,41 @@ function writeJsonAtomic(path: string, value: unknown): void {
   applyPrivateMode(path, 0o600);
 }
 
+/**
+ * The interpreter a Windows venv actually runs, or null when that question does
+ * not apply here.
+ *
+ * `<venv>\Scripts\python.exe` is not a copy of CPython on Windows. It is a
+ * redirector that `CreateProcess`es the base interpreter, so whoever spawns it
+ * never holds the process that runs Python: measured on the packaged runtime,
+ * the redirector is 262,144 bytes against the real interpreter's 91,648, and
+ * spawning it gives a parent-observed pid of 12256 against the child's own
+ * getpid of 37228. Anything that has to identify the running interpreter — the
+ * Jupyter runtime attestation does — must spawn the base one, which pyvenv.cfg
+ * names in its `home` field. macOS has no redirector, which is why this never
+ * came up there.
+ *
+ * Returns null for a non-Windows host, for an interpreter that is not inside a
+ * venv's Scripts directory, and whenever the config or the interpreter it names
+ * is absent. Callers then keep the path they already had.
+ */
+export function windowsVenvBaseInterpreter(
+  pythonPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (platform !== "win32") return null;
+  if (win32.basename(win32.dirname(pythonPath)).toLowerCase() !== "scripts") return null;
+  const config = win32.join(win32.dirname(win32.dirname(pythonPath)), "pyvenv.cfg");
+  if (!existsSync(config)) return null;
+  const home = readFileSync(config, "utf8")
+    .split(/\r?\n/)
+    .map((line) => /^\s*home\s*=\s*(.+?)\s*$/.exec(line)?.[1])
+    .find((value): value is string => Boolean(value));
+  if (!home) return null;
+  const base = win32.join(home, win32.basename(pythonPath));
+  return existsSync(base) ? base : null;
+}
+
 export function pythonForEnvironment(
   path: string,
   kind: DesktopEnvironmentKind,
