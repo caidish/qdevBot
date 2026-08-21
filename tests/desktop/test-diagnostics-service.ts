@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DesktopDiagnosticsService } from "../../src/desktop/diagnostics-service.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopRawLogStore } from "../../src/desktop/raw-log-store.js";
-import { expectPrivateMode } from "./posix-support.js";
+import {expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed} from "./posix-support.js";
 
 const roots: string[] = [];
 
@@ -107,17 +107,27 @@ describe("DesktopDiagnosticsService", () => {
     expect(() => item.service.export({ destinationPath })).toThrow(/already exists/i);
     expect(readFileSync(destinationPath, "utf8")).toBe("existing");
 
+    // Wrapped per block rather than returning early: the overwrite and
+    // hard-link assertions around these two are valid on Windows and should
+    // keep running there.
     const linkDestination = join(item.destinationRoot, "link.json.gz");
-    symlinkSync(destinationPath, linkDestination);
-    expect(() => item.service.export({ destinationPath: linkDestination, confirmOverwrite: true })).toThrow(/symbolic link/i);
+    if (symlinksAllowed(item.destinationRoot)) {
+      symlinkSync(destinationPath, linkDestination);
+      expect(() => item.service.export({ destinationPath: linkDestination, confirmOverwrite: true })).toThrow(/symbolic link/i);
+    } else {
+      expectSymlinkPlantingRefused(destinationPath, linkDestination);
+    }
 
     const outside = join(item.destinationRoot, "outside.log");
     writeFileSync(outside, "outside", "utf8");
     const auditLink = join(item.projectPath, ".qdevbot", "operations.jsonl");
-    symlinkSync(outside, auditLink);
-    expect(() => item.service.export({ destinationPath: join(item.destinationRoot, "second.json.gz") })).toThrow(/log.*symbolic link/i);
-
-    rmSync(auditLink);
+    if (symlinksAllowed(item.destinationRoot)) {
+      symlinkSync(outside, auditLink);
+      expect(() => item.service.export({ destinationPath: join(item.destinationRoot, "second.json.gz") })).toThrow(/log.*symbolic link/i);
+      rmSync(auditLink);
+    } else {
+      expectSymlinkPlantingRefused(outside, auditLink);
+    }
     chmodSync(outside, 0o600);
     linkSync(outside, auditLink);
     expect(() => item.service.export({ destinationPath: join(item.destinationRoot, "third.json.gz") }))
