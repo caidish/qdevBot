@@ -212,17 +212,31 @@ export interface SelectedPythonLayout {
 
 /** Resolve the one packaged managed-runtime launcher layout without treating
  * arbitrary shell launchers or relocated virtualenvs as trusted prefixes. */
+function isRealDirectory(path: string): boolean {
+  if (!existsSync(path)) return false;
+  const stats = lstatSync(path);
+  return stats.isDirectory() && !stats.isSymbolicLink();
+}
+
 export function resolveSelectedPythonLayout(pythonPath: string): SelectedPythonLayout {
   const requestedPython = resolve(pythonPath);
   const windowsManagedRoot = process.platform === "win32"
     ? resolve(dirname(dirname(dirname(requestedPython))))
     : null;
+  /* The layout alone cannot identify the managed runtime, because every Windows
+   * venv keeps its interpreter at `venv\Scripts\python.exe` under some root.
+   * The base interpreter directory beside it is what distinguishes one — the
+   * same reason the POSIX branch below identifies itself by the launcher's
+   * contents rather than by its path. Without this an ordinary venv is read as
+   * a managed runtime, the guard below then fails on the missing base, and
+   * `declaredRoot` is left one level above the prefix, so the environment
+   * resolves as unavailable rather than as the venv it is. */
   const isWindowsManaged = windowsManagedRoot !== null && requestedPython === join(
     windowsManagedRoot,
     "venv",
     "Scripts",
     "python.exe",
-  );
+  ) && isRealDirectory(join(windowsManagedRoot, "python"));
   const declaredRoot = isWindowsManaged
     ? windowsManagedRoot!
     : process.platform === "win32" && basename(dirname(requestedPython)).toLowerCase() !== "scripts"

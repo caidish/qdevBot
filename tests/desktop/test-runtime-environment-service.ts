@@ -225,11 +225,31 @@ describe.runIf(process.platform === "win32")("DesktopRuntimeEnvironmentService m
     });
 
     // There is no shim to break here, so the layout itself is what decides:
-    // remove the base prefix and the release stops qualifying as managed.
+    // remove the base prefix and the release stops qualifying as managed. What
+    // it resolves to instead is the venv it structurally is, whose prefix is
+    // the venv directory and not the release above it.
     rmSync(join(release, "python"), { recursive: true });
     expect(resolveSelectedPythonLayout(requested)).toMatchObject({
-      declaredRootRealPath: realpathSync(release),
-      prefixRealPath: realpathSync(release),
+      declaredRootRealPath: realpathSync(join(release, "venv")),
+      prefixRealPath: realpathSync(join(release, "venv")),
+      managedRelocatable: false,
+    });
+  });
+
+  it("resolves an ordinary venv to its own prefix rather than to the directory above it", () => {
+    // Every Windows venv keeps its interpreter at `venv\Scripts\python.exe`,
+    // so the managed layout cannot be recognized by that shape alone. While it
+    // was, an ordinary venv was read as a managed runtime, failed the base-prefix
+    // guard, and kept a prefix one level too high — the bootstrap then found no
+    // `pyvenv.cfg` there and reported the environment as unavailable.
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-plain-venv-"));
+    mkdirSync(join(root, "venv", "Scripts"), { recursive: true });
+    writeFileSync(join(root, "venv", "pyvenv.cfg"), "version_info = 3.12.12\n", "utf8");
+    writeFileSync(join(root, "venv", "Scripts", "python.exe"), "python\n", "utf8");
+
+    expect(resolveSelectedPythonLayout(join(root, "venv", "Scripts", "python.exe"))).toMatchObject({
+      declaredRootRealPath: realpathSync(join(root, "venv")),
+      prefixRealPath: realpathSync(join(root, "venv")),
       managedRelocatable: false,
     });
   });
