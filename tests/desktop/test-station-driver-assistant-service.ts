@@ -5,10 +5,16 @@ import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, r
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
+import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
 import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
-const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+// `<env>/bin/python` is the POSIX layout. A Windows Conda environment keeps
+// python.exe at its root, so the literal path spawned nothing there and the
+// tests failed on the spawn rather than on the behaviour they assert.
+// pythonForEnvironment already knows both shapes.
+const pythonPath = process.env.QDEVBOT_TEST_PYTHON
+  ?? pythonForEnvironment(join(homedir(), "anaconda3", "envs", "instrMCPdev"), "conda");
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
@@ -489,7 +495,7 @@ describe("DesktopStationDriverAssistantService", () => {
       `import pathlib; pathlib.Path(${JSON.stringify(sideEffectPath)}).write_text('executed')\n`,
       "utf8",
     );
-    const service = new DesktopStationDriverAssistantService(join(root, "isolated-stations"), () => join(environmentRoot, "bin", "python"));
+    const service = new DesktopStationDriverAssistantService(join(root, "isolated-stations"), () => pythonForEnvironment(environmentRoot, "conda"));
     const draft = service.saveDraft({ name: "Isolated scan" });
     const constructorSource = [
       "class ReviewedDriver:",
