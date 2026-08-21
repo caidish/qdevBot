@@ -377,7 +377,16 @@ test("Windows package evidence verifies the native layout and product identity",
   assert.equal(evidence.appSha256, fixture.manifest.appSha256);
 });
 
-test("cold LaunchServices readiness proves a clean disposable GUI user before open", (t) => {
+// macOS-only by subject, not merely by fixture. What is under test is whether a
+// disposable macOS GUI session is safe to open through LaunchServices, and its
+// preconditions — a non-system uid owning HOME, 0700 on that directory, the
+// console user matching — are POSIX facts about a macOS concept. Windows has no
+// LaunchServices and reports 0777 for every directory whatever its ACL says, so
+// making this pass here would turn a macOS security precondition into a vacuous
+// check. It is skipped rather than adapted.
+test("cold LaunchServices readiness proves a clean disposable GUI user before open", {
+  skip: process.platform === "win32" ? "LaunchServices disposable sessions are a macOS concept" : false,
+}, (t) => {
   const fixture = packageFixture(t);
   const username = "qdevbot-release-fixture01";
   // Every other field of this record is fabricated — the kind and platform say
