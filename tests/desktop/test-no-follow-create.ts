@@ -4,24 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openCreateNoFollowSync } from "../../src/desktop/platform-filesystem.js";
-import { expectPrivateMode } from "./posix-support.js";
-
-/**
- * Whether this host lets an unprivileged process create a symbolic link.
- * POSIX always does; Windows needs Developer Mode or SeCreateSymbolicLink. The
- * symlink cases below are gated on the capability rather than on the platform,
- * because Windows is the platform whose protection is hand-rolled and therefore
- * the one most worth exercising wherever the host permits it.
- */
-function symlinksAllowed(root: string): boolean {
-  try {
-    symlinkSync(join(root, "probe-target"), join(root, "probe-link"));
-    rmSync(join(root, "probe-link"), { force: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { expectPrivateMode, symlinksAllowed } from "./posix-support.js";
 
 describe("openCreateNoFollowSync", () => {
   let root: string;

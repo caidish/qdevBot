@@ -1,4 +1,6 @@
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /** Several guarantees in this codebase are POSIX-only by construction, and the
@@ -11,6 +13,32 @@ import { describe, expect, it } from "vitest";
  * See the Windows section of desktop/README.md for the full list. */
 export const itPosixOnly = it.runIf(process.platform !== "win32");
 export const describePosixOnly = describe.runIf(process.platform !== "win32");
+
+/** Whether this host lets an unprivileged process create a symbolic link.
+ *
+ * POSIX always does. Windows needs Developer Mode or SeCreateSymbolicLink, so a
+ * fixture that plants a link to prove the code refuses it fails on the planting
+ * instead — `EPERM: operation not permitted, symlink`, which reads as a product
+ * defect and is not one.
+ *
+ * Gate on this rather than on the platform. Windows is where the no-follow
+ * behaviour is hand-rolled instead of enforced by the kernel, so it is the
+ * platform most worth exercising wherever the host permits, and a bare
+ * `process.platform` check would give up exactly there. Where the link cannot
+ * be created the guarantee still holds for the same reason — an attacker cannot
+ * plant one either — so the caller should return rather than assert nothing.
+ */
+export function symlinksAllowed(directory: string): boolean {
+  const probe = join(directory, `.qdevbot-symlink-probe-${randomUUID()}`);
+  try {
+    symlinkSync(join(directory, "probe-target"), probe);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(probe, { force: true });
+  }
+}
 
 /** Assert a path carries exactly these POSIX permission bits; a no-op on
  * Windows, where a file written with mode 0600 still reports 0666.
