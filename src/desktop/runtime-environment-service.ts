@@ -100,15 +100,21 @@ export function windowsVenvBaseInterpreter(
   platform: NodeJS.Platform = process.platform,
 ): string | null {
   if (platform !== "win32") return null;
-  if (win32.basename(win32.dirname(pythonPath)).toLowerCase() !== "scripts") return null;
-  const config = win32.join(win32.dirname(win32.dirname(pythonPath)), "pyvenv.cfg");
+  // Host path semantics, not win32 ones. Unlike pythonForEnvironment, which
+  // only builds a string for a Windows target, this reads the filesystem — so
+  // the separators have to be the ones the running host understands. The
+  // platform argument selects the policy (is a redirector in play?), not the
+  // path syntax. On Windows the two are the same; forcing win32 joins here made
+  // the check fail on any other host, which is how CI caught it.
+  if (basename(dirname(pythonPath)).toLowerCase() !== "scripts") return null;
+  const config = join(dirname(dirname(pythonPath)), "pyvenv.cfg");
   if (!existsSync(config)) return null;
   const home = readFileSync(config, "utf8")
     .split(/\r?\n/)
     .map((line) => /^\s*home\s*=\s*(.+?)\s*$/.exec(line)?.[1])
     .find((value): value is string => Boolean(value));
   if (!home) return null;
-  const base = win32.join(home, win32.basename(pythonPath));
+  const base = join(home, basename(pythonPath));
   return existsSync(base) ? base : null;
 }
 
