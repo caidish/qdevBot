@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesktopProjectDataService } from "../../src/desktop/project-data-service.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 
@@ -49,7 +50,12 @@ describe("DesktopProjectDataService", () => {
     const item = fixture();
     const outside = join(tmpdir(), `qdevbot-outside-${process.pid}-${Date.now()}.txt`);
     writeFileSync(outside, "outside", "utf8");
-    symlinkSync(outside, join(item.path, "data", "outside-link"));
+    // One bad input among several; the rest of them are valid on Windows, so
+    // only this one is conditional.
+    const outsideLink = join(item.path, "data", "outside-link");
+    const linkPlantable = symlinksAllowed(join(item.path, "data"));
+    if (linkPlantable) symlinkSync(outside, outsideLink);
+    else expectSymlinkPlantingRefused(outside, outsideLink);
     writeFileSync(join(item.path, "data", "binary.bin"), Buffer.from([0xff, 0xfe, 0xfd]));
     writeFileSync(join(item.path, "data", "nul.bin"), Buffer.from([0x61, 0x00, 0x62]));
     writeFileSync(join(item.path, "data", "large.txt"), Buffer.alloc(2 * 1024 * 1024 + 1, 0x61));
@@ -57,7 +63,7 @@ describe("DesktopProjectDataService", () => {
       expect(() => item.service.readTextFile(".qdevbot/project.json")).toThrow(/private Desktop metadata/i);
       expect(() => item.service.readTextFile("data/../.qdevbot/project.json")).toThrow(/private Desktop metadata/i);
       expect(() => item.service.readTextFile("../outside")).toThrow(/escapes/i);
-      expect(() => item.service.readTextFile("data/outside-link")).toThrow(/non-symbolic-link/i);
+      if (linkPlantable) expect(() => item.service.readTextFile("data/outside-link")).toThrow(/non-symbolic-link/i);
       expect(() => item.service.readTextFile("data/binary.bin")).toThrow(/not valid UTF-8/i);
       expect(() => item.service.readTextFile("data/nul.bin")).toThrow(/binary/i);
       expect(() => item.service.readTextFile("data")).toThrow(/regular non-symbolic-link file/i);
