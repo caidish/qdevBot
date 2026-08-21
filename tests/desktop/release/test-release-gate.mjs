@@ -341,7 +341,14 @@ test("L4 fails before executing any suite when the packaged app is absent", () =
     encoding: "utf8",
   });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /QDEVBOT_DESKTOP_APP_PATH is required/);
+  // The property is that L4 refuses before running anything, and the assertion
+  // below on stdout is what proves it. The stated reason differs by platform
+  // and both are correct: Windows blocks every packageRequired suite outright,
+  // so it never reaches the app-path check that POSIX stops at. Asserting the
+  // POSIX wording on Windows would be asserting an ordering it does not have.
+  assert.match(result.stderr, process.platform === "win32"
+    ? /Windows packaged release acceptance is not implemented/
+    : /QDEVBOT_DESKTOP_APP_PATH is required/);
   assert.doesNotMatch(result.stdout, /\[desktop-release\]/);
 });
 
@@ -373,6 +380,12 @@ test("Windows package evidence verifies the native layout and product identity",
 test("cold LaunchServices readiness proves a clean disposable GUI user before open", (t) => {
   const fixture = packageFixture(t);
   const username = "qdevbot-release-fixture01";
+  // Every other field of this record is fabricated — the kind and platform say
+  // darwin, the username, home, nonce and boot session are invented — so asking
+  // the host for a uid was inconsistent as well as impossible on Windows, where
+  // process.getuid does not exist. The check under test compares the recorded
+  // uid against the observed one; both come from here.
+  const fixtureUid = 501;
   const home = join(fixture.root, username);
   mkdirSync(home, { mode: 0o700 });
   chmodSync(home, 0o700);
@@ -382,7 +395,7 @@ test("cold LaunchServices readiness proves a clean disposable GUI user before op
     kind: "qdevbot-disposable-macos-gui-session",
     purpose: "qdevbot-native-cold-launch",
     username,
-    uid: process.getuid(),
+    uid: fixtureUid,
     home,
     nonce: "a".repeat(64),
     bootSessionUuid: "fixture-boot-session",
@@ -390,7 +403,7 @@ test("cold LaunchServices readiness proves a clean disposable GUI user before op
   })}\n`, 0o600);
   const observed = {
     platform: "darwin",
-    uid: process.getuid(),
+    uid: fixtureUid,
     username,
     passwdHome: home,
     effectiveHome: home,
