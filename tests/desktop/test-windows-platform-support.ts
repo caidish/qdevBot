@@ -90,4 +90,46 @@ describe("Windows Desktop platform boundaries", () => {
     expect(() => packageWindows({ platform: "darwin", hostArch: "x64" })).toThrow(/requires Windows/i);
     expect(() => packageWindows({ platform: "win32", hostArch: "arm64" })).toThrow(/unsupported Windows architecture/i);
   });
+
+  // A Windows venv's Scripts\python.exe redirects to the base interpreter in a
+  // separate process, so whatever spawns it does not hold the process that runs
+  // Python. Anything identifying the interpreter — the Jupyter attestation
+  // compares pids — has to resolve through pyvenv.cfg first.
+  describe("Windows venv base interpreter", () => {
+    let root: string;
+
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), "qdb-venv-"));
+      mkdirSync(join(root, "venv", "Scripts"), { recursive: true });
+      mkdirSync(join(root, "python"), { recursive: true });
+      writeFileSync(join(root, "venv", "Scripts", "python.exe"), "redirector\n");
+      writeFileSync(join(root, "python", "python.exe"), "interpreter\n");
+      writeFileSync(join(root, "venv", "pyvenv.cfg"), `home = ${join(root, "python")}\nversion_info = 3.12.12\n`);
+    });
+
+    afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+    const venvPython = () => join(root, "venv", "Scripts", "python.exe");
+
+    it("resolves the interpreter pyvenv.cfg names", () => {
+      expect(windowsVenvBaseInterpreter(venvPython(), "win32")).toBe(join(root, "python", "python.exe"));
+    });
+
+    it("leaves POSIX alone, where no redirector exists", () => {
+      expect(windowsVenvBaseInterpreter(venvPython(), "darwin")).toBeNull();
+    });
+
+    it("declines anything that is not a venv interpreter", () => {
+      // Conda keeps python.exe at the environment root, with no Scripts and no
+      // pyvenv.cfg, and it is a real interpreter already.
+      expect(windowsVenvBaseInterpreter(join(root, "python", "python.exe"), "win32")).toBeNull();
+    });
+
+    it("declines rather than guessing when the config or its target is missing", () => {
+      rmSync(join(root, "venv", "pyvenv.cfg"));
+      expect(windowsVenvBaseInterpreter(venvPython(), "win32")).toBeNull();
+      writeFileSync(join(root, "venv", "pyvenv.cfg"), `home = ${join(root, "absent")}\n`);
+      expect(windowsVenvBaseInterpreter(venvPython(), "win32")).toBeNull();
+    });
+  });
 });
