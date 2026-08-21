@@ -128,6 +128,33 @@ export function pythonForEnvironment(
   return kind === "conda" ? win32.join(path, "python.exe") : win32.join(path, "Scripts", "python.exe");
 }
 
+/**
+ * The interpreter to use when no caller supplies one.
+ *
+ * Production never reaches this. `adapter.ts` passes the selected path from
+ * `DesktopRuntimeEnvironmentService` at both construction sites, so this is the
+ * default a direct instantiation gets — and it used to be one developer's Conda
+ * environment spelled in POSIX layout. That was wrong twice off macOS: a
+ * Windows Conda environment keeps `python.exe` at its root, and the environment
+ * need not exist at all, so callers failed on the spawn rather than on anything
+ * they meant to exercise.
+ *
+ * The managed runtime comes first because it is the interpreter the product
+ * installs and the one its pinned versions describe. The Conda environment
+ * stays last so an existing developer setup keeps working. An explicitly set
+ * `QDEVBOT_DESKTOP_PYTHON` still wins outright, existing or not, so a typo is
+ * reported at the path that was asked for instead of being silently ignored.
+ * Where nothing exists the managed path is returned, so a missing interpreter
+ * is reported there rather than in someone else's home directory.
+ */
+export function defaultDesktopPython(): string {
+  if (process.env.QDEVBOT_DESKTOP_PYTHON) return process.env.QDEVBOT_DESKTOP_PYTHON;
+  const managed = pythonForEnvironment(join(homedir(), ".qdevbot", "runtime", "managed"), "managed");
+  if (existsSync(managed)) return managed;
+  const conda = pythonForEnvironment(join(homedir(), "anaconda3", "envs", "instrMCPdev"), "conda");
+  return existsSync(conda) ? conda : managed;
+}
+
 function versionAtLeast(version: string | undefined, major: number, minor: number): boolean {
   if (!version) return false;
   const match = /^(\d+)\.(\d+)/.exec(version);

@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
 import { DesktopStationDraftService, validateControlDescriptor, type DesktopStationReferencePolicy } from "../../src/desktop/station-draft-service.js";
+import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
 import { suitePython } from "./suite-python.js";
 import {
   DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
@@ -155,7 +156,7 @@ describe("DesktopStationDraftService", () => {
     roots.push(root);
     const venvPath = join(root, "venv");
     execFileSync(selectedPython, ["-m", "venv", "--without-pip", venvPath]);
-    const pythonPath = join(venvPath, "bin", "python");
+    const pythonPath = pythonForEnvironment(venvPath, "venv");
     const sitePackages = execFileSync(pythonPath, ["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], { encoding: "utf8" }).trim();
     const markerPath = join(root, "pth-executed.txt");
     const schemaPath = join(sitePackages, "qcodes", "station-template.schema.json");

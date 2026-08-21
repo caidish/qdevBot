@@ -93,7 +93,7 @@ import {
 } from "./declarative-station-safety.js";
 import { runDeclarativeStationSafety } from "./declarative-station-safety-runner.js";
 import { isolatedExecutablePath, openCreateNoFollowSync, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
-import { windowsVenvBaseInterpreter } from "./runtime-environment-service.js";
+import { defaultDesktopPython, windowsVenvBaseInterpreter } from "./runtime-environment-service.js";
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 90_000;
@@ -2228,9 +2228,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private deviceWriteBroker: DesktopDeviceWriteBroker | null;
 
   constructor(options: LocalDesktopRuntimeDriverOptions = {}) {
-    this.pythonPath = options.pythonPath
-      ?? process.env.QDEVBOT_DESKTOP_PYTHON
-      ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    this.pythonPath = options.pythonPath ?? defaultDesktopPython();
     this.runtimeRoot = options.runtimeRoot ?? join(homedir(), ".qdevbot", "runtime", "desktop");
     try {
       assertRuntimeRootOutsideGlobalWorkspace(this.runtimeRoot);

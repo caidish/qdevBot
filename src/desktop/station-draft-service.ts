@@ -39,6 +39,7 @@ import {
   BUNDLED_INSTRMCP_STATION_YAML,
 } from "./instrmcp-station-reference.js";
 import {
+  defaultDesktopPython,
   isolatedPythonEnvironmentBootstrap,
   resolveSelectedPythonLayout,
 } from "./runtime-environment-service.js";
@@ -390,8 +391,7 @@ export function validateControlDescriptor(
 
 export class DesktopStationDraftService {
   constructor(
-    private readonly pythonPathResolver: PathResolver = process.env.QDEVBOT_DESKTOP_PYTHON
-      ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python"),
+    private readonly pythonPathResolver: PathResolver = defaultDesktopPython(),
     private readonly instrMcpRepositoryResolver: PathResolver = process.env.QDEVBOT_INSTRMCP_PATH
       ?? join(homedir(), "instrMCP"),
     private readonly hasProvider: ProviderResolver = hasBundledProvider,
