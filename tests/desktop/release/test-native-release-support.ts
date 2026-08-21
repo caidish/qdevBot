@@ -18,6 +18,7 @@ import {
 import { normalizePaidUpstreamUrl, startReleaseModelFixture } from "../../desktop-release/support/model-fixture.js";
 import { terminalSafetyOperationsSince, type OperationLedgerEntry } from "../../desktop-release/support/native-faults.js";
 import { scanBoundedCorpus } from "../../desktop-release/support/bounded-corpus-scan.js";
+import { symlinksAllowed } from "../posix-support.js";
 import { itPosixOnly } from "../posix-support.js";
 
 type FakeFrame = {
@@ -509,13 +510,24 @@ describe("native Code OSS release support", () => {
       const externalTarget = join(outside, "credential.txt");
       writeFileSync(internalTarget, "runtime-sentinel");
       writeFileSync(externalTarget, "outside-sentinel");
-      symlinkSync(internalTarget, join(home, "managed"));
-      symlinkSync(externalTarget, join(home, "escaping"));
+      // Unlike the fixtures that plant a link to prove the product refuses to
+      // follow one, the links here are the subject: where the host grants no
+      // symlink privilege there is nothing for the scanner to canonicalize, so
+      // that half goes unexercised and the corpus half still has to hold.
+      const linkable = symlinksAllowed(home);
+      if (linkable) {
+        symlinkSync(internalTarget, join(home, "managed"));
+        symlinkSync(externalTarget, join(home, "escaping"));
+      }
       const scan = scanBoundedCorpus(home, [{ id: "runtime", value: "runtime-sentinel" }]);
-      expect(scan.symlinks.map(({ relativePath, target, escaping }) => ({ relativePath, target, escaping }))).toEqual([
-        { relativePath: "escaping", target: realpathSync(externalTarget), escaping: true },
-        { relativePath: "managed", target: realpathSync(internalTarget), escaping: false },
-      ]);
+      expect(scan.symlinks.map(({ relativePath, target, escaping }) => ({ relativePath, target, escaping }))).toEqual(
+        linkable
+          ? [
+            { relativePath: "escaping", target: realpathSync(externalTarget), escaping: true },
+            { relativePath: "managed", target: realpathSync(internalTarget), escaping: false },
+          ]
+          : [],
+      );
       expect(scan.matches.map(({ virtualPath }) => virtualPath)).toEqual(["runtime.bin"]);
     } finally {
       rmSync(home, { recursive: true, force: true });

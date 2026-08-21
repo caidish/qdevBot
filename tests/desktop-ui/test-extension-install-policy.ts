@@ -23,6 +23,7 @@ import {
   loadExtensionPolicy,
 } from "../../desktop/shell/extension-policy.mjs";
 import { fileURLToPath } from "node:url";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "../desktop/posix-support.js";
 
 const POLICY = fileURLToPath(new URL("../../desktop/shell/extensions.allowlist.json", import.meta.url));
 let temporaryRoots: string[] = [];
@@ -64,7 +65,13 @@ function fixture() {
   mkdirSync(join(adapterNodeModulesPath, "nested", "node_modules", "tool"), { recursive: true });
   mkdirSync(join(adapterNodeModulesPath, "nested", "node_modules", ".bin"), { recursive: true });
   writeFileSync(join(adapterNodeModulesPath, "nested", "node_modules", "tool", "index.js"), "module.exports = 2;\n");
-  symlinkSync("../tool/index.js", join(adapterNodeModulesPath, "nested", "node_modules", ".bin", "tool"));
+  // A real node_modules keeps its `.bin` entries as links, so that is what the
+  // tree should carry wherever the host allows one. Where it does not, a
+  // regular file stands in: what the install owes `.bin` is to leave it out
+  // entirely, which does not depend on which of the two it finds there.
+  const binDirectory = join(adapterNodeModulesPath, "nested", "node_modules", ".bin");
+  if (symlinksAllowed(binDirectory)) symlinkSync("../tool/index.js", join(binDirectory, "tool"));
+  else writeFileSync(join(binDirectory, "tool"), "module.exports = 2;\n");
   const options = { cacheDir, extensionSrc, webviewDist, adapterDist, workspaceTemplate, adapterNodeModulesPath };
   return { root, tree, extensionSrc, workspaceTemplate, options };
 }
@@ -98,8 +105,13 @@ describe("SHELL: atomic built-in extension staging", () => {
     const before = fileHash(installedPath);
     const outside = join(item.root, "outside.js");
     writeFileSync(outside, "secret\n");
-    symlinkSync(outside, join(item.extensionSrc, "dist", "escape.js"));
-    expect(readlinkSync(join(item.extensionSrc, "dist", "escape.js"))).toBe(outside);
+    const escape = join(item.extensionSrc, "dist", "escape.js");
+    if (!symlinksAllowed(join(item.extensionSrc, "dist"))) {
+      expectSymlinkPlantingRefused(outside, escape);
+      return;
+    }
+    symlinkSync(outside, escape);
+    expect(readlinkSync(escape)).toBe(outside);
 
     expect(() => install(item.options)).toThrow(/symbolic link/i);
     expect(existsSync(installedPath)).toBe(true);

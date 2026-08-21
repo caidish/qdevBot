@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
 import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
 import { suitePython } from "./suite-python.js";
-import { expectPrivateMode } from "./posix-support.js";
+import { expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 const pythonPath = suitePython();
@@ -123,10 +123,12 @@ describe("DesktopStationDriverAssistantService", () => {
     expect(new DesktopStationDriverAssistantService(join(root, "stations"), () => pythonPath).listDrafts()).toEqual(listed);
 
     const unsafeId = randomUUID();
-    symlinkSync(
-      join(root, "stations", ".drafts", first.draftId),
-      join(root, "stations", ".drafts", unsafeId),
-    );
+    const drafts = join(root, "stations", ".drafts");
+    if (!symlinksAllowed(drafts)) {
+      expectSymlinkPlantingRefused(join(drafts, first.draftId), join(drafts, unsafeId));
+      return;
+    }
+    symlinkSync(join(drafts, first.draftId), join(drafts, unsafeId));
     expect(() => service.listDrafts()).toThrow(/unsafe/i);
   });
 
