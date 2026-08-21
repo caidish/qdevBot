@@ -47,8 +47,14 @@ describe("BUNDLE: production artifact contains no mock and no source maps", () =
       // Mode proof: a true production bundle never contains dev React builds.
       expect(content.includes("react.development"), `${file} is NOT a production React build`).toBe(false);
       expect(content.includes("react-dom.development"), `${file} is NOT a production React build`).toBe(false);
-      // Production React is minified and far smaller than the dev build.
-      expect(content.length).toBeLessThan(500_000);
+      // Production React is minified and far smaller than the dev build. The
+      // two assertions above are the actual mode proof; this is the cheap
+      // backstop for a dev build arriving some other way, so the ceiling only
+      // has to sit below one. It moved for KaTeX, which MarkdownText renders
+      // agent LaTeX with and which brings its own font metrics and glyph
+      // paths — roughly 180 KB of the entry bundle, and intended. A dev React
+      // plus dev ReactDOM would still clear this by more than half a megabyte.
+      expect(content.length).toBeLessThan(900_000);
     }
     expect(assets.filter((name) => name.endsWith(".map"))).toEqual([]);
   }, 180_000);
