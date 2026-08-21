@@ -50,7 +50,7 @@ import {
   type DesktopStructuredStationV1,
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
-import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, O_NOFOLLOW, openCreateNoFollowSync, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, hasCurrentUserOwnership, isGroupOrWorldAccessible, isolatedExecutablePath, O_NOFOLLOW, openCreateNoFollowSync, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
@@ -453,7 +453,7 @@ function writeImmutableNoReplaceAt(directoryDescriptor: number, name: string, co
         closeSync(currentDescriptor);
       }
       if (
-        !stale.isFile() || (stale.mode & 0o077) !== 0 ||
+        !stale.isFile() || isGroupOrWorldAccessible(stale) ||
         (typeof process.getuid === "function" && stale.uid !== process.getuid())
       ) throw new Error("Installed package immutable object staging entry is unsafe.");
       const finalDescriptor = openAtOrNull(directoryDescriptor, name, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -2001,7 +2001,7 @@ export class DesktopStationDriverAssistantService {
       const status = fstatSync(directoryDescriptor);
       if (
         !status.isDirectory() || status.dev !== this.candidatesDirectoryIdentity.dev ||
-        status.ino !== this.candidatesDirectoryIdentity.ino || (status.mode & 0o077) !== 0 ||
+        status.ino !== this.candidatesDirectoryIdentity.ino || isGroupOrWorldAccessible(status) ||
         (typeof process.getuid === "function" && status.uid !== process.getuid())
       ) throw new Error("Station profile candidate directory is unavailable or unsafe.");
       return operation(directoryDescriptor, `${draftId}.json`);
@@ -2033,7 +2033,7 @@ export class DesktopStationDriverAssistantService {
         const before = fstatSync(descriptor);
         if (
           !before.isFile() || before.nlink !== 1 || before.size < 1 || before.size > MAX_PROFILE_CANDIDATE_BYTES ||
-          (before.mode & 0o077) !== 0 || (typeof process.getuid === "function" && before.uid !== process.getuid())
+          isGroupOrWorldAccessible(before) || !hasCurrentUserOwnership(before)
         ) throw new Error("Station profile candidate is unsafe or corrupt.");
         const buffer = Buffer.alloc(before.size + 1);
         let offset = 0;
@@ -2106,7 +2106,7 @@ export class DesktopStationDriverAssistantService {
         try {
           const existing = fstatSync(existingDescriptor);
           if (
-            !existing.isFile() || existing.nlink !== 1 || (existing.mode & 0o077) !== 0 ||
+            !existing.isFile() || existing.nlink !== 1 || isGroupOrWorldAccessible(existing) ||
             (typeof process.getuid === "function" && existing.uid !== process.getuid())
           ) throw new Error("Station profile candidate is unavailable or unsafe.");
         } finally {
@@ -2245,7 +2245,7 @@ export class DesktopStationDriverAssistantService {
     try {
       const status = fstatSync(directoryDescriptor);
       if (
-        !status.isDirectory() || (status.mode & 0o077) !== 0 || status.dev !== identity.dev || status.ino !== identity.ino ||
+        !status.isDirectory() || isGroupOrWorldAccessible(status) || status.dev !== identity.dev || status.ino !== identity.ino ||
         (typeof process.getuid === "function" && status.uid !== process.getuid())
       ) throw new Error(`${label} changed during installed package driver operation.`);
       return operation(directoryDescriptor);
@@ -2287,7 +2287,7 @@ export class DesktopStationDriverAssistantService {
       }
       if (
         !before.isFile() || before.nlink !== 1 || before.size < 1 || before.size > maxBytes ||
-        (before.mode & 0o077) !== 0 || (typeof process.getuid === "function" && before.uid !== process.getuid())
+        isGroupOrWorldAccessible(before) || !hasCurrentUserOwnership(before)
       ) throw new Error(`${label} is unsafe or corrupt.`);
       const buffer = Buffer.alloc(before.size + 1);
       let offset = 0;

@@ -20,6 +20,18 @@ export function hasCurrentUserOwnership(info: Stats): boolean {
   return typeof process.getuid === "function" && info.uid === process.getuid();
 }
 
+/** Whether anyone but the owner can reach this entry.
+ *
+ * Always false on Windows, which reports 0666 for files and 0777 for
+ * directories whatever the real ACL says, so a POSIX bit test there rejects
+ * state the process itself just wrote privately. Most of `src/desktop` already
+ * wrote the platform guard inline; `station-driver-assistant-service` did not,
+ * and refused its own candidate directory on Windows as a result. One name so
+ * the next site cannot forget it. */
+export function isGroupOrWorldAccessible(info: Stats): boolean {
+  return process.platform !== "win32" && (info.mode & 0o077) !== 0;
+}
+
 export function fsyncDirectory(path: string): void {
   if (process.platform === "win32") return;
   const descriptor = openSync(path, "r");
