@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
 import { DesktopStationDraftService, validateControlDescriptor, type DesktopStationReferencePolicy } from "../../src/desktop/station-draft-service.js";
 import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
+import { writeFakeInterpreter } from "./fake-interpreter.js";
 import { suitePython } from "./suite-python.js";
 import {
   DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
@@ -106,13 +107,10 @@ describe("DesktopStationDraftService", () => {
   it("runs every QCoDeS/ruamel worker with isolated flags, cwd, HOME, and environment", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-python-worker-test-"));
     roots.push(root);
-    const pythonPath = join(root, "fake-python");
     const logPath = join(root, "worker-log.jsonl");
-    writeFileSync(pythonPath, [
-      `#!${process.execPath}`,
+    const pythonPath = writeFakeInterpreter(root, "fake-python", [
       "const fs = require('node:fs');",
       `const logPath = ${JSON.stringify(logPath)};`,
-      "const args = process.argv.slice(2);",
       "fs.appendFileSync(logPath, JSON.stringify({ args: args.slice(0, 4), cwd: process.cwd(), home: process.env.HOME, pythonPath: process.env.PYTHONPATH ?? null }) + '\\n');",
       "const code = args[4] ?? '';",
       "if (code.includes('from ruamel.yaml')) {",
@@ -124,8 +122,7 @@ describe("DesktopStationDraftService", () => {
       "  process.stdout.write(JSON.stringify({ qcodesVersion: '0.56.0', qcodesSchemaPath: '/isolated/schema.json', qcodesSchemaHash: '0'.repeat(64) }));",
       "}",
       "",
-    ].join("\n"), { encoding: "utf8", mode: 0o700 });
-    chmodSync(pythonPath, 0o700);
+    ].join("\n"));
     const service = new DesktopStationDraftService(pythonPath, join(root, "missing-instrmcp"));
     const priorPythonPath = process.env.PYTHONPATH;
     process.env.PYTHONPATH = join(root, "untrusted-pythonpath");
@@ -142,10 +139,14 @@ describe("DesktopStationDraftService", () => {
       args: string[]; cwd: string; home: string; pythonPath: string | null;
     });
     expect(records).toHaveLength(4);
+    // macOS resolves the temporary root through /private; comparing both sides
+    // the same way keeps that from reading as a mismatch.
+    const stripPrivate = (value: string): string => value.replace(/^\/private(?=\/var\/)/, "");
     for (const record of records) {
       expect(record.args).toEqual(["-I", "-S", "-B", "-c"]);
-      expect(record.cwd).toMatch(/^\/.*qdevbot-station-(?:schema|sanitize|source-info)-/);
-      expect(record.home.replace(/^\/private(?=\/var\/)/, "")).toBe(`${record.cwd}/home`.replace(/^\/private(?=\/var\/)/, ""));
+      expect(isAbsolute(record.cwd)).toBe(true);
+      expect(record.cwd).toMatch(/qdevbot-station-(?:schema|sanitize|source-info)-/);
+      expect(stripPrivate(record.home)).toBe(stripPrivate(join(record.cwd, "home")));
       expect(record.pythonPath).toBeNull();
     }
   });
