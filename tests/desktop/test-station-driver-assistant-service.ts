@@ -9,12 +9,32 @@ import { pythonForEnvironment } from "../../src/desktop/runtime-environment-serv
 import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
-// `<env>/bin/python` is the POSIX layout. A Windows Conda environment keeps
-// python.exe at its root, so the literal path spawned nothing there and the
-// tests failed on the spawn rather than on the behaviour they assert.
-// pythonForEnvironment already knows both shapes.
-const pythonPath = process.env.QDEVBOT_TEST_PYTHON
-  ?? pythonForEnvironment(join(homedir(), "anaconda3", "envs", "instrMCPdev"), "conda");
+/**
+ * A real interpreter for the suite to spawn.
+ *
+ * This used to be one literal path into a developer's own Conda environment,
+ * spelled `<env>/bin/python`. Two things were wrong with that. The layout is
+ * POSIX — a Windows Conda environment keeps `python.exe` at its root — and more
+ * fundamentally the environment need not exist at all, which is the case on this
+ * host, so twenty-two cases failed on the spawn rather than on anything they
+ * assert. The failures looked like Windows defects and were not.
+ *
+ * The managed runtime is the better source: it is installed wherever the
+ * runtime has been built, its activation link is at a fixed place, and it is
+ * the interpreter the product itself runs. The Conda environment stays last so
+ * an existing developer setup keeps working.
+ */
+function resolveSuitePython(): string {
+  const managed = pythonForEnvironment(join(homedir(), ".qdevbot", "runtime", "managed"), "managed");
+  const candidates = [
+    process.env.QDEVBOT_TEST_PYTHON,
+    managed,
+    pythonForEnvironment(join(homedir(), "anaconda3", "envs", "instrMCPdev"), "conda"),
+  ];
+  return candidates.find((candidate) => candidate && existsSync(candidate)) ?? managed;
+}
+
+const pythonPath = resolveSuitePython();
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
