@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type {
   DesktopInstalledPackageDriverAuthority,
@@ -11,7 +11,7 @@ import type {
 import { inspectInstalledPackageDriverWithoutImport } from "../../src/desktop/installed-package-driver-service.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
-import { suitePython } from "./suite-python.js";
+import { suiteEnvironment, suitePython } from "./suite-python.js";
 import {
   DesktopStationDriverCapabilityService,
   type DesktopInstalledPackageDriverCapabilityInspection,
@@ -31,7 +31,8 @@ beforeAll(() => {
   const environment = new DesktopRuntimeEnvironmentService({
     configDirectory: tempRoot("qdevbot-capability-runtime-"),
   });
-  environment.select("conda", dirname(dirname(pythonPath)));
+  const selected = suiteEnvironment();
+  environment.select(selected.kind, selected.path);
   const { createdAt: _createdAt, ...fingerprint } = environment.fingerprint(["qcodes==0.56.0"]);
   expect(fingerprint.packages.qcodes).toBe("0.56.0");
   runtime = fingerprint;

@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
@@ -23,8 +23,8 @@ import {
   type DesktopStationDriverReviewedCapabilityQuery,
 } from "../../src/desktop/station-driver-capability-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
-import { suitePython } from "./suite-python.js";
-import { expectPrivateMode } from "./posix-support.js";
+import { suiteEnvironment, suitePython } from "./suite-python.js";
+import { expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 let runtime: Omit<DesktopRuntimeFingerprint, "createdAt">;
@@ -35,7 +35,8 @@ beforeAll(() => {
   const environment = new DesktopRuntimeEnvironmentService({
     configDirectory: temporaryRoot("qdevbot-capability-persistence-runtime-"),
   });
-  environment.select("conda", dirname(dirname(pythonPath)));
+  const selected = suiteEnvironment();
+  environment.select(selected.kind, selected.path);
   const { createdAt: _createdAt, ...fingerprint } = environment.fingerprint();
   runtime = fingerprint;
 });
@@ -272,6 +273,10 @@ describe.sequential("persistent reviewed Station driver capability observations"
     const target = join(root, "target");
     const storagePath = join(root, "capability-store");
     mkdirSync(target, { mode: 0o700 });
+    if (!symlinksAllowed(root)) {
+      expectSymlinkPlantingRefused(target, storagePath);
+      return;
+    }
     symlinkSync(target, storagePath);
 
     expect(() => new DesktopStationDriverCapabilityService({ storagePath })).toThrow(/unsafe/i);

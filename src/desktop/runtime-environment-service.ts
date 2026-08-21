@@ -147,12 +147,18 @@ export function pythonForEnvironment(
  * Where nothing exists the managed path is returned, so a missing interpreter
  * is reported there rather than in someone else's home directory.
  */
+export function defaultDesktopEnvironment(): { kind: DesktopEnvironmentKind; path: string } {
+  const managed = join(homedir(), ".qdevbot", "runtime", "managed");
+  if (existsSync(pythonForEnvironment(managed, "managed"))) return { kind: "managed", path: managed };
+  const conda = join(homedir(), "anaconda3", "envs", "instrMCPdev");
+  if (existsSync(pythonForEnvironment(conda, "conda"))) return { kind: "conda", path: conda };
+  return { kind: "managed", path: managed };
+}
+
 export function defaultDesktopPython(): string {
   if (process.env.QDEVBOT_DESKTOP_PYTHON) return process.env.QDEVBOT_DESKTOP_PYTHON;
-  const managed = pythonForEnvironment(join(homedir(), ".qdevbot", "runtime", "managed"), "managed");
-  if (existsSync(managed)) return managed;
-  const conda = pythonForEnvironment(join(homedir(), "anaconda3", "envs", "instrMCPdev"), "conda");
-  return existsSync(conda) ? conda : managed;
+  const { kind, path } = defaultDesktopEnvironment();
+  return pythonForEnvironment(path, kind);
 }
 
 function versionAtLeast(version: string | undefined, major: number, minor: number): boolean {

@@ -1,4 +1,8 @@
-import { defaultDesktopPython } from "../../src/desktop/runtime-environment-service.js";
+import {
+  defaultDesktopEnvironment,
+  defaultDesktopPython,
+  type DesktopEnvironmentKind,
+} from "../../src/desktop/runtime-environment-service.js";
 
 /**
  * A real interpreter for suites that spawn Python.
@@ -18,4 +22,18 @@ import { defaultDesktopPython } from "../../src/desktop/runtime-environment-serv
  */
 export function suitePython(): string {
   return process.env.QDEVBOT_TEST_PYTHON ?? defaultDesktopPython();
+}
+
+/**
+ * The same interpreter as a selectable environment.
+ *
+ * A suite that calls `DesktopRuntimeEnvironmentService.select` needs the kind
+ * and the environment root, not the executable. Deriving them from the path —
+ * `select("conda", dirname(dirname(python)))` — only works for the POSIX
+ * `bin/python` layout and only when the environment really is a Conda one.
+ * Off macOS it named `<managed>\venv` as a Conda root, `select` found no
+ * `python.exe` there, and the whole suite was reported skipped.
+ */
+export function suiteEnvironment(): { kind: DesktopEnvironmentKind; path: string } {
+  return defaultDesktopEnvironment();
 }
