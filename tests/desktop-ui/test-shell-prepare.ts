@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -426,7 +426,14 @@ describe("tiny fixture covers preparation mechanics without impersonating real C
   });
 
   it("keeps the upstream cache outside version control", () => {
-    const gitignore = readFileSync(new URL("../../.gitignore", import.meta.url), "utf8");
-    expect(gitignore).toContain(".cache/qdevbot-desktop-shell/");
+    // Ask git rather than matching the ignore file's text. The pattern covering
+    // this path has already been broadened once — from the three cache
+    // subdirectories to `.cache/`, because the release harness writes reports
+    // and logs beside them — and a literal match tests the spelling instead of
+    // the property. `check-ignore -q` exits 0 when the path is ignored and does
+    // not require it to exist.
+    const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
+    const ignored = spawnSync("git", ["check-ignore", "-q", ".cache/qdevbot-desktop-shell/"], { cwd: repositoryRoot });
+    expect(ignored.status, "the pinned upstream cache must be ignored by git").toBe(0);
   });
 });
