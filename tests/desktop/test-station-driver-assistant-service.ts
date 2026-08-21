@@ -481,9 +481,15 @@ describe("DesktopStationDriverAssistantService", () => {
     const { root } = setup();
     const environmentRoot = join(root, "scan-environment");
     execFileSync(pythonPath, ["-m", "venv", environmentRoot], { stdio: "ignore" });
-    const pythonLibrary = readdirSync(join(environmentRoot, "lib")).find((entry) => entry.startsWith("python"));
-    expect(pythonLibrary).toBeTruthy();
-    const sitePackages = join(environmentRoot, "lib", pythonLibrary!, "site-packages");
+    // Ask the environment where its own packages go. Reading `lib/pythonX.Y/`
+    // is the POSIX spelling of a directory Windows keeps at `Lib\site-packages`,
+    // so the scan below was planting its hook where nothing would import it.
+    const environmentPython = pythonForEnvironment(environmentRoot, "venv");
+    const sitePackages = execFileSync(
+      environmentPython,
+      ["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+      { encoding: "utf8" },
+    ).trim();
     mkdirSync(sitePackages, { recursive: true });
     const sideEffectPath = join(root, "environment-startup-hook-executed.txt");
     writeFileSync(
@@ -491,7 +497,7 @@ describe("DesktopStationDriverAssistantService", () => {
       `import pathlib; pathlib.Path(${JSON.stringify(sideEffectPath)}).write_text('executed')\n`,
       "utf8",
     );
-    const service = new DesktopStationDriverAssistantService(join(root, "isolated-stations"), () => pythonForEnvironment(environmentRoot, "conda"));
+    const service = new DesktopStationDriverAssistantService(join(root, "isolated-stations"), () => environmentPython);
     const draft = service.saveDraft({ name: "Isolated scan" });
     const constructorSource = [
       "class ReviewedDriver:",
