@@ -387,7 +387,14 @@ test("Windows package evidence verifies the native layout and product identity",
 test("cold LaunchServices readiness proves a clean disposable GUI user before open", (t) => {
   if (process.platform === "win32") {
     assert.throws(
-      () => verifyDisposableMacOsSession({ attestationPath: "unused", executable: "unused" }),
+      // An explicit observation, because the default one shells out to
+      // /usr/bin/stat and would fail on the missing binary before reaching the
+      // platform guard this asserts.
+      () => verifyDisposableMacOsSession({
+        attestationPath: "unused",
+        executable: "unused",
+        observed: { platform: process.platform },
+      }),
       /cold LaunchServices evidence requires macOS/,
     );
     return;
