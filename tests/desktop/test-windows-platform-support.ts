@@ -1,7 +1,9 @@
-import { delimiter, win32 } from "node:path";
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, win32 } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { desktopSupervisorEndpoint as serverEndpoint } from "../../src/desktop/supervisor-server.js";
-import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
+import { pythonForEnvironment, windowsVenvBaseInterpreter } from "../../src/desktop/runtime-environment-service.js";
 import { desktopSupervisorEndpoint as bridgeEndpoint } from "../../desktop/extension/src/supervisor-bridge.js";
 import { __nativeRuntime } from "../../desktop/shell/prepare-native.mjs";
 import { packageWindows } from "../../desktop/shell/package-macos.mjs";
