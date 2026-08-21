@@ -632,7 +632,7 @@
 +}
 +
 +function absolute(value: string): boolean { return normalized(value).startsWith('/') || /^[A-Za-z]:[\\/]/.test(value); }
-+function root(value: string): boolean { return normalized(value) === '/' || /^[a-z]:\/$/.test(normalized(value)) || /^\/\/[^/]+\/[^/]+$/.test(normalized(value)); }
++function root(value: string): boolean { return normalized(value) === '/' || /^[a-z]:\/?$/i.test(normalized(value)) || /^\/\/[^/]+\/[^/]+$/.test(normalized(value)); }
 +
 +export function validateQdevbotSelectedPath(input: Record<string, unknown>): Result<string> {
 +	const selected = input.selected;
@@ -673,7 +673,7 @@
 +}
 +
 +function absolute(value: string): boolean { return normalized(value).startsWith('/') || /^[A-Za-z]:[\\/]/.test(value); }
-+function root(value: string): boolean { return normalized(value) === '/' || /^[a-z]:\/$/.test(normalized(value)) || /^\/\/[^/]+\/[^/]+$/.test(normalized(value)); }
++function root(value: string): boolean { return normalized(value) === '/' || /^[a-z]:\/?$/i.test(normalized(value)) || /^\/\/[^/]+\/[^/]+$/.test(normalized(value)); }
 +
 +export function createQdevbotTerminalLaunch(input: Record<string, unknown>): Result<{ cwd: string; env: Record<string, string> }> {
 +	const project = input.projectPath;
