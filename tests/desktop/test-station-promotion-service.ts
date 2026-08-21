@@ -37,6 +37,7 @@ import {
   type DesktopStationVerifiedRevisionBundle,
 } from "../../src/desktop/station-profile-revision-service.js";
 import { DesktopStationRegistry, stationDriverProbeAuthorityHash } from "../../src/desktop/station-registry.js";
+import { suitePython } from "./suite-python.js";
 import {
   SIMULATED_STATION_PROVIDER_ID,
   SIMULATED_STATION_PROVIDER_REVISION,
@@ -1133,7 +1134,7 @@ describe("DesktopStationPromotionService", () => {
 
   it("wires a real committed receipt through real QCoDeS static revalidation into the Library without importing the driver", async () => {
     const root = tempRoot("qdevbot-station-promotion-real-");
-    const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const pythonPath = suitePython();
     expect(existsSync(pythonPath)).toBe(true);
     const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({
       configDirectory: join(root, "runtime-config"),

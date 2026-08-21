@@ -25,6 +25,7 @@ import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import { DesktopStationSafetyProviderPackageService } from "../../src/desktop/station-safety-provider-package-service.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStationVerifiedRevisionBundle } from "../../src/desktop/station-profile-revision-service.js";
+import { suitePython } from "./suite-python.js";
 import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
@@ -887,7 +888,7 @@ describe("public reviewed Station safety provider package management", () => {
     const providerRevision = sha256(source);
     const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
     const selectedPython = process.env.QDEVBOT_DESKTOP_PYTHON
-      ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+      ?? suitePython();
     const condaPath = dirname(dirname(selectedPython));
     const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({
       configDirectory,

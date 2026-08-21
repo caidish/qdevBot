@@ -16,13 +16,14 @@ import { DesktopConfigService } from "../../src/desktop/config-service.js";
 import { DESKTOP_SCHEMA_VERSION, type DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
+import { suitePython } from "./suite-python.js";
 
 const roots: string[] = [];
 let pythonPrefix: string;
 let requestCounter = 0;
 
 beforeAll(() => {
-  const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+  const pythonPath = suitePython();
   expect(existsSync(pythonPath)).toBe(true);
   pythonPrefix = dirname(dirname(pythonPath));
 });

@@ -22,6 +22,7 @@ import {
   type DesktopStationVerifiedRevisionBundle,
 } from "../../src/desktop/station-profile-revision-service.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
+import { suitePython } from "./suite-python.js";
 import {
   SIMULATED_STATION_DRIVER_SOURCE,
 } from "../../src/desktop/simulated-station-provider.js";
@@ -36,7 +37,7 @@ afterEach(() => {
 });
 
 beforeAll(() => {
-  const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+  const pythonPath = suitePython();
   expect(existsSync(pythonPath)).toBe(true);
   realRuntimeConfigRoot = mkdtempSync(join(tmpdir(), "qdevbot-probe-service-runtime-"));
   realRuntimeService = new DesktopRuntimeEnvironmentService({

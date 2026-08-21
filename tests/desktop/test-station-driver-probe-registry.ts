@@ -22,6 +22,7 @@ import type {
 import { DesktopMacOSDriverProbeSandbox } from "../../src/desktop/macos-driver-probe-sandbox.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
+import { suitePython } from "./suite-python.js";
 import {
   DesktopStationRegistry,
   stationDriverProbeAuthorityHash,
@@ -66,7 +67,7 @@ const driver: DesktopStationLibraryDriver = {
 beforeAll(async () => {
   const suiteRoot = mkdtempSync(join(tmpdir(), "qdevbot-driver-probe-registry-authority-"));
   try {
-    const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const pythonPath = suitePython();
     expect(existsSync(pythonPath)).toBe(true);
     const runtimeService = new DesktopRuntimeEnvironmentService({ configDirectory: join(suiteRoot, "runtime") });
     runtimeService.select("conda", dirname(dirname(pythonPath)));

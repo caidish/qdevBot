@@ -11,6 +11,7 @@ import type {
 import { inspectInstalledPackageDriverWithoutImport } from "../../src/desktop/installed-package-driver-service.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
+import { suitePython } from "./suite-python.js";
 import {
   DesktopStationDriverCapabilityService,
   type DesktopInstalledPackageDriverCapabilityInspection,
@@ -25,7 +26,7 @@ afterEach(() => {
 });
 
 beforeAll(() => {
-  const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+  const pythonPath = suitePython();
   expect(existsSync(pythonPath)).toBe(true);
   const environment = new DesktopRuntimeEnvironmentService({
     configDirectory: tempRoot("qdevbot-capability-runtime-"),

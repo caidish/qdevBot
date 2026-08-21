@@ -23,13 +23,14 @@ import {
   type DesktopStationDriverReviewedCapabilityQuery,
 } from "../../src/desktop/station-driver-capability-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
+import { suitePython } from "./suite-python.js";
 import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
 let runtime: Omit<DesktopRuntimeFingerprint, "createdAt">;
 
 beforeAll(() => {
-  const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+  const pythonPath = suitePython();
   expect(existsSync(pythonPath)).toBe(true);
   const environment = new DesktopRuntimeEnvironmentService({
     configDirectory: temporaryRoot("qdevbot-capability-persistence-runtime-"),

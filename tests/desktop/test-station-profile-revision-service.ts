@@ -25,10 +25,11 @@ import type {
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
+import { suitePython } from "./suite-python.js";
 import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
-const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+const pythonPath = suitePython();
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });

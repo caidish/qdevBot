@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
 import { DesktopStationDraftService, validateControlDescriptor, type DesktopStationReferencePolicy } from "../../src/desktop/station-draft-service.js";
+import { suitePython } from "./suite-python.js";
 import {
   DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
   DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
@@ -149,7 +150,7 @@ describe("DesktopStationDraftService", () => {
   });
 
   it("uses an isolated venv's own packages without executing its .pth startup hooks", async () => {
-    const selectedPython = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const selectedPython = suitePython();
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-pth-test-"));
     roots.push(root);
     const venvPath = join(root, "venv");
@@ -186,7 +187,7 @@ describe("DesktopStationDraftService", () => {
   });
 
   it("resolves the selected Desktop Python at validation time", async () => {
-    const selectedPython = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const selectedPython = suitePython();
     let currentPython = join(homedir(), "missing-python");
     const service = new DesktopStationDraftService(
       () => currentPython,
@@ -200,7 +201,7 @@ describe("DesktopStationDraftService", () => {
   });
 
   it("pins schema validation to an explicit fingerprinted Python despite selection drift", async () => {
-    const selectedPython = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const selectedPython = suitePython();
     const executableRealPath = realpathSync(selectedPython);
     const executableSha256 = createHash("sha256").update(readFileSync(executableRealPath)).digest("hex");
     const service = new DesktopStationDraftService(
@@ -229,7 +230,7 @@ describe("DesktopStationDraftService", () => {
   });
 
   it("uses the audited instrMCP snapshot when the source checkout is unavailable", async () => {
-    const selectedPython = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const selectedPython = suitePython();
     const service = new DesktopStationDraftService(
       selectedPython,
       join(homedir(), "missing-instrmcp-checkout"),

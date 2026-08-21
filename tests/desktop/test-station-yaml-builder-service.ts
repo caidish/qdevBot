@@ -9,6 +9,7 @@ import {
 } from "../../src/desktop/station-yaml-builder-service.js";
 import * as stationYamlBuilderModule from "../../src/desktop/station-yaml-builder-service.js";
 import { DesktopStationDraftService } from "../../src/desktop/station-draft-service.js";
+import { suitePython } from "./suite-python.js";
 
 const SOURCE_DRIVER_ID = "a".repeat(64);
 const METER_DRIVER_ID = "b".repeat(64);
@@ -179,7 +180,7 @@ describe("DesktopStationYamlBuilderService", () => {
   });
 
   it("quotes every string so YAML 1.1-style scalars remain strings", () => {
-    const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const pythonPath = suitePython();
     const inspectWithQcodes = [
       "import json, sys",
       "from qcodes import Station",
