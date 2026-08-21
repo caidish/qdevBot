@@ -115,15 +115,30 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
   let client: DesktopClient;
   let bridge: FakeBridge;
   let events: DesktopEvent[];
+  // `ps` is POSIX-only. Windows reports the same pair — pid and full command
+  // line — through CIM, and the separators differ too, so both the table and
+  // the paths inside it are normalized to one shape before matching.
+  const processTable = (): string => (
+    process.platform === "win32"
+      ? execFileSync("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }",
+      ], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
+      : execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" })
+  );
+
   const qdevbotJupyterPids = (projectRoot: string): Set<string> => new Set(
-    execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" })
+    processTable()
       .split("\n")
+      .map((line) => line.replace(/\\/g, "/"))
       .filter((line) => line.includes("jupyter-lab --no-browser --config=") && line.includes("/.qdevbot/runtime/desktop/"))
       .filter((line) => {
         const configPath = line.match(/--config=([^\s]+)/)?.[1];
         if (!configPath) return false;
         try {
-          return readFileSync(configPath, "utf8").includes(projectRoot);
+          return readFileSync(configPath, "utf8").replace(/\\\\/g, "/").includes(projectRoot.replace(/\\/g, "/"));
         } catch {
           return false;
         }

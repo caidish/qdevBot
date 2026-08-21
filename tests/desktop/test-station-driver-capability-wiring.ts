@@ -9,23 +9,24 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DesktopAdapter } from "../../src/desktop/adapter.js";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
 import { DESKTOP_SCHEMA_VERSION, type DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
-import { suitePython } from "./suite-python.js";
+import type { DesktopEnvironmentKind } from "../../src/desktop/runtime-environment-service.js";
+import { suiteEnvironment, suitePython } from "./suite-python.js";
 
 const roots: string[] = [];
-let pythonPrefix: string;
+let selectedEnvironment: { kind: DesktopEnvironmentKind; path: string };
 let requestCounter = 0;
 
 beforeAll(() => {
   const pythonPath = suitePython();
   expect(existsSync(pythonPath)).toBe(true);
-  pythonPrefix = dirname(dirname(pythonPath));
+  selectedEnvironment = suiteEnvironment();
 });
 
 afterEach(() => {
@@ -84,7 +85,7 @@ interface AdapterFixture {
 function createAdapter(configDirectory = join(temporaryRoot("qdevbot-capability-adapter-"), "config")): AdapterFixture {
   const configService = new DesktopConfigService(configDirectory);
   const runtime = new DriftableRuntimeEnvironmentService({ configDirectory });
-  runtime.select("conda", pythonPrefix);
+  runtime.select(selectedEnvironment.kind, selectedEnvironment.path);
   return {
     configDirectory,
     runtime,

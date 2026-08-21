@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { arch, homedir, platform, tmpdir } from "node:os";
+import { arch, platform, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   DesktopAdapter,
@@ -47,6 +47,7 @@ import { GoalStore } from "../../src/goal/store.js";
 import { TodoStore } from "../../src/planning/store.js";
 import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
 import { expectPrivateMode } from "./posix-support.js";
+import { suiteEnvironment, suitePython } from "./suite-python.js";
 
 const roots: string[] = [];
 
@@ -5401,12 +5402,13 @@ describe("DesktopAdapter", () => {
   });
 
   it("derives, sandboxes, reviews, and applies a real installed-package migration without accepting caller model or paths", async () => {
-    const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const pythonPath = suitePython();
     const runtimeConfig = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-package-capability-runtime-")));
     const assistantRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-package-capability-assistant-")));
     roots.push(runtimeConfig, assistantRoot);
     const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({ configDirectory: runtimeConfig });
-    runtimeEnvironmentService.select("conda", dirname(dirname(pythonPath)));
+    const selected = suiteEnvironment();
+    runtimeEnvironmentService.select(selected.kind, selected.path);
     const assistant = new DesktopStationDriverAssistantService(join(assistantRoot, "stations"), () => pythonPath);
     const { adapter, projectPath, trustedConfigDirectory } = setup({ runtimeEnvironmentService, stationDriverAssistantService: assistant });
     const sourcePath = join(projectPath, "real-package-capability.yaml");

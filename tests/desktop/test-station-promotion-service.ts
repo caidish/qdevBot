@@ -37,7 +37,8 @@ import {
   type DesktopStationVerifiedRevisionBundle,
 } from "../../src/desktop/station-profile-revision-service.js";
 import { DesktopStationRegistry, stationDriverProbeAuthorityHash } from "../../src/desktop/station-registry.js";
-import { suitePython } from "./suite-python.js";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
+import { suiteEnvironment, suitePython } from "./suite-python.js";
 import {
   SIMULATED_STATION_PROVIDER_ID,
   SIMULATED_STATION_PROVIDER_REVISION,
@@ -1139,7 +1140,8 @@ describe("DesktopStationPromotionService", () => {
     const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({
       configDirectory: join(root, "runtime-config"),
     });
-    runtimeEnvironmentService.select("conda", dirname(dirname(pythonPath)));
+    const selected = suiteEnvironment();
+    runtimeEnvironmentService.select(selected.kind, selected.path);
     const stationDraftService = new DesktopStationDraftService(
       pythonPath,
       join(root, "missing-instrmcp-repository"),
@@ -1612,8 +1614,11 @@ describe("DesktopStationPromotionService", () => {
     const occupied = join(fixture.root, "library", stationId);
     if (kind === "empty directory") {
       mkdirSync(occupied, { mode: 0o700 });
-    } else {
+    } else if (symlinksAllowed(dirname(occupied))) {
       symlinkSync(join(fixture.root, "missing-owner"), occupied);
+    } else {
+      expectSymlinkPlantingRefused(join(fixture.root, "missing-owner"), occupied);
+      return;
     }
 
     await expect(fixture.service.promote({
@@ -1642,6 +1647,10 @@ describe("DesktopStationPromotionService", () => {
     mkdirSync(unsafeRegistryPath, { mode: 0o700 });
     const outside = join(unsafeRoot, "outside");
     mkdirSync(outside, { mode: 0o700 });
+    if (!symlinksAllowed(unsafeRegistryPath)) {
+      expectSymlinkPlantingRefused(outside, join(unsafeRegistryPath, deadName));
+      return;
+    }
     symlinkSync(outside, join(unsafeRegistryPath, deadName));
 
     expect(() => new DesktopStationRegistry(unsafeRegistryPath)).toThrow(/unsafe abandoned transaction/i);
@@ -1682,7 +1691,12 @@ describe("DesktopStationPromotionService", () => {
     const outside = join(unsafeRoot, "outside-marker.json");
     mkdirSync(unsafeRegistryPath, { recursive: true, mode: 0o700 });
     writeFileSync(outside, `${JSON.stringify({ pid: 99999999, stationId, transactionId: randomUUID() })}\n`, "utf8");
-    symlinkSync(outside, join(unsafeRegistryPath, `.${stationId}.99999999.${randomUUID()}.publish`));
+    const reservation = join(unsafeRegistryPath, `.${stationId}.99999999.${randomUUID()}.publish`);
+    if (!symlinksAllowed(unsafeRegistryPath)) {
+      expectSymlinkPlantingRefused(outside, reservation);
+      return;
+    }
+    symlinkSync(outside, reservation);
 
     expect(() => new DesktopStationRegistry(unsafeRegistryPath)).toThrow(/unsafe promotion transaction/i);
     expect(existsSync(outside)).toBe(true);
@@ -1700,6 +1714,7 @@ describe("DesktopStationPromotionService", () => {
   });
 
   it("rejects descriptor, driver, metadata, and symlink substitution in an existing promoted Library entry", async () => {
+    const substitutionLinkable = symlinksAllowed(tmpdir());
     const mutations: Array<(fixture: ReturnType<typeof setup>, stationId: string) => void> = [
       (fixture, stationId) => {
         const path = join(fixture.root, "library", stationId, "station.control.json");
@@ -1723,21 +1738,31 @@ describe("DesktopStationPromotionService", () => {
         value.drivers[0].capabilityRevisionId = hash("tampered capability revision");
         writeFileSync(path, `${JSON.stringify(value)}\n`, "utf8");
       },
-      (fixture, stationId) => {
-        const path = join(fixture.root, "library", stationId, "station.yaml");
-        const outside = join(fixture.root, "outside-station.yaml");
-        writeFileSync(outside, stationYaml, "utf8");
-        unlinkSync(path);
-        symlinkSync(outside, path);
-      },
-      (fixture, stationId) => {
-        const path = join(fixture.root, "library", stationId, "drivers", "alpha_driver.py");
-        const outside = join(fixture.root, "outside-driver.py");
-        writeFileSync(outside, fixture.sourceBundle.drivers[0]!.source, "utf8");
-        unlinkSync(path);
-        symlinkSync(outside, path);
-      },
+      // The two substitution mutators below plant a link. Where the host
+      // grants no symlink privilege they cannot be staged at all, so they are
+      // left out and the refusal is asserted once instead — the tampering the
+      // other mutators cover is unaffected either way.
+      ...(substitutionLinkable ? [
+        (fixture: ReturnType<typeof setup>, stationId: string) => {
+          const path = join(fixture.root, "library", stationId, "station.yaml");
+          const outside = join(fixture.root, "outside-station.yaml");
+          writeFileSync(outside, stationYaml, "utf8");
+          unlinkSync(path);
+          symlinkSync(outside, path);
+        },
+        (fixture: ReturnType<typeof setup>, stationId: string) => {
+          const path = join(fixture.root, "library", stationId, "drivers", "alpha_driver.py");
+          const outside = join(fixture.root, "outside-driver.py");
+          writeFileSync(outside, fixture.sourceBundle.drivers[0]!.source, "utf8");
+          unlinkSync(path);
+          symlinkSync(outside, path);
+        },
+      ] : []),
     ];
+    if (!substitutionLinkable) {
+      const probeRoot = tempRoot("qdevbot-station-promotion-substitution-");
+      expectSymlinkPlantingRefused(join(probeRoot, "outside"), join(probeRoot, "planted"));
+    }
     for (const mutate of mutations) {
       const fixture = setup({ providerAvailable: true });
       const request = { stationRevisionId: fixture.sourceBundle.revision.stationRevisionId };
