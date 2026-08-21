@@ -507,7 +507,10 @@ describe("primary Workbench executable source architecture", () => {
   it("WB-TERM-SRC-01 gives the advanced terminal a Project-specific accessible name", () => {
     const services = sourceFile(workbenchServicesPath).getText();
     expect(services).toContain("Project Terminal`");
-    expect(services).toContain("input.activeProjectPath.split('/')");
+    // The name is the Project folder, so the separator has to be normalized
+    // before the split: on Windows `activeProjectPath` is `C:\\...`, and a bare
+    // split on '/' hands the whole path back as the folder name.
+    expect(services).toContain("input.activeProjectPath.replace(/\\\\/g, '/').split('/').filter(Boolean).at(-1)");
   });
 
   it("WB-A11Y-SRC-01 preserves a system-color focus boundary on native safety actions", () => {
