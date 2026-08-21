@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { readIsolatedSupervisorProcess } from "../desktop-release/support/native-app.js";
-import { itPosixOnly } from "./posix-support.js";
+import {itPosixOnly, expectSymlinkPlantingRefused, symlinksAllowed} from "./posix-support.js";
 
 const temporaryPaths: string[] = [];
 
@@ -29,7 +29,12 @@ describe("packaged release supervisor teardown boundary", () => {
     const home = temporaryDirectory("qdevbot-release-home-");
     const outside = temporaryDirectory("qdevbot-release-outside-");
     mkdirSync(join(home, ".qdevbot", "runtime"), { recursive: true, mode: 0o700 });
-    symlinkSync(outside, join(home, ".qdevbot", "runtime", "desktop-supervisor"));
+    const supervisorLink = join(home, ".qdevbot", "runtime", "desktop-supervisor");
+    if (!symlinksAllowed(join(home, ".qdevbot", "runtime"))) {
+      expectSymlinkPlantingRefused(outside, supervisorLink);
+      return;
+    }
+    symlinkSync(outside, supervisorLink);
 
     expect(() => readIsolatedSupervisorProcess(home, join(home, "QDevBot Desktop.app"))).toThrow(/never a symlink/i);
   });
