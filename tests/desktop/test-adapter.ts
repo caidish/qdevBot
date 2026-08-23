@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import {
   DesktopAdapter,
   QdevBotDesktopAgentBridge,
@@ -47,6 +47,7 @@ import { GoalStore } from "../../src/goal/store.js";
 import { TodoStore } from "../../src/planning/store.js";
 import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
 import { expectPrivateMode } from "./posix-support.js";
+import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
 import { suiteEnvironment, suitePython } from "./suite-python.js";
 
 const roots: string[] = [];
@@ -508,9 +509,19 @@ describe("DesktopAdapter", () => {
   });
 
   it("passes the executed identity-consent public/internal contract typecheck", () => {
+    // Run TypeScript's own entry point under node rather than the `.bin` shim:
+    // that shim is an extensionless shell script on Windows, where the runnable
+    // form is `tsc.cmd`, and a `.cmd` has not been spawnable without
+    // `shell: true` since CVE-2024-27980.
     expect(() => execFileSync(
-      join(process.cwd(), "node_modules", ".bin", "tsc"),
-      ["--project", "tests/desktop/tsconfig.identity-consent.json", "--pretty", "false"],
+      process.execPath,
+      [
+        join(process.cwd(), "node_modules", "typescript", "bin", "tsc"),
+        "--project",
+        "tests/desktop/tsconfig.identity-consent.json",
+        "--pretty",
+        "false",
+      ],
       { cwd: process.cwd(), encoding: "utf8", stdio: "pipe" },
     )).not.toThrow();
   });
@@ -556,8 +567,9 @@ describe("DesktopAdapter", () => {
 
     try {
       execFileSync(
-        join(process.cwd(), "node_modules", ".bin", "tsc"),
+        process.execPath,
         [
+          join(process.cwd(), "node_modules", "typescript", "bin", "tsc"),
           "--noEmit", "--strict", "--target", "ES2022", "--module", "NodeNext",
           "--moduleResolution", "NodeNext", "--jsx", "react-jsx", "--skipLibCheck", sourcePath,
         ],
@@ -2377,8 +2389,11 @@ describe("DesktopAdapter", () => {
     writeFileSync(sourcePath, "gate,current\n0.1,2e-9\n", "utf8");
 
     const runtimeRoot = join(externalRoot, "runtime");
-    const runtimePython = join(runtimeRoot, "bin", "python");
-    mkdirSync(join(runtimeRoot, "bin"), { recursive: true });
+    // The layout has to be the one the service will look in: `bin/python` is
+    // the POSIX spelling, and a managed environment on Windows keeps its
+    // interpreter at `venv\Scripts\python.exe`.
+    const runtimePython = pythonForEnvironment(runtimeRoot, "managed");
+    mkdirSync(dirname(runtimePython), { recursive: true });
     writeFileSync(runtimePython, "", "utf8");
     const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({
       configDirectory: join(externalRoot, "config"),
@@ -4079,11 +4094,14 @@ describe("DesktopAdapter", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-adapter-runtime-"));
     roots.push(root);
     const conda = join(root, "conda-env");
-    mkdirSync(join(conda, "bin"), { recursive: true });
+    // A Conda environment keeps `python.exe` at its root on Windows, not under
+    // `bin`, and the service resolves it the same way it does in production.
+    const condaPython = pythonForEnvironment(conda, "conda");
+    mkdirSync(dirname(condaPython), { recursive: true });
     mkdirSync(join(conda, "qcodes", "dist", "schemas"), { recursive: true });
-    writeFileSync(join(conda, "bin", "python"), "#!/bin/sh\n", "utf8");
+    writeFileSync(condaPython, "#!/bin/sh\n", "utf8");
     writeFileSync(join(conda, "qcodes", "dist", "schemas", "station-template.schema.json"), "{}\n", "utf8");
-    chmodSync(join(conda, "bin", "python"), 0o700);
+    chmodSync(condaPython, 0o700);
     const environmentService = new DesktopRuntimeEnvironmentService({
       configDirectory: join(root, "config"),
       managedEnvironmentPath: join(root, "managed"),
@@ -4095,8 +4113,8 @@ describe("DesktopAdapter", () => {
       }),
       fingerprintRunner: (_pythonPath, dependencies) => ({
         python: {
-          executableRealPath: realpathSync(join(conda, "bin", "python")),
-          executableSha256: createHash("sha256").update(readFileSync(join(conda, "bin", "python"))).digest("hex"),
+          executableRealPath: realpathSync(condaPython),
+          executableSha256: createHash("sha256").update(readFileSync(condaPython)).digest("hex"),
           prefixRealPath: realpathSync(conda), basePrefixRealPath: realpathSync(conda), basePackagesIncluded: false,
           sitePackagesRealPaths: [],
           siteStartup: {
@@ -4160,7 +4178,7 @@ describe("DesktopAdapter", () => {
         payload: {
           fingerprint: {
             fingerprintHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-            python: { executableSha256: createHash("sha256").update(readFileSync(join(conda, "bin", "python"))).digest("hex") },
+            python: { executableSha256: createHash("sha256").update(readFileSync(condaPython)).digest("hex") },
             dependencies: [{ requirement: "qcodes==0.56.0", satisfied: true }],
           },
         },
@@ -4185,9 +4203,13 @@ describe("DesktopAdapter", () => {
     const source = join(root, "source");
     const bundle = join(root, "bundle");
     const managedPath = join(root, "state", "managed");
-    mkdirSync(join(source, "bin"), { recursive: true });
+    // The manifest describes where the interpreter sits inside the archive, so
+    // the fixture has to lay it out the way the platform's managed runtime
+    // does: `bin/python` on POSIX, `venv/Scripts/python.exe` on Windows.
+    const pythonRelativePath = relative(source, pythonForEnvironment(source, "managed")).split(sep).join("/");
+    const pythonPath = join(source, ...pythonRelativePath.split("/"));
+    mkdirSync(dirname(pythonPath), { recursive: true });
     mkdirSync(bundle);
-    const pythonPath = join(source, "bin", "python");
     writeFileSync(pythonPath, "#!/bin/sh\nexit 0\n", "utf8");
     chmodSync(pythonPath, 0o755);
     const archivePath = join(bundle, "runtime.tar.gz");
@@ -4208,9 +4230,9 @@ describe("DesktopAdapter", () => {
       arch: arch(),
       archive: "runtime.tar.gz",
       archiveSha256: digest(archivePath),
-      pythonRelativePath: "bin/python",
+      pythonRelativePath,
       versions,
-      files: { "bin/python": { sha256: digest(pythonPath) } },
+      files: { [pythonRelativePath]: { sha256: digest(pythonPath) } },
     };
     const manifestPath = join(bundle, "manifest.json");
     writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`, "utf8");

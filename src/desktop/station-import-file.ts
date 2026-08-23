@@ -46,6 +46,13 @@ export function pinStationImportFile(
   expectedCanonicalParent?: string,
 ): PinnedStationImportFile {
   if (!isAbsolute(path)) throw new Error(`${label} path must be absolute.`);
+  // Resolve the binding before the guarded section below. Its
+  // platform-unavailability error does not start with `label`, so the catch
+  // there would rewrite it as "linked, or unsafe" — telling a Windows user that
+  // an ordinary Station file is a planted link, which is the wrong diagnosis
+  // and the wrong place to look. Raising it here keeps the rewrite doing what
+  // it is for: not leaking filesystem detail about a file that does exist.
+  getPosixOpenAtApi();
   let canonicalParent: string;
   try {
     canonicalParent = realpathSync(dirname(path));
