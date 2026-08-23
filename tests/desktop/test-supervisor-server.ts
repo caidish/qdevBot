@@ -161,7 +161,11 @@ describe("Desktop supervisor socket server", () => {
   });
 
   it("uses a private runtime/socket boundary and refuses a second live owner", async () => {
-    const root = mkdtempSync("/tmp/qds-");
+    // /tmp keeps the Unix socket path inside its 103-byte limit, which the
+    // system temporary directory would not on macOS. Windows addresses the
+    // supervisor by named pipe, where the directory length does not matter and
+    // /tmp does not exist.
+    const root = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "qds-") : "/tmp/qds-");
     roots.push(root);
     const runtimeDirectory = join(root, "runtime");
     mkdirSync(runtimeDirectory, { mode: 0o755 });
