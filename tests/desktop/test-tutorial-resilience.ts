@@ -38,6 +38,7 @@ import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import { DesktopTutorialJourneyService } from "../../src/desktop/tutorial-journey-service.js";
 import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const cleanupRoots: string[] = [];
 const adapters = new Set<DesktopAdapter>();
@@ -383,6 +384,10 @@ describe("DesktopAdapter Tutorial fail-closed resilience", () => {
     const target = join(fixture.root, "real-target");
     mkdirSync(target);
     writeFileSync(join(target, "sentinel.txt"), "target must remain unchanged\n");
+    if (!symlinksAllowed(fixture.root)) {
+      expectSymlinkPlantingRefused(target, fixture.tutorialPath);
+      return;
+    }
     symlinkSync(target, fixture.tutorialPath, "dir");
     const before = snapshotTree(fixture.root);
 

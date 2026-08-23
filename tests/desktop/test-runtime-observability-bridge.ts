@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -99,7 +100,11 @@ describe("QDevBot-owned runtime observability bridge", () => {
     writeFileSync(path, JSON.stringify(validEnvelope()));
     expect(readPublishedObservability(path, "snapshot-1:nonce-1")?.measurements[0]?.map?.values).toEqual([1, 2, 3, 4]);
     const link = join(root, "link.json");
-    symlinkSync(path, link);
-    expect(() => readPublishedObservability(link, "snapshot-1:nonce-1")).toThrow();
+    if (symlinksAllowed(root)) {
+      symlinkSync(path, link);
+      expect(() => readPublishedObservability(link, "snapshot-1:nonce-1")).toThrow();
+    } else {
+      expectSymlinkPlantingRefused(path, link);
+    }
   });
 });

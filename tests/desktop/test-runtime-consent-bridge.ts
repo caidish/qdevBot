@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -95,8 +96,12 @@ describe("runtime consent bridge", () => {
     expect(readRuntimeConsentEvents(path, "snapshot:nonce")).toEqual([]);
 
     const link = join(root, "consent-link.json");
-    symlinkSync(path, link);
-    expect(() => readRuntimeConsentEvents(link, "snapshot:nonce")).toThrow();
+    if (symlinksAllowed(root)) {
+      symlinkSync(path, link);
+      expect(() => readRuntimeConsentEvents(link, "snapshot:nonce")).toThrow();
+    } else {
+      expectSymlinkPlantingRefused(path, link);
+    }
 
     writeFileSync(path, "x".repeat(256 * 1024 + 1), { mode: 0o600 });
     expect(() => readRuntimeConsentEvents(path, "snapshot:nonce")).toThrow(/bounded/i);

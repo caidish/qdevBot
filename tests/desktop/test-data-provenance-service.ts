@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesktopDataProvenanceService } from "../../src/desktop/data-provenance-service.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 
@@ -164,7 +165,8 @@ describe("DesktopDataProvenanceService", () => {
     const source = join(item.externalPath, "trace.csv");
     const link = join(item.externalPath, "trace-link.csv");
     writeFileSync(source, "safe", "utf8");
-    symlinkSync(source, link);
+    const linkable = symlinksAllowed(item.externalPath);
+    if (linkable) symlinkSync(source, link);
     const otherExperiment = item.store.createExperiment({ name: "Other" });
     const foreignSession = item.store.createSession({
       experimentId: otherExperiment.experimentId,
@@ -176,10 +178,14 @@ describe("DesktopDataProvenanceService", () => {
       experimentId: item.experiment.experimentId,
       sourcePath: join(item.projectPath, item.experiment.mainNotebook),
     })).toThrow(/outside the Project/i);
-    expect(() => item.service.readExternalText({
-      experimentId: item.experiment.experimentId,
-      sourcePath: link,
-    })).toThrow(/symbolic link/i);
+    if (linkable) {
+      expect(() => item.service.readExternalText({
+        experimentId: item.experiment.experimentId,
+        sourcePath: link,
+      })).toThrow(/symbolic link/i);
+    } else {
+      expectSymlinkPlantingRefused(source, link);
+    }
     expect(() => item.service.readExternalText({
       experimentId: item.experiment.experimentId,
       sourcePath: item.externalPath,
@@ -196,12 +202,16 @@ describe("DesktopDataProvenanceService", () => {
       sourcePath: source,
     })).toThrow(/does not belong/i);
     rmSync(join(item.projectPath, "data"), { recursive: true });
-    symlinkSync(item.externalPath, join(item.projectPath, "data"));
-    expect(() => item.service.copyExternal({
-      experimentId: item.experiment.experimentId,
-      sourcePath: source,
-      destinationKind: "data",
-    })).toThrow(/non-symbolic-link directory/i);
+    if (linkable) {
+      symlinkSync(item.externalPath, join(item.projectPath, "data"));
+      expect(() => item.service.copyExternal({
+        experimentId: item.experiment.experimentId,
+        sourcePath: source,
+        destinationKind: "data",
+      })).toThrow(/non-symbolic-link directory/i);
+    } else {
+      expectSymlinkPlantingRefused(item.externalPath, join(item.projectPath, "data"));
+    }
     expect(item.service.list(item.experiment.experimentId)).toEqual([]);
   });
 

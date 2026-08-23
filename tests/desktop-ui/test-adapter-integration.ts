@@ -28,6 +28,7 @@ import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
 import { createInProcessTransport } from "../../desktop/webview/src/transport/inprocess";
 import { fixtureHarnessState } from "../../desktop/webview/src/transport/fixtures";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "../desktop/posix-support.js";
 
 class FakeBridge implements DesktopAgentBridge {
   readonly sessionRef = "fake-qdevbot-session-ref";
@@ -407,9 +408,13 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
     const target = join(root, "linked-target.yaml");
     const linked = join(root, "linked-station.yaml");
     writeFileSync(target, validYaml, "utf8");
-    symlinkSync(target, linked);
-    await expect(client.call("station.import", { sourcePath: linked, name: "Linked" }))
-      .rejects.toMatchObject({ name: "DesktopRequestError", message: expect.stringMatching(/linked|unsafe/i) });
+    if (symlinksAllowed(root)) {
+      symlinkSync(target, linked);
+      await expect(client.call("station.import", { sourcePath: linked, name: "Linked" }))
+        .rejects.toMatchObject({ name: "DesktopRequestError", message: expect.stringMatching(/linked|unsafe/i) });
+    } else {
+      expectSymlinkPlantingRefused(target, linked);
+    }
 
     const oversized = join(root, "oversized.yaml");
     writeFileSync(oversized, `#${"x".repeat(256 * 1024)}\n`, "utf8");

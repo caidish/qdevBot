@@ -8,6 +8,7 @@ import { packageMacOS } from "../../desktop/shell/package-macos.mjs";
 import { preparedSourceSha256 } from "../../desktop/shell/integrity.mjs";
 import { readManagedRuntimeBuildLock } from "../../desktop/runtime/build-managed-runtime.mjs";
 import { fileURLToPath } from "node:url";
+import { symlinksAllowed } from "../desktop/posix-support.js";
 
 let temporaryRoots: string[] = [];
 afterEach(() => {
@@ -150,7 +151,12 @@ function fixture() {
   write(join(adapterNodeModulesPath, "dependency", "index.js"), "module.exports = {};\n");
   write(join(adapterNodeModulesPath, "dependency", "index.js.map"), "{}\n");
   mkdirSync(join(adapterNodeModulesPath, ".bin"), { recursive: true });
-  symlinkSync("../dependency/index.js", join(adapterNodeModulesPath, ".bin", "dependency"));
+  // A real node_modules keeps `.bin` entries as links; a regular file stands in
+  // where the host grants no symlink privilege. What the package owes `.bin` is
+  // to leave it out, which does not depend on which of the two it finds.
+  const binEntry = join(adapterNodeModulesPath, ".bin", "dependency");
+  if (symlinksAllowed(join(adapterNodeModulesPath, ".bin"))) symlinkSync("../dependency/index.js", binEntry);
+  else writeFileSync(binEntry, "module.exports = {};\n");
   const runtime = runtimeFixture(root);
 
   return {
@@ -387,6 +393,12 @@ describe("SHELL: controlled macOS package pipeline", () => {
 
   it("rejects a packaged host that retains only a source comment instead of compiled policy behavior", () => {
     const item = fixture();
+    // The build below copies the prepared tree's extensions into the bundle, so
+    // the tree has to have some. Without this the copy fails first and the
+    // policy rejection this case exists to prove is never reached. It goes
+    // under node_modules for the same reason the freshness case above does:
+    // those are lockfile outputs and do not count as prepared-source drift.
+    write(join(item.tree, "extensions", "theme-defaults", "node_modules", "nested-dependency", "index.js"), "module.exports = {};\n");
     expect(() => packageMacOS({
       ...item,
       platform: "darwin",
