@@ -115,14 +115,15 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     if (this.socket) throw new Error("Desktop supervisor bridge is already started.");
     this.prepareRuntimeDirectory();
 
+    let spawnedPid: number | undefined;
     let connected = await this.tryConnect();
     if (!connected) {
-      await this.spawnSupervisor();
+      spawnedPid = await this.spawnSupervisor();
       connected = await this.waitForSupervisor();
     }
     if (!connected) throw new Error("Desktop supervisor did not create a reachable private endpoint.");
 
-    this.supervisorPid = await this.waitForPidAttestation();
+    this.supervisorPid = await this.waitForPidAttestation(spawnedPid);
     this.attachProtocolHandlers();
     try {
       await this.handshake();
@@ -194,14 +195,15 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     if (this.socket && !this.socket.destroyed) return;
     this.prepareRuntimeDirectory();
 
+    let spawnedPid: number | undefined;
     let connected = await this.tryConnect();
     if (!connected) {
-      await this.spawnSupervisor();
+      spawnedPid = await this.spawnSupervisor();
       connected = await this.waitForSupervisor();
     }
     if (!connected) throw new Error("Desktop supervisor did not create a reachable private socket.");
 
-    this.supervisorPid = await this.waitForPidAttestation();
+    this.supervisorPid = await this.waitForPidAttestation(spawnedPid);
     this.attachProtocolHandlers();
     await this.handshake();
     await this.ensureExpectedBuild();
@@ -318,7 +320,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     }
   }
 
-  private async spawnSupervisor(): Promise<void> {
+  private async spawnSupervisor(): Promise<number> {
     const child = spawn(this.options.command, this.options.args, {
       detached: true,
       stdio: "ignore",
@@ -347,8 +349,10 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
         rejectPromise(error);
       });
     });
+    if (child.pid === undefined) throw new Error("Desktop supervisor spawned without a process identity.");
     this.supervisorPid = child.pid;
     child.unref();
+    return child.pid;
   }
 
   private async waitForSupervisor(): Promise<boolean> {
@@ -385,12 +389,14 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     return pid;
   }
 
-  private async waitForPidAttestation(): Promise<number> {
-    const deadline = Date.now() + 5_000;
+  private async waitForPidAttestation(expectedPid?: number): Promise<number> {
+    const deadline = Date.now() + (this.options.startupTimeoutMs ?? 15_000);
     let transientError: Error | undefined;
     while (Date.now() < deadline) {
       try {
-        return this.readAndValidatePid();
+        const pid = this.readAndValidatePid();
+        if (expectedPid === undefined || pid === expectedPid) return pid;
+        transientError = new Error("Desktop supervisor PID attestation does not identify the process just spawned.");
       } catch (error) {
         const candidate = error instanceof Error ? error : new Error(String(error));
         const retryable = (error as NodeJS.ErrnoException)?.code === "ENOENT"
@@ -398,8 +404,8 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
           || candidate.message === "Desktop supervisor PID attestation does not identify a live process.";
         if (!retryable) throw error;
         transientError = candidate;
-        await delay(20);
       }
+      await delay(20);
     }
     throw transientError ?? new Error("Desktop supervisor PID attestation is missing.");
   }
@@ -513,10 +519,10 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
       if (error instanceof Error && error.message.includes("did not stop")) throw error;
     }
 
-    await this.spawnSupervisor();
+    const spawnedPid = await this.spawnSupervisor();
     const connected = await this.waitForSupervisor();
     if (!connected) throw new Error("The updated Desktop supervisor did not create a reachable private endpoint.");
-    this.supervisorPid = await this.waitForPidAttestation();
+    this.supervisorPid = await this.waitForPidAttestation(spawnedPid);
     this.attachProtocolHandlers();
     await this.handshake();
     const current = this.readBuildIdentity();
