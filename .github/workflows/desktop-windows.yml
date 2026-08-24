@@ -52,10 +52,16 @@ jobs:
       - name: Build built-in extension
         run: npm run desktop:ext:build
 
-      # Windows named pipe endpoint, Python/venv/Conda layout, isolated PATH and
-      # system-environment propagation, native artifact names, packaging guards.
-      - name: Windows platform contract
-        run: npx vitest run tests/desktop/test-windows-platform-support.ts
+      # Windows named pipe endpoint, Python/venv/Conda layout, native artifacts,
+      # and native ACL enforcement for the stores that hold logs and safety
+      # authorization material.
+      - name: Windows platform and private-storage contract
+        run: >-
+          npx vitest run
+          tests/desktop/test-windows-platform-support.ts
+          tests/desktop/test-raw-log-store.ts
+          tests/desktop/test-diagnostics-service.ts
+          tests/desktop/test-station-safety-provider-authorization-service.ts
 
       # A lock can name a revision that no longer exists: origin/qdevbot-desktop
       # has twice pointed instrmcp at a SHA GitHub reports as "No commit found",
@@ -109,8 +115,8 @@ jobs:
       - name: Desktop supervisor lifecycle contract
         run: npx vitest run tests/desktop-ui/test-supervisor-bridge.ts
 
-  # Informational sweep, not a gate. The strict job above only covers the four
-  # suites whose Windows behaviour is already understood; this one runs the whole
+  # Informational sweep, not a gate. The strict job above only covers the suites
+  # whose Windows behaviour is already understood; this one runs the whole
   # desktop suite on both platforms so unknown Windows breakage shows up, and so
   # a cross-platform change is checked against more than four files. Results are
   # uploaded as JSON — read the artifact, never the step conclusion, because

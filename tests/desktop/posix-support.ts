@@ -1,7 +1,10 @@
-import { lstatSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, lstatSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { applyPrivateMode, windowsSystemExecutable } from "../../src/desktop/platform-filesystem.js";
+import { readWindowsPrivateAcl } from "../../src/desktop/windows-private-acl.js";
 
 /** Several guarantees in this codebase are POSIX-only by construction, and the
  * production code says so: it wraps them in `process.platform !== "win32"`.
@@ -51,10 +54,29 @@ export function expectSymlinkPlantingRefused(target: string, path: string): void
   expect(() => symlinkSync(target, path), `${path} must not be plantable on a host without symlink privilege`).toThrow();
 }
 
-/** Assert a path carries exactly these POSIX permission bits; a no-op on
- * Windows, where a file written with mode 0600 still reports 0666.
- * Pass follow=false to check the link itself rather than its target. */
+/** Assert a path is private using the native permission model on each host. */
 export function expectPrivateMode(path: string, mode: number, follow = true): void {
-  if (process.platform === "win32") return;
+  if (process.platform === "win32") {
+    expect(mode === 0o600 || mode === 0o700).toBe(true);
+    expect(readWindowsPrivateAcl(path)).toMatchObject({
+      ownedByCurrentUser: true,
+      grantsCurrentUser: true,
+      grantsOtherPrincipals: false,
+      daclProtected: true,
+    });
+    return;
+  }
   expect((follow ? statSync(path) : lstatSync(path)).mode & 0o777).toBe(mode);
+}
+
+export function makePrivateModeAccessibleToOthers(path: string, posixMode: number): void {
+  if (process.platform === "win32") {
+    execFileSync(windowsSystemExecutable("System32\\icacls.exe"), [path, "/grant", "*S-1-1-0:(R)"], { stdio: "ignore" });
+    return;
+  }
+  chmodSync(path, posixMode);
+}
+
+export function restorePrivateMode(path: string, mode: number): void {
+  applyPrivateMode(path, mode);
 }

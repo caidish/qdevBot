@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  chmodSync,
   mkdirSync,
   linkSync,
   mkdtempSync,
@@ -13,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopRawLogStore } from "../../src/desktop/raw-log-store.js";
-import { expectSymlinkPlantingRefused, itPosixOnly, symlinksAllowed } from "./posix-support.js";
+import { expectSymlinkPlantingRefused, makePrivateModeAccessibleToOthers, restorePrivateMode, symlinksAllowed } from "./posix-support.js";
 
 const fsInterposition = vi.hoisted(() => ({
   afterWrite: undefined as undefined | (() => void),
@@ -38,6 +37,7 @@ const roots: string[] = [];
 function projectRoot(): string {
   const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-raw-log-"));
   mkdirSync(join(root, ".qdevbot"), { mode: 0o700 });
+  restorePrivateMode(join(root, ".qdevbot"), 0o700);
   roots.push(root);
   return root;
 }
@@ -166,34 +166,28 @@ describe("DesktopRawLogStore", () => {
     expect(() => store.append({ source: "agent", event: "missing-payload", payload: undefined })).toThrow(/payload/i);
   });
 
-  // POSIX-only: raw-log-store's 0600/0700 enforcement is guarded by
-  // process.platform !== "win32", because Windows chmod cannot express these
-  // modes. See desktop/README.md on the weakened Windows guarantees.
-  itPosixOnly("requires current-user 0700 directories and 0600 regular single-link streams", () => {
+  it("requires current-user 0700 directories and 0600 regular single-link streams", () => {
     const root = projectRoot();
     const store = new DesktopRawLogStore(root, "experiment-1");
     const stream = join(root, ".qdevbot", "raw-logs", "experiment-1", "runtime.jsonl");
     store.append({ source: "runtime", event: "started", payload: {} });
 
-    chmodSync(stream, 0o640);
+    makePrivateModeAccessibleToOthers(stream, 0o640);
     expect(() => store.page({ source: "runtime" })).toThrow(/0600|private/i);
     expect(() => store.append({ source: "runtime", event: "continued", payload: {} })).toThrow(/0600|private/i);
 
-    chmodSync(stream, 0o600);
-    chmodSync(store.directory, 0o750);
+    restorePrivateMode(stream, 0o600);
+    makePrivateModeAccessibleToOthers(store.directory, 0o750);
     expect(() => store.list()).toThrow(/0700|private/i);
     expect(() => store.append({ source: "runtime", event: "continued", payload: {} })).toThrow(/0700|private/i);
   });
 
-  // POSIX-only: raw-log-store's 0600/0700 enforcement is guarded by
-  // process.platform !== "win32", because Windows chmod cannot express these
-  // modes. See desktop/README.md on the weakened Windows guarantees.
-  itPosixOnly("detects stream permission and identity changes after an append write", () => {
+  it("detects stream permission and identity changes after an append write", () => {
     const root = projectRoot();
     const store = new DesktopRawLogStore(root, "experiment-1");
     const runtimeStream = join(root, ".qdevbot", "raw-logs", "experiment-1", "runtime.jsonl");
 
-    fsInterposition.afterWrite = () => chmodSync(runtimeStream, 0o640);
+    fsInterposition.afterWrite = () => makePrivateModeAccessibleToOthers(runtimeStream, 0o640);
     expect(() => store.append({ source: "runtime", event: "permission-race", payload: {} })).toThrow(/changed|private|0600/i);
 
     const agentStream = join(root, ".qdevbot", "raw-logs", "experiment-1", "agent.jsonl");

@@ -91,21 +91,35 @@ export function fsyncFile(path: string): void {
  * `O_TRUNC` and `O_APPEND` ride along on whichever branch runs, so truncate and
  * append semantics are unchanged.
  */
-export function openCreateNoFollowSync(path: string, flags: number, mode: number): number {
+export interface OpenCreateNoFollowResult {
+  readonly descriptor: number;
+  readonly created: boolean;
+}
+
+export function openCreateNoFollowResultSync(path: string, flags: number, mode: number): OpenCreateNoFollowResult {
   if ((flags & constants.O_CREAT) === 0) {
-    throw new Error("openCreateNoFollowSync creates paths; use openNoFollowSync for existing ones.");
+    throw new Error("openCreateNoFollowResultSync creates paths; use openNoFollowSync for existing ones.");
   }
-  if (process.platform !== "win32") return openSync(path, flags | O_NOFOLLOW, mode);
   try {
-    return openSync(path, flags | constants.O_EXCL, mode);
+    return {
+      descriptor: openSync(path, flags | constants.O_EXCL | O_NOFOLLOW, mode),
+      created: true,
+    };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST" || (flags & constants.O_EXCL) !== 0) throw error;
   }
   // The name is taken, so this is an ordinary open of an existing file. The
   // flags carry O_CREAT through unchanged: it is a no-op now that the file
   // exists, and Node on Windows rejects O_WRONLY | O_TRUNC with EINVAL because
   // it only recognises the combinations that map to its own mode strings.
-  return openExistingConfirmedSync(path, flags, mode);
+  const descriptor = process.platform === "win32"
+    ? openExistingConfirmedSync(path, flags, mode)
+    : openSync(path, flags | O_NOFOLLOW, mode);
+  return { descriptor, created: false };
+}
+
+export function openCreateNoFollowSync(path: string, flags: number, mode: number): number {
+  return openCreateNoFollowResultSync(path, flags, mode).descriptor;
 }
 
 /**

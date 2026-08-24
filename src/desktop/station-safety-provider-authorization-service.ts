@@ -10,6 +10,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   unlinkSync,
   writeFileSync,
@@ -64,10 +65,19 @@ function exactKeys(value: object, expected: readonly string[]): boolean {
   return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
 }
 
-function ensurePrivateDirectory(path: string): void {
+function ensurePrivateDirectory(path: string, initializeExistingEmpty = false): void {
+  let created = false;
   if (!existsSync(path)) {
     mkdirSync(path, { recursive: true, mode: 0o700 });
+    created = true;
+  }
+  if (created) {
     applyPrivateMode(path, 0o700);
+  } else if (process.platform === "win32" && initializeExistingEmpty) {
+    const candidate = lstatSync(path);
+    if (candidate.isDirectory() && !candidate.isSymbolicLink() && readdirSync(path).length === 0) {
+      applyPrivateMode(path, 0o700);
+    }
   }
   const info = lstatSync(path);
   if (
@@ -155,6 +165,7 @@ function writePrivateNoReplaceAtomic(path: string, content: string): void {
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
       0o600,
     );
+    applyPrivateMode(temporary, 0o600);
     writeFileSync(descriptor, content, "utf8");
     fsyncSync(descriptor);
     const written = fstatSync(descriptor);
@@ -213,8 +224,8 @@ export class DesktopStationSafetyProviderAuthorizationService {
       this.keyStoragePath = join(configDirectory, "station-safety");
       this.storagePath = join(projectPath, ".qdevbot", "station-safety-authorizations");
     }
-    ensurePrivateDirectory(this.keyStoragePath);
-    ensurePrivateDirectory(this.storagePath);
+    ensurePrivateDirectory(this.keyStoragePath, true);
+    ensurePrivateDirectory(this.storagePath, true);
     if (typeof storage !== "string") {
       const canonicalProjectPath = realpathSync(resolve(storage.projectPath));
       const canonicalKeyStoragePath = realpathSync(this.keyStoragePath);
@@ -228,7 +239,7 @@ export class DesktopStationSafetyProviderAuthorizationService {
     }
     this.keyPath = join(this.keyStoragePath, KEY_FILE);
     this.authorizationsPath = join(this.storagePath, "authorizations");
-    ensurePrivateDirectory(this.authorizationsPath);
+    ensurePrivateDirectory(this.authorizationsPath, true);
     if (!existsSync(this.keyPath)) {
       const descriptor = openSync(
         this.keyPath,
@@ -236,6 +247,7 @@ export class DesktopStationSafetyProviderAuthorizationService {
         0o600,
       );
       try {
+        applyPrivateMode(this.keyPath, 0o600);
         writeFileSync(descriptor, `${randomBytes(32).toString("hex")}\n`, "utf8");
         fsyncSync(descriptor);
       } finally {

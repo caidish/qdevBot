@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DesktopStationSafetyProviderAuthorizationService } from "../../src/desktop/station-safety-provider-authorization-service.js";
 import type { DesktopStationSafetyProviderAuthority } from "../../src/desktop/station-safety-provider-registry.js";
-import { expectPrivateMode, itPosixOnly } from "./posix-support.js";
+import { expectPrivateMode, itPosixOnly, makePrivateModeAccessibleToOthers, restorePrivateMode } from "./posix-support.js";
 
 const fsInterposition = vi.hoisted(() => ({
   afterRead: undefined as undefined | (() => void),
@@ -216,18 +216,18 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     expect(() => service.find(exact)).toThrow(/invalid/i);
   });
 
-  itPosixOnly("requires current-user 0700 storage directories and exact 0600 records on every operation", () => {
+  it("requires current-user 0700 storage directories and exact 0600 records on every operation", () => {
     const storagePath = root();
     const service = new DesktopStationSafetyProviderAuthorizationService(storagePath);
     const exact = authority();
     const issued = service.issue({ authority: exact, manualEvidenceSha256: sha("evidence"), confirmed: true });
     const path = join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`);
 
-    chmodSync(path, 0o400);
+    makePrivateModeAccessibleToOthers(path, 0o400);
     expect(() => service.find(exact)).toThrow(/0600|permissions/i);
 
-    chmodSync(path, 0o600);
-    chmodSync(join(storagePath, "authorizations"), 0o750);
+    restorePrivateMode(path, 0o600);
+    makePrivateModeAccessibleToOthers(join(storagePath, "authorizations"), 0o750);
     expect(() => service.find(exact)).toThrow(/0700|private directory/i);
     expect(() => service.issue({
       authority: authority({ snapshotId: "snapshot-b" }),

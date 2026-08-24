@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
-import { applyPrivateMode, hasCurrentUserOwnership, isGroupOrWorldAccessible, openCreateNoFollowSync, openNoFollowSync } from "./platform-filesystem.js";
+import { applyPrivateMode, hasCurrentUserOwnership, isGroupOrWorldAccessible, openCreateNoFollowResultSync, openNoFollowSync } from "./platform-filesystem.js";
 
 export const DESKTOP_RAW_LOG_SOURCES = [
   "agent",
@@ -156,12 +156,14 @@ export class DesktopRawLogStore {
 
     const path = this.pathFor(input.source);
     if (existsSync(path)) this.requireSafeStream(path);
-    const descriptor = openCreateNoFollowSync(
+    const opened = openCreateNoFollowResultSync(
       path,
       constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY,
       0o600,
     );
+    const descriptor = opened.descriptor;
     try {
+      if (opened.created) applyPrivateMode(path, 0o600);
       const before = fstatSync(descriptor);
       const current = lstatSync(path);
       if (
