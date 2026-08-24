@@ -69,8 +69,10 @@ describe("AUD: audit timeline and data browsing", () => {
     await renderWorkspace();
     fireEvent.click(screen.getByTestId("tab-audit"));
     const files = await screen.findByTestId("data-files");
-    expect(files.textContent).toContain("vi-sweep-run17.csv");
-    expect(files.textContent).toContain("sweep-figure.png");
+    await waitFor(() => {
+      expect(files.textContent).toContain("vi-sweep-run17.csv");
+      expect(files.textContent).toContain("sweep-figure.png");
+    });
 
     fireEvent.click(within(files).getByTestId("data-preview-vi-sweep-run17.csv"));
     const preview = await screen.findByTestId("data-preview");
