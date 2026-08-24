@@ -105,6 +105,13 @@ function outputPointer(value: unknown[], label: string): unknown {
   return pointer;
 }
 
+function decodeNullTerminatedUtf16(pointer: unknown, label: string): string {
+  // Win32 returns an LPWSTR here; decoding it as an inline str16 value corrupts the native call boundary.
+  const value = koffi.decode(pointer, "char16_t", -1);
+  if (typeof value !== "string") throw new Error(`${label} returned a non-string value.`);
+  return value;
+}
+
 function sidToString(api: WindowsSecurityApi, sid: unknown): string {
   const output: unknown[] = [null];
   if (!api.convertSidToStringSid(sid, output)) {
@@ -112,8 +119,8 @@ function sidToString(api: WindowsSecurityApi, sid: unknown): string {
   }
   const pointer = outputPointer(output, "ConvertSidToStringSidW");
   try {
-    const value = koffi.decode(pointer, "str16");
-    if (typeof value !== "string" || !/^S-\d(?:-\d+)+$/.test(value)) {
+    const value = decodeNullTerminatedUtf16(pointer, "ConvertSidToStringSidW");
+    if (!/^S-\d(?:-\d+)+$/.test(value)) {
       throw new Error("Windows returned an invalid current-user SID.");
     }
     return value;
@@ -242,8 +249,7 @@ export function readWindowsPrivateAcl(path: string): WindowsPrivateAclStatus {
     }
     const stringPointer = outputPointer(stringOutput, "ConvertSecurityDescriptorToStringSecurityDescriptorW");
     try {
-      const sddl = koffi.decode(stringPointer, "str16");
-      if (typeof sddl !== "string") throw new Error("Windows returned a non-string security descriptor.");
+      const sddl = decodeNullTerminatedUtf16(stringPointer, "ConvertSecurityDescriptorToStringSecurityDescriptorW");
       return parseWindowsPrivateAclSddl(sddl, currentUserSid());
     } finally {
       api.localFree(stringPointer);
