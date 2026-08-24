@@ -40,6 +40,11 @@ jobs:
           cache: npm
 
       - name: Install dependencies
+        env:
+          # @vscode/ripgrep resolves its prebuilt binary through the GitHub API;
+          # authenticate that request so parallel Windows jobs do not share the
+          # low anonymous rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
         run: npm ci
 
       # First real compile of the Windows port on Windows.
@@ -139,7 +144,10 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
-      - run: npm ci
+      - name: Install dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm ci
       - run: npm run build
 
       - name: Run the desktop suites

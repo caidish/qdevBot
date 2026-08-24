@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DesktopDiagnosticsService } from "../../src/desktop/diagnostics-service.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopRawLogStore } from "../../src/desktop/raw-log-store.js";
-import {expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed} from "./posix-support.js";
+import { expectPrivateMode, expectSymlinkPlantingRefused, restorePrivateMode, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 
@@ -65,12 +65,15 @@ describe("DesktopDiagnosticsService", () => {
   it("exports allowlisted raw logs locally with credentials redacted", () => {
     const item = fixture();
     const auditPath = join(item.projectPath, ".qdevbot", "audit", `${item.experiment.experimentId}.jsonl`);
-    mkdirSync(join(item.projectPath, ".qdevbot", "audit"), { recursive: true, mode: 0o700 });
+    const auditDirectory = join(item.projectPath, ".qdevbot", "audit");
+    mkdirSync(auditDirectory, { recursive: true, mode: 0o700 });
+    restorePrivateMode(auditDirectory, 0o700);
     writeFileSync(auditPath, [
       JSON.stringify({ summary: "Bearer raw-secret", details: { OPENAI_API_KEY: "sk-live-secret-value" } }),
       JSON.stringify({ endpoint: "https://example.test/mcp?token=query-secret", password: "password-secret" }),
       "",
     ].join("\n"), { encoding: "utf8", mode: 0o600 });
+    restorePrivateMode(auditPath, 0o600);
     new DesktopRawLogStore(item.projectPath, item.experiment.experimentId).append({
       source: "agent",
       event: "tool.failed",

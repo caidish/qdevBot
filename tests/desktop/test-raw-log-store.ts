@@ -205,6 +205,7 @@ describe("DesktopRawLogStore", () => {
     store.append({ source: "agent", event: "valid", payload: {} });
     const corrupt = join(root, ".qdevbot", "raw-logs", "experiment-1", "jupyter.jsonl");
     writeFileSync(corrupt, "{secret-token-that-must-not-leak\n", { encoding: "utf8", mode: 0o600 });
+    restorePrivateMode(corrupt, 0o600);
 
     let message = "";
     try {
