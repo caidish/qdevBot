@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeFakeInterpreter } from "./fake-interpreter.js";
 
 export interface FakeJupyterRuntime {
   pythonPath: string;
@@ -174,7 +175,6 @@ export function writeBarrieredFakeJupyterRuntime(
   attestationMode: FakeRuntimeAttestationMode = "valid",
   holdAttestationEmission = false,
 ): BarrieredFakeJupyterRuntime {
-  const pythonPath = join(root, "barriered-fake-jupyter");
   const spawnLedgerPath = join(root, "barriered-fake-jupyter-spawns.jsonl");
   const requestLedgerPath = join(root, "barriered-fake-jupyter-requests.jsonl");
   const consumptionLedgerPath = join(root, "barriered-fake-jupyter-consumption.jsonl");
@@ -185,8 +185,7 @@ export function writeBarrieredFakeJupyterRuntime(
   const attestationReleasePath = join(root, "release-barriered-fake-jupyter-attestation");
   const attestationEmissionReleasePath = join(root, "release-barriered-fake-jupyter-attestation-emission");
   const spawnedPath = join(root, "barriered-fake-jupyter-spawned");
-  writeFileSync(pythonPath, [
-    `#!${process.execPath}`,
+  const pythonPath = writeFakeInterpreter(root, "barriered-fake-jupyter", [
     "const crypto = require('node:crypto');",
     "const fs = require('node:fs');",
     "const http = require('node:http');",
@@ -304,7 +303,7 @@ export function writeBarrieredFakeJupyterRuntime(
     "process.on('SIGTERM', () => process.exit(0));",
     "process.on('SIGINT', () => process.exit(0));",
     "",
-  ].join("\n"), { mode: 0o700 });
+  ].join("\n"));
   return {
     pythonPath,
     requestLedgerPath,
@@ -324,14 +323,12 @@ export function writeRecoveringFailureFakeJupyterRuntime(
   root: string,
   firstFailure: "exit-before-ready" | "readiness-timeout",
 ): RecoveringFailureFakeJupyterRuntime {
-  const pythonPath = join(root, `recovering-${firstFailure}-fake-jupyter`);
   const spawnLedgerPath = join(root, `recovering-${firstFailure}-spawns.jsonl`);
   const requestLedgerPath = join(root, `recovering-${firstFailure}-requests.jsonl`);
   const invocationPath = join(root, `recovering-${firstFailure}-invocations`);
   const consumptionLedgerPath = join(root, `recovering-${firstFailure}-consumption.jsonl`);
   const attestationAuditPath = join(root, `recovering-${firstFailure}-attestation.jsonl`);
-  writeFileSync(pythonPath, [
-    `#!${process.execPath}`,
+  const pythonPath = writeFakeInterpreter(root, `recovering-${firstFailure}-fake-jupyter`, [
     "const fs = require('node:fs');",
     "const http = require('node:http');",
     "const crypto = require('node:crypto');",
@@ -389,7 +386,7 @@ export function writeRecoveringFailureFakeJupyterRuntime(
     "  }",
     "}",
     "",
-  ].join("\n"), { mode: 0o700 });
+  ].join("\n"));
   return { pythonPath, requestLedgerPath, spawnLedgerPath, invocationPath, consumptionLedgerPath, attestationAuditPath };
 }
 

@@ -386,9 +386,22 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   }
 
   private async waitForPidAttestation(): Promise<number> {
-    const deadline = Date.now() + 2_000;
-    while (!existsSync(this.pidPath) && Date.now() < deadline) await delay(20);
-    return this.readAndValidatePid();
+    const deadline = Date.now() + 5_000;
+    let transientError: Error | undefined;
+    while (Date.now() < deadline) {
+      try {
+        return this.readAndValidatePid();
+      } catch (error) {
+        const candidate = error instanceof Error ? error : new Error(String(error));
+        const retryable = (error as NodeJS.ErrnoException)?.code === "ENOENT"
+          || candidate.message === "Desktop supervisor PID attestation is missing."
+          || candidate.message === "Desktop supervisor PID attestation does not identify a live process.";
+        if (!retryable) throw error;
+        transientError = candidate;
+        await delay(20);
+      }
+    }
+    throw transientError ?? new Error("Desktop supervisor PID attestation is missing.");
   }
 
   private async handshake(): Promise<void> {

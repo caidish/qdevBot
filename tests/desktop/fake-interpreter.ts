@@ -52,6 +52,7 @@ static class QdevbotFakeInterpreter {
     File.WriteAllText(argumentFile, payload.Append(']').ToString(), new UTF8Encoding(false));
     ProcessStartInfo start = new ProcessStartInfo(@"${nodePath}", "\\"" + @"${scriptPath}" + "\\" \\"" + argumentFile + "\\"");
     start.UseShellExecute = false;
+    start.EnvironmentVariables["QDEVBOT_FAKE_INTERPRETER_PID"] = Process.GetCurrentProcess().Id.ToString();
     Process child = Process.Start(start);
     child.WaitForExit();
     try { File.Delete(argumentFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
@@ -77,7 +78,13 @@ export function writeFakeInterpreter(directory: string, name: string, body: stri
   const sourcePath = join(directory, `${name}.cs`);
   const executablePath = join(directory, `${name}.exe`);
   if (!existsSync(CSC)) throw new Error(`A fake interpreter needs the .NET Framework compiler at ${CSC}.`);
-  writeFileSync(scriptPath, `const args = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));\n${body}`, "utf8");
+  writeFileSync(scriptPath, [
+    `const args = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));`,
+    `const shimPid = Number(process.env.QDEVBOT_FAKE_INTERPRETER_PID);`,
+    `if (Number.isSafeInteger(shimPid) && shimPid > 0) Object.defineProperty(process, "pid", { value: shimPid });`,
+    `process.argv = [process.execPath, __filename, ...args];`,
+    body,
+  ].join("\n"), "utf8");
   writeFileSync(sourcePath, shimSource(process.execPath, scriptPath), "utf8");
   execFileSync(CSC, ["/nologo", "/optimize+", "/target:exe", `/out:${executablePath}`, sourcePath], { stdio: "pipe" });
   return executablePath;

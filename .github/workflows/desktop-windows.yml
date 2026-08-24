@@ -103,10 +103,16 @@ jobs:
       - name: Code OSS preparation contract
         run: npx vitest run tests/desktop-ui/test-shell-prepare.ts
 
-  # Informational sweep, not a gate. The strict job above only covers the three
+      # Exercises persistent-daemon launch, reconnect and in-place build
+      # replacement. In particular, Windows must survive the named-pipe/PID
+      # attestation handoff while the old process is exiting.
+      - name: Desktop supervisor lifecycle contract
+        run: npx vitest run tests/desktop-ui/test-supervisor-bridge.ts
+
+  # Informational sweep, not a gate. The strict job above only covers the four
   # suites whose Windows behaviour is already understood; this one runs the whole
   # desktop suite on both platforms so unknown Windows breakage shows up, and so
-  # a cross-platform change is checked against more than three files. Results are
+  # a cross-platform change is checked against more than four files. Results are
   # uploaded as JSON — read the artifact, never the step conclusion, because
   # continue-on-error reports a failed step as "success".
   survey:

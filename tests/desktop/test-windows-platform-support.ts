@@ -1,4 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,6 +11,7 @@ import { __nativeRuntime } from "../../desktop/shell/prepare-native.mjs";
 import { packageWindows } from "../../desktop/shell/package-macos.mjs";
 import { resolveOpenCommand } from "../../src/tui/workspace.js";
 import { isolatedExecutablePath, platformSystemEnvironment } from "../../src/desktop/platform-filesystem.js";
+import { writeFakeInterpreter } from "./fake-interpreter.js";
 
 describe("Windows Desktop platform boundaries", () => {
   it("uses one deterministic Windows named-pipe endpoint in the server and extension", () => {
@@ -69,6 +72,29 @@ describe("Windows Desktop platform boundaries", () => {
     expect(isolatedExecutablePath("C:\\QDevBot\\runtime\\venv\\Scripts\\python.exe").split(delimiter))
       .toContain(win32.join(systemRoot!, "System32"));
     expect(platformSystemEnvironment()).toMatchObject({ SystemRoot: systemRoot, WINDIR: systemRoot });
+  });
+
+  it.runIf(process.platform === "win32")("runs native test interpreters with exact arguments and child identity", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-native-interpreter-"));
+    try {
+      const evidencePath = join(root, "evidence.json");
+      const executable = writeFakeInterpreter(root, "fake-runtime", [
+        "const fs = require('node:fs');",
+        `fs.writeFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({ args, argv: process.argv.slice(2), pid: process.pid }));`,
+      ].join("\n"));
+      const child = spawn(executable, ["plain", "two words", "line one\nline two"], { stdio: "ignore" });
+      const childPid = child.pid;
+      const [exitCode] = await once(child, "exit");
+
+      expect(exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(evidencePath, "utf8"))).toEqual({
+        args: ["plain", "two words", "line one\nline two"],
+        argv: ["plain", "two words", "line one\nline two"],
+        pid: childPid,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("expects Windows native executable names instead of macOS helper names", () => {
