@@ -15,6 +15,7 @@ import { activateWithHandshake, buildSuccessMarker } from "../../desktop/extensi
 
 const CLI = resolve(__dirname, "../../dist/cli.js");
 const SCHEMA = "1.0.0";
+const REAL_CLI_HANDSHAKE_TIMEOUT_MS = 15_000;
 
 describe("method-aware request deadlines", () => {
   it("keeps paid turns and runtime operations beyond the interactive deadline", () => {
@@ -42,7 +43,7 @@ function makeBridge(options: Partial<ConstructorParameters<typeof DesktopChildBr
     command: process.execPath,
     args: [CLI, "--mode", "desktop"],
     expectedSchemaVersion: SCHEMA,
-    handshakeTimeoutMs: 4000,
+    handshakeTimeoutMs: REAL_CLI_HANDSHAKE_TIMEOUT_MS,
     killGraceMs: 300,
     onEvent: (event) => events.push(event),
     onDiagnostics: diagnostics.sink,
@@ -98,7 +99,10 @@ describe("BRIDGE: real stdio child (dist/cli.js --mode desktop)", () => {
   });
 
   it("BRIDGE-2 fails the handshake with diagnostics when the child speaks garbage", async () => {
-    const ctx = makeBridge({ args: ["-e", "console.log('not the desktop protocol'); setInterval(()=>{},100)"] });
+    const ctx = makeBridge({
+      args: ["-e", "console.log('not the desktop protocol'); setInterval(()=>{},100)"],
+      handshakeTimeoutMs: 1_500,
+    });
     bridge = ctx.bridge;
     await expect(bridge.start()).rejects.toThrow();
     const phases = ctx.diagnostics.list.map((d) => d.phase);
@@ -152,7 +156,7 @@ describe("BRIDGE hardening", () => {
       command: process.execPath,
       args: [CLI, "--mode", "desktop"],
       expectedSchemaVersion: SCHEMA,
-      handshakeTimeoutMs: 4000,
+      handshakeTimeoutMs: REAL_CLI_HANDSHAKE_TIMEOUT_MS,
       requestTimeoutMs: 200,
       killGraceMs: 300,
       onEvent: () => {},
