@@ -64,6 +64,7 @@ jobs:
         run: >-
           npx vitest run
           tests/desktop/test-windows-platform-support.ts
+          tests/desktop/test-windows-handle-filesystem.ts
           tests/desktop/test-no-follow-create.ts
           tests/desktop/test-raw-log-store.ts
           tests/desktop/test-diagnostics-service.ts
