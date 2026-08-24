@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -25,16 +24,17 @@ import {
   type DesktopRuntimeEnvironmentSummary,
 } from "./contract.js";
 import type { DesktopProjectStore } from "./project-store.js";
-import { hasCurrentUserOwnership, openNoFollowSync, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
+import { applyPrivateMode, hasCurrentUserOwnership, isGroupOrWorldAccessible, openNoFollowSync, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const MAX_BUNDLE_SOURCE_BYTES = 50 * 1024 * 1024;
 
-function isPrivateLogFile(info: Stats): boolean {
+function isPrivateLogFile(path: string, info: Stats): boolean {
   return info.isFile()
     && !info.isSymbolicLink()
     && info.nlink === 1
-    && hasCurrentUserOwnership(info)
+    && hasCurrentUserOwnership(info, path)
+    && !isGroupOrWorldAccessible(info, path)
     && (process.platform === "win32" || (info.mode & 0o777) === 0o600);
 }
 
@@ -162,7 +162,7 @@ export class DesktopDiagnosticsService {
         linkSync(temporary, destination);
         unlinkSync(temporary);
       }
-      chmodSync(destination, 0o600);
+      applyPrivateMode(destination, 0o600);
       if (process.platform !== "win32") {
         const parentDescriptor = openSync(realpathSync(parent), "r");
         try {
@@ -199,7 +199,7 @@ export class DesktopDiagnosticsService {
       if (!existsSync(path)) return [];
       const info = lstatSync(path);
       if (info.isSymbolicLink()) throw new Error(`Diagnostics log cannot be a symbolic link: ${relative(metadataRoot, path)}`);
-      if (!isPrivateLogFile(info)) {
+      if (!isPrivateLogFile(path, info)) {
         throw new Error(`Diagnostics log must be a current-user 0600 private regular file with one link: ${relative(metadataRoot, path)}`);
       }
       if (info.size > MAX_LOG_BYTES) throw new Error(`Diagnostics log exceeds the 10 MiB limit: ${relative(metadataRoot, path)}`);
@@ -210,8 +210,8 @@ export class DesktopDiagnosticsService {
         const opened = fstatSync(descriptor);
         const current = lstatSync(path);
         if (
-          !isPrivateLogFile(opened)
-          || !isPrivateLogFile(current)
+          !isPrivateLogFile(path, opened)
+          || !isPrivateLogFile(path, current)
           || opened.dev !== current.dev
           || opened.ino !== current.ino
         ) throw new Error(`Diagnostics log changed while it was being opened: ${relative(metadataRoot, path)}`);
@@ -219,8 +219,8 @@ export class DesktopDiagnosticsService {
         const finished = fstatSync(descriptor);
         const after = lstatSync(path);
         if (
-          !isPrivateLogFile(finished)
-          || !isPrivateLogFile(after)
+          !isPrivateLogFile(path, finished)
+          || !isPrivateLogFile(path, after)
           || opened.dev !== finished.dev
           || opened.ino !== finished.ino
           || opened.dev !== after.dev

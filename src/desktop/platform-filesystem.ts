@@ -1,5 +1,6 @@
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, renameSync, type Stats } from "node:fs";
 import { posix, win32 } from "node:path";
+import { applyWindowsPrivateAcl, readWindowsPrivateAcl } from "./windows-private-acl.js";
 
 /** Node only defines `O_NOFOLLOW` where the host has it. On Windows the
  * constant is absent, so `flags | constants.O_NOFOLLOW` coerces `undefined` to
@@ -12,24 +13,41 @@ import { posix, win32 } from "node:path";
 export const O_NOFOLLOW: number = constants.O_NOFOLLOW ?? 0;
 
 export function applyPrivateMode(path: string, mode: number): void {
-  if (process.platform !== "win32") chmodSync(path, mode);
+  if (process.platform !== "win32") {
+    chmodSync(path, mode);
+    return;
+  }
+  if (mode !== 0o600 && mode !== 0o700) throw new Error(`Windows private ACL cannot represent mode ${mode.toString(8)}.`);
+  applyWindowsPrivateAcl(path, mode === 0o700);
 }
 
-export function hasCurrentUserOwnership(info: Stats): boolean {
-  if (process.platform === "win32") return true;
+export function hasCurrentUserOwnership(info: Stats, path?: string): boolean {
+  if (process.platform === "win32") {
+    if (!path) return false;
+    try {
+      return readWindowsPrivateAcl(path).ownedByCurrentUser;
+    } catch {
+      return false;
+    }
+  }
   return typeof process.getuid === "function" && info.uid === process.getuid();
 }
 
 /** Whether anyone but the owner can reach this entry.
  *
- * Always false on Windows, which reports 0666 for files and 0777 for
- * directories whatever the real ACL says, so a POSIX bit test there rejects
- * state the process itself just wrote privately. Most of `src/desktop` already
- * wrote the platform guard inline; `station-driver-assistant-service` did not,
- * and refused its own candidate directory on Windows as a result. One name so
- * the next site cannot forget it. */
-export function isGroupOrWorldAccessible(info: Stats): boolean {
-  return process.platform !== "win32" && (info.mode & 0o077) !== 0;
+ * Windows reports 0666/0777 whatever the real ACL says, so inspect its DACL
+ * instead. A missing path or failed native query is treated as accessible and
+ * therefore untrusted. */
+export function isGroupOrWorldAccessible(info: Stats, path?: string): boolean {
+  if (process.platform === "win32") {
+    if (!path) return true;
+    try {
+      return readWindowsPrivateAcl(path).grantsOtherPrincipals;
+    } catch {
+      return true;
+    }
+  }
+  return (info.mode & 0o077) !== 0;
 }
 
 export function fsyncDirectory(path: string): void {

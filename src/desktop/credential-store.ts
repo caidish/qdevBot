@@ -1,6 +1,5 @@
 import {
   closeSync,
-  chmodSync,
   existsSync,
   fstatSync,
   fsyncSync,
@@ -14,7 +13,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, renameReplaceSync } from "./platform-filesystem.js";
 
 interface CredentialFile {
   schemaVersion: 1;
@@ -97,8 +96,8 @@ export class DesktopCredentialStore {
   private load(): CredentialFile {
     if (!existsSync(this.path)) return structuredClone(EMPTY);
     if (lstatSync(this.path).isSymbolicLink()) throw new Error("Station credential store cannot be a symbolic link.");
-    chmodSync(dirname(this.path), 0o700);
-    chmodSync(this.path, 0o600);
+    applyPrivateMode(dirname(this.path), 0o700);
+    applyPrivateMode(this.path, 0o600);
     const parsed = JSON.parse(readFileSync(this.path, "utf8")) as Partial<CredentialFile>;
     if (parsed.schemaVersion !== 1 || !parsed.stationEndpoints || typeof parsed.stationEndpoints !== "object") {
       throw new Error("Station credential store is invalid.");
@@ -118,7 +117,7 @@ export class DesktopCredentialStore {
 
   private save(file: CredentialFile): void {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    chmodSync(dirname(this.path), 0o700);
+    applyPrivateMode(dirname(this.path), 0o700);
     const temporary = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
     let descriptor: number | undefined;
     try {
@@ -128,7 +127,7 @@ export class DesktopCredentialStore {
       closeSync(descriptor);
       descriptor = undefined;
       renameReplaceSync(temporary, this.path);
-      chmodSync(this.path, 0o600);
+      applyPrivateMode(this.path, 0o600);
       if (process.platform !== "win32") {
         const directoryDescriptor = openSync(dirname(this.path), "r");
         try {
@@ -146,7 +145,7 @@ export class DesktopCredentialStore {
 
   private mutate<T>(operation: (file: CredentialFile) => T): T {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    chmodSync(dirname(this.path), 0o700);
+    applyPrivateMode(dirname(this.path), 0o700);
     const acquire = (): number => {
       try {
         return openSync(this.lockPath, "wx", 0o600);

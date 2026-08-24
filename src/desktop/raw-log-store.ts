@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
-import { hasCurrentUserOwnership, openCreateNoFollowSync, openNoFollowSync } from "./platform-filesystem.js";
+import { applyPrivateMode, hasCurrentUserOwnership, isGroupOrWorldAccessible, openCreateNoFollowSync, openNoFollowSync } from "./platform-filesystem.js";
 
 export const DESKTOP_RAW_LOG_SOURCES = [
   "agent",
@@ -102,10 +102,16 @@ export class DesktopRawLogStore {
     this.requirePrivateDirectory(this.metadataRoot, "Project metadata directory");
 
     this.rawRoot = join(this.metadataRoot, "raw-logs");
-    if (!existsSync(this.rawRoot)) mkdirSync(this.rawRoot, { mode: 0o700 });
+    if (!existsSync(this.rawRoot)) {
+      mkdirSync(this.rawRoot, { mode: 0o700 });
+      applyPrivateMode(this.rawRoot, 0o700);
+    }
     this.requirePrivateDirectory(this.rawRoot, "Raw log root");
     this.directory = join(this.rawRoot, experimentId);
-    if (!existsSync(this.directory)) mkdirSync(this.directory, { mode: 0o700 });
+    if (!existsSync(this.directory)) {
+      mkdirSync(this.directory, { mode: 0o700 });
+      applyPrivateMode(this.directory, 0o700);
+    }
     this.requireSafeDirectoryTree();
   }
 
@@ -159,8 +165,8 @@ export class DesktopRawLogStore {
       const before = fstatSync(descriptor);
       const current = lstatSync(path);
       if (
-        !this.isPrivateFile(before)
-        || !this.isPrivateFile(current)
+        !this.isPrivateFile(path, before)
+        || !this.isPrivateFile(path, current)
         || current.isSymbolicLink()
         || current.dev !== before.dev
         || current.ino !== before.ino
@@ -175,8 +181,8 @@ export class DesktopRawLogStore {
       const finished = fstatSync(descriptor);
       const after = lstatSync(path);
       if (
-        !this.isPrivateFile(finished)
-        || !this.isPrivateFile(after)
+        !this.isPrivateFile(path, finished)
+        || !this.isPrivateFile(path, after)
         || after.isSymbolicLink()
         || finished.dev !== before.dev
         || finished.ino !== before.ino
@@ -237,15 +243,16 @@ export class DesktopRawLogStore {
   private requireSafeStream(path: string): void {
     const info = lstatSync(path);
     if (info.isSymbolicLink()) throw new Error("Raw log stream cannot be a symbolic link.");
-    if (!this.isPrivateFile(info)) {
+    if (!this.isPrivateFile(path, info)) {
       throw new Error("Raw log stream must be a current-user 0600 private regular file with one link.");
     }
   }
 
-  private isPrivateFile(info: Stats): boolean {
+  private isPrivateFile(path: string, info: Stats): boolean {
     return info.isFile()
       && info.nlink === 1
-      && hasCurrentUserOwnership(info)
+      && hasCurrentUserOwnership(info, path)
+      && !isGroupOrWorldAccessible(info, path)
       && (process.platform === "win32" || (info.mode & 0o777) === 0o600);
   }
 
@@ -255,7 +262,8 @@ export class DesktopRawLogStore {
     if (
       info.isSymbolicLink()
       || !info.isDirectory()
-      || !hasCurrentUserOwnership(info)
+      || !hasCurrentUserOwnership(info, path)
+      || isGroupOrWorldAccessible(info, path)
       || (process.platform !== "win32" && (info.mode & 0o777) !== 0o700)
     ) {
       throw new Error(`${label} must be a current-user 0700 private directory, not a symbolic link.`);
@@ -282,8 +290,8 @@ export class DesktopRawLogStore {
       const opened = fstatSync(descriptor);
       const current = lstatSync(path);
       if (
-        !this.isPrivateFile(opened)
-        || !this.isPrivateFile(current)
+        !this.isPrivateFile(path, opened)
+        || !this.isPrivateFile(path, current)
         || current.isSymbolicLink()
         || current.dev !== opened.dev
         || current.ino !== opened.ino
@@ -295,8 +303,8 @@ export class DesktopRawLogStore {
       const finished = fstatSync(descriptor);
       const after = lstatSync(path);
       if (
-        !this.isPrivateFile(finished)
-        || !this.isPrivateFile(after)
+        !this.isPrivateFile(path, finished)
+        || !this.isPrivateFile(path, after)
         || after.isSymbolicLink()
         || opened.dev !== finished.dev
         || opened.ino !== finished.ino

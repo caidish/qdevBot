@@ -24,7 +24,7 @@ import {
   type DesktopStationSafetyAuthorizationReceipt,
   type DesktopStationSafetyProviderAuthority,
 } from "./station-safety-provider-registry.js";
-import { hasCurrentUserOwnership, openNoFollowSync } from "./platform-filesystem.js";
+import { applyPrivateMode, hasCurrentUserOwnership, isGroupOrWorldAccessible, openNoFollowSync } from "./platform-filesystem.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const KEY_FILE = ".station-safety-host-key";
@@ -65,12 +65,16 @@ function exactKeys(value: object, expected: readonly string[]): boolean {
 }
 
 function ensurePrivateDirectory(path: string): void {
-  if (!existsSync(path)) mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (!existsSync(path)) {
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    applyPrivateMode(path, 0o700);
+  }
   const info = lstatSync(path);
   if (
     info.isSymbolicLink()
     || !info.isDirectory()
-    || !hasCurrentUserOwnership(info)
+    || !hasCurrentUserOwnership(info, path)
+    || isGroupOrWorldAccessible(info, path)
     || (process.platform !== "win32" && (info.mode & 0o777) !== 0o700)
   ) {
     throw new Error("Station safety authorization storage must be a current-user 0700 private directory, not a symbolic link.");
@@ -80,10 +84,12 @@ function ensurePrivateDirectory(path: string): void {
 function requirePrivateFile(path: string, label: string): void {
   const info = lstatSync(path);
   if (info.isSymbolicLink()) throw new Error(`${label} cannot be a symbolic link.`);
-  if (!info.isFile() || info.nlink !== 1 || !hasCurrentUserOwnership(info)) {
+  if (!info.isFile() || info.nlink !== 1 || !hasCurrentUserOwnership(info, path)) {
     throw new Error(`${label} must be a current-user private regular file with one link.`);
   }
-  if (process.platform !== "win32" && (info.mode & 0o777) !== 0o600) throw new Error(`${label} must have exact 0600 permissions.`);
+  if (isGroupOrWorldAccessible(info, path) || (process.platform !== "win32" && (info.mode & 0o777) !== 0o600)) {
+    throw new Error(`${label} must have exact 0600 permissions.`);
+  }
 }
 
 function readPrivateFile(path: string, label: string): string {
@@ -95,12 +101,14 @@ function readPrivateFile(path: string, label: string): string {
     if (
       !opened.isFile()
       || opened.nlink !== 1
-      || !hasCurrentUserOwnership(opened)
+      || !hasCurrentUserOwnership(opened, path)
+      || isGroupOrWorldAccessible(opened, path)
       || (process.platform !== "win32" && (opened.mode & 0o777) !== 0o600)
       || current.isSymbolicLink()
       || !current.isFile()
       || current.nlink !== 1
-      || !hasCurrentUserOwnership(current)
+      || !hasCurrentUserOwnership(current, path)
+      || isGroupOrWorldAccessible(current, path)
       || (process.platform !== "win32" && (current.mode & 0o777) !== 0o600)
       || current.dev !== opened.dev
       || current.ino !== opened.ino
@@ -112,12 +120,14 @@ function readPrivateFile(path: string, label: string): string {
     if (
       !finished.isFile()
       || finished.nlink !== 1
-      || !hasCurrentUserOwnership(finished)
+      || !hasCurrentUserOwnership(finished, path)
+      || isGroupOrWorldAccessible(finished, path)
       || (process.platform !== "win32" && (finished.mode & 0o777) !== 0o600)
       || after.isSymbolicLink()
       || !after.isFile()
       || after.nlink !== 1
-      || !hasCurrentUserOwnership(after)
+      || !hasCurrentUserOwnership(after, path)
+      || isGroupOrWorldAccessible(after, path)
       || (process.platform !== "win32" && (after.mode & 0o777) !== 0o600)
       || opened.dev !== finished.dev
       || opened.ino !== finished.ino
@@ -151,7 +161,8 @@ function writePrivateNoReplaceAtomic(path: string, content: string): void {
     if (
       !written.isFile()
       || written.nlink !== 1
-      || !hasCurrentUserOwnership(written)
+      || !hasCurrentUserOwnership(written, temporary)
+      || isGroupOrWorldAccessible(written, temporary)
       || (process.platform !== "win32" && (written.mode & 0o777) !== 0o600)
       || written.size !== Buffer.byteLength(content, "utf8")
     ) throw new Error("Station safety authorization temporary record is not trusted.");

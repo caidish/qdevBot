@@ -1,5 +1,4 @@
 import {
-  chmodSync,
   closeSync,
   existsSync,
   fstatSync,
@@ -16,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ModelConfig, ProviderConfig } from "../config.js";
-import { fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
 
 const DEFAULT_MODEL_CONFIG: ModelConfig = {
   defaultModel: "anthropic/claude-sonnet-4-5",
@@ -325,7 +324,7 @@ export class DesktopConfigService {
       ) throw new Error(`Desktop provider configuration is invalid: ${name}.`);
       validateBaseUrl(name, provider.baseUrl);
     }
-    chmodSync(this.modelConfigPath, 0o600);
+    applyPrivateMode(this.modelConfigPath, 0o600);
     return {
       defaultModel: parsed.defaultModel ?? DEFAULT_MODEL_CONFIG.defaultModel,
       thinkingLevel: parsed.thinkingLevel ?? DEFAULT_MODEL_CONFIG.thinkingLevel,
@@ -338,7 +337,7 @@ export class DesktopConfigService {
     writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     fsyncFile(temporary);
     renameReplaceSync(temporary, this.modelConfigPath);
-    chmodSync(this.modelConfigPath, 0o600);
+    applyPrivateMode(this.modelConfigPath, 0o600);
     if (process.platform !== "win32") {
       const directoryDescriptor = openSync(this.configDirectory, "r");
       try {
@@ -354,7 +353,7 @@ export class DesktopConfigService {
       throw new Error("Desktop configuration directory cannot be a symbolic link.");
     }
     mkdirSync(this.configDirectory, { recursive: true, mode: 0o700 });
-    chmodSync(this.configDirectory, 0o700);
+    applyPrivateMode(this.configDirectory, 0o700);
     let descriptor: number;
     try {
       descriptor = openSync(this.lockPath, "wx", 0o600);

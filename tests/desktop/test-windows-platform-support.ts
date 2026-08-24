@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -10,7 +10,8 @@ import { desktopSupervisorEndpoint as bridgeEndpoint } from "../../desktop/exten
 import { __nativeRuntime } from "../../desktop/shell/prepare-native.mjs";
 import { packageWindows } from "../../desktop/shell/package-macos.mjs";
 import { resolveOpenCommand } from "../../src/tui/workspace.js";
-import { isolatedExecutablePath, platformSystemEnvironment } from "../../src/desktop/platform-filesystem.js";
+import { applyPrivateMode, hasCurrentUserOwnership, isGroupOrWorldAccessible, isolatedExecutablePath, platformSystemEnvironment, windowsSystemExecutable } from "../../src/desktop/platform-filesystem.js";
+import { parseWindowsPrivateAclSddl } from "../../src/desktop/windows-private-acl.js";
 import { writeFakeInterpreter } from "./fake-interpreter.js";
 
 describe("Windows Desktop platform boundaries", () => {
@@ -92,6 +93,43 @@ describe("Windows Desktop platform boundaries", () => {
         argv: ["plain", "two words", "line one\nline two"],
         pid: childPid,
       });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("classifies Windows DACL grants without trusting POSIX mode bits", () => {
+    const sid = "S-1-5-21-100-200-300-400";
+    expect(parseWindowsPrivateAclSddl(`O:${sid}D:P(A;;FA;;;${sid})`, sid)).toMatchObject({
+      ownedByCurrentUser: true,
+      grantsCurrentUser: true,
+      grantsOtherPrincipals: false,
+      daclProtected: true,
+    });
+    expect(parseWindowsPrivateAclSddl(`O:${sid}D:P(A;;FA;;;${sid})(A;;FR;;;WD)`, sid).grantsOtherPrincipals).toBe(true);
+    expect(parseWindowsPrivateAclSddl(`O:${sid}D:P(D;;FA;;;WD)(A;;FA;;;${sid})`, sid).grantsOtherPrincipals).toBe(false);
+    expect(parseWindowsPrivateAclSddl(`O:${sid}D:NO_ACCESS_CONTROL`, sid).grantsOtherPrincipals).toBe(true);
+    expect(parseWindowsPrivateAclSddl(`O:${sid}D:P(Q;;FA;;;${sid})`, sid).grantsOtherPrincipals).toBe(true);
+  });
+
+  it.runIf(process.platform === "win32")("applies, detects, and repairs current-user-only Windows ACLs", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-private-acl-"));
+    try {
+      applyPrivateMode(root, 0o700);
+      const path = join(root, "private.json");
+      writeFileSync(path, "private\n", { mode: 0o600 });
+      applyPrivateMode(path, 0o600);
+
+      expect(hasCurrentUserOwnership(lstatSync(root), root)).toBe(true);
+      expect(isGroupOrWorldAccessible(lstatSync(root), root)).toBe(false);
+      expect(hasCurrentUserOwnership(lstatSync(path), path)).toBe(true);
+      expect(isGroupOrWorldAccessible(lstatSync(path), path)).toBe(false);
+
+      execFileSync(windowsSystemExecutable("System32\\icacls.exe"), [path, "/grant", "*S-1-1-0:(R)"], { stdio: "ignore" });
+      expect(isGroupOrWorldAccessible(lstatSync(path), path)).toBe(true);
+
+      applyPrivateMode(path, 0o600);
+      expect(isGroupOrWorldAccessible(lstatSync(path), path)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

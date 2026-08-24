@@ -1,7 +1,6 @@
 import {
   accessSync,
   closeSync,
-  chmodSync,
   constants,
   existsSync,
   fstatSync,
@@ -28,7 +27,7 @@ import type {
   DesktopSessionStatus,
   DesktopSessionSummary,
 } from "./contract.js";
-import { renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
+import { applyPrivateMode, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 interface ProjectMetadata extends DesktopProjectSummary {
   metadataVersion: 1;
@@ -271,7 +270,7 @@ export class DesktopProjectStore {
     for (const directory of ["experiments", "data", "artifacts", ".qdevbot"]) {
       mkdirSync(join(canonicalProjectPath, directory), { recursive: true });
     }
-    chmodSync(join(canonicalProjectPath, ".qdevbot"), 0o700);
+    applyPrivateMode(join(canonicalProjectPath, ".qdevbot"), 0o700);
 
     const timestamp = now();
     const metadata: ProjectMetadata = {

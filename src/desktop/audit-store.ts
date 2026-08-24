@@ -1,5 +1,4 @@
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -14,7 +13,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { DesktopAuditEntry } from "./contract.js";
-import { openCreateNoFollowSync, openNoFollowSync } from "./platform-filesystem.js";
+import { applyPrivateMode, openCreateNoFollowSync, openNoFollowSync } from "./platform-filesystem.js";
 
 const SECRET_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const MAX_DETAILS_BYTES = 64 * 1024;
@@ -69,6 +68,7 @@ export class DesktopAuditStore {
     this.path = join(metadataRoot, "audit", `${experimentId}.jsonl`);
     const directory = dirname(this.path);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
+    applyPrivateMode(directory, 0o700);
     if (
       lstatSync(directory).isSymbolicLink()
       || !lstatSync(directory).isDirectory()
@@ -101,7 +101,7 @@ export class DesktopAuditStore {
       0o600,
     );
     try {
-      chmodSync(this.path, 0o600);
+      applyPrivateMode(this.path, 0o600);
       writeFileSync(descriptor, `${JSON.stringify(entry)}\n`, "utf8");
       fsyncSync(descriptor);
     } finally {
