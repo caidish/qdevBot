@@ -2,6 +2,7 @@ import koffi from "koffi";
 
 const TOKEN_QUERY = 0x0008;
 const TOKEN_USER = 1;
+const TOKEN_OWNER = 4;
 const SE_FILE_OBJECT = 1;
 const SDDL_REVISION_1 = 1;
 const OWNER_SECURITY_INFORMATION = 0x00000001;
@@ -24,6 +25,7 @@ interface WindowsSecurityApi {
   getLastError(): number;
   localFree(pointer: unknown): unknown;
   convertSidToStringSid(sid: unknown, stringSid: unknown[]): boolean;
+  convertStringSidToSid(stringSid: string, sid: unknown[]): boolean;
   getNamedSecurityInfo(
     path: string,
     objectType: number,
@@ -57,7 +59,7 @@ interface WindowsSecurityApi {
     path: string,
     objectType: number,
     securityInformation: number,
-    owner: null,
+    owner: unknown | null,
     group: null,
     dacl: unknown,
     sacl: null,
@@ -76,6 +78,7 @@ export interface WindowsPrivateAclStatus {
 
 let securityApi: WindowsSecurityApi | null = null;
 let cachedCurrentUserSid: string | null = null;
+let cachedCurrentTokenOwnerSid: string | null = null;
 
 function getSecurityApi(): WindowsSecurityApi {
   if (process.platform !== "win32") throw new Error("Windows ACL operations are unavailable on this platform.");
@@ -90,6 +93,7 @@ function getSecurityApi(): WindowsSecurityApi {
     getLastError: kernel32.func("uint32_t __stdcall GetLastError(void)") as WindowsSecurityApi["getLastError"],
     localFree: kernel32.func("void * __stdcall LocalFree(void *)") as WindowsSecurityApi["localFree"],
     convertSidToStringSid: advapi32.func("bool __stdcall ConvertSidToStringSidW(void *, _Out_ void **)") as WindowsSecurityApi["convertSidToStringSid"],
+    convertStringSidToSid: advapi32.func("bool __stdcall ConvertStringSidToSidW(const char16_t *, _Out_ void **)") as WindowsSecurityApi["convertStringSidToSid"],
     getNamedSecurityInfo: advapi32.func("uint32_t __stdcall GetNamedSecurityInfoW(const char16_t *, uint32_t, uint32_t, _Out_ void **, void **, void **, void **, _Out_ void **)") as WindowsSecurityApi["getNamedSecurityInfo"],
     convertSecurityDescriptorToString: advapi32.func("bool __stdcall ConvertSecurityDescriptorToStringSecurityDescriptorW(void *, uint32_t, uint32_t, _Out_ void **, uint32_t *)") as WindowsSecurityApi["convertSecurityDescriptorToString"],
     convertStringToSecurityDescriptor: advapi32.func("bool __stdcall ConvertStringSecurityDescriptorToSecurityDescriptorW(const char16_t *, uint32_t, _Out_ void **, uint32_t *)") as WindowsSecurityApi["convertStringToSecurityDescriptor"],
@@ -129,8 +133,7 @@ function sidToString(api: WindowsSecurityApi, sid: unknown): string {
   }
 }
 
-function currentUserSid(): string {
-  if (cachedCurrentUserSid) return cachedCurrentUserSid;
+function currentTokenSid(informationClass: number, label: string): string {
   const api = getSecurityApi();
   const tokenOutput: unknown[] = [null];
   if (!api.openProcessToken(api.getCurrentProcess(), TOKEN_QUERY, tokenOutput)) {
@@ -139,21 +142,30 @@ function currentUserSid(): string {
   const token = outputPointer(tokenOutput, "OpenProcessToken");
   try {
     const requiredLength: Array<number | null> = [0];
-    api.getTokenInformation(token, TOKEN_USER, null, 0, requiredLength);
+    api.getTokenInformation(token, informationClass, null, 0, requiredLength);
     const length = requiredLength[0];
     if (typeof length !== "number" || length < koffi.sizeof("void *")) {
-      throw new Error(`GetTokenInformation sizing failed with Windows error ${api.getLastError()}.`);
+      throw new Error(`GetTokenInformation sizing failed for ${label} with Windows error ${api.getLastError()}.`);
     }
     const information = Buffer.alloc(length);
-    if (!api.getTokenInformation(token, TOKEN_USER, information, information.length, requiredLength)) {
-      throw new Error(`GetTokenInformation failed with Windows error ${api.getLastError()}.`);
+    if (!api.getTokenInformation(token, informationClass, information, information.length, requiredLength)) {
+      throw new Error(`GetTokenInformation failed for ${label} with Windows error ${api.getLastError()}.`);
     }
     const sid = koffi.decode(information, "void *");
-    cachedCurrentUserSid = sidToString(api, sid);
-    return cachedCurrentUserSid;
+    return sidToString(api, sid);
   } finally {
     api.closeHandle(token);
   }
+}
+
+function currentUserSid(): string {
+  cachedCurrentUserSid ??= currentTokenSid(TOKEN_USER, "TokenUser");
+  return cachedCurrentUserSid;
+}
+
+function currentTokenOwnerSid(): string {
+  cachedCurrentTokenOwnerSid ??= currentTokenSid(TOKEN_OWNER, "TokenOwner");
+  return cachedCurrentTokenOwnerSid;
 }
 
 function sddlSection(sddl: string, marker: "O:" | "D:"): string | null {
@@ -191,7 +203,11 @@ export function parseWindowsPrivateAclSddl(sddl: string, currentSid: string): Wi
   const dacl = sddlSection(sddl, "D:");
   const parsed = dacl === null ? null : splitAces(dacl);
   let grantsCurrentUser = false;
-  let grantsOtherPrincipals = dacl === null || dacl === "NO_ACCESS_CONTROL" || parsed === null || !parsed.valid;
+  let grantsOtherPrincipals = ownerSid !== currentSid
+    || dacl === null
+    || dacl === "NO_ACCESS_CONTROL"
+    || parsed === null
+    || !parsed.valid;
   if (parsed?.valid) {
     for (const ace of parsed.aces) {
       const fields = ace.split(";");
@@ -202,7 +218,7 @@ export function parseWindowsPrivateAclSddl(sddl: string, currentSid: string): Wi
       const [type, , rights, , , sid] = fields;
       if (!rights || rights === "0x0") continue;
       if (ALLOW_ACE_TYPES.has(type!)) {
-        if (sid === currentSid || sid === "OW") grantsCurrentUser = true;
+        if (sid === currentSid || (sid === "OW" && ownerSid === currentSid)) grantsCurrentUser = true;
         else grantsOtherPrincipals = true;
       } else if (!DENY_ACE_TYPES.has(type!)) {
         grantsOtherPrincipals = true;
@@ -250,7 +266,15 @@ export function readWindowsPrivateAcl(path: string): WindowsPrivateAclStatus {
     const stringPointer = outputPointer(stringOutput, "ConvertSecurityDescriptorToStringSecurityDescriptorW");
     try {
       const sddl = decodeNullTerminatedUtf16(stringPointer, "ConvertSecurityDescriptorToStringSecurityDescriptorW");
-      return parseWindowsPrivateAclSddl(sddl, currentUserSid());
+      const currentSid = currentUserSid();
+      const ownerSid = sidToString(api, outputPointer(ownerOutput, "GetNamedSecurityInfoW owner"));
+      const parsed = parseWindowsPrivateAclSddl(sddl, currentSid);
+      return {
+        ...parsed,
+        ownerSid,
+        ownedByCurrentUser: ownerSid === currentSid,
+        grantsOtherPrincipals: parsed.grantsOtherPrincipals || ownerSid !== currentSid,
+      };
     } finally {
       api.localFree(stringPointer);
     }
@@ -261,7 +285,9 @@ export function readWindowsPrivateAcl(path: string): WindowsPrivateAclStatus {
 
 export function applyWindowsPrivateAcl(path: string, inheritToChildren: boolean): void {
   const before = readWindowsPrivateAcl(path);
-  if (!before.ownedByCurrentUser) throw new Error(`Refusing to change ACL ownership boundary for ${path}.`);
+  if (!before.ownedByCurrentUser && before.ownerSid !== currentTokenOwnerSid()) {
+    throw new Error(`Refusing to change ACL ownership boundary for ${path}.`);
+  }
   const api = getSecurityApi();
   const inheritance = inheritToChildren ? "OICI" : "";
   const sddl = `D:P(A;${inheritance};FA;;;${before.currentUserSid})`;
@@ -271,22 +297,31 @@ export function applyWindowsPrivateAcl(path: string, inheritToChildren: boolean)
   }
   const descriptor = outputPointer(descriptorOutput, "ConvertStringSecurityDescriptorToSecurityDescriptorW");
   try {
+    const ownerOutput: unknown[] = [null];
+    if (!api.convertStringSidToSid(before.currentUserSid, ownerOutput)) {
+      throw new Error(`ConvertStringSidToSidW failed with Windows error ${api.getLastError()}.`);
+    }
+    const owner = outputPointer(ownerOutput, "ConvertStringSidToSidW");
     const daclPresent: Array<number | null> = [0];
     const daclOutput: unknown[] = [null];
     const daclDefaulted: Array<number | null> = [0];
-    if (!api.getSecurityDescriptorDacl(descriptor, daclPresent, daclOutput, daclDefaulted) || daclPresent[0] !== 1) {
-      throw new Error(`GetSecurityDescriptorDacl failed with Windows error ${api.getLastError()}.`);
+    try {
+      if (!api.getSecurityDescriptorDacl(descriptor, daclPresent, daclOutput, daclDefaulted) || daclPresent[0] !== 1) {
+        throw new Error(`GetSecurityDescriptorDacl failed with Windows error ${api.getLastError()}.`);
+      }
+      const result = api.setNamedSecurityInfo(
+        path,
+        SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        owner,
+        null,
+        outputPointer(daclOutput, "GetSecurityDescriptorDacl"),
+        null,
+      );
+      if (result !== 0) throw new Error(`SetNamedSecurityInfoW failed for ${path} with Windows error ${result}.`);
+    } finally {
+      api.localFree(owner);
     }
-    const result = api.setNamedSecurityInfo(
-      path,
-      SE_FILE_OBJECT,
-      DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-      null,
-      null,
-      outputPointer(daclOutput, "GetSecurityDescriptorDacl"),
-      null,
-    );
-    if (result !== 0) throw new Error(`SetNamedSecurityInfoW failed for ${path} with Windows error ${result}.`);
   } finally {
     api.localFree(descriptor);
   }
