@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, renameSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, type Stats } from "node:fs";
 import { posix, win32 } from "node:path";
 import { applyWindowsPrivateAcl, readWindowsPrivateAcl } from "./windows-private-acl.js";
 
@@ -101,10 +101,26 @@ export function openCreateNoFollowResultSync(path: string, flags: number, mode: 
     throw new Error("openCreateNoFollowResultSync creates paths; use openNoFollowSync for existing ones.");
   }
   try {
-    return {
-      descriptor: openSync(path, flags | constants.O_EXCL | O_NOFOLLOW, mode),
-      created: true,
-    };
+    const descriptor = openSync(path, flags | constants.O_EXCL | O_NOFOLLOW, mode);
+    try {
+      // Win32 ignores Node's creation mode. Apply its native equivalent before
+      // callers can write credentials or logs through the returned descriptor.
+      if (process.platform === "win32" && (mode === 0o600 || mode === 0o700)) {
+        applyPrivateMode(path, mode);
+      }
+    } catch (error) {
+      // The name was created exclusively and is still held open, so remove the
+      // empty untrusted entry before exposing the ACL failure to the caller.
+      try {
+        unlinkSync(path);
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], `Could not secure or remove newly created path: ${path}`);
+      } finally {
+        closeSync(descriptor);
+      }
+      throw error;
+    }
+    return { descriptor, created: true };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST" || (flags & constants.O_EXCL) !== 0) throw error;
   }
