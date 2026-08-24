@@ -110,6 +110,11 @@ describe("Windows Desktop platform boundaries", () => {
     expect(parseWindowsPrivateAclSddl(`O:${sid}D:P(D;;FA;;;WD)(A;;FA;;;${sid})`, sid).grantsOtherPrincipals).toBe(false);
     expect(parseWindowsPrivateAclSddl(`O:S-1-5-32-544D:P(A;;FA;;;${sid})`, sid).grantsOtherPrincipals).toBe(true);
     expect(parseWindowsPrivateAclSddl("O:S-1-5-32-544D:P(A;;FA;;;OW)", sid).grantsCurrentUser).toBe(false);
+    expect(parseWindowsPrivateAclSddl("O:LAD:P(A;;FA;;;LA)", sid, (value) => value === "LA" ? sid : value)).toMatchObject({
+      ownedByCurrentUser: true,
+      grantsCurrentUser: true,
+      grantsOtherPrincipals: false,
+    });
     expect(parseWindowsPrivateAclSddl(`O:${sid}D:NO_ACCESS_CONTROL`, sid).grantsOtherPrincipals).toBe(true);
     expect(parseWindowsPrivateAclSddl(`O:${sid}D:P(Q;;FA;;;${sid})`, sid).grantsOtherPrincipals).toBe(true);
   });

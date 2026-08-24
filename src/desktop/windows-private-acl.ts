@@ -133,6 +133,19 @@ function sidToString(api: WindowsSecurityApi, sid: unknown): string {
   }
 }
 
+function resolveStringSid(api: WindowsSecurityApi, value: string): string {
+  const output: unknown[] = [null];
+  if (!api.convertStringSidToSid(value, output)) {
+    throw new Error(`ConvertStringSidToSidW failed for ${value} with Windows error ${api.getLastError()}.`);
+  }
+  const pointer = outputPointer(output, "ConvertStringSidToSidW");
+  try {
+    return sidToString(api, pointer);
+  } finally {
+    api.localFree(pointer);
+  }
+}
+
 function currentTokenSid(informationClass: number, label: string): string {
   const api = getSecurityApi();
   const tokenOutput: unknown[] = [null];
@@ -198,8 +211,13 @@ function splitAces(dacl: string): { flags: string; aces: string[]; valid: boolea
   return { flags: dacl.slice(0, first), aces, valid: depth === 0 };
 }
 
-export function parseWindowsPrivateAclSddl(sddl: string, currentSid: string): WindowsPrivateAclStatus {
-  const ownerSid = sddlSection(sddl, "O:");
+export function parseWindowsPrivateAclSddl(
+  sddl: string,
+  currentSid: string,
+  resolveSid: (value: string) => string = (value) => value,
+): WindowsPrivateAclStatus {
+  const encodedOwnerSid = sddlSection(sddl, "O:");
+  const ownerSid = encodedOwnerSid === null ? null : resolveSid(encodedOwnerSid);
   const dacl = sddlSection(sddl, "D:");
   const parsed = dacl === null ? null : splitAces(dacl);
   let grantsCurrentUser = false;
@@ -218,7 +236,8 @@ export function parseWindowsPrivateAclSddl(sddl: string, currentSid: string): Wi
       const [type, , rights, , , sid] = fields;
       if (!rights || rights === "0x0") continue;
       if (ALLOW_ACE_TYPES.has(type!)) {
-        if (sid === currentSid || (sid === "OW" && ownerSid === currentSid)) grantsCurrentUser = true;
+        const resolvedSid = sid === "OW" ? sid : resolveSid(sid!);
+        if (resolvedSid === currentSid || (resolvedSid === "OW" && ownerSid === currentSid)) grantsCurrentUser = true;
         else grantsOtherPrincipals = true;
       } else if (!DENY_ACE_TYPES.has(type!)) {
         grantsOtherPrincipals = true;
@@ -267,14 +286,7 @@ export function readWindowsPrivateAcl(path: string): WindowsPrivateAclStatus {
     try {
       const sddl = decodeNullTerminatedUtf16(stringPointer, "ConvertSecurityDescriptorToStringSecurityDescriptorW");
       const currentSid = currentUserSid();
-      const ownerSid = sidToString(api, outputPointer(ownerOutput, "GetNamedSecurityInfoW owner"));
-      const parsed = parseWindowsPrivateAclSddl(sddl, currentSid);
-      return {
-        ...parsed,
-        ownerSid,
-        ownedByCurrentUser: ownerSid === currentSid,
-        grantsOtherPrincipals: parsed.grantsOtherPrincipals || ownerSid !== currentSid,
-      };
+      return parseWindowsPrivateAclSddl(sddl, currentSid, (value) => resolveStringSid(api, value));
     } finally {
       api.localFree(stringPointer);
     }
@@ -327,6 +339,6 @@ export function applyWindowsPrivateAcl(path: string, inheritToChildren: boolean)
   }
   const after = readWindowsPrivateAcl(path);
   if (!after.ownedByCurrentUser || !after.grantsCurrentUser || after.grantsOtherPrincipals || !after.daclProtected) {
-    throw new Error(`Windows did not apply a protected current-user-only ACL to ${path}.`);
+    throw new Error(`Windows did not apply a protected current-user-only ACL to ${path}: ${JSON.stringify(after)}.`);
   }
 }
