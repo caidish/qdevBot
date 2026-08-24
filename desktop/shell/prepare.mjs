@@ -299,6 +299,11 @@ function productOverlayRemovals(overlay) {
   return removals;
 }
 
+function clearCache() {
+  // Windows scanners can briefly retain directory entries after a file closes.
+  rmSync(CACHE_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
 export async function prepare() {
   const pin = JSON.parse(readFileSync(PIN_PATH, "utf8"));
   if (!pin.commit || !pin.tarballUrl) throw new Error("UPSTREAM.json must record repository, commit and tarballUrl.");
@@ -328,14 +333,14 @@ export async function prepare() {
     }
   }
 
-  rmSync(CACHE_DIR, { recursive: true, force: true });
+  clearCache();
   mkdirSync(CACHE_DIR, { recursive: true });
   const tarballPath = join(CACHE_DIR, "upstream.tar.gz");
   const source = await fetchTarball(pin, tarballPath);
   const computedHash = await sha256File(tarballPath);
 
   if (pin.tarballSha256 && pin.tarballSha256 !== computedHash) {
-    rmSync(CACHE_DIR, { recursive: true, force: true });
+    clearCache();
     throw new Error(
       `Upstream tarball hash mismatch.\n  expected: ${pin.tarballSha256}\n  actual:   ${computedHash}\nAborting — the cache was removed.`,
     );
