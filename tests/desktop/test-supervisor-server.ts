@@ -181,7 +181,9 @@ describe("Desktop supervisor socket server", () => {
     });
     try {
       expectPrivateMode(runtimeDirectory, 0o700);
-      expectPrivateMode(supervisor.socketPath, 0o600);
+      // A Windows named pipe is a kernel object, not a filesystem entry that
+      // GetNamedSecurityInfoW can query by path as a regular file.
+      if (process.platform !== "win32") expectPrivateMode(supervisor.socketPath, 0o600);
       expectPrivateMode(supervisor.pidPath, 0o600);
       await expect(startDesktopSupervisorServer({
         runtimeDirectory,
