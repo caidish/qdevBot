@@ -85,6 +85,7 @@ jobs:
           tests/desktop/test-windows-handle-filesystem.ts
           tests/desktop/test-station-import-file.ts
           tests/desktop/test-no-follow-create.ts
+          tests/desktop/test-installed-package-driver-service.ts
           tests/desktop/test-raw-log-store.ts
           tests/desktop/test-diagnostics-service.ts
           tests/desktop/test-station-safety-provider-authorization-service.ts
