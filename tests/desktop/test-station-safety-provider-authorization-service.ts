@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  chmodSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -15,7 +14,13 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DesktopStationSafetyProviderAuthorizationService } from "../../src/desktop/station-safety-provider-authorization-service.js";
 import type { DesktopStationSafetyProviderAuthority } from "../../src/desktop/station-safety-provider-registry.js";
-import { expectPrivateMode, itPosixOnly, makePrivateModeAccessibleToOthers, restorePrivateMode } from "./posix-support.js";
+import {
+  expectPrivateMode,
+  expectSymlinkPlantingRefused,
+  makePrivateModeAccessibleToOthers,
+  restorePrivateMode,
+  symlinksAllowed,
+} from "./posix-support.js";
 
 const fsInterposition = vi.hoisted(() => ({
   afterRead: undefined as undefined | (() => void),
@@ -189,7 +194,7 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     )).toBe(false);
   });
 
-  itPosixOnly("fails closed on symlink, hardlink, weak-permission, and corrupt authorization records", () => {
+  it("fails closed on symlink, hardlink, weak-permission, and corrupt authorization records", () => {
     const storagePath = root();
     const service = new DesktopStationSafetyProviderAuthorizationService(storagePath);
     const exact = authority();
@@ -199,19 +204,23 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     writeFileSync(outside, readFileSync(path));
 
     rmSync(path);
-    symlinkSync(outside, path);
-    expect(() => service.find(exact)).toThrow(/symbolic link/i);
+    if (symlinksAllowed(storagePath)) {
+      symlinkSync(outside, path);
+      expect(() => service.find(exact)).toThrow(/symbolic link/i);
+      rmSync(path);
+    } else {
+      expectSymlinkPlantingRefused(outside, path);
+    }
 
-    rmSync(path);
     linkSync(outside, path);
     expect(() => service.find(exact)).toThrow(/private regular file/i);
 
     rmSync(path);
     writeFileSync(path, readFileSync(outside), { mode: 0o600 });
-    chmodSync(path, 0o644);
+    makePrivateModeAccessibleToOthers(path, 0o644);
     expect(() => service.find(exact)).toThrow(/permissions/i);
 
-    chmodSync(path, 0o600);
+    restorePrivateMode(path, 0o600);
     writeFileSync(path, "{broken\n");
     expect(() => service.find(exact)).toThrow(/invalid/i);
   });

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { readIsolatedSupervisorProcess } from "../desktop-release/support/native-app.js";
-import {itPosixOnly, expectSymlinkPlantingRefused, symlinksAllowed} from "./posix-support.js";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const temporaryPaths: string[] = [];
 
@@ -39,17 +39,22 @@ describe("packaged release supervisor teardown boundary", () => {
     expect(() => readIsolatedSupervisorProcess(home, join(home, "QDevBot Desktop.app"))).toThrow(/never a symlink/i);
   });
 
-  itPosixOnly("refuses a symbolic-link PID attestation", () => {
+  it("refuses a symbolic-link PID attestation", () => {
     const home = temporaryDirectory("qdevbot-release-home-");
     const runtime = supervisorRuntime(home);
     const target = join(home, "outside.pid");
     writeFileSync(target, "1\n", { mode: 0o600 });
-    symlinkSync(target, join(runtime, "qdevbot-desktop.pid"));
+    const pidLink = join(runtime, "qdevbot-desktop.pid");
+    if (!symlinksAllowed(runtime)) {
+      expectSymlinkPlantingRefused(target, pidLink);
+      return;
+    }
+    symlinkSync(target, pidLink);
 
     expect(() => readIsolatedSupervisorProcess(home, join(home, "QDevBot Desktop.app"))).toThrow(/private regular file/i);
   });
 
-  itPosixOnly("refuses a live current-user PID whose command is not the packaged supervisor", async () => {
+  it("refuses a live current-user PID whose command is not the packaged supervisor", async () => {
     const home = temporaryDirectory("qdevbot-release-home-");
     const runtime = supervisorRuntime(home);
     const app = join(home, "QDevBot Desktop.app");

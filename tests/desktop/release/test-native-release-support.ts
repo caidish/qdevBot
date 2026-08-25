@@ -1,4 +1,5 @@
 import type { Frame, Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +20,6 @@ import { normalizePaidUpstreamUrl, startReleaseModelFixture } from "../../deskto
 import { terminalSafetyOperationsSince, type OperationLedgerEntry } from "../../desktop-release/support/native-faults.js";
 import { scanBoundedCorpus } from "../../desktop-release/support/bounded-corpus-scan.js";
 import { symlinksAllowed } from "../posix-support.js";
-import { itPosixOnly } from "../posix-support.js";
 
 type FakeFrame = {
   url: () => string;
@@ -482,9 +482,11 @@ describe("native Code OSS release support", () => {
     }
   });
 
-  itPosixOnly("records live Unix sockets as non-persistent IPC nodes without treating them as corpus bytes", async () => {
+  it("records live platform IPC endpoints as non-persistent nodes without treating them as corpus bytes", async () => {
     const home = mkdtempSync(join(tmpdir(), "qdevbot-corpus-socket-test-"));
-    const socketPath = join(home, "runtime.sock");
+    const socketPath = process.platform === "win32"
+      ? `\\\\.\\pipe\\qdevbot-corpus-${randomUUID()}`
+      : join(home, "runtime.sock");
     const server = createServer();
     try {
       await new Promise<void>((resolve, reject) => {
@@ -493,7 +495,7 @@ describe("native Code OSS release support", () => {
       });
       writeFileSync(join(home, "result.txt"), "socket-corpus-sentinel");
       const scan = scanBoundedCorpus(home, [{ id: "sentinel", value: "socket-corpus-sentinel" }]);
-      expect(scan.socketPaths).toEqual(["runtime.sock"]);
+      expect(scan.socketPaths).toEqual(process.platform === "win32" ? [] : ["runtime.sock"]);
       expect(scan.matches.map(({ virtualPath }) => virtualPath)).toEqual(["result.txt"]);
       expect(scan.filesScanned).toBe(1);
     } finally {
