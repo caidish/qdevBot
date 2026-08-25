@@ -643,10 +643,13 @@ function writeImmutableNoReplaceWindows(
     const status = final.status();
     const named = lstatSync(finalPath);
     if (
-      !sameWindowsStableStatus(status, publishedStatus) || status.numberOfLinks !== 1 ||
+      !sameWindowsFileIdentity(status, publishedStatus) || status.numberOfLinks !== 1 ||
       named.isSymbolicLink() || !named.isFile() || isGroupOrWorldAccessible(named, finalPath) ||
       !hasCurrentUserOwnership(named, finalPath)
     ) throw new Error("Installed package immutable object changed during publication.");
+    if (!final.readBytes(Buffer.byteLength(contents)).equals(Buffer.from(contents, "utf8"))) {
+      throw new Error("Installed package immutable object contents changed during publication.");
+    }
   } finally {
     final.close();
   }
