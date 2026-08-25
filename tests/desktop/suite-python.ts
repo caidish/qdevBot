@@ -1,6 +1,10 @@
+import { existsSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   defaultDesktopEnvironment,
   defaultDesktopPython,
+  pythonForEnvironment,
+  resolveSelectedPythonLayout,
   type DesktopEnvironmentKind,
 } from "../../src/desktop/runtime-environment-service.js";
 
@@ -35,5 +39,18 @@ export function suitePython(): string {
  * `python.exe` there, and the whole suite was reported skipped.
  */
 export function suiteEnvironment(): { kind: DesktopEnvironmentKind; path: string } {
+  if (process.env.QDEVBOT_TEST_PYTHON) {
+    const pythonPath = resolve(process.env.QDEVBOT_TEST_PYTHON);
+    const layout = resolveSelectedPythonLayout(pythonPath);
+    if (layout.managedRelocatable) return { kind: "managed", path: layout.declaredRootRealPath };
+    const path = process.platform === "win32" && basename(dirname(pythonPath)).toLowerCase() !== "scripts"
+      ? dirname(pythonPath)
+      : dirname(dirname(pythonPath));
+    const kind: DesktopEnvironmentKind = existsSync(join(path, "pyvenv.cfg")) ? "venv" : "conda";
+    if (resolve(pythonForEnvironment(path, kind)) !== pythonPath) {
+      throw new Error("QDEVBOT_TEST_PYTHON does not name a selectable Desktop environment interpreter.");
+    }
+    return { kind, path };
+  }
   return defaultDesktopEnvironment();
 }
