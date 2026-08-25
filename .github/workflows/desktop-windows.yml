@@ -10,7 +10,7 @@ name: Desktop Windows source port
 on:
   workflow_dispatch:
   push:
-    branches: [codex/qdevbot-desktop-windows, codex/windows-release-hardening]
+    branches: [codex/qdevbot-desktop-windows]
   pull_request:
     branches: [codex/qdevbot-desktop-windows, qdevbot-desktop, main]
 

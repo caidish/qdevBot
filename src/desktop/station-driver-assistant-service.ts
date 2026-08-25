@@ -55,6 +55,7 @@ import {
   sameWindowsFileIdentity,
   WindowsPinnedDirectory,
   type WindowsFileHandle,
+  type WindowsHandleStatus,
 } from "./windows-handle-filesystem.js";
 
 const execFileAsync = promisify(execFile);
@@ -2187,24 +2188,19 @@ export class DesktopStationDriverAssistantService {
       let temporary: WindowsFileHandle | null = directory.createFile(temporaryName);
       if (temporary === null) throw new Error("Station profile candidate could not be stored safely.");
       let renamed = false;
+      let publishedStatus: WindowsHandleStatus | undefined;
       try {
         temporary.lockExclusive();
         applyPrivateMode(temporaryPath, 0o600);
         temporary.replaceContents(contents);
         if (!temporary.rename(name, true)) throw new Error("Station profile candidate could not be stored safely.");
 
-        const publishedStatus = temporary.status();
-        const published = directory.openExistingFile(name);
-        if (published === null) throw new Error("Station profile candidate could not be validated after storage.");
-        try {
-          const named = lstatSync(path);
-          if (
-            !sameWindowsFileIdentity(published.status(), publishedStatus) || publishedStatus.numberOfLinks !== 1 ||
-            isGroupOrWorldAccessible(named, path) || !hasCurrentUserOwnership(named, path)
-          ) throw new Error("Station profile candidate could not be validated after storage.");
-        } finally {
-          published.close();
-        }
+        publishedStatus = temporary.status();
+        const named = lstatSync(path);
+        if (
+          publishedStatus.numberOfLinks !== 1 || isGroupOrWorldAccessible(named, path) ||
+          !hasCurrentUserOwnership(named, path)
+        ) throw new Error("Station profile candidate could not be validated after storage.");
         renamed = true;
       } finally {
         if (!renamed) {
@@ -2217,6 +2213,21 @@ export class DesktopStationDriverAssistantService {
         }
         temporary.close();
         temporary = null;
+      }
+
+      const published = directory.openExistingFile(name);
+      if (published === null || publishedStatus === undefined) {
+        published?.close();
+        throw new Error("Station profile candidate could not be validated after storage.");
+      }
+      try {
+        const named = lstatSync(path);
+        if (
+          !sameWindowsFileIdentity(published.status(), publishedStatus) ||
+          isGroupOrWorldAccessible(named, path) || !hasCurrentUserOwnership(named, path)
+        ) throw new Error("Station profile candidate could not be validated after storage.");
+      } finally {
+        published.close();
       }
     });
   }
