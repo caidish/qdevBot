@@ -12,8 +12,10 @@ export default defineConfig({
       "tests/desktop-codeoss/support/**",
       "tests/desktop-release/**",
       "tests/desktop/release/.qdevbot-release-*/**",
+      "tests/desktop/fake-interpreter.ts",
       "tests/desktop/fake-jupyter-runtime-support.ts",
       "tests/desktop/posix-support.ts",
+      "tests/desktop/suite-python.ts",
     ],
     // Desktop runtime suites share the production-pinned InstrMCP loopback
     // port and launch real Jupyter children, so test files must run serially.
