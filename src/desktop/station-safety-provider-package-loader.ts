@@ -15,7 +15,11 @@ import {
   normalizeStationOwnedVirtualStateBridge,
   type DesktopStationSafetyProviderHost,
 } from "./station-owned-virtual-state.js";
-import { openNoFollowSync } from "./platform-filesystem.js";
+import {
+  hasCurrentUserOwnership,
+  isGroupOrWorldAccessible,
+  openNoFollowSync,
+} from "./platform-filesystem.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/;
@@ -54,7 +58,10 @@ export interface ReviewedStationSafetyProviderPackageSourceSnapshot
 
 function readStablePrivateFile(path: string, label: string): Buffer {
   const before = lstatSync(path);
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
+  if (
+    !before.isFile() || before.isSymbolicLink() || before.nlink !== 1
+    || !hasCurrentUserOwnership(before, path) || isGroupOrWorldAccessible(before, path)
+  ) {
     throw new Error(`${label} must be a private regular non-linked file.`);
   }
   if (process.platform !== "win32" && (before.mode & 0o777) !== 0o600) throw new Error(`${label} must have exact 0600 permissions.`);
@@ -70,6 +77,7 @@ function readStablePrivateFile(path: string, label: string): Buffer {
       || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs
       || selectedAfter.dev !== opened.dev || selectedAfter.ino !== opened.ino
       || selectedAfter.nlink !== 1 || selectedAfter.isSymbolicLink()
+      || !hasCurrentUserOwnership(selectedAfter, path) || isGroupOrWorldAccessible(selectedAfter, path)
       || (process.platform !== "win32" && (selectedAfter.mode & 0o777) !== 0o600)
     ) throw new Error(`${label} changed while read.`);
     return bytes;
@@ -116,6 +124,8 @@ function readReviewedStationSafetyProviderPackageAtPath(packagePath: string): Re
   if (
     !packageBefore.isDirectory()
     || packageBefore.isSymbolicLink()
+    || !hasCurrentUserOwnership(packageBefore, selectedPath)
+    || isGroupOrWorldAccessible(packageBefore, selectedPath)
     || (process.platform !== "win32" && (packageBefore.mode & 0o777) !== 0o700)
   ) {
     throw new Error("Reviewed Station safety provider package must be a non-symbolic private directory with exact 0700 permissions.");
@@ -141,6 +151,8 @@ function readReviewedStationSafetyProviderPackageAtPath(packagePath: string): Re
   const packageAfter = lstatSync(selectedPath);
   if (
     !packageAfter.isDirectory() || packageAfter.isSymbolicLink()
+    || !hasCurrentUserOwnership(packageAfter, selectedPath)
+    || isGroupOrWorldAccessible(packageAfter, selectedPath)
     || (process.platform !== "win32" && (packageAfter.mode & 0o777) !== 0o700)
     || packageAfter.dev !== packageBefore.dev
     || packageAfter.ino !== packageBefore.ino
@@ -187,7 +199,11 @@ function readReviewedStationSafetyProviderPackage(input: {
   ];
   for (const parentPath of packageParents) {
     const parentInfo = lstatSync(parentPath);
-    if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || (process.platform !== "win32" && (parentInfo.mode & 0o777) !== 0o700)) {
+    if (
+      !parentInfo.isDirectory() || parentInfo.isSymbolicLink()
+      || !hasCurrentUserOwnership(parentInfo, parentPath) || isGroupOrWorldAccessible(parentInfo, parentPath)
+      || (process.platform !== "win32" && (parentInfo.mode & 0o777) !== 0o700)
+    ) {
       throw new Error("Reviewed Station safety provider package hierarchy must use private non-symbolic directories with exact 0700 permissions.");
     }
   }
@@ -217,6 +233,8 @@ function readReviewedStationSafetyProviderPackage(input: {
   const selectedPackageAfter = lstatSync(packagePath);
   if (
     !selectedPackageAfter.isDirectory() || selectedPackageAfter.isSymbolicLink()
+    || !hasCurrentUserOwnership(selectedPackageAfter, packagePath)
+    || isGroupOrWorldAccessible(selectedPackageAfter, packagePath)
     || (process.platform !== "win32" && (selectedPackageAfter.mode & 0o777) !== 0o700)
     || selectedPackageAfter.dev !== selectedPackageInfo.dev
     || selectedPackageAfter.ino !== selectedPackageInfo.ino

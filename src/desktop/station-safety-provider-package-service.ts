@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -20,7 +19,12 @@ import {
   inspectReviewedStationSafetyProviderPackageSource,
   type ReviewedStationSafetyProviderPackageSourceSnapshot,
 } from "./station-safety-provider-package-loader.js";
-import { renameReplaceSync } from "./platform-filesystem.js";
+import {
+  applyPrivateMode,
+  hasCurrentUserOwnership,
+  isGroupOrWorldAccessible,
+  renameReplaceSync,
+} from "./platform-filesystem.js";
 
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -36,9 +40,17 @@ function packageRelativePath(providerId: string, providerRevision: string): stri
 }
 
 function ensurePrivateDirectory(path: string): void {
-  if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
+  let created = false;
+  if (!existsSync(path)) {
+    mkdirSync(path, { mode: 0o700 });
+    created = true;
+  }
+  if (created) applyPrivateMode(path, 0o700);
   const info = lstatSync(path);
-  if (!info.isDirectory() || info.isSymbolicLink()) {
+  if (
+    !info.isDirectory() || info.isSymbolicLink() || !hasCurrentUserOwnership(info, path)
+    || isGroupOrWorldAccessible(info, path)
+  ) {
     throw new Error("Station safety provider storage contains an unsafe non-directory or symbolic link.");
   }
   if (process.platform !== "win32" && (info.mode & 0o777) !== 0o700) {
@@ -60,7 +72,11 @@ interface PrivateDirectorySnapshot extends OwnedDirectoryIdentity {
 
 function ownedDirectoryIdentity(path: string): OwnedDirectoryIdentity {
   const info = lstatSync(path);
-  if (!info.isDirectory() || info.isSymbolicLink() || (process.platform !== "win32" && (info.mode & 0o777) !== 0o700)) {
+  if (
+    !info.isDirectory() || info.isSymbolicLink() || !hasCurrentUserOwnership(info, path)
+    || isGroupOrWorldAccessible(info, path)
+    || (process.platform !== "win32" && (info.mode & 0o777) !== 0o700)
+  ) {
     throw new Error("Station safety provider installation directory is unsafe.");
   }
   return { dev: info.dev, ino: info.ino };
@@ -76,6 +92,7 @@ function assertPrivateDirectorySnapshot(snapshot: PrivateDirectorySnapshot, labe
   const current = lstatSync(snapshot.path);
   if (
     !current.isDirectory() || current.isSymbolicLink() || (process.platform !== "win32" && (current.mode & 0o777) !== 0o700)
+    || !hasCurrentUserOwnership(current, snapshot.path) || isGroupOrWorldAccessible(current, snapshot.path)
     || current.dev !== snapshot.dev || current.ino !== snapshot.ino
     || realpathSync(snapshot.path) !== snapshot.realPath
   ) throw new Error(`${label} changed during Station safety provider package operation.`);
@@ -91,6 +108,7 @@ function currentOwnedDirectory(path: string, identity: OwnedDirectoryIdentity, l
   }
   if (
     !current.isDirectory() || current.isSymbolicLink()
+    || !hasCurrentUserOwnership(current, path) || isGroupOrWorldAccessible(current, path)
     || current.dev !== identity.dev || current.ino !== identity.ino
   ) throw new Error(`${label} changed ownership during cleanup and was preserved.`);
   return true;
@@ -100,6 +118,7 @@ function ownedPrivateFileIdentity(path: string, label: string): OwnedFileIdentit
   const info = lstatSync(path);
   if (
     !info.isFile() || info.isSymbolicLink() || info.nlink !== 1
+    || !hasCurrentUserOwnership(info, path) || isGroupOrWorldAccessible(info, path)
     || (process.platform !== "win32" && (info.mode & 0o777) !== 0o600)
   ) throw new Error(`${label} is not an exact private owned file.`);
   return { dev: info.dev, ino: info.ino };
@@ -236,15 +255,15 @@ export class DesktopStationSafetyProviderPackageService {
     try {
       assertProviderRoot();
       mkdirSync(temporaryPath, { mode: 0o700 });
-      chmodSync(temporaryPath, 0o700);
+      applyPrivateMode(temporaryPath, 0o700);
       temporaryIdentity = ownedDirectoryIdentity(temporaryPath);
       assertProviderRoot();
       writeFileSync(join(temporaryPath, "manifest.json"), source.manifestBytes, { flag: "wx", mode: 0o600 });
-      chmodSync(join(temporaryPath, "manifest.json"), 0o600);
+      applyPrivateMode(join(temporaryPath, "manifest.json"), 0o600);
       manifestIdentity = ownedPrivateFileIdentity(join(temporaryPath, "manifest.json"), "Staged provider manifest");
       assertProviderRoot();
       writeFileSync(join(temporaryPath, "provider.mjs"), source.entrypointBytes, { flag: "wx", mode: 0o600 });
-      chmodSync(join(temporaryPath, "provider.mjs"), 0o600);
+      applyPrivateMode(join(temporaryPath, "provider.mjs"), 0o600);
       providerIdentity = ownedPrivateFileIdentity(join(temporaryPath, "provider.mjs"), "Staged provider entrypoint");
       assertProviderRoot();
       const staged = inspectReviewedStationSafetyProviderPackageSource(temporaryPath);
@@ -262,7 +281,7 @@ export class DesktopStationSafetyProviderPackageService {
         assertProviderRoot();
         mkdirSync(targetPath, { mode: 0o700 });
         targetClaimed = true;
-        chmodSync(targetPath, 0o700);
+        applyPrivateMode(targetPath, 0o700);
         targetIdentity = ownedDirectoryIdentity(targetPath);
         assertProviderRoot();
       } catch (error) {

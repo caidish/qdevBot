@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -16,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopAdapter } from "../../src/desktop/adapter.js";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
@@ -25,8 +24,12 @@ import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
 import { DesktopStationSafetyProviderPackageService } from "../../src/desktop/station-safety-provider-package-service.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStationVerifiedRevisionBundle } from "../../src/desktop/station-profile-revision-service.js";
-import { suitePython } from "./suite-python.js";
-import { expectPrivateMode } from "./posix-support.js";
+import { suiteEnvironment } from "./suite-python.js";
+import {
+  expectPrivateMode,
+  makePrivateModeAccessibleToOthers,
+  restorePrivateMode,
+} from "./posix-support.js";
 
 const roots: string[] = [];
 
@@ -276,8 +279,16 @@ function writeProviderPackage(input: {
 }): void {
   if (input.mutate === "absent") return;
   const path = join(input.configDirectory, "station-safety", "providers", input.providerId, input.providerRevision);
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  chmodSync(path, 0o700);
+  for (const directory of [
+    input.configDirectory,
+    join(input.configDirectory, "station-safety"),
+    join(input.configDirectory, "station-safety", "providers"),
+    join(input.configDirectory, "station-safety", "providers", input.providerId),
+    path,
+  ]) {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    restorePrivateMode(directory, 0o700);
+  }
   const implementationSha256 = sha256(input.source);
   const manifest = {
     schemaVersion: "qdevbot.station-safety-provider-package/1",
@@ -289,14 +300,20 @@ function writeProviderPackage(input: {
     reviewed: true,
   };
   writeFileSync(join(path, "manifest.json"), JSON.stringify(manifest));
-  chmodSync(join(path, "manifest.json"), input.mutate === "manifest-permissions" ? 0o644 : 0o600);
+  restorePrivateMode(join(path, "manifest.json"), 0o600);
+  if (input.mutate === "manifest-permissions") {
+    makePrivateModeAccessibleToOthers(join(path, "manifest.json"), 0o644);
+  }
   writeFileSync(join(path, "provider.mjs"), input.mutate === "source-drift" ? `${input.source}\n// source drift\n` : input.source);
-  chmodSync(join(path, "provider.mjs"), input.mutate === "entrypoint-permissions" ? 0o644 : 0o600);
-  if (input.mutate === "directory-permissions") chmodSync(path, 0o755);
+  restorePrivateMode(join(path, "provider.mjs"), 0o600);
+  if (input.mutate === "entrypoint-permissions") {
+    makePrivateModeAccessibleToOthers(join(path, "provider.mjs"), 0o644);
+  }
+  if (input.mutate === "directory-permissions") makePrivateModeAccessibleToOthers(path, 0o755);
   if (input.mutate === "symlink") {
     const target = `${path}-target`;
     mkdirSync(target, { recursive: true, mode: 0o700 });
-    chmodSync(target, 0o700);
+    restorePrivateMode(target, 0o700);
     rmSync(path, { recursive: true, force: true });
     symlinkSync(target, path);
   }
@@ -316,7 +333,7 @@ function writeReviewSourcePackage(input: {
 }): string {
   const sourcePath = join(input.root, "selected-provider-package");
   mkdirSync(sourcePath, { recursive: true, mode: 0o700 });
-  chmodSync(sourcePath, 0o700);
+  restorePrivateMode(sourcePath, 0o700);
   const manifest = {
     schemaVersion: "qdevbot.station-safety-provider-package/1",
     providerId: input.providerId,
@@ -328,9 +345,9 @@ function writeReviewSourcePackage(input: {
     ...input.manifest,
   };
   writeFileSync(join(sourcePath, "manifest.json"), JSON.stringify(manifest));
-  chmodSync(join(sourcePath, "manifest.json"), 0o600);
+  restorePrivateMode(join(sourcePath, "manifest.json"), 0o600);
   writeFileSync(join(sourcePath, "provider.mjs"), input.source);
-  chmodSync(join(sourcePath, "provider.mjs"), 0o600);
+  restorePrivateMode(join(sourcePath, "provider.mjs"), 0o600);
   return sourcePath;
 }
 
@@ -527,8 +544,9 @@ describe("public reviewed Station safety provider package management", () => {
     ].join("\n"));
     try {
       execFileSync(
-        join(process.cwd(), "node_modules", ".bin", "tsc"),
+        process.execPath,
         [
+          join(process.cwd(), "node_modules", "typescript", "lib", "tsc.js"),
           "--noEmit", "--strict", "--target", "ES2022", "--module", "NodeNext",
           "--moduleResolution", "NodeNext", "--skipLibCheck", sourcePath,
         ],
@@ -674,7 +692,7 @@ describe("public reviewed Station safety provider package management", () => {
     });
     const linkedEntrypointTarget = join(root, "linked-provider.mjs");
     writeFileSync(linkedEntrypointTarget, source);
-    chmodSync(linkedEntrypointTarget, 0o600);
+    restorePrivateMode(linkedEntrypointTarget, 0o600);
     rmSync(join(sourcePath, "provider.mjs"));
     symlinkSync(linkedEntrypointTarget, join(sourcePath, "provider.mjs"));
     expect(await reviewProviderPackage(adapter, sourcePath)).toMatchObject({
@@ -809,13 +827,13 @@ describe("public reviewed Station safety provider package management", () => {
     const reviewToken = (reviewed.payload as any).review.reviewToken as string;
     if (mutation === "source") {
       writeFileSync(join(sourcePath, "provider.mjs"), `${source}\n// drifted after review\n`);
-      chmodSync(join(sourcePath, "provider.mjs"), 0o600);
+      restorePrivateMode(join(sourcePath, "provider.mjs"), 0o600);
     } else {
       const manifest = JSON.parse(readFileSync(join(sourcePath, "manifest.json"), "utf8"));
       if (mutation === "tuple") manifest.providerId = "reviewed.other-provider";
       else manifest.implementationSha256 = sha256("wrong implementation");
       writeFileSync(join(sourcePath, "manifest.json"), JSON.stringify(manifest));
-      chmodSync(join(sourcePath, "manifest.json"), 0o600);
+      restorePrivateMode(join(sourcePath, "manifest.json"), 0o600);
     }
 
     expect(await adapter.handle(packageRequest("station.safetyProvider.package.install", {
@@ -851,7 +869,7 @@ describe("public reviewed Station safety provider package management", () => {
     }))).toMatchObject({ ok: true });
     const targetPath = join(configDirectory, "station-safety", "providers", providerId, providerRevision);
     writeFileSync(join(targetPath, "provider.mjs"), `${source}\n// installed package drift\n`);
-    chmodSync(join(targetPath, "provider.mjs"), 0o600);
+    restorePrivateMode(join(targetPath, "provider.mjs"), 0o600);
 
     expect(await adapter.handle(packageRequest("station.safetyProvider.package.list", {}))).toMatchObject({
       ok: true,
@@ -887,21 +905,19 @@ describe("public reviewed Station safety provider package management", () => {
     const providerId = "reviewed.production-validator";
     const providerRevision = sha256(source);
     const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
-    const selectedPython = process.env.QDEVBOT_DESKTOP_PYTHON
-      ?? suitePython();
-    const condaPath = dirname(dirname(selectedPython));
+    const selectedEnvironment = suiteEnvironment();
     const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({
       configDirectory,
       processEnvironment: {},
-      condaEnvironmentRunner: () => [condaPath],
+      condaEnvironmentRunner: () => [selectedEnvironment.path],
     });
     const adapter = new DesktopAdapter({
       configService: new DesktopConfigService(configDirectory),
       runtimeEnvironmentService,
     });
     expect(await adapter.handle(packageRequest("runtime.environment.select", {
-      kind: "conda",
-      path: condaPath,
+      kind: selectedEnvironment.kind,
+      path: selectedEnvironment.path,
     }))).toMatchObject({ ok: true, payload: { environment: { selected: true, status: "ready" } } });
     const reviewed = await reviewProviderPackage(adapter, sourcePath);
     expect(reviewed.ok).toBe(true);
@@ -937,7 +953,7 @@ describe("public reviewed Station safety provider package management", () => {
       "provider.mjs",
     );
     writeFileSync(installedEntrypoint, `${source}\n// drift after successful validation\n`);
-    chmodSync(installedEntrypoint, 0o600);
+    restorePrivateMode(installedEntrypoint, 0o600);
     expect(await adapter.handle(packageRequest("station.draft.validate", validationPayload))).toMatchObject({
       ok: true,
       payload: {
@@ -1020,9 +1036,9 @@ describe("public reviewed Station safety provider package management", () => {
     const providerId = "reviewed.source-negative";
     const providerRevision = sha256(source);
     const sourcePath = writeReviewSourcePackage({ root, providerId, providerRevision, source });
-    if (mutation === "directory-permissions") chmodSync(sourcePath, 0o755);
-    if (mutation === "manifest-permissions") chmodSync(join(sourcePath, "manifest.json"), 0o644);
-    if (mutation === "entrypoint-permissions") chmodSync(join(sourcePath, "provider.mjs"), 0o644);
+    if (mutation === "directory-permissions") makePrivateModeAccessibleToOthers(sourcePath, 0o755);
+    if (mutation === "manifest-permissions") makePrivateModeAccessibleToOthers(join(sourcePath, "manifest.json"), 0o644);
+    if (mutation === "entrypoint-permissions") makePrivateModeAccessibleToOthers(join(sourcePath, "provider.mjs"), 0o644);
     if (mutation === "manifest-hardlink") linkSync(join(sourcePath, "manifest.json"), join(root, "manifest-hardlink.json"));
     if (mutation === "entrypoint-hardlink") linkSync(join(sourcePath, "provider.mjs"), join(root, "provider-hardlink.mjs"));
     const fingerprint = runtime();
@@ -1092,7 +1108,7 @@ describe("public reviewed Station safety provider package management", () => {
       faultInjector: (phase) => {
         if (phase !== "after-provider-publish") return;
         writeFileSync(sentinelPath, "foreign content must survive\n", { mode: 0o600 });
-        chmodSync(sentinelPath, 0o600);
+        restorePrivateMode(sentinelPath, 0o600);
         throw new Error("injected foreign sentinel after provider publish");
       },
     });
@@ -1135,7 +1151,7 @@ describe("public reviewed Station safety provider package management", () => {
         if (phase !== "after-provider-publish") return;
         rmSync(installedEntrypoint);
         writeFileSync(installedEntrypoint, foreignSource, { mode: 0o600 });
-        chmodSync(installedEntrypoint, 0o600);
+        restorePrivateMode(installedEntrypoint, 0o600);
         throw new Error("injected same-name foreign replacement");
       },
     });
