@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import {
@@ -11,7 +11,7 @@ import {
   inspectInstalledPackageDriverWithoutImport,
   type InstalledPackageDriverInspectionRunner,
 } from "../../src/desktop/installed-package-driver-service.js";
-import { pythonForEnvironment, type DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
+import type { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
 import { suitePython } from "./suite-python.js";
 
@@ -160,30 +160,21 @@ function setup(input: {
   return { root, assistant, draft, service };
 }
 
-function syntheticVenv(prefix: string) {
+function syntheticSitePackages(prefix: string) {
   const root = mkdtempSync(join(tmpdir(), prefix));
   roots.push(root);
-  const environment = join(root, "venv");
-  execFileSync(pythonPath, ["-m", "venv", "--without-pip", environment]);
-  const python = pythonForEnvironment(environment, "venv");
-  const sitePackages = execFileSync(python, [
-    "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])",
-  ], { encoding: "utf8" }).trim();
-  const sitePackagesRelative = relative(realpathSync(environment), realpathSync(sitePackages));
-  if (sitePackagesRelative === ".." || sitePackagesRelative.startsWith(`..${sep}`) || isAbsolute(sitePackagesRelative)) {
-    throw new Error("Synthetic package fixtures must stay inside their isolated virtual environment.");
-  }
+  const sitePackages = join(root, "site-packages");
+  mkdirSync(sitePackages, { recursive: true });
   return {
     root,
-    environment,
-    python,
-    sitePackages,
+    python: pythonPath,
+    sitePackages: realpathSync(sitePackages),
   };
 }
 
 describe("DesktopInstalledPackageDriverService", () => {
   it("resolves a synthetic installed module without executing its top-level code", () => {
-    const { root, python, sitePackages } = syntheticVenv("qdevbot-package-no-import-");
+    const { root, python, sitePackages } = syntheticSitePackages("qdevbot-package-no-import-");
     const packageRoot = join(sitePackages, "qdevbot_no_import_fixture");
     const metadataRoot = join(sitePackages, "qdevbot_no_import_fixture-1.0.0.dist-info");
     const marker = join(root, "IMPORTED");
@@ -226,7 +217,7 @@ describe("DesktopInstalledPackageDriverService", () => {
   });
 
   it("rejects duplicate distribution ownership and caller-supplied symlink package roots", () => {
-    const { root, python, sitePackages } = syntheticVenv("qdevbot-package-owner-");
+    const { root, python, sitePackages } = syntheticSitePackages("qdevbot-package-owner-");
     const packageRoot = join(sitePackages, "qdevbot_owner_fixture");
     const fixtureSource = "class Driver:\n    pass\n";
     const metadataRoots: string[] = [];
