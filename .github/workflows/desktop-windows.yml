@@ -141,6 +141,13 @@ jobs:
       - name: Desktop supervisor lifecycle contract
         run: npx vitest run tests/desktop-ui/test-supervisor-bridge.ts
 
+      # The L2 source-oracle suite inspects the real patched Code - OSS tree.
+      # Preparing it here keeps a clean runner from failing at module load and
+      # makes the oracle attest the pinned upstream bytes plus our patch queue.
+      - name: Prepare Code OSS source for L2
+        if: runner.os == 'Windows'
+        run: npm run desktop:prepare
+
       # This is the project-owned release gate, not a convenient direct Vitest
       # invocation. The npm wrapper is required by the gate on Windows and also
       # keeps the Node version pinned by .nvmrc.
@@ -201,6 +208,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: npm ci
       - run: npm run build
+
+      - name: Prepare Code OSS source for survey
+        if: runner.os == 'Windows'
+        run: npm run desktop:prepare
 
       - name: Run the desktop suites
         continue-on-error: true
