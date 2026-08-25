@@ -93,6 +93,10 @@ jobs:
         if: runner.os == 'Windows'
         run: npx vitest run tests/desktop/test-installed-package-driver-service.ts
 
+      - name: Windows safety-provider package storage contract
+        if: runner.os == 'Windows'
+        run: npx vitest run tests/desktop/test-station-safety-provider-package-loader.ts
+
       # A lock can name a revision that no longer exists: origin/qdevbot-desktop
       # has twice pointed instrmcp at a SHA GitHub reports as "No commit found",
       # which makes desktop:runtime:build impossible on every platform. The
