@@ -85,10 +85,13 @@ jobs:
           tests/desktop/test-windows-handle-filesystem.ts
           tests/desktop/test-station-import-file.ts
           tests/desktop/test-no-follow-create.ts
-          tests/desktop/test-installed-package-driver-service.ts
           tests/desktop/test-raw-log-store.ts
           tests/desktop/test-diagnostics-service.ts
           tests/desktop/test-station-safety-provider-authorization-service.ts
+
+      - name: Windows installed-package immutable storage contract
+        if: runner.os == 'Windows'
+        run: npx vitest run tests/desktop/test-installed-package-driver-service.ts
 
       # A lock can name a revision that no longer exists: origin/qdevbot-desktop
       # has twice pointed instrmcp at a SHA GitHub reports as "No commit found",
