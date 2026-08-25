@@ -11,7 +11,7 @@ import { __nativeRuntime } from "../../desktop/shell/prepare-native.mjs";
 import { packageWindows } from "../../desktop/shell/package-macos.mjs";
 import { resolveOpenCommand } from "../../src/tui/workspace.js";
 import { applyPrivateMode, hasCurrentUserOwnership, isGroupOrWorldAccessible, isolatedExecutablePath, platformSystemEnvironment, windowsSystemExecutable } from "../../src/desktop/platform-filesystem.js";
-import { parseWindowsPrivateAclSddl } from "../../src/desktop/windows-private-acl.js";
+import { parseWindowsPrivateAclSddl, windowsExtendedSecurityPath } from "../../src/desktop/windows-private-acl.js";
 import { writeFakeInterpreter } from "./fake-interpreter.js";
 
 describe("Windows Desktop platform boundaries", () => {
@@ -117,6 +117,35 @@ describe("Windows Desktop platform boundaries", () => {
     });
     expect(parseWindowsPrivateAclSddl(`O:${sid}D:NO_ACCESS_CONTROL`, sid).grantsOtherPrincipals).toBe(true);
     expect(parseWindowsPrivateAclSddl(`O:${sid}D:P(Q;;FA;;;${sid})`, sid).grantsOtherPrincipals).toBe(true);
+  });
+
+  it("uses validated extended paths for Windows ACL operations", () => {
+    expect(windowsExtendedSecurityPath("C:\\safe\\private\\record.json"))
+      .toBe("\\\\?\\C:\\safe\\private\\record.json");
+    expect(windowsExtendedSecurityPath("\\\\server\\share\\private\\record.json"))
+      .toBe("\\\\?\\UNC\\server\\share\\private\\record.json");
+    expect(() => windowsExtendedSecurityPath("C:\\safe\\record. ")).toThrow(/unsafe name/i);
+    expect(() => windowsExtendedSecurityPath("C:\\safe\\NUL.json")).toThrow(/unsafe name/i);
+    expect(() => windowsExtendedSecurityPath("\\root-relative\\record.json")).toThrow(/ordinary absolute path/i);
+    expect(() => windowsExtendedSecurityPath("\\\\?\\C:\\unvalidated\\record.json")).toThrow(/ordinary absolute path/i);
+    expect(() => windowsExtendedSecurityPath("\\\\.\\C:\\unvalidated\\record.json")).toThrow(/ordinary absolute path/i);
+  });
+
+  it.runIf(process.platform === "win32")("applies and reads a private ACL beyond MAX_PATH", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-long-acl-"));
+    try {
+      const directory = join(root, "a".repeat(110), "b".repeat(110));
+      const path = join(directory, "private-record.json");
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path, "private\n");
+      expect(path.length).toBeGreaterThan(260);
+
+      applyPrivateMode(path, 0o600);
+      expect(hasCurrentUserOwnership(lstatSync(path), path)).toBe(true);
+      expect(isGroupOrWorldAccessible(lstatSync(path), path)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.runIf(process.platform === "win32")("applies, detects, and repairs current-user-only Windows ACLs", () => {

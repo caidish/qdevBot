@@ -1,4 +1,5 @@
 import koffi from "koffi";
+import { resolve, win32 } from "node:path";
 
 const TOKEN_QUERY = 0x0008;
 const TOKEN_USER = 1;
@@ -211,6 +212,31 @@ function splitAces(dacl: string): { flags: string; aces: string[]; valid: boolea
   return { flags: dacl.slice(0, first), aces, valid: depth === 0 };
 }
 
+export function windowsExtendedSecurityPath(path: string): string {
+  const normalized = win32.normalize(path);
+  const root = win32.parse(normalized).root;
+  const driveRoot = /^[A-Za-z]:\\$/.test(root);
+  const uncRoot = /^\\\\[^\\]+\\[^\\]+\\$/.test(root);
+  if ((!driveRoot && !uncRoot) || path.startsWith("\\\\?\\") || path.startsWith("\\\\.\\")) {
+    throw new Error("Windows ACL path must be an ordinary absolute path.");
+  }
+  for (const segment of normalized.slice(root.length).split("\\")) {
+    if (!segment) continue;
+    const stem = segment.split(".", 1)[0];
+    if (
+      /[. ]$/.test(segment) || /[\u0000-\u001f:<>"|?*]/.test(segment) ||
+      /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(stem!)
+    ) throw new Error("Windows ACL path contains an unsafe name.");
+  }
+  return normalized.startsWith("\\\\")
+    ? `\\\\?\\UNC\\${normalized.slice(2)}`
+    : `\\\\?\\${normalized}`;
+}
+
+function namedSecurityPath(path: string): string {
+  return windowsExtendedSecurityPath(resolve(path));
+}
+
 export function parseWindowsPrivateAclSddl(
   sddl: string,
   currentSid: string,
@@ -257,10 +283,11 @@ export function parseWindowsPrivateAclSddl(
 
 export function readWindowsPrivateAcl(path: string): WindowsPrivateAclStatus {
   const api = getSecurityApi();
+  const securityPath = namedSecurityPath(path);
   const ownerOutput: unknown[] = [null];
   const descriptorOutput: unknown[] = [null];
   const result = api.getNamedSecurityInfo(
-    path,
+    securityPath,
     SE_FILE_OBJECT,
     OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
     ownerOutput,
@@ -301,6 +328,7 @@ export function applyWindowsPrivateAcl(path: string, inheritToChildren: boolean)
     throw new Error(`Refusing to change ACL ownership boundary for ${path}.`);
   }
   const api = getSecurityApi();
+  const securityPath = namedSecurityPath(path);
   const inheritance = inheritToChildren ? "OICI" : "";
   const sddl = `D:P(A;${inheritance};FA;;;${before.currentUserSid})`;
   const descriptorOutput: unknown[] = [null];
@@ -322,7 +350,7 @@ export function applyWindowsPrivateAcl(path: string, inheritToChildren: boolean)
         throw new Error(`GetSecurityDescriptorDacl failed with Windows error ${api.getLastError()}.`);
       }
       const result = api.setNamedSecurityInfo(
-        path,
+        securityPath,
         SE_FILE_OBJECT,
         OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
         owner,

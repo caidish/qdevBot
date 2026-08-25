@@ -52,7 +52,9 @@ jobs:
           python -m pip install --disable-pip-version-check \
             -c desktop/runtime/managed-runtime.constraints.txt \
             qcodes==0.56.0 ruamel-yaml==0.19.1
-          echo "QDEVBOT_TEST_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+          python_path=$(python -c 'import sys; print(sys.executable)')
+          echo "QDEVBOT_TEST_PYTHON=$python_path" >> "$GITHUB_ENV"
+          echo "QDEVBOT_DESKTOP_PYTHON=$python_path" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         env:
@@ -188,7 +190,9 @@ jobs:
           python -m pip install --disable-pip-version-check \
             -c desktop/runtime/managed-runtime.constraints.txt \
             qcodes==0.56.0 ruamel-yaml==0.19.1
-          echo "QDEVBOT_TEST_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+          python_path=$(python -c 'import sys; print(sys.executable)')
+          echo "QDEVBOT_TEST_PYTHON=$python_path" >> "$GITHUB_ENV"
+          echo "QDEVBOT_DESKTOP_PYTHON=$python_path" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         env:

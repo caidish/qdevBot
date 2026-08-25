@@ -30,6 +30,15 @@ function git(repositoryPath: string, ...args: string[]): string {
   return execFileSync("git", ["-C", repositoryPath, ...args], { encoding: "utf8" }).trim();
 }
 
+function comparablePath(path: string): string {
+  const normalized = path.replace(/^\/private(?=\/var\/)/, "");
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function comparableRealPath(path: string): string {
+  return comparablePath(realpathSync(path));
+}
+
 function createReferenceRepository(): {
   repositoryPath: string;
   policy: DesktopStationReferencePolicy;
@@ -111,7 +120,7 @@ describe("DesktopStationDraftService", () => {
     const pythonPath = writeFakeInterpreter(root, "fake-python", [
       "const fs = require('node:fs');",
       `const logPath = ${JSON.stringify(logPath)};`,
-      "fs.appendFileSync(logPath, JSON.stringify({ args: args.slice(0, 4), cwd: process.cwd(), home: process.env.HOME, pythonPath: process.env.PYTHONPATH ?? null }) + '\\n');",
+      "fs.appendFileSync(logPath, JSON.stringify({ args: args.slice(0, 4), cwd: fs.realpathSync(process.cwd()), home: fs.realpathSync(process.env.HOME), pythonPath: process.env.PYTHONPATH ?? null }) + '\\n');",
       "const code = args[4] ?? '';",
       "if (code.includes('from ruamel.yaml')) {",
       "  const source = fs.readFileSync(args.at(-2), 'utf8').split('\\n').filter((line) => !line.includes('initial_value:')).join('\\n');",
@@ -139,14 +148,11 @@ describe("DesktopStationDraftService", () => {
       args: string[]; cwd: string; home: string; pythonPath: string | null;
     });
     expect(records).toHaveLength(4);
-    // macOS resolves the temporary root through /private; comparing both sides
-    // the same way keeps that from reading as a mismatch.
-    const stripPrivate = (value: string): string => value.replace(/^\/private(?=\/var\/)/, "");
     for (const record of records) {
       expect(record.args).toEqual(["-I", "-S", "-B", "-c"]);
       expect(isAbsolute(record.cwd)).toBe(true);
       expect(record.cwd).toMatch(/qdevbot-station-(?:schema|sanitize|source-info)-/);
-      expect(stripPrivate(record.home)).toBe(stripPrivate(join(record.cwd, "home")));
+      expect(comparablePath(record.home)).toBe(comparablePath(join(record.cwd, "home")));
       expect(record.pythonPath).toBeNull();
     }
   });
@@ -184,7 +190,7 @@ describe("DesktopStationDraftService", () => {
         qcodesSchemaHash: createHash("sha256").update("{}\n").digest("hex"),
       },
     });
-    expect(result.source.qcodesSchemaPath.replace(/^\/private(?=\/var\/)/, "")).toBe(schemaPath.replace(/^\/private(?=\/var\/)/, ""));
+    expect(comparableRealPath(result.source.qcodesSchemaPath)).toBe(comparableRealPath(schemaPath));
     expect(existsSync(markerPath)).toBe(false);
   });
 

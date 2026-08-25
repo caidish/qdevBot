@@ -42,10 +42,11 @@ describe("DesktopProjectStore", () => {
     const root = tempProject();
     const escaped = join(root, "escaped");
     if (!symlinksAllowed(root)) {
-      expectSymlinkPlantingRefused("/private/etc", escaped);
+      expectSymlinkPlantingRefused(root, escaped);
       return;
     }
-    symlinkSync("/private/etc", escaped);
+    const outside = tempProject();
+    symlinkSync(outside, escaped, "dir");
     expect(() => validateDesktopProjectPath(escaped)).toThrow(/symbolic link/i);
     expect(existsSync(join(escaped, ".qdevbot", "project.json"))).toBe(false);
   });
