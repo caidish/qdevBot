@@ -750,7 +750,7 @@ describe("DesktopStationProfileRevisionService", () => {
     const modelPath = join(revisionRoot(artifactFixture.storagePath, artifactRevision.stationRevisionId), "model.json");
     unlinkSync(modelPath);
     symlinkSync(outside, modelPath);
-    expect(() => artifactFixture.service.getRevision(artifactRevision.stationRevisionId)).toThrow(/unavailable|unsafe|corrupt/i);
+    expect(() => artifactFixture.service.getRevision(artifactRevision.stationRevisionId)).toThrow(/unavailable|unsafe|corrupt|symbolic link/i);
   });
 
   it("rejects tampering of runtime, driver source, and driver review artifacts", async () => {
