@@ -677,7 +677,8 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
         const first = service.fingerprint(dependencies);
         expect(first.python.prefixRealPath).toBe(realpathSync(environmentPath));
         expect(first.python.executableSha256).toBe(fileHash(realpathSync(pythonPath)));
-        expect(first.qcodesSchema.path).toMatch(/qcodes\/dist\/schemas\/station-template\.schema\.json$/);
+        expect(first.qcodesSchema.path.replaceAll("\\", "/"))
+          .toMatch(/qcodes\/dist\/schemas\/station-template\.schema\.json$/);
         expect(first.packageArtifacts.qcodes).toMatchObject({ recordVerified: true, editable: false });
         expect(first.packageArtifacts.instrmcp).toMatchObject({
           recordVerified: true,
