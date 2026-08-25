@@ -479,8 +479,8 @@ export class WindowsPinnedDirectory {
     });
   }
 
-  createFile(name: string): WindowsFileHandle | null {
-    return this.openChild(name, { create: true, writable: true, shareDelete: true });
+  createFile(name: string, options: { shareDelete?: boolean } = {}): WindowsFileHandle | null {
+    return this.openChild(name, { create: true, writable: true, shareDelete: options.shareDelete ?? false });
   }
 
   close(): void {

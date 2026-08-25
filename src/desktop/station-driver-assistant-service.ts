@@ -2024,7 +2024,7 @@ export class DesktopStationDriverAssistantService {
       return operation(directory, `${draftId}.json`);
     } catch (error) {
       if (error instanceof Error && /Station profile candidate/.test(error.message)) throw error;
-      throw new Error("Station profile candidate directory is unavailable or unsafe.");
+      throw new Error("Station profile candidate directory is unavailable or unsafe.", { cause: error });
     } finally {
       directory?.close();
     }

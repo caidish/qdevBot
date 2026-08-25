@@ -161,7 +161,12 @@ describeWindows("Windows handle filesystem", () => {
       candidateSha256: createHash("sha256").update(canonicalJson(authority)).digest("hex"),
     };
 
-    storage.writeProfileCandidate(draft.draftId, `${JSON.stringify(candidate)}\n`);
+    try {
+      storage.writeProfileCandidate(draft.draftId, `${JSON.stringify(candidate)}\n`);
+    } catch (error) {
+      const cause = error instanceof Error && error.cause instanceof Error ? error.cause.message : "no native cause";
+      throw new Error(`Windows profile candidate write failed: ${cause}`, { cause: error });
+    }
     expect(storage.readProfileCandidate(draft.draftId)).toEqual(candidate);
 
     const replacementAuthority = { ...authority, candidateRevision: 2, updatedAt: new Date(Date.now() + 1_000).toISOString() };
