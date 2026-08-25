@@ -97,6 +97,25 @@ describeWindows("Windows handle filesystem", () => {
     }
   });
 
+  it("pins an existing file against replacement and writes", () => {
+    const path = join(root, "pinned.exe");
+    const movedPath = join(root, "moved.exe");
+    writeFileSync(path, "pinned", "utf8");
+    const directory = WindowsPinnedDirectory.open(root);
+    const file = directory.openExistingFile("pinned.exe", { shareWrite: false });
+    expect(file).not.toBeNull();
+    try {
+      expect(() => writeFileSync(path, "changed", "utf8")).toThrow();
+      expect(() => renameSync(path, movedPath)).toThrow();
+      expect(file!.readBytes(16).toString("utf8")).toBe("pinned");
+    } finally {
+      file?.close();
+      directory.close();
+    }
+    writeFileSync(path, "changed", "utf8");
+    expect(readFileSync(path, "utf8")).toBe("changed");
+  });
+
   it("opens neither a final-component reparse point nor its target", () => {
     const target = join(root, "target.json");
     const linked = join(root, "linked.json");

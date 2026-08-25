@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type {
   DesktopStationAssistantCatalog,
@@ -45,6 +45,7 @@ import {
 } from "./runtime-environment-service.js";
 import { buildStationImportTemplate } from "./station-yaml-builder-service.js";
 import { isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
+import { WindowsPinnedDirectory, type WindowsFileHandle } from "./windows-handle-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const AUDITED_QCODES_VERSION = "0.56.0";
@@ -194,6 +195,30 @@ function copyPinnedExecutable(
     chmodSync(destination, 0o700);
   } finally {
     closeSync(descriptor);
+  }
+}
+
+function pinWindowsExecutable(evidence: DesktopStationValidationRuntimeEvidence): {
+  directory: WindowsPinnedDirectory;
+  file: WindowsFileHandle;
+} {
+  const directory = WindowsPinnedDirectory.open(dirname(evidence.executableRealPath));
+  try {
+    const file = directory.openExistingFile(basename(evidence.executableRealPath), { shareWrite: false });
+    if (file === null) throw new Error("Fingerprinted Python executable is unavailable or unsafe.");
+    try {
+      const digest = createHash("sha256").update(file.readBytes(MAX_PINNED_PYTHON_BYTES)).digest("hex");
+      if (digest !== evidence.executableSha256) {
+        throw new Error("Fingerprinted Python executable changed before QCoDeS validation.");
+      }
+      return { directory, file };
+    } catch (error) {
+      file.close();
+      throw error;
+    }
+  } catch (error) {
+    directory.close();
+    throw error;
   }
 }
 
@@ -550,7 +575,8 @@ export class DesktopStationDraftService {
     const isolatedHome = join(root, "home");
     mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
     writeFileSync(stationPath, stationYaml, { encoding: "utf8", mode: 0o600 });
-    const copyExecutable = typeof runtimeOverride === "object" && !layout.managedRelocatable;
+    const copyExecutable = typeof runtimeOverride === "object" && !layout.managedRelocatable && process.platform !== "win32";
+    const pinExecutable = typeof runtimeOverride === "object" && !layout.managedRelocatable && process.platform === "win32";
     const executablePath = copyExecutable ? workerPythonPath : layout.invocationPath;
     const script = [
       ...isolatedPythonEnvironmentBootstrap(2, layout.managedRelocatable),
@@ -585,8 +611,10 @@ export class DesktopStationDraftService {
       "    out['errors'].append({'path': '$.stationYaml', 'code': 'QCODES_SCHEMA', 'message': f'{type(exc).__name__}: {exc}'})",
       "print(json.dumps(out))",
     ].join("\n");
+    let windowsExecutable: ReturnType<typeof pinWindowsExecutable> | null = null;
     try {
       if (copyExecutable && typeof runtimeOverride === "object") copyPinnedExecutable(runtimeOverride, workerPythonPath);
+      if (pinExecutable && typeof runtimeOverride === "object") windowsExecutable = pinWindowsExecutable(runtimeOverride);
       const { stdout } = await execFileAsync(executablePath, [
         "-I", "-S", "-B", "-c", script, stationPath, environmentRoot,
         typeof runtimeOverride === "object" ? runtimeOverride.executableRealPath : "",
@@ -602,6 +630,14 @@ export class DesktopStationDraftService {
           PYTHONNOUSERSITE: "1",
         },
       });
+      if (windowsExecutable && typeof runtimeOverride === "object") {
+        const digest = createHash("sha256")
+          .update(windowsExecutable.file.readBytes(MAX_PINNED_PYTHON_BYTES))
+          .digest("hex");
+        if (digest !== runtimeOverride.executableSha256) {
+          throw new Error("Fingerprinted Python executable changed during QCoDeS validation.");
+        }
+      }
       return JSON.parse(stdout.trim()) as PythonValidationResult;
     } catch (error) {
       return {
@@ -614,7 +650,15 @@ export class DesktopStationDraftService {
         errors: [{ path: "$.stationYaml", code: "QCODES_SCHEMA_PROCESS", message: `Static QCoDeS validation failed: ${error instanceof Error ? error.message : String(error)}` }],
       };
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      try {
+        windowsExecutable?.file.close();
+      } finally {
+        try {
+          windowsExecutable?.directory.close();
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      }
     }
   }
 

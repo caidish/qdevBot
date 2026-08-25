@@ -36,7 +36,7 @@ function comparablePath(path: string): string {
 }
 
 function comparableRealPath(path: string): string {
-  return comparablePath(realpathSync(path));
+  return comparablePath(realpathSync.native(path));
 }
 
 function createReferenceRepository(): {
@@ -120,7 +120,7 @@ describe("DesktopStationDraftService", () => {
     const pythonPath = writeFakeInterpreter(root, "fake-python", [
       "const fs = require('node:fs');",
       `const logPath = ${JSON.stringify(logPath)};`,
-      "fs.appendFileSync(logPath, JSON.stringify({ args: args.slice(0, 4), cwd: fs.realpathSync(process.cwd()), home: fs.realpathSync(process.env.HOME), pythonPath: process.env.PYTHONPATH ?? null }) + '\\n');",
+      "fs.appendFileSync(logPath, JSON.stringify({ args: args.slice(0, 4), cwd: fs.realpathSync.native(process.cwd()), home: fs.realpathSync.native(process.env.HOME), pythonPath: process.env.PYTHONPATH ?? null }) + '\\n');",
       "const code = args[4] ?? '';",
       "if (code.includes('from ruamel.yaml')) {",
       "  const source = fs.readFileSync(args.at(-2), 'utf8').split('\\n').filter((line) => !line.includes('initial_value:')).join('\\n');",

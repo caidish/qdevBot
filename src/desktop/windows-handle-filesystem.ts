@@ -423,7 +423,7 @@ export class WindowsPinnedDirectory {
 
   private openChild(
     name: string,
-    options: { create: boolean; writable: boolean; shareDelete: boolean },
+    options: { create: boolean; writable: boolean; shareWrite: boolean; shareDelete: boolean },
   ): WindowsFileHandle | null {
     this.assertUnchanged();
     const api = getNativeApi();
@@ -444,7 +444,7 @@ export class WindowsPinnedDirectory {
       ioStatusBlock,
       null,
       options.create ? FILE_ATTRIBUTE_NORMAL : 0,
-      FILE_SHARE_READ | FILE_SHARE_WRITE | (options.shareDelete ? FILE_SHARE_DELETE : 0),
+      FILE_SHARE_READ | (options.shareWrite ? FILE_SHARE_WRITE : 0) | (options.shareDelete ? FILE_SHARE_DELETE : 0),
       options.create ? FILE_CREATE : FILE_OPEN,
       FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
       null,
@@ -471,16 +471,17 @@ export class WindowsPinnedDirectory {
     }
   }
 
-  openExistingFile(name: string, options: { writable?: boolean; shareDelete?: boolean } = {}): WindowsFileHandle | null {
+  openExistingFile(name: string, options: { writable?: boolean; shareWrite?: boolean; shareDelete?: boolean } = {}): WindowsFileHandle | null {
     return this.openChild(name, {
       create: false,
       writable: options.writable ?? false,
+      shareWrite: options.shareWrite ?? true,
       shareDelete: options.shareDelete ?? false,
     });
   }
 
   createFile(name: string, options: { shareDelete?: boolean } = {}): WindowsFileHandle | null {
-    return this.openChild(name, { create: true, writable: true, shareDelete: options.shareDelete ?? false });
+    return this.openChild(name, { create: true, writable: true, shareWrite: true, shareDelete: options.shareDelete ?? false });
   }
 
   close(): void {
