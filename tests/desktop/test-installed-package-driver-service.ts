@@ -473,8 +473,10 @@ describe("DesktopInstalledPackageDriverService", () => {
       },
     });
     const objectDirectory = join(root, "stations", ".objects", "installed-packages");
-    expect(execFileSync("/usr/bin/find", [objectDirectory, "-type", "f"], { encoding: "utf8" }).trim().split("\n")).toHaveLength(1);
-    expect(execFileSync("/usr/bin/find", [objectDirectory, "-name", "*.py"], { encoding: "utf8" }).trim()).toBe("");
+    const objectFiles = readdirSync(objectDirectory, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile());
+    expect(objectFiles).toHaveLength(1);
+    expect(objectFiles.some((entry) => entry.name.endsWith(".py"))).toBe(false);
 
     const reopened = new DesktopStationDriverAssistantService(join(root, "stations"), () => pythonPath);
     expect(reopened.getDraft(draft.draftId)).toMatchObject({
