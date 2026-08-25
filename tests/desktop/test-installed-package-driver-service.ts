@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
@@ -11,11 +11,12 @@ import {
   inspectInstalledPackageDriverWithoutImport,
   type InstalledPackageDriverInspectionRunner,
 } from "../../src/desktop/installed-package-driver-service.js";
-import type { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
+import { pythonForEnvironment, type DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
+import { suitePython } from "./suite-python.js";
 
 const roots: string[] = [];
-const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+const pythonPath = suitePython();
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -152,14 +153,15 @@ function syntheticVenv(prefix: string) {
   roots.push(root);
   const environment = join(root, "venv");
   execFileSync(pythonPath, ["-m", "venv", "--without-pip", environment]);
-  const version = execFileSync(join(environment, "bin", "python"), [
-    "-I", "-S", "-B", "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')",
+  const python = pythonForEnvironment(environment, "venv");
+  const sitePackages = execFileSync(python, [
+    "-I", "-S", "-B", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])",
   ], { encoding: "utf8" }).trim();
   return {
     root,
     environment,
-    python: join(environment, "bin", "python"),
-    sitePackages: join(environment, "lib", `python${version}`, "site-packages"),
+    python,
+    sitePackages,
   };
 }
 
