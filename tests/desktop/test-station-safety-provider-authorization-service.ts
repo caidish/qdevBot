@@ -217,6 +217,7 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
 
     rmSync(path);
     writeFileSync(path, readFileSync(outside), { mode: 0o600 });
+    restorePrivateMode(path, 0o600);
     makePrivateModeAccessibleToOthers(path, 0o644);
     expect(() => service.find(exact)).toThrow(/permissions/i);
 
