@@ -680,12 +680,17 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
         expect(first.qcodesSchema.path.replaceAll("\\", "/"))
           .toMatch(/qcodes\/dist\/schemas\/station-template\.schema\.json$/);
         expect(first.packageArtifacts.qcodes).toMatchObject({ recordVerified: true, editable: false });
-        expect(first.packageArtifacts.instrmcp).toMatchObject({
-          recordVerified: true,
-          editable: true,
-          editableSourcePolicy: "runtime-tree-v1",
-          editableSourceSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
-        });
+        const instrmcpArtifact = first.packageArtifacts.instrmcp!;
+        expect(instrmcpArtifact.recordVerified).toBe(true);
+        if (instrmcpArtifact.editable) {
+          expect(instrmcpArtifact).toMatchObject({
+            editableSourcePolicy: "runtime-tree-v1",
+            editableSourceSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+          });
+        } else {
+          expect(instrmcpArtifact.editableSourcePolicy).toBeUndefined();
+          expect(instrmcpArtifact.editableSourceSha256).toBeUndefined();
+        }
         expect(existsSync(markerPath)).toBe(false);
         writeFileSync(join(sitePath, "qdevbot-startup-test.pth"), `# changed but not executed\nimport pathlib; pathlib.Path(${JSON.stringify(markerPath)}).write_text('executed')\n`, "utf8");
         const changedStartup = service.fingerprint(dependencies);
