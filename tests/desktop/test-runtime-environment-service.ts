@@ -619,7 +619,7 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
         issues: expect.arrayContaining(["qcodes is not installed.", "instrmcp is not installed."]),
       });
       expect(() => isolatedService.fingerprint()).toThrow(/No compatible Desktop Python runtime/i);
-      const isolatedSitePath = sitePackages(join(isolatedEnvironment, "bin", "python"), isolatedEnvironment);
+      const isolatedSitePath = sitePackages(pythonForEnvironment(isolatedEnvironment, "venv"), isolatedEnvironment);
       for (const suffix of ["one", "two"]) {
         const duplicatePath = join(isolatedSitePath, `qcodes-${suffix}.dist-info`);
         mkdirSync(duplicatePath, { recursive: true });
@@ -631,8 +631,9 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
       });
 
       const fakeEnvironment = join(root, "fake-symlink");
-      mkdirSync(join(fakeEnvironment, "bin"), { recursive: true });
-      symlinkSync(realpathSync(realInstrMcpPython), join(fakeEnvironment, "bin", "python"));
+      const fakePythonPath = pythonForEnvironment(fakeEnvironment, "venv");
+      mkdirSync(dirname(fakePythonPath), { recursive: true });
+      symlinkSync(realpathSync(realInstrMcpPython), fakePythonPath);
       const fakeService = new DesktopRuntimeEnvironmentService({
         configDirectory: join(root, "fake-config"),
         managedEnvironmentPath: join(root, "fake-managed"),
@@ -647,7 +648,7 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
       for (const [name, copy] of [["linked", false], ["copied", true]] as const) {
         const environmentPath = join(root, name);
         execFileSync(realInstrMcpPython, ["-m", "venv", "--without-pip", "--system-site-packages", ...(copy ? ["--copies"] : []), environmentPath], { timeout: 30_000 });
-        const pythonPath = join(environmentPath, "bin", "python");
+        const pythonPath = pythonForEnvironment(environmentPath, "venv");
         const sitePath = sitePackages(pythonPath, environmentPath);
         mkdirSync(sitePath, { recursive: true });
         const markerPath = join(root, `${name}-pth-executed`);
