@@ -150,7 +150,7 @@ function packageFixture(t, packagePlatform = "darwin") {
 test("the checked-in release registry is valid and complete", () => {
   const result = validateReleaseRegistry(registry, repoRoot);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.counts, { requirements: 50, suites: 19, files: 110, oracles: 86 });
+  assert.deepEqual(result.counts, { requirements: 50, suites: 19, files: 111, oracles: 86 });
 });
 
 test("registry validation fails closed on a missing registered file", () => {

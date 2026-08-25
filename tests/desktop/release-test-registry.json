@@ -96,6 +96,7 @@
         "tests/desktop/test-raw-log-store.ts",
         "tests/desktop/test-station-yaml-builder-service.ts",
         "tests/desktop/test-station-draft-service.ts",
+        "tests/desktop/test-station-import-file.ts",
         "tests/desktop/test-station-driver-assistant-service.ts",
         "tests/desktop/test-station-driver-capability-persistence.ts",
         "tests/desktop/test-station-driver-capability-service.ts",

@@ -11,6 +11,12 @@ import { basename, dirname, isAbsolute } from "node:path";
 import { TextDecoder } from "node:util";
 import koffi from "koffi";
 import { openNoFollowSync } from "./platform-filesystem.js";
+import {
+  sameWindowsStableStatus,
+  WindowsPinnedDirectory,
+  type WindowsFileHandle,
+  type WindowsHandleStatus,
+} from "./windows-handle-filesystem.js";
 
 interface PosixOpenAtApi {
   openAt: (directoryDescriptor: number, name: string, flags: number, mode: number) => number;
@@ -36,6 +42,81 @@ export interface PinnedStationImportFile {
   close(): void;
 }
 
+function decodeStationImportText(bytes: Buffer, label: string): string {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(`${label} must be valid UTF-8 text.`);
+  }
+  if (text.includes("\0")) throw new Error(`${label} must not contain NUL bytes.`);
+  return text;
+}
+
+function pinWindowsStationImportFile(
+  path: string,
+  maxBytes: number,
+  label: string,
+  expectedCanonicalParent?: string,
+): PinnedStationImportFile {
+  let canonicalParent: string;
+  try {
+    canonicalParent = realpathSync(dirname(path));
+  } catch {
+    throw new Error(`${label} parent is unavailable or unsafe.`);
+  }
+  if (expectedCanonicalParent !== undefined && canonicalParent !== expectedCanonicalParent) {
+    throw new Error(`${label} escaped its canonical Station directory.`);
+  }
+
+  let directory: WindowsPinnedDirectory | null = null;
+  let file: WindowsFileHandle | null = null;
+  let before: WindowsHandleStatus | null = null;
+  let closed = false;
+  const name = basename(path);
+  try {
+    directory = WindowsPinnedDirectory.open(canonicalParent);
+    file = directory.openExistingFile(name);
+    if (file === null) throw new Error(`${label} is unavailable, linked, or unsafe.`);
+    before = file.status();
+    if (before.numberOfLinks !== 1 || before.size < 1 || before.size > maxBytes) {
+      throw new Error(`${label} must be one regular file from 1 byte to ${maxBytes} bytes.`);
+    }
+    const text = decodeStationImportText(file.readBytes(maxBytes), label);
+
+    const assertUnchanged = (): void => {
+      if (closed || directory === null || file === null || before === null) throw new Error(`${label} pin is closed.`);
+      directory.assertUnchanged();
+      file.assertUnchanged(before);
+      const named = directory.openExistingFile(name);
+      if (named === null) throw new Error(`${label} path changed after it was pinned.`);
+      try {
+        if (!sameWindowsStableStatus(named.status(), before)) {
+          throw new Error(`${label} path changed after it was pinned.`);
+        }
+      } finally {
+        named.close();
+      }
+    };
+    assertUnchanged();
+    const close = (): void => {
+      if (closed) return;
+      closed = true;
+      file?.close();
+      directory?.close();
+      file = null;
+      directory = null;
+      before = null;
+    };
+    return { text, assertUnchanged, close };
+  } catch (error) {
+    file?.close();
+    directory?.close();
+    if (error instanceof Error && error.message.startsWith(label)) throw error;
+    throw new Error(`${label} is unavailable, linked, or unsafe.`);
+  }
+}
+
 /** Pin a directory and its final regular file through openat. The returned
  * guard remains valid across asynchronous validation and can be rechecked at
  * the exact mutation/authorization boundary. */
@@ -46,6 +127,10 @@ export function pinStationImportFile(
   expectedCanonicalParent?: string,
 ): PinnedStationImportFile {
   if (!isAbsolute(path)) throw new Error(`${label} path must be absolute.`);
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error(`${label} size limit is invalid.`);
+  if (process.platform === "win32") {
+    return pinWindowsStationImportFile(path, maxBytes, label, expectedCanonicalParent);
+  }
   // Resolve the binding before the guarded section below. Its
   // platform-unavailability error does not start with `label`, so the catch
   // there would rewrite it as "linked, or unsafe" — telling a Windows user that
@@ -94,13 +179,7 @@ export function pinStationImportFile(
       offset += count;
     }
     if (offset !== before.size) throw new Error(`${label} changed while it was being read.`);
-    let text: string;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, offset));
-    } catch {
-      throw new Error(`${label} must be valid UTF-8 text.`);
-    }
-    if (text.includes("\0")) throw new Error(`${label} must not contain NUL bytes.`);
+    const text = decodeStationImportText(bytes.subarray(0, offset), label);
 
     const assertUnchanged = (): void => {
       if (closed || directoryDescriptor === null || fileDescriptor === null) throw new Error(`${label} pin is closed.`);

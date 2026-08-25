@@ -51,6 +51,11 @@ import {
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
 import { applyPrivateMode, fsyncDirectory, hasCurrentUserOwnership, isGroupOrWorldAccessible, isolatedExecutablePath, O_NOFOLLOW, openCreateNoFollowSync, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
+import {
+  sameWindowsFileIdentity,
+  WindowsPinnedDirectory,
+  type WindowsFileHandle,
+} from "./windows-handle-filesystem.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_DRIVER_SOURCE_BYTES = 512 * 1024;
@@ -800,7 +805,7 @@ function normalizeStoredDraft(value: StoredStationAssistantDraft): StoredStation
 export class DesktopStationDriverAssistantService {
   private readonly draftsPath: string;
   private readonly candidatesPath: string;
-  private readonly candidatesDirectoryIdentity: { dev: number; ino: number };
+  private readonly candidatesDirectoryIdentity: { dev: number; ino: number; windowsIdentity?: string };
   private readonly objectsPath: string;
   private readonly reviewsPath: string;
   private readonly packageObjectsPath: string;
@@ -837,7 +842,16 @@ export class DesktopStationDriverAssistantService {
     ensureSafeDirectory(this.draftsPath);
     ensureSafeDirectory(this.candidatesPath);
     const candidatesStatus = lstatSync(this.candidatesPath);
-    this.candidatesDirectoryIdentity = { dev: candidatesStatus.dev, ino: candidatesStatus.ino };
+    let windowsIdentity: string | undefined;
+    if (process.platform === "win32") {
+      const directory = WindowsPinnedDirectory.open(this.candidatesPath);
+      try {
+        windowsIdentity = directory.status().identity;
+      } finally {
+        directory.close();
+      }
+    }
+    this.candidatesDirectoryIdentity = { dev: candidatesStatus.dev, ino: candidatesStatus.ino, ...(windowsIdentity ? { windowsIdentity } : {}) };
     ensureSafeDirectory(join(storagePath, ".objects"));
     ensureSafeDirectory(this.objectsPath);
     ensureSafeDirectory(this.reviewsPath);
@@ -1993,6 +2007,29 @@ export class DesktopStationDriverAssistantService {
     return join(this.draftsPath, draftId, "draft.json");
   }
 
+  private withWindowsProfileCandidateDirectory<T>(
+    draftId: string,
+    operation: (directory: WindowsPinnedDirectory, name: string) => T,
+  ): T {
+    if (!UUID_PATTERN.test(draftId)) throw new Error("Station draft ID is invalid.");
+    let directory: WindowsPinnedDirectory | null = null;
+    try {
+      directory = WindowsPinnedDirectory.open(this.candidatesPath);
+      const status = directory.status();
+      const named = lstatSync(this.candidatesPath);
+      if (
+        status.identity !== this.candidatesDirectoryIdentity.windowsIdentity || !named.isDirectory() || named.isSymbolicLink() ||
+        isGroupOrWorldAccessible(named, this.candidatesPath) || !hasCurrentUserOwnership(named, this.candidatesPath)
+      ) throw new Error("Station profile candidate directory is unavailable or unsafe.");
+      return operation(directory, `${draftId}.json`);
+    } catch (error) {
+      if (error instanceof Error && /Station profile candidate/.test(error.message)) throw error;
+      throw new Error("Station profile candidate directory is unavailable or unsafe.");
+    } finally {
+      directory?.close();
+    }
+  }
+
   private withProfileCandidateDirectory<T>(draftId: string, operation: (directoryDescriptor: number, name: string) => T): T {
     if (!UUID_PATTERN.test(draftId)) throw new Error("Station draft ID is invalid.");
     let directoryDescriptor: number | null = null;
@@ -2025,7 +2062,80 @@ export class DesktopStationDriverAssistantService {
     throw new Error("Station profile candidate is unavailable or unsafe.");
   }
 
+  private parseProfileCandidate(draftId: string, bytes: Buffer): DesktopStationAssistantProfileCandidate {
+    let value: unknown;
+    try {
+      value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch {
+      throw new Error("Station profile candidate is corrupt.");
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Station profile candidate is corrupt.");
+    const candidate = value as DesktopStationAssistantProfileCandidate;
+    const isV2 = candidate.schemaVersion === "qdevbot.station-assistant-candidate/2";
+    exactKeys(candidate as unknown as Record<string, unknown>, isV2
+      ? ["schemaVersion", "draftId", "draftRevision", "candidateRevision", "model", "controlDescriptor", "importAuthority", "candidateSha256", "updatedAt"]
+      : ["schemaVersion", "draftId", "draftRevision", "candidateRevision", "model", "controlDescriptor", "candidateSha256", "updatedAt"],
+    "Station profile candidate");
+    const authority = {
+      schemaVersion: candidate.schemaVersion,
+      draftId: candidate.draftId,
+      draftRevision: candidate.draftRevision,
+      candidateRevision: candidate.candidateRevision,
+      model: candidate.model,
+      controlDescriptor: candidate.controlDescriptor,
+      ...(isV2 ? { importAuthority: candidate.importAuthority } : {}),
+      updatedAt: candidate.updatedAt,
+    };
+    if (
+      (candidate.schemaVersion !== "qdevbot.station-assistant-candidate/1" && !isV2) || candidate.draftId !== draftId ||
+      !Number.isInteger(candidate.draftRevision) || candidate.draftRevision < 1 ||
+      !Number.isInteger(candidate.candidateRevision) || candidate.candidateRevision < 1 ||
+      !/^[a-f0-9]{64}$/.test(candidate.candidateSha256) ||
+      typeof candidate.updatedAt !== "string" || !Number.isFinite(Date.parse(candidate.updatedAt)) ||
+      candidate.candidateSha256 !== sha256(canonicalJson(authority))
+    ) throw new Error("Station profile candidate is corrupt.");
+    profileCandidateDriverRevisionIds(candidate.model);
+    if (candidate.controlDescriptor !== null && (
+      !candidate.controlDescriptor || typeof candidate.controlDescriptor !== "object" || Array.isArray(candidate.controlDescriptor)
+    )) throw new Error("Station profile candidate is corrupt.");
+    if (isV2 && candidate.importAuthority !== null && (
+      !candidate.importAuthority || typeof candidate.importAuthority !== "object" || Array.isArray(candidate.importAuthority)
+    )) throw new Error("Station profile candidate is corrupt.");
+    return candidate;
+  }
+
+  private readWindowsProfileCandidate(draftId: string): DesktopStationAssistantProfileCandidate | null {
+    return this.withWindowsProfileCandidateDirectory(draftId, (directory, name) => {
+      const file = directory.openExistingFile(name);
+      if (file === null) return null;
+      try {
+        const before = file.status();
+        const path = join(this.candidatesPath, name);
+        const named = lstatSync(path);
+        if (
+          before.numberOfLinks !== 1 || before.size < 1 || before.size > MAX_PROFILE_CANDIDATE_BYTES ||
+          isGroupOrWorldAccessible(named, path) || !hasCurrentUserOwnership(named, path)
+        ) throw new Error("Station profile candidate is unsafe or corrupt.");
+        const bytes = file.readBytes(MAX_PROFILE_CANDIDATE_BYTES);
+        file.assertUnchanged(before);
+        const current = directory.openExistingFile(name);
+        if (current === null) throw new Error("Station profile candidate changed while it was being read.");
+        try {
+          if (!sameWindowsFileIdentity(current.status(), before)) {
+            throw new Error("Station profile candidate changed while it was being read.");
+          }
+        } finally {
+          current.close();
+        }
+        return this.parseProfileCandidate(draftId, bytes);
+      } finally {
+        file.close();
+      }
+    });
+  }
+
   private readProfileCandidate(draftId: string): DesktopStationAssistantProfileCandidate | null {
+    if (process.platform === "win32") return this.readWindowsProfileCandidate(draftId);
     return this.withProfileCandidateDirectory(draftId, (directoryDescriptor, name) => {
       const descriptor = this.openProfileCandidateAt(directoryDescriptor, name);
       if (descriptor === null) return null;
@@ -2048,47 +2158,65 @@ export class DesktopStationDriverAssistantService {
           after.nlink !== before.nlink || after.mode !== before.mode || after.uid !== before.uid ||
           after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs
         ) throw new Error("Station profile candidate changed while it was being read.");
-        let value: unknown;
-        try {
-          value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, offset)));
-        } catch {
-          throw new Error("Station profile candidate is corrupt.");
-        }
-        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Station profile candidate is corrupt.");
-        const candidate = value as DesktopStationAssistantProfileCandidate;
-        const isV2 = candidate.schemaVersion === "qdevbot.station-assistant-candidate/2";
-        exactKeys(candidate as unknown as Record<string, unknown>, isV2
-          ? ["schemaVersion", "draftId", "draftRevision", "candidateRevision", "model", "controlDescriptor", "importAuthority", "candidateSha256", "updatedAt"]
-          : ["schemaVersion", "draftId", "draftRevision", "candidateRevision", "model", "controlDescriptor", "candidateSha256", "updatedAt"],
-        "Station profile candidate");
-        const authority = {
-          schemaVersion: candidate.schemaVersion,
-          draftId: candidate.draftId,
-          draftRevision: candidate.draftRevision,
-          candidateRevision: candidate.candidateRevision,
-          model: candidate.model,
-          controlDescriptor: candidate.controlDescriptor,
-          ...(isV2 ? { importAuthority: candidate.importAuthority } : {}),
-          updatedAt: candidate.updatedAt,
-        };
-        if (
-          (candidate.schemaVersion !== "qdevbot.station-assistant-candidate/1" && !isV2) || candidate.draftId !== draftId ||
-          !Number.isInteger(candidate.draftRevision) || candidate.draftRevision < 1 ||
-          !Number.isInteger(candidate.candidateRevision) || candidate.candidateRevision < 1 ||
-          !/^[a-f0-9]{64}$/.test(candidate.candidateSha256) ||
-          typeof candidate.updatedAt !== "string" || !Number.isFinite(Date.parse(candidate.updatedAt)) ||
-          candidate.candidateSha256 !== sha256(canonicalJson(authority))
-        ) throw new Error("Station profile candidate is corrupt.");
-        profileCandidateDriverRevisionIds(candidate.model);
-        if (candidate.controlDescriptor !== null && (
-          !candidate.controlDescriptor || typeof candidate.controlDescriptor !== "object" || Array.isArray(candidate.controlDescriptor)
-        )) throw new Error("Station profile candidate is corrupt.");
-        if (isV2 && candidate.importAuthority !== null && (
-          !candidate.importAuthority || typeof candidate.importAuthority !== "object" || Array.isArray(candidate.importAuthority)
-        )) throw new Error("Station profile candidate is corrupt.");
-        return candidate;
+        return this.parseProfileCandidate(draftId, buffer.subarray(0, offset));
       } finally {
         closeSync(descriptor);
+      }
+    });
+  }
+
+  private writeWindowsProfileCandidate(draftId: string, contents: string): void {
+    this.withWindowsProfileCandidateDirectory(draftId, (directory, name) => {
+      const path = join(this.candidatesPath, name);
+      const existing = directory.openExistingFile(name);
+      if (existing !== null) {
+        try {
+          const status = existing.status();
+          const named = lstatSync(path);
+          if (
+            status.numberOfLinks !== 1 || isGroupOrWorldAccessible(named, path) ||
+            !hasCurrentUserOwnership(named, path)
+          ) throw new Error("Station profile candidate is unavailable or unsafe.");
+        } finally {
+          existing.close();
+        }
+      }
+
+      const temporaryName = `.${draftId}.${randomUUID()}.tmp`;
+      const temporaryPath = join(this.candidatesPath, temporaryName);
+      let temporary: WindowsFileHandle | null = directory.createFile(temporaryName);
+      if (temporary === null) throw new Error("Station profile candidate could not be stored safely.");
+      let renamed = false;
+      try {
+        temporary.lockExclusive();
+        applyPrivateMode(temporaryPath, 0o600);
+        temporary.replaceContents(contents);
+        if (!temporary.rename(name, true)) throw new Error("Station profile candidate could not be stored safely.");
+
+        const publishedStatus = temporary.status();
+        const published = directory.openExistingFile(name);
+        if (published === null) throw new Error("Station profile candidate could not be validated after storage.");
+        try {
+          const named = lstatSync(path);
+          if (
+            !sameWindowsFileIdentity(published.status(), publishedStatus) || publishedStatus.numberOfLinks !== 1 ||
+            isGroupOrWorldAccessible(named, path) || !hasCurrentUserOwnership(named, path)
+          ) throw new Error("Station profile candidate could not be validated after storage.");
+        } finally {
+          published.close();
+        }
+        renamed = true;
+      } finally {
+        if (!renamed) {
+          try {
+            temporary.removeOnClose();
+          } catch {
+            // Preserve the original storage failure; the private directory is
+            // left fail-closed if Windows refuses cleanup of the open handle.
+          }
+        }
+        temporary.close();
+        temporary = null;
       }
     });
   }
@@ -2097,6 +2225,10 @@ export class DesktopStationDriverAssistantService {
     const bytes = Buffer.byteLength(contents, "utf8");
     if (bytes < 1 || bytes > MAX_PROFILE_CANDIDATE_BYTES) {
       throw new Error("Station profile candidate is too large.");
+    }
+    if (process.platform === "win32") {
+      this.writeWindowsProfileCandidate(draftId, contents);
+      return;
     }
     this.withProfileCandidateDirectory(draftId, (directoryDescriptor, name) => {
       // Refuse an already-unsafe entry. renameat never follows a replacement

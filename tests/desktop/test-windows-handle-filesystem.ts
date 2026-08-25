@@ -7,13 +7,26 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
 import { WindowsPinnedDirectory } from "../../src/desktop/windows-handle-filesystem.js";
 import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const describeWindows = describe.runIf(process.platform === "win32");
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
 
 describeWindows("Windows handle filesystem", () => {
   let root: string;
@@ -116,5 +129,47 @@ describeWindows("Windows handle filesystem", () => {
     } finally {
       directory.close();
     }
+  });
+
+  it("persists and replaces a Station profile candidate through the Windows handle path", () => {
+    const service = new DesktopStationDriverAssistantService(join(root, "stations"), () => process.execPath);
+    const draft = service.saveDraft({ name: "Windows candidate storage" });
+    const storage = service as unknown as {
+      writeProfileCandidate(draftId: string, contents: string): void;
+      readProfileCandidate(draftId: string): Record<string, unknown> | null;
+    };
+    const authority = {
+      schemaVersion: "qdevbot.station-assistant-candidate/2",
+      draftId: draft.draftId,
+      draftRevision: draft.revision,
+      candidateRevision: 1,
+      model: {
+        schemaVersion: "qdevbot.station-yaml-builder/1",
+        instruments: [{
+          name: "meter",
+          driverRevisionId: "a".repeat(64),
+          init: [],
+          parameters: [{ path: "voltage" }],
+        }],
+      },
+      controlDescriptor: null,
+      importAuthority: null,
+      updatedAt: new Date().toISOString(),
+    };
+    const candidate = {
+      ...authority,
+      candidateSha256: createHash("sha256").update(canonicalJson(authority)).digest("hex"),
+    };
+
+    storage.writeProfileCandidate(draft.draftId, `${JSON.stringify(candidate)}\n`);
+    expect(storage.readProfileCandidate(draft.draftId)).toEqual(candidate);
+
+    const replacementAuthority = { ...authority, candidateRevision: 2, updatedAt: new Date(Date.now() + 1_000).toISOString() };
+    const replacement = {
+      ...replacementAuthority,
+      candidateSha256: createHash("sha256").update(canonicalJson(replacementAuthority)).digest("hex"),
+    };
+    storage.writeProfileCandidate(draft.draftId, `${JSON.stringify(replacement)}\n`);
+    expect(storage.readProfileCandidate(draft.draftId)).toEqual(replacement);
   });
 });

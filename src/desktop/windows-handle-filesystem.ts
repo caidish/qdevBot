@@ -226,6 +226,10 @@ function sameStableStatus(left: WindowsHandleStatus, right: WindowsHandleStatus)
     left.directory === right.directory && left.reparsePoint === right.reparsePoint;
 }
 
+export function sameWindowsStableStatus(left: WindowsHandleStatus, right: WindowsHandleStatus): boolean {
+  return sameStableStatus(left, right);
+}
+
 export class WindowsFileHandle {
   private handle: unknown | null;
 
@@ -243,6 +247,12 @@ export class WindowsFileHandle {
 
   status(): WindowsHandleStatus {
     return readHandleStatus(this.requireHandle());
+  }
+
+  assertUnchanged(expected: WindowsHandleStatus): void {
+    if (!sameStableStatus(readHandleStatus(this.requireHandle()), expected)) {
+      throw new Error("Windows file changed after it was pinned.");
+    }
   }
 
   withNativeHandle<T>(operation: (handle: unknown) => T): T {

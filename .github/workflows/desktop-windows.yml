@@ -1,7 +1,7 @@
 name: Desktop Windows source port
 
-# The Windows Desktop port has never executed on Windows. This runs the parts
-# that need no packaged application, no credentials and no live model calls, so
+# This runs the Windows source contracts that need no packaged application,
+# credentials or live model calls, so
 # a Windows regression shows up here instead of at release time. Linux runs the
 # same steps as a control: a failure on both is not Windows-specific.
 #
@@ -10,9 +10,9 @@ name: Desktop Windows source port
 on:
   workflow_dispatch:
   push:
-    branches: [codex/qdevbot-desktop-windows]
+    branches: [codex/qdevbot-desktop-windows, codex/windows-release-hardening]
   pull_request:
-    branches: [qdevbot-desktop, main]
+    branches: [codex/qdevbot-desktop-windows, qdevbot-desktop, main]
 
 permissions:
   contents: read
@@ -65,6 +65,7 @@ jobs:
           npx vitest run
           tests/desktop/test-windows-platform-support.ts
           tests/desktop/test-windows-handle-filesystem.ts
+          tests/desktop/test-station-import-file.ts
           tests/desktop/test-no-follow-create.ts
           tests/desktop/test-raw-log-store.ts
           tests/desktop/test-diagnostics-service.ts
