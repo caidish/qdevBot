@@ -42,6 +42,17 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: desktop/runtime/managed-runtime.constraints.txt
+
+      - name: Prepare L2 Python
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check \
+            -c desktop/runtime/managed-runtime.constraints.txt \
+            qcodes==0.56.0 ruamel-yaml==0.19.1
+          echo "QDEVBOT_TEST_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         env:
@@ -132,8 +143,6 @@ jobs:
       # keeps the Node version pinned by .nvmrc.
       - name: Desktop L2 release gate
         if: runner.os == 'Windows'
-        env:
-          QDEVBOT_TEST_PYTHON: python
         run: npm run test:desktop:l2
 
       - uses: actions/upload-artifact@v4
@@ -170,6 +179,16 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: desktop/runtime/managed-runtime.constraints.txt
+
+      - name: Prepare survey Python
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check \
+            -c desktop/runtime/managed-runtime.constraints.txt \
+            qcodes==0.56.0 ruamel-yaml==0.19.1
+          echo "QDEVBOT_TEST_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         env:
@@ -179,8 +198,6 @@ jobs:
 
       - name: Run the desktop suites
         continue-on-error: true
-        env:
-          QDEVBOT_TEST_PYTHON: python
         run: npx vitest run tests/desktop/ tests/desktop-ui/ --reporter=default --reporter=json --outputFile.json=vitest-survey.json
 
       - name: Summarise
