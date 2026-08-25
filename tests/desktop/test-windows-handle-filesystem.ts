@@ -116,6 +116,24 @@ describeWindows("Windows handle filesystem", () => {
     expect(readFileSync(path, "utf8")).toBe("changed");
   });
 
+  it("creates a staging file without sharing writes or deletion", () => {
+    const path = join(root, ".private-staging.tmp");
+    const movedPath = join(root, ".displaced-staging.tmp");
+    const directory = WindowsPinnedDirectory.open(root);
+    const file = directory.createFile(".private-staging.tmp", { shareWrite: false });
+    expect(file).not.toBeNull();
+    try {
+      file!.replaceContents("pinned staging");
+      expect(() => writeFileSync(path, "changed", "utf8")).toThrow();
+      expect(() => renameSync(path, movedPath)).toThrow();
+      expect(file!.rename("published.json", false)).toBe(true);
+    } finally {
+      file?.close();
+      directory.close();
+    }
+    expect(readFileSync(join(root, "published.json"), "utf8")).toBe("pinned staging");
+  });
+
   it("opens neither a final-component reparse point nor its target", () => {
     const target = join(root, "target.json");
     const linked = join(root, "linked.json");

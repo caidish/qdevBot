@@ -480,8 +480,13 @@ export class WindowsPinnedDirectory {
     });
   }
 
-  createFile(name: string, options: { shareDelete?: boolean } = {}): WindowsFileHandle | null {
-    return this.openChild(name, { create: true, writable: true, shareWrite: true, shareDelete: options.shareDelete ?? false });
+  createFile(name: string, options: { shareWrite?: boolean; shareDelete?: boolean } = {}): WindowsFileHandle | null {
+    return this.openChild(name, {
+      create: true,
+      writable: true,
+      shareWrite: options.shareWrite ?? true,
+      shareDelete: options.shareDelete ?? false,
+    });
   }
 
   close(): void {

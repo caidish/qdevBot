@@ -634,7 +634,7 @@ describe("DesktopInstalledPackageDriverService", () => {
     expect(readdirSync(join(root, "stations", ".objects", "installed-package-reviews"))).toEqual([]);
   });
 
-  it("rejects a preexisting publication hardlink without chmod, truncation, or durable mutation", async () => {
+  it("never mutates a preexisting publication-name hardlink", async () => {
     const { root, assistant, draft, service } = setup();
     const review = await service.review({ draftId: draft.draftId, importedDriverType });
     const authoritySha256 = hash(canonicalJson(review.authority));
@@ -649,19 +649,24 @@ describe("DesktopInstalledPackageDriverService", () => {
     const objectDirectory = join(root, "stations", ".objects", "installed-packages");
     linkSync(external, join(objectDirectory, `.${driverRevisionId}.json.publish`));
 
-    await expect(service.attach({
+    const attachment = service.attach({
       draftId: draft.draftId,
       expectedRevision: draft.revision,
       reviewToken: review.reviewToken,
       confirmed: true,
-    })).rejects.toThrow(/unsafe|hard link/i);
+    });
+    if (process.platform === "win32") {
+      await expect(attachment).resolves.toMatchObject({ attachment: { driverRevisionId } });
+      expect(existsSync(join(objectDirectory, `${driverRevisionId}.json`))).toBe(true);
+    } else {
+      await expect(attachment).rejects.toThrow(/unsafe|hard link/i);
+    }
     expect(readFileSync(external, "utf8")).toBe("preserve this external content");
     expect(statSync(external).mode & 0o777).toBe(modeBefore);
-    expect(assistant.getDraft(draft.draftId)).toMatchObject({
-      revision: draft.revision,
-      installedPackageDriverAttachments: [],
-    });
-    expect(readdirSync(join(root, "stations", ".objects", "installed-package-reviews"))).toEqual([]);
+    expect(assistant.getDraft(draft.draftId).installedPackageDriverAttachments)
+      .toHaveLength(process.platform === "win32" ? 1 : 0);
+    expect(readdirSync(join(root, "stations", ".objects", "installed-package-reviews")))
+      .toHaveLength(process.platform === "win32" ? 1 : 0);
   });
 
   it("rejects a locked publication-name replacement without touching the replacement target", async () => {
@@ -679,6 +684,19 @@ describe("DesktopInstalledPackageDriverService", () => {
     const external = join(root, "replacement-target.txt");
     writeFileSync(temporary, "stale publication", { mode: 0o600 });
     writeFileSync(external, "replacement target must survive", { mode: 0o600 });
+    if (process.platform === "win32") {
+      renameSync(temporary, displaced);
+      linkSync(external, temporary);
+      await expect(service.attach({
+        draftId: draft.draftId,
+        expectedRevision: draft.revision,
+        reviewToken: review.reviewToken,
+        confirmed: true,
+      })).resolves.toMatchObject({ attachment: { driverRevisionId } });
+      expect(readFileSync(external, "utf8")).toBe("replacement target must survive");
+      expect(existsSync(join(objectDirectory, `${driverRevisionId}.json`))).toBe(true);
+      return;
+    }
     const swapper = spawn(pythonPath, ["-I", "-S", "-B", "-c", [
       "import fcntl, os, sys, time",
       "temporary, displaced, external = sys.argv[1:]",
@@ -776,8 +794,21 @@ describe("DesktopInstalledPackageDriverService", () => {
     const foreignDirectory = `${objectDirectory}-foreign`;
     mkdirSync(foreignDirectory, { mode: 0o700 });
     const temporary = join(objectDirectory, `.${driverRevisionId}.json.publish`);
-    writeFileSync(temporary, "", { mode: 0o600 });
-    const swapper = spawn(pythonPath, ["-I", "-S", "-B", "-c", [
+    if (process.platform !== "win32") writeFileSync(temporary, "", { mode: 0o600 });
+    const script = process.platform === "win32" ? [
+      "import os, sys, time",
+      "original, moved = sys.argv[1:]",
+      "print('READY', flush=True)",
+      "deadline = time.time() + 5",
+      "while True:",
+      "    try:",
+      "        os.rename(original, moved)",
+      "        os.mkdir(original)",
+      "        break",
+      "    except PermissionError:",
+      "        if time.time() >= deadline: raise",
+      "        time.sleep(0.001)",
+    ].join("\n") : [
       "import fcntl, os, sys, time",
       "temporary, original, moved, foreign = sys.argv[1:]",
       "descriptor = os.open(temporary, os.O_RDWR)",
@@ -788,7 +819,11 @@ describe("DesktopInstalledPackageDriverService", () => {
       "os.symlink(foreign, original)",
       "fcntl.flock(descriptor, fcntl.LOCK_UN)",
       "os.close(descriptor)",
-    ].join("\n"), temporary, objectDirectory, movedDirectory, foreignDirectory], {
+    ].join("\n");
+    const scriptArguments = process.platform === "win32"
+      ? [objectDirectory, movedDirectory]
+      : [temporary, objectDirectory, movedDirectory, foreignDirectory];
+    const swapper = spawn(pythonPath, ["-I", "-S", "-B", "-c", script, ...scriptArguments], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const swapperExited = once(swapper, "exit");
@@ -805,7 +840,7 @@ describe("DesktopInstalledPackageDriverService", () => {
       revision: draft.revision,
       installedPackageDriverAttachments: [],
     });
-    expect(readdirSync(foreignDirectory)).toEqual([]);
+    expect(readdirSync(process.platform === "win32" ? objectDirectory : foreignDirectory)).toEqual([]);
     expect(readdirSync(movedDirectory).some((name) => name.endsWith(".publish"))).toBe(false);
   });
 

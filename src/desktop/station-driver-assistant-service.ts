@@ -53,6 +53,7 @@ import {
 import { applyPrivateMode, fsyncDirectory, hasCurrentUserOwnership, isGroupOrWorldAccessible, isolatedExecutablePath, O_NOFOLLOW, openCreateNoFollowSync, openNoFollowSync, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
 import {
   sameWindowsFileIdentity,
+  sameWindowsStableStatus,
   WindowsPinnedDirectory,
   type WindowsFileHandle,
   type WindowsHandleStatus,
@@ -148,6 +149,12 @@ interface StoredInstalledPackageDriverAttachmentV1 {
   attachmentId: string;
   driverRevisionId: string;
   reviewId: string;
+}
+
+interface PackageDirectoryIdentity {
+  dev: number;
+  ino: number;
+  windowsIdentity?: string;
 }
 
 interface StoredStationAssistantDraftV2 {
@@ -582,6 +589,70 @@ function writeImmutableNoReplaceAt(directoryDescriptor: number, name: string, co
   }
 }
 
+/** Windows has no openat/linkat. Keep a random staging file pinned without
+ * write/delete sharing, then publish it with an fd-relative no-replace rename. */
+function writeImmutableNoReplaceWindows(
+  directory: WindowsPinnedDirectory,
+  directoryPath: string,
+  name: string,
+  contents: string,
+): boolean {
+  const existing = directory.openExistingFile(name, { shareWrite: false });
+  if (existing !== null) {
+    existing.close();
+    return false;
+  }
+
+  const temporaryName = `.${name}.${randomUUID()}.publish`;
+  const temporaryPath = join(directoryPath, temporaryName);
+  const temporary = directory.createFile(temporaryName, { shareWrite: false });
+  if (temporary === null) throw new Error("Installed package immutable object could not be staged safely.");
+  let published = false;
+  let publishedStatus: WindowsHandleStatus | undefined;
+  try {
+    temporary.lockExclusive();
+    applyPrivateMode(temporaryPath, 0o600);
+    temporary.replaceContents(contents);
+    const staged = temporary.status();
+    const named = lstatSync(temporaryPath);
+    if (
+      staged.numberOfLinks !== 1 || named.isSymbolicLink() || !named.isFile() ||
+      isGroupOrWorldAccessible(named, temporaryPath) || !hasCurrentUserOwnership(named, temporaryPath)
+    ) throw new Error("Installed package immutable object staging file is unsafe.");
+    if (!temporary.rename(name, false)) return false;
+    publishedStatus = temporary.status();
+    published = true;
+  } finally {
+    if (!published) {
+      try {
+        temporary.removeOnClose();
+      } catch {
+        // Preserve the publication failure; the pinned directory remains fail-closed.
+      }
+    }
+    temporary.close();
+  }
+
+  const finalPath = join(directoryPath, name);
+  const final = directory.openExistingFile(name, { shareWrite: false });
+  if (final === null || publishedStatus === undefined) {
+    final?.close();
+    throw new Error("Installed package immutable object disappeared after publication.");
+  }
+  try {
+    const status = final.status();
+    const named = lstatSync(finalPath);
+    if (
+      !sameWindowsStableStatus(status, publishedStatus) || status.numberOfLinks !== 1 ||
+      named.isSymbolicLink() || !named.isFile() || isGroupOrWorldAccessible(named, finalPath) ||
+      !hasCurrentUserOwnership(named, finalPath)
+    ) throw new Error("Installed package immutable object changed during publication.");
+  } finally {
+    final.close();
+  }
+  return true;
+}
+
 
 function ensureSafeDirectory(path: string): void {
   if (!existsSync(path)) mkdirSync(path, { recursive: false, mode: 0o700 });
@@ -811,8 +882,8 @@ export class DesktopStationDriverAssistantService {
   private readonly reviewsPath: string;
   private readonly packageObjectsPath: string;
   private readonly packageReviewsPath: string;
-  private readonly packageObjectsDirectoryIdentity: { dev: number; ino: number };
-  private readonly packageReviewsDirectoryIdentity: { dev: number; ino: number };
+  private readonly packageObjectsDirectoryIdentity: PackageDirectoryIdentity;
+  private readonly packageReviewsDirectoryIdentity: PackageDirectoryIdentity;
   private readonly auditPath: string;
   private readonly locksPath: string;
   private readonly transactionsPath: string;
@@ -860,13 +931,31 @@ export class DesktopStationDriverAssistantService {
     ensureSafeDirectory(this.packageReviewsPath);
     const packageObjectsStatus = lstatSync(this.packageObjectsPath);
     const packageReviewsStatus = lstatSync(this.packageReviewsPath);
+    let packageObjectsWindowsIdentity: string | undefined;
+    let packageReviewsWindowsIdentity: string | undefined;
+    if (process.platform === "win32") {
+      const objects = WindowsPinnedDirectory.open(this.packageObjectsPath);
+      try {
+        packageObjectsWindowsIdentity = objects.status().identity;
+      } finally {
+        objects.close();
+      }
+      const reviews = WindowsPinnedDirectory.open(this.packageReviewsPath);
+      try {
+        packageReviewsWindowsIdentity = reviews.status().identity;
+      } finally {
+        reviews.close();
+      }
+    }
     this.packageObjectsDirectoryIdentity = {
       dev: packageObjectsStatus.dev,
       ino: packageObjectsStatus.ino,
+      ...(packageObjectsWindowsIdentity ? { windowsIdentity: packageObjectsWindowsIdentity } : {}),
     };
     this.packageReviewsDirectoryIdentity = {
       dev: packageReviewsStatus.dev,
       ino: packageReviewsStatus.ino,
+      ...(packageReviewsWindowsIdentity ? { windowsIdentity: packageReviewsWindowsIdentity } : {}),
     };
     ensureSafeDirectory(this.auditPath);
     ensureSafeDirectory(this.locksPath);
@@ -1133,15 +1222,12 @@ export class DesktopStationDriverAssistantService {
         Buffer.byteLength(draftText) > 128 * 1024
       ) throw new Error("Installed package driver attachment exceeds its durable persistence budget.");
       if (driverNeedsPublication) {
-        const created = this.withPackageDirectory(
+        const created = this.writeImmutablePackageObject(
           this.packageObjectsPath,
           this.packageObjectsDirectoryIdentity,
           "Installed package driver object directory",
-          (directoryDescriptor) => writeImmutableNoReplaceAt(
-            directoryDescriptor,
-            this.installedPackageDriverName(driverRevisionId),
-            driverText,
-          ),
+          this.installedPackageDriverName(driverRevisionId),
+          driverText,
         );
         if (!created) {
           driver = this.readInstalledPackageDriver(driverRevisionId);
@@ -1152,27 +1238,22 @@ export class DesktopStationDriverAssistantService {
       if (canonicalJson(driver.authority) !== canonicalJson(authority)) {
         throw new Error("Installed package driver revision changed before confirmation persistence.");
       }
-      if (!this.withPackageDirectory(
-          this.packageReviewsPath,
-          this.packageReviewsDirectoryIdentity,
-          "Installed package driver review directory",
-          (directoryDescriptor) => writeImmutableNoReplaceAt(
-            directoryDescriptor,
-            this.installedPackageReviewName(reviewId),
-            reviewText,
-          ),
-      )) throw new Error("Installed package driver review identity collision detected.");
-      this.withPackageDirectory(
-        this.packageObjectsPath,
-        this.packageObjectsDirectoryIdentity,
-        "Installed package driver object directory",
-        () => undefined,
-      );
-      this.withPackageDirectory(
+      if (!this.writeImmutablePackageObject(
         this.packageReviewsPath,
         this.packageReviewsDirectoryIdentity,
         "Installed package driver review directory",
-        () => undefined,
+        this.installedPackageReviewName(reviewId),
+        reviewText,
+      )) throw new Error("Installed package driver review identity collision detected.");
+      this.assertPackageDirectory(
+        this.packageObjectsPath,
+        this.packageObjectsDirectoryIdentity,
+        "Installed package driver object directory",
+      );
+      this.assertPackageDirectory(
+        this.packageReviewsPath,
+        this.packageReviewsDirectoryIdentity,
+        "Installed package driver review directory",
       );
       this.commitDraft(draft, updated, "driver.review.confirmed", {
         draftRevision: updated.revision,
@@ -2375,7 +2456,7 @@ export class DesktopStationDriverAssistantService {
 
   private withPackageDirectory<T>(
     path: string,
-    identity: { dev: number; ino: number },
+    identity: PackageDirectoryIdentity,
     label: string,
     operation: (directoryDescriptor: number) => T,
   ): T {
@@ -2395,6 +2476,61 @@ export class DesktopStationDriverAssistantService {
     } finally {
       closeSync(directoryDescriptor);
     }
+  }
+
+  private withWindowsPackageDirectory<T>(
+    path: string,
+    identity: PackageDirectoryIdentity,
+    label: string,
+    operation: (directory: WindowsPinnedDirectory) => T,
+  ): T {
+    let directory: WindowsPinnedDirectory | null = null;
+    try {
+      directory = WindowsPinnedDirectory.open(path);
+    } catch (error) {
+      throw new Error(`${label} changed during installed package driver operation.`, { cause: error });
+    }
+    try {
+      try {
+        const status = directory.status();
+        const named = lstatSync(path);
+        if (
+          !identity.windowsIdentity || status.identity !== identity.windowsIdentity || !status.directory || status.reparsePoint ||
+          !named.isDirectory() || named.isSymbolicLink() || isGroupOrWorldAccessible(named, path) ||
+          !hasCurrentUserOwnership(named, path)
+        ) throw new Error("identity mismatch");
+      } catch (error) {
+        throw new Error(`${label} changed during installed package driver operation.`, { cause: error });
+      }
+      return operation(directory);
+    } finally {
+      directory?.close();
+    }
+  }
+
+  private writeImmutablePackageObject(
+    path: string,
+    identity: PackageDirectoryIdentity,
+    label: string,
+    name: string,
+    contents: string,
+  ): boolean {
+    if (process.platform === "win32") {
+      return this.withWindowsPackageDirectory(path, identity, label, (directory) => (
+        writeImmutableNoReplaceWindows(directory, path, name, contents)
+      ));
+    }
+    return this.withPackageDirectory(path, identity, label, (directoryDescriptor) => (
+      writeImmutableNoReplaceAt(directoryDescriptor, name, contents)
+    ));
+  }
+
+  private assertPackageDirectory(path: string, identity: PackageDirectoryIdentity, label: string): void {
+    if (process.platform === "win32") {
+      this.withWindowsPackageDirectory(path, identity, label, () => undefined);
+      return;
+    }
+    this.withPackageDirectory(path, identity, label, () => undefined);
   }
 
   private installedPackageReviewName(reviewId: string): string {
@@ -2455,20 +2591,99 @@ export class DesktopStationDriverAssistantService {
     }
   }
 
+  private readWindowsPackageJson<T>(
+    directory: WindowsPinnedDirectory,
+    directoryPath: string,
+    name: string,
+    maxBytes: number,
+    label: string,
+  ): T | null {
+    const probe = directory.openExistingFile(name, { shareWrite: true, shareDelete: true });
+    if (probe === null) return null;
+    let expected: WindowsHandleStatus;
+    try {
+      expected = probe.status();
+      if (expected.numberOfLinks === 2) {
+        const temporaryName = `.${name}.publish`;
+        const temporary = directory.openExistingFile(temporaryName, {
+          writable: true,
+          shareWrite: false,
+          shareDelete: true,
+        });
+        if (temporary !== null) {
+          try {
+            if (sameWindowsFileIdentity(temporary.status(), expected)) temporary.removeOnClose();
+          } finally {
+            temporary.close();
+          }
+          expected = probe.status();
+        }
+      }
+    } finally {
+      probe.close();
+    }
+
+    const descriptor = directory.openExistingFile(name, { shareWrite: false, shareDelete: true });
+    if (descriptor === null) throw new Error(`${label} changed while it was being read.`);
+    try {
+      const before = descriptor.status();
+      const path = join(directoryPath, name);
+      const named = lstatSync(path);
+      if (
+        !sameWindowsStableStatus(before, expected) ||
+        before.directory || before.reparsePoint || before.numberOfLinks !== 1 ||
+        before.size < 1 || before.size > maxBytes || named.isSymbolicLink() || !named.isFile() ||
+        isGroupOrWorldAccessible(named, path) || !hasCurrentUserOwnership(named, path)
+      ) throw new Error(`${label} is unsafe or corrupt.`);
+      const bytes = descriptor.readBytes(maxBytes);
+      const current = directory.openExistingFile(name, { shareWrite: false, shareDelete: true });
+      if (current === null) throw new Error(`${label} changed while it was being read.`);
+      try {
+        const currentNamed = lstatSync(path);
+        if (
+          !sameWindowsStableStatus(current.status(), before) || currentNamed.isSymbolicLink() || !currentNamed.isFile() ||
+          isGroupOrWorldAccessible(currentNamed, path) || !hasCurrentUserOwnership(currentNamed, path)
+        ) throw new Error(`${label} changed while it was being read.`);
+      } finally {
+        current.close();
+      }
+      try {
+        return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as T;
+      } catch {
+        throw new Error(`${label} is corrupt.`);
+      }
+    } finally {
+      descriptor.close();
+    }
+  }
+
+  private readPackageJson<T>(
+    path: string,
+    identity: PackageDirectoryIdentity,
+    name: string,
+    maxBytes: number,
+    label: string,
+  ): T | null {
+    if (process.platform === "win32") {
+      return this.withWindowsPackageDirectory(path, identity, `${label} directory`, (directory) => (
+        this.readWindowsPackageJson<T>(directory, path, name, maxBytes, label)
+      ));
+    }
+    return this.withPackageDirectory(path, identity, `${label} directory`, (directoryDescriptor) => (
+      this.readPackageJsonAt<T>(directoryDescriptor, name, maxBytes, label)
+    ));
+  }
+
   private readInstalledPackageDriverIfPresent(driverRevisionId: string): DesktopInstalledPackageDriverRevision | null {
     const name = this.installedPackageDriverName(driverRevisionId);
-    return this.withPackageDirectory(
-      this.packageObjectsPath,
-      this.packageObjectsDirectoryIdentity,
-      "Installed package driver object directory",
-      (directoryDescriptor) => this.parseInstalledPackageDriver(
-        driverRevisionId,
-        this.readPackageJsonAt<DesktopInstalledPackageDriverRevision>(
-          directoryDescriptor,
-          name,
-          256 * 1024,
-          "Installed package driver revision",
-        ),
+    return this.parseInstalledPackageDriver(
+      driverRevisionId,
+      this.readPackageJson<DesktopInstalledPackageDriverRevision>(
+        this.packageObjectsPath,
+        this.packageObjectsDirectoryIdentity,
+        name,
+        256 * 1024,
+        "Installed package driver revision",
       ),
     );
   }
@@ -2507,16 +2722,12 @@ export class DesktopStationDriverAssistantService {
   }
 
   private readInstalledPackageReview(reviewId: string): DesktopInstalledPackageDriverConfirmation {
-    const review = this.withPackageDirectory(
+    const review = this.readPackageJson<DesktopInstalledPackageDriverConfirmation>(
       this.packageReviewsPath,
       this.packageReviewsDirectoryIdentity,
-      "Installed package driver review directory",
-      (directoryDescriptor) => this.readPackageJsonAt<DesktopInstalledPackageDriverConfirmation>(
-        directoryDescriptor,
-        this.installedPackageReviewName(reviewId),
-        64 * 1024,
-        "Installed package driver review",
-      ),
+      this.installedPackageReviewName(reviewId),
+      64 * 1024,
+      "Installed package driver review",
     );
     if (!review) throw new Error(`Unknown installed package driver review: ${reviewId}`);
     if (!review || typeof review !== "object" || Array.isArray(review)) throw new Error("Installed package driver review is corrupt.");
