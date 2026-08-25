@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import {
@@ -167,8 +167,12 @@ function syntheticVenv(prefix: string) {
   execFileSync(pythonPath, ["-m", "venv", "--without-pip", environment]);
   const python = pythonForEnvironment(environment, "venv");
   const sitePackages = execFileSync(python, [
-    "-I", "-S", "-B", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])",
+    "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])",
   ], { encoding: "utf8" }).trim();
+  const sitePackagesRelative = relative(realpathSync(environment), realpathSync(sitePackages));
+  if (sitePackagesRelative === ".." || sitePackagesRelative.startsWith(`..${sep}`) || isAbsolute(sitePackagesRelative)) {
+    throw new Error("Synthetic package fixtures must stay inside their isolated virtual environment.");
+  }
   return {
     root,
     environment,
