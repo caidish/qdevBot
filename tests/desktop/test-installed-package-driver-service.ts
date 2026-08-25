@@ -41,6 +41,18 @@ function recordHash(value: string): string {
   return `sha256=${createHash("sha256").update(value).digest("base64url")}`;
 }
 
+async function waitForSwapperReady(swapper: ReturnType<typeof spawn>, label: string): Promise<void> {
+  if (!swapper.stdout) throw new Error(`${label} has no stdout pipe`);
+  await Promise.race([
+    once(swapper.stdout, "data").then(([chunk]) => {
+      if (!chunk.toString().includes("READY")) throw new Error(`${label} failed`);
+    }),
+    once(swapper, "exit").then(([code]) => {
+      throw new Error(`${label} exited before READY with code ${String(code)}`);
+    }),
+  ]);
+}
+
 const importedDriverType = "qcodes.instrument_drivers.mock_instruments.MockDAC";
 const source = [
   "class MockDAC:",
@@ -682,10 +694,7 @@ describe("DesktopInstalledPackageDriverService", () => {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const swapperExited = once(swapper, "exit");
-    await new Promise<void>((resolve, reject) => {
-      swapper.stdout.once("data", (chunk) => chunk.toString().includes("READY") ? resolve() : reject(new Error("replacement barrier failed")));
-      swapper.once("error", reject);
-    });
+    await waitForSwapperReady(swapper, "replacement barrier");
 
     await expect(service.attach({
       draftId: draft.draftId,
@@ -783,10 +792,7 @@ describe("DesktopInstalledPackageDriverService", () => {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const swapperExited = once(swapper, "exit");
-    await new Promise<void>((resolve, reject) => {
-      swapper.stdout.once("data", (chunk) => chunk.toString().includes("READY") ? resolve() : reject(new Error("swap barrier failed")));
-      swapper.once("error", reject);
-    });
+    await waitForSwapperReady(swapper, "swap barrier");
 
     await expect(service.attach({
       draftId: draft.draftId,
