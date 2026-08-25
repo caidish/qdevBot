@@ -543,6 +543,14 @@ describe("DesktopRuntimeEnvironmentService", () => {
 const realInstrMcpPython = process.env.QDEVBOT_TEST_PYTHON ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
 
 describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentService real worker", () => {
+  function pythonCanonicalPath(path: string): string {
+    return execFileSync(realInstrMcpPython, [
+      "-I", "-S", "-B", "-c",
+      "import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True))",
+      path,
+    ], { encoding: "utf8" }).trim();
+  }
+
   function sitePackages(pythonPath: string, environmentPath: string): string {
     return execFileSync(pythonPath, ["-I", "-S", "-c", [
       "import pathlib, sys, sysconfig",
@@ -604,7 +612,8 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
   }
 
   it("attests symlinked and copied venvs without executing .pth hooks and detects package-tree mutation", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-real-worker-"));
+    const temporaryRoot = mkdtempSync(join(tmpdir(), "qdevbot-runtime-real-worker-"));
+    const root = pythonCanonicalPath(temporaryRoot);
     try {
       const isolatedEnvironment = join(root, "isolated");
       execFileSync(realInstrMcpPython, ["-m", "venv", "--without-pip", isolatedEnvironment], { timeout: 30_000 });
@@ -702,7 +711,7 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
         }
       }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(temporaryRoot, { recursive: true, force: true });
     }
   }, 120_000);
 });

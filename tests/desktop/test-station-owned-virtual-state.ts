@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import {
   DesktopStationOwnedVirtualStateHost,
   type DesktopStationOwnedVirtualStateBridge,
 } from "../../src/desktop/station-owned-virtual-state.js";
+import { applyPrivateMode } from "../../src/desktop/platform-filesystem.js";
 import { loadReviewedStationSafetyProviderPackage } from "../../src/desktop/station-safety-provider-package-loader.js";
 
 const roots: string[] = [];
@@ -154,7 +155,12 @@ describe("DesktopStationOwnedVirtualStateHost", () => {
     const revision = createHash("sha256").update(source).digest("hex");
     const packagePath = join(configDirectory, "station-safety", "providers", providerId, revision);
     mkdirSync(packagePath, { recursive: true, mode: 0o700 });
-    chmodSync(packagePath, 0o700);
+    for (const path of [
+      join(configDirectory, "station-safety"),
+      join(configDirectory, "station-safety", "providers"),
+      join(configDirectory, "station-safety", "providers", providerId),
+      packagePath,
+    ]) applyPrivateMode(path, 0o700);
     writeFileSync(join(packagePath, "provider.mjs"), source, { mode: 0o600 });
     writeFileSync(join(packagePath, "manifest.json"), JSON.stringify({
       schemaVersion: "qdevbot.station-safety-provider-package/1",
@@ -165,8 +171,8 @@ describe("DesktopStationOwnedVirtualStateHost", () => {
       entrypoint: "provider.mjs",
       reviewed: true,
     }), { mode: 0o600 });
-    chmodSync(join(packagePath, "provider.mjs"), 0o600);
-    chmodSync(join(packagePath, "manifest.json"), 0o600);
+    applyPrivateMode(join(packagePath, "provider.mjs"), 0o600);
+    applyPrivateMode(join(packagePath, "manifest.json"), 0o600);
 
     const loaded = await loadReviewedStationSafetyProviderPackage({
       configDirectory,

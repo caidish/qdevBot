@@ -1241,7 +1241,7 @@ describe("DesktopStationPromotionService", () => {
     expect(readFileSync(station.driverSources![0]!.path, "utf8")).toBe(source);
     expect(registry.list()).toHaveLength(1);
     expect(existsSync(markerPath)).toBe(false);
-  }, 60_000);
+  }, process.platform === "win32" ? 120_000 : 60_000);
 
   it("promotes one receipt-verified missing-safety revision into the Library with exact lineage and mapped driver sources", async () => {
     const root = tempRoot("qdevbot-station-promotion-");

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -165,10 +165,16 @@ function syntheticSitePackages(prefix: string) {
   roots.push(root);
   const sitePackages = join(root, "site-packages");
   mkdirSync(sitePackages, { recursive: true });
+  // Match runtime fingerprints: Python, not Node, owns canonical package paths and expands Windows 8.3 aliases.
+  const pythonCanonicalPath = execFileSync(pythonPath, [
+    "-I", "-S", "-B", "-c",
+    "import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True))",
+    sitePackages,
+  ], { encoding: "utf8" }).trim();
   return {
     root,
     python: pythonPath,
-    sitePackages: realpathSync(sitePackages),
+    sitePackages: pythonCanonicalPath,
   };
 }
 
