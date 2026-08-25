@@ -1,6 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -57,7 +56,7 @@ import {
   type DesktopStationYamlResolvedDriver,
 } from "./station-yaml-builder-service.js";
 import { inspectInstalledPackageDriverWithoutImport } from "./installed-package-driver-service.js";
-import { fsyncDirectory, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 export const STATION_REVISION_POLICY = "qdevbot.station-revision/1" as const;
 export const PACKAGE_STATION_REVISION_POLICY = "qdevbot.station-revision/2" as const;
@@ -363,7 +362,7 @@ function ensurePrivateDirectory(path: string): void {
   if (!existsSync(path)) mkdirSync(path, { recursive: false, mode: 0o700 });
   const status = lstatSync(path);
   if (!status.isDirectory() || status.isSymbolicLink()) throw new Error("Station revision storage directory is unsafe.");
-  chmodSync(path, 0o700);
+  applyPrivateMode(path, 0o700);
 }
 
 function pathEntryExists(path: string): boolean {
@@ -395,7 +394,7 @@ function writePrivateFile(path: string, contents: string | Buffer): void {
   } finally {
     closeSync(descriptor);
   }
-  chmodSync(path, 0o600);
+  applyPrivateMode(path, 0o600);
 }
 
 function writePrivateAtomic(path: string, contents: string): void {
@@ -403,7 +402,7 @@ function writePrivateAtomic(path: string, contents: string): void {
   writePrivateFile(temporary, contents);
   try {
     renameReplaceSync(temporary, path);
-    chmodSync(path, 0o600);
+    applyPrivateMode(path, 0o600);
     fsyncDirectory(dirname(path));
   } catch (error) {
     if (existsSync(temporary)) unlinkSync(temporary);
@@ -1861,6 +1860,7 @@ export class DesktopStationProfileRevisionService {
     const bundleName = `${stationRevisionId}.${randomUUID()}.bundle`;
     const bundlePath = join(this.revisionsPath, bundleName);
     mkdirSync(bundlePath, { recursive: false, mode: 0o700 });
+    applyPrivateMode(bundlePath, 0o700);
     let published = false;
     try {
       const artifactDirectories = [

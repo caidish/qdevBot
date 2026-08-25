@@ -2844,6 +2844,7 @@ export class DesktopStationDriverAssistantService {
     }
     const temporaryPath = join(this.objectsPath, `.${driver.driverRevisionId}.${randomUUID()}.tmp`);
     mkdirSync(temporaryPath, { recursive: false, mode: 0o700 });
+    applyPrivateMode(temporaryPath, 0o700);
     try {
       writeAtomic(join(temporaryPath, driver.sourceFileName), driver.source);
       const { source: _source, requiresRestageForCapabilities: _requiresRestage, ...manifest } = driver;
@@ -3040,8 +3041,10 @@ export class DesktopStationDriverAssistantService {
   ): Promise<DesktopStationDriverStaticScanV2> {
     const root = join(this.storagePath, `.scan-${randomUUID()}`);
     mkdirSync(root, { recursive: false, mode: 0o700 });
+    applyPrivateMode(root, 0o700);
     const sourcePath = join(root, sourceFileName);
     writeFileSync(sourcePath, source, { encoding: "utf8", mode: 0o600 });
+    applyPrivateMode(sourcePath, 0o600);
     const script = [
       "import ast, json, pathlib, sys",
       "source = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')",

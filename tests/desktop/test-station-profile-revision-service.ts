@@ -718,7 +718,7 @@ describe("DesktopStationProfileRevisionService", () => {
       draftId: tokenFixture.draft.draftId,
       expectedRevision: tokenFixture.draft.revision,
       validationToken: tokenPreview.validationToken!,
-    })).rejects.toThrow(/unavailable|unsafe|corrupt/i);
+    })).rejects.toThrow(/unavailable|unsafe|corrupt|symbolic link/i);
 
     const directoryFixture = await setup();
     const directoryPreview = await directoryFixture.service.preview({ draftId: directoryFixture.draft.draftId, expectedRevision: directoryFixture.draft.revision });
