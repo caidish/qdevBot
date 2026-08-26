@@ -216,6 +216,40 @@ export interface SelectedPythonLayout {
   managedRelocatable: boolean;
 }
 
+function environmentForConfiguredPython(pythonPath: string): {
+  kind: DesktopEnvironmentKind;
+  path: string;
+  pythonPath: string;
+} {
+  const requestedPython = resolve(pythonPath);
+  const windowsManagedRoot = process.platform === "win32"
+    ? resolve(dirname(dirname(dirname(requestedPython))))
+    : null;
+  if (
+    windowsManagedRoot !== null
+    && requestedPython === join(windowsManagedRoot, "venv", "Scripts", "python.exe")
+    && isRealDirectory(join(windowsManagedRoot, "python"))
+  ) return { kind: "managed", path: windowsManagedRoot, pythonPath: requestedPython };
+
+  if (process.platform !== "win32") {
+    const root = resolve(dirname(dirname(requestedPython)));
+    const launcher = join(root, "bin", "python");
+    if (
+      requestedPython === launcher
+      && existsSync(launcher)
+      && lstatSync(launcher).isFile()
+      && !lstatSync(launcher).isSymbolicLink()
+      && readFileSync(launcher, "utf8") === MANAGED_RUNTIME_PYTHON_LAUNCHER
+    ) return { kind: "managed", path: root, pythonPath: requestedPython };
+  }
+
+  const path = process.platform === "win32" && basename(dirname(requestedPython)).toLowerCase() !== "scripts"
+    ? dirname(requestedPython)
+    : resolve(dirname(dirname(requestedPython)));
+  const kind: DesktopEnvironmentKind = existsSync(join(path, "pyvenv.cfg")) ? "venv" : "conda";
+  return { kind, path, pythonPath: requestedPython };
+}
+
 /** Resolve the one packaged managed-runtime launcher layout without treating
  * arbitrary shell launchers or relocated virtualenvs as trusted prefixes. */
 function isRealDirectory(path: string): boolean {
@@ -407,6 +441,7 @@ export class DesktopRuntimeEnvironmentService {
   private readonly fingerprintRunner: (pythonPath: string, dependencies: string[]) => RuntimeFingerprintProbeResult;
   private readonly dependencyNormalizer: (pythonPath: string, dependencies: string[]) => NormalizedRuntimeDependency[];
   private readonly condaEnvironmentRunner: () => string[];
+  private readonly configuredEnvironment?: { kind: DesktopEnvironmentKind; path: string; pythonPath: string };
   private readonly verificationFingerprintCache = new Map<string, {
     fingerprintHash: string;
     expiresAt: number;
@@ -419,6 +454,9 @@ export class DesktopRuntimeEnvironmentService {
       options.managedEnvironmentPath ?? join(homedir(), ".qdevbot", "runtime", "managed"),
     );
     this.processEnvironment = options.processEnvironment ?? process.env;
+    this.configuredEnvironment = this.processEnvironment.QDEVBOT_DESKTOP_PYTHON
+      ? environmentForConfiguredPython(this.processEnvironment.QDEVBOT_DESKTOP_PYTHON)
+      : undefined;
     this.probeRunner = options.probeRunner ?? ((pythonPath) => this.runProbe(pythonPath));
     this.fingerprintRunner = options.fingerprintRunner ?? ((pythonPath, dependencies) => this.runFingerprintProbe(pythonPath, dependencies));
     this.dependencyNormalizer = options.dependencyNormalizer ?? ((pythonPath, dependencies) => this.normalizeDependencies(pythonPath, dependencies));
@@ -455,23 +493,42 @@ export class DesktopRuntimeEnvironmentService {
 
   list(): DesktopRuntimeEnvironment[] {
     const selected = this.readSelection();
+    const configured = selected ? undefined : this.configuredEnvironment;
     const candidates = new Map<string, DesktopEnvironmentKind>();
     candidates.set(this.managedEnvironmentPath, "managed");
     if (selected) candidates.set(resolve(selected.path), selected.kind);
+    if (configured) candidates.set(configured.path, configured.kind);
     if (this.processEnvironment.CONDA_PREFIX) candidates.set(resolve(this.processEnvironment.CONDA_PREFIX), "conda");
     if (this.processEnvironment.VIRTUAL_ENV) candidates.set(resolve(this.processEnvironment.VIRTUAL_ENV), "venv");
     for (const path of this.condaEnvironmentRunner()) candidates.set(resolve(path), "conda");
     return [...candidates.entries()]
-      .map(([path, kind]) => this.probe(kind, path, selected?.path === path))
+      .map(([path, kind]) => {
+        const configuredCandidate = configured?.path === path && configured.kind === kind;
+        return this.probeEnvironment(
+          kind,
+          path,
+          selected?.path === path || configuredCandidate,
+          configuredCandidate ? configured.pythonPath : undefined,
+        );
+      })
       .sort((left, right) => Number(right.selected) - Number(left.selected)
         || Number(right.status === "ready") - Number(left.status === "ready")
         || left.path.localeCompare(right.path));
   }
 
   probe(kind: DesktopEnvironmentKind, environmentPath: string, selected = false): DesktopRuntimeEnvironment {
+    return this.probeEnvironment(kind, environmentPath, selected);
+  }
+
+  private probeEnvironment(
+    kind: DesktopEnvironmentKind,
+    environmentPath: string,
+    selected = false,
+    configuredPythonPath?: string,
+  ): DesktopRuntimeEnvironment {
     if (!isAbsolute(environmentPath)) throw new Error("Runtime environment path must be absolute.");
     const path = resolve(environmentPath);
-    const pythonPath = pythonForEnvironment(path, kind);
+    const pythonPath = configuredPythonPath ?? pythonForEnvironment(path, kind);
     if (!existsSync(pythonPath) || !statSync(pythonPath).isFile()) {
       return { kind, path, pythonPath, selected, status: "missing", versions: {}, issues: ["Python executable is missing."] };
     }
@@ -526,6 +583,14 @@ export class DesktopRuntimeEnvironmentService {
   getSelected(): DesktopRuntimeEnvironment {
     const selection = this.readSelection();
     if (selection) return this.probe(selection.kind, selection.path, true);
+    if (this.configuredEnvironment) {
+      return this.probeEnvironment(
+        this.configuredEnvironment.kind,
+        this.configuredEnvironment.path,
+        true,
+        this.configuredEnvironment.pythonPath,
+      );
+    }
     return this.probe("managed", this.managedEnvironmentPath, true);
   }
 

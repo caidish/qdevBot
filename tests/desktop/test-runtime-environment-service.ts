@@ -312,6 +312,29 @@ describe("DesktopRuntimeEnvironmentService", () => {
     expect(() => service.getSelectedPythonPath()).toThrow(/no compatible Desktop Python runtime is selected/i);
   });
 
+  it("uses an explicit Desktop Python environment override without persisting a user selection", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
+    const conda = makeEnvironment(root, "configured-conda");
+    const pythonPath = pythonForEnvironment(conda, "conda");
+    const service = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(root, "config"),
+      managedEnvironmentPath: join(root, "managed-missing"),
+      processEnvironment: { QDEVBOT_DESKTOP_PYTHON: pythonPath },
+      condaEnvironmentRunner: () => [],
+      probeRunner: compatibleProbe,
+    });
+
+    expect(service.getSelected()).toMatchObject({
+      kind: "conda",
+      path: conda,
+      pythonPath,
+      selected: true,
+      status: "ready",
+    });
+    expect(service.list()).toContainEqual(expect.objectContaining({ path: conda, selected: true, status: "ready" }));
+    expect(existsSync(service.selectionPath)).toBe(false);
+  });
+
   it("blocks incompatible selection and surfaces all missing runtime packages", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
     const venv = makeEnvironment(root, "venv", "venv");
