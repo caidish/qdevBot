@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   windowsAccessibilitySnapshot,
   windowsCurrentUserSid,
+  windowsFrameworkAssemblyPath,
   windowsProcessPerformanceTable,
   windowsProcessSecurityInventory,
   windowsProcessTable,
@@ -28,7 +29,7 @@ function compile(source: string, references: string[]): string {
   const output = join(root, "helper.exe");
   execFileSync(compiler, [
     "/nologo", "/optimize+", "/target:exe", "/platform:x64",
-    ...references.map((reference) => `/reference:${reference}`),
+    ...references.map((reference) => `/reference:${windowsFrameworkAssemblyPath(reference)}`),
     `/out:${output}`,
     source,
   ], { encoding: "utf8", stdio: "pipe", timeout: 60_000 });
@@ -67,6 +68,10 @@ describe("Windows packaged release evidence helpers", () => {
       expect(readFileSync(environmentSource, "utf8")).toContain("NtQueryInformationProcess");
       expect(readFileSync(frameSource, "utf8")).toContain("DwmFlush");
       expect(readFileSync(frameSource, "utf8")).toContain("PrintWindow");
+      expect(readFileSync(new URL("../desktop-release/support/windows-native-first-frame.ts", import.meta.url), "utf8"))
+        .toContain("windowsFrameworkAssemblyPath");
+      expect(readFileSync(new URL("../desktop-release/support/windows-shell.ts", import.meta.url), "utf8"))
+        .toContain("$snapshot = @($rows | ForEach-Object { $_ })");
       return;
     }
     expect(existsSync(compile(environmentSource, ["System.Web.Extensions.dll"]))).toBe(true);

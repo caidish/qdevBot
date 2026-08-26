@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export type WindowsProcessRow = {
@@ -42,6 +42,40 @@ export function runWindowsPowerShell(script: string, environment: Record<string,
     maxBuffer: 32 * 1024 * 1024,
     timeout,
   }).trim();
+}
+
+const frameworkAssemblyPaths = new Map<string, string>();
+
+export function windowsFrameworkAssemblyPath(fileName: string): string {
+  if (!/^[A-Za-z][A-Za-z0-9.]*\.dll$/.test(fileName)) {
+    throw new Error(`Invalid Windows framework assembly name: ${fileName}`);
+  }
+  const cached = frameworkAssemblyPaths.get(fileName);
+  if (cached) return cached;
+  const simpleName = fileName.slice(0, -4);
+  const path = runWindowsPowerShell([
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type -AssemblyName $env:QDEVBOT_FRAMEWORK_ASSEMBLY",
+    "$matches = @([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq $env:QDEVBOT_FRAMEWORK_ASSEMBLY })",
+    "if ($matches.Count -ne 1) { throw 'Framework assembly did not resolve to exactly one loaded identity.' }",
+    "$matches[0].Location",
+  ].join("\n"), { QDEVBOT_FRAMEWORK_ASSEMBLY: simpleName });
+  if (!isAbsolute(path) || !existsSync(path)) {
+    throw new Error(`Windows framework assembly resolved to an invalid path: ${fileName}`);
+  }
+  const info = lstatSync(path);
+  const systemRootValue = process.env.SystemRoot ?? process.env.WINDIR;
+  if (!systemRootValue || info.isSymbolicLink() || !info.isFile()) {
+    throw new Error(`Windows framework assembly is not a regular system file: ${fileName}`);
+  }
+  const canonical = realpathSync(path);
+  const systemRoot = realpathSync(systemRootValue);
+  const fromSystemRoot = relative(systemRoot, canonical);
+  if (fromSystemRoot === "" || fromSystemRoot.startsWith("..") || isAbsolute(fromSystemRoot)) {
+    throw new Error(`Windows framework assembly escaped SystemRoot: ${fileName}`);
+  }
+  frameworkAssemblyPaths.set(fileName, canonical);
+  return canonical;
 }
 
 function environmentReader(): string {
@@ -417,7 +451,8 @@ if ($mode -eq 'snapshot') {
     }
     if ($rows.Count -ge 5000) { break }
   }
-  ConvertTo-Json -InputObject @($rows) -Compress -Depth 3
+  $snapshot = @($rows | ForEach-Object { $_ })
+  ConvertTo-Json -InputObject $snapshot -Compress -Depth 3
   exit 0
 }
 

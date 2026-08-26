@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NativeFrameCapture, NativeFrameObservation } from "./native-first-frame.js";
+import { windowsFrameworkAssemblyPath } from "./windows-shell.js";
 
 let compiledHelper: string | null = null;
 
@@ -18,13 +19,15 @@ function helperBinary(): string {
   if (!compiler) throw new Error("The in-box x64 C# compiler is required for Windows compositor capture.");
   const directory = mkdtempSync(join(tmpdir(), "qdevbot-windows-first-frame-"));
   const executable = join(directory, "qdevbot-windows-first-frame.exe");
+  const references = [
+    "System.Drawing.dll", "System.Web.Extensions.dll", "UIAutomationClient.dll", "UIAutomationTypes.dll",
+  ].map(windowsFrameworkAssemblyPath);
   execFileSync(compiler, [
     "/nologo", "/optimize+", "/target:exe", "/platform:x64",
-    "/reference:System.Drawing.dll", "/reference:System.Web.Extensions.dll",
-    "/reference:UIAutomationClient.dll", "/reference:UIAutomationTypes.dll",
+    ...references.map((reference) => `/reference:${reference}`),
     `/out:${executable}`,
     fileURLToPath(new URL("./windows-native-first-frame.cs", import.meta.url)),
-  ], { stdio: "pipe", timeout: 60_000 });
+  ], { encoding: "utf8", stdio: "pipe", timeout: 60_000 });
   process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
   compiledHelper = executable;
   return executable;
