@@ -1,7 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   copyFileSync,
   constants,
@@ -10,7 +9,6 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -81,7 +79,9 @@ function materializeFrozenCapabilityAssets(value: unknown, runRoot: string): unk
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const target = join(directory, basename(source));
   if (!existsSync(target)) copyFileSync(source, target);
-  chmodSync(target, 0o600);
+  // Windows keeps these children inheriting from runRoot so the sandbox host
+  // can add its read-only AppContainer ACE before launch.
+  if (process.platform !== "win32") applyPrivateMode(target, 0o600);
   return target;
 }
 
@@ -544,6 +544,8 @@ except ImportError:
 protocol = os.fdopen(os.dup(1), 'w', encoding='utf-8', closefd=True)
 allowed_roots = tuple(os.path.abspath(value) for value in request['allowedReadRoots'])
 allowed_devices = ('/dev/null', '/dev/random', '/dev/urandom', '/dev/zero')
+windows_system_roots = tuple(os.path.abspath(value) for value in (os.environ.get('SystemRoot'), os.environ.get('WINDIR')) if value)
+windows_system_libraries = frozenset(('advapi32', 'bcrypt', 'kernel32', 'msvcrt', 'ntdll', 'ole32', 'shell32', 'user32', 'ws2_32'))
 attempts, issues = [], []
 attempts_truncated = False
 phase = 'driver-import'
@@ -562,8 +564,24 @@ def record(kind, operation, target=None):
     raise DeniedExternalIO()
 
 def within_allowed(path):
-    absolute = os.path.abspath(os.fspath(path))
+    absolute = os.path.abspath(os.fsdecode(os.fspath(path)))
     return any(absolute == root or absolute.startswith(root + os.sep) for root in allowed_roots)
+
+def windows_system_library(path):
+    if os.name != 'nt': return False
+    raw = os.fsdecode(os.fspath(path))
+    absolute = os.path.abspath(raw)
+    if any(absolute == root or absolute.startswith(root + os.sep) for root in windows_system_roots): return True
+    name = os.path.basename(raw).lower()
+    if name.endswith('.dll'): name = name[:-4]
+    return name in windows_system_libraries or name.startswith(('api-ms-win-', 'ext-ms-win-'))
+
+def device_path(path):
+    raw = os.fsdecode(os.fspath(path)).replace(chr(92), '/')
+    if raw.startswith('/dev/'): return True
+    if os.name != 'nt': return False
+    upper = raw.upper()
+    return upper.startswith(('//./', '//?/GLOBALROOT/DEVICE/')) or re.fullmatch(r'(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?', upper) is not None
 
 def audit(event, args):
     if event == 'open':
@@ -573,9 +591,10 @@ def audit(event, args):
         flags = args[2] if len(args) > 2 else 0
         writing = isinstance(mode, str) and any(char in mode for char in 'wax+')
         if isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND): writing = True
-        absolute = os.path.abspath(os.fspath(target))
+        raw_target = os.fsdecode(os.fspath(target))
+        absolute = os.path.abspath(raw_target)
         if writing: record('file-write', 'open-write', absolute)
-        if absolute.startswith('/dev/') and absolute not in allowed_devices: record('device', 'open-device', absolute)
+        if device_path(target) and raw_target not in allowed_devices: record('device', 'open-device', absolute)
         if absolute not in allowed_devices and not within_allowed(absolute): record('file-read', 'open-read', absolute)
     elif event in ('os.listdir', 'os.scandir'):
         target = args[0] if args else '.'
@@ -597,7 +616,7 @@ def audit(event, args):
             record('dynamic-code', 'exec-dynamic')
     elif event == 'ctypes.dlopen':
         target = args[0] if args else None
-        if target is not None and not within_allowed(target) and not str(target).startswith(('/System/', '/usr/lib/')):
+        if target is not None and not within_allowed(target) and not windows_system_library(target) and not str(target).startswith(('/System/', '/usr/lib/')):
             record('external-io', event, target)
 
 sys.addaudithook(audit)
@@ -826,7 +845,7 @@ if len(encoded.encode('utf-8')) > request['maxOutputBytes']:
 protocol.write(encoded + '\n')
 protocol.flush()
 `;
-import { fsyncDirectory, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, openCreateNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
@@ -1002,7 +1021,7 @@ function ensurePrivateDirectory(path: string): void {
   if (!status.isDirectory() || status.isSymbolicLink()) {
     throw new Error("Station capability storage is unsafe.");
   }
-  chmodSync(path, 0o700);
+  applyPrivateMode(path, 0o700);
 }
 
 
@@ -1012,7 +1031,11 @@ function readOrCreateCapabilityKey(storagePath: string): Buffer {
     const key = randomBytes(32);
     let descriptor: number | null = null;
     try {
-      descriptor = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      descriptor = openCreateNoFollowSync(
+        path,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+        0o600,
+      );
       writeFileSync(descriptor, key);
       fsyncSync(descriptor);
       fsyncDirectory(storagePath);
@@ -1027,7 +1050,7 @@ function readOrCreateCapabilityKey(storagePath: string): Buffer {
   if (!status.isFile() || status.isSymbolicLink() || status.nlink !== 1 || status.size !== 32) {
     throw new Error("Station capability authority key is unsafe or corrupt.");
   }
-  chmodSync(path, 0o600);
+  applyPrivateMode(path, 0o600);
   const key = readFileSync(path);
   if (key.length !== 32) throw new Error("Station capability authority key is corrupt.");
   return key;
@@ -1050,13 +1073,17 @@ function writeSignedCapabilityRecord(path: string, key: Buffer, payload: unknown
   };
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    descriptor = openCreateNoFollowSync(
+      temporary,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+      0o600,
+    );
     writeFileSync(descriptor, `${JSON.stringify(envelope)}\n`, "utf8");
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = null;
     renameReplaceSync(temporary, path);
-    chmodSync(path, 0o600);
+    applyPrivateMode(path, 0o600);
     fsyncDirectory(directory);
   } finally {
     if (descriptor !== null) closeSync(descriptor);
@@ -1881,7 +1908,7 @@ export class DesktopStationDriverCapabilityService {
 
   private async runWorker(normalized: NormalizedInspection): Promise<WorkerResult> {
     const runRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-capability-")));
-    chmodSync(runRoot, 0o700);
+    applyPrivateMode(runRoot, 0o700);
     const profilePath = join(runRoot, "capability-profile.sb");
     const workerPath = join(runRoot, "capability-worker.py");
     const sourcePath = join(runRoot, `${basename(normalized.input.driver.moduleName.replaceAll(".", "_"))}.py`);
@@ -1926,7 +1953,7 @@ export class DesktopStationDriverCapabilityService {
 
   private async runInstalledPackageWorker(normalized: NormalizedInstalledPackageInspection): Promise<WorkerResult> {
     const runRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-package-capability-")));
-    chmodSync(runRoot, 0o700);
+    applyPrivateMode(runRoot, 0o700);
     const profilePath = join(runRoot, "capability-profile.sb");
     const workerPath = join(runRoot, "capability-worker.py");
     const requestPath = join(runRoot, "request.json");

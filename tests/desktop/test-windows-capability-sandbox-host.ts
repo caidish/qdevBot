@@ -52,9 +52,11 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
     const sourcePath = join(runRoot, "sandbox_probe.py");
     const requestPath = join(runRoot, "request.json");
     const source = [
+      "import ctypes",
       "from qcodes.instrument import Instrument",
       "class SandboxProbe(Instrument):",
       "    def __init__(self, name, **kwargs):",
+      "        ctypes.WinDLL('kernel32', use_last_error=True)",
       "        super().__init__(name, **kwargs)",
       "        self.add_parameter(name='reading')",
       "",

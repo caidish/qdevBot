@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -16,7 +15,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse, stringify } from "yaml";
 import type { DesktopStationDriverEvidence } from "./contract.js";
-import { fsyncFile, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncFile, openNoFollowSync, renameReplaceSync } from "./platform-filesystem.js";
 
 const MODULE_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const CLASS_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -80,19 +79,22 @@ function persistAsset(assetRoot: string, sourcePath: string, bytes: Buffer): { p
   const directory = join(assetRoot, digest);
   const target = join(directory, basename(sourcePath));
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+  applyPrivateMode(directory, 0o700);
   if (existsSync(target)) {
     const existing = lstatSync(target);
     if (!existing.isFile() || existing.isSymbolicLink() || sha256(readFileSync(target)) !== digest) {
       throw new Error("A frozen Station data object is corrupt.");
     }
+    applyPrivateMode(target, 0o600);
     return { path: target, sha256: digest };
   }
   const temporary = join(directory, `.${basename(sourcePath)}.${process.pid}.tmp`);
   try {
     writeFileSync(temporary, bytes, { flag: "wx", mode: 0o600 });
+    applyPrivateMode(temporary, 0o600);
     fsyncFile(temporary);
     renameReplaceSync(temporary, target);
-    chmodSync(target, 0o600);
+    applyPrivateMode(target, 0o600);
   } catch (error) {
     rmSync(temporary, { force: true });
     if (!existsSync(target) || sha256(readFileSync(target)) !== digest) throw error;

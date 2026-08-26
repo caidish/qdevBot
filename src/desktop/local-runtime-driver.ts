@@ -1,11 +1,9 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
-  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -92,7 +90,14 @@ import {
   type DesktopDeclarativeSafetyExecutionResult,
 } from "./declarative-station-safety.js";
 import { runDeclarativeStationSafety } from "./declarative-station-safety-runner.js";
-import { isolatedExecutablePath, openCreateNoFollowSync, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
+import {
+  applyPrivateDescriptorMode,
+  applyPrivateMode,
+  isolatedExecutablePath,
+  openCreateNoFollowSync,
+  openNoFollowSync,
+  platformSystemEnvironment,
+} from "./platform-filesystem.js";
 import { defaultDesktopPython, windowsVenvBaseInterpreter } from "./runtime-environment-service.js";
 
 const LOCAL_MCP_PORT = 8123;
@@ -1358,6 +1363,7 @@ export function writeKernelSpec(
 ): string | undefined {
   const directory = join(kernelsRoot, "kernels", kernelName);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+  applyPrivateMode(directory, 0o700);
   const argv = [
     pythonPath,
     "-I",
@@ -1368,13 +1374,15 @@ export function writeKernelSpec(
     "-f",
     "{connection_file}",
   ];
-  writeFileSync(join(directory, "kernel.json"), `${JSON.stringify({
+  const kernelJsonPath = join(directory, "kernel.json");
+  writeFileSync(kernelJsonPath, `${JSON.stringify({
     argv,
     display_name: mode === "control" ? "QDevBot Control (InstrMCP)" : "QDevBot Analysis",
     language: "python",
     metadata: { qdevbot: { mode, stationSnapshotId: snapshot?.snapshotId } },
     ...(environment ? { env: environment } : {}),
   }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  applyPrivateMode(kernelJsonPath, 0o600);
 
   if (mode === "analysis") return undefined;
   if (!snapshot || !executionPayload || !bindingNonce || !startupStatusPath || !databasePath || !observabilityPath || !consentPath || !kernelEnvironmentRoot) {
@@ -2178,7 +2186,9 @@ export function writeKernelSpec(
     "    raise",
     "",
   ].join("\n");
-  writeFileSync(join(directory, "qdevbot_startup.py"), startup, { encoding: "utf8", mode: 0o600 });
+  const startupPath = join(directory, "qdevbot_startup.py");
+  writeFileSync(startupPath, startup, { encoding: "utf8", mode: 0o600 });
+  applyPrivateMode(startupPath, 0o600);
   return createHash("sha256").update(startup).digest("hex");
 }
 
@@ -2607,8 +2617,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       validateCandidatePaths();
 
       const createDirectory = (path: string, recursive = false): void => {
-        if (lstatIfPresent(path)) return;
+        if (lstatIfPresent(path)) {
+          applyPrivateMode(path, 0o700);
+          return;
+        }
         mkdirSync(path, { recursive, mode: 0o700 });
+        applyPrivateMode(path, 0o700);
         createdPaths.push({
           path,
           identity: runtimeFilesystemIdentity(path, path),
@@ -2621,7 +2635,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         replacedFiles.push({
           path,
           bytes: readFileSync(path),
-          mode: Number(entry.mode) & 0o777,
+          mode: process.platform === "win32" ? 0o600 : Number(entry.mode) & 0o777,
           identity: runtimeFilesystemIdentity(path, path),
         });
         return true;
@@ -2688,7 +2702,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         0o600,
       );
       try {
-        fchmodSync(docManagerSettingsFd, 0o600);
+        applyPrivateDescriptorMode(requestedDocManagerSettingsFile, docManagerSettingsFd, 0o600);
         writeFileSync(docManagerSettingsFd, `${JSON.stringify({ autosave: true, autosaveInterval: 1 }, null, 2)}\n`, { encoding: "utf8" });
       } finally {
         closeSync(docManagerSettingsFd);
@@ -2726,7 +2740,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         0o600,
       );
       try {
-        fchmodSync(configFd, 0o600);
+        applyPrivateDescriptorMode(requestedConfigPath, configFd, 0o600);
         writeFileSync(configFd, `${lines.join("\n")}\n`, { encoding: "utf8" });
       } finally {
         closeSync(configFd);
@@ -2749,7 +2763,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND,
         0o600,
       );
-      fchmodSync(logFd, 0o600);
+      applyPrivateDescriptorMode(requestedLogPath, logFd, 0o600);
       rememberCreatedFile(requestedLogPath, logExisted);
       const childEnvironment: NodeJS.ProcessEnv = {
         ...platformSystemEnvironment(process.env.HOME ?? process.env.USERPROFILE),
@@ -2906,7 +2920,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         }
         if (!sameRuntimeFilesystemIdentity(currentIdentity, replacement.identity)) continue;
         writeFileSync(replacement.path, replacement.bytes, { mode: replacement.mode });
-        chmodSync(replacement.path, replacement.mode);
+        applyPrivateMode(replacement.path, replacement.mode);
       }
       for (const created of createdPaths.reverse()) {
         const entry = lstatIfPresent(created.path);

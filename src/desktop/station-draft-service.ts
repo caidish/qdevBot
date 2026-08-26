@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -44,7 +43,7 @@ import {
   resolveSelectedPythonLayout,
 } from "./runtime-environment-service.js";
 import { buildStationImportTemplate } from "./station-yaml-builder-service.js";
-import { isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
+import { applyPrivateMode, isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
 import { WindowsPinnedDirectory, type WindowsFileHandle } from "./windows-handle-filesystem.js";
 
 const execFileAsync = promisify(execFile);
@@ -192,7 +191,7 @@ function copyPinnedExecutable(
       createHash("sha256").update(bytes.subarray(0, offset)).digest("hex") !== evidence.executableSha256
     ) throw new Error("Fingerprinted Python executable changed before QCoDeS validation.");
     writeFileSync(destination, bytes.subarray(0, offset), { flag: "wx", mode: 0o700 });
-    chmodSync(destination, 0o700);
+    applyPrivateMode(destination, 0o700);
   } finally {
     closeSync(descriptor);
   }
@@ -570,11 +569,14 @@ export class DesktopStationDraftService {
     const layout = resolveSelectedPythonLayout(pythonPath);
     const environmentRoot = layout.prefixRealPath;
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-schema-"));
+    applyPrivateMode(root, 0o700);
     const stationPath = join(root, "station.yaml");
     const workerPythonPath = join(root, "fingerprinted-python");
     const isolatedHome = join(root, "home");
     mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
     writeFileSync(stationPath, stationYaml, { encoding: "utf8", mode: 0o600 });
+    applyPrivateMode(isolatedHome, 0o700);
+    applyPrivateMode(stationPath, 0o600);
     const copyExecutable = typeof runtimeOverride === "object" && !layout.managedRelocatable && process.platform !== "win32";
     const pinExecutable = typeof runtimeOverride === "object" && !layout.managedRelocatable && process.platform === "win32";
     const executablePath = copyExecutable ? workerPythonPath : layout.invocationPath;
@@ -667,10 +669,13 @@ export class DesktopStationDraftService {
     const layout = resolveSelectedPythonLayout(pythonPath);
     const environmentRoot = layout.prefixRealPath;
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-sanitize-"));
+    applyPrivateMode(root, 0o700);
     const sourcePath = join(root, "station.yaml");
     const isolatedHome = join(root, "home");
     mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
     writeFileSync(sourcePath, stationYaml, { encoding: "utf8", mode: 0o600 });
+    applyPrivateMode(isolatedHome, 0o700);
+    applyPrivateMode(sourcePath, 0o600);
     const script = [
       ...isolatedPythonEnvironmentBootstrap(2, layout.managedRelocatable),
       "import io, sys",
@@ -761,8 +766,10 @@ export class DesktopStationDraftService {
         const layout = resolveSelectedPythonLayout(pythonPath);
         const environmentRoot = layout.prefixRealPath;
         root = mkdtempSync(join(tmpdir(), "qdevbot-station-source-info-"));
+        applyPrivateMode(root, 0o700);
         const isolatedHome = join(root, "home");
         mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
+        applyPrivateMode(isolatedHome, 0o700);
         const result = await execFileAsync(layout.invocationPath, ["-I", "-S", "-B", "-c", [
           ...isolatedPythonEnvironmentBootstrap(1, layout.managedRelocatable),
           "import hashlib, json, pathlib, qcodes, sys",

@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -20,7 +19,7 @@ import type {
 } from "./station-profile-revision-service.js";
 import type { DesktopStationValueV1 } from "./station-yaml-builder-service.js";
 import { DesktopOperationLedger } from "./operation-ledger.js";
-import { isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
+import { applyPrivateMode, isolatedExecutablePath, platformSystemEnvironment } from "./platform-filesystem.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -318,10 +317,11 @@ export class DesktopStationDriverConnectivityRunner {
 
   private async runWorker(input: ReturnType<DesktopStationDriverConnectivityRunner["normalize"]>): Promise<string> {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-driver-connectivity-")));
-    chmodSync(root, 0o700);
+    applyPrivateMode(root, 0o700);
     const workerPath = join(root, "worker.py");
     const requestPath = join(root, "request.json");
     writeFileSync(workerPath, WORKER, { encoding: "utf8", mode: 0o600 });
+    applyPrivateMode(workerPath, 0o600);
     const request: Record<string, unknown> = {
       artifactKind: input.artifactKind,
       moduleName: input.moduleName,
@@ -333,6 +333,7 @@ export class DesktopStationDriverConnectivityRunner {
     if (input.artifactKind === "source") {
       const sourcePath = join(root, `${basename(input.moduleName.replaceAll(".", "_"))}.py`);
       writeFileSync(sourcePath, input.source, { encoding: "utf8", mode: 0o600 });
+      applyPrivateMode(sourcePath, 0o600);
       request.sourcePath = sourcePath;
       request.sourceSha256 = input.sourceSha256;
     } else {
@@ -340,6 +341,7 @@ export class DesktopStationDriverConnectivityRunner {
       request.moduleSourceSha256 = input.moduleSourceSha256;
     }
     writeFileSync(requestPath, `${JSON.stringify(request)}\n`, { encoding: "utf8", mode: 0o600 });
+    applyPrivateMode(requestPath, 0o600);
     try {
       return await new Promise<string>((resolvePromise, rejectPromise) => {
         const child = spawn(input.pythonPath, ["-I", "-S", "-B", workerPath, requestPath], {

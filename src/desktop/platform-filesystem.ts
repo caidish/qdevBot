@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, type Stats } from "node:fs";
 import { posix, win32 } from "node:path";
 import { applyWindowsPrivateAcl, readWindowsPrivateAcl } from "./windows-private-acl.js";
 
@@ -19,6 +19,13 @@ export function applyPrivateMode(path: string, mode: number): void {
   }
   if (mode !== 0o600 && mode !== 0o700) throw new Error(`Windows private ACL cannot represent mode ${mode.toString(8)}.`);
   applyWindowsPrivateAcl(path, mode === 0o700);
+}
+
+/** Keep POSIX permission changes bound to the opened file while routing
+ * Windows through its real DACL implementation, where mode bits are inert. */
+export function applyPrivateDescriptorMode(path: string, descriptor: number, mode: number): void {
+  if (process.platform === "win32") applyPrivateMode(path, mode);
+  else fchmodSync(descriptor, mode);
 }
 
 export function hasCurrentUserOwnership(info: Stats, path?: string): boolean {

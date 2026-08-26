@@ -179,7 +179,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     const provider = service({ storagePath });
     const inventory = await provider.inspectInstalledPackage(input);
 
-    expect(inventory).toMatchObject({
+    expect(inventory, JSON.stringify(inventory)).toMatchObject({
       schemaVersion: "qdevbot.station-driver-package-capability/1",
       artifactKind: "installed-package",
       driverRevisionId: input.driver.driverRevisionId,
@@ -416,7 +416,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
 
     const inventory = await service().inspect(inspection(source));
 
-    expect(inventory.observationStatus).toBe("observed");
+    expect(inventory.observationStatus, JSON.stringify(inventory)).toBe("observed");
     expect(inventory.failureCode).toBeUndefined();
     expect(inventory.suggestedParameterPaths).toContain("reading");
     expect(inventory.attempts).toEqual([]);
@@ -554,7 +554,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     expect(inventory.complete).toBe(false);
     expect(inventory.runtimeVerified).toBe(false);
     expect(inventory.allowedParameterPaths).toEqual([]);
-    expect(inventory.attempts.map((attempt) => attempt.kind)).toEqual(expect.arrayContaining([
+    expect(inventory.attempts.map((attempt) => attempt.kind), JSON.stringify(inventory)).toEqual(expect.arrayContaining([
       "file-read", "device", "network", "subprocess", "dynamic-code",
     ]));
     expect(() => service().requireAllowedParameterPaths(inventory)).toThrow(/untrusted/i);
@@ -673,7 +673,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
       await new Promise<void>((resolvePromise) => listener.close(() => resolvePromise()));
     }
 
-    expect(inventory.observationStatus).toBe("observed");
+    expect(inventory.observationStatus, JSON.stringify(inventory)).toBe("observed");
     expect(inventory.instrumentInstantiated).toBe(true);
     expect(inventory.suggestedParameterPaths).toContain("sandbox_observed");
     expect(inventory.trustedInventoryCompletion).toBe(false);

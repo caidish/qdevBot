@@ -1,5 +1,4 @@
 import {
-  chmodSync,
   closeSync,
   copyFileSync,
   existsSync,
@@ -36,7 +35,7 @@ import {
   simulatedStationControlDescriptor,
 } from "./simulated-station-provider.js";
 import type { DesktopImportedDriverCandidate } from "./station-import-preparation-service.js";
-import { fsyncDirectory, fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
+import { applyPrivateMode, fsyncDirectory, fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
 
 export interface DesktopFrozenDriverSource {
   relativePath: string;
@@ -362,7 +361,7 @@ export class DesktopStationRegistry {
     this.driverExecutionAuthorizationReceiptVerifier = options.driverExecutionAuthorizationReceiptVerifier ?? null;
     this.driverExecutionAuthorizationRuntimeVerifier = options.driverExecutionAuthorizationRuntimeVerifier ?? null;
     mkdirSync(registryPath, { recursive: true, mode: 0o700 });
-    chmodSync(registryPath, 0o700);
+    applyPrivateMode(registryPath, 0o700);
     this.recoverDeadTemporaryProfiles();
     this.recoverIncompleteProfiles();
   }
@@ -689,9 +688,11 @@ export class DesktopStationRegistry {
     let finalDirectoryCreated = false;
     let recordPublished = false;
     mkdirSync(temporaryPath, { recursive: false, mode: 0o700 });
+    applyPrivateMode(temporaryPath, 0o700);
     try {
       const profilePath = join(temporaryPath, "station.yaml");
       writeFileSync(profilePath, input.stationYaml, { encoding: "utf8", mode: 0o600 });
+      applyPrivateMode(profilePath, 0o600);
       fsyncFile(profilePath);
       let controlDescriptorPath: string | undefined;
       let controlDescriptorHash: string | undefined;
@@ -700,6 +701,7 @@ export class DesktopStationRegistry {
         const descriptorText = `${JSON.stringify(input.controlDescriptor, null, 2)}\n`;
         controlDescriptorPath = join(temporaryPath, "station.control.json");
         writeFileSync(controlDescriptorPath, descriptorText, { encoding: "utf8", mode: 0o600 });
+        applyPrivateMode(controlDescriptorPath, 0o600);
         fsyncFile(controlDescriptorPath);
         controlDescriptorHash = hashText(descriptorText);
         safetyProvider = descriptorIdentity(input.controlDescriptor);
@@ -708,7 +710,9 @@ export class DesktopStationRegistry {
         const relativePath = safeDriverRelativePath(driver.relativePath);
         const path = join(temporaryPath, "drivers", relativePath);
         mkdirSync(join(temporaryPath, "drivers"), { recursive: true, mode: 0o700 });
+        applyPrivateMode(join(temporaryPath, "drivers"), 0o700);
         writeFileSync(path, driver.source, { encoding: "utf8", mode: 0o600 });
+        applyPrivateMode(path, 0o600);
         fsyncFile(path);
         return {
           relativePath,
@@ -749,6 +753,7 @@ export class DesktopStationRegistry {
         flag: "wx",
         mode: 0o600,
       });
+      applyPrivateMode(transactionPath, 0o600);
       transactionCreated = true;
       fsyncFile(transactionPath);
       fsyncDirectory(this.registryPath);
@@ -757,6 +762,7 @@ export class DesktopStationRegistry {
       // mkdir is the portable no-replace reservation on macOS. A plain rename
       // would silently replace an empty directory or dangling symlink.
       mkdirSync(stationPath, { recursive: false, mode: 0o700 });
+      applyPrivateMode(stationPath, 0o700);
       finalDirectoryCreated = true;
       fsyncDirectory(stationPath);
       fsyncDirectory(this.registryPath);
@@ -1119,16 +1125,21 @@ export class DesktopStationRegistry {
     const snapshotId = randomUUID();
     const snapshotPath = join(projectPath, ".qdevbot", "station-snapshots", snapshotId);
     mkdirSync(snapshotPath, { recursive: true, mode: 0o700 });
+    applyPrivateMode(snapshotPath, 0o700);
     const profilePath = join(snapshotPath, "station.yaml");
     const controlDescriptorPath = join(snapshotPath, "station.control.json");
     const manifestPath = join(snapshotPath, "snapshot.json");
     copyFileSync(station.profilePath, profilePath);
     copyFileSync(station.controlDescriptorPath, controlDescriptorPath);
+    applyPrivateMode(profilePath, 0o600);
+    applyPrivateMode(controlDescriptorPath, 0o600);
     const driverSources = (station.driverSources ?? []).map((driver) => {
       const relativePath = safeDriverRelativePath(driver.relativePath);
       const path = join(snapshotPath, "drivers", relativePath);
       mkdirSync(join(snapshotPath, "drivers"), { recursive: true, mode: 0o700 });
+      applyPrivateMode(join(snapshotPath, "drivers"), 0o700);
       copyFileSync(driver.path, path);
+      applyPrivateMode(path, 0o600);
       return { relativePath, path, sha256: driver.sha256 };
     });
     const endpoint = { url: runtime.endpoint.url, transport: runtime.endpoint.transport, local: runtime.endpoint.local };
@@ -1157,14 +1168,16 @@ export class DesktopStationRegistry {
         ? structuredClone(station.driverExecutionAuthorizationReceipt) : undefined,
     };
     writeFileSync(manifestPath, `${JSON.stringify(snapshot, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    applyPrivateMode(manifestPath, 0o600);
     return snapshot;
   }
 
   private writeRecord(stationPath: string, record: DesktopStationRecord): void {
     mkdirSync(stationPath, { recursive: true, mode: 0o700 });
+    applyPrivateMode(stationPath, 0o700);
     const path = join(stationPath, "station.json");
     writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    chmodSync(path, 0o600);
+    applyPrivateMode(path, 0o600);
     fsyncFile(path);
     fsyncDirectory(stationPath);
   }
@@ -1174,8 +1187,10 @@ export class DesktopStationRegistry {
     const temporary = join(stationPath, `.station.json.${process.pid}.${randomUUID()}.tmp`);
     try {
       writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      applyPrivateMode(temporary, 0o600);
       fsyncFile(temporary);
       renameReplaceSync(temporary, target);
+      applyPrivateMode(target, 0o600);
       fsyncDirectory(stationPath);
     } catch (error) {
       rmSync(temporary, { force: true });
