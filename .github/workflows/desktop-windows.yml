@@ -62,6 +62,7 @@ jobs:
         run: |
           python -m pip check
           python -c "from fastmcp import FastMCP; from instrmcp.servers.jupyter_qcodes.mcp_server import JupyterMCPServer; print(FastMCP.__module__, JupyterMCPServer.__module__)"
+          python -I -S -c "import pathlib, sys, sysconfig; sys.path.extend(str(pathlib.Path(sysconfig.get_path(name)).resolve()) for name in ('purelib', 'platlib')); from fastmcp import FastMCP; from instrmcp.servers.jupyter_qcodes.mcp_server import JupyterMCPServer; print(FastMCP.__module__, JupyterMCPServer.__module__)"
 
       - name: Install dependencies
         env:
