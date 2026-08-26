@@ -497,9 +497,10 @@ def read_pinned_source(path, expected_hash, limit):
     flags = os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NOFOLLOW', 0)
     descriptor = os.open(path, flags)
     try:
-        pinned_path = descriptor_path(descriptor)
-        if os.path.normcase(os.path.abspath(pinned_path)) != os.path.normcase(os.path.abspath(path)):
-            raise ValueError('package module descriptor escaped reviewed path')
+        if os.name != 'nt':
+            pinned_path = descriptor_path(descriptor)
+            if os.path.normcase(os.path.abspath(pinned_path)) != os.path.normcase(os.path.abspath(path)):
+                raise ValueError('package module descriptor escaped reviewed path')
         before = os.fstat(descriptor)
         if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size < 1 or before.st_size > limit:
             raise ValueError('unsafe package module input')
@@ -596,6 +597,15 @@ def diagnostic_operation(operation, target=None):
     scope = target_scope(target) if target is not None else 'none'
     return (operation + ':' + scope + ':' + module)[:80]
 
+def diagnostic_library(operation, target):
+    try:
+        raw = os.fsdecode(os.fspath(target))
+        form = 'absolute' if os.path.isabs(raw) else 'bare'
+        basename_hash = target_hash(os.path.basename(raw))[:12]
+    except (TypeError, ValueError, OSError):
+        form, basename_hash = 'invalid', 'invalid'
+    return (diagnostic_operation(operation, target) + ':' + form + ':' + basename_hash)[:80]
+
 def record(kind, operation, target=None):
     global attempts_truncated
     if len(attempts) < 64:
@@ -678,7 +688,7 @@ def audit(event, args):
     elif event == 'ctypes.dlopen':
         target = args[0] if args else None
         if target is not None and not within_allowed(target) and not windows_system_library(target) and not str(target).startswith(('/System/', '/usr/lib/')):
-            record('external-io', event, target)
+            record('external-io', diagnostic_library(event, target), target)
 
 sys.addaudithook(audit)
 
