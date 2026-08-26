@@ -563,7 +563,7 @@ protocol = os.fdopen(os.dup(1), 'w', encoding='utf-8', closefd=True)
 allowed_roots = tuple(os.path.abspath(value) for value in request['allowedReadRoots'])
 allowed_devices = ('/dev/null', '/dev/random', '/dev/urandom', '/dev/zero') if os.name != 'nt' else (os.path.abspath(os.devnull),)
 windows_system_roots = tuple(os.path.abspath(value) for value in (os.environ.get('SystemRoot'), os.environ.get('WINDIR')) if value)
-windows_system_libraries = frozenset(('advapi32', 'bcrypt', 'kernel32', 'msvcrt', 'ntdll', 'ole32', 'shell32', 'user32', 'ws2_32'))
+windows_system_libraries = frozenset(('advapi32', 'bcrypt', 'kernel32', 'msvcrt', 'ntdll', 'ole32', 'shell32', 'tzres', 'user32', 'ws2_32'))
 attempts, issues = [], []
 attempts_truncated = False
 phase = 'driver-import'
