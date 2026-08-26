@@ -435,11 +435,30 @@ def hash_file(path, limit):
     before = candidate.lstat()
     if candidate.is_symlink() or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
         raise ValueError('unsafe input')
-    digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
-    after = candidate.lstat()
-    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+    if os.name != 'nt':
+        digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        after = candidate.lstat()
+        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+            raise ValueError('input changed')
+        return str(candidate.resolve(strict=True)), digest
+    descriptor = os.open(candidate, os.O_RDONLY)
+    try:
+        opened_before = os.fstat(descriptor)
+        chunks, remaining = [], opened_before.st_size + 1
+        while remaining > 0:
+            chunk = os.read(descriptor, min(remaining, 65536))
+            if not chunk: break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b''.join(chunks)
+        opened_after = os.fstat(descriptor)
+        named_after = candidate.lstat()
+    finally:
+        os.close(descriptor)
+    def identity(value): return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+    if len(raw) != before.st_size or identity(before) != identity(opened_before) or identity(before) != identity(opened_after) or identity(before) != identity(named_after):
         raise ValueError('input changed')
-    return str(candidate.resolve(strict=True)), digest
+    return os.path.abspath(os.fspath(candidate)), hashlib.sha256(raw).hexdigest()
 
 def descriptor_path(descriptor):
     if os.name != 'nt':
