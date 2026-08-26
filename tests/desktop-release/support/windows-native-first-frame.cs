@@ -222,8 +222,15 @@ internal static class QDevBotWindowsFrameCapture
         }
         Emit(new { kind = "capture-stop", unixMs = UnixMs(), monotonicNs = MonotonicNs() });
         foreach (var frame in frames) Emit(new {
-            kind = "frame", frame.ordinal, frame.capturedAtUnixMs, frame.capturedAtMonotonicNs,
-            frame.windowNumber, frame.visualText, frame.pixelVariance, frame.sampledColors, frame.blank,
+            kind = "frame",
+            ordinal = frame.ordinal,
+            capturedAtUnixMs = frame.capturedAtUnixMs,
+            capturedAtMonotonicNs = frame.capturedAtMonotonicNs,
+            windowNumber = frame.windowNumber,
+            visualText = frame.visualText,
+            pixelVariance = frame.pixelVariance,
+            sampledColors = frame.sampledColors,
+            blank = frame.blank,
         });
         if (!process.HasExited) { process.CloseMainWindow(); if (!process.WaitForExit(5000)) process.Kill(); }
         return frames.Count == 0 ? 68 : 0;

@@ -31,7 +31,7 @@ function compile(source: string, references: string[]): string {
     ...references.map((reference) => `/reference:${reference}`),
     `/out:${output}`,
     source,
-  ], { stdio: "pipe", timeout: 60_000 });
+  ], { encoding: "utf8", stdio: "pipe", timeout: 60_000 });
   return output;
 }
 
@@ -87,7 +87,8 @@ describe("Windows packaged release evidence helpers", () => {
     expect(windowsProcessTable().some((row) => row.pid === process.pid)).toBe(true);
     expect(windowsProcessPerformanceTable().some((row) => row.pid === process.pid)).toBe(true);
     const security = windowsProcessSecurityInventory(process.pid);
-    expect(security.some((row) => row.pid === process.pid && row.environment.includes("SystemRoot="))).toBe(true);
+    expect(security.some((row) => row.pid === process.pid
+      && row.environment.split("\0").some((entry) => /^SystemRoot=/i.test(entry)))).toBe(true);
     expect(windowsAccessibilitySnapshot(process.pid)).toEqual([]);
     expect(typeof windowsNotificationCenterIsOpen()).toBe("boolean");
   });
