@@ -100,7 +100,11 @@ function runPowerShell(script, environment, additions = {}) {
   const directory = mkdtempSync(join(tmpdir(), "qdevbot-authenticode-"));
   const scriptPath = join(directory, "command.ps1");
   try {
-    writeFileSync(scriptPath, script, { encoding: "utf8", mode: 0o600 });
+    writeFileSync(scriptPath, [
+      "$ErrorActionPreference = 'Stop'",
+      "Import-Module Microsoft.PowerShell.Security -ErrorAction Stop",
+      script,
+    ].join("\n"), { encoding: "utf8", mode: 0o600 });
     return execFileSync(powershellExecutable(environment), [
       "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath,
     ], {
