@@ -52,6 +52,7 @@ import { DesktopStationProfileRevisionService } from "../../src/desktop/station-
 import { DesktopStationPromotionService } from "../../src/desktop/station-promotion-service.js";
 import { inspectInstalledPackageDriverWithoutImport } from "../../src/desktop/installed-package-driver-service.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
+import { applyPrivateMode } from "../../src/desktop/platform-filesystem.js";
 import type { DesktopDriverProbeSandbox } from "../../src/desktop/macos-driver-probe-sandbox.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
 import {
@@ -6101,8 +6102,9 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
       join(configDirectory, "station-safety", "providers"),
       join(configDirectory, "station-safety", "providers", providerId),
       providerRoot,
-    ]) chmodSync(path, 0o700);
+    ]) applyPrivateMode(path, 0o700);
     writeFileSync(join(providerRoot, "provider.mjs"), providerSource, { mode: 0o600 });
+    applyPrivateMode(join(providerRoot, "provider.mjs"), 0o600);
     writeFileSync(join(providerRoot, "manifest.json"), JSON.stringify({
       schemaVersion: "qdevbot.station-safety-provider-package/1",
       providerId,
@@ -6112,6 +6114,7 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
       entrypoint: "provider.mjs",
       reviewed: true,
     }), { mode: 0o600 });
+    applyPrivateMode(join(providerRoot, "manifest.json"), 0o600);
 
     await expect(authorizationDriver.authorizeStationSafetyProvider(snapshot.snapshotId, {
       confirmed: true,
@@ -6750,8 +6753,8 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
         pid?: unknown;
         code?: unknown;
         argv?: unknown;
-        executable?: { path: string; dev: string; ino: string; mode: number; size: number; sha256: string };
-        parkedExecutable?: { path: string; dev: string; ino: string; mode: number; size: number; sha256: string };
+        executable?: { path: string; dev: string; ino: string; mode: number; size: number; sha256: string; format: string };
+        parkedExecutable?: { path: string; dev: string; ino: string; mode: number; size: number; sha256: string; format: string };
       }>(fakeRuntime.validationJournalPath);
       expect.soft(validationJournal.map((event) => event.phase)).toEqual([
         "validation-started",
@@ -6779,9 +6782,14 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
         mode: validatedExecutable?.mode,
         size: validatedExecutable?.size,
         sha256: validatedExecutable?.sha256,
+        format: validatedExecutable?.format,
       });
-      expect.soft((validatedExecutable?.mode ?? 0) & 0o111, "the executable that completed isolated validation was executable")
-        .not.toBe(0);
+      if (process.platform === "win32") {
+        expect.soft(validatedExecutable?.format, "the executable that completed isolated validation was a PE image").toBe("MZ");
+      } else {
+        expect.soft((validatedExecutable?.mode ?? 0) & 0o111, "the executable that completed isolated validation was executable")
+          .not.toBe(0);
+      }
       expect.soft(installedReplacement).toMatchObject({
         path: fakeRuntime.pythonPath,
         mode: expect.any(Number),
@@ -6789,8 +6797,12 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
       });
       expect.soft(installedReplacement?.ino).not.toBe(validatedExecutable?.ino);
       expect.soft(installedReplacement?.sha256).not.toBe(validatedExecutable?.sha256);
-      expect.soft((installedReplacement?.mode ?? 0) & 0o111, "the later server spawn must target the installed non-executable inode")
-        .toBe(0);
+      if (process.platform === "win32") {
+        expect.soft(installedReplacement?.format, "the later server spawn must target the installed non-PE inode").not.toBe("MZ");
+      } else {
+        expect.soft((installedReplacement?.mode ?? 0) & 0o111, "the later server spawn must target the installed non-executable inode")
+          .toBe(0);
+      }
       const spawnedChildren = jsonLines<{ pid: number; configPath: string }>(fakeRuntime.spawnLedgerPath);
       const consumedConfigs = jsonLines<{ pid: number; configPath: string }>(fakeRuntime.consumptionLedgerPath);
       const servedRequests = jsonLines<{ pid: number; method: string; path: string }>(fakeRuntime.requestLedgerPath);
@@ -6803,9 +6815,13 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
       expect.soft(exactFilesystemManifest(projectA), "failed startup must preserve the exact Project A tree").toEqual(projectABefore);
       expect.soft(existsSync(runtimeA), "failed startup must not commit a Project A runtime/kernel tree").toBe(false);
       if (probeExit.status !== 0 || probeExit.signal !== null || probeExit.error) {
-        expect.soft(probeExit.stderr).toMatch(/EACCES|permission denied|spawn .* error/i);
+        expect.soft(probeExit.stderr).toMatch(/EACCES|permission denied|ENOEXEC|EINVAL|UNKNOWN|spawn .* error|valid Win32/i);
         expect.soft(existsSync(fakeRuntime.parkedExecutablePath), "the crash branch must expose the staged executable replacement").toBe(true);
-        expect.soft(lstatSync(fakeRuntime.pythonPath).mode & 0o111, "the replacement executable must be non-executable").toBe(0);
+        if (process.platform === "win32") {
+          expect.soft(readFileSync(fakeRuntime.pythonPath).subarray(0, 2).toString("ascii"), "the replacement must not be a PE image").not.toBe("MZ");
+        } else {
+          expect.soft(lstatSync(fakeRuntime.pythonPath).mode & 0o111, "the replacement executable must be non-executable").toBe(0);
+        }
       }
 
       expect({ status: probeExit.status, signal: probeExit.signal, error: probeExit.error, stderr: probeExit.stderr })
@@ -6887,7 +6903,11 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
       expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
       expect.soft(existsSync(runtimeA)).toBe(false);
       expect.soft(existsSync(fakeRuntime.parkedExecutablePath)).toBe(false);
-      expect.soft(lstatSync(fakeRuntime.pythonPath).mode & 0o111).not.toBe(0);
+      if (process.platform === "win32") {
+        expect.soft(readFileSync(fakeRuntime.pythonPath).subarray(0, 2).toString("ascii")).toBe("MZ");
+      } else {
+        expect.soft(lstatSync(fakeRuntime.pythonPath).mode & 0o111).not.toBe(0);
+      }
     } finally {
       if (existsSync(fakeRuntime.parkedExecutablePath)) {
         if (existsSync(fakeRuntime.pythonPath)) rmSync(fakeRuntime.pythonPath);

@@ -232,6 +232,8 @@ describe("native Code OSS release support", () => {
     expect(fixtureSource).toContain("discoverPrimaryWorkbenchFrame(appWindow)");
     expect(fixtureSource).toContain("discoverNestedJupyterLabFrame(qdevbotWebview");
     expect(fixtureSource).toContain("API[_-]?KEY");
+    expect(fixtureSource).toContain("PASS(?:WORD|PHRASE)");
+    expect(fixtureSource).toContain("PRIVATE[_-]?KEY|PFX");
     expect(fixtureSource).toContain("INSTRMCP_PATH");
     expect(fixtureSource).toContain("HOME: releaseHome");
     expect(fixtureSource).toContain("!stillOwned && !processExists(supervisor.pid)");
@@ -243,6 +245,19 @@ describe("native Code OSS release support", () => {
     expect(boundarySource).toContain('.replace(/ --remote-debugging-port=0\\b/g, "")');
     expect(boundarySource).toContain("--inspect(?:-brk)?(?:=|\\s|$)");
     expect(boundarySource).toContain("--remote-debugging-port(?:=|\\s|$)");
+  });
+
+  it("counts Windows Electron application roots by ancestry rather than executable reuse", () => {
+    const source = readFileSync(new URL("../../desktop-release/e2e/cold-deep-link.spec.ts", import.meta.url), "utf8");
+    expect(source).toContain("const packagedPids = new Set(rows.map((row) => row.pid))");
+    expect(source).toContain("!packagedPids.has(row.ppid)");
+  });
+
+  it("excludes only installer-generated pywin32 bytecode from RECORD launch evidence", () => {
+    const source = readFileSync(new URL("../../../src/desktop/local-runtime-driver.ts", import.meta.url), "utf8");
+    expect(source).toContain("item_path.endswith('.pyc') and '__pycache__' in item_parts");
+    expect(source).toContain("if generated_bytecode: continue");
+    expect(source).toContain("pywin32 launch file is not hash-bound in RECORD: ' + item_path");
   });
 
   it("attests a continuous first-frame stream without treating an unchanged display as a missing frame", () => {

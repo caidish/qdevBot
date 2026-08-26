@@ -9,6 +9,13 @@ name: Desktop Windows source port
 # private, so Actions minutes are metered and Windows bills at a higher rate.
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Windows gate to execute
+        required: true
+        default: source
+        type: choice
+        options: [source, L4, L5, L6, L7]
   push:
     branches: [codex/qdevbot-desktop-windows]
   pull_request:
@@ -23,6 +30,7 @@ concurrency:
 
 jobs:
   contract:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'source'
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -188,6 +196,7 @@ jobs:
   # uploaded as JSON — read the artifact, never the step conclusion, because
   # continue-on-error reports a failed step as "success".
   survey:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'source'
     name: survey ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     continue-on-error: true
@@ -255,3 +264,10 @@ jobs:
           name: survey-${{ matrix.os }}
           path: vitest-survey.json
           if-no-files-found: warn
+
+  packaged:
+    if: github.event_name == 'workflow_dispatch' && inputs.target != 'source'
+    uses: ./.github/workflows/desktop-windows-packaged.yml
+    with:
+      level: ${{ inputs.target }}
+    secrets: inherit

@@ -289,8 +289,25 @@ public static class QDevBotQuitShortcut {
   [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort key; public ushort scan; public uint flags; public uint time; public IntPtr extra; }
   [DllImport("user32.dll", SetLastError=true)] private static extern uint SendInput(uint count, INPUT[] inputs, int size);
   [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+  [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint source, uint target, bool attach);
+  [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr window);
+  [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
   public static void Send(IntPtr window) {
-    if (!SetForegroundWindow(window)) throw new System.ComponentModel.Win32Exception("Could not focus the exact QDevBot window.");
+    uint ignored;
+    IntPtr foreground = GetForegroundWindow();
+    uint foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out ignored);
+    uint currentThread = GetCurrentThreadId();
+    bool attached = foregroundThread != 0 && foregroundThread != currentThread && AttachThreadInput(currentThread, foregroundThread, true);
+    try {
+      BringWindowToTop(window);
+      SetForegroundWindow(window);
+      System.Threading.Thread.Sleep(100);
+      if (GetForegroundWindow() != window) throw new System.ComponentModel.Win32Exception("Could not focus the exact QDevBot window.");
+    } finally {
+      if (attached) AttachThreadInput(currentThread, foregroundThread, false);
+    }
     INPUT[] values = new INPUT[4];
     values[0].type = values[1].type = values[2].type = values[3].type = 1;
     values[0].U.keyboard.key = 0x11;

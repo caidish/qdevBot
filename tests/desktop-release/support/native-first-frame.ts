@@ -331,7 +331,7 @@ struct QDevBotContinuousCaptureMain {
 function sanitizedEnvironment(home: string): Record<string, string> {
   const environment = Object.fromEntries(Object.entries(process.env).filter(([name, value]) => (
     value !== undefined
-    && !/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name)
+    && !/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL|PASS(?:WORD|PHRASE)|PRIVATE[_-]?KEY|PFX)/i.test(name)
     && !/^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE)$/.test(name)
     && !/^QDEVBOT_/.test(name)
   ))) as Record<string, string>;

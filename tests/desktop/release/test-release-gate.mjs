@@ -231,9 +231,11 @@ test("registry validation keeps package and credentials at their real boundaries
   packageLie.suites.find((entry) => entry.id === "native-package").packageRequired = false;
   assert.match(validateReleaseRegistry(packageLie, repoRoot).errors.join("\n"), /packageRequired must be true/);
 
-  const credentialLeak = clone();
-  credentialLeak.suites.find((entry) => entry.id === "contracts").environment = { OPENAI_API_KEY: "unsafe" };
-  assert.match(validateReleaseRegistry(credentialLeak, repoRoot).errors.join("\n"), /credential-like environment is forbidden/);
+  for (const name of ["OPENAI_API_KEY", "QDEVBOT_AUTHENTICODE_PFX", "QDEVBOT_AUTHENTICODE_PFX_PASSWORD", "SSH_PRIVATE_KEY"]) {
+    const credentialLeak = clone();
+    credentialLeak.suites.find((entry) => entry.id === "contracts").environment = { [name]: "unsafe" };
+    assert.match(validateReleaseRegistry(credentialLeak, repoRoot).errors.join("\n"), /credential-like environment is forbidden/);
+  }
 
   for (const name of ["NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "ELECTRON_RUN_AS_NODE"]) {
     const injection = clone();

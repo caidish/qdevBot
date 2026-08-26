@@ -40,6 +40,26 @@ afterEach(() => {
 });
 
 describe("Windows packaged release evidence helpers", () => {
+  it("runs packaged gates against the installer-owned application and manifest", () => {
+    const source = readFileSync(new URL("../../.github/workflows/desktop-windows-packaged.yml", import.meta.url), "utf8");
+    expect(source).toContain("$app = Join-Path $installRoot 'VSCode-win32-x64'");
+    expect(source).toContain("$manifest = Join-Path $installRoot 'PACKAGE-windows-x64.json'");
+    expect(source).not.toContain("QDEVBOT_DESKTOP_PACKAGE_MANIFEST=$PWD");
+  });
+
+  it("routes registered Windows dispatches into reusable packaged gates without job-wide secrets", () => {
+    const packaged = readFileSync(new URL("../../.github/workflows/desktop-windows-packaged.yml", import.meta.url), "utf8");
+    const registered = readFileSync(new URL("../../.github/workflows/desktop-windows.yml", import.meta.url), "utf8");
+    expect(packaged).toContain("workflow_call:");
+    expect(registered).toContain("uses: ./.github/workflows/desktop-windows-packaged.yml");
+    expect(registered).toContain("secrets: inherit");
+
+    const jobEnvironment = packaged.slice(packaged.indexOf("    env:"), packaged.indexOf("    steps:"));
+    expect(jobEnvironment).not.toMatch(/OPENAI_API_KEY|PFX_PASSWORD|PFX_BASE64|TIMESTAMP_URL/);
+    expect(packaged).toMatch(/name: Build managed runtime and signed installer[\s\S]*?QDEVBOT_AUTHENTICODE_PFX_PASSWORD:[\s\S]*?QDEVBOT_AUTHENTICODE_TIMESTAMP_URL:/);
+    expect(packaged).toMatch(/name: Execute cumulative packaged release gate[\s\S]*?OPENAI_API_KEY:/);
+  });
+
   it("compiles both native x64 evidence readers with only in-box framework assemblies", () => {
     const environmentSource = fileURLToPath(new URL("../desktop-release/support/windows-process-environment.cs", import.meta.url));
     const frameSource = fileURLToPath(new URL("../desktop-release/support/windows-native-first-frame.cs", import.meta.url));

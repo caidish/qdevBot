@@ -20,7 +20,6 @@ import {
   type DesktopManagedRuntimeManifest,
   type DesktopManagedRuntimeProgress,
 } from "../../src/desktop/managed-runtime-service.js";
-import { itPosixOnly } from "./posix-support.js";
 
 const roots: string[] = [];
 
@@ -92,9 +91,17 @@ function makeFixture(options: {
     files["share/marker.txt"] = { venvConfig: ["implementation = CPython"] } as never;
   }
   if (options.escapingLink) {
-    const outsideTarget = "../../../../../../../../../../../../../../../../../../../../etc/hosts";
-    symlinkSync(outsideTarget, join(source, "share", "outside"));
-    files["share/outside"] = { symlink: outsideTarget };
+    if (process.platform === "win32") {
+      const outsideTarget = join(root, "outside-link-target");
+      mkdirSync(outsideTarget);
+      writeFileSync(join(outsideTarget, "marker.txt"), "outside release\n", "utf8");
+      symlinkSync(outsideTarget, join(source, "share", "outside"), "junction");
+      files["share/outside"] = { symlink: "../../outside-link-target" };
+    } else {
+      const outsideTarget = "../../../../../../../../../../../../../../../../../../../../etc/hosts";
+      symlinkSync(outsideTarget, join(source, "share", "outside"));
+      files["share/outside"] = { symlink: outsideTarget };
+    }
   }
 
   const archivePath = join(bundle, "runtime.tar.gz");
@@ -185,17 +192,24 @@ describe("DesktopManagedRuntimeService", () => {
     expect(lstatSync(oldRelease).isDirectory()).toBe(true);
   });
 
-  itPosixOnly("reports a broken activation link as invalid and repairs it only when confirmed", async () => {
+  it("reports a broken activation link as invalid and repairs it only when confirmed", async () => {
     const fixture = makeFixture();
     mkdirSync(dirname(fixture.managedPath), { recursive: true });
-    symlinkSync(join(fixture.root, "missing-release"), fixture.managedPath, "dir");
+    const missingRelease = join(fixture.root, "missing-release");
+    if (process.platform === "win32") {
+      mkdirSync(missingRelease);
+      symlinkSync(missingRelease, fixture.managedPath, "junction");
+      rmSync(missingRelease, { recursive: true });
+    } else {
+      symlinkSync(missingRelease, fixture.managedPath, "dir");
+    }
 
     expect(await fixture.service.status()).toMatchObject({ state: "invalid" });
     await expect(fixture.service.install({ repair: true })).rejects.toThrow(/explicit confirmation/i);
     expect((await fixture.service.install({ repair: true, confirmRepair: true })).state).toBe("ready");
   });
 
-  itPosixOnly("rejects unattested files and links that escape the isolated release", async () => {
+  it("rejects unattested files and links that escape the isolated release", async () => {
     const extraFile = makeFixture({ omitMarkerAttestation: true });
     await expect(extraFile.service.install()).rejects.toThrow(/unattested file/i);
 

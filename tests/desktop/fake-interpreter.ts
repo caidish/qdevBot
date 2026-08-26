@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 /**
  * A fake interpreter a suite can hand to production code and then observe.
@@ -25,6 +26,67 @@ import { join } from "node:path";
  */
 const CSC = "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
 let cachedWindowsShim: Buffer | undefined;
+
+interface FakeWindowsInterpreterDiscovery {
+  prefix: string;
+  scripts: string;
+  pythonVersion: string;
+  paths: string[];
+  external: string[];
+  pywin32: {
+    basePath: string;
+    recordPath: string;
+    recordSha256: string;
+    files: Array<{ path: string; size: number; sha256Base64Url: string }>;
+  };
+}
+
+/** Give Windows fake interpreters the same hash-bound launch layout that the
+ * production driver requires from a real pywin32 installation. */
+function writeFakeWindowsPywin32Layout(directory: string): FakeWindowsInterpreterDiscovery {
+  const files = new Map<string, string>([
+    ["win32/lib/pywin32_bootstrap.py", "# verified fake pywin32 bootstrap\n"],
+    ["Pythonwin/pythonwin.py", "# verified fake Pythonwin module\n"],
+    ["pywin32_system32/pywintypes312.dll", "verified fake pywintypes\n"],
+    ["pywin32_system32/pythoncom312.dll", "verified fake pythoncom\n"],
+    [
+      "pywin32.pth",
+      "# .pth file for the PyWin32 extensions\nwin32\nwin32\\lib\nPythonwin\nimport pywin32_bootstrap\n",
+    ],
+  ]);
+  for (const [relativePath, bytes] of files) {
+    const path = join(directory, ...relativePath.split("/"));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, bytes, "utf8");
+  }
+  const evidenceFiles = [...files].map(([relativePath]) => {
+    const bytes = readFileSync(join(directory, ...relativePath.split("/")));
+    return {
+      path: relativePath,
+      size: bytes.length,
+      sha256Base64Url: createHash("sha256").update(bytes).digest("base64url"),
+    };
+  });
+  const recordPath = join(directory, "pywin32-311.dist-info", "RECORD");
+  mkdirSync(dirname(recordPath), { recursive: true });
+  writeFileSync(recordPath, `${evidenceFiles.map((file) => (
+    `${file.path},sha256=${file.sha256Base64Url},${file.size}`
+  )).join("\n")}\npywin32-311.dist-info/RECORD,,\n`, "utf8");
+  const basePath = realpathSync(directory);
+  return {
+    prefix: basePath,
+    scripts: basePath,
+    pythonVersion: "3.12.12",
+    paths: [basePath],
+    external: [],
+    pywin32: {
+      basePath,
+      recordPath: resolve(recordPath),
+      recordSha256: createHash("sha256").update(readFileSync(recordPath)).digest("hex"),
+      files: evidenceFiles,
+    },
+  };
+}
 
 function shimSource(nodePath: string): string {
   return `using System;
@@ -224,9 +286,11 @@ export function writeFakeInterpreter(directory: string, name: string, body: stri
   const scriptPath = join(directory, `${name}.js`);
   const sourcePath = join(directory, `${name}.cs`);
   const executablePath = join(directory, `${name}.exe`);
+  const discovery = writeFakeWindowsPywin32Layout(directory);
   if (!existsSync(CSC)) throw new Error(`A fake interpreter needs the .NET Framework compiler at ${CSC}.`);
   writeFileSync(scriptPath, [
     `const args = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));`,
+    `const __qdevbotFakeDiscovery = Object.freeze(${JSON.stringify(discovery)});`,
     `const qdevbotInnerPid = process.pid;`,
     `const shimPid = Number(process.env.QDEVBOT_FAKE_INTERPRETER_PID);`,
     `if (Number.isSafeInteger(shimPid) && shimPid > 0) Object.defineProperty(process, "pid", { value: shimPid });`,

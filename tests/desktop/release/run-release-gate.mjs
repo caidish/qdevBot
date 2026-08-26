@@ -16,7 +16,7 @@ import {
 } from "./release-gate-lib.mjs";
 import { verifyDisposableGuiSession } from "./disposable-session.mjs";
 import { verifyObservedProcessTree, verifyPackageEvidence } from "./package-evidence.mjs";
-import { LEVELS, readReleaseRegistry } from "./registry-lib.mjs";
+import { CREDENTIAL_NAME, LEVELS, readReleaseRegistry } from "./registry-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -165,7 +165,7 @@ const injectionNames = new Set([
 function environmentFor(suite, reportPath) {
   const environment = { ...process.env, ...(suite.environment ?? {}) };
   for (const name of Object.keys(environment)) {
-    if (/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name) || injectionNames.has(name)) delete environment[name];
+    if (CREDENTIAL_NAME.test(name) || injectionNames.has(name)) delete environment[name];
   }
   Object.assign(environment, {
     QDEVBOT_RELEASE_SUITE: suite.id,

@@ -395,10 +395,20 @@ function comparableIdentity(value: unknown): unknown {
   if (process.platform !== "win32" || !value || typeof value !== "object") return value;
   const record = value as Record<string, unknown>;
   if (!("dev" in record) || !("ino" in record) || !("canonicalPath" in record)) return value;
+  const reportedPath = String(record.canonicalPath);
+  let canonicalPath = reportedPath;
+  // Python may preserve an 8.3 spelling inherited from TEMP while Node's
+  // native realpath expands it. Resolve only bounded local-drive paths; a
+  // forged/nonexistent path stays unchanged and therefore still fails closed.
+  if (/^[A-Za-z]:[\\/]/.test(reportedPath) && reportedPath.length <= 32_767) {
+    try {
+      canonicalPath = realpathSync.native(reportedPath);
+    } catch {}
+  }
   return {
     ...record,
     dev: (BigInt(String(record.dev)) & 0xffffffffn).toString(),
-    canonicalPath: String(record.canonicalPath).toLowerCase(),
+    canonicalPath: canonicalPath.toLowerCase(),
   };
 }
 
@@ -2743,7 +2753,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "            if item_path != 'pywin32.pth' and not item_path.startswith(('win32/', 'Pythonwin/', 'pywin32_system32/')): continue",
       "            item_hash = item.hash",
       "            item_size = item.size",
-      "            if item_hash is None or item_hash.mode != 'sha256' or item_size is None: raise ValueError('pywin32 launch file is not hash-bound in RECORD')",
+      "            item_parts = pathlib.PurePosixPath(item_path).parts",
+      "            generated_bytecode = item_path.endswith('.pyc') and '__pycache__' in item_parts and '..' not in item_parts and not pathlib.PurePosixPath(item_path).is_absolute()",
+      "            if item_hash is None or item_hash.mode != 'sha256' or item_size is None:",
+      "                if generated_bytecode: continue",
+      "                raise ValueError('pywin32 launch file is not hash-bound in RECORD: ' + item_path)",
       "            target_files.append({'path': item_path, 'size': item_size, 'sha256Base64Url': item_hash.value})",
       "        pywin32_evidence = {'basePath': str(base_path), 'recordPath': str(record_path), 'recordSha256': hashlib.sha256(record_bytes).hexdigest(), 'files': target_files}",
       "    direct_text = distribution.read_text('direct_url.json')",

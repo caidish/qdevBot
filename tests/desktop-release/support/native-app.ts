@@ -31,6 +31,7 @@ type NativeFixtures = {
 };
 
 const RUNTIME_INJECTION_ENVIRONMENT = /^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|INSTRMCP_PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUBYOPT|ELECTRON_RUN_AS_NODE)$/i;
+const SENSITIVE_ENVIRONMENT_NAME = /(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL|PASS(?:WORD|PHRASE)|PRIVATE[_-]?KEY|PFX)/i;
 
 /**
  * Whether anyone but the owner can reach this path. Always false on Windows,
@@ -360,7 +361,7 @@ export async function launchPackagedApplication(releaseHome: string, extraArgume
 export function releaseApplicationEnvironment(releaseHome: string, executablePath: string): Record<string, string> {
   const appEnvironment = Object.fromEntries(
     Object.entries(process.env).filter(([name, value]) => value !== undefined
-      && !/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name)
+      && !SENSITIVE_ENVIRONMENT_NAME.test(name)
       && !/^QDEVBOT_/i.test(name)
       && !RUNTIME_INJECTION_ENVIRONMENT.test(name)),
   ) as Record<string, string>;

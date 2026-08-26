@@ -9,6 +9,12 @@ on:
         default: L6
         type: choice
         options: [L4, L5, L6, L7]
+  workflow_call:
+    inputs:
+      level:
+        description: Highest cumulative release level to execute
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -25,10 +31,7 @@ jobs:
     runs-on: [self-hosted, Windows, X64, qdevbot-gui]
     timeout-minutes: 360
     env:
-      QDEVBOT_AUTHENTICODE_TIMESTAMP_URL: ${{ secrets.QDEVBOT_AUTHENTICODE_TIMESTAMP_URL }}
-      QDEVBOT_AUTHENTICODE_PFX_PASSWORD: ${{ secrets.QDEVBOT_WINDOWS_SIGNING_PFX_PASSWORD }}
-      QDEVBOT_PAID_E2E: ${{ inputs.level == 'L7' && '1' || '0' }}
-      OPENAI_API_KEY: ${{ inputs.level == 'L7' && secrets.OPENAI_API_KEY || '' }}
+      QDEVBOT_WINDOWS_RELEASE_LEVEL: ${{ inputs.level }}
 
     steps:
       - uses: actions/checkout@v4
@@ -48,12 +51,16 @@ jobs:
         shell: pwsh
         env:
           SIGNING_PFX_BASE64: ${{ secrets.QDEVBOT_WINDOWS_SIGNING_PFX_BASE64 }}
+          SIGNING_PFX_PASSWORD: ${{ secrets.QDEVBOT_WINDOWS_SIGNING_PFX_PASSWORD }}
+          SIGNING_TIMESTAMP_URL: ${{ secrets.QDEVBOT_AUTHENTICODE_TIMESTAMP_URL }}
+          PAID_OPENAI_API_KEY: ${{ inputs.level == 'L7' && secrets.OPENAI_API_KEY || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:QDEVBOT_WINDOWS_RELEASE_LEVEL -notin @('L4', 'L5', 'L6', 'L7')) { throw 'Windows release level must be L4, L5, L6, or L7.' }
           if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) { throw 'QDEVBOT_WINDOWS_SIGNING_PFX_BASE64 is required.' }
-          if ([string]::IsNullOrWhiteSpace($env:QDEVBOT_AUTHENTICODE_PFX_PASSWORD)) { throw 'QDEVBOT_WINDOWS_SIGNING_PFX_PASSWORD is required.' }
-          if ([string]::IsNullOrWhiteSpace($env:QDEVBOT_AUTHENTICODE_TIMESTAMP_URL)) { throw 'QDEVBOT_AUTHENTICODE_TIMESTAMP_URL is required.' }
-          if ('${{ inputs.level }}' -eq 'L7' -and [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)) { throw 'OPENAI_API_KEY is required for L7.' }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_PASSWORD)) { throw 'QDEVBOT_WINDOWS_SIGNING_PFX_PASSWORD is required.' }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_TIMESTAMP_URL)) { throw 'QDEVBOT_AUTHENTICODE_TIMESTAMP_URL is required.' }
+          if ($env:QDEVBOT_WINDOWS_RELEASE_LEVEL -eq 'L7' -and [string]::IsNullOrWhiteSpace($env:PAID_OPENAI_API_KEY)) { throw 'OPENAI_API_KEY is required for L7.' }
           $pfx = Join-Path $env:RUNNER_TEMP 'qdevbot-release-signing.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX_BASE64))
           $acl = New-Object Security.AccessControl.FileSecurity
@@ -74,8 +81,45 @@ jobs:
           "QDEVBOT_TEST_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "QDEVBOT_DESKTOP_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Reject stale Windows installation and profile state
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $programsRoot = Join-Path $env:LOCALAPPDATA 'Programs'
+          $installRoot = Join-Path $programsRoot 'QDevBot Desktop'
+          $controlled = @(
+            $installRoot,
+            (Join-Path $programsRoot '.QDevBot Desktop.installing'),
+            (Join-Path $programsRoot '.QDevBot Desktop.backup')
+          ) | Where-Object { Test-Path -LiteralPath $_ }
+          if (Test-Path -LiteralPath $programsRoot -PathType Container) {
+            $controlled += @(Get-ChildItem -LiteralPath $programsRoot -Directory -Filter '.QDevBot Desktop.uninstalling-*' -Force | ForEach-Object { $_.FullName })
+          }
+          $userState = @(
+            (Join-Path $env:USERPROFILE '.qdevbot'),
+            (Join-Path $env:APPDATA 'QDevBot Desktop'),
+            (Join-Path $env:APPDATA 'qdevbot-desktop'),
+            (Join-Path $env:LOCALAPPDATA 'QDevBot Desktop'),
+            (Join-Path $env:LOCALAPPDATA 'qdevbot-desktop')
+          ) | Where-Object { Test-Path -LiteralPath $_ }
+          $shortcut = Join-Path ([System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Programs)) 'QDevBot Desktop.lnk'
+          $protocol = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\qdevbot-desktop')
+          try {
+            if ($controlled.Count -ne 0) { throw "Runner contains stale QDevBot installation state: $($controlled -join ', ')" }
+            if ($userState.Count -ne 0) { throw "Runner contains stale QDevBot profile state: $($userState -join ', ')" }
+            if (Test-Path -LiteralPath $shortcut -PathType Leaf) { throw "Runner contains stale QDevBot shortcut: $shortcut" }
+            if ($null -ne $protocol) { throw 'Runner contains stale qdevbot-desktop URL registration.' }
+          } finally {
+            if ($null -ne $protocol) { $protocol.Dispose() }
+          }
+          $live = @(Get-CimInstance Win32_Process | Where-Object { [string]$_.ExecutablePath -match '(?i)[\\/]QDevBot Desktop\.exe$' })
+          if ($live.Count -ne 0) { throw "Runner contains $($live.Count) pre-existing QDevBot process(es)." }
+
       - name: Build managed runtime and signed installer
         shell: pwsh
+        env:
+          QDEVBOT_AUTHENTICODE_PFX_PASSWORD: ${{ secrets.QDEVBOT_WINDOWS_SIGNING_PFX_PASSWORD }}
+          QDEVBOT_AUTHENTICODE_TIMESTAMP_URL: ${{ secrets.QDEVBOT_AUTHENTICODE_TIMESTAMP_URL }}
         run: |
           npm run desktop:prepare
           npm run desktop:runtime:build
@@ -86,8 +130,9 @@ jobs:
         run: |
           npm run desktop:install:windows
           node desktop/shell/run-windows-installer.mjs --verify
-          $app = Join-Path $env:LOCALAPPDATA 'Programs\QDevBot Desktop'
-          $manifest = Join-Path $PWD '.cache\qdevbot-desktop-shell\PACKAGE-windows-x64.json'
+          $installRoot = Join-Path $env:LOCALAPPDATA 'Programs\QDevBot Desktop'
+          $app = Join-Path $installRoot 'VSCode-win32-x64'
+          $manifest = Join-Path $installRoot 'PACKAGE-windows-x64.json'
           if (-not (Test-Path -LiteralPath $app -PathType Container)) { throw "Installed app is missing: $app" }
           if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "Package manifest is missing: $manifest" }
           "QDEVBOT_DESKTOP_APP_PATH=$app" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -141,16 +186,47 @@ jobs:
 
       - name: Execute cumulative packaged release gate
         shell: pwsh
+        env:
+          QDEVBOT_PAID_E2E: ${{ inputs.level == 'L7' && '1' || '0' }}
+          OPENAI_API_KEY: ${{ inputs.level == 'L7' && secrets.OPENAI_API_KEY || '' }}
         run: |
-          $level = '${{ inputs.level }}'.ToLowerInvariant()
+          $level = $env:QDEVBOT_WINDOWS_RELEASE_LEVEL.ToLowerInvariant()
           npm run "test:desktop:$level"
 
       - name: Remove the installed application
         if: always()
         shell: pwsh
         run: |
-          $uninstaller = Join-Path $env:LOCALAPPDATA 'Programs\QDevBot Desktop\Uninstall QDevBot Desktop.exe'
-          if (Test-Path -LiteralPath $uninstaller -PathType Leaf) { npm run desktop:uninstall:windows }
+          $ErrorActionPreference = 'Stop'
+          $programsRoot = Join-Path $env:LOCALAPPDATA 'Programs'
+          $installRoot = Join-Path $programsRoot 'QDevBot Desktop'
+          $uninstaller = Join-Path $installRoot 'Uninstall QDevBot Desktop.exe'
+          if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+            npm run desktop:uninstall:windows
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            do {
+              $tombstones = @(Get-ChildItem -LiteralPath $programsRoot -Directory -Filter '.QDevBot Desktop.uninstalling-*' -Force -ErrorAction SilentlyContinue)
+              if (-not (Test-Path -LiteralPath $installRoot) -and $tombstones.Count -eq 0) { break }
+              Start-Sleep -Milliseconds 250
+            } while ([DateTime]::UtcNow -lt $deadline)
+          }
+          $residual = @(
+            $installRoot,
+            (Join-Path $programsRoot '.QDevBot Desktop.installing'),
+            (Join-Path $programsRoot '.QDevBot Desktop.backup')
+          ) | Where-Object { Test-Path -LiteralPath $_ }
+          if (Test-Path -LiteralPath $programsRoot -PathType Container) {
+            $residual += @(Get-ChildItem -LiteralPath $programsRoot -Directory -Filter '.QDevBot Desktop.uninstalling-*' -Force | ForEach-Object { $_.FullName })
+          }
+          if ($residual.Count -ne 0) { throw "Windows installer cleanup left controlled state: $($residual -join ', ')" }
+          $shortcut = Join-Path ([System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Programs)) 'QDevBot Desktop.lnk'
+          if (Test-Path -LiteralPath $shortcut -PathType Leaf) { throw "Windows installer cleanup left its shortcut: $shortcut" }
+          $protocol = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\qdevbot-desktop')
+          try {
+            if ($null -ne $protocol) { throw 'Windows installer cleanup left its URL registration.' }
+          } finally {
+            if ($null -ne $protocol) { $protocol.Dispose() }
+          }
 
       - name: Remove runner-owned credential and session markers
         if: always()

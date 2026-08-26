@@ -41,7 +41,9 @@ function packagedProcesses(executable: string): ProcessRow[] {
 }
 
 function applicationRoots(executable: string): ProcessRow[] {
-  return packagedProcesses(executable).filter((row) => !row.command.includes("--mode desktop-supervisor"));
+  const rows = packagedProcesses(executable);
+  const packagedPids = new Set(rows.map((row) => row.pid));
+  return rows.filter((row) => !packagedPids.has(row.ppid) && !row.command.includes("--mode desktop-supervisor"));
 }
 
 function axWindowSnapshot(pid: number): { windowCount: number; text: string } {

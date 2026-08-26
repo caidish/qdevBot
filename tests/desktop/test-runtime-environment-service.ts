@@ -8,7 +8,6 @@ import { describe, expect, it, vi } from "vitest";
 import { DesktopRuntimeEnvironmentService, pythonForEnvironment, resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopEnvironmentKind } from "../../src/desktop/runtime-environment-service.js";
 import { expectPrivateMode } from "./posix-support.js";
-import { describePosixOnly } from "./posix-support.js";
 
 /**
  * Builds the layout the host platform actually uses. POSIX puts the interpreter
@@ -165,10 +164,35 @@ function makeFingerprintService(root: string, conda: string, overrides: Construc
 // real python.exe inside venv\\Scripts. resolveSelectedPythonLayout accepts each
 // on its own terms, so each gets its own fixture rather than one bent to cover
 // both. Everything below this pair is shape-independent and runs on both.
-describePosixOnly("DesktopRuntimeEnvironmentService managed layout", () => {
+describe("DesktopRuntimeEnvironmentService managed layout", () => {
   it("recognizes only the exact packaged managed-runtime launcher layout", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-layout-"));
     const release = join(root, "release");
+    if (process.platform === "win32") {
+      mkdirSync(join(release, "venv", "Scripts"), { recursive: true });
+      mkdirSync(join(release, "python"), { recursive: true });
+      writeFileSync(join(release, "venv", "pyvenv.cfg"), "relocatable = true\nversion_info = 3.12.12\n", "utf8");
+      writeFileSync(join(release, "venv", "Scripts", "python.exe"), "python\n", "utf8");
+      symlinkSync(release, join(root, "managed"), "junction");
+
+      const requested = join(root, "managed", "venv", "Scripts", "python.exe");
+      expect(resolveSelectedPythonLayout(requested)).toEqual({
+        declaredRootRealPath: realpathSync(release),
+        prefixRealPath: realpathSync(join(release, "venv")),
+        invocationPath: join(realpathSync(join(release, "venv")), "Scripts", "python.exe"),
+        executableRealPath: realpathSync(join(release, "venv", "Scripts", "python.exe")),
+        managedBasePrefixRealPath: realpathSync(join(release, "python")),
+        managedRelocatable: true,
+      });
+
+      rmSync(join(release, "python"), { recursive: true });
+      expect(resolveSelectedPythonLayout(requested)).toMatchObject({
+        declaredRootRealPath: realpathSync(join(release, "venv")),
+        prefixRealPath: realpathSync(join(release, "venv")),
+        managedRelocatable: false,
+      });
+      return;
+    }
     mkdirSync(join(release, "bin"), { recursive: true });
     mkdirSync(join(release, "venv", "bin"), { recursive: true });
     mkdirSync(join(release, "python", "bin"), { recursive: true });

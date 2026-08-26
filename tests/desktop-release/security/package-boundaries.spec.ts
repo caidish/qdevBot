@@ -52,8 +52,8 @@ function processBoundaryEvidence(rootPid: number, appPath: string, rawCapability
         pid: row.pid,
         currentUser: row.sid === currentSid,
         packagedRootExecutable: row.pid === rootPid && row.executable.toLowerCase() === expectedExecutable,
-        forbiddenProductArgument: /--extensions-dir|--extensionDevelopmentPath|--inspect(?:-brk)?(?:=|\s|$)|--remote-debugging-port(?:=|\s|$)|\b(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY)=/i.test(productArguments),
-        forbiddenEnvironmentVariable: /(?:^|\0)(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY|NODE_OPTIONS|PYTHONPATH|DYLD_INSERT_LIBRARIES)=/i.test(row.environment),
+        forbiddenProductArgument: /--extensions-dir|--extensionDevelopmentPath|--inspect(?:-brk)?(?:=|\s|$)|--remote-debugging-port(?:=|\s|$)|\b(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY|QDEVBOT_AUTHENTICODE_PFX(?:_PASSWORD)?|QDEVBOT_WINDOWS_SIGNING_PFX_BASE64)=/i.test(productArguments),
+        forbiddenEnvironmentVariable: /(?:^|\0)(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY|QDEVBOT_AUTHENTICODE_PFX(?:_PASSWORD)?|QDEVBOT_WINDOWS_SIGNING_PFX_BASE64|NODE_OPTIONS|PYTHONPATH|DYLD_INSERT_LIBRARIES)=/i.test(row.environment),
         developerRuntimePath: /[A-Z]:\\Users\\[^\\\s]+\\(?:anaconda|miniforge|instrMCP)(?:\\|\b)/i.test(row.environment),
         rawCapabilityLeak: rawCapabilityRepresentations.some((representation) => productArguments.includes(representation) || row.environment.includes(representation)),
       };
@@ -81,8 +81,8 @@ function processBoundaryEvidence(rootPid: number, appPath: string, rawCapability
       pid: row.pid,
       currentUser: typeof process.getuid !== "function" || row.uid === process.getuid(),
       packagedRootExecutable: row.pid === rootPid && row.command.startsWith(`${appPath}/Contents/MacOS/`),
-      forbiddenProductArgument: /--extensions-dir|--extensionDevelopmentPath|--inspect(?:-brk)?(?:=|\s|$)|--remote-debugging-port(?:=|\s|$)|\b(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY)=/i.test(productArguments),
-      forbiddenEnvironmentVariable: /\b(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY|NODE_OPTIONS|PYTHONPATH|DYLD_INSERT_LIBRARIES)=/i.test(environment),
+      forbiddenProductArgument: /--extensions-dir|--extensionDevelopmentPath|--inspect(?:-brk)?(?:=|\s|$)|--remote-debugging-port(?:=|\s|$)|\b(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY|QDEVBOT_AUTHENTICODE_PFX(?:_PASSWORD)?|QDEVBOT_WINDOWS_SIGNING_PFX_BASE64)=/i.test(productArguments),
+      forbiddenEnvironmentVariable: /\b(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY|QDEVBOT_AUTHENTICODE_PFX(?:_PASSWORD)?|QDEVBOT_WINDOWS_SIGNING_PFX_BASE64|NODE_OPTIONS|PYTHONPATH|DYLD_INSERT_LIBRARIES)=/i.test(environment),
       developerRuntimePath: /\/Users\/[^/\s]+\/(?:anaconda|miniforge|instrMCP)(?:\/|\b)/i.test(environment),
       rawCapabilityLeak: rawCapabilityRepresentations.some((representation) => productArguments.includes(representation) || environment.includes(representation)),
     };

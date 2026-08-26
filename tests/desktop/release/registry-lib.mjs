@@ -11,7 +11,7 @@ const PLATFORM_SCOPED_SUITES = new Map([
   ["native-driver-capability-windows", ["win32"]],
 ]);
 const BEHAVIORAL_COMPONENTS = new Set(["instrmcp", "qcodes"]);
-const CREDENTIAL_NAME = /(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i;
+export const CREDENTIAL_NAME = /(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL|PASS(?:WORD|PHRASE)|PRIVATE[_-]?KEY|PFX)/i;
 const RUNTIME_INJECTION_NAME = /^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE)$/;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const UI_IDS = Array.from({ length: 43 }, (_, index) => `UI-${String(index + 1).padStart(3, "0")}`);

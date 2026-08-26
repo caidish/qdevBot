@@ -73,7 +73,7 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
     await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
     await expect(appWindow.locator("#qdevbot-primary-workbench")).toHaveAttribute("data-qdevbot-state", "terminal");
     const environmentProof = join(projectRoot, ".qdevbot", "terminal-environment.txt");
-    const secretNames = "API_KEY|BASE_URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE|QDEVBOT_HOST_CAPABILITY";
+    const secretNames = "API_KEY|BASE_URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL|PASSWORD|PASSPHRASE|PRIVATE_KEY|PFX|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE|QDEVBOT_HOST_CAPABILITY";
     if (process.platform === "win32") {
       await runTerminalCommand(appWindow, `$matches = @([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -match ${powerShellLiteral(secretNames)} }); [IO.File]::WriteAllText(${powerShellLiteral(environmentProof)}, ($matches -join [Environment]::NewLine))`);
     } else {

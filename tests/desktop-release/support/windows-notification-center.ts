@@ -38,14 +38,27 @@ $allCondition = [Windows.Automation.Condition]::TrueCondition
 $descendants = [Windows.Automation.TreeScope]::Descendants
 $children = [Windows.Automation.TreeScope]::Children
 $buttonType = [Windows.Automation.ControlType]::Button
+$notificationPanelTypes = @(
+  [Windows.Automation.ControlType]::Window,
+  [Windows.Automation.ControlType]::Pane,
+  [Windows.Automation.ControlType]::Group,
+  [Windows.Automation.ControlType]::Custom
+)
 
 function NotificationRoot {
   $nodes = $root.FindAll($descendants, $allCondition)
   foreach ($node in $nodes) {
-    $identity = ([string]$node.Current.AutomationId) + ' ' + ([string]$node.Current.ClassName) + ' ' + ([string]$node.Current.Name)
-    if ($identity -match '(?i)NotificationCenter|Notification Center|ActionCenter|Action Center|ToastCenter|ControlCenter') {
-      return $node
-    }
+    try {
+      if ($node.Current.IsOffscreen -or $notificationPanelTypes -notcontains $node.Current.ControlType) { continue }
+      $bounds = $node.Current.BoundingRectangle
+      # Taskbar buttons can also be named "Notification Center". Only a
+      # visible panel-sized container proves that the center itself is open.
+      if ($bounds.Width -lt 240 -or $bounds.Height -lt 240) { continue }
+      $identity = ([string]$node.Current.AutomationId) + ' ' + ([string]$node.Current.ClassName) + ' ' + ([string]$node.Current.Name)
+      if ($identity -match '(?i)NotificationCenter|Notification Center|ActionCenter|Action Center|ToastCenter|ControlCenter') {
+        return $node
+      }
+    } catch {}
   }
   return $null
 }
