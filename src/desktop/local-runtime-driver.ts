@@ -2485,7 +2485,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     if (cached) return [...cached];
     if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
     const script = [
-      "import importlib.metadata as metadata, json, os, pathlib, sys, urllib.parse",
+      "import importlib.metadata as metadata, json, os, pathlib, sys, urllib.parse, urllib.request",
       "environment_root = pathlib.Path(sys.executable).parent.parent.resolve(strict=True)",
       "python_directory = 'python' + str(sys.version_info.major) + '.' + str(sys.version_info.minor)",
       "paths = sorted(set(str(path.resolve(strict=True)) for path in (environment_root / 'lib' / python_directory / 'site-packages', environment_root / 'lib64' / python_directory / 'site-packages', environment_root / 'Lib' / 'site-packages') if path.is_dir()))",
@@ -2502,7 +2502,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "    if not direct.get('dir_info', {}).get('editable'): continue",
       "    parsed = urllib.parse.urlparse(direct.get('url', ''))",
       "    if parsed.scheme != 'file' or parsed.netloc not in ('', 'localhost'): raise ValueError('unsupported editable distribution')",
-      "    root = pathlib.Path(urllib.parse.unquote(parsed.path)).resolve(strict=True)",
+      "    root = pathlib.Path(urllib.request.url2pathname(parsed.path)).resolve(strict=True)",
       "    top_levels = [line.strip() for line in (distribution.read_text('top_level.txt') or '').splitlines() if line.strip()]",
       "    if not top_levels: raise ValueError('editable distribution has no top-level identity')",
       "    candidates = []",
@@ -2808,6 +2808,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         detached: process.platform !== "win32",
         stdio: ["ignore", logFd, logFd, "pipe", "pipe", "pipe"],
       });
+      // A failed native spawn can reject every auxiliary pipe independently.
+      // Operation-specific listeners still receive their errors; this listener
+      // keeps later pipe teardown from becoming an uncaught process exception.
+      for (const stream of child.stdio.slice(3)) stream?.on("error", () => {});
       candidateChild = child;
       closeSync(logFd);
       const launchFailure = new Promise<never>((_resolve, reject) => {

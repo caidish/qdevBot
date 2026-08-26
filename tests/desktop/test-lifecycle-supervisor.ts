@@ -28,6 +28,7 @@ import {
   type DesktopStationSafetyProvider,
 } from "../../src/desktop/station-safety-provider-registry.js";
 import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support.mjs";
+import { suitePython } from "./suite-python.js";
 
 const roots: string[] = [];
 
@@ -664,8 +665,11 @@ describe("DesktopLifecycleSupervisor", () => {
 
   it("rejects a concurrent control start while one real Jupyter startKernel Session Response remains pending", () => {
     expect(() => execFileSync(
-      join(process.cwd(), "node_modules", ".bin", "vite-node"),
-      [join(process.cwd(), "tests", "desktop", "fixtures", "pre-start-kernel-control-race-runtime.mts")],
+      process.execPath,
+      [
+        join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"),
+        join(process.cwd(), "tests", "desktop", "fixtures", "pre-start-kernel-control-race-runtime.mts"),
+      ],
       {
         cwd: process.cwd(),
         encoding: "utf8",
@@ -673,7 +677,7 @@ describe("DesktopLifecycleSupervisor", () => {
         timeout: 180_000,
         env: {
           ...process.env,
-          QDEVBOT_DESKTOP_PYTHON: "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python",
+          QDEVBOT_DESKTOP_PYTHON: suitePython(),
           PYTHONNOUSERSITE: "1",
         },
       },

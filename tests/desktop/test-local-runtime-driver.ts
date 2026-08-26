@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { chmodSync, closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import {
@@ -59,6 +59,7 @@ import {
   writeSelfInvalidatingFakeJupyterRuntime,
 } from "./fake-jupyter-runtime-support.js";
 import { writeFakeInterpreter } from "./fake-interpreter.js";
+import { suiteEnvironment, suitePython } from "./suite-python.js";
 
 const roots: string[] = [];
 
@@ -207,7 +208,8 @@ function jsonLines<T>(path: string): T[] {
 function pathIsAtOrWithin(path: string, root: string): boolean {
   const absolutePath = resolve(path);
   const absoluteRoot = resolve(root);
-  return absolutePath === absoluteRoot || absolutePath.startsWith(`${absoluteRoot}/`);
+  const relation = relative(absoluteRoot, absolutePath);
+  return relation === "" || (relation !== ".." && !relation.startsWith(`..${sep}`) && !isAbsolute(relation));
 }
 
 function filesystemMutationJournal(root: string): {
@@ -470,9 +472,9 @@ function expectCanonicalContainedPath(
 ): void {
   const parentResolved = resolve(parent);
   const pathResolved = resolve(path);
-  expect.soft(pathResolved.startsWith(`${parentResolved}/`), `${checkpoint}: lexical containment`).toBe(true);
+  expect.soft(pathIsAtOrWithin(pathResolved, parentResolved), `${checkpoint}: lexical containment`).toBe(true);
   let component = parentResolved;
-  for (const segment of relative(parentResolved, pathResolved).split("/").filter(Boolean)) {
+  for (const segment of relative(parentResolved, pathResolved).split(sep).filter(Boolean)) {
     component = join(component, segment);
     const stat = lstatSync(component);
     expect.soft(stat.isSymbolicLink(), `${checkpoint}: ${component} must not be a symlink`).toBe(false);
@@ -481,7 +483,7 @@ function expectCanonicalContainedPath(
   expect.soft(kind === "directory" ? stat.isDirectory() : stat.isFile(), `${checkpoint}: expected ${kind}`).toBe(true);
   const parentCanonical = realpathSync(parent);
   const pathCanonical = realpathSync(path);
-  expect.soft(pathCanonical.startsWith(`${parentCanonical}/`), `${checkpoint}: canonical containment`).toBe(true);
+  expect.soft(pathIsAtOrWithin(pathCanonical, parentCanonical), `${checkpoint}: canonical containment`).toBe(true);
 }
 
 
@@ -2143,20 +2145,20 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const exactWorkspacePath = realpathSync(record.expectedWorkspacePath);
       const exactSettingsPath = realpathSync(record.expectedSettingsPath);
       const exactDocManagerSettingsPath = realpathSync(record.expectedDocManagerSettingsPath);
-      expect(exactRuntimePath.startsWith(`${exactRuntimeRoot}/`)).toBe(true);
-      expect(exactWorkspacePath.startsWith(`${exactRuntimePath}/`)).toBe(true);
-      expect(exactSettingsPath.startsWith(`${exactRuntimePath}/`)).toBe(true);
-      expect(exactWorkspacePath.startsWith(`${realpathSync(homedir())}/`)).toBe(false);
-      expect(exactSettingsPath.startsWith(`${realpathSync(homedir())}/`)).toBe(false);
+      expect(pathIsAtOrWithin(exactRuntimePath, exactRuntimeRoot)).toBe(true);
+      expect(pathIsAtOrWithin(exactWorkspacePath, exactRuntimePath)).toBe(true);
+      expect(pathIsAtOrWithin(exactSettingsPath, exactRuntimePath)).toBe(true);
+      expect(pathIsAtOrWithin(exactWorkspacePath, realpathSync(homedir()))).toBe(false);
+      expect(pathIsAtOrWithin(exactSettingsPath, realpathSync(homedir()))).toBe(false);
       expect(exactWorkspacePath).not.toBe(exactGlobalWorkspacePath);
       let component = exactRuntimePath;
-      for (const segment of relative(exactRuntimePath, exactWorkspacePath).split("/").filter(Boolean)) {
+      for (const segment of relative(exactRuntimePath, exactWorkspacePath).split(sep).filter(Boolean)) {
         component = join(component, segment);
         expect(lstatSync(component).isSymbolicLink()).toBe(false);
         expect(lstatSync(component).isDirectory()).toBe(true);
       }
       component = exactRuntimePath;
-      for (const segment of relative(exactRuntimePath, exactDocManagerSettingsPath).split("/").filter(Boolean)) {
+      for (const segment of relative(exactRuntimePath, exactDocManagerSettingsPath).split(sep).filter(Boolean)) {
         component = join(component, segment);
         expect(lstatSync(component).isSymbolicLink()).toBe(false);
       }
@@ -2198,11 +2200,11 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const expectedWorkspacePath = join(expectedRuntimePath, "jupyter-workspaces");
       const expectedSettingsPath = join(expectedRuntimePath, "jupyter-settings");
       mkdirSync(runtimeRoot, { recursive: true });
-      if (unsafe.targetPath.startsWith(`${root}/`)) {
+      if (pathIsAtOrWithin(unsafe.targetPath, root)) {
         mkdirSync(unsafe.targetPath, { recursive: true });
         writeFileSync(join(unsafe.targetPath, "outside-marker"), "must remain the only outside entry");
       }
-      const outsideEvidenceBefore = unsafe.targetPath.startsWith(`${root}/`)
+      const outsideEvidenceBefore = pathIsAtOrWithin(unsafe.targetPath, root)
         ? readdirSync(unsafe.targetPath).sort().map((name) => {
             const path = join(unsafe.targetPath, name);
             const stat = lstatSync(path);
@@ -2431,10 +2433,10 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         expect.soft(lstatSync(runtimePath).isSymbolicLink()).toBe(false);
         const canonicalRuntimeRoot = realpathSync(runtimeRoot);
         const canonicalRuntimePath = realpathSync(runtimePath);
-        expect.soft(canonicalRuntimePath.startsWith(`${canonicalRuntimeRoot}/`)).toBe(true);
+        expect.soft(pathIsAtOrWithin(canonicalRuntimePath, canonicalRuntimeRoot)).toBe(true);
         for (const path of [expectedConfigPath, expectedWorkspacePath, expectedLogPath]) {
           expect.soft(existsSync(path), `closed-window artifact exists: ${path}`).toBe(true);
-          if (existsSync(path)) expect.soft(realpathSync(path).startsWith(`${canonicalRuntimePath}/`), path).toBe(true);
+          if (existsSync(path)) expect.soft(pathIsAtOrWithin(realpathSync(path), canonicalRuntimePath), path).toBe(true);
         }
         const spawnRecords = existsSync(fakeRuntime.spawnLedgerPath)
           ? readFileSync(fakeRuntime.spawnLedgerPath, "utf8").trim().split("\n").filter(Boolean)
@@ -2448,8 +2450,8 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
           workspacePath: expectedWorkspacePath,
         });
         if (spawnRecords[0]) {
-          expect.soft(realpathSync(spawnRecords[0].configPath).startsWith(`${canonicalRuntimePath}/`)).toBe(true);
-          expect.soft(realpathSync(spawnRecords[0].workspacePath).startsWith(`${canonicalRuntimePath}/`)).toBe(true);
+          expect.soft(pathIsAtOrWithin(realpathSync(spawnRecords[0].configPath), canonicalRuntimePath)).toBe(true);
+          expect.soft(pathIsAtOrWithin(realpathSync(spawnRecords[0].workspacePath), canonicalRuntimePath)).toBe(true);
         }
         expect.soft(internals.projectPath).toBe(realpathSync(projectPath));
         expect.soft(internals.runtimePath).toBe(runtimePath);
@@ -2482,7 +2484,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     const runtimeLeaf = `qdevbot-runtime-test-${randomUUID()}`;
     const runtimeRoot = join(globalWorkspacePath, runtimeLeaf);
     const canonicalRequestedRuntimeRoot = join(canonicalGlobalWorkspacePath, runtimeLeaf);
-    expect(canonicalRequestedRuntimeRoot.startsWith(`${canonicalGlobalWorkspacePath}/`)).toBe(true);
+    expect(pathIsAtOrWithin(canonicalRequestedRuntimeRoot, canonicalGlobalWorkspacePath)).toBe(true);
     expect(existsSync(runtimeRoot)).toBe(false);
     const runtimePath = join(runtimeRoot, sha256(realpathSync(projectPath)).slice(0, 16));
     const configPath = join(runtimePath, "jupyter_server_config.py");
@@ -2627,9 +2629,10 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       ).toEqual([]);
       phaseOneRuntimeMutations.close();
       phaseOneRuntimeClosed = true;
-      restorePermissions();
       phaseTwoMutations = filesystemMutationJournal(root);
       phaseTwoRuntimeMutations = filesystemMutationJournal(runtimeRoot);
+      await phaseTwoMutations.synchronize();
+      restorePermissions();
       projectABefore = exactFilesystemManifest(projectA);
       projectBBefore = exactFilesystemManifest(projectB);
       if (!reservationProven) {
@@ -2742,8 +2745,8 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         "attestation-audited",
       ]);
       const broker = driver.getDeviceWriteBroker();
-      expect.soft(broker.ledgerPath.startsWith(`${realpathSync(projectA)}/.qdevbot/`)).toBe(true);
-      expect.soft(broker.ledgerPath.startsWith(`${realpathSync(projectB)}/`)).toBe(false);
+      expect.soft(pathIsAtOrWithin(broker.ledgerPath, join(realpathSync(projectA), ".qdevbot"))).toBe(true);
+      expect.soft(pathIsAtOrWithin(broker.ledgerPath, realpathSync(projectB))).toBe(false);
       expect.soft(exactFilesystemManifest(projectB)).toEqual(projectBBefore);
       expect.soft(publishedChildren, "winner settlement must retain exactly one published child").toHaveLength(1);
     } finally {
@@ -2906,7 +2909,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         "http-ready",
         "attestation-audited",
       ]);
-      expect.soft(driver.getDeviceWriteBroker().ledgerPath.startsWith(`${realpathSync(projectPath)}/.qdevbot/`)).toBe(true);
+      expect.soft(pathIsAtOrWithin(driver.getDeviceWriteBroker().ledgerPath, join(realpathSync(projectPath), ".qdevbot"))).toBe(true);
     } finally {
       restorePermissions();
       mutations.close();
@@ -3009,7 +3012,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
             configPath: join(runtimeRoot, sha256(realpathSync(projectB)).slice(0, 16), "jupyter_server_config.py"),
           }),
         ]);
-        expect.soft(driver.getDeviceWriteBroker().ledgerPath.startsWith(`${realpathSync(projectB)}/.qdevbot/`)).toBe(true);
+        expect.soft(pathIsAtOrWithin(driver.getDeviceWriteBroker().ledgerPath, join(realpathSync(projectB), ".qdevbot"))).toBe(true);
         expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
         expect.soft(exactFilesystemManifest(outside)).toEqual(outsideBefore);
         expect.soft(exactFilesystemManifest(targetPath)).toEqual(targetBefore);
@@ -3118,7 +3121,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       expect.soft(recoveryLatch.peek()?.status, "replacement recovery Promise is observed from creation through settlement")
         .toBe(recoveryOutcome.status);
       expect.soft(recoveryOutcome).toMatchObject({ status: "fulfilled", value: { url: expect.any(String) } });
-      expect.soft(driver.getDeviceWriteBroker().ledgerPath.startsWith(`${realpathSync(projectB)}/.qdevbot/`)).toBe(true);
+      expect.soft(pathIsAtOrWithin(driver.getDeviceWriteBroker().ledgerPath, join(realpathSync(projectB), ".qdevbot"))).toBe(true);
       expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
       expect.soft(exactFilesystemManifest(outsideRuntime)).toEqual(outsideBeforeRelease);
     } finally {
@@ -3265,17 +3268,17 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         if (challenge) expect.soft(audit[0]?.validAttestation).toEqual({ challenge, ...expectedAttestation });
         expect.soft(audit[0]?.emittedAttestation).toEqual(audit[0]?.validAttestation);
         if (audit[0]?.attestationPath) {
-          expect.soft(resolve(audit[0].attestationPath).startsWith(`${resolve(runtimePath)}/`)).toBe(true);
+          expect.soft(pathIsAtOrWithin(resolve(audit[0].attestationPath), resolve(runtimePath))).toBe(true);
         }
         if (audit[0]?.attestationFd) expect.soft(audit[0].attestationFd).toMatch(/^\d+$/);
         expect.soft(lstatSync(runtimePath).isDirectory() && !lstatSync(runtimePath).isSymbolicLink()).toBe(true);
         expect.soft(lstatSync(workspacePath).isDirectory() && !lstatSync(workspacePath).isSymbolicLink()).toBe(true);
-        expect.soft(realpathSync(runtimePath).startsWith(`${realpathSync(runtimeRoot)}/`)).toBe(true);
-        expect.soft(realpathSync(workspacePath).startsWith(`${realpathSync(runtimePath)}/`)).toBe(true);
-        expect.soft(realpathSync(workspacePath).startsWith(`${realpathSync(homedir())}/`)).toBe(false);
-        expect.soft(realpathSync(workspacePath).startsWith(`${realpathSync(homedir())}/.jupyter/`)).toBe(false);
+        expect.soft(pathIsAtOrWithin(realpathSync(runtimePath), realpathSync(runtimeRoot))).toBe(true);
+        expect.soft(pathIsAtOrWithin(realpathSync(workspacePath), realpathSync(runtimePath))).toBe(true);
+        expect.soft(pathIsAtOrWithin(realpathSync(workspacePath), realpathSync(homedir()))).toBe(false);
+        expect.soft(pathIsAtOrWithin(realpathSync(workspacePath), join(realpathSync(homedir()), ".jupyter"))).toBe(false);
         const broker = driver.getDeviceWriteBroker();
-        expect.soft(broker.ledgerPath.startsWith(`${realpathSync(projectPath)}/.qdevbot/`)).toBe(true);
+        expect.soft(pathIsAtOrWithin(broker.ledgerPath, join(realpathSync(projectPath), ".qdevbot"))).toBe(true);
       } finally {
         projectMutations.close();
         await driver.stopProjectServer();
@@ -3508,7 +3511,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toHaveLength(1);
         expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.consumptionLedgerPath)).toHaveLength(1);
         expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.attestationAuditPath)).toHaveLength(1);
-        expect.soft(driver.getDeviceWriteBroker().ledgerPath.startsWith(`${realpathSync(projectB)}/.qdevbot/`)).toBe(true);
+        expect.soft(pathIsAtOrWithin(driver.getDeviceWriteBroker().ledgerPath, join(realpathSync(projectB), ".qdevbot"))).toBe(true);
         expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
       } finally {
         stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
@@ -3744,7 +3747,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
           configPath: join(runtimeB, "jupyter_server_config.py"),
           workspacePath: join(runtimeB, "jupyter-workspaces"),
         })]);
-        expect.soft(driver.getDeviceWriteBroker().ledgerPath.startsWith(`${realpathSync(projectB)}/.qdevbot/`)).toBe(true);
+        expect.soft(pathIsAtOrWithin(driver.getDeviceWriteBroker().ledgerPath, join(realpathSync(projectB), ".qdevbot"))).toBe(true);
         expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
         expect.soft(exactFilesystemManifest(markerPath)).toEqual(markerBefore);
         expect.soft(readdirSync(runtimeA).sort()).toEqual(["preexisting-safe-marker.bin"]);
@@ -4083,15 +4086,16 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(() => captureFrozenStationExecutionPayload(snapshot)).toThrow(/not bound to the exact execution authority/);
   });
 
-  it.skipIf(!existsSync("/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python"))(
+  it.skipIf(!existsSync(suitePython()))(
     "runs the generated child attestation against the exact installed QCoDeS artifact before importing its driver",
     () => {
       const root = mkdtempSync(join(tmpdir(), "qdevbot-package-child-attestation-"));
       roots.push(root);
-      const environmentRoot = "/Users/andrewwayne/anaconda3/envs/instrMCPdev";
-      const pythonPath = join(environmentRoot, "bin", "python");
+      const environment = suiteEnvironment();
+      const environmentRoot = environment.path;
+      const pythonPath = suitePython();
       const runtimeService = new DesktopRuntimeEnvironmentService({ configDirectory: join(root, "config") });
-      runtimeService.select("conda", environmentRoot);
+      runtimeService.select(environment.kind, environmentRoot);
       const runtime = runtimeService.fingerprint([]);
       const importedDriverType = "qcodes.instrument_drivers.mock_instruments.MockDAC";
       const inspected = inspectInstalledPackageDriverWithoutImport(
@@ -4178,11 +4182,16 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         timeout: 60_000,
         maxBuffer: 2 * 1024 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
-        env: { HOME: root, PATH: `${dirname(pythonPath)}:/usr/bin:/bin`, PYTHONNOUSERSITE: "1" },
+        env: {
+          ...process.env,
+          HOME: root,
+          PATH: `${dirname(pythonPath)}${delimiter}${process.env.PATH ?? ""}`,
+          PYTHONNOUSERSITE: "1",
+        },
       });
 
       expect(JSON.parse(runChild(payload))).toEqual({
-        modulePath: expect.stringMatching(/qcodes\/instrument_drivers\/mock_instruments\/__init__\.py$/),
+        modulePath: expect.stringMatching(/qcodes[\\/]instrument_drivers[\\/]mock_instruments[\\/]__init__\.py$/),
         className: "MockDAC",
         instrumentName: "mock_dac",
       });
@@ -4196,10 +4205,12 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-virtual-state-name-"));
     roots.push(root);
     const snapshot = frozenSimulatorSnapshot(root);
+    const pythonPath = process.env.QDEVBOT_TEST_PYTHON
+      ?? (process.platform === "win32" ? "python" : "/usr/bin/python3");
     writeKernelSpec(
       join(root, "jupyter-path"),
       "qdevbot-virtual-state-name",
-      "/usr/bin/python3",
+      pythonPath,
       "control",
       [],
       snapshot,
@@ -4233,7 +4244,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       "values['barrier_voltage_V'] = 0.2",
       "assert calls == [('GET', 'qdb', 'barrier_voltage_V', None), ('POST', 'qdb', 'barrier_voltage_V', 0.2)]",
     ].join("\n");
-    const result = spawnSync("/usr/bin/python3", ["-I", "-S", "-B", "-c", probe], {
+    const result = spawnSync(pythonPath, ["-I", "-S", "-B", "-c", probe], {
       encoding: "utf8",
       timeout: 10_000,
     });
@@ -6515,8 +6526,8 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
     });
 
     const probeExit = spawnSync(
-      join(process.cwd(), "node_modules", ".bin", "vite-node"),
-      [probePath, probeArguments],
+      process.execPath,
+      [join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"), probePath, probeArguments],
       {
         cwd: process.cwd(),
         encoding: "utf8",
@@ -6606,10 +6617,10 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
       const spawnedChildren = jsonLines<{ pid: number; configPath: string }>(fakeRuntime.spawnLedgerPath);
       const consumedConfigs = jsonLines<{ pid: number; configPath: string }>(fakeRuntime.consumptionLedgerPath);
       const servedRequests = jsonLines<{ pid: number; method: string; path: string }>(fakeRuntime.requestLedgerPath);
-      expect.soft(spawnedChildren.filter(({ configPath }) => configPath.startsWith(`${runtimeA}/`)), "the replaced Project A executable must create no child PID").toEqual([]);
-      expect.soft(consumedConfigs.filter(({ configPath }) => configPath.startsWith(`${runtimeA}/`)), "an unlaunched Project A child cannot consume its configuration").toEqual([]);
+      expect.soft(spawnedChildren.filter(({ configPath }) => pathIsAtOrWithin(configPath, runtimeA)), "the replaced Project A executable must create no child PID").toEqual([]);
+      expect.soft(consumedConfigs.filter(({ configPath }) => pathIsAtOrWithin(configPath, runtimeA)), "an unlaunched Project A child cannot consume its configuration").toEqual([]);
       const recoveryPids = new Set(spawnedChildren
-        .filter(({ configPath }) => configPath.startsWith(`${runtimeB}/`))
+        .filter(({ configPath }) => pathIsAtOrWithin(configPath, runtimeB))
         .map(({ pid }) => pid));
       expect.soft(servedRequests.every(({ pid }) => recoveryPids.has(pid)), "only the authenticated Project B recovery child may serve traffic").toBe(true);
       expect.soft(exactFilesystemManifest(projectA), "failed startup must preserve the exact Project A tree").toEqual(projectABefore);
@@ -6727,7 +6738,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
     const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
     const experiment = store.createExperiment({ name: "Simulator", stationId: station.stationId });
     const driver = new LocalDesktopRuntimeDriver({
-      pythonPath: "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python",
+      pythonPath: suitePython(),
       runtimeRoot: join(root, "runtime"),
       startTimeoutMs: 60_000,
     });
@@ -6825,7 +6836,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
         "finally:",
         "    client.stop_channels()",
       ].join("\n");
-      execFileSync("/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python", [
+      execFileSync(suitePython(), [
         "-c",
         publisherProbe,
         join(root, "runtime"),
@@ -6879,7 +6890,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
 
       const restartedDesktop = new LocalDesktopRuntimeDriver({
         projectPath,
-        pythonPath: "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python",
+        pythonPath: suitePython(),
         runtimeRoot: join(root, "runtime-restarted"),
       });
       await expect(restartedDesktop.verifySafetyState(snapshot.snapshotId)).resolves.toEqual({

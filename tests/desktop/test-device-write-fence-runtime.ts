@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesktopDeviceWriteBroker } from "../../src/desktop/device-write-broker.js";
+import { suitePython } from "./suite-python.js";
 
 const roots: string[] = [];
 const execFileAsync = promisify(execFile);
@@ -62,15 +63,18 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
 
   it("rejects real QCoDeS setters under runtime-generated ordinary revocation with exact operation identity", async () => {
     await expect(execFileAsync(
-      join(process.cwd(), "node_modules", ".bin", "vite-node"),
-      [join(process.cwd(), "tests", "desktop", "fixtures", "ordinary-device-write-revocation-runtime.mts")],
+      process.execPath,
+      [
+        join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"),
+        join(process.cwd(), "tests", "desktop", "fixtures", "ordinary-device-write-revocation-runtime.mts"),
+      ],
       {
         cwd: process.cwd(),
         encoding: "utf8",
         timeout: 105_000,
         env: {
           ...process.env,
-          QDEVBOT_DESKTOP_PYTHON: "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python",
+          QDEVBOT_DESKTOP_PYTHON: suitePython(),
           PYTHONNOUSERSITE: "1",
         },
       },
@@ -79,15 +83,18 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
 
   it("atomically fences real writers through E-stop, restart, and public verified recovery", async () => {
     const execution = await execFileAsync(
-      join(process.cwd(), "node_modules", ".bin", "vite-node"),
-      [join(process.cwd(), "tests", "desktop", "fixtures", "device-write-fence-runtime.mts")],
+      process.execPath,
+      [
+        join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"),
+        join(process.cwd(), "tests", "desktop", "fixtures", "device-write-fence-runtime.mts"),
+      ],
       {
         cwd: process.cwd(),
         encoding: "utf8",
         timeout: 195_000,
         env: {
           ...process.env,
-          QDEVBOT_DESKTOP_PYTHON: "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python",
+          QDEVBOT_DESKTOP_PYTHON: suitePython(),
           PYTHONNOUSERSITE: "1",
         },
       },
@@ -105,15 +112,18 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
 
   it("authorizes only the exact control notebook across real Jupyter Comm, InstrMCP, broker, and lease boundaries", async () => {
     await expect(execFileAsync(
-      join(process.cwd(), "node_modules", ".bin", "vite-node"),
-      [join(process.cwd(), "tests", "desktop", "fixtures", "notebook-path-authorization-runtime.mts")],
+      process.execPath,
+      [
+        join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"),
+        join(process.cwd(), "tests", "desktop", "fixtures", "notebook-path-authorization-runtime.mts"),
+      ],
       {
         cwd: process.cwd(),
         encoding: "utf8",
         timeout: 120_000,
         env: {
           ...process.env,
-          QDEVBOT_DESKTOP_PYTHON: "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python",
+          QDEVBOT_DESKTOP_PYTHON: suitePython(),
           PYTHONNOUSERSITE: "1",
         },
       },
@@ -122,15 +132,18 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
 
   it("keeps a real starting Session revoked when exact frontend proof arrives during E-stop provider and cleanup barriers", async () => {
     await expect(execFileAsync(
-      join(process.cwd(), "node_modules", ".bin", "vite-node"),
-      [join(process.cwd(), "tests", "desktop", "fixtures", "starting-session-estop-runtime.mts")],
+      process.execPath,
+      [
+        join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"),
+        join(process.cwd(), "tests", "desktop", "fixtures", "starting-session-estop-runtime.mts"),
+      ],
       {
         cwd: process.cwd(),
         encoding: "utf8",
         timeout: 120_000,
         env: {
           ...process.env,
-          QDEVBOT_DESKTOP_PYTHON: "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python",
+          QDEVBOT_DESKTOP_PYTHON: suitePython(),
           PYTHONNOUSERSITE: "1",
         },
       },
