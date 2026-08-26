@@ -563,6 +563,21 @@ def record(kind, operation, target=None):
         attempts_truncated = True
     raise DeniedExternalIO()
 
+def record_failure_diagnostic(error):
+    if isinstance(error, (DeniedExternalIO, BudgetStop)): return
+    name = re.sub(r'[^A-Za-z0-9_]', '', type(error).__name__)[:48] or 'unknown'
+    issues.append('failure-exception-' + name)
+    if isinstance(error, OSError):
+        number = getattr(error, 'winerror', None)
+        if not isinstance(number, int): number = getattr(error, 'errno', None)
+        if isinstance(number, int): issues.append('failure-os-error-' + str(number))
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None: trace = trace.tb_next
+    if trace is not None:
+        filename = trace.tb_frame.f_code.co_filename
+        origin = 'worker' if filename == '<string>' else 'allowed-source' if within_allowed(filename) else 'runtime'
+        issues.append('failure-' + origin + '-line-' + str(trace.tb_lineno))
+
 def within_allowed(path):
     absolute = os.path.abspath(os.fsdecode(os.fspath(path)))
     return any(absolute == root or absolute.startswith(root + os.sep) for root in allowed_roots)
@@ -601,6 +616,8 @@ def audit(event, args):
         if not isinstance(target, int) and not within_allowed(target): record('file-read', event, target)
     elif event in ('os.chdir', 'os.fchdir'):
         record('external-io', event, args[0] if args else None)
+    elif event == 'socket.gethostname':
+        return
     elif event.startswith('socket.'):
         record('network', event)
     elif event == 'subprocess.Popen' or event == 'os.system' or event.startswith('os.exec') or event.startswith('os.spawn') or event in ('os.posix_spawn', 'os.posix_spawnp', 'os.fork', 'pty.spawn'):
@@ -797,7 +814,8 @@ try:
             with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 instrument = candidate(**request['constructorArguments'])
             instrument_instantiated = True
-        except BaseException:
+        except BaseException as error:
+            record_failure_diagnostic(error)
             failure = 'constructor-failed'
         phase = 'inventory'
         if instrument is not None:
@@ -808,9 +826,11 @@ try:
                 walk(instrument, '', 0, set())
             except BudgetStop:
                 pass
-            except BaseException:
+            except BaseException as error:
+                record_failure_diagnostic(error)
                 failure = failure or 'snapshot-failed'
-except BaseException:
+except BaseException as error:
+    record_failure_diagnostic(error)
     failure = failure or 'source-import-failed'
 finally:
     phase = 'close'
