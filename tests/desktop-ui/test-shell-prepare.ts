@@ -109,6 +109,16 @@ describe("WB-PIN/PATCH: immutable Code OSS preparation contract", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("WB-PIN-04 records native notification delivery failures instead of silently dropping them", () => {
+    const patch = readFileSync(
+      new URL("../../desktop/shell/patches/0006-qdevbot-background-notifications.patch", import.meta.url),
+      "utf8",
+    );
+    expect(patch).toContain("notification.once('failed', (_event, error) => {");
+    expect(patch).toContain("this.logService.error('QDevBot native notification delivery failed.', error);");
+    expect(patch).not.toContain("notification.once('failed', () => this.qdevbotNativeNotifications.delete");
+  });
+
 });
 
 let root: string;
