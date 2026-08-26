@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -54,7 +54,7 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
       "--",
       layout.executableRealPath,
       "-I", "-S", "-B", "-c",
-      `import sys\nsys.path[:0] = ${JSON.stringify(sitePackages)}\nimport qcodes\nprint('sandbox-host-ok')`,
+      `import os, sys\nsys.path[:0] = ${JSON.stringify(sitePackages)}\nimport qcodes\nfrom qcodes.utils.path_helpers import get_qcodes_user_path\nassert os.path.normcase(get_qcodes_user_path()) == os.path.normcase(os.environ['QCODES_USER_PATH'])\nprint('sandbox-host-ok')`,
     ], {
       cwd: runRoot,
       encoding: "utf8",
@@ -66,6 +66,7 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
         TEMP: runRoot,
         TMP: runRoot,
         TMPDIR: runRoot,
+        QCODES_USER_PATH: join(runRoot, ".qcodes"),
         PYTHONDONTWRITEBYTECODE: "1",
         PYTHONNOUSERSITE: "1",
         LOCALAPPDATA: process.env.LOCALAPPDATA,
@@ -87,6 +88,7 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
       stderr: "",
       stdout: "sandbox-host-ok\r\n",
     });
+    expect(existsSync(join(runRoot, ".qcodes"))).toBe(false);
   }, 240_000);
 
   it("kills the attested Python job before returning from a wall-clock timeout", () => {
