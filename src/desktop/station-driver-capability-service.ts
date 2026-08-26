@@ -553,6 +553,32 @@ phase = 'driver-import'
 def target_hash(value):
     return hashlib.sha256(str(value).encode('utf-8', errors='replace')).hexdigest()
 
+def safe_module_name(frame):
+    while frame is not None:
+        value = frame.f_globals.get('__name__')
+        if isinstance(value, str) and len(value) <= 256 and value != '__main__' and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', value):
+            return value.replace('.', '_')[:64]
+        frame = frame.f_back
+    return 'worker'
+
+def target_scope(value):
+    try:
+        absolute = os.path.abspath(os.fsdecode(os.fspath(value)))
+    except (TypeError, ValueError, OSError):
+        return 'invalid'
+    if allowed_roots and (absolute == allowed_roots[0] or absolute.startswith(allowed_roots[0] + os.sep)):
+        return 'run-root'
+    if any(absolute == root or absolute.startswith(root + os.sep) for root in allowed_roots[1:]):
+        return 'runtime'
+    if any(absolute == root or absolute.startswith(root + os.sep) for root in windows_system_roots):
+        return 'windows-system'
+    return 'outside'
+
+def diagnostic_operation(operation, target=None):
+    module = safe_module_name(sys._getframe().f_back)
+    scope = target_scope(target) if target is not None else 'none'
+    return (operation + ':' + scope + ':' + module)[:80]
+
 def record(kind, operation, target=None):
     global attempts_truncated
     if len(attempts) < 64:
@@ -577,6 +603,7 @@ def record_failure_diagnostic(error):
         filename = trace.tb_frame.f_code.co_filename
         origin = 'worker' if filename == '<string>' else 'allowed-source' if within_allowed(filename) else 'runtime'
         issues.append('failure-' + origin + '-line-' + str(trace.tb_lineno))
+        issues.append('failure-module-' + safe_module_name(trace.tb_frame))
 
 def within_allowed(path):
     absolute = os.path.abspath(os.fsdecode(os.fspath(path)))
@@ -608,7 +635,7 @@ def audit(event, args):
         if isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND): writing = True
         raw_target = os.fsdecode(os.fspath(target))
         absolute = os.path.abspath(raw_target)
-        if writing: record('file-write', 'open-write', absolute)
+        if writing: record('file-write', diagnostic_operation('open-write', absolute), absolute)
         if device_path(target) and raw_target not in allowed_devices: record('device', 'open-device', absolute)
         if absolute not in allowed_devices and not within_allowed(absolute): record('file-read', 'open-read', absolute)
     elif event in ('os.listdir', 'os.scandir'):
