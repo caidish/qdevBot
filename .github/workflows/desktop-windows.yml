@@ -82,6 +82,7 @@ jobs:
         run: >-
           npx vitest run
           tests/desktop/test-windows-platform-support.ts
+          tests/desktop/test-windows-capability-sandbox-host.ts
           tests/desktop/test-windows-handle-filesystem.ts
           tests/desktop/test-station-import-file.ts
           tests/desktop/test-no-follow-create.ts
