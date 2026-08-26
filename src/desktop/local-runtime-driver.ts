@@ -1173,17 +1173,23 @@ export function validateControlToolNames(toolNames: readonly string[]): string[]
   return failures;
 }
 
-export function matchesFrontendAttestation(value: unknown, expectedNonce: string): boolean {
+export function matchesFrontendAttestation(
+  value: unknown,
+  expectedNonce: string,
+  expectedStationSnapshotId: string,
+): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   if (record.type !== "dict" || record.repr_truncated !== false || typeof record.repr !== "string") return false;
   const repr = record.repr;
   const escapedNonce = expectedNonce.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escapedSnapshotId = expectedStationSnapshotId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return /['\"]schemaVersion['\"]\s*:\s*1/.test(repr)
     && /['\"]connected['\"]\s*:\s*True/.test(repr)
     && /['\"]target['\"]\s*:\s*['\"]mcp:toolbar_control['\"]/.test(repr)
     && /['\"]connectionCount['\"]\s*:\s*[1-9]\d*/.test(repr)
-    && new RegExp(`['\"]nonce['\"]\\s*:\\s*['\"]${escapedNonce}['\"]`).test(repr);
+    && new RegExp(`['\"]nonce['\"]\\s*:\\s*['\"]${escapedNonce}['\"]`).test(repr)
+    && new RegExp(`['\"]stationSnapshotId['\"]\\s*:\\s*['\"]${escapedSnapshotId}['\"]`).test(repr);
 }
 
 function measurementStatus(value: unknown): DesktopLiveObservabilitySnapshot["measurements"][number]["status"] {
@@ -1656,6 +1662,11 @@ export function writeKernelSpec(
     "__qdb_station_owned_virtual_url = os.environ.get('QDEVBOT_STATION_OWNED_VIRTUAL_STATE_URL')",
     "__qdb_station_owned_virtual_token = os.environ.get('QDEVBOT_STATION_OWNED_VIRTUAL_STATE_TOKEN')",
     "__qdb_station_owned_virtual_bridge = json.loads(os.environ.get('QDEVBOT_STATION_OWNED_VIRTUAL_STATE_BRIDGE', 'null'))",
+    "__qdb_frontend_attestation_nonce = os.environ.pop('QDEVBOT_FRONTEND_ATTESTATION_NONCE', '')",
+    "if not re.fullmatch(r'[a-f0-9]{32}', __qdb_frontend_attestation_nonce):",
+    "    raise RuntimeError('Control frontend attestation nonce is missing or invalid')",
+    "__qdb_frontend_connection_count = 0",
+    "__qdb_frontend_connected_at = None",
     `__qdb_station_yaml = ${JSON.stringify(executionPayload.stationYaml)}`,
     `__qdb_station_asset_roots = ${JSON.stringify(executionPayload.stationAssetRoots)}`,
     `__qdb_driver_payloads = ${JSON.stringify(executionPayload.drivers)}`,
@@ -2304,6 +2315,22 @@ export function writeKernelSpec(
     "    __qdb_notebook_tools_class._to_detailed_editing_cell = __qdb_to_detailed_editing_cell",
     `    __qdb_ip.run_line_magic('load_ext', ${JSON.stringify(INSTRMCP_EXTENSION_MODULE)})`,
     `    __qdb_extension = importlib.import_module(${JSON.stringify(INSTRMCP_EXTENSION_MODULE)})`,
+    "    __qdb_original_toolbar_control = __qdb_extension._handle_toolbar_control",
+    "    def __qdb_publish_frontend_attestation(connected):",
+    "        __qdb_ip.user_ns['qdevbot_instrmcp_frontend'] = {'schemaVersion': 1, 'connected': connected, 'target': 'mcp:toolbar_control', 'connectedAt': __qdb_frontend_connected_at, 'connectionCount': __qdb_frontend_connection_count, 'nonce': __qdb_frontend_attestation_nonce, 'stationSnapshotId': __qdb_snapshot_id}",
+    "    def __qdb_toolbar_control(comm, open_msg):",
+    "        global __qdb_frontend_connection_count, __qdb_frontend_connected_at",
+    "        __qdb_original_toolbar_control(comm, open_msg)",
+    "        __qdb_frontend_connection_count += 1",
+    "        __qdb_frontend_connected_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')",
+    "        __qdb_publish_frontend_attestation(True)",
+    "        def __qdb_toolbar_close(_msg):",
+    "            with __qdb_extension._toolbar_comms_lock:",
+    "                __qdb_extension._toolbar_comms.discard(comm)",
+    "                __qdb_connected = len(__qdb_extension._toolbar_comms) > 0",
+    "            __qdb_publish_frontend_attestation(__qdb_connected)",
+    "        comm.on_close(__qdb_toolbar_close)",
+    "    __qdb_ip.kernel.comm_manager.register_target('mcp:toolbar_control', __qdb_toolbar_control)",
     "    def __qdb_queue_execution_source(source, code=None):",
     "        token = secrets.token_hex(16)",
     "        code_sha256 = hashlib.sha256(code.encode('utf-8')).hexdigest() if isinstance(code, str) else None",
@@ -3051,57 +3078,63 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND,
         0o600,
       );
-      applyPrivateDescriptorMode(requestedLogPath, logFd, 0o600);
-      rememberCreatedFile(requestedLogPath, logExisted);
-      const childEnvironment: NodeJS.ProcessEnv = {
-        ...platformSystemEnvironment(process.env.HOME ?? process.env.USERPROFILE),
-        HOME: process.env.HOME ?? process.env.USERPROFILE,
-        USER: process.env.USER,
-        LOGNAME: process.env.LOGNAME,
-        SHELL: process.env.SHELL,
-        TMPDIR: process.env.TMPDIR,
-        LANG: process.env.LANG ?? "en_US.UTF-8",
-        PATH: isolatedExecutablePath(this.pythonPath, this.pythonScriptsPath ?? dirname(this.pythonPath)),
-        PYTHONNOUSERSITE: "1",
-        PYTHONDONTWRITEBYTECODE: "1",
-        MPLBACKEND: "Agg",
-        JUPYTER_PATH: requestedJupyterPath,
-        JUPYTER_RUNTIME_DIR: requestedJupyterRuntime,
-        QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE: challenge,
-        QDEVBOT_RUNTIME_ATTESTATION_FD: "3",
-        QDEVBOT_RUNTIME_ACCEPTANCE_FD: "4",
-        QDEVBOT_RUNTIME_LIFECYCLE_FD: "5",
-      };
-      if (!sameRuntimeExecutableEvidence(runtimeExecutableEvidence(this.pythonPath), expectedPythonEvidence)) {
-        throw new Error("Managed Desktop Python identity changed after validation; JupyterLab was not launched.");
+      let child: ChildProcess;
+      try {
+        applyPrivateDescriptorMode(requestedLogPath, logFd, 0o600);
+        rememberCreatedFile(requestedLogPath, logExisted);
+        const childEnvironment: NodeJS.ProcessEnv = {
+          ...platformSystemEnvironment(process.env.HOME ?? process.env.USERPROFILE),
+          HOME: process.env.HOME ?? process.env.USERPROFILE,
+          USER: process.env.USER,
+          LOGNAME: process.env.LOGNAME,
+          SHELL: process.env.SHELL,
+          TMPDIR: process.env.TMPDIR,
+          LANG: process.env.LANG ?? "en_US.UTF-8",
+          PATH: isolatedExecutablePath(this.pythonPath, this.pythonScriptsPath ?? dirname(this.pythonPath)),
+          PYTHONNOUSERSITE: "1",
+          PYTHONDONTWRITEBYTECODE: "1",
+          MPLBACKEND: "Agg",
+          JUPYTER_PATH: requestedJupyterPath,
+          JUPYTER_RUNTIME_DIR: requestedJupyterRuntime,
+          QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE: challenge,
+          QDEVBOT_RUNTIME_ATTESTATION_FD: "3",
+          QDEVBOT_RUNTIME_ACCEPTANCE_FD: "4",
+          QDEVBOT_RUNTIME_LIFECYCLE_FD: "5",
+        };
+        if (!sameRuntimeExecutableEvidence(runtimeExecutableEvidence(this.pythonPath), expectedPythonEvidence)) {
+          throw new Error("Managed Desktop Python identity changed after validation; JupyterLab was not launched.");
+        }
+        // Spawn the interpreter itself, not the venv's redirector. On Windows the
+        // redirector CreateProcesses the base interpreter, so the pid we hold
+        // would never be the pid the child attests with. The launcher runs with
+        // -I -S and takes its search path from the verified launch context, so the base
+        // interpreter resolves the same modules with the same sys.prefix — the
+        // redirector contributes only the extra process.
+        child = spawn(windowsVenvBaseInterpreter(this.pythonPath) ?? this.pythonPath, [
+          "-I",
+          "-S",
+          "-B",
+          "-c",
+          isolatedJupyterModuleLauncher(kernelLaunchContext),
+          "lab",
+          "--no-browser",
+          `--config=${requestedConfigPath}`,
+        ], {
+          cwd: requestedProjectPath,
+          env: childEnvironment,
+          detached: process.platform !== "win32",
+          stdio: ["ignore", logFd, logFd, "pipe", "pipe", "pipe"],
+        });
+        candidateChild = child;
+        // A failed native spawn can reject every auxiliary pipe independently.
+        // Operation-specific listeners still receive their errors; this listener
+        // keeps later pipe teardown from becoming an uncaught process exception.
+        for (const stream of child.stdio.slice(3)) stream?.on("error", () => {});
+      } finally {
+        // Pre-spawn identity failures must not leave jupyter.log locked on Windows;
+        // rollback needs to inspect and remove every path created by this attempt.
+        closeSync(logFd);
       }
-      // Spawn the interpreter itself, not the venv's redirector. On Windows the
-      // redirector CreateProcesses the base interpreter, so the pid we hold
-      // would never be the pid the child attests with. The launcher runs with
-      // -I -S and takes its search path from the verified launch context, so the base
-      // interpreter resolves the same modules with the same sys.prefix — the
-      // redirector contributes only the extra process.
-      const child = spawn(windowsVenvBaseInterpreter(this.pythonPath) ?? this.pythonPath, [
-        "-I",
-        "-S",
-        "-B",
-        "-c",
-        isolatedJupyterModuleLauncher(kernelLaunchContext),
-        "lab",
-        "--no-browser",
-        `--config=${requestedConfigPath}`,
-      ], {
-        cwd: requestedProjectPath,
-        env: childEnvironment,
-        detached: process.platform !== "win32",
-        stdio: ["ignore", logFd, logFd, "pipe", "pipe", "pipe"],
-      });
-      // A failed native spawn can reject every auxiliary pipe independently.
-      // Operation-specific listeners still receive their errors; this listener
-      // keeps later pipe teardown from becoming an uncaught process exception.
-      for (const stream of child.stdio.slice(3)) stream?.on("error", () => {});
-      candidateChild = child;
-      closeSync(logFd);
       const launchFailure = new Promise<never>((_resolve, reject) => {
         child.once("error", (error) => {
           if (startupPending) reject(new Error(`Could not launch JupyterLab: ${error.message}`, { cause: error }));
@@ -3710,7 +3743,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           name: "qdevbot_instrmcp_frontend",
           detailed: true,
         }));
-        if (!matchesFrontendAttestation(frontend, this.controlBinding.frontendAttestationNonce)) {
+        if (!matchesFrontendAttestation(
+          frontend,
+          this.controlBinding.frontendAttestationNonce,
+          this.controlBinding.snapshotId,
+        )) {
           lastError = new Error("JupyterLab is running, but its InstrMCP consent toolbar has not attached to this control kernel.");
         } else {
           // The bridge can retain a valid-looking snapshot briefly after its
@@ -3820,7 +3857,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         if (this.getDeviceWriteBrokerStatus().normalWritesAuthorized) {
           readinessFailures.push("Safety-only control has an invalid normal-write authorization.");
         }
-      } else if (!matchesFrontendAttestation(frontendRecord, activeControlBinding.frontendAttestationNonce)) {
+      } else if (!matchesFrontendAttestation(
+        frontendRecord,
+        activeControlBinding.frontendAttestationNonce,
+        activeControlBinding.snapshotId,
+      )) {
         readinessFailures.push("InstrMCP consent frontend is not attested for the active control kernel.");
       }
       const result = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_instrument_info", {
@@ -5172,9 +5213,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     path: string,
     init: RequestInit = {},
   ): Promise<T> {
+    const deadline = AbortSignal.timeout(5_000);
     const response = await fetch(`${baseUrl}${path}`, {
       ...init,
       headers: { Authorization: `token ${token}`, ...(init.headers ?? {}) },
+      signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
     });
     if (!response.ok) throw new Error(`Jupyter API ${init.method ?? "GET"} ${path} failed with HTTP ${response.status}.`);
     if (response.status === 204) return undefined as T;

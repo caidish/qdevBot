@@ -1241,7 +1241,9 @@ describe("DesktopStationPromotionService", () => {
     expect(readFileSync(station.driverSources![0]!.path, "utf8")).toBe(source);
     expect(registry.list()).toHaveLength(1);
     expect(existsSync(markerPath)).toBe(false);
-  }, process.platform === "win32" ? 120_000 : 60_000);
+  // Windows re-attests every installed runtime artifact at each drift gate; the
+  // platform-only pywin32 evidence can push this real chain beyond two minutes.
+  }, process.platform === "win32" ? 300_000 : 60_000);
 
   it("promotes one receipt-verified missing-safety revision into the Library with exact lineage and mapped driver sources", async () => {
     const root = tempRoot("qdevbot-station-promotion-");

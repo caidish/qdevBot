@@ -193,15 +193,16 @@ describe("Local Desktop runtime observability normalization", () => {
     }, "snapshot-1", "snapshot-1:nonce-1")).toThrow(/does not match/i);
   });
 
-  it("accepts only a non-truncated live toolbar attestation with the exact nonce", () => {
+  it("accepts only a non-truncated live toolbar attestation with the exact nonce and Station snapshot", () => {
     const record = {
       type: "dict",
       repr_truncated: false,
-      repr: "{'schemaVersion': 1, 'connected': True, 'target': 'mcp:toolbar_control', 'connectedAt': '2026-07-29T00:00:00Z', 'connectionCount': 1, 'nonce': 'nonce-123'}",
+      repr: "{'schemaVersion': 1, 'connected': True, 'target': 'mcp:toolbar_control', 'connectedAt': '2026-07-29T00:00:00Z', 'connectionCount': 1, 'nonce': 'nonce-123', 'stationSnapshotId': 'snapshot-123'}",
     };
-    expect(matchesFrontendAttestation(record, "nonce-123")).toBe(true);
-    expect(matchesFrontendAttestation({ ...record, repr_truncated: true }, "nonce-123")).toBe(false);
-    expect(matchesFrontendAttestation({ ...record, repr: record.repr.replace("True", "False") }, "nonce-123")).toBe(false);
-    expect(matchesFrontendAttestation(record, "nonce-other")).toBe(false);
+    expect(matchesFrontendAttestation(record, "nonce-123", "snapshot-123")).toBe(true);
+    expect(matchesFrontendAttestation({ ...record, repr_truncated: true }, "nonce-123", "snapshot-123")).toBe(false);
+    expect(matchesFrontendAttestation({ ...record, repr: record.repr.replace("True", "False") }, "nonce-123", "snapshot-123")).toBe(false);
+    expect(matchesFrontendAttestation(record, "nonce-other", "snapshot-123")).toBe(false);
+    expect(matchesFrontendAttestation(record, "nonce-123", "snapshot-other")).toBe(false);
   });
 });

@@ -2157,6 +2157,36 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     }, requestId, notebookPath)).toThrow(/does not match/);
   });
 
+  it("applies a hard deadline to every Jupyter API request, including requests with a caller signal", async () => {
+    const driver = new LocalDesktopRuntimeDriver();
+    const internals = driver as unknown as {
+      jupyterFetchAt(baseUrl: string, token: string, path: string, init?: RequestInit): Promise<unknown>;
+    };
+    const deadline = new AbortController();
+    const caller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const combine = vi.spyOn(AbortSignal, "any");
+    const fetchRequest = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("fixture fetch rejection"));
+    try {
+      await expect(internals.jupyterFetchAt("http://127.0.0.1:1", "token", "/api/status"))
+        .rejects.toThrow(/fixture fetch rejection/);
+      await expect(internals.jupyterFetchAt("http://127.0.0.1:1", "token", "/api/shutdown", {
+        method: "POST",
+        signal: caller.signal,
+      })).rejects.toThrow(/fixture fetch rejection/);
+
+      expect(timeout).toHaveBeenNthCalledWith(1, 5_000);
+      expect(timeout).toHaveBeenNthCalledWith(2, 5_000);
+      expect(fetchRequest.mock.calls[0]?.[1]?.signal).toBe(deadline.signal);
+      expect(combine).toHaveBeenCalledWith([caller.signal, deadline.signal]);
+      expect(fetchRequest.mock.calls[1]?.[1]?.signal).not.toBe(caller.signal);
+    } finally {
+      fetchRequest.mockRestore();
+      combine.mockRestore();
+      timeout.mockRestore();
+    }
+  });
+
   it("ends an owned Project server when its supervisor lifecycle channel closes", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-project-server-lifecycle-"));
     roots.push(root);
@@ -4432,6 +4462,18 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       join(root, "jupyter-path", "kernels", "qdevbot-virtual-state-name", "qdevbot_startup.py"),
       "utf8",
     );
+    const startupPath = join(root, "jupyter-path", "kernels", "qdevbot-virtual-state-name", "qdevbot_startup.py");
+    expect(spawnSync(pythonPath, ["-m", "py_compile", startupPath], { encoding: "utf8" })).toMatchObject({
+      status: 0,
+      stderr: "",
+    });
+    expect(startup).toContain("__qdb_frontend_attestation_nonce = os.environ.pop('QDEVBOT_FRONTEND_ATTESTATION_NONCE', '')");
+    expect(startup).toContain("__qdb_original_toolbar_control(comm, open_msg)");
+    expect(startup).toContain("__qdb_publish_frontend_attestation(True)");
+    expect(startup).toContain("with __qdb_extension._toolbar_comms_lock:");
+    expect(startup).toContain("__qdb_extension._toolbar_comms.discard(comm)");
+    expect(startup).toContain("__qdb_publish_frontend_attestation(__qdb_connected)");
+    expect(startup).toContain("register_target('mcp:toolbar_control', __qdb_toolbar_control)");
     const classStart = startup.indexOf("class __qdb_virtual_state_values(dict):");
     const classEnd = startup.indexOf("def __qdb_install_station_owned_virtual_bridge():");
     expect(startup).toContain("def _qdb_virtual_state_request(method, instrument, parameter, value=None):");

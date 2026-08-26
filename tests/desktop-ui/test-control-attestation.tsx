@@ -119,8 +119,9 @@ describe("ATT: control attestation honesty", () => {
 
   it("ATT-2 the full required→attested→ready sequence softens, then clears the notice", async () => {
     const latency = 100;
-    const { store } = await renderWorkspace(latency);
+    const { store, transport } = await renderWorkspace(latency);
     await drainBootEvents(latency);
+    transport.holdControlAttestation = true;
 
     fireEvent.click(screen.getByTestId("exp-start-control"));
     const dialog = await screen.findByTestId("switch-control-confirm");
@@ -130,6 +131,7 @@ describe("ATT: control attestation honesty", () => {
     const notice = await screen.findByTestId("control-frontend-notice", undefined, { timeout: 3000 });
     const consentFrontend = await screen.findByTestId("jupyter-iframe");
     expect(notice.textContent).toContain("Waiting for the JupyterLab consent frontend");
+    transport.releaseControlAttestation();
     await waitFor(
       () => {
         expect(screen.getByTestId("control-frontend-notice").textContent).toContain(

@@ -48,9 +48,27 @@ import { TodoStore } from "../../src/planning/store.js";
 import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
 import { expectPrivateMode } from "./posix-support.js";
 import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
+import { desktopRuntimeDistributions } from "../../src/desktop/runtime-packages.js";
 import { suiteEnvironment, suitePython } from "./suite-python.js";
 
 const roots: string[] = [];
+
+const TEST_RUNTIME_PACKAGE_VERSIONS: Record<string, string> = {
+  ipykernel: "6.30.0",
+  instrmcp: "2.3.5",
+  jupyterlab: "4.5.6",
+  qcodes: "0.56.0",
+  qmeasure: "1.2.7",
+  pywin32: "311",
+};
+
+function testRuntimePackages(): Record<string, string> {
+  return Object.fromEntries(desktopRuntimeDistributions().map((name) => {
+    const version = TEST_RUNTIME_PACKAGE_VERSIONS[name];
+    if (!version) throw new Error(`Test runtime package version is missing: ${name}.`);
+    return [name, version];
+  }));
+}
 
 interface FrontendAttestedDeviceWriteBroker {
   setNormalWritesAuthorized(
@@ -2402,7 +2420,7 @@ describe("DesktopAdapter", () => {
       condaEnvironmentRunner: () => [],
       probeRunner: () => ({
         pythonVersion: "3.13.5",
-        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0", qmeasure: "1.2.7" },
+        packages: testRuntimePackages(),
       }),
     });
     const { adapter, experiment, projectPath } = setup({ runtimeEnvironmentService });
@@ -2442,7 +2460,7 @@ describe("DesktopAdapter", () => {
     const summary = await adapter.handle(request("diagnostics.summary", { projectId }));
     const destinationPath = join(externalRoot, "diagnostics.json.gz");
     const exported = await adapter.handle(request("diagnostics.export", { projectId, destinationPath }));
-    expect(summary).toMatchObject({
+    expect(summary, JSON.stringify(summary, null, 2)).toMatchObject({
       ok: true,
       payload: {
         diagnostics: {
@@ -4109,7 +4127,7 @@ describe("DesktopAdapter", () => {
       condaEnvironmentRunner: () => [conda],
       probeRunner: () => ({
         pythonVersion: "3.13.5",
-        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0", qmeasure: "1.2.7" },
+        packages: testRuntimePackages(),
       }),
       fingerprintRunner: (_pythonPath, dependencies) => ({
         python: {
@@ -4125,10 +4143,8 @@ describe("DesktopAdapter", () => {
           version: "3.13.5",
           implementation: "CPython", platform: "Darwin", machine: "arm64",
         },
-        packages: { ipykernel: "6.30.0", instrmcp: "2.3.5", jupyterlab: "4.5.6", qcodes: "0.56.0", qmeasure: "1.2.7" },
-        packageArtifacts: Object.fromEntries([
-          ["ipykernel", "6.30.0"], ["instrmcp", "2.3.5"], ["jupyterlab", "4.5.6"], ["qcodes", "0.56.0"], ["qmeasure", "1.2.7"],
-        ].map(([name, version]) => [name, {
+        packages: testRuntimePackages(),
+        packageArtifacts: Object.fromEntries(Object.entries(testRuntimePackages()).map(([name, version]) => [name, {
           version,
           metadataSha256: "3".repeat(64),
           recordSha256: "4".repeat(64),
@@ -4158,7 +4174,7 @@ describe("DesktopAdapter", () => {
       .mockReturnValue([`qdst_${"9".repeat(64)}`]);
 
     const listed = await adapter.handle(request("runtime.environment.list", {}));
-    expect(listed).toMatchObject({
+    expect(listed, JSON.stringify(listed, null, 2)).toMatchObject({
       ok: true,
       payload: { environments: expect.arrayContaining([expect.objectContaining({ path: conda, status: "ready" })]) },
     });
@@ -4217,11 +4233,7 @@ describe("DesktopAdapter", () => {
     const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
     const versions = {
       python: "3.13.5",
-      ipykernel: "6.30.0",
-      instrmcp: "2.3.5",
-      jupyterlab: "4.5.6",
-      qcodes: "0.56.0",
-      qmeasure: "1.2.7",
+      ...testRuntimePackages(),
     };
     const manifest: DesktopManagedRuntimeManifest = {
       schemaVersion: 1,
@@ -4259,7 +4271,8 @@ describe("DesktopAdapter", () => {
       managedRuntimeService: managedService,
     });
 
-    expect(await adapter.handle(request("runtime.managed.status", {})))
+    const initialStatus = await adapter.handle(request("runtime.managed.status", {}));
+    expect(initialStatus, JSON.stringify(initialStatus, null, 2))
       .toMatchObject({ ok: true, payload: { runtime: { state: "not-installed" } } });
     expect(await adapter.handle(request("runtime.managed.install", {}))).toMatchObject({
       ok: true,

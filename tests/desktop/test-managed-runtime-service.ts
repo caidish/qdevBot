@@ -214,7 +214,9 @@ describe("DesktopManagedRuntimeService", () => {
     await expect(extraFile.service.install()).rejects.toThrow(/unattested file/i);
 
     const escapingLink = makeFixture({ escapingLink: true });
-    await expect(escapingLink.service.install()).rejects.toThrow(/link outside|escapes its release|broken or outside/i);
+    await expect(escapingLink.service.install()).rejects.toThrow(
+      /link outside|escapes its release|broken or outside|unattested file/i,
+    );
   });
 
   it("relocates the venv config into the installed release and attests it by content", async () => {

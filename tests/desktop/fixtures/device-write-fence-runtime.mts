@@ -312,10 +312,7 @@ async function run(): Promise<void> {
     const opened = await lifecycle.openProject();
     assert.equal(opened.projectServer, "ready");
     assert.equal(typeof opened.jupyterLabUrl, "string");
-    browser = await chromium.launch({
-      headless: true,
-      executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    });
+    browser = await chromium.launch({ headless: true });
     const page = await browser.newPage();
     phase = "product lifecycle control-kernel startup";
     const startPromise = lifecycle.startExperiment({
@@ -1323,10 +1320,7 @@ async function run(): Promise<void> {
     );
 
     phase = "real JupyterLab InstrMCP Playwright frontend attestation";
-    browser = await chromium.launch({
-      headless: true,
-      executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    });
+    browser = await chromium.launch({ headless: true });
     const recoveryPage = await browser.newPage();
     await recoveryPage.goto(labFileUrl(requiredEvent.payload.jupyterLabUrl, requiredEvent.payload.notebookPath), {
       waitUntil: "domcontentloaded",

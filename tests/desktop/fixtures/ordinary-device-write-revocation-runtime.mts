@@ -164,10 +164,7 @@ async function run(): Promise<void> {
     phase = "real JupyterLab and attested control-kernel startup";
     const opened = await lifecycle.openProject();
     assert.equal(opened.projectServer, "ready");
-    browser = await chromium.launch({
-      headless: true,
-      executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    });
+    browser = await chromium.launch({ headless: true });
     const page = await browser.newPage();
     const startPromise = lifecycle.startExperiment({
       experimentId: experiment.experimentId,

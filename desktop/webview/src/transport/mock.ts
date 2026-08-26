@@ -520,6 +520,17 @@ export class MockTransport implements DesktopTransport {
   nextDriverProbeOutcome: "observed" | "failed" = "observed";
   /** Test hook: hold a control start at frontend "required" (no attestation) so reload tests can hydrate the durable projection. */
   holdControlAttestation = false;
+  private readonly scheduledControlAttestations = new Set<string>();
+
+  /** Release a held control start only after a test has observed the required state. */
+  releaseControlAttestation(): void {
+    const frontend = this.runtime.controlFrontend;
+    if (!frontend || frontend.phase !== "required") {
+      throw new Error("No required control frontend attestation is waiting.");
+    }
+    this.holdControlAttestation = false;
+    this.scheduleControlAttestation(frontend.experimentId, frontend.sessionId, frontend.controlKernelId);
+  }
   /** Test hook: execution-trust confirmation token TTL in ms (negative → already expired). */
   nextExecutionTrustTtlMs = 15 * 60 * 1_000;
   /** Test hooks for the reviewed safety-provider confirmation boundary. */
@@ -1926,61 +1937,7 @@ export class MockTransport implements DesktopTransport {
             notebookPath: experiment.mainNotebook,
           });
           if (!this.holdControlAttestation) {
-            this.schedule(
-              "experiment.control.frontend.attested",
-              {
-                experimentId: payload.experimentId,
-                sessionId: session.sessionId,
-                controlKernelId: "kernel-control-1",
-              },
-              () => {
-                if (this.runtime.controlFrontend?.sessionId === session.sessionId) {
-                  this.runtime = {
-                    ...this.runtime,
-                    controlFrontend: { ...this.runtime.controlFrontend, phase: "attested" },
-                  };
-                  this.authoritative = { ...this.authoritative, runtime: this.runtime };
-                }
-              },
-            );
-            this.schedule(
-              "experiment.control.ready",
-              {
-                experimentId: payload.experimentId,
-                sessionId: session.sessionId,
-                controlKernelId: "kernel-control-1",
-                instrMcpEndpoint: { url: "http://127.0.0.1:3000", transport: "http" as const, local: true },
-                stationSnapshotId: "snap-station-01",
-              },
-              () => {
-                this.runtime = {
-                  ...this.runtime,
-                  instrMcp: "connected",
-                  kernel: "ready",
-                  agent: "ready",
-                  controlExperimentId: payload.experimentId,
-                  controlSessionId: session.sessionId,
-                  controlFrontend: this.runtime.controlFrontend
-                    ? { ...this.runtime.controlFrontend, phase: "attested" }
-                    : undefined,
-                };
-                this.authoritative = { ...this.authoritative, runtime: this.runtime };
-                // The backend observes control readiness itself — the Tutorial
-                // journey advances only from that authority observation.
-                if (
-                  this.tutorialJourney &&
-                  this.tutorialJourney.experimentId === payload.experimentId &&
-                  this.tutorialJourney.phase === "created"
-                ) {
-                  this.advanceTutorial((next) => {
-                    next.phase = "control-ready";
-                    next.sessionId = session.sessionId;
-                    next.sessionLineage = [session.sessionId];
-                  });
-                }
-              },
-            );
-            this.schedule("station.health", fixtureStationHealth());
+            this.scheduleControlAttestation(payload.experimentId, session.sessionId, "kernel-control-1");
           }
         } else {
           this.schedule("experiment.analysis.ready", {
@@ -4215,6 +4172,58 @@ export class MockTransport implements DesktopTransport {
       after?.();
     }, this.latency * (this.timers.length + 1));
     this.timers.push(timer);
+  }
+
+  private scheduleControlAttestation(experimentId: string, sessionId: string, controlKernelId: string): void {
+    if (this.scheduledControlAttestations.has(sessionId)) return;
+    this.scheduledControlAttestations.add(sessionId);
+    this.schedule("experiment.control.frontend.attested", {
+      experimentId,
+      sessionId,
+      controlKernelId,
+    }, () => {
+      if (this.runtime.controlFrontend?.sessionId === sessionId) {
+        this.runtime = {
+          ...this.runtime,
+          controlFrontend: { ...this.runtime.controlFrontend, phase: "attested" },
+        };
+        this.authoritative = { ...this.authoritative, runtime: this.runtime };
+      }
+    });
+    this.schedule("experiment.control.ready", {
+      experimentId,
+      sessionId,
+      controlKernelId,
+      instrMcpEndpoint: { url: "http://127.0.0.1:3000", transport: "http" as const, local: true },
+      stationSnapshotId: "snap-station-01",
+    }, () => {
+      this.runtime = {
+        ...this.runtime,
+        instrMcp: "connected",
+        kernel: "ready",
+        agent: "ready",
+        controlExperimentId: experimentId,
+        controlSessionId: sessionId,
+        controlFrontend: this.runtime.controlFrontend
+          ? { ...this.runtime.controlFrontend, phase: "attested" }
+          : undefined,
+      };
+      this.authoritative = { ...this.authoritative, runtime: this.runtime };
+      // The backend observes control readiness itself — the Tutorial journey
+      // advances only from that authority observation.
+      if (
+        this.tutorialJourney &&
+        this.tutorialJourney.experimentId === experimentId &&
+        this.tutorialJourney.phase === "created"
+      ) {
+        this.advanceTutorial((next) => {
+          next.phase = "control-ready";
+          next.sessionId = sessionId;
+          next.sessionLineage = [sessionId];
+        });
+      }
+    });
+    this.schedule("station.health", fixtureStationHealth());
   }
 
   /**

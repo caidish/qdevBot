@@ -25,7 +25,11 @@ import { DesktopStationSafetyProviderAuthorizationService } from "../../../src/d
 import type { DesktopStationSafetyProviderAuthority } from "../../../src/desktop/station-safety-provider-registry.js";
 import { DesktopStationRegistry, type DesktopStationSnapshot } from "../../../src/desktop/station-registry.js";
 import { simulatedStationControlDescriptor } from "../../../src/desktop/simulated-station-provider.js";
-import { startDesktopSupervisorServer, type DesktopSupervisorServer } from "../../../src/desktop/supervisor-server.js";
+import {
+  desktopSupervisorEndpoint,
+  startDesktopSupervisorServer,
+  type DesktopSupervisorServer,
+} from "../../../src/desktop/supervisor-server.js";
 import { suiteEnvironment, suitePython } from "../suite-python.js";
 
 const SELECTED_ENVIRONMENT = suiteEnvironment();
@@ -139,7 +143,7 @@ async function bounded<T>(promise: Promise<T>, label: string, timeoutMs = 60_000
 }
 
 class ProductCompositionBridge implements DesktopAgentBridge {
-  readonly sessionRef = "/tmp/qdevbot-product-composition-session.jsonl";
+  readonly sessionRef = join(tmpdir(), "qdevbot-product-composition-session.jsonl");
   private readonly listeners = new Set<(event: DesktopAgentBridgeEvent) => void>();
   private readonly harness: DesktopHarnessState;
 
@@ -477,8 +481,8 @@ function teardownSocket(socket: Socket): void {
 }
 
 async function proveConcurrentResponseMultiplexing(): Promise<void> {
-  const proofRoot = realpathSync(mkdtempSync("/tmp/qrm-"));
-  const socketPath = join(proofRoot, "responses.sock");
+  const proofRoot = realpathSync(mkdtempSync(join(tmpdir(), "qrm-")));
+  const socketPath = desktopSupervisorEndpoint(proofRoot);
   let acceptedSocket: Socket | null = null;
   let releaseFirstResponse: (() => void) | null = null;
   const observedRequests: Array<{ requestId: string; method: string }> = [];
@@ -602,8 +606,8 @@ async function proveFailClosedResponseMultiplexing(
   frames: (requestIds: readonly [string, string]) => readonly unknown[],
   expectedOutcomes: readonly ["fulfilled" | "rejected", "fulfilled" | "rejected"] = ["rejected", "rejected"],
 ): Promise<void> {
-  const proofRoot = realpathSync(mkdtempSync("/tmp/qrm-"));
-  const socketPath = join(proofRoot, "responses.sock");
+  const proofRoot = realpathSync(mkdtempSync(join(tmpdir(), "qrm-")));
+  const socketPath = desktopSupervisorEndpoint(proofRoot);
   let acceptedSocket: Socket | null = null;
   const server = createServer((peer) => {
     acceptedSocket = peer;
@@ -836,7 +840,7 @@ async function run(): Promise<void> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-custom-provider-server-")));
   const projectPath = join(root, "project");
   const configDirectory = join(root, "trusted-config");
-  const runtimeDirectory = mkdtempSync("/tmp/qds-");
+  const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-"));
   const providerId = "lab.reviewed-server-provider";
   let supervisor: DesktopSupervisorServer | null = null;
   let socket: Socket | null = null;
