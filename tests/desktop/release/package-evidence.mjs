@@ -15,8 +15,13 @@ import { fileURLToPath } from "node:url";
 import { verifyManagedRuntimeBundle } from "../../../desktop/runtime/runtime-bundle.mjs";
 import { sha256File, sha256Text, sha256Tree, treeEntries } from "../../../desktop/shell/integrity.mjs";
 import { verifyPackagedQdevbotBundles } from "../../../desktop/shell/extension-policy.mjs";
+import {
+  verifyWindowsApplicationSignatures,
+  verifyWindowsExecutableSignature,
+} from "../../../desktop/shell/windows-authenticode.mjs";
 
 const SHA256 = /^[a-f0-9]{64}$/;
+const SHA1 = /^[A-F0-9]{40}$/;
 const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
 function expectedPatches(repoRoot) {
@@ -121,7 +126,13 @@ function packagedExecutable(appPath, packagePlatform) {
   return executable;
 }
 
-export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtimeVerifier = verifyManagedRuntimeBundle }) {
+export function verifyPackageEvidence({
+  appPath,
+  manifestPath,
+  repoRoot,
+  runtimeVerifier = verifyManagedRuntimeBundle,
+  windowsSignatureVerifier,
+}) {
   const requestedApp = resolve(appPath);
   const manifestFile = regularFile(resolve(manifestPath), "package manifest");
   const manifest = json(manifestFile, "package manifest");
@@ -243,6 +254,79 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
   if (manifest.managedRuntimeId !== runtime.manifest.runtimeId || manifest.managedRuntimeBundled !== true) fail("managed runtime identity is invalid");
 
   exactSha(manifest, "appSha256", sha256Tree(app));
+  let windowsInstallation = null;
+  if (packagePlatform === "win32") {
+    const signing = manifest.authenticode;
+    const signerThumbprint = signing?.certificate?.thumbprint;
+    if (
+      signing?.schemaVersion !== 1
+      || signing.status !== "verified"
+      || signing.digestAlgorithm !== "sha256"
+      || signing.timestampProtocol !== "rfc3161"
+      || !SHA1.test(signerThumbprint ?? "")
+    ) fail("Windows package has no verified SHA-256 RFC3161 Authenticode evidence");
+    let timestampUrl;
+    try {
+      timestampUrl = new URL(signing.timestampUrl);
+    } catch {
+      fail("Windows package Authenticode timestamp evidence is invalid");
+    }
+    if (timestampUrl.protocol !== "https:" || timestampUrl.username || timestampUrl.password || timestampUrl.hash) {
+      fail("Windows package Authenticode timestamp evidence is invalid");
+    }
+    const peHashes = treeEntries(app, { rejectSymlinks: true })
+      .filter((entry) => "sha256" in entry && /\.(?:exe|dll|node)$/i.test(entry.path))
+      .map((entry) => [entry.path, entry.sha256]);
+    if (
+      signing.signedFileCount !== peHashes.length
+      || signing.signedFilesSha256 !== sha256Text(JSON.stringify(peHashes))
+    ) fail("Windows Authenticode evidence does not cover the exact packaged PE inventory");
+
+    const installRoot = realDirectory(dirname(app), "installed Windows application root");
+    if (dirname(manifestFile) !== installRoot) fail("installed Windows package manifest must be beside its application directory");
+    const statePath = regularFile(join(installRoot, "INSTALL-STATE.json"), "Windows installation state");
+    const state = json(statePath, "Windows installation state");
+    const uninstaller = regularFile(join(installRoot, "Uninstall QDevBot Desktop.exe"), "signed Windows uninstaller");
+    if (
+      state.schemaVersion !== 1
+      || state.productId !== "QDevBot.Desktop"
+      || resolve(state.installRoot ?? "") !== installRoot
+      || state.applicationExecutable !== `${manifest.appDirectory}/QDevBot Desktop.exe`
+      || state.packageManifestFile !== basename(manifestFile)
+      || state.packageManifestSha256 !== sha256File(manifestFile)
+      || !SHA256.test(state.installerManifestSha256 ?? "")
+      || state.signerThumbprint !== signerThumbprint
+      || state.urlProtocol !== "qdevbot-desktop"
+      || state.appUserModelId !== "QDevBot.Desktop"
+    ) fail("Windows installation state does not bind the installed package and shell identity");
+
+    const verifySignatures = windowsSignatureVerifier ?? ((input) => {
+      const application = verifyWindowsApplicationSignatures(input.appPath, input.signerThumbprint);
+      const installer = verifyWindowsExecutableSignature(input.uninstaller, input.signerThumbprint);
+      execFileSync(input.uninstaller, ["--verify-installed"], {
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 5 * 60_000,
+      });
+      return { status: "verified", application, installer, nativeInstalledState: true };
+    });
+    const signatureEvidence = verifySignatures({ appPath: app, uninstaller, signerThumbprint });
+    if (
+      signatureEvidence?.status !== "verified"
+      || signatureEvidence.application?.signedFileCount !== peHashes.length
+      || signatureEvidence.application?.signedFilesSha256 !== signing.signedFilesSha256
+      || signatureEvidence.application?.signerThumbprint !== signerThumbprint
+      || signatureEvidence.installer?.signedFileCount !== 1
+      || signatureEvidence.installer?.signerThumbprint !== signerThumbprint
+      || signatureEvidence.nativeInstalledState !== true
+    ) fail("live Windows installer, package signatures, or installed shell registration were not verified");
+    windowsInstallation = {
+      statePath,
+      stateSha256: sha256File(statePath),
+      uninstaller,
+      signerThumbprint,
+      signatureEvidence,
+    };
+  }
   const executable = packagedExecutable(app, packagePlatform);
   return {
     platform: packagePlatform,
@@ -251,6 +335,7 @@ export function verifyPackageEvidence({ appPath, manifestPath, repoRoot, runtime
     executable,
     appSha256: manifest.appSha256,
     manifestSha256: sha256File(manifestFile),
+    ...(windowsInstallation ? { windowsInstallation } : {}),
     moduleHashes: Object.fromEntries([
       "primaryWorkbenchSha256", "mainSafetySha256", "mainSupervisorClientSha256", "backgroundNotificationsSha256", "rendererRecoverySha256",
       "webAppSha256", "extensionSha256", "adapterSha256", "managedRuntimeManifestSha256",

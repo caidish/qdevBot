@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SHA1 = /^[A-F0-9]{40}$/;
@@ -219,13 +219,70 @@ function peFiles(appPath) {
   return { root, files };
 }
 
+function verifyWindowsFiles(application, expectedThumbprint, options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") throw new Error(`Authenticode verification requires Windows (this host: ${platform}).`);
+  if (!SHA1.test(expectedThumbprint ?? "")) throw new Error("Authenticode verification requires one exact signer thumbprint.");
+  const environment = options.environment ?? process.env;
+  const signtool = signtoolExecutable(environment, options.signtoolPath ?? environment.QDEVBOT_SIGNTOOL);
+  for (const path of application.files) {
+    execFileSync(signtool, ["verify", "/pa", "/all", "/v", path], {
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 60_000,
+      env: environment,
+    });
+    const output = runPowerShell(String.raw`
+$ErrorActionPreference = 'Stop'
+$signature = Get-AuthenticodeSignature -LiteralPath $env:QDEVBOT_VERIFY_PE_PATH
+[pscustomobject]@{
+  status = $signature.Status.ToString()
+  signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.Thumbprint.ToUpperInvariant() } else { '' }
+  timestamped = ($null -ne $signature.TimeStamperCertificate)
+} | ConvertTo-Json -Compress
+`, environment, { QDEVBOT_VERIFY_PE_PATH: path });
+    const evidence = JSON.parse(output.split(/\r?\n/).at(-1));
+    if (evidence.status !== "Valid" || evidence.signer !== expectedThumbprint || evidence.timestamped !== true) {
+      throw new Error(`Authenticode verification did not prove the expected timestamped signer: ${path}`);
+    }
+  }
+  const hashes = application.files.map((path) => [relative(application.root, path).split(sep).join("/"), sha256File(path)]);
+  return {
+    schemaVersion: 1,
+    status: "verified",
+    signerThumbprint: expectedThumbprint,
+    signedFileCount: hashes.length,
+    signedFilesSha256: createHash("sha256").update(JSON.stringify(hashes)).digest("hex"),
+    signtoolSha256: sha256File(signtool),
+  };
+}
+
+export function verifyWindowsApplicationSignatures(appPath, expectedThumbprint, options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") throw new Error(`Authenticode verification requires Windows (this host: ${platform}).`);
+  return verifyWindowsFiles(peFiles(appPath), expectedThumbprint, options);
+}
+
+export function verifyWindowsExecutableSignature(path, expectedThumbprint, options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") throw new Error(`Authenticode verification requires Windows (this host: ${platform}).`);
+  const executable = regularFile(path, "Windows executable");
+  if (!PE_EXTENSION.test(executable)) throw new Error(`Windows executable is not a PE verification target: ${executable}`);
+  return verifyWindowsFiles({ root: dirname(executable), files: [executable] }, expectedThumbprint, options);
+}
+
 export function signWindowsApplication(appPath, options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") throw new Error(`Authenticode signing requires Windows (this host: ${platform}).`);
+  const application = peFiles(appPath);
+  return signWindowsFiles(application, options);
+}
+
+function signWindowsFiles(application, options = {}) {
   const platform = options.platform ?? process.platform;
   if (platform !== "win32") throw new Error(`Authenticode signing requires Windows (this host: ${platform}).`);
   const environment = options.environment ?? process.env;
   const request = readAuthenticodeRequest(environment);
   const signtool = signtoolExecutable(environment, options.signtoolPath ?? environment.QDEVBOT_SIGNTOOL);
-  const application = peFiles(appPath);
   const signingEnvironment = { ...environment };
   delete signingEnvironment.QDEVBOT_AUTHENTICODE_PFX_PASSWORD;
   let imported = false;
@@ -264,6 +321,14 @@ export function signWindowsApplication(appPath, options = {}) {
   } finally {
     if (imported && thumbprint) removeImportedCertificate(thumbprint, signingEnvironment);
   }
+}
+
+export function signWindowsExecutable(path, options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") throw new Error(`Authenticode signing requires Windows (this host: ${platform}).`);
+  const executable = regularFile(path, "Windows executable");
+  if (!PE_EXTENSION.test(executable)) throw new Error(`Windows executable is not a PE signing target: ${executable}`);
+  return signWindowsFiles({ root: dirname(executable), files: [executable] }, options);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

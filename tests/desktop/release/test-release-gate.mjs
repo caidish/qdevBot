@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { sha256File, sha256Text, sha256Tree } from "../../../desktop/shell/integrity.mjs";
+import { sha256File, sha256Text, sha256Tree, treeEntries } from "../../../desktop/shell/integrity.mjs";
 import { EXPECTED_PATCHES, verifyObservedProcessTree, verifyPackageEvidence } from "./package-evidence.mjs";
 import {
   evaluateManualOraclePlan,
@@ -141,10 +141,63 @@ function packageFixture(t, packagePlatform = "darwin") {
       qmeasure: runtimeLock.sources.qmeasure.revision,
     },
     appSha256: sha256Tree(appPath),
+    ...(isWindows ? (() => {
+      const peHashes = treeEntries(appPath, { rejectSymlinks: true })
+        .filter((entry) => "sha256" in entry && /\.(?:exe|dll|node)$/i.test(entry.path))
+        .map((entry) => [entry.path, entry.sha256]);
+      return {
+        authenticode: {
+          schemaVersion: 1,
+          status: "verified",
+          digestAlgorithm: "sha256",
+          timestampProtocol: "rfc3161",
+          timestampUrl: "https://timestamp.example.test/",
+          certificate: { thumbprint: "A".repeat(40) },
+          signedFileCount: peHashes.length,
+          signedFilesSha256: sha256Text(JSON.stringify(peHashes)),
+        },
+      };
+    })() : {}),
   };
   const manifestPath = join(root, `PACKAGE-${isWindows ? "windows" : "macos"}-${process.arch}.json`);
   write(manifestPath, JSON.stringify(manifest));
-  return { root, appPath, appRoot, executable, manifestPath, manifest, runtime };
+  let uninstaller;
+  if (isWindows) {
+    uninstaller = join(root, "Uninstall QDevBot Desktop.exe");
+    write(uninstaller, "signed uninstaller fixture\n", 0o700);
+    write(join(root, "INSTALL-STATE.json"), JSON.stringify({
+      schemaVersion: 1,
+      productId: "QDevBot.Desktop",
+      installRoot: root,
+      applicationExecutable: `${appDirectory}/QDevBot Desktop.exe`,
+      packageManifestFile: `PACKAGE-windows-${process.arch}.json`,
+      packageManifestSha256: sha256File(manifestPath),
+      installerManifestSha256: "c".repeat(64),
+      signerThumbprint: "A".repeat(40),
+      urlProtocol: "qdevbot-desktop",
+      appUserModelId: "QDevBot.Desktop",
+      installedAtUtc: "2026-08-27T00:00:00.000Z",
+    }));
+  }
+  return { root, appPath, appRoot, executable, manifestPath, manifest, runtime, uninstaller };
+}
+
+function fixtureWindowsSignatureEvidence(fixture) {
+  return {
+    status: "verified",
+    application: {
+      status: "verified",
+      signedFileCount: fixture.manifest.authenticode.signedFileCount,
+      signedFilesSha256: fixture.manifest.authenticode.signedFilesSha256,
+      signerThumbprint: fixture.manifest.authenticode.certificate.thumbprint,
+    },
+    installer: {
+      status: "verified",
+      signedFileCount: 1,
+      signerThumbprint: fixture.manifest.authenticode.certificate.thumbprint,
+    },
+    nativeInstalledState: true,
+  };
 }
 
 test("the checked-in release registry is valid and complete", () => {
@@ -401,6 +454,32 @@ test("package evidence verifies identity and every declared hash cryptographical
   assert.equal(evidence.appSha256, fixture.manifest.appSha256);
 });
 
+test("Windows package evidence rejects an unsigned package or stale installed state", (t) => {
+  const unsigned = packageFixture(t, "win32");
+  unsigned.manifest.authenticode = { schemaVersion: 1, status: "unsigned" };
+  write(unsigned.manifestPath, JSON.stringify(unsigned.manifest));
+  assert.throws(() => verifyPackageEvidence({
+    appPath: unsigned.appPath,
+    manifestPath: unsigned.manifestPath,
+    repoRoot,
+    runtimeVerifier: () => unsigned.runtime,
+    windowsSignatureVerifier: () => fixtureWindowsSignatureEvidence(unsigned),
+  }), /no verified.*Authenticode/i);
+
+  const stale = packageFixture(t, "win32");
+  const statePath = join(stale.root, "INSTALL-STATE.json");
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  state.packageManifestSha256 = "0".repeat(64);
+  write(statePath, JSON.stringify(state));
+  assert.throws(() => verifyPackageEvidence({
+    appPath: stale.appPath,
+    manifestPath: stale.manifestPath,
+    repoRoot,
+    runtimeVerifier: () => stale.runtime,
+    windowsSignatureVerifier: () => fixtureWindowsSignatureEvidence(stale),
+  }), /installation state/i);
+});
+
 test("Windows package evidence verifies the native layout and product identity", (t) => {
   const fixture = packageFixture(t, "win32");
   const evidence = verifyPackageEvidence({
@@ -408,10 +487,12 @@ test("Windows package evidence verifies the native layout and product identity",
     manifestPath: fixture.manifestPath,
     repoRoot,
     runtimeVerifier: () => fixture.runtime,
+    windowsSignatureVerifier: () => fixtureWindowsSignatureEvidence(fixture),
   });
   assert.equal(evidence.platform, "win32");
   assert.equal(evidence.executable, fixture.executable);
   assert.equal(evidence.appSha256, fixture.manifest.appSha256);
+  assert.equal(evidence.windowsInstallation.signerThumbprint, fixture.manifest.authenticode.certificate.thumbprint);
 });
 
 // Asserts a different true thing on each platform rather than skipping, because

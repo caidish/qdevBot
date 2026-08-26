@@ -485,9 +485,9 @@ function packageDesktop(options, targetPlatform) {
       `Current-host architecture only; no cross-architecture ${targetName} attestation.`,
       ...(targetPlatform === "win32" ? [
         ...(signingEvidence?.status === "verified" ? [] : ["Windows package signing has not been attested by this build step."]),
-        "Native notifications stay inert until a Start Menu shortcut carries win32AppUserModelId."
-          + " This package ships no installer, so nothing creates one: Windows then discards every toast"
-          + " while Notification.isSupported() still reports true. Run desktop:install:windows-shortcut.",
+        "A bare Windows application directory is not an installed release: native notifications and deep links"
+          + " require the verified Start Menu AUMID shortcut and HKCU protocol registration. Build and run"
+          + " desktop:package:windows:installer; desktop:install:windows-shortcut is diagnostics-only.",
       ] : []),
       "Clean-machine launch has not been attested by this build step.",
     ],

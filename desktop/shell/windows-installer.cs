@@ -1,0 +1,824 @@
+using Microsoft.Win32;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace QDevBotInstaller
+{
+    public sealed class PayloadFile
+    {
+        public string path { get; set; }
+        public string sha256 { get; set; }
+        public long size { get; set; }
+        public bool pe { get; set; }
+    }
+
+    public sealed class InstallerManifest
+    {
+        public int schemaVersion { get; set; }
+        public string kind { get; set; }
+        public string productId { get; set; }
+        public string architecture { get; set; }
+        public string applicationDirectory { get; set; }
+        public string applicationExecutable { get; set; }
+        public string packageManifestFile { get; set; }
+        public string packageManifestSha256 { get; set; }
+        public string applicationSha256 { get; set; }
+        public string filesSha256 { get; set; }
+        public int fileCount { get; set; }
+        public long totalBytes { get; set; }
+        public string signerThumbprint { get; set; }
+        public string appUserModelId { get; set; }
+        public string urlProtocol { get; set; }
+        public string shellName { get; set; }
+        public string installDirectoryName { get; set; }
+        public PayloadFile[] files { get; set; }
+    }
+
+    public sealed class InstallState
+    {
+        public int schemaVersion { get; set; }
+        public string productId { get; set; }
+        public string installRoot { get; set; }
+        public string applicationExecutable { get; set; }
+        public string packageManifestFile { get; set; }
+        public string packageManifestSha256 { get; set; }
+        public string installerManifestSha256 { get; set; }
+        public string signerThumbprint { get; set; }
+        public string urlProtocol { get; set; }
+        public string appUserModelId { get; set; }
+        public string installedAtUtc { get; set; }
+    }
+
+    internal static class NativeSignature
+    {
+        private const uint WTD_UI_NONE = 2;
+        private const uint WTD_REVOKE_WHOLECHAIN = 1;
+        private const uint WTD_CHOICE_FILE = 1;
+        private const uint WTD_STATEACTION_IGNORE = 0;
+        private const uint WTD_CACHE_ONLY_URL_RETRIEVAL = 0x00001000;
+        private static readonly Guid WinTrustActionGenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WINTRUST_FILE_INFO
+        {
+            public uint cbStruct;
+            [MarshalAs(UnmanagedType.LPWStr)] public string pcwszFilePath;
+            public IntPtr hFile;
+            public IntPtr pgKnownSubject;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WINTRUST_DATA
+        {
+            public uint cbStruct;
+            public IntPtr pPolicyCallbackData;
+            public IntPtr pSIPClientData;
+            public uint dwUIChoice;
+            public uint fdwRevocationChecks;
+            public uint dwUnionChoice;
+            public IntPtr pFile;
+            public uint dwStateAction;
+            public IntPtr hWVTStateData;
+            [MarshalAs(UnmanagedType.LPWStr)] public string pwszURLReference;
+            public uint dwProvFlags;
+            public uint dwUIContext;
+        }
+
+        [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid action, IntPtr data);
+
+        public static void Verify(string path, string expectedThumbprint)
+        {
+            WINTRUST_FILE_INFO file = new WINTRUST_FILE_INFO();
+            file.cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_FILE_INFO));
+            file.pcwszFilePath = path;
+            IntPtr filePointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WINTRUST_FILE_INFO)));
+            IntPtr dataPointer = IntPtr.Zero;
+            try
+            {
+                Marshal.StructureToPtr(file, filePointer, false);
+                WINTRUST_DATA data = new WINTRUST_DATA();
+                data.cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_DATA));
+                data.dwUIChoice = WTD_UI_NONE;
+                data.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+                data.dwUnionChoice = WTD_CHOICE_FILE;
+                data.pFile = filePointer;
+                data.dwStateAction = WTD_STATEACTION_IGNORE;
+                data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+                dataPointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WINTRUST_DATA)));
+                Marshal.StructureToPtr(data, dataPointer, false);
+                int result = WinVerifyTrust(IntPtr.Zero, WinTrustActionGenericVerifyV2, dataPointer);
+                if (result != 0) throw new InvalidDataException(String.Format(CultureInfo.InvariantCulture, "Authenticode verification failed (0x{0:X8}): {1}", result, path));
+            }
+            finally
+            {
+                if (dataPointer != IntPtr.Zero) Marshal.FreeHGlobal(dataPointer);
+                Marshal.FreeHGlobal(filePointer);
+            }
+
+            X509Certificate certificate = X509Certificate.CreateFromSignedFile(path);
+            X509Certificate2 signer = new X509Certificate2(certificate);
+            string thumbprint = (signer.Thumbprint ?? String.Empty).Replace(" ", String.Empty).ToUpperInvariant();
+            if (!String.Equals(thumbprint, expectedThumbprint, StringComparison.Ordinal))
+                throw new InvalidDataException("Authenticode signer does not match the release manifest: " + path);
+        }
+    }
+
+    internal static class Shortcut
+    {
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLink { }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+        private interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int length, IntPtr findData, uint flags);
+            void GetIDList(out IntPtr itemIdList);
+            void SetIDList(IntPtr itemIdList);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder name, int length);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string name);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder directory, int length);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder arguments, int length);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string arguments);
+            void GetHotkey(out short hotkey);
+            void SetHotkey(short hotkey);
+            void GetShowCmd(out int command);
+            void SetShowCmd(int command);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int length, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+            void Resolve(IntPtr window, uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+        }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("0000010b-0000-0000-C000-000000000046")]
+        private interface IPersistFile
+        {
+            void GetClassID(out Guid classId);
+            [PreserveSig] int IsDirty();
+            void Load([MarshalAs(UnmanagedType.LPWStr)] string file, uint mode);
+            void Save([MarshalAs(UnmanagedType.LPWStr)] string file, [MarshalAs(UnmanagedType.Bool)] bool remember);
+            void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string file);
+            void GetCurFile([Out, MarshalAs(UnmanagedType.LPWStr)] out string file);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PropertyKey { public Guid formatId; public uint propertyId; }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct PropVariant
+        {
+            [FieldOffset(0)] public ushort type;
+            [FieldOffset(8)] public IntPtr pointer;
+        }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99")]
+        private interface IPropertyStore
+        {
+            void GetCount(out uint count);
+            void GetAt(uint index, out PropertyKey key);
+            void GetValue(ref PropertyKey key, out PropVariant value);
+            void SetValue(ref PropertyKey key, ref PropVariant value);
+            void Commit();
+        }
+
+        private static readonly PropertyKey AppUserModelIdKey = new PropertyKey {
+            formatId = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), propertyId = 5 };
+        private const ushort VT_LPWSTR = 31;
+
+        public static void Create(string linkPath, string target, string workingDirectory, string description, string appUserModelId, string arguments)
+        {
+            object instance = new ShellLink();
+            IShellLinkW link = (IShellLinkW)instance;
+            link.SetPath(target);
+            link.SetArguments(arguments);
+            link.SetWorkingDirectory(workingDirectory);
+            link.SetDescription(description);
+            link.SetIconLocation(target, 0);
+            IPropertyStore store = (IPropertyStore)instance;
+            PropertyKey key = AppUserModelIdKey;
+            PropVariant value = new PropVariant { type = VT_LPWSTR, pointer = Marshal.StringToCoTaskMemUni(appUserModelId) };
+            try
+            {
+                store.SetValue(ref key, ref value);
+                store.Commit();
+            }
+            finally { Marshal.FreeCoTaskMem(value.pointer); }
+            ((IPersistFile)instance).Save(linkPath, true);
+            Validate(linkPath, target, appUserModelId, arguments);
+        }
+
+        public static void Validate(string linkPath, string target, string appUserModelId, string arguments)
+        {
+            object instance = new ShellLink();
+            ((IPersistFile)instance).Load(linkPath, 0);
+            IShellLinkW link = (IShellLinkW)instance;
+            StringBuilder actualTarget = new StringBuilder(32768);
+            StringBuilder actualArguments = new StringBuilder(32768);
+            link.GetPath(actualTarget, actualTarget.Capacity, IntPtr.Zero, 0);
+            link.GetArguments(actualArguments, actualArguments.Capacity);
+            PropertyKey key = AppUserModelIdKey;
+            PropVariant value;
+            ((IPropertyStore)instance).GetValue(ref key, out value);
+            string actualId = value.type == VT_LPWSTR ? Marshal.PtrToStringUni(value.pointer) : String.Empty;
+            if (!Program.SamePath(actualTarget.ToString(), target) || actualArguments.ToString() != arguments || actualId != appUserModelId)
+                throw new InvalidDataException("Windows shortcut readback does not match the installed application identity: " + linkPath);
+        }
+    }
+
+    internal static class Program
+    {
+        private const string ResourceName = "QDevBot.Installer.Manifest.json";
+        private const string StateFile = "INSTALL-STATE.json";
+        private const string UninstallerFile = "Uninstall QDevBot Desktop.exe";
+        private const int MaxFiles = 100000;
+        private const long MaxBytes = 8L * 1024L * 1024L * 1024L;
+        private static readonly Regex Hash = new Regex("^[a-f0-9]{64}$", RegexOptions.CultureInvariant);
+        private static readonly Regex Thumbprint = new Regex("^[A-F0-9]{40}$", RegexOptions.CultureInvariant);
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue, RecursionLimit = 100 };
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int MessageBoxW(IntPtr window, string text, string caption, uint type);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileEx(string existingFile, string newFile, uint flags);
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            bool cleanup = args.Length > 0 && args[0] == "--cleanup";
+            bool verifyInstalled = args.Length == 1 && args[0] == "--verify-installed";
+            try
+            {
+                byte[] manifestBytes;
+                InstallerManifest manifest = ReadManifest(out manifestBytes);
+                ValidateManifest(manifest);
+                string self = CanonicalFile(Assembly.GetExecutingAssembly().Location, "Installer executable");
+                NativeSignature.Verify(self, manifest.signerThumbprint);
+                if (cleanup) return Cleanup(args, self, manifest, HashBytes(manifestBytes));
+
+                using (Mutex mutex = new Mutex(false, "Local\\QDevBot.Desktop.Installer"))
+                {
+                    if (!mutex.WaitOne(TimeSpan.FromMinutes(2))) throw new InvalidOperationException("Another QDevBot Desktop installer is still running.");
+                    try
+                    {
+                        if (args.Length == 0 || (args.Length == 1 && args[0] == "--install"))
+                        {
+                            Install(self, manifest, HashBytes(manifestBytes));
+                            MessageBoxW(IntPtr.Zero, "QDevBot Desktop was installed successfully.", "QDevBot Desktop", 0x40);
+                            return 0;
+                        }
+                        if (args.Length == 1 && args[0] == "--verify")
+                        {
+                            VerifyPayload(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "payload"), manifest, false, true);
+                            return 0;
+                        }
+                        if (verifyInstalled)
+                        {
+                            string root = InstallRoot(manifest);
+                            if (!SamePath(self, Path.Combine(root, UninstallerFile)))
+                                throw new InvalidOperationException("Installed verification must run from the installed signed uninstaller.");
+                            ReadState(root, manifest, HashBytes(manifestBytes));
+                            VerifyPayload(root, manifest, true, true);
+                            ValidateRegistration(root, manifest);
+                            return 0;
+                        }
+                        if (args.Length == 1 && args[0] == "--uninstall")
+                        {
+                            Uninstall(self, manifest, HashBytes(manifestBytes));
+                            MessageBoxW(IntPtr.Zero, "QDevBot Desktop was removed. Projects, experiments, logs, and user settings were not deleted.", "QDevBot Desktop", 0x40);
+                            return 0;
+                        }
+                        throw new ArgumentException("Usage: installer [--install|--verify|--verify-installed|--uninstall]");
+                    }
+                    finally { mutex.ReleaseMutex(); }
+                }
+            }
+            catch (Exception error)
+            {
+                if (!cleanup && !verifyInstalled) MessageBoxW(IntPtr.Zero, error.Message, "QDevBot Desktop installer failed", 0x10);
+                return 1;
+            }
+        }
+
+        private static InstallerManifest ReadManifest(out byte[] bytes)
+        {
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(ResourceName))
+            {
+                if (stream == null || stream.Length <= 0 || stream.Length > 64L * 1024L * 1024L)
+                    throw new InvalidDataException("The signed installer has no bounded embedded release manifest.");
+                using (MemoryStream buffer = new MemoryStream())
+                {
+                    stream.CopyTo(buffer);
+                    bytes = buffer.ToArray();
+                }
+            }
+            return Json.Deserialize<InstallerManifest>(Encoding.UTF8.GetString(bytes));
+        }
+
+        private static void ValidateManifest(InstallerManifest manifest)
+        {
+            if (manifest == null || manifest.schemaVersion != 1 || manifest.kind != "qdevbot-windows-user-installer" ||
+                manifest.productId != "QDevBot.Desktop" || manifest.architecture != "x64" ||
+                manifest.applicationDirectory != "VSCode-win32-x64" || manifest.applicationExecutable != "VSCode-win32-x64/QDevBot Desktop.exe" ||
+                manifest.packageManifestFile != "PACKAGE-windows-x64.json" || manifest.appUserModelId != "QDevBot.Desktop" ||
+                manifest.urlProtocol != "qdevbot-desktop" || manifest.shellName != "QDevBot Desktop" ||
+                manifest.installDirectoryName != "QDevBot Desktop" || !Hash.IsMatch(manifest.packageManifestSha256 ?? String.Empty) ||
+                !Hash.IsMatch(manifest.applicationSha256 ?? String.Empty) || !Hash.IsMatch(manifest.filesSha256 ?? String.Empty) ||
+                !Thumbprint.IsMatch(manifest.signerThumbprint ?? String.Empty) || manifest.files == null ||
+                manifest.files.Length == 0 || manifest.files.Length != manifest.fileCount || manifest.files.Length > MaxFiles ||
+                manifest.totalBytes <= 0 || manifest.totalBytes > MaxBytes)
+                throw new InvalidDataException("The signed installer release manifest is invalid.");
+            HashSet<string> paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long total = 0;
+            foreach (PayloadFile file in manifest.files)
+            {
+                ValidateRelativePath(file.path);
+                if (!paths.Add(file.path) || !Hash.IsMatch(file.sha256 ?? String.Empty) || file.size < 0 || file.size > MaxBytes ||
+                    file.pe != Regex.IsMatch(file.path, "\\.(exe|dll|node)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    throw new InvalidDataException("The signed installer contains an unsafe or duplicate payload entry.");
+                checked { total += file.size; }
+            }
+            if (total != manifest.totalBytes) throw new InvalidDataException("The signed installer payload size is inconsistent.");
+        }
+
+        private static void ValidateRelativePath(string path)
+        {
+            if (String.IsNullOrEmpty(path) || path.Length > 32767 || path.IndexOf('\\') >= 0 || path.StartsWith("/", StringComparison.Ordinal) ||
+                path.IndexOf(':') >= 0 || path.Split('/').Any(part => part.Length == 0 || part == "." || part == ".."))
+                throw new InvalidDataException("The signed installer contains an unsafe payload path.");
+        }
+
+        private static string InstallRoot(InstallerManifest manifest)
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (String.IsNullOrEmpty(local)) throw new InvalidOperationException("Windows did not report LocalApplicationData.");
+            return Path.GetFullPath(Path.Combine(local, "Programs", manifest.installDirectoryName));
+        }
+
+        private static string ProgramsShortcut(InstallerManifest manifest)
+        {
+            string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            if (String.IsNullOrEmpty(programs)) throw new InvalidOperationException("Windows did not report the Start Menu Programs folder.");
+            return Path.Combine(programs, manifest.shellName + ".lnk");
+        }
+
+        private static string DesktopShortcut(InstallerManifest manifest)
+        {
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            return String.IsNullOrEmpty(desktop) ? null : Path.Combine(desktop, manifest.shellName + ".lnk");
+        }
+
+        private static void Install(string self, InstallerManifest manifest, string manifestHash)
+        {
+            string source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "payload");
+            VerifyPayload(source, manifest, false, true);
+            string target = InstallRoot(manifest);
+            string parent = Path.GetDirectoryName(target);
+            Directory.CreateDirectory(parent);
+            RejectReparsePoint(parent, "Installation parent");
+            string stage = Path.Combine(parent, ".QDevBot Desktop.installing");
+            string backup = Path.Combine(parent, ".QDevBot Desktop.backup");
+            RecoverInterruptedInstall(target, stage, backup, manifest);
+            bool hadPrevious = Directory.Exists(target);
+            if (hadPrevious) ReadOwnedState(target, manifest);
+
+            DeleteControlledDirectory(stage, parent, ".QDevBot Desktop.installing", false);
+            Directory.CreateDirectory(stage);
+            try
+            {
+                CopyDirectory(source, stage);
+                string uninstaller = Path.Combine(stage, UninstallerFile);
+                File.Copy(self, uninstaller, false);
+                if (HashFile(uninstaller) != HashFile(self)) throw new InvalidDataException("The staged uninstaller does not match the running signed installer.");
+                NativeSignature.Verify(uninstaller, manifest.signerThumbprint);
+                WriteState(stage, target, manifest, manifestHash);
+                VerifyPayload(stage, manifest, true, true);
+
+                if (hadPrevious) Directory.Move(target, backup);
+                try
+                {
+                    Directory.Move(stage, target);
+                    RegisterProtocol(target, manifest);
+                    RegisterShortcut(target, manifest);
+                    VerifyPayload(target, manifest, true, true);
+                    ReadState(target, manifest, manifestHash);
+                    DeleteControlledDirectory(backup, parent, ".QDevBot Desktop.backup", false);
+                }
+                catch
+                {
+                    BestEffortDeleteDirectory(target, parent);
+                    if (Directory.Exists(backup)) Directory.Move(backup, target);
+                    if (!hadPrevious) BestEffortRemoveRegistration(target, manifest);
+                    throw;
+                }
+            }
+            finally { DeleteControlledDirectory(stage, parent, ".QDevBot Desktop.installing", false); }
+        }
+
+        private static void RecoverInterruptedInstall(string target, string stage, string backup, InstallerManifest manifest)
+        {
+            string parent = Path.GetDirectoryName(target);
+            DeleteControlledDirectory(stage, parent, ".QDevBot Desktop.installing", false);
+            if (!Directory.Exists(backup)) return;
+            ReadOwnedState(backup, manifest);
+            if (!Directory.Exists(target))
+            {
+                Directory.Move(backup, target);
+                return;
+            }
+            ReadOwnedState(target, manifest);
+            BestEffortDeleteDirectory(target, parent);
+            Directory.Move(backup, target);
+        }
+
+        private static void WriteState(string stage, string target, InstallerManifest manifest, string manifestHash)
+        {
+            InstallState state = new InstallState {
+                schemaVersion = 1,
+                productId = manifest.productId,
+                installRoot = target,
+                applicationExecutable = manifest.applicationExecutable,
+                packageManifestFile = manifest.packageManifestFile,
+                packageManifestSha256 = manifest.packageManifestSha256,
+                installerManifestSha256 = manifestHash,
+                signerThumbprint = manifest.signerThumbprint,
+                urlProtocol = manifest.urlProtocol,
+                appUserModelId = manifest.appUserModelId,
+                installedAtUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
+            };
+            string path = Path.Combine(stage, StateFile);
+            string temporary = path + ".tmp";
+            File.WriteAllText(temporary, Json.Serialize(state), new UTF8Encoding(false));
+            File.Move(temporary, path);
+        }
+
+        private static InstallState ReadState(string root, InstallerManifest manifest, string requiredManifestHash)
+        {
+            string canonicalRoot = CanonicalDirectory(root, "Installed application root");
+            string path = CanonicalFile(Path.Combine(canonicalRoot, StateFile), "Installation state");
+            InstallState state = Json.Deserialize<InstallState>(File.ReadAllText(path, Encoding.UTF8));
+            if (state == null || state.schemaVersion != 1 || state.productId != manifest.productId || !SamePath(state.installRoot, InstallRoot(manifest)) ||
+                state.applicationExecutable != manifest.applicationExecutable || state.packageManifestFile != manifest.packageManifestFile ||
+                state.packageManifestSha256 != manifest.packageManifestSha256 || state.signerThumbprint != manifest.signerThumbprint ||
+                state.urlProtocol != manifest.urlProtocol || state.appUserModelId != manifest.appUserModelId ||
+                !Hash.IsMatch(state.installerManifestSha256 ?? String.Empty) ||
+                (requiredManifestHash != null && state.installerManifestSha256 != requiredManifestHash))
+                throw new InvalidDataException("The existing installation state is absent, stale, or owned by another release.");
+            return state;
+        }
+
+        private static InstallState ReadOwnedState(string root, InstallerManifest manifest)
+        {
+            string canonicalRoot = CanonicalDirectory(root, "Existing installation root");
+            string statePath = CanonicalFile(Path.Combine(canonicalRoot, StateFile), "Existing installation state");
+            InstallState state = Json.Deserialize<InstallState>(File.ReadAllText(statePath, Encoding.UTF8));
+            if (state == null || state.schemaVersion != 1 || state.productId != manifest.productId ||
+                !SamePath(state.installRoot, InstallRoot(manifest)) || state.urlProtocol != manifest.urlProtocol ||
+                state.appUserModelId != manifest.appUserModelId || state.signerThumbprint != manifest.signerThumbprint ||
+                !Hash.IsMatch(state.packageManifestSha256 ?? String.Empty) || !Hash.IsMatch(state.installerManifestSha256 ?? String.Empty) ||
+                String.IsNullOrEmpty(state.applicationExecutable) || String.IsNullOrEmpty(state.packageManifestFile))
+                throw new InvalidDataException("The existing installation is not owned by the same signed QDevBot Desktop release channel.");
+            ValidateRelativePath(state.applicationExecutable);
+            ValidateRelativePath(state.packageManifestFile);
+            string packageManifest = CanonicalFile(Path.Combine(canonicalRoot, state.packageManifestFile.Replace('/', Path.DirectorySeparatorChar)), "Existing package manifest");
+            if (HashFile(packageManifest) != state.packageManifestSha256)
+                throw new InvalidDataException("The existing package manifest does not match its installation state.");
+            string uninstaller = CanonicalFile(Path.Combine(canonicalRoot, UninstallerFile), "Existing signed uninstaller");
+            NativeSignature.Verify(uninstaller, state.signerThumbprint);
+            return state;
+        }
+
+        private static void VerifyPayload(string root, InstallerManifest manifest, bool installedExtras, bool verifySignatures)
+        {
+            string canonicalRoot = CanonicalDirectory(root, "Installer payload root");
+            Dictionary<string, PayloadFile> expected = manifest.files.ToDictionary(file => file.path, StringComparer.OrdinalIgnoreCase);
+            HashSet<string> observed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long total = 0;
+            foreach (string filePath in EnumerateSafeFiles(canonicalRoot))
+            {
+                string relative = RelativePath(canonicalRoot, filePath);
+                if (installedExtras && (relative == StateFile || relative == UninstallerFile)) continue;
+                PayloadFile evidence;
+                if (!expected.TryGetValue(relative, out evidence) || !observed.Add(relative))
+                    throw new InvalidDataException("The installer payload contains an unmanifested file: " + relative);
+                FileInfo info = new FileInfo(filePath);
+                if (info.Length != evidence.size || HashFile(filePath) != evidence.sha256)
+                    throw new InvalidDataException("The installer payload file does not match its signed hash: " + relative);
+                if (verifySignatures && evidence.pe) NativeSignature.Verify(filePath, manifest.signerThumbprint);
+                checked { total += info.Length; }
+            }
+            if (observed.Count != expected.Count || total != manifest.totalBytes)
+                throw new InvalidDataException("The installer payload inventory is incomplete.");
+            if (HashFile(Path.Combine(canonicalRoot, manifest.packageManifestFile)) != manifest.packageManifestSha256)
+                throw new InvalidDataException("The package manifest readback does not match the signed installer.");
+            string executable = Path.Combine(canonicalRoot, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
+            CanonicalFile(executable, "Installed application executable");
+            if (installedExtras)
+            {
+                string uninstaller = CanonicalFile(Path.Combine(canonicalRoot, UninstallerFile), "Installed uninstaller");
+                NativeSignature.Verify(uninstaller, manifest.signerThumbprint);
+                CanonicalFile(Path.Combine(canonicalRoot, StateFile), "Installation state");
+            }
+        }
+
+        private static IEnumerable<string> EnumerateSafeFiles(string root)
+        {
+            Stack<string> pending = new Stack<string>();
+            pending.Push(root);
+            while (pending.Count > 0)
+            {
+                string directory = pending.Pop();
+                RejectReparsePoint(directory, "Payload directory");
+                string[] directories = Directory.GetDirectories(directory);
+                Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
+                for (int index = directories.Length - 1; index >= 0; index--) pending.Push(directories[index]);
+                string[] files = Directory.GetFiles(directory);
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                foreach (string file in files)
+                {
+                    RejectReparsePoint(file, "Payload file");
+                    yield return CanonicalFile(file, "Payload file");
+                }
+            }
+        }
+
+        private static void CopyDirectory(string source, string destination)
+        {
+            Stack<string> pending = new Stack<string>();
+            pending.Push(CanonicalDirectory(source, "Payload source"));
+            while (pending.Count > 0)
+            {
+                string current = pending.Pop();
+                RejectReparsePoint(current, "Payload source directory");
+                string[] directories = Directory.GetDirectories(current);
+                Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
+                for (int index = directories.Length - 1; index >= 0; index--)
+                {
+                    string directory = directories[index];
+                    RejectReparsePoint(directory, "Payload source directory");
+                    pending.Push(directory);
+                }
+                string[] files = Directory.GetFiles(current);
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                foreach (string file in files)
+                {
+                    RejectReparsePoint(file, "Payload source file");
+                    string target = Path.Combine(destination, RelativePath(source, file).Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    File.Copy(file, target, false);
+                }
+            }
+        }
+
+        private static void RegisterProtocol(string root, InstallerManifest manifest)
+        {
+            string executable = Path.Combine(root, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
+            string command = Quote(executable) + " --open-url -- \"%1\"";
+            string keyPath = "Software\\Classes\\" + manifest.urlProtocol;
+            using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(keyPath))
+            {
+                if (existing != null)
+                {
+                    string prior = ReadRegistryString(existing, "shell\\open\\command", null);
+                    if (!String.IsNullOrEmpty(prior) && prior != command)
+                        throw new InvalidDataException("The qdevbot-desktop URL protocol is already owned by another command.");
+                }
+            }
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(keyPath))
+            {
+                key.SetValue(null, "URL:QDevBot Desktop", RegistryValueKind.String);
+                key.SetValue("URL Protocol", String.Empty, RegistryValueKind.String);
+                using (RegistryKey icon = key.CreateSubKey("DefaultIcon")) icon.SetValue(null, Quote(executable) + ",0", RegistryValueKind.String);
+                using (RegistryKey open = key.CreateSubKey("shell\\open\\command")) open.SetValue(null, command, RegistryValueKind.String);
+            }
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyPath))
+            {
+                if (key == null || Convert.ToString(key.GetValue(null), CultureInfo.InvariantCulture) != "URL:QDevBot Desktop" ||
+                    Convert.ToString(key.GetValue("URL Protocol"), CultureInfo.InvariantCulture) != String.Empty ||
+                    ReadRegistryString(key, "shell\\open\\command", null) != command)
+                    throw new InvalidDataException("Windows URL protocol registration readback failed.");
+            }
+        }
+
+        private static string ReadRegistryString(RegistryKey root, string subkey, string name)
+        {
+            using (RegistryKey key = root.OpenSubKey(subkey))
+                return key == null ? null : Convert.ToString(key.GetValue(name), CultureInfo.InvariantCulture);
+        }
+
+        private static void RegisterShortcut(string root, InstallerManifest manifest)
+        {
+            string executable = Path.Combine(root, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
+            string link = ProgramsShortcut(manifest);
+            Directory.CreateDirectory(Path.GetDirectoryName(link));
+            if (File.Exists(link)) Shortcut.Validate(link, executable, manifest.appUserModelId, String.Empty);
+            Shortcut.Create(link, executable, Path.GetDirectoryName(executable), manifest.shellName, manifest.appUserModelId, String.Empty);
+        }
+
+        private static void ValidateRegistration(string root, InstallerManifest manifest)
+        {
+            string executable = Path.Combine(root, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
+            string command = Quote(executable) + " --open-url -- \"%1\"";
+            string keyPath = "Software\\Classes\\" + manifest.urlProtocol;
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyPath))
+            {
+                if (key == null || Convert.ToString(key.GetValue(null), CultureInfo.InvariantCulture) != "URL:QDevBot Desktop" ||
+                    Convert.ToString(key.GetValue("URL Protocol"), CultureInfo.InvariantCulture) != String.Empty ||
+                    ReadRegistryString(key, "shell\\open\\command", null) != command)
+                    throw new InvalidDataException("The installed URL protocol registration is missing or stale.");
+            }
+            Shortcut.Validate(ProgramsShortcut(manifest), executable, manifest.appUserModelId, String.Empty);
+        }
+
+        private static void Uninstall(string self, InstallerManifest manifest, string manifestHash)
+        {
+            string target = InstallRoot(manifest);
+            ReadState(target, manifest, manifestHash);
+            VerifyPayload(target, manifest, true, true);
+            string expectedUninstaller = Path.Combine(target, UninstallerFile);
+            if (!SamePath(self, expectedUninstaller)) throw new InvalidOperationException("Uninstall must run from the installed signed uninstaller.");
+            string temporary = Path.Combine(Path.GetTempPath(), "qdevbot-uninstaller-" + Guid.NewGuid().ToString("N") + ".exe");
+            File.Copy(self, temporary, false);
+            if (HashFile(temporary) != HashFile(self)) throw new InvalidDataException("The temporary uninstaller copy is not exact.");
+            NativeSignature.Verify(temporary, manifest.signerThumbprint);
+            string parent = Path.GetDirectoryName(target);
+            string tombstone = Path.Combine(parent, ".QDevBot Desktop.uninstalling-" + Guid.NewGuid().ToString("N"));
+            Directory.Move(target, tombstone);
+            try
+            {
+                RemoveRegistration(target, manifest);
+                ProcessStartInfo start = new ProcessStartInfo();
+                start.FileName = temporary;
+                start.Arguments = "--cleanup " + Quote(tombstone) + " " + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
+                start.UseShellExecute = false;
+                start.CreateNoWindow = true;
+                Process.Start(start);
+            }
+            catch
+            {
+                Directory.Move(tombstone, target);
+                try { File.Delete(temporary); } catch { }
+                throw;
+            }
+        }
+
+        private static int Cleanup(string[] args, string self, InstallerManifest manifest, string manifestHash)
+        {
+            if (args.Length != 3) throw new ArgumentException("Invalid internal uninstall cleanup request.");
+            int parentPid;
+            if (!Int32.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out parentPid) || parentPid <= 0)
+                throw new ArgumentException("Invalid uninstall parent process identity.");
+            string installRoot = InstallRoot(manifest);
+            string parent = Path.GetDirectoryName(installRoot);
+            string tombstone = Path.GetFullPath(args[1]);
+            string name = Path.GetFileName(tombstone);
+            if (!SamePath(Path.GetDirectoryName(tombstone), parent) || !Regex.IsMatch(name, "^\\.QDevBot Desktop\\.uninstalling-[a-f0-9]{32}$", RegexOptions.CultureInvariant))
+                throw new InvalidDataException("Uninstall cleanup target is outside the controlled installation parent.");
+            ReadState(tombstone, manifest, manifestHash);
+            VerifyPayload(tombstone, manifest, true, true);
+            try { Process.GetProcessById(parentPid).WaitForExit(30000); } catch (ArgumentException) { }
+            for (int attempt = 0; attempt < 20 && Directory.Exists(tombstone); attempt++)
+            {
+                try { Directory.Delete(tombstone, true); }
+                catch (IOException) { Thread.Sleep(250); }
+                catch (UnauthorizedAccessException) { Thread.Sleep(250); }
+            }
+            if (Directory.Exists(tombstone)) throw new IOException("The controlled installation directory could not be removed.");
+            MoveFileEx(self, null, 0x4);
+            return 0;
+        }
+
+        private static void RemoveRegistration(string target, InstallerManifest manifest)
+        {
+            string executable = Path.Combine(target, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
+            string command = Quote(executable) + " --open-url -- \"%1\"";
+            string keyPath = "Software\\Classes\\" + manifest.urlProtocol;
+            using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(keyPath))
+            {
+                if (existing != null && ReadRegistryString(existing, "shell\\open\\command", null) != command)
+                    throw new InvalidDataException("Refusing to remove a URL protocol registration not owned by this installation.");
+            }
+            Registry.CurrentUser.DeleteSubKeyTree(keyPath, false);
+            RemoveShortcut(ProgramsShortcut(manifest), executable, manifest, String.Empty);
+            string desktop = DesktopShortcut(manifest);
+            if (desktop != null) RemoveShortcut(desktop, executable, manifest, "--reuse-window");
+        }
+
+        private static void RemoveShortcut(string link, string executable, InstallerManifest manifest, string arguments)
+        {
+            if (!File.Exists(link)) return;
+            Shortcut.Validate(link, executable, manifest.appUserModelId, arguments);
+            File.Delete(link);
+        }
+
+        private static void BestEffortRemoveRegistration(string target, InstallerManifest manifest)
+        {
+            try { RemoveRegistration(target, manifest); } catch { }
+        }
+
+        private static void DeleteControlledDirectory(string path, string parent, string exactName, bool required)
+        {
+            if (!SamePath(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetFullPath(parent)) || Path.GetFileName(path) != exactName)
+                throw new InvalidOperationException("Refusing to remove a directory outside the controlled installer path.");
+            if (Directory.Exists(path))
+            {
+                RejectReparsePoint(path, "Controlled installer directory");
+                EnsureTreeHasNoReparsePoints(path);
+                Directory.Delete(path, true);
+            }
+            else if (required) throw new DirectoryNotFoundException(path);
+        }
+
+        private static void BestEffortDeleteDirectory(string path, string parent)
+        {
+            if (!SamePath(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetFullPath(parent)))
+                throw new InvalidOperationException("Refusing to remove an uncontrolled installation path.");
+            if (Directory.Exists(path))
+            {
+                RejectReparsePoint(path, "Controlled installation directory");
+                EnsureTreeHasNoReparsePoints(path);
+                Directory.Delete(path, true);
+            }
+        }
+
+        private static void EnsureTreeHasNoReparsePoints(string root)
+        {
+            foreach (string ignored in EnumerateSafeFiles(root)) { }
+        }
+
+        private static string CanonicalFile(string path, string label)
+        {
+            string full = Path.GetFullPath(path);
+            if (!File.Exists(full)) throw new FileNotFoundException(label + " is missing.", full);
+            RejectReparsePoint(full, label);
+            return full;
+        }
+
+        private static string CanonicalDirectory(string path, string label)
+        {
+            string full = Path.GetFullPath(path);
+            if (!Directory.Exists(full)) throw new DirectoryNotFoundException(label + " is missing: " + full);
+            RejectReparsePoint(full, label);
+            return full.TrimEnd(Path.DirectorySeparatorChar);
+        }
+
+        private static void RejectReparsePoint(string path, string label)
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException(label + " must not be a symbolic link or reparse point: " + path);
+        }
+
+        private static string RelativePath(string root, string path)
+        {
+            string prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string full = Path.GetFullPath(path);
+            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Payload path escapes its root.");
+            return full.Substring(prefix.Length).Replace(Path.DirectorySeparatorChar, '/');
+        }
+
+        public static bool SamePath(string left, string right)
+        {
+            if (String.IsNullOrEmpty(left) || String.IsNullOrEmpty(right)) return false;
+            return String.Equals(Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string HashFile(string path)
+        {
+            using (SHA256 algorithm = SHA256.Create())
+            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                return Hex(algorithm.ComputeHash(stream));
+        }
+
+        private static string HashBytes(byte[] bytes)
+        {
+            using (SHA256 algorithm = SHA256.Create()) return Hex(algorithm.ComputeHash(bytes));
+        }
+
+        private static string Hex(byte[] bytes)
+        {
+            StringBuilder output = new StringBuilder(bytes.Length * 2);
+            foreach (byte value in bytes) output.Append(value.ToString("x2", CultureInfo.InvariantCulture));
+            return output.ToString();
+        }
+
+        private static string Quote(string value)
+        {
+            if (value.IndexOf('"') >= 0) throw new InvalidDataException("Windows installer paths must not contain quotes.");
+            return "\"" + value + "\"";
+        }
+    }
+}
