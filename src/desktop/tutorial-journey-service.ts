@@ -137,7 +137,7 @@ function parseState(value: unknown): DesktopTutorialJourneyState {
   if (
     !runIdPattern.test(state.runId!) ||
     state.expectedMeasurementId !== `tutorial-${state.runId}` ||
-    normalize(state.expectedOutputPath!) !== normalize(join("data", state.experimentId!, `tutorial-${state.runId}.csv`)) ||
+    normalize(state.expectedOutputPath!) !== normalize(["data", state.experimentId!, `tutorial-${state.runId}.csv`].join("/")) ||
     !promptValid ||
     (state.planSha256 !== undefined && !SHA256.test(state.planSha256)) ||
     (state.phase === "created" ? hasSession || state.sessionLineage.length !== 0 : !hasSession) ||
@@ -214,7 +214,7 @@ export class DesktopTutorialJourneyService {
       runId,
       ...authority,
       expectedMeasurementId: `tutorial-${runId}`,
-      expectedOutputPath: join("data", authority.experimentId, `tutorial-${runId}.csv`),
+      expectedOutputPath: ["data", authority.experimentId, `tutorial-${runId}.csv`].join("/"),
       phase: "created",
       sessionLineage: [],
       createdAt: timestamp,

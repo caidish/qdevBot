@@ -431,7 +431,7 @@ function runtimeFilesystemIdentity(path: string, label: string): RuntimeFilesyst
   const entry = lstatSync(path, { bigint: true });
   if (entry.isSymbolicLink()) throw new Error(`${label} must not be a symbolic link.`);
   return {
-    canonicalPath: realpathSync(path),
+    canonicalPath: process.platform === "win32" ? realpathSync.native(path) : realpathSync(path),
     dev: entry.dev.toString(),
     ino: entry.ino.toString(),
   };

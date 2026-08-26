@@ -72,7 +72,13 @@ async function connect(path: string, pipeKeyPath?: string): Promise<Duplex> {
       child.once("error", rejectPromise);
       child.once("exit", (code) => rejectPromise(new Error(`Windows named-pipe proxy exited before attestation (${code}).`)));
     });
-    return Duplex.from({ readable: child.stdout, writable: child.stdin });
+    const connection = Duplex.from({ readable: child.stdout, writable: child.stdin });
+    const destroy = connection.destroy.bind(connection);
+    connection.destroy = (error?: Error) => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      return destroy(error);
+    };
+    return connection;
   }
   return await new Promise((resolve, reject) => {
     const socket = createConnection(path);

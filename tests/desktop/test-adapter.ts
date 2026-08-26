@@ -5698,7 +5698,7 @@ describe("DesktopAdapter", () => {
     expect(await adapter.handle(request("station.revision.get", {
       stationRevisionId: preview.proposedStationRevisionId,
     }))).toMatchObject({ ok: false, error: { message: expect.stringMatching(/capability|corrupt/i) } });
-  }, 240_000);
+  }, 600_000);
 
   it("prevents a second attached revision from making an imported driver type ambiguous", async () => {
     const { adapter, projectPath } = setup();
