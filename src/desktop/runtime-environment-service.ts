@@ -199,6 +199,37 @@ function boundedWorkerText(value: unknown, max: number): value is string {
     value === value.trim() && !/[\u0000-\u001f\u007f]/.test(value) && !containsCredentialMaterial(value);
 }
 
+const SAFE_FINGERPRINT_WORKER_FAILURES = new Set([
+  "selected environment is not a verified Python prefix",
+  "selected environment base prefix is invalid",
+  "selected environment Python version is invalid",
+  "duplicate distribution metadata in one package layer",
+  "package file is outside the selected environment or symbolic",
+  "package file is not a bounded regular file",
+  "package file changed during attestation",
+  "runtime site startup file is invalid",
+  "QCoDeS Station schema is unavailable",
+]);
+
+function fingerprintWorkerFailure(error: unknown): string {
+  const failure = error as { code?: unknown; status?: unknown; signal?: unknown; stderr?: unknown };
+  if (failure.code === "ETIMEDOUT") return "the bounded worker timed out";
+  if (typeof failure.signal === "string" && failure.signal) return "the bounded worker was terminated";
+  const stderr = typeof failure.stderr === "string"
+    ? failure.stderr
+    : Buffer.isBuffer(failure.stderr) ? failure.stderr.toString("utf8") : "";
+  const reported = stderr.match(/ValueError: ([^\r\n]+)\s*$/)?.[1];
+  if (reported && SAFE_FINGERPRINT_WORKER_FAILURES.has(reported)) {
+    return `the bounded worker rejected the environment (${reported})`;
+  }
+  if (/PackageNotFoundError:[^\r\n]*\bqcodes\b/i.test(stderr)) {
+    return "the bounded worker could not attest the QCoDeS distribution";
+  }
+  return Number.isInteger(failure.status)
+    ? `the bounded worker exited with status ${String(failure.status)}`
+    : "the bounded worker could not be started";
+}
+
 function pathIsWithin(path: string, root: string): boolean {
   const relation = relative(root, path);
   return relation === "" || (!relation.startsWith("..") && !isAbsolute(relation));
@@ -647,8 +678,8 @@ export class DesktopRuntimeEnvironmentService {
     let rawResult: RuntimeFingerprintProbeResult;
     try {
       rawResult = this.fingerprintRunner(environment.pythonPath, normalizedDependencies);
-    } catch {
-      throw new Error("Runtime fingerprint probe failed in the selected environment.");
+    } catch (error) {
+      throw new Error(`Runtime fingerprint probe failed in the selected environment: ${fingerprintWorkerFailure(error)}.`);
     }
     const result = this.normalizeFingerprintProbe(rawResult, normalizedExpectations, environment);
     const identity = {

@@ -553,7 +553,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
     const failed = makeFingerprintService(root, conda, {
       fingerprintRunner: () => { throw new Error(`/private/secret ${secret} API_KEY=value`); },
     });
-    expect(() => failed.fingerprint()).toThrow("Runtime fingerprint probe failed in the selected environment.");
+    expect(() => failed.fingerprint()).toThrow(/Runtime fingerprint probe failed in the selected environment:/);
     try {
       failed.fingerprint();
     } catch (error) {
