@@ -14,6 +14,7 @@ import {
 } from "../../src/desktop/contract.js";
 import { startDesktopSupervisorServer } from "../../src/desktop/supervisor-server.js";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
+import type { DesktopRuntimeDriver } from "../../src/desktop/lifecycle-supervisor.js";
 import { expectPrivateMode } from "./posix-support.js";
 
 const roots: string[] = [];
@@ -116,18 +117,29 @@ describe("Desktop supervisor socket server", () => {
     const runtimeDirectory = join(root, "runtime");
     const configDirectory = join(root, "config");
     const projectPath = join(root, "project");
-    const canonicalProjectPath = realpathSync(root) + "/project";
+    const canonicalProjectPath = join(realpathSync(root), "project");
     mkdirSync(configDirectory, { recursive: true, mode: 0o700 });
     const supervisor = await startDesktopSupervisorServer({
       runtimeDirectory,
       configService: new DesktopConfigService(configDirectory),
+      createRuntimeDriver: () => ({
+        getRuntimeIdentity: () => ({
+          interpreter: "test-runtime",
+          dependencies: [],
+          endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
+        }),
+        startProjectServer: async () => ({ url: "http://127.0.0.1:9999/lab" }),
+        stopProjectServer: async () => {},
+      }) as unknown as DesktopRuntimeDriver,
     });
     try {
       const socket = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
-      expect(await exchangeResponse(socket, projectRequest("create", "project.create", {
+      const created = await exchangeResponse(socket, projectRequest("create", "project.create", {
         path: projectPath,
         name: "Isolated Project",
-      }), "create")).toMatchObject({ ok: true, payload: { project: { path: canonicalProjectPath } } });
+      }), "create");
+      expect(created, created.ok ? undefined : created.error.message)
+        .toMatchObject({ ok: true, payload: { project: { path: canonicalProjectPath } } });
       expect(await exchangeResponse(
         socket,
         projectRequest("recent", "project.recent.list", {}),
@@ -177,8 +189,10 @@ describe("Desktop supervisor socket server", () => {
         requestId: "first",
         payload: { projects: [{ requestCount: 1 }] },
       });
-      first.destroy();
-      await new Promise((resolve) => first.once("close", resolve));
+      await new Promise<void>((resolveClosed) => {
+        first.once("close", resolveClosed);
+        first.destroy();
+      });
 
       const second = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
       expect(await exchange(second, request("second"))).toMatchObject({

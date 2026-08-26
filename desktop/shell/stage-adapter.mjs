@@ -143,7 +143,7 @@ export function stageAdapterDeps({
   }
   const npm = process.platform === "win32" ? process.execPath : "npm";
   const npmPrefix = process.platform === "win32" ? [npmCli] : [];
-  execFileSync(npm, [...npmPrefix, "install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
+  execFileSync(npm, [...npmPrefix, "install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], {
     cwd: stageDir,
     stdio: "inherit",
   });
@@ -155,7 +155,7 @@ export function stageAdapterDeps({
       npm_config_target: runtime.electron,
       npm_config_target_arch: process.arch,
       npm_config_disturl: "https://electronjs.org/headers",
-      npm_config_build_from_source: "true",
+      npm_config_build_from_source: "false",
     },
     stdio: "inherit",
     timeout: 15 * 60 * 1000,

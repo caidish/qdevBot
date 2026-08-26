@@ -80,8 +80,9 @@ describe("AUD: audit timeline and data browsing", () => {
 
     // Binary files fail closed instead of faking a text preview.
     fireEvent.click(within(files).getByTestId("data-preview-field-map.png"));
-    const binaryPreview = await screen.findByTestId("data-preview");
-    expect(within(binaryPreview).getByText(/binary or unreadable/i)).toBeTruthy();
+    await waitFor(() => {
+      expect(within(screen.getByTestId("data-preview")).getByText(/binary or unreadable/i)).toBeTruthy();
+    });
   });
 
   it("AUD-5 redaction masks sensitive keys and truncates long values", () => {

@@ -544,7 +544,7 @@ describe("DesktopAdapter Tutorial authority integration", () => {
       },
     };
     const result = await waitForTutorialPhase(adapter, projectId, "result-recorded");
-    expect(result).toMatchObject({
+    expect(result, JSON.stringify(result)).toMatchObject({
       measurementCompleted: true,
       output: {
         outputId: "scan-output-1",

@@ -664,24 +664,33 @@ describe("DesktopLifecycleSupervisor", () => {
   });
 
   it("rejects a concurrent control start while one real Jupyter startKernel Session Response remains pending", () => {
-    expect(() => execFileSync(
-      process.execPath,
-      [
-        join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"),
-        join(process.cwd(), "tests", "desktop", "fixtures", "pre-start-kernel-control-race-runtime.mts"),
-      ],
-      {
-        cwd: process.cwd(),
-        encoding: "utf8",
-        stdio: "pipe",
-        timeout: 180_000,
-        env: {
-          ...process.env,
-          QDEVBOT_DESKTOP_PYTHON: suitePython(),
-          PYTHONNOUSERSITE: "1",
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"),
+          join(process.cwd(), "tests", "desktop", "fixtures", "pre-start-kernel-control-race-runtime.mts"),
+        ],
+        {
+          cwd: process.cwd(),
+          encoding: "utf8",
+          stdio: "pipe",
+          timeout: 180_000,
+          env: {
+            ...process.env,
+            QDEVBOT_DESKTOP_PYTHON: suitePython(),
+            PYTHONNOUSERSITE: "1",
+          },
         },
-      },
-    )).not.toThrow();
+      );
+    } catch (error) {
+      const command = error as { stdout?: string | Buffer; stderr?: string | Buffer };
+      throw new Error([
+        "Real Jupyter pre-startKernel race fixture failed.",
+        `stdout: ${String(command.stdout ?? "")}`,
+        `stderr: ${String(command.stderr ?? "")}`,
+      ].join("\n"), { cause: error });
+    }
   }, 185_000);
 
   it("waits for the eventual control kernel identity when E-stop wins before startKernel returns", async () => {
