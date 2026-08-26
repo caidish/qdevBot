@@ -13,8 +13,9 @@ import { LocalDesktopRuntimeDriver } from "../../../src/desktop/local-runtime-dr
 import { DesktopProjectStore } from "../../../src/desktop/project-store.js";
 import { DesktopStationRegistry } from "../../../src/desktop/station-registry.js";
 import { simulatedStationControlDescriptor } from "../../../src/desktop/simulated-station-provider.js";
+import { suitePython } from "../suite-python.js";
 
-const PYTHON = "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python";
+const PYTHON = suitePython();
 const OUTER_DEADLINE_MS = 90_000;
 
 async function bounded<T>(promise: Promise<T>, label: string, timeoutMs = 30_000): Promise<T> {

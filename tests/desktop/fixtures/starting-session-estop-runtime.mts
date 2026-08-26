@@ -10,8 +10,9 @@ import { DesktopProjectStore } from "../../../src/desktop/project-store.js";
 import { DesktopStationRegistry } from "../../../src/desktop/station-registry.js";
 import { simulatedStationControlDescriptor } from "../../../src/desktop/simulated-station-provider.js";
 import { RuntimeActiveCellComm } from "./runtime-active-cell-comm.mjs";
+import { suitePython } from "../suite-python.js";
 
-const PYTHON = "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python";
+const PYTHON = suitePython();
 
 async function bounded<T>(promise: Promise<T>, label: string, timeoutMs = 30_000): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;

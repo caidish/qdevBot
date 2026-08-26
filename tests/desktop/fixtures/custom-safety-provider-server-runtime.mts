@@ -26,9 +26,11 @@ import type { DesktopStationSafetyProviderAuthority } from "../../../src/desktop
 import { DesktopStationRegistry, type DesktopStationSnapshot } from "../../../src/desktop/station-registry.js";
 import { simulatedStationControlDescriptor } from "../../../src/desktop/simulated-station-provider.js";
 import { startDesktopSupervisorServer, type DesktopSupervisorServer } from "../../../src/desktop/supervisor-server.js";
+import { suiteEnvironment, suitePython } from "../suite-python.js";
 
-const ENVIRONMENT = "/Users/andrewwayne/anaconda3/envs/instrMCPdev";
-const PYTHON = join(ENVIRONMENT, "bin", "python");
+const SELECTED_ENVIRONMENT = suiteEnvironment();
+const ENVIRONMENT = SELECTED_ENVIRONMENT.path;
+const PYTHON = suitePython();
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
 
 interface ProviderLoadAudit {
@@ -842,7 +844,7 @@ async function run(): Promise<void> {
     const providerPackage = installReviewedProviderPackage(configDirectory, providerId);
     const configService = new DesktopConfigService(configDirectory);
     const runtimeEnvironmentService = new DesktopRuntimeEnvironmentService({ configDirectory });
-    const selected = runtimeEnvironmentService.select("conda", ENVIRONMENT);
+    const selected = runtimeEnvironmentService.select(SELECTED_ENVIRONMENT.kind, ENVIRONMENT);
     assert.equal(selected.status, "ready");
     assert.equal(selected.pythonPath, PYTHON);
 

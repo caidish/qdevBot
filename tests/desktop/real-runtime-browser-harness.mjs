@@ -9,8 +9,6 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
 const KEEP = process.argv.includes("--keep");
-const PYTHON = process.env.QDEVBOT_DESKTOP_PYTHON
-  ?? "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python";
 const MAX_REQUEST_BYTES = 128 * 1024;
 const ALLOWED_TOOLS = new Set([
   "notebook_add_cell",
@@ -22,6 +20,7 @@ const ALLOWED_TOOLS = new Set([
 
 for (const path of [
   join(REPO_ROOT, "dist", "desktop", "local-runtime-driver.js"),
+  join(REPO_ROOT, "dist", "desktop", "runtime-environment-service.js"),
   join(REPO_ROOT, "dist", "desktop", "project-store.js"),
   join(REPO_ROOT, "dist", "desktop", "station-registry.js"),
   join(REPO_ROOT, "dist", "desktop", "simulated-station-provider.js"),
@@ -32,17 +31,20 @@ for (const path of [
 
 const [
   { LocalDesktopRuntimeDriver },
+  { defaultDesktopPython },
   { DesktopProjectStore },
   { DesktopStationRegistry },
   { simulatedStationControlDescriptor },
   { InstrMCPAdapter },
 ] = await Promise.all([
   import(join(REPO_ROOT, "dist", "desktop", "local-runtime-driver.js")),
+  import(join(REPO_ROOT, "dist", "desktop", "runtime-environment-service.js")),
   import(join(REPO_ROOT, "dist", "desktop", "project-store.js")),
   import(join(REPO_ROOT, "dist", "desktop", "station-registry.js")),
   import(join(REPO_ROOT, "dist", "desktop", "simulated-station-provider.js")),
   import(join(REPO_ROOT, "dist", "mcp", "instrmcp-adapter.js")),
 ]);
+const PYTHON = process.env.QDEVBOT_TEST_PYTHON ?? defaultDesktopPython();
 
 function labFileUrl(labUrl, notebookPath) {
   const url = new URL(labUrl);

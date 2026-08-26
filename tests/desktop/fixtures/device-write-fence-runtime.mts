@@ -29,8 +29,9 @@ import { DesktopStationRegistry } from "../../../src/desktop/station-registry.js
 import { simulatedStationControlDescriptor } from "../../../src/desktop/simulated-station-provider.js";
 import { InstrMCPAdapter } from "../../../src/mcp/instrmcp-adapter.js";
 import { RuntimeActiveCellComm } from "./runtime-active-cell-comm.mjs";
+import { suitePython } from "../suite-python.js";
 
-const PYTHON = "/Users/andrewwayne/anaconda3/envs/instrMCPdev/bin/python";
+const PYTHON = suitePython();
 const OUTER_DEADLINE_MS = 180_000;
 
 async function bounded<T>(promise: Promise<T>, label: string, timeoutMs = 30_000): Promise<T> {

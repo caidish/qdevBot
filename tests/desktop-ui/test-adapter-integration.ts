@@ -12,6 +12,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import {
   DESKTOP_ADAPTER_CAPABILITIES,
   DESKTOP_SCHEMA_VERSION,
@@ -386,7 +387,13 @@ describe("webview client ↔ real DesktopAdapter (fake bridge)", () => {
     const persisted = readFileSync(join(root, "stations", imported.station.stationId, "station.yaml"), "utf8");
     expect(persisted).not.toContain("initial_value");
     expect(persisted).not.toContain("monitor");
-    expect(persisted).toContain("limits: [-1, 1]");
+    expect(parse(persisted)).toMatchObject({
+      instruments: {
+        mock_dac: {
+          parameters: { "ch01.voltage": { limits: [-1, 1] } },
+        },
+      },
+    });
     expect(events).toContainEqual(expect.objectContaining({
       eventType: "notification",
       payload: expect.objectContaining({ title: "Automatic Station actions removed" }),

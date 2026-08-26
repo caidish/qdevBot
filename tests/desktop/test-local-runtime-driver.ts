@@ -873,7 +873,7 @@ async function driverWithAuthorizedPreserveProvider(
   const stationStoragePath = join(projectPath, "station-authority");
   const driverAssistant = new DesktopStationDriverAssistantService(
     stationStoragePath,
-    () => join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python"),
+    () => suitePython(),
   );
   let draft = driverAssistant.saveDraft({ name: "Authorized Preserve Station" });
   const driverSource = [
@@ -2566,8 +2566,9 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     const phaseOneProjectBMutations = filesystemMutationJournal(join(projectB, ".qdevbot"));
     const phaseOneRuntimeMutations = filesystemMutationJournal(runtimeRoot);
     let phaseOneRuntimeClosed = false;
-    let phaseTwoMutations: ReturnType<typeof filesystemMutationJournal> | undefined;
-    let phaseTwoRuntimeMutations: ReturnType<typeof filesystemMutationJournal> | undefined;
+    const phaseTwoMutations = filesystemMutationJournal(root);
+    const phaseTwoRuntimeMutations = filesystemMutationJournal(runtimeRoot);
+    await phaseTwoMutations.synchronize();
     await Promise.all([
       phaseOneProjectBMutations.drainTurns(32),
       phaseOneRuntimeMutations.drainTurns(32),
@@ -2629,9 +2630,6 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       ).toEqual([]);
       phaseOneRuntimeMutations.close();
       phaseOneRuntimeClosed = true;
-      phaseTwoMutations = filesystemMutationJournal(root);
-      phaseTwoRuntimeMutations = filesystemMutationJournal(runtimeRoot);
-      await phaseTwoMutations.synchronize();
       restorePermissions();
       projectABefore = exactFilesystemManifest(projectA);
       projectBBefore = exactFilesystemManifest(projectB);
@@ -2768,8 +2766,6 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
           phaseOneRuntimeClosed = true;
         }
         restorePermissions();
-        phaseTwoMutations ??= filesystemMutationJournal(root);
-        phaseTwoRuntimeMutations ??= filesystemMutationJournal(runtimeRoot);
         stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
         await driver.stopProjectServer();
         await Promise.all([
@@ -2793,9 +2789,9 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         ).toHaveLength(reservationProven ? 1 : 0);
       } finally {
         childProcessChannel.unsubscribe(childProcessSubscriber);
-        phaseTwoMutations?.close();
+        phaseTwoMutations.close();
         phaseOneProjectBMutations.close();
-        phaseTwoRuntimeMutations?.close();
+        phaseTwoRuntimeMutations.close();
       }
     }
   });
